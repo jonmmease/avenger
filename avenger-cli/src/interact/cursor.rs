@@ -1,22 +1,80 @@
-//! Artwork is cached at the recording's pixel density. Hotspots, unlike the
-//! top-left corner of the artwork, always coincide with the pointer position.
+//! Android cursor artwork for recordings. See cursors/NOTICE for source and license.
+//! Each recorder rasterizes a shape once at the video scale and caches it.
 use avenger_common::cursor::CursorIcon::{self, *};
-use tiny_skia::{Paint, PathBuilder, Pixmap, Stroke, Transform};
+use avenger_style::ColorScheme;
+use resvg::{
+    tiny_skia::{Pixmap, Transform},
+    usvg,
+};
 
 pub(super) struct Cursor {
     hot: [i32; 2],
     bitmap: Pixmap,
 }
 
-impl Cursor {
-    pub fn new(icon: CursorIcon, scale: f32) -> Self {
-        #[cfg(target_os = "macos")]
-        if let Some(cursor) = native(icon, scale) {
-            return cursor;
-        }
-        vector(icon, scale)
+/// AOSP's 24-unit canvases and their pointer-icon hotspots, in logical pixels.
+fn artwork(icon: CursorIcon) -> (&'static str, [f32; 2]) {
+    match icon {
+        ContextMenu => (include_str!("cursors/context_menu.svg"), [4.5, 3.5]),
+        Help | DndAsk => (include_str!("cursors/help.svg"), [4.5, 3.5]),
+        Pointer => (include_str!("cursors/hand.svg"), [9.5, 2.5]),
+        Progress | Wait => (include_str!("cursors/wait.svg"), [12., 12.]),
+        Cell => (include_str!("cursors/cell.svg"), [12., 12.]),
+        Crosshair => (include_str!("cursors/crosshair.svg"), [12., 12.]),
+        Text => (include_str!("cursors/text.svg"), [12., 11.]),
+        VerticalText => (include_str!("cursors/vertical_text.svg"), [12., 12.]),
+        Alias => (include_str!("cursors/alias.svg"), [11.5, 11.5]),
+        Copy => (include_str!("cursors/copy.svg"), [8.5, 7.5]),
+        Move | AllScroll | AllResize => (include_str!("cursors/all_scroll.svg"), [12., 12.]),
+        NoDrop | NotAllowed => (include_str!("cursors/nodrop.svg"), [8.5, 7.5]),
+        Grab => (include_str!("cursors/grab.svg"), [9.5, 4.5]),
+        Grabbing => (include_str!("cursors/grabbing.svg"), [8.5, 7.5]),
+        EwResize | ColResize | EResize | WResize => (
+            include_str!("cursors/horizontal_double_arrow.svg"),
+            [12., 12.],
+        ),
+        NsResize | RowResize | NResize | SResize => (
+            include_str!("cursors/vertical_double_arrow.svg"),
+            [12., 12.],
+        ),
+        NeswResize | NeResize | SwResize => (
+            include_str!("cursors/top_right_diagonal_double_arrow.svg"),
+            [12., 12.],
+        ),
+        NwseResize | NwResize | SeResize => (
+            include_str!("cursors/top_left_diagonal_double_arrow.svg"),
+            [12., 12.],
+        ),
+        ZoomIn => (include_str!("cursors/zoom_in.svg"), [10.5, 9.5]),
+        ZoomOut => (include_str!("cursors/zoom_out.svg"), [10.5, 9.5]),
+        _ => (include_str!("cursors/arrow.svg"), [4.5, 3.5]),
     }
-    pub fn draw(&self, frame: &mut image::RgbaImage, x: f32, y: f32) {
+}
+
+impl Cursor {
+    pub(super) fn new(icon: CursorIcon, scale: f32, scheme: ColorScheme) -> Self {
+        let (svg, hot) = artwork(icon);
+        let mut options = usvg::Options::default();
+        if scheme == ColorScheme::Dark {
+            options.style_sheet = Some(
+                ".ink { fill: white } .edge { fill: black } .ink[stroke] { stroke: black }".into(),
+            );
+        }
+        let tree = usvg::Tree::from_str(svg, &options).expect("valid embedded cursor SVG");
+        let side = (tree.size().width() * scale).ceil() as u32;
+        let mut bitmap = Pixmap::new(side, side).expect("valid cursor size");
+        resvg::render(
+            &tree,
+            Transform::from_scale(scale, scale),
+            &mut bitmap.as_mut(),
+        );
+        Self {
+            hot: hot.map(|n| (n * scale).round() as i32),
+            bitmap,
+        }
+    }
+
+    pub(super) fn draw(&self, frame: &mut image::RgbaImage, x: f32, y: f32) {
         let left = x.round() as i64 - self.hot[0] as i64;
         let top = y.round() as i64 - self.hot[1] as i64;
         for (row, pixels) in self
@@ -38,6 +96,7 @@ impl Cursor {
                 let Some(dst) = frame.get_pixel_mut_checked(x, y) else {
                     continue;
                 };
+                // tiny-skia stores premultiplied RGBA. The recording background is opaque.
                 for (channel, src) in
                     dst.0
                         .iter_mut()
@@ -51,168 +110,76 @@ impl Cursor {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn native(icon: CursorIcon, scale: f32) -> Option<Cursor> {
-    use std::ffi::c_char;
-    extern "C" {
-        fn av_cursor(
-            name: *const c_char,
-            scale: f32,
-            pixels: *mut u8,
-            side: i32,
-            hot: *mut i32,
-        ) -> bool;
-    }
-    let name = match icon {
-        Default => c"arrowCursor",
-        Pointer => c"pointingHandCursor",
-        Grab => c"openHandCursor",
-        Grabbing => c"closedHandCursor",
-        Text => c"IBeamCursor",
-        VerticalText => c"IBeamCursorForVerticalLayout",
-        Copy => c"dragCopyCursor",
-        Alias => c"dragLinkCursor",
-        NotAllowed | NoDrop => c"operationNotAllowedCursor",
-        ContextMenu => c"contextualMenuCursor",
-        Crosshair => c"crosshairCursor",
-        EResize => c"resizeRightCursor",
-        WResize => c"resizeLeftCursor",
-        NResize => c"resizeUpCursor",
-        SResize => c"resizeDownCursor",
-        EwResize | ColResize => c"resizeLeftRightCursor",
-        NsResize | RowResize => c"resizeUpDownCursor",
-        ZoomIn => c"zoomInCursor",
-        ZoomOut => c"zoomOutCursor",
-        _ => return None,
-    };
-    let side = (64. * scale).ceil() as u32;
-    let mut bitmap = Pixmap::new(side, side)?;
-    let mut hot = [0; 2];
-    // The native function writes a side-by-side RGBA square and two integers.
-    unsafe {
-        av_cursor(
-            name.as_ptr(),
-            scale,
-            bitmap.data_mut().as_mut_ptr(),
-            side as i32,
-            hot.as_mut_ptr(),
-        )
-    }
-    .then_some(Cursor { bitmap, hot })
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn vector(icon: CursorIcon, scale: f32) -> Cursor {
-    let side = (28. * scale).ceil() as u32;
-    let mut bitmap = Pixmap::new(side, side).unwrap();
-    let mut path = PathBuilder::new();
-    let mut hot = [14., 14.];
-    let mut fill = false;
-    let mut line = |points: &[(f32, f32)]| {
-        path.move_to(points[0].0, points[0].1);
-        for &(x, y) in &points[1..] {
-            path.line_to(x, y);
-        }
-    };
-    match icon {
-        Crosshair | Cell => {
-            line(&[(4., 14.), (24., 14.)]);
-            line(&[(14., 4.), (14., 24.)]);
-        }
-        Text | VerticalText => {
-            line(&[(11., 5.), (17., 5.)]);
-            line(&[(14., 5.), (14., 23.)]);
-            line(&[(11., 23.), (17., 23.)]);
-        }
-        Grab | Grabbing | Pointer => {
-            fill = true;
-            let top = if icon == Grabbing { 10. } else { 5. };
-            let index = if icon == Pointer {
-                hot = [10., 3.];
-                3.
-            } else {
-                top + 1.
-            };
-            let top = if icon == Pointer { 11. } else { top };
-            line(&[
-                (9., 23.),
-                (9., 21.),
-                (4., 14.),
-                (5., 12.),
-                (9., 15.),
-                (8., index),
-                (11., index),
-                (12., 12.),
-                (12., top),
-                (15., top),
-                (16., 12.),
-                (16., top + 1.),
-                (19., top + 1.),
-                (19., 13.),
-                (20., top + 4.),
-                (22., top + 4.),
-                (21., 18.),
-                (19., 23.),
-                (9., 23.),
-            ]);
-        }
-        Move | AllScroll | EwResize | ColResize | EResize | WResize | NsResize | RowResize
-        | NResize | SResize | NeswResize | NeResize | SwResize | NwseResize | NwResize
-        | SeResize => {
-            let mut axis = |dx: f32, dy: f32| {
-                let point = |a: f32, b: f32| (14. + a * dx - b * dy, 14. + a * dy + b * dx);
-                line(&[point(-10., 0.), point(10., 0.)]);
-                for d in [-1., 1.] {
-                    line(&[point(6. * d, 4.), point(10. * d, 0.), point(6. * d, -4.)]);
-                }
-            };
-            match icon {
-                Move | AllScroll => {
-                    axis(1., 0.);
-                    axis(0., 1.)
-                }
-                NsResize | RowResize | NResize | SResize => axis(0., 1.),
-                NeswResize | NeResize | SwResize => axis(0.8, -0.8),
-                NwseResize | NwResize | SeResize => axis(0.8, 0.8),
-                _ => axis(1., 0.),
+    #[test]
+    fn every_asset_renders_in_both_schemes() {
+        let mut shapes = std::collections::HashSet::new();
+        for icon in [
+            Default,
+            ContextMenu,
+            Help,
+            Pointer,
+            Wait,
+            Cell,
+            Crosshair,
+            Text,
+            VerticalText,
+            Alias,
+            Copy,
+            Move,
+            NoDrop,
+            Grab,
+            Grabbing,
+            EwResize,
+            NsResize,
+            NeswResize,
+            NwseResize,
+            ZoomIn,
+            ZoomOut,
+        ] {
+            assert!(
+                shapes.insert(artwork(icon).0),
+                "duplicate artwork for {icon:?}"
+            );
+            let light = Cursor::new(icon, 1.5, ColorScheme::Light);
+            let dark = Cursor::new(icon, 1.5, ColorScheme::Dark);
+            assert_eq!(light.bitmap.width(), 36);
+            assert_eq!(light.hot, dark.hot);
+            assert_ne!(light.bitmap.data(), dark.bitmap.data(), "{icon:?}");
+            for cursor in [light, dark] {
+                let pixels = cursor.bitmap.pixels();
+                assert!(
+                    pixels.iter().any(|p| p.alpha() == 255 && p.red() < 10),
+                    "{icon:?}"
+                );
+                assert!(
+                    pixels.iter().any(|p| p.alpha() == 255 && p.red() > 245),
+                    "{icon:?}"
+                );
             }
         }
-        _ => {
-            fill = true;
-            hot = [4., 3.];
-            line(&[
-                (4., 3.),
-                (4., 20.),
-                (8., 16.),
-                (12., 24.),
-                (15., 22.5),
-                (11., 15.),
-                (17., 15.),
-                (4., 3.),
-            ]);
-        }
     }
-    let path = path.finish().unwrap();
-    let transform = Transform::from_scale(scale, scale);
-    for (color, width) in [(255, 3.6), (20, 1.6)] {
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(color, color, color, 255);
-        if fill && color == 20 {
-            bitmap.fill_path(&path, &paint, tiny_skia::FillRule::Winding, transform, None);
-        } else {
-            bitmap.stroke_path(
-                &path,
-                &paint,
-                &Stroke {
-                    width,
-                    ..Stroke::default()
-                },
-                transform,
-                None,
-            );
+
+    #[test]
+    fn scale_hotspots_before_rounding_and_clip_at_the_canvas_edge() {
+        for (icon, hot) in [
+            (Default, [9, 7]),
+            (Grab, [19, 9]),
+            (Grabbing, [17, 15]),
+            (Move, [24, 24]),
+            (NwseResize, [24, 24]),
+        ] {
+            assert_eq!(Cursor::new(icon, 2., ColorScheme::Light).hot, hot);
         }
-    }
-    Cursor {
-        hot: hot.map(|n| (n * scale).round() as i32),
-        bitmap,
+        for (scheme, ink) in [(ColorScheme::Light, 0), (ColorScheme::Dark, 255)] {
+            let mut frame = image::RgbaImage::new(40, 40);
+            let cursor = Cursor::new(Crosshair, 2., scheme);
+            cursor.draw(&mut frame, 0., 39.);
+            assert_eq!(frame.get_pixel(0, 39).0, [ink, ink, ink, 255]);
+            assert_eq!(frame.get_pixel(39, 0).0, [0; 4]);
+        }
     }
 }

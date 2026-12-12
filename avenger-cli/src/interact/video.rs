@@ -12,6 +12,7 @@ use avenger_scenegraph::{
     marks::{mark::SceneMark, rect::SceneRectMark, symbol::SceneSymbolMark, text::SceneTextMark},
     scene_graph::SceneGraph,
 };
+use avenger_style::ColorScheme;
 use avenger_wgpu::canvas::{Canvas, CanvasConfig, PngCanvas};
 use std::{collections::HashMap, sync::Arc};
 
@@ -163,6 +164,7 @@ pub(super) struct Recorder {
     encoder: Encoder,
     history: History,
     cursors: HashMap<CursorIcon, Cursor>,
+    scheme: ColorScheme,
     last: Option<Sample>,
     scale: f32,
     rate: u32,
@@ -174,7 +176,7 @@ fn samples(tick: u64, fps: u32, rate: u32) -> u64 {
 }
 
 impl Recorder {
-    pub async fn open(host: &Host, video: &Video, background: [f32; 4]) -> Result<Self, String> {
+    pub async fn open(host: &Host, video: &Video, scheme: ColorScheme) -> Result<Self, String> {
         let rate = video.video_fps;
         let scale = video.video_scale;
         let dimensions = CanvasDimensions {
@@ -195,13 +197,14 @@ impl Recorder {
         let mut canvas = PngCanvas::new(dimensions, config)
             .await
             .map_err(|e| format!("recording requires a GPU: {e}"))?;
-        canvas.set_background(background);
+        canvas.set_background(scheme.background_rgba());
         let encoder = Encoder::open(video, w, h)?;
         Ok(Self {
             canvas,
             encoder,
             history: History::default(),
             cursors: HashMap::new(),
+            scheme,
             last: None,
             scale,
             rate,
@@ -237,7 +240,7 @@ impl Recorder {
                     let cursor = self
                         .cursors
                         .entry(icon)
-                        .or_insert_with(|| Cursor::new(icon, self.scale));
+                        .or_insert_with(|| Cursor::new(icon, self.scale, self.scheme));
                     cursor.draw(&mut image, x * self.scale, y * self.scale);
                 }
                 self.last = Some(Sample {

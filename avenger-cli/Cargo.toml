@@ -67,7 +67,7 @@ avenger-png = { path = "../avenger-png" }
 avenger-wgpu = { path = "../avenger-wgpu" }
 image = { workspace = true, features = ["jpeg"] }
 
-tiny-skia = { workspace = true }
+resvg = { workspace = true }
 
 [build-dependencies]
 cc = "1"

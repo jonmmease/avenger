@@ -1,6 +1,6 @@
 // This file is built only for the macOS CLI. Rust owns the retained writer
 // between open and close. No NSApplication or window is required.
-#import <AppKit/AppKit.h>
+#import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
 
 @interface AvengerMovie : NSObject
@@ -116,37 +116,5 @@ bool av_movie_close(void *handle, bool finish, char *message) {
         if (m.writer.status == AVAssetWriterStatusCompleted) return true;
         failure(message, m.writer.error, @"cannot finish movie");
         return false;
-    }
-}
-
-// Return premultiplied RGBA and the hotspot in top-left pixel coordinates.
-// The selector comes from a closed list of public AppKit class methods.
-bool av_cursor(const char *name, float scale, uint8_t *pixels, int side, int *hot) {
-    @autoreleasepool {
-        @try {
-            SEL selector = NSSelectorFromString([NSString stringWithUTF8String:name]);
-            if (![NSCursor respondsToSelector:selector]) return false;
-            NSCursor *(*get)(id, SEL) = (void *)[NSCursor methodForSelector:selector];
-            NSCursor *cursor = get(NSCursor.class, selector);
-            NSImage *image = cursor.image;
-            if (!image || image.size.width * scale > side || image.size.height * scale > side) return false;
-            CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            CGContextRef ctx = CGBitmapContextCreate(pixels, side, side, 8, side * 4, space,
-                kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-            CGColorSpaceRelease(space);
-            if (!ctx) return false;
-            [NSGraphicsContext saveGraphicsState];
-            NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
-            CGContextTranslateCTM(ctx, 0, side - image.size.height * scale);
-            CGContextScaleCTM(ctx, scale, scale);
-            [image drawAtPoint:NSZeroPoint fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1];
-            [NSGraphicsContext restoreGraphicsState];
-            CGContextRelease(ctx);
-            hot[0] = lround(cursor.hotSpot.x * scale);
-            hot[1] = lround(cursor.hotSpot.y * scale);
-            return true;
-        } @catch (NSException *exception) {
-            return false;
-        }
     }
 }

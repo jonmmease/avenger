@@ -242,3 +242,30 @@ show query FROM UNNEST([1, 2, 3]) AS n |> WHERE brush",
     assert_eq!(replies[1]["rows"], serde_json::json!([{"n":1},{"n":2}]));
     assert_eq!(replies[0]["time"], replies[1]["time"]);
 }
+
+#[test]
+fn cursor_notice_is_available_without_a_chart() {
+    let output = interact().arg("--cursor-license").output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let notice = String::from_utf8(output.stdout).unwrap();
+    assert!(notice.contains("The Android Open Source Project"));
+    assert!(notice.contains("Apache License"));
+    assert!(notice.contains("END OF TERMS AND CONDITIONS"));
+}
+
+#[test]
+fn playback_still_requires_a_target_and_script() {
+    for args in [
+        &["--script", "-"][..],
+        &["chart.av.sql"],
+        &["--cursor-license", "chart.av.sql"],
+    ] {
+        let output = interact().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Usage: avenger interact"));
+    }
+}

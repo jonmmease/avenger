@@ -9,14 +9,7 @@ fn main() {
         .flag("-fobjc-arc")
         .flag("-fblocks")
         .compile("avenger_record");
-    for framework in [
-        "AVFoundation",
-        "AppKit",
-        "CoreMedia",
-        "CoreVideo",
-        "CoreGraphics",
-        "Foundation",
-    ] {
+    for framework in ["AVFoundation", "CoreMedia", "CoreVideo", "Foundation"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

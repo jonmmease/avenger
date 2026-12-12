@@ -61,6 +61,8 @@ struct Cli {
 enum Command {
     /// Play a scripted chart interaction offscreen, inspect its state and capture frames.
     #[command(
+        override_usage = "avenger interact [OPTIONS] <TARGET> --script <SCRIPT> [-- <FFMPEG_OPTIONS>...]
+       avenger interact --cursor-license",
         after_help = "Use --script - to stream one line at a time. Each input advances a virtual clock.
   move X Y [over 1s], down/up/click/dblclick X Y [BUTTON], leave, scroll X Y NOTCHES [over 1s]
   key/keydown/keyup KEY, type \"TEXT\", wait 250ms, resize W H

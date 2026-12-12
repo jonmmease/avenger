@@ -27,10 +27,14 @@ use std::{
 #[derive(clap::Args)]
 pub(crate) struct Options {
     /// Chart script, document cell or FILE:LINE.
-    target: String,
+    #[arg(required_unless_present = "cursor_license")]
+    target: Option<String>,
     /// UTF-8 interaction script, or - for a line-oriented stream.
-    #[arg(long)]
-    script: String,
+    #[arg(long, required_unless_present = "cursor_license")]
+    script: Option<String>,
+    /// Print the Android cursor artwork license and exit.
+    #[arg(long, exclusive = true)]
+    cursor_license: bool,
     /// Logical input size, WxH.
     #[arg(long)]
     size: Option<String>,
@@ -48,7 +52,8 @@ pub(crate) struct Options {
     seed: u64,
     #[arg(long, value_enum, default_value = "off")]
     log: Log,
-    #[arg(long,default_value="light",value_parser=["light","dark"])]
+    /// Set the chart color scheme and recording cursor contrast.
+    #[arg(long, default_value = "light", value_parser = ["light", "dark"])]
     color_scheme: String,
     #[arg(long)]
     style: Option<PathBuf>,
@@ -59,6 +64,17 @@ pub(crate) struct Options {
     timeout: f64,
     #[command(flatten)]
     video: Video,
+}
+
+impl Options {
+    // Clap requires both for playback, but neither for --cursor-license.
+    fn target(&self) -> &str {
+        self.target.as_deref().expect("playback requires a target")
+    }
+
+    fn script(&self) -> &str {
+        self.script.as_deref().expect("playback requires a script")
+    }
 }
 
 #[derive(clap::Args)]
@@ -81,6 +97,11 @@ struct Video {
 }
 
 pub(crate) fn run(options: Options, json: bool) -> ExitCode {
+    if options.cursor_license {
+        print!("{}", include_str!("cursors/NOTICE"));
+        return ExitCode::SUCCESS;
+    }
+    let script = options.script();
     let result: Result<u8, String> = (|| {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -139,17 +160,16 @@ pub(crate) fn run(options: Options, json: bool) -> ExitCode {
             }
         }
         let mut buffer = Vec::new();
-        let stream = options.script == "-";
+        let stream = script == "-";
         let mut status = 0;
         if !stream {
-            let source = std::fs::read_to_string(&options.script)
-                .map_err(|e| format!("{}: {e}", options.script))?;
+            let source = std::fs::read_to_string(script).map_err(|e| format!("{script}: {e}"))?;
             for (idx, raw) in source.lines().enumerate() {
                 match script::parse(raw, idx + 1, options.fps, recording) {
                     Ok(Some(line)) => buffer.push(line),
                     Ok(None) => {}
                     Err(e) => {
-                        diagnostic(&options.script, idx + 1, raw, &e, json);
+                        diagnostic(script, idx + 1, raw, &e, json);
                         status = 1;
                     }
                 }
@@ -163,7 +183,7 @@ pub(crate) fn run(options: Options, json: bool) -> ExitCode {
     let code = match result {
         Ok(code) => code,
         Err(e) => {
-            diagnostic(&options.script, 1, "", &e, json);
+            diagnostic(script, 1, "", &e, json);
             2
         }
     };
@@ -181,19 +201,20 @@ async fn play_script(
     mut buffer: Vec<Line>,
 ) -> Result<u8, String> {
     let recording = options.video.record.is_some();
-    let stream = options.script == "-";
+    let stream = options.script() == "-";
     let mut status = 0;
     let clock = Replay::new(start, options.seed);
-    let host = match Host::open(&options.target, clock, &render).await {
+    let target = options.target();
+    let host = match Host::open(target, clock, &render).await {
         Ok(host) => host,
         Err(e) => {
-            let file = options.target.split(['#', ':']).next().unwrap_or_default();
+            let file = target.split(['#', ':']).next().unwrap_or_default();
             let status = if std::path::Path::new(file).exists() {
                 1
             } else {
                 2
             };
-            diagnostic(&options.target, 1, "", &e, json);
+            diagnostic(target, 1, "", &e, json);
             return Ok(status);
         }
     };
@@ -217,12 +238,7 @@ async fn play_script(
     }
     if recording {
         player.recorder = Some(
-            video::Recorder::open(
-                &player.host,
-                &options.video,
-                player.render.color_scheme.background_rgba(),
-            )
-            .await?,
+            video::Recorder::open(&player.host, &options.video, player.render.color_scheme).await?,
         );
     }
     if let Err(e) = player.frame(None, &[], 0, 1, &[]).await {
@@ -233,7 +249,7 @@ async fn play_script(
             }
             return Err(e);
         }
-        diagnostic(&options.target, 1, "", &e, json);
+        diagnostic(target, 1, "", &e, json);
         return Ok(1);
     }
     if stream {
@@ -463,7 +479,7 @@ impl Player<'_> {
                     _ => None,
                 };
                 diagnostic_with_help(
-                    &self.options.script,
+                    self.options.script(),
                     line.number,
                     &line.text,
                     &error,
@@ -475,7 +491,7 @@ impl Player<'_> {
         }
         for line in stack {
             diagnostic(
-                &self.options.script,
+                self.options.script(),
                 line.number,
                 &line.text,
                 "repeat needs an end",
@@ -529,7 +545,13 @@ impl Player<'_> {
                 if self.record_error.is_some() {
                     return Err(2);
                 }
-                diagnostic(&self.options.script, line.number, &line.text, &e, self.json);
+                diagnostic(
+                    self.options.script(),
+                    line.number,
+                    &line.text,
+                    &e,
+                    self.json,
+                );
                 return Err(if matches!(line.step, Step::Shot(_)) {
                     2
                 } else {
@@ -628,7 +650,7 @@ impl Player<'_> {
                     let (n, input) = (i + 1, i == self.host.input);
                     let [w, h] = cell.app.size();
                     let unit = if cell.unit.is_empty() {
-                        &self.options.target
+                        self.options.target()
                     } else {
                         &cell.unit
                     };

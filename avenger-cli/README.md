@@ -168,6 +168,8 @@ Frame zero starts at `2026-01-01T00:00:00Z` and runs without input. Change the s
 
 With `--script -`, send one line at a time. A repeat block runs after its closing `end`. The clock stays still while the command waits for input. Send a request after input to receive a reply. With `--json`, each reply is one JSON object per line with a `version` and `kind` (`step`, `report`, `diagnostic`, `video` or `end`). The final `end` has the exit status. An invalid line in a stream prints a diagnostic and playback continues with a final status of 1. A file is checked before playback.
 
+Recordings use [Android Open Source Project cursors](src/interact/cursors/NOTICE) on every platform. The cursor follows the chart tool and scales with the video. Use `--color-scheme light` (the default) for a black cursor with a white outline, or `--color-scheme dark` for a white cursor with a black outline. To read the artwork credits and Apache 2.0 license, run `avenger interact --cursor-license`.
+
 Recording requires a GPU. Use `--video-fps` to change the default 30 samples per second. `--video-scale 2` doubles both video dimensions while preserving the chart's input coordinates. Only the recording shows the cursor, expanding click rings and key labels. End with `wait 700ms` to let them fade. On macOS, MP4 and MOV use native H.264 encoding. Other formats and platforms require ffmpeg. Use `--ffmpeg PATH` to choose an executable, or supply custom output arguments after `--`, for example `--record out.webm -- -c:v libvpx-vp9 -crf 40 -b:v 0`. Both options force ffmpeg. Recording reads the offscreen chart directly and needs no desktop capture permission.
 
 ## Output

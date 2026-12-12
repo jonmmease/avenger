@@ -807,11 +807,11 @@ dependencies = [
  "image",
  "lsp-server",
  "lsp-types",
+ "resvg",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
- "tiny-skia",
  "tokio",
 ]
 
