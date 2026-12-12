@@ -212,7 +212,7 @@ fn operators_read_their_tokens() {
 
 #[test]
 fn statements_read_their_modifiers() {
-    use ast::{CreateStmt, FunctionKind, Scope};
+    use ast::{CreateStmt, FunctionKind};
     let parse = avenger_sql_syntax::parse(
         "CREATE AGGREGATE FUNCTION f(x INT64 NOT AGGREGATE, y FLOAT64) RETURNS FLOAT64 AS (SUM(y) * x)",
     );
@@ -223,7 +223,7 @@ fn statements_read_their_modifiers() {
         panic!("not a CREATE FUNCTION");
     };
     assert_eq!(function.function_kind(), FunctionKind::Aggregate);
-    assert_eq!(function.scope_kind(), Some(Scope::Temp));
+    assert_eq!(function.scope_kind(), None);
     assert!(!function.or_replace());
     let parameters: Vec<_> = function
         .param_list()

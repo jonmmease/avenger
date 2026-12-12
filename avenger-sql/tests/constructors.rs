@@ -4,6 +4,7 @@
 //! a constructor one level down fills the parameter's own constructor, and the errors of a
 //! constant call fail at planning at their argument.
 
+use common::mounted;
 mod common;
 
 use arrow::array::{Array, AsArray};
@@ -43,7 +44,7 @@ async fn encoding_plan(
         "FROM one |> AGGREGATE mark_symbol({channel} => {channel}(one, {place} => {expression}), \
          {others}) AS value"
     );
-    let frame = avenger_sql::sql(&ctx, &query)
+    let frame = mounted::sql(&ctx, &query)
         .await
         .map_err(|error| error.to_string())?;
     match optimized {
@@ -118,7 +119,7 @@ async fn error(place: &str, expression: &str) -> String {
 /// The planning error of `query`.
 async fn query_error(query: &str) -> String {
     let ctx = common::session();
-    let planned = match avenger_sql::sql(&ctx, query).await {
+    let planned = match mounted::sql(&ctx, query).await {
         Ok(frame) => frame.into_optimized_plan().map(|_| ()),
         Err(error) => Err(error),
     };
@@ -377,7 +378,7 @@ async fn one_name_builds_the_message_of_its_place() {
     )
     .await;
     let ctx = common::session();
-    let batches = avenger_sql::sql(&ctx, "FROM one |> SELECT LOG(8, 2) AS value")
+    let batches = mounted::sql(&ctx, "FROM one |> SELECT LOG(8, 2) AS value")
         .await
         .unwrap()
         .collect()
@@ -729,7 +730,7 @@ async fn the_reader_checks_the_parameters_of_a_projection() {
         let query = format!(
             "FROM penguins |> AGGREGATE mark_geo_symbol(longitude => bill_length_mm, latitude => bill_depth_mm, {coord}) AS chart"
         );
-        let result = match avenger_sql::sql(&ctx, &query).await {
+        let result = match mounted::sql(&ctx, &query).await {
             Ok(frame) => frame.collect().await.map(|_| ()),
             Err(error) => Err(error),
         };
@@ -841,7 +842,7 @@ async fn an_axis_is_an_option_of_a_position_and_a_legend_of_another_channel() {
             "x2 has no parameter named `axis`",
         ),
     ] {
-        let error = match avenger_sql::sql(&common::session(), query).await {
+        let error = match mounted::sql(&common::session(), query).await {
             Ok(_) => panic!("`{query}` plans"),
             Err(datafusion::error::DataFusionError::External(error)) => error,
             Err(error) => panic!("{error} is no ScriptError"),
@@ -854,7 +855,8 @@ async fn an_axis_is_an_option_of_a_position_and_a_legend_of_another_channel() {
             diagnostic.message.contains(expected),
             "{query}: {diagnostic:?}"
         );
-        let at = &query[std::ops::Range::<usize>::from(diagnostic.range)];
+        let script = mounted::script(query);
+let at = &script[std::ops::Range::<usize>::from(diagnostic.range)];
         assert!(
             at.starts_with(&format!("{option} =>")),
             "{query}: the error is at the option's argument, not at `{at}`"
@@ -888,7 +890,7 @@ async fn the_options_of_a_mark_are_plan_time_constants() {
         ),
     ] {
         let ctx = common::session();
-        let planned = match avenger_sql::sql(&ctx, query).await {
+        let planned = match mounted::sql(&ctx, query).await {
             Ok(frame) => frame.into_optimized_plan().map(|_| ()),
             Err(error) => Err(error),
         };
@@ -901,7 +903,7 @@ async fn the_options_of_a_mark_are_plan_time_constants() {
 /// them.
 async fn tools(query: &str) -> Vec<avenger_chart::proto::Tool> {
     let ctx = common::session();
-    let plan = avenger_sql::sql(&ctx, query)
+    let plan = mounted::sql(&ctx, query)
         .await
         .unwrap()
         .into_unoptimized_plan();
@@ -1202,7 +1204,7 @@ async fn datum_takes_a_constant_of_a_script_variable() {
 /// The error of reading the charts of `query`.
 async fn reading_error(query: &str) -> String {
     let ctx = common::session();
-    let result = match avenger_sql::sql(&ctx, query).await {
+    let result = match mounted::sql(&ctx, query).await {
         Ok(frame) => frame.collect().await.map(|_| ()),
         Err(error) => Err(error),
     };

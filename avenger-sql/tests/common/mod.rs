@@ -1,5 +1,6 @@
 //! A session with the transforms, the penguins, and the earthquakes, and the charts of a query.
 
+pub mod mounted;
 use std::{io::Cursor, sync::Arc};
 
 use arrow::{
@@ -114,7 +115,7 @@ pub async fn charts(query: &str) -> Vec<Chart> {
 /// The charts of the column `chart` of `query` in the session `ctx`, in the order of its rows.
 #[allow(dead_code)]
 pub async fn charts_in(ctx: &SessionContext, query: &str) -> Vec<Chart> {
-    let batches = avenger_sql::sql(ctx, query)
+    let batches = mounted::sql(ctx, query)
         .await
         .unwrap()
         .collect()

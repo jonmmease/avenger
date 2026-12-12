@@ -339,11 +339,11 @@ async fn a_branch_runs_a_subquery_that_reads_its_rows() {
 
 #[tokio::test]
 async fn the_if_of_a_view_of_another_script_keeps_its_own_choice() {
-    use avenger_sql::{analyze_data, library::Library};
-    let parse = avenger_sql_syntax::parse_data(
-        "CREATE VIEW v AS FROM t |> IF TRUE THEN (|> WHERE x = 1) ELSE (|> WHERE x = 2)",
+    use avenger_sql::library::Library;
+    let parse = avenger_sql_syntax::parse_module(
+        "MODULE views; CREATE PUBLIC VIEW v AS FROM t |> IF TRUE THEN (|> WHERE x = 1) ELSE (|> WHERE x = 2)",
     );
-    let analysis = analyze_data(
+    let analysis = avenger_sql::analyze_module(
         &parse.syntax(),
         &pass::catalog(),
         &Library::new(),
@@ -354,7 +354,7 @@ async fn the_if_of_a_view_of_another_script_keeps_its_own_choice() {
         "{:?}",
         analysis.diagnostics
     );
-    let plan = (analysis.definitions.into_iter())
+    let plan = (analysis.relations.into_iter().map(|(_, d)| d))
         .find_map(|definition| match definition.kind {
             avenger_sql::data::DefinitionKind::View { plan } => plan,
             _ => None,

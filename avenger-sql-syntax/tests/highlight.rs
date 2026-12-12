@@ -2,9 +2,7 @@
 
 mod common;
 
-use avenger_sql_syntax::{
-    highlight, parse, parse_data, parse_module, FunctionRole, Highlight, NameRole,
-};
+use avenger_sql_syntax::{highlight, parse, parse_module, FunctionRole, Highlight, NameRole};
 use common::*;
 
 /// The highlighted ranges of `text`: their text, class and whether they define a name.
@@ -176,7 +174,7 @@ fn a_data_script_defines_tables_and_schemas() {
                 CREATE EXTERNAL TABLE finance.orders (id INT64) OPTIONS (format = 'CSV'); \
                 LOAD DATA INTO TEMP TABLE rates FROM FILES (uris = ['r.csv']); \
                 CREATE VIEW recent AS FROM finance.orders";
-    let classes: Vec<(String, Highlight, bool)> = highlight(&parse_data(text).syntax())
+    let classes: Vec<(String, Highlight, bool)> = highlight(&parse(text).syntax())
         .into_iter()
         .map(|range| {
             (
@@ -215,7 +213,7 @@ fn only_the_options_of_files_hold_formats_and_uris() {
                 CREATE EXTERNAL TABLE e OPTIONS (format = 'JSON', uris = ['a.json', 'b.json'], \
                 description = 'x'); \
                 CREATE EXTERNAL TABLE n OPTIONS (format = NULL, uris = [1]);";
-    let classes: Vec<(String, Highlight)> = highlight(&parse_data(text).syntax())
+    let classes: Vec<(String, Highlight)> = highlight(&parse(text).syntax())
         .into_iter()
         .map(|range| (text[range.range].to_string(), range.highlight))
         .collect();

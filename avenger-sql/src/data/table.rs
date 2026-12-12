@@ -623,8 +623,8 @@ pub fn resolve_uri(base: &Url, path: &str) -> Result<Url, String> {
         }
         UriKind::Url => {
             return Err(format!(
-            "'{path}' is a URL of another scheme than file:, and a data script reads local files"
-        ))
+                "'{path}' is a URL of another scheme than file:, and Avenger reads local files"
+            ))
         }
         UriKind::Absolute => return absolute(path),
         UriKind::Relative | UriKind::AboveRoot => {}

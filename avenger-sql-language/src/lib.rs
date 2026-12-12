@@ -53,7 +53,7 @@ use std::sync::Arc;
 use avenger_sql::{
     analysis::{Analysis, Model, ModuleAnalysis, Options},
     catalog::Catalog,
-    data::{DataAnalysis, Definition},
+    data::Definition,
     library::Library,
 };
 use avenger_sql_syntax::{
@@ -94,10 +94,8 @@ pub struct Document {
 
 /// The analysis of a text by its role.
 enum Analyzed {
-    /// A chart script's analysis, which is much larger than the others.
     Script(Box<Analysis>),
-    Data(DataAnalysis),
-    Module(ModuleAnalysis),
+    Module(Box<ModuleAnalysis>),
 }
 
 // A `Document` crosses threads. It keeps the green tree of its parse, and each request makes the
@@ -295,9 +293,9 @@ impl Document {
 
     /// Parses and analyzes `text`, a file of the role `role`, whose tables come from `catalog`
     /// and whose functions come from `library`. A chart script analyzes with
-    /// [`avenger_sql::analyze`], a data script with [`avenger_sql::analyze_data`], and a module
+    /// [`avenger_sql::analyze`], and a module
     /// with [`avenger_sql::analyze_module`], whose catalog gives the modules that it imports. The
-    /// catalog of a chart script and a data script gives the tables of their files, as
+    /// catalog of a script or module gives the tables of their files, as
     /// [`Catalog::files`].
     pub fn new(
         text: impl Into<String>,
@@ -340,16 +338,6 @@ impl Document {
                     avenger_sql::analyze(&parse.syntax(), catalog.as_ref(), &library, &options);
                 (parse, Analyzed::Script(Box::new(analysis)))
             }
-            Role::Data => {
-                let parse = avenger_sql_syntax::parse_data(&text);
-                let analysis = avenger_sql::analyze_data(
-                    &parse.syntax(),
-                    catalog.as_ref(),
-                    &library,
-                    &options,
-                );
-                (parse, Analyzed::Data(analysis))
-            }
             Role::Module => {
                 let parse = avenger_sql_syntax::parse_module(&text);
                 let analysis = avenger_sql::analyze_module(
@@ -358,7 +346,7 @@ impl Document {
                     &library,
                     &options,
                 );
-                (parse, Analyzed::Module(analysis))
+                (parse, Analyzed::Module(Box::new(analysis)))
             }
         };
         Self {
@@ -402,16 +390,7 @@ impl Document {
     pub fn analysis(&self) -> Option<&Analysis> {
         match &self.analysis {
             Analyzed::Script(analysis) => Some(analysis.as_ref()),
-            Analyzed::Data(_) | Analyzed::Module(_) => None,
-        }
-    }
-
-    /// The analysis of a data script: the tables, views, and schemas that it defines, the reads
-    /// that leave it, and its model. `None` for a text of another role.
-    pub fn data_analysis(&self) -> Option<&DataAnalysis> {
-        match &self.analysis {
-            Analyzed::Data(analysis) => Some(analysis),
-            Analyzed::Script(_) | Analyzed::Module(_) => None,
+            Analyzed::Module(_) => None,
         }
     }
 
@@ -420,17 +399,14 @@ impl Document {
     pub fn module_analysis(&self) -> Option<&ModuleAnalysis> {
         match &self.analysis {
             Analyzed::Module(analysis) => Some(analysis),
-            Analyzed::Script(_) | Analyzed::Data(_) => None,
+            Analyzed::Script(_) => None,
         }
     }
 
-    /// The statements of the text that define a table, a view, or a schema, or load files into a
-    /// table, in the order of the text: a data script's, and a chart script's own tables of
-    /// files. A module has none.
+    /// The file definitions of a script. Module relations carry visibility separately.
     pub(crate) fn definitions(&self) -> &[Definition] {
         match &self.analysis {
             Analyzed::Script(analysis) => &analysis.file_tables,
-            Analyzed::Data(analysis) => &analysis.definitions,
             Analyzed::Module(_) => &[],
         }
     }
@@ -447,7 +423,6 @@ impl Document {
     fn model(&self) -> &Model {
         match &self.analysis {
             Analyzed::Script(analysis) => &analysis.model,
-            Analyzed::Data(analysis) => &analysis.model,
             Analyzed::Module(analysis) => &analysis.model,
         }
     }
@@ -456,7 +431,6 @@ impl Document {
     fn analysis_diagnostics(&self) -> &[avenger_sql::analysis::Diagnostic] {
         match &self.analysis {
             Analyzed::Script(analysis) => &analysis.diagnostics,
-            Analyzed::Data(analysis) => &analysis.diagnostics,
             Analyzed::Module(analysis) => &analysis.diagnostics,
         }
     }

@@ -27,13 +27,12 @@
 //! functions and avenger's onto DataFusion, [`types`] maps GoogleSQL's types to Arrow types, and
 //! [`catalog`] looks up the tables that a script names.
 //!
-//! A project's [`data`] scripts register the tables that its scripts read, with GoogleSQL's
-//! `CREATE EXTERNAL TABLE`, `LOAD DATA`, `CREATE VIEW`, `CREATE TABLE ... AS`, and `CREATE
-//! SCHEMA`. [`analyze_data`] analyzes a data script: what each statement defines, its schema,
-//! and the reads that leave the script. [`data::file_table`] builds the table of a script's
-//! files over a session's object stores, and [`data::lower`] registers the tables, views and
-//! schemas of an analyzed script in a session. [`project`] orders a project's data scripts by the names
-//! that they read from each other, and holds the catalog of the tables that they define.
+//! [`data`] handles file options and providers. Scripts keep their definitions local.
+//! Modules expose public tables and views through imports. [`project`] supplies the
+//! catalog that resolves them.
+
+#[cfg(test)]
+extern crate self as avenger_sql;
 
 pub mod analysis;
 pub mod bake;
@@ -51,10 +50,11 @@ pub const SPEC: &str = include_str!("../SPEC.md");
 
 use datafusion::{common::Result, prelude::SessionContext};
 
-pub use analysis::{analyze, analyze_data, analyze_module};
+pub use analysis::{analyze, analyze_module};
 pub use parts::AnalyzedScript;
 pub use pipeline::{
-    lift, lift_with_modules, lift_with_mounts, sql, sql_with_modules, sql_with_mounts, ScriptError,
+    lift, lift_with_modules, lift_with_mounts, sql, sql_with_modules, sql_with_mounts,
+    sql_with_sources, ScriptError,
 };
 
 /// A new log of the events of the charts of a document, with the columns of

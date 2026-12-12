@@ -76,8 +76,21 @@ pub async fn sql_with_modules(
     text: &str,
     modules: &dyn Fn(&[String]) -> Option<String>,
 ) -> Result<DataFrame> {
+    sql_with_sources(ctx, text, modules, &[]).await
+}
+
+/// Run a script with both SQL module sources and explicit host mounts.
+pub async fn sql_with_sources(
+    ctx: &SessionContext,
+    text: &str,
+    modules: &dyn Fn(&[String]) -> Option<String>,
+    mounts: &[crate::catalog::ModuleMount],
+) -> Result<DataFrame> {
+    crate::catalog::ModuleMount::validate(mounts, modules)?;
     let root = script_tree(text)?;
-    let catalog = script_catalog(ctx, &root, modules).await?;
+    let catalog = script_catalog(ctx, &root, modules)
+        .await?
+        .with_mounts(mounts.to_vec());
     session_analysis(text, &root, &catalog)?
         .dataframe(ctx)
         .await
@@ -137,7 +150,11 @@ async fn script_catalog(
 ) -> Result<SessionCatalog> {
     let references = references(root);
     let imported = imported_modules(&references, modules);
-    let references = references.with_module_tables(&imported);
+    let mut references = crate::catalog::References::default();
+    references.tables.push(crate::catalog::Reference {
+        names: vec!["avenger".into(), "events".into()],
+        range: root.text_range(),
+    });
     Ok((SessionCatalog::load(ctx, &references).await?).with_modules(imported))
 }
 
@@ -190,7 +207,7 @@ pub async fn sql_with_mounts(
     text: &str,
     mounts: &[crate::catalog::ModuleMount],
 ) -> Result<DataFrame> {
-    mounted_analysis(text, mounts)?.dataframe(ctx).await
+    sql_with_sources(ctx, text, &|_| None, mounts).await
 }
 /// Lift the same script without exposing the session's other registrations.
 pub fn lift_with_mounts(text: &str, mounts: &[crate::catalog::ModuleMount]) -> Result<Lifted> {

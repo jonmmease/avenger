@@ -1,6 +1,8 @@
 //! The mark functions of avenger-sql: the binding of their calls at planning, and the
 //! charts of their rows.
 
+#[path = "common/mounted.rs"]
+mod mounted;
 use std::{collections::HashMap, sync::Arc};
 
 use arrow::{
@@ -84,7 +86,7 @@ fn session() -> SessionContext {
 
 /// The batches of `query`.
 async fn run(query: &str) -> datafusion::error::Result<Vec<RecordBatch>> {
-    avenger_sql::sql(&session(), query).await?.collect().await
+    mounted::sql(&session(), query).await?.collect().await
 }
 
 /// The charts of the column `chart` of `query`.
@@ -109,7 +111,7 @@ async fn chart(query: &str) -> Chart {
 
 /// The planning error of `query`.
 async fn error(query: &str) -> String {
-    let result = avenger_sql::sql(&session(), query).await;
+    let result = mounted::sql(&session(), query).await;
     let result = match result {
         Ok(frame) => frame.into_optimized_plan().map(|_| ()),
         Err(error) => Err(error),
@@ -149,7 +151,7 @@ fn floats(table: &RecordBatch, column: &str) -> Vec<f64> {
 async fn a_call_binds_at_planning_and_keeps_its_name() {
     let ctx = session();
     let query = "FROM t |> AGGREGATE mark_symbol(x => a, y => b)";
-    let frame = avenger_sql::sql(&ctx, query).await.unwrap();
+    let frame = mounted::sql(&ctx, query).await.unwrap();
     let name = frame.schema().field(0).name().clone();
     let plan = frame.clone().into_optimized_plan().unwrap();
     let display = plan.display_indent().to_string();

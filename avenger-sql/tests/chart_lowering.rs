@@ -149,23 +149,23 @@ FROM sales";
     let at: Vec<&str> = (error.diagnostics.iter())
         .map(|diagnostic| &text[diagnostic.range][..9])
         .collect();
-    assert_eq!(at, ["CREATE TE", "LOAD DATA"]);
+    assert_eq!(at, ["CREATE EX", "LOAD DATA"]);
     assert!(error.diagnostics[0].message.contains("project"));
     let lifted = avenger_sql::lift(&ctx, text).await.unwrap_err();
     assert!(lifted.to_string().contains("project"), "{lifted}");
 }
 
 #[tokio::test]
-async fn a_table_of_files_without_temp_is_an_error_of_the_parse() {
+async fn a_table_of_files_with_temp_is_an_error_of_the_parse() {
     let ctx = session().await;
-    let text = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
+    let text = "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
 FROM sales";
     let error = avenger_sql::sql(&ctx, text).await.unwrap_err();
     let DataFusionError::External(error) = error else {
         panic!("{error}");
     };
     let error = error.downcast_ref::<ScriptError>().unwrap();
-    // The parse's error names a data script, and the chart has no error that a project runs it.
+    // Reject TEMP before looking for a project.
     assert!(!error.diagnostics.is_empty());
     for diagnostic in &error.diagnostics {
         assert!(
