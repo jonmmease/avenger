@@ -692,6 +692,7 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "prost",
+ "rand_chacha 0.9.0",
  "tokio",
  "uuid",
  "wasm-bindgen-test",
@@ -769,6 +770,7 @@ name = "avenger-cli"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "avenger-app",
  "avenger-chart",
  "avenger-chart-app",
  "avenger-chart-eval",
@@ -793,6 +795,8 @@ dependencies = [
  "avenger-typst-label",
  "avenger-wgpu",
  "base64 0.22.1",
+ "cc",
+ "chrono",
  "clap",
  "crossbeam-channel",
  "datafusion",
@@ -807,6 +811,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "tiny-skia",
  "tokio",
 ]
 
@@ -1274,6 +1279,7 @@ dependencies = [
  "avenger-sql",
  "avenger-sql-syntax",
  "avenger-streaming",
+ "chrono",
  "datafusion",
  "datafusion-proto-common",
  "futures",

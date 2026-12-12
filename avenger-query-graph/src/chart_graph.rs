@@ -781,6 +781,8 @@ enum Every {
 #[derive(Default)]
 struct Held {
     installed: HashMap<usize, Vec<crate::key::NodeKey>>,
+    /// Parameters of the last successful chart run. Reading them never walks statements.
+    last: Option<ParamValues>,
     started: bool,
     log: usize,
     enabled: BTreeSet<usize>,
@@ -1938,7 +1940,7 @@ impl ChartGraph {
             .filter(|index| reached[*index] && !follows[*index])
             .map(|index| (index, columns[index].clone()))
             .collect();
-        let resolved = resolve(&cut, &inputs, &extra).await?;
+        let resolved = resolve(&cut, &inputs, &extra, crate::replay::Part::Charts).await?;
         let bake = Bake {
             nodes: &nodes,
             follows,
@@ -2678,7 +2680,8 @@ impl ChartGraph {
                     ..Inputs::default()
                 };
                 self.bind(Of::Value(position), &inputs.params).await?;
-                let run = graph.run(&inputs).await?;
+                let run =
+                    crate::run::run(graph, &inputs, crate::replay::Part::Value(position)).await?;
                 let schema = graph.inner.plans[0].schema();
                 first_value(&run.batches[0], schema.as_arrow())
             }
@@ -3049,7 +3052,7 @@ impl ChartGraph {
         } else {
             None
         };
-        let run = graph.run(&inputs).await?;
+        let run = crate::run::run(graph, &inputs, crate::replay::Part::Table(index)).await?;
         if let (Some(events), Some(read)) = (&table.new_events, read) {
             events.set_read(read);
         }
@@ -3142,11 +3145,18 @@ impl ChartGraph {
     /// the name of its variable, as one frame at the time of the call, while a plan of the
     /// graph reads the events. Returns whether a table that the plans read changed.
     async fn write_rows(&self, rows: Vec<(String, ScalarValue)>) -> Result<bool> {
-        if rows.is_empty() || !self.reads_events() {
+        if rows.is_empty()
+            || self.events.is_none()
+            || (!self.reads_events() && crate::Replay::of(self.state()).is_none())
+        {
             return Ok(false);
         }
-        let now = (SystemTime::now().duration_since(UNIX_EPOCH))
-            .map_or(0, |since| since.as_micros() as i64);
+        let now = match crate::Replay::of(self.state()) {
+            Some(replay) => replay.time().timestamp_micros(),
+            None => SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_micros() as i64),
+        };
         let mut events = Vec::with_capacity(rows.len());
         for (variable, value) in rows {
             let text = cast(&value.to_array()?, &DataType::Utf8)?;
@@ -3364,6 +3374,69 @@ impl ChartGraph {
                 Some((value.name.clone(), current.clone()))
             })
             .collect()
+    }
+
+    /// Current variable values by script name. A report must not evaluate a volatile
+    /// statement a second time or consume the next run's tick.
+    pub fn current_values(&self) -> BTreeMap<String, ScalarValue> {
+        let held = self.held();
+        let params = scalars(held.last.as_ref().unwrap_or(&self.params));
+        let mut values = BTreeMap::new();
+        for value in self.values.iter().filter(|value| value.option.is_none()) {
+            if let Some(current) = held
+                .values
+                .get(&value.placeholder)
+                .or_else(|| params.get(&value.placeholder))
+                .or(value.first.as_ref())
+            {
+                values.insert(value.name.clone(), current.clone());
+            }
+        }
+        for variable in &self.variables {
+            let current = params.get(&variable.placeholder).unwrap_or(&variable.value);
+            values.insert(variable.name.clone(), current.clone());
+        }
+        values
+    }
+
+    /// The providers of a scheduled table for a query planned after opening this graph.
+    pub fn table_rows(&self, name: &str) -> Option<&TableRows> {
+        self.tables
+            .iter()
+            .find(|table| table.name.eq_ignore_ascii_case(name))
+            .map(|table| &table.rows)
+    }
+
+    fn state(&self) -> &SessionState {
+        match &self.source {
+            Source::Live { state, .. } | Source::Baked { state, .. } => state,
+        }
+    }
+
+    /// Run one read-only plan over the same providers and parameters as the last frame.
+    /// A private store keeps inspection out of the document's cache and running jobs.
+    pub async fn inspect(
+        &self,
+        plan: LogicalPlan,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+    ) -> Result<Vec<RecordBatch>> {
+        let params = self
+            .held()
+            .last
+            .clone()
+            .unwrap_or_else(|| self.params.clone());
+        let inputs = Inputs {
+            params,
+            selections: self.states(clauses),
+            focus: None,
+        };
+        let store = ResultStore::new(StoreConfig {
+            budget: 0,
+            max_result: 0,
+        });
+        let graph = store.compile(self.state(), vec![plan])?;
+        let mut run = graph.run(&inputs).await?;
+        Ok(run.batches.remove(0))
     }
 
     /// What the graph holds of its statements on a schedule: the value of each variable of a
@@ -3666,7 +3739,11 @@ impl ChartGraph {
                     None => self.inputs(clauses, variables).await?,
                 };
                 self.bind(Of::Charts, &inputs.params).await?;
-                graph.run(&inputs).await?.batches
+                let batches = graph.run(&inputs).await?.batches;
+                if !self.values.is_empty() || !self.variables.is_empty() {
+                    self.held().last = Some(inputs.params);
+                }
+                batches
             }
             None => Vec::new(),
         };

@@ -13,6 +13,9 @@ name = "avenger"
 path = "src/main.rs"
 
 [dependencies]
+avenger-app = { path = "../avenger-app" }
+avenger-eventstream = { path = "../avenger-eventstream" }
+chrono = { workspace = true }
 avenger-chart = { path = "../avenger-chart" }
 avenger-fonts = { path = "../avenger-fonts" }
 avenger-chart-app = { path = "../avenger-chart-app", features = ["geo"] }
@@ -64,9 +67,13 @@ avenger-png = { path = "../avenger-png" }
 avenger-wgpu = { path = "../avenger-wgpu" }
 image = { workspace = true, features = ["jpeg"] }
 
+tiny-skia = { workspace = true }
+
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 arrow = { workspace = true }
-avenger-eventstream = { path = "../avenger-eventstream" }
 lsp-server = "0.7"
 lsp-types = "0.95"
 serde_json = { workspace = true }

@@ -23,6 +23,7 @@ mod docs;
 mod files;
 mod fmt;
 mod images;
+mod interact;
 pub mod lsp;
 mod project;
 mod quarto2_engine;
@@ -58,6 +59,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Play a scripted chart interaction offscreen, inspect its state and capture frames.
+    #[command(
+        after_help = "Use --script - to stream one line at a time. Each input advances a virtual clock.
+  move X Y [over 1s], down/up/click/dblclick X Y [BUTTON], leave, scroll X Y NOTCHES [over 1s]
+  key/keydown/keyup KEY, type \"TEXT\", wait 250ms, resize W H
+  show charts/variables/selections/events, show variable/selection NAME, show rows [N]
+  show query SQL, shot PATH.png|svg|pdf, log off|changes|frames, repeat N ... end
+
+A PNG uses logical pixels. --record adds cursor, click and key cues to video only.
+MP4 and MOV use AVFoundation on macOS. Other formats and options after -- use ffmpeg."
+    )]
+    Interact(interact::Options),
     /// Report the errors and warnings of files: of the given files and directories, or of the
     /// project of the current directory.
     Check {
@@ -367,6 +380,9 @@ pub fn main() -> ExitCode {
             }
         };
     }
+    if let Command::Interact(options) = cli.command {
+        return interact::run(options, cli.json);
+    }
     if let Command::Quarto2Engine = cli.command {
         return quarto2_engine_main();
     }
@@ -521,7 +537,11 @@ pub fn main() -> ExitCode {
             dry_run,
             force,
         }),
-        Command::Lsp | Command::View { .. } | Command::Dap { .. } | Command::Quarto2Engine => {
+        Command::Lsp
+        | Command::Interact(_)
+        | Command::View { .. }
+        | Command::Dap { .. }
+        | Command::Quarto2Engine => {
             unreachable!("these run above")
         }
     };

@@ -426,7 +426,7 @@ fn first_rows(
 }
 
 /// The rows `batches` as a JSON array of objects, with their nulls.
-fn json_rows(batches: &[RecordBatch]) -> Result<Vec<u8>, String> {
+pub(crate) fn json_rows(batches: &[RecordBatch]) -> Result<Vec<u8>, String> {
     use datafusion::arrow::json::{writer::JsonArray, WriterBuilder};
     let mut writer = WriterBuilder::new()
         .with_explicit_nulls(true)

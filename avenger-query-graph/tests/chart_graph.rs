@@ -949,6 +949,10 @@ async fn the_run_after_a_tick_takes_the_values_of_the_tick() {
             Between::NoTick | Between::Nothing => {}
         }
         let ran = graph.run(&clauses, &widgets, None).await.unwrap();
+        let current = graph.current_values();
+        assert_eq!(current["w"], ScalarValue::from(w));
+        assert_eq!(current["c"], ScalarValue::from(count));
+        assert_eq!(current["beat"], graph.scheduled_values()["beat"]);
         assert_eq!(calls.load(Ordering::SeqCst), count, "frame {frame}");
         let state = SelectionState::new(Resolution::Intersect, clauses["brush"].clone());
         let params = [("c", ScalarValue::from(count)), ("w", ScalarValue::from(w))];

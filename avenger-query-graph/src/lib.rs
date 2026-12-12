@@ -13,6 +13,7 @@ pub mod proto {
     include!(concat!(env!("OUT_DIR"), "/avenger.graph.v1.rs"));
 }
 mod reads;
+mod replay;
 mod reuse;
 mod run;
 mod scheduled;
@@ -22,5 +23,6 @@ mod store;
 mod task;
 
 pub use graph::{QueryGraph, QueryNode};
+pub use replay::Replay;
 pub use run::{Inputs, Outcome, Output, Run, RunKey};
 pub use store::{ResultStore, SourceOptions, StoreConfig};

@@ -455,3 +455,26 @@ FROM upto(k) |> SELECT x, lagged(x, k) OVER (ORDER BY x) AS y";
     let error = run(3).await.unwrap_err().to_string();
     assert!(error.contains("`n` takes one of 1, 2"), "{error}");
 }
+
+#[tokio::test]
+async fn rand_travels_to_a_baked_session_without_the_hosts_seed() {
+    let session = pass::session();
+    let analysis = pass::analysis("FROM penguins |> LIMIT 2 |> SELECT RAND() AS r");
+    let query = analysis
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await
+        .unwrap();
+    let sent = bake_plan(query.plan.clone(), &Default::default(), &session.state()).unwrap();
+    let sources = tables(&sent);
+    let codec = PlanCodec::new(Hosts::of(session.state().config()), sources.clone());
+    let bytes = codec.encode(&sent).unwrap();
+    let runner = baked_session().unwrap();
+    let codec = PlanCodec::new(Hosts::of(runner.state().config()), sources);
+    let decoded = codec.decode(&bytes, &runner.task_ctx()).unwrap();
+    assert_eq!(decoded, sent);
+    let batches = DataFrame::new(runner.state(), decoded)
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+}

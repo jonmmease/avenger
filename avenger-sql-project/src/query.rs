@@ -148,6 +148,54 @@ impl ChartQuery {
         })
     }
 
+    /// Initial bindings, including constants folded away before graph construction.
+    pub fn initial_values(&self) -> impl Iterator<Item = (&str, &datafusion::scalar::ScalarValue)> {
+        self.query
+            .variables
+            .iter()
+            .map(|v| (v.name.as_str(), &v.value))
+    }
+
+    /// Bind a new query to the frame's values and the live scheduled table providers.
+    /// The event provider already belongs to the loader that planned both queries.
+    pub fn inspection_plan(
+        &self,
+        graph: &avenger_query_graph::chart_graph::ChartGraph,
+        values: &std::collections::BTreeMap<String, datafusion::scalar::ScalarValue>,
+    ) -> Result<LogicalPlan> {
+        use avenger_sql::{
+            analysis::{reads_new_events, replace_held, scheduled_reads, Held, Tick},
+            bake::{bake_plan, Bound},
+        };
+        let bound = self
+            .query
+            .variables
+            .iter()
+            .map(|v| {
+                (
+                    v.id.clone(),
+                    Bound::Value(values.get(&v.name).unwrap_or(&v.value).clone()),
+                )
+            })
+            .collect();
+        let plan = bake_plan(self.query.plan.clone(), &bound, &self.ctx.state())?;
+        let plan = replace_held(&plan, |held| match held {
+            Held::Rows(read) => graph
+                .table_rows(read.name())
+                .map(|table| match read.tick() {
+                    Tick::Now => table.now(),
+                    Tick::Previous => table.previous(),
+                }),
+            Held::NewEvents(_) => None,
+        })?;
+        if !scheduled_reads(&plan).is_empty() || reads_new_events(&plan) {
+            return datafusion::common::plan_err!(
+                "inspection query reads a table unavailable in this frame"
+            );
+        }
+        Ok(plan)
+    }
+
     /// The names of the selections whose states the query reads, so a host reruns it when one of
     /// them changes, and not when another does.
     pub fn reads(&self) -> std::collections::BTreeSet<String> {

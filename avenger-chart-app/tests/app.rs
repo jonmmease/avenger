@@ -832,6 +832,32 @@ async fn a_box_writes_the_clause_of_its_plot_and_grays_the_rows_outside_it() {
     assert_eq!(changes.last().unwrap().selection("brush").unwrap().len(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_throttle_uses_the_hosts_input_times() {
+    let select = Select::interval("brush", IntervalSelect::builder()).throttle(1000);
+    let (mut app, _, changes) = app(scatter(cars(), vec![ToolBuilder::from(select)])).await;
+    let [x, y, w, h] = app.state().plots()[0].rect;
+    let point = |fraction| moved([x + w * fraction, y + h * fraction]);
+    let start = avenger_common::time::Instant::now();
+    app.update_at(&point(0.1), start).await;
+    app.update_at(&mouse(ElementState::Pressed), start).await;
+    app.update_at(&point(0.3), start).await;
+    app.update_at(&point(0.4), start + Duration::from_millis(999))
+        .await;
+    assert_eq!(changes.lock().unwrap().len(), 1);
+    app.refresh_at(start + Duration::from_secs(1)).await;
+    assert_eq!(changes.lock().unwrap().len(), 1);
+    app.update_at(&point(0.5), start + Duration::from_secs(1))
+        .await;
+    assert_eq!(changes.lock().unwrap().len(), 2);
+    app.update_at(
+        &mouse(ElementState::Released),
+        start + Duration::from_secs(1),
+    )
+    .await;
+    assert!(changes.lock().unwrap().last().unwrap().settled);
+}
+
 /// The changes that a drag of ten moves of a box with `throttle` reports.
 async fn drag_reports(throttle: u32) -> Vec<ChartChange> {
     let select = Select::interval("brush", IntervalSelect::builder()).throttle(throttle);

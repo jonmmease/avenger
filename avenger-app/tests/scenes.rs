@@ -658,6 +658,32 @@ async fn a_tool_that_turns_off_handles_its_pending_events_at_once() {
     assert_eq!(app.state().moves, [15.0]);
 }
 
+#[tokio::test]
+async fn the_manual_clock_dispatches_a_debounced_move_only_when_due() {
+    use std::time::Duration;
+    let tool = Records {
+        label: "settles",
+        config: EventStreamConfig {
+            types: vec![SceneGraphEventType::CursorMoved],
+            debounce: Some(DebounceConfig::new(50)),
+            ..Default::default()
+        },
+    };
+    let mut app = AvengerApp::builder(State::default(), Switch, engine())
+        .tool(tool)
+        .build()
+        .await
+        .unwrap();
+    let at = Instant::now() + Duration::from_secs(60);
+    app.update_at(&moved_to([15.0, 5.0]), at).await;
+    app.refresh_at(at + Duration::from_millis(49)).await;
+    assert!(app.state().moves.is_empty());
+    app.refresh_at(at + Duration::from_millis(50)).await;
+    assert_eq!(app.state().moves, [15.0]);
+    app.refresh_at(at + Duration::from_secs(1)).await;
+    assert_eq!(app.state().moves, [15.0]);
+}
+
 /// The build hears the inputs of each window event at the time of the app's clock, after their
 /// handlers and before the scenes that the handlers request rebuild.
 #[tokio::test]

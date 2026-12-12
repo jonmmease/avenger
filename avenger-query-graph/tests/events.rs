@@ -16,7 +16,7 @@ use std::{
 };
 
 use avenger_query_graph::{
-    chart_graph::{ChartGraph, ChartVariable},
+    chart_graph::{ChartGraph, ChartTable, ChartVariable, Period, TableRows},
     Inputs,
 };
 use common::{
@@ -407,6 +407,122 @@ async fn two_charts_of_equal_rests_read_the_tables_of_their_own_fronts() {
         differ += usize::from(rows[0] != rows[1]);
     }
     assert!(differ > 10, "{differ}");
+}
+
+#[tokio::test]
+async fn inspecting_a_held_table_and_the_log_preserves_the_next_run() {
+    let ctx = context();
+    let log = log();
+    let statement = plan("FROM UNNEST([42]) AS amount |> SELECT amount", &log);
+    let held = TableRows::new(Arc::new(statement.schema().as_arrow().clone())).unwrap();
+    let tables = [("totals", held.now())];
+    let graph = charts(
+        &ctx,
+        &store(),
+        &log,
+        vec![
+            plan_over("FROM totals |> SELECT amount", &log, &tables),
+            plan("FROM events |> AGGREGATE COUNT(*) AS n", &log),
+        ],
+    )
+    .with_tables(vec![ChartTable {
+        name: "totals".into(),
+        rows: held,
+        plan: statement,
+        statement: 0,
+        period: Period::Frame,
+        enabled: None,
+        immediate: true,
+        values: 0,
+        new_events: None,
+    }])
+    .unwrap();
+    graph.tick(Duration::ZERO, &none(), &none()).await.unwrap();
+    graph.push(event("click")).await.unwrap();
+    let before = chart_rows(&graph).await;
+    assert_eq!(before, [vec!["42"], vec!["1"]]);
+
+    let query = plan_over(
+        "FROM totals |> CROSS JOIN events |> SELECT amount, type",
+        &log,
+        &[("totals", graph.table_rows("totals").unwrap().now())],
+    );
+    assert_eq!(
+        rows(&graph.inspect(query, &none()).await.unwrap()),
+        ["42|click"]
+    );
+    assert_eq!(chart_rows(&graph).await, before);
+    graph.push(event("move")).await.unwrap();
+    assert_eq!(chart_rows(&graph).await, [vec!["42"], vec!["2"]]);
+}
+
+#[tokio::test]
+async fn the_host_clock_dates_the_chart_the_statement_and_its_set_event() {
+    use avenger_query_graph::{
+        chart_graph::{ChartSchedule, ChartValue},
+        Replay,
+    };
+    use avenger_streaming::EventLog;
+    use datafusion::prelude::SessionContext;
+
+    let time = |second| chrono::DateTime::from_timestamp(second, 0).unwrap();
+    let replay = Replay::new(time(1), 7);
+    let ctx = SessionContext::new_with_config(replay.config());
+    avenger_sql::register(&ctx).unwrap();
+    let log = EventLog::new(avenger_chart::events::schema()).unwrap();
+    let clock = "CAST(date_part('epoch', now()) AS BIGINT)";
+    let chart = common::plan(
+        &ctx,
+        &format!("SELECT {clock} AS now, CAST($beat AS BIGINT) AS beat"),
+    )
+    .await;
+    let statement = common::plan(&ctx, &format!("SELECT {clock} AS beat")).await;
+    let value = ChartValue {
+        name: "beat".into(),
+        placeholder: "beat".into(),
+        plan: statement,
+        schedule: Some(ChartSchedule {
+            statement: 0,
+            period: Period::Frame,
+            enabled: None,
+            immediate: true,
+            first: ScalarValue::from(0_i64),
+            events: true,
+            previous: None,
+            new_events: None,
+        }),
+    };
+    let events = plan("FROM events |> WHERE type = 'set' |> SELECT ts", &log);
+    let graph = charts(&ctx, &store(), &log, vec![chart, events])
+        .with_variables(vec![], vec![value])
+        .unwrap();
+
+    for second in 1..=3 {
+        replay.set_time(time(second));
+        graph
+            .tick(Duration::from_secs(second as u64 - 1), &none(), &none())
+            .await
+            .unwrap();
+        let batches = graph.run(&none(), &none(), None).await.unwrap();
+        assert_eq!(rows(&batches[0]), [format!("{second}|{second}")]);
+        let times = batches[1]
+            .iter()
+            .flat_map(|batch| {
+                batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<datafusion::arrow::array::TimestampMicrosecondArray>()
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .copied()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            times,
+            (1..=second).map(|s| s * 1_000_000).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

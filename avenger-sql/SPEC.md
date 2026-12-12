@@ -762,6 +762,8 @@ IMPORT MODULE fixture.*;
 
 ## Events
 
+Use [`avenger interact`](../avenger-cli/README.md#scripted-interaction) to replay input offscreen, inspect event rows and selections, and record a chart. The command advances the clock of scheduled statements with the script. Its `--seed` option determines the sequence of `RAND()` values.
+
 The built-in table `avenger.events` holds the events of the pointer and of the keyboard on the charts of a script, one row for each event, in their order. A query reduces the events to what a chart needs, such as the latest click, and the chart follows the reader in a window of `avenger view` and in a page:
 
 ```sql

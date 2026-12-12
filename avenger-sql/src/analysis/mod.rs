@@ -1096,7 +1096,7 @@ impl Analysis {
                             avenger_selection_datafusion::bind_selections(bound, &states)?
                         };
                         let bound = bound.with_param_values(param_values(&values))?;
-                        ctx.execute_logical_plan(bound).await?.collect().await?
+                        initial_rows(ctx, bound).await?
                     }
                     false => Vec::new(),
                 };
@@ -1291,6 +1291,26 @@ impl Bound {
     }
 }
 
+/// During replay the first values are evaluated before the graph takes over.
+async fn initial_rows(
+    ctx: &datafusion::prelude::SessionContext,
+    plan: LogicalPlan,
+) -> datafusion::common::Result<Vec<datafusion::arrow::record_batch::RecordBatch>> {
+    let start = ctx
+        .state_ref()
+        .read()
+        .config()
+        .get_extension::<avenger_chart_datafusion::ReplayStart>();
+    if let Some(start) = start {
+        let mut state = ctx.state();
+        state.execution_props_mut().query_execution_start_time = Some(start.0);
+        return datafusion::dataframe::DataFrame::new(state, plan)
+            .collect()
+            .await;
+    }
+    ctx.execute_logical_plan(plan).await?.collect().await
+}
+
 /// The value of the variable whose plan is `plan`, of one row and one column: `before`, the
 /// value that the variable has before a `SET` that does not run, or the value of `plan` with the
 /// values `values` of the variables, in `ctx`, which is null for a plan without a row.
@@ -1306,7 +1326,7 @@ async fn one_value(
         return before.cast_to(ty);
     }
     let bound = plan.clone().with_param_values(param_values(values))?;
-    let batches = ctx.execute_logical_plan(bound).await?.collect().await?;
+    let batches = initial_rows(ctx, bound).await?;
     match batches.iter().find(|batch| batch.num_rows() > 0) {
         Some(batch) => ScalarValue::try_from_array(batch.column(0), 0),
         None => ScalarValue::try_from(ty),
@@ -1322,7 +1342,7 @@ async fn holds(
 ) -> datafusion::common::Result<bool> {
     use datafusion::scalar::ScalarValue;
     let bound = plan.with_param_values(param_values(values))?;
-    let batches = ctx.execute_logical_plan(bound).await?.collect().await?;
+    let batches = initial_rows(ctx, bound).await?;
     let Some(batch) = batches.iter().find(|batch| batch.num_rows() > 0) else {
         return Ok(false);
     };

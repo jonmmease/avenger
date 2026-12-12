@@ -37,7 +37,10 @@ use avenger_sql_project::{
 use avenger_style::{Cascade, ColorScheme, HostInputs, ParseOptions, Sheet, SourceId};
 use avenger_typst_label::{LabelEngine, LabelOptions, LabelWidth, TextStyle};
 use avenger_wgpu::canvas::{Canvas, CanvasConfig, PngCanvas};
-use datafusion::{arrow::array::RecordBatch, common::DataFusionError, dataframe::DataFrame};
+use datafusion::{
+    arrow::array::RecordBatch, common::DataFusionError, dataframe::DataFrame,
+    prelude::SessionContext,
+};
 
 use crate::{
     cells,
@@ -234,9 +237,9 @@ pub async fn run_all(
 /// fetcher reads the path of a file from the image root of the project, the runtime that the chart
 /// apps prepare their charts on, and the warnings of the charts' images.
 pub(crate) struct Renderer {
-    engine: LabelEngine,
-    extra: Option<Sheet>,
-    images: ImageCache,
+    pub(crate) engine: LabelEngine,
+    pub(crate) extra: Option<Sheet>,
+    pub(crate) images: ImageCache,
     runtime: tokio::runtime::Handle,
     warnings: Mutex<BTreeMap<String, String>>,
 }
@@ -871,12 +874,15 @@ pub(crate) async fn load(chart: &str) -> Result<Target, Failure> {
 /// `chart` names a file alone, without a cell and without a line. A window shows every query of
 /// such a file, so a document alone is a target, whose statement is the value of its first cell
 /// that has one.
-pub(crate) async fn load_for_window(chart: &str) -> Result<(Target, bool), Failure> {
+pub(crate) async fn load_for_window(
+    chart: &str,
+    session: SessionContext,
+) -> Result<(Target, bool), Failure> {
     let (path, line) = split_line(chart)?;
     let (path, name) = split_name(path);
     let alone = line.is_none() && name.is_none();
     let file = std::fs::canonicalize(path).map_err(|error| format!("{path}: {error}"))?;
-    let project = Project::open(&file, line.is_some(), None).await?;
+    let project = Project::open_in(&file, line.is_some(), None, session).await?;
     let target = project.aim_with(chart, Pick::First)?.target(project);
     Ok((target, alone))
 }
@@ -907,6 +913,15 @@ impl Project {
         statement: bool,
         text: Option<String>,
     ) -> Result<Project, String> {
+        Self::open_in(file, statement, text, SessionContext::new()).await
+    }
+
+    async fn open_in(
+        file: &Path,
+        statement: bool,
+        text: Option<String>,
+        session: SessionContext,
+    ) -> Result<Project, String> {
         let root = find_root(file).ok_or_else(|| {
             avenger_sql_project::ProjectError::NotInProject(file.into()).to_string()
         })?;
@@ -915,7 +930,7 @@ impl Project {
         let relative = relative(&root, file);
         match files.manifest().role(&relative) {
             Some(role @ (Role::ChartScript | Role::Document)) => {
-                let mut project = Project::load(files, root).await?;
+                let mut project = Project::load(files, root, session).await?;
                 if let (Some(text), Role::Document) = (text, role) {
                     project.analysis.set_document(&relative, Some(text));
                 }
@@ -956,11 +971,15 @@ impl Project {
     pub(crate) async fn open_root(root: &Path) -> Result<Project, String> {
         let files =
             (ProjectFiles::find(root).await).map_err(|e| format!("{}: {e}", root.display()))?;
-        Project::load(files, root.to_path_buf()).await
+        Project::load(files, root.to_path_buf(), SessionContext::new()).await
     }
 
-    async fn load(files: ProjectFiles, root: PathBuf) -> Result<Project, String> {
-        let (analysis, loader, _) = load_files(&files).await?;
+    async fn load(
+        files: ProjectFiles,
+        root: PathBuf,
+        session: SessionContext,
+    ) -> Result<Project, String> {
+        let (analysis, loader, _) = load_files(&files, session).await?;
         let stylesheet = files.load_stylesheet().await.map_err(|e| e.to_string())?;
         Ok(Project {
             loader,
@@ -1211,7 +1230,7 @@ fn value(result: &QueryResult, row: usize, column: usize) -> Value<'_> {
 
 /// The chart of `result` that `pick`, `ROW[.COLUMN]`, names: its row from 1, and its column by
 /// name, or the only column of charts.
-fn pick<'a>(result: &'a QueryResult, pick: &str) -> Result<&'a Chart, String> {
+pub(crate) fn pick<'a>(result: &'a QueryResult, pick: &str) -> Result<&'a Chart, String> {
     let (row, column) = match pick.split_once('.') {
         Some((row, column)) => (row, Some(column)),
         None => (pick, None),
@@ -1245,7 +1264,7 @@ fn pick<'a>(result: &'a QueryResult, pick: &str) -> Result<&'a Chart, String> {
 }
 
 /// The natural size of `chart`, at the sides of `size` that are set.
-fn natural_size(
+pub(crate) fn natural_size(
     chart: &Chart,
     cascade: &Arc<Cascade>,
     options: &Options,
@@ -1561,7 +1580,7 @@ async fn table_scene(
 
 /// The bytes of `scene` drawn in `format`, on the background of the color scheme, or on a
 /// transparent one.
-async fn draw(
+pub(crate) async fn draw(
     scene: &SceneGraph,
     format: Format,
     options: &Options,

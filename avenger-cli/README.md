@@ -9,6 +9,7 @@ avenger check --events     # also list how each read of avenger.events runs
 avenger fmt                # format the project's scripts and modules in place
 avenger fmt --check        # list the files that need formatting, and change none
 avenger lsp                # serve the Language Server Protocol to an editor
+avenger interact charts/revenue.av.sql --script - --json  # drive a live chart over stdin
 avenger render charts/revenue.av.sql -o revenue.png   # draw a chart to PNG, SVG, or PDF
 avenger render charts/revenue.av.sql -o revenue.png --wgpu  # opt into WGPU for PNG
 avenger render reports/overview.av.qmd#fig-sales -o sales.svg --size 640x400 --color-scheme dark
@@ -117,6 +118,57 @@ The window opens at once, in front and with focus, and says that the project loa
 `avenger query <SQL>` runs a query in the project's session, as a chart script of the project runs, with direct access to full paths such as `shop.monthly.totals`, and prints its rows. A query of the command line also reads the tables of `INFORMATION_SCHEMA`, BigQuery's views of the project's definitions, as `avenger query "FROM INFORMATION_SCHEMA.COLUMNS |> WHERE table_name = 'cars'"`, and `avenger-sql/SPEC.md` lists them. `-f FILE` takes a project chart script (`.av.sql`), a cell (`.av.qmd#LABEL` or `.av.qmd#NUMBER`), or a statement at a line (`FILE:LINE`) as in `render`. The rows print as a table by default, or by `--output`: `csv`, `json` (an array of objects), `parquet`, or `arrow` (an Arrow IPC file). `-o FILE` writes them to a file, in the format of its extension unless `--output` names one. Parquet and Arrow go to a file or a pipe, and not to a terminal. `--limit N` keeps the first `N` rows, and `--limit all` every row. Without it, rows that print keep the first 10, and rows that `-o` writes keep every row. A limit that cuts rows off says so on standard error. A chart prints as `<chart>`, except in Parquet and Arrow, which keep its bytes, as `render` reads them. The rows collect before anything prints, so a query that fails prints no rows, and its errors print on standard error, as `check` prints them, at their places in the query: `<query>:LINE:COLUMN` for a query of the command line. `--explain` prints DataFusion's logical and physical plans in place of the rows.
 
 `avenger charts` lists the chart scripts of the project and the cells of its documents, by the names that `render` and `view` take, a cell by its label when it has one, each with the columns of charts of its result. The queries plan and do not run. A query that does not plan lists its error and fails the command.
+
+## Scripted interaction
+
+`avenger interact TARGET --script FILE` plays a chart offscreen. Use the same chart script, `report.qmd#LABEL`, or `FILE:LINE` as for `view`. In a result with several charts, use `--chart ROW[.COLUMN]` to choose the one that receives input. The other charts in its session follow changes to shared selections and variables.
+
+For example, from the repository root, save these lines as `bird.txt`.
+
+```text
+key Space
+show variable phase
+wait 250ms
+show query FROM bird |> SELECT foot, head
+repeat 4
+  key Space
+  wait 900ms
+end
+show query FROM pipes |> ORDER BY edge
+wait 3s
+show variables
+```
+
+```sh
+avenger interact examples/quarto-events/reports/events.av.qmd:826 --script bird.txt --seed 7
+avenger interact examples/quarto-events/reports/events.av.qmd:826 --script bird.txt --seed 7 --record bird.mp4 --video-scale 2
+```
+
+Each line sends input, asks for a report, or controls playback. Blank lines and comments starting with `#` are ignored. Join single-frame inputs with `;` to deliver them together. Quoted text and the SQL after `show query` keep their own punctuation.
+
+| Script line | Effect |
+| --- | --- |
+| `move X Y [over DURATION]`, `leave` | Move immediately or in equal steps, or leave the chart. |
+| `down X Y`, `up X Y`, `click X Y`, `dblclick X Y` | Press or release a button at a point. Optionally add `left`, `right` or `middle`. |
+| `scroll X Y NOTCHES [over DURATION]` | Scroll at a point, optionally spreading the amount over time. |
+| `key KEY`, `keydown KEY`, `keyup KEY` | Tap, hold or release a character or named key such as `Space` or `ArrowLeft`. |
+| `type "Hello"` | Type a quoted string. |
+| `wait 250ms`, `resize 640 400` | Advance time or change the input chart's size. Resizing is unavailable during recording. |
+| `repeat 3` … `end` | Repeat a block. Blocks can nest. |
+| `show charts`, `show rows [N]` | List the charts and their sizes or print up to ten rows of chart data. |
+| `show variables`, `show selections` | List live state. Use `show variable NAME` or `show selection NAME` for one entry. |
+| `show events` | Print captured rows since the last request for events. |
+| `show query FROM avenger.events \|> AGGREGATE COUNT(*) AS n` | Query current values, tables and event history without advancing the clock. |
+| `shot PATH` | Save the current input chart as PNG, SVG or PDF. SVG needs no GPU. |
+| `log off`, `log changes`, `log frames` | Print only requests, also print changes, or print each frame. Set the initial level with `--log`. |
+
+Use `--size 800x500` for a fixed canvas. Measure positions from its top left in logical pixels. A PNG shot always has one pixel per logical pixel. To drag, send `down 120 80`, `move 300 200 over 1s`, and `up 300 200` on successive lines. Add `+shift`, `+ctrl`, `+alt` or `+meta` to a button, wheel or key line. Hold a modifier across several lines with `keydown Shift` and `keyup Shift`.
+
+Frame zero starts at `2026-01-01T00:00:00Z` and runs without input. Change the start with `--start`, the default 120 ticks per second with `--fps`, and the default random seed of 0 with `--seed`. A tap takes two ticks. Durations round up to whole ticks. Reports and screenshots take no ticks.
+
+With `--script -`, send one line at a time. A repeat block runs after its closing `end`. The clock stays still while the command waits for input. Send a request after input to receive a reply. With `--json`, each reply is one JSON object per line with a `version` and `kind` (`step`, `report`, `diagnostic`, `video` or `end`). The final `end` has the exit status. An invalid line in a stream prints a diagnostic and playback continues with a final status of 1. A file is checked before playback.
+
+Recording requires a GPU. Use `--video-fps` to change the default 30 samples per second. `--video-scale 2` doubles both video dimensions while preserving the chart's input coordinates. Only the recording shows the cursor, expanding click rings and key labels. End with `wait 700ms` to let them fade. On macOS, MP4 and MOV use native H.264 encoding. Other formats and platforms require ffmpeg. Use `--ffmpeg PATH` to choose an executable, or supply custom output arguments after `--`, for example `--record out.webm -- -c:v libvpx-vp9 -crf 40 -b:v 0`. Both options force ffmpeg. Recording reads the offscreen chart directly and needs no desktop capture permission.
 
 ## Output
 

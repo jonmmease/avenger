@@ -283,7 +283,7 @@ impl QueryGraph {
 
     /// Run the graph with `inputs`, and return the batches of each plan.
     pub async fn run(&self, inputs: &Inputs) -> Result<Run> {
-        crate::run::run(self, inputs).await
+        crate::run::run(self, inputs, crate::replay::Part::Charts).await
     }
 
     /// The error of each node that stopped preparing its plan or reusing its physical plan, of the

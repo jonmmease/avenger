@@ -411,6 +411,8 @@ pub struct ChartAppState {
     written: Vec<String>,
     /// The variables that widgets set since the last report, in the order of their first writes.
     set: Vec<String>,
+    /// Monotonic time of the current input or wake.
+    pub(crate) now: Instant,
     /// When the app last reported a change, which throttles the reports of a gesture.
     reported: Option<Instant>,
     /// Each lasso with keys, by its area: its paths and the keys that they wrote, so a lasso
@@ -461,6 +463,7 @@ impl ChartAppState {
             focused: None,
             written: Vec::new(),
             set: Vec::new(),
+            now: Instant::now(),
             reported: None,
             lassos: Vec::new(),
             controls: WidgetControls::default(),
@@ -747,7 +750,9 @@ impl ChartAppState {
             && !(self.written.is_empty() && self.set.is_empty());
         if selecting && !change.settled {
             let throttle = self.throttle();
-            if (self.reported).is_some_and(|reported| reported.elapsed() < throttle) {
+            if (self.reported)
+                .is_some_and(|reported| self.now.saturating_duration_since(reported) < throttle)
+            {
                 return;
             }
         }
@@ -772,7 +777,7 @@ impl ChartAppState {
         if let Some(on_change) = &self.on_change {
             on_change(&change);
         }
-        self.reported = Some(Instant::now());
+        self.reported = Some(self.now);
     }
 
     /// The throttle of the reports of the selections written and the variables set since the last

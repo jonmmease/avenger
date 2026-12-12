@@ -1,0 +1,717 @@
+//! Deterministic, offscreen playback of chart input.
+
+mod cursor;
+mod encoder;
+mod host;
+mod input;
+mod report;
+mod script;
+mod video;
+
+use crate::{parse_size, render};
+use avenger_query_graph::Replay;
+use avenger_sql_project::ChartQuery;
+use chrono::{DateTime, Utc};
+use host::Host;
+use report::Snapshot;
+use script::{Line, Log, Report, Step};
+use serde_json::json;
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, Write},
+    path::PathBuf,
+    process::ExitCode,
+    time::Duration,
+};
+
+#[derive(clap::Args)]
+pub(crate) struct Options {
+    /// Chart script, document cell or FILE:LINE.
+    target: String,
+    /// UTF-8 interaction script, or - for a line-oriented stream.
+    #[arg(long)]
+    script: String,
+    /// Logical input size, WxH.
+    #[arg(long)]
+    size: Option<String>,
+    /// Choose the input chart by ROW[.COLUMN].
+    #[arg(long)]
+    chart: Option<String>,
+    /// Virtual frames per second.
+    #[arg(long, default_value_t = 120)]
+    fps: u32,
+    /// Start of frame zero in UTC.
+    #[arg(long, default_value = "2026-01-01T00:00:00Z")]
+    start: String,
+    /// Seed of RAND().
+    #[arg(long, default_value_t = 0)]
+    seed: u64,
+    #[arg(long, value_enum, default_value = "off")]
+    log: Log,
+    #[arg(long,default_value="light",value_parser=["light","dark"])]
+    color_scheme: String,
+    #[arg(long)]
+    style: Option<PathBuf>,
+    #[arg(long = "mode")]
+    modes: Vec<String>,
+    /// Seconds to wait for each chart or its images.
+    #[arg(long, default_value_t = 10.)]
+    timeout: f64,
+    #[command(flatten)]
+    video: Video,
+}
+
+#[derive(clap::Args)]
+struct Video {
+    /// Record the input chart with pointer, click and keyboard cues.
+    #[arg(long)]
+    record: Option<PathBuf>,
+    /// Video samples per virtual second.
+    #[arg(long, default_value_t = 30)]
+    video_fps: u32,
+    /// Pixels per logical pixel in a video. PNG shots always use scale 1.
+    #[arg(long, default_value_t = 1.)]
+    video_scale: f32,
+    /// Use this ffmpeg executable, even for MP4 or MOV on macOS.
+    #[arg(long, requires = "record")]
+    ffmpeg: Option<PathBuf>,
+    /// Output options for ffmpeg, after --.
+    #[arg(last = true, requires = "record", value_name = "FFMPEG_OPTIONS")]
+    arguments: Vec<String>,
+}
+
+pub(crate) fn run(options: Options, json: bool) -> ExitCode {
+    let result: Result<u8, String> = (|| {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let size = parse_size(options.size.as_deref())?;
+        if options.fps == 0 {
+            return Err("--fps must be positive".into());
+        }
+        let timeout =
+            Duration::try_from_secs_f64(options.timeout).map_err(|_| "invalid timeout")?;
+        let start = options
+            .start
+            .parse::<DateTime<Utc>>()
+            .or_else(|_| {
+                DateTime::parse_from_str(&options.start, "%Y-%m-%d %H:%M:%S%.f%#z")
+                    .map(|t| t.to_utc())
+            })
+            .map_err(|_| "invalid start timestamp")?;
+        let render = render::Options {
+            size,
+            scale: 1.,
+            color_scheme: if options.color_scheme == "dark" {
+                avenger_style::ColorScheme::Dark
+            } else {
+                avenger_style::ColorScheme::Light
+            },
+            transparent: false,
+            style: options.style.clone(),
+            modes: options.modes.clone(),
+            chart: options.chart.clone(),
+            rows: 10,
+            timeout,
+            runtime: rt.handle().clone(),
+        };
+        let recording = options.video.record.is_some();
+        if recording {
+            let video = &options.video;
+            if video.video_fps == 0 || video.video_fps > i32::MAX as u32 {
+                return Err("invalid --video-fps".into());
+            }
+            if !video.video_scale.is_finite() || video.video_scale <= 0. {
+                return Err("invalid --video-scale".into());
+            }
+            if !video.native(cfg!(target_os = "macos")) {
+                let exe = video.ffmpeg.clone().unwrap_or_else(|| "ffmpeg".into());
+                let exists = |path: &std::path::Path| {
+                    path.is_file() || (cfg!(windows) && path.with_extension("exe").is_file())
+                };
+                if !exists(&exe)
+                    && !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                        .any(|p| exists(&p.join(&exe)))
+                {
+                    return Err(format!("{} not found. Install ffmpeg or set --ffmpeg PATH. On macOS, plain MP4 and MOV use AVFoundation.",exe.display()));
+                }
+            }
+        }
+        let mut buffer = Vec::new();
+        let stream = options.script == "-";
+        let mut status = 0;
+        if !stream {
+            let source = std::fs::read_to_string(&options.script)
+                .map_err(|e| format!("{}: {e}", options.script))?;
+            for (idx, raw) in source.lines().enumerate() {
+                match script::parse(raw, idx + 1, options.fps, recording) {
+                    Ok(Some(line)) => buffer.push(line),
+                    Ok(None) => {}
+                    Err(e) => {
+                        diagnostic(&options.script, idx + 1, raw, &e, json);
+                        status = 1;
+                    }
+                }
+            }
+            if status != 0 {
+                return Ok(status);
+            }
+        }
+        rt.block_on(play_script(&options, json, start, render, buffer))
+    })();
+    let code = match result {
+        Ok(code) => code,
+        Err(e) => {
+            diagnostic(&options.script, 1, "", &e, json);
+            2
+        }
+    };
+    if json {
+        println!("{}", json!({"version":1,"kind":"end","status":code}));
+    }
+    ExitCode::from(code)
+}
+
+async fn play_script(
+    options: &Options,
+    json: bool,
+    start: DateTime<Utc>,
+    render: render::Options,
+    mut buffer: Vec<Line>,
+) -> Result<u8, String> {
+    let recording = options.video.record.is_some();
+    let stream = options.script == "-";
+    let mut status = 0;
+    let clock = Replay::new(start, options.seed);
+    let host = match Host::open(&options.target, clock, &render).await {
+        Ok(host) => host,
+        Err(e) => {
+            let file = options.target.split(['#', ':']).next().unwrap_or_default();
+            let status = if std::path::Path::new(file).exists() {
+                1
+            } else {
+                2
+            };
+            diagnostic(&options.target, 1, "", &e, json);
+            return Ok(status);
+        }
+    };
+    let mut player = Player {
+        recorder: None,
+        record_error: None,
+        host,
+        start,
+        render,
+        json,
+        options,
+        frame: 0,
+        log: options.log,
+        events: 0,
+        queries: HashMap::new(),
+        previous: Snapshot::default(),
+        seen: 0,
+    };
+    if !stream && !player.check(&buffer).await {
+        return Ok(1);
+    }
+    if recording {
+        player.recorder = Some(
+            video::Recorder::open(
+                &player.host,
+                &options.video,
+                player.render.color_scheme.background_rgba(),
+            )
+            .await?,
+        );
+    }
+    if let Err(e) = player.frame(None, &[], 0, 1, &[]).await {
+        if player.record_error.is_some() {
+            // Reap the child and prefer its error message over a broken pipe.
+            if let Some(recorder) = player.recorder {
+                recorder.finish()?;
+            }
+            return Err(e);
+        }
+        diagnostic(&options.target, 1, "", &e, json);
+        return Ok(1);
+    }
+    if stream {
+        let mut depth = 0usize;
+        // Bound read-ahead when a producer sends a long stream. A dedicated
+        // blocking reader cannot hold a Tokio worker while waiting for input.
+        let (send, mut receive) = tokio::sync::mpsc::channel(1);
+        std::thread::spawn(move || {
+            for item in io::stdin().lock().lines().enumerate() {
+                if send.blocking_send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        while let Some((i, raw)) = receive.recv().await {
+            let raw = raw.map_err(|e| e.to_string())?;
+            let line = match script::parse(&raw, i + 1, options.fps, recording) {
+                Ok(Some(line)) => line,
+                Ok(None) => continue,
+                Err(e) => {
+                    diagnostic("<stdin>", i + 1, &raw, &e, json);
+                    status = 1;
+                    continue;
+                }
+            };
+            match line.step {
+                Step::Repeat(_) => depth += 1,
+                Step::End => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            buffer.push(line);
+            if depth > 0 {
+                continue;
+            }
+            if !player.check(&buffer).await {
+                status = 1;
+            } else if let Err(code) = player.play(&buffer).await {
+                status = code;
+                break;
+            }
+            buffer.clear();
+            player.queries.clear();
+            io::stdout().flush().map_err(|e| e.to_string())?;
+        }
+        if depth != 0 {
+            let line = &buffer[0];
+            diagnostic(
+                "<stdin>",
+                line.number,
+                &line.text,
+                "repeat needs an end",
+                json,
+            );
+            status = 1;
+        }
+    } else if let Err(code) = player.play(&buffer).await {
+        status = code;
+    }
+    if let Some(recorder) = player.recorder {
+        let frames = recorder.count;
+        recorder.finish()?;
+        if let Some(error) = player.record_error {
+            return Err(error);
+        }
+        let duration = frames as f64 / f64::from(options.video.video_fps);
+        let path = options.video.record.as_ref().unwrap();
+        if json {
+            println!(
+                "{}",
+                json!({"version":1,"kind":"video","path":path,"frames":frames,"duration":duration})
+            );
+        } else {
+            println!("wrote {}  {frames} frames  {duration:.3}s", path.display());
+        }
+    }
+    Ok(status)
+}
+
+fn diagnostic(path: &str, line: usize, text: &str, error: &str, as_json: bool) {
+    diagnostic_with_help(path, line, text, error, None, as_json)
+}
+
+fn diagnostic_with_help(
+    path: &str,
+    line: usize,
+    text: &str,
+    error: &str,
+    help: Option<String>,
+    as_json: bool,
+) {
+    use crate::report::{Output, Report, Severity};
+    let path = std::path::Path::new(if path == "-" { "<stdin>" } else { path });
+    let output = Output::new(as_json);
+    let word = error
+        .split('"')
+        .nth(1)
+        .filter(|token| text.contains(token))
+        .or_else(|| error.split('`').nth(1).filter(|token| text.contains(token)))
+        .or_else(|| text.split_whitespace().last())
+        .unwrap_or("");
+    let start = text.rfind(word).unwrap_or(0);
+    let mut report = Report::at(
+        path,
+        text,
+        (start, start + word.len()),
+        Severity::Error,
+        error.into(),
+        "interact",
+    )
+    .with_help(help);
+    if let Some(range) = &mut report.range {
+        range.start.line = line;
+        range.end.line = line;
+    }
+    if as_json {
+        let mut value = output.diagnostic_values(vec![report]).pop().unwrap();
+        value["version"] = json!(1);
+        value["kind"] = json!("diagnostic");
+        println!("{value}");
+    } else {
+        output.write_diagnostics(&mut io::stderr(), vec![report]);
+    }
+}
+
+struct Player<'a> {
+    host: Host,
+    recorder: Option<video::Recorder>,
+    record_error: Option<String>,
+    start: DateTime<Utc>,
+    render: render::Options,
+    json: bool,
+    options: &'a Options,
+    frame: u64,
+    log: Log,
+    events: usize,
+    seen: usize,
+    previous: Snapshot,
+    queries: HashMap<usize, Box<ChartQuery>>,
+}
+
+impl Player<'_> {
+    async fn plan(&mut self, sql: &str) -> Result<Box<ChartQuery>, String> {
+        let target = self.host.session.target_mut();
+        let mut text = target.script_text();
+        let end = target
+            .cell_range()
+            .map_or(text.len(), |r| u32::from(r.end()) as usize)
+            .min(text.len());
+        let statements = crate::statement::queries(&text[..end]);
+        let pos = target
+            .statement
+            .as_ref()
+            .or_else(|| statements.last())
+            .ok_or("the target has no query")?
+            .end;
+        // The input chart defines event fields (e.g. inverted.sky) used by earlier
+        // statements. Keep that definition in scope when planning the inspection.
+        text.truncate(pos);
+        if !text.trim_end().ends_with(';') {
+            text.push_str("\n;");
+        }
+        text.push('\n');
+        text.push_str(sql);
+        let render::Planned::Query(query) =
+            render::plan_text(target, &text, &avenger_sql::analysis::Overrides::new())
+                .await
+                .map_err(host::failure)?;
+        Ok(query)
+    }
+
+    async fn check(&mut self, lines: &[Line]) -> bool {
+        let state = Snapshot::of(&self.host);
+        let mut ok = true;
+        let mut stack = Vec::new();
+        for line in lines {
+            let error = match &line.step {
+                Step::Repeat(_) => {
+                    stack.push(line);
+                    None
+                }
+                Step::End if stack.pop().is_none() => Some("end without a repeat".to_string()),
+                Step::Show(Report::Variables(Some(name)))
+                    if !state.variables.contains_key(name) =>
+                {
+                    Some(format!("no variable `{name}` in the document"))
+                }
+                Step::Show(Report::Selections(Some(name)))
+                    if !state.selections.contains_key(name) =>
+                {
+                    Some(format!("no selection `{name}` in the document"))
+                }
+                Step::Show(Report::Rows(Some(n))) if *n > self.host.cells.len() => {
+                    Some(format!("no chart {n}"))
+                }
+                Step::Show(Report::Query(sql)) => match self.plan(sql).await {
+                    Ok(query) => {
+                        self.queries.insert(line.number, query);
+                        None
+                    }
+                    Err(e) => Some(e),
+                },
+                _ => None,
+            };
+            if let Some(error) = error {
+                let help = match &line.step {
+                    Step::Show(Report::Variables(_)) => Some(format!(
+                        "available variables: {}",
+                        state
+                            .variables
+                            .keys()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                    Step::Show(Report::Selections(_)) => Some(format!(
+                        "available selections: {}",
+                        state
+                            .selections
+                            .keys()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                    Step::Show(Report::Rows(_)) => {
+                        Some("use show charts to list the chart numbers".to_string())
+                    }
+                    _ => None,
+                };
+                diagnostic_with_help(
+                    &self.options.script,
+                    line.number,
+                    &line.text,
+                    &error,
+                    help,
+                    self.json,
+                );
+                ok = false;
+            }
+        }
+        for line in stack {
+            diagnostic(
+                &self.options.script,
+                line.number,
+                &line.text,
+                "repeat needs an end",
+                self.json,
+            );
+            ok = false;
+        }
+        ok
+    }
+
+    async fn play(&mut self, lines: &[Line]) -> Result<(), u8> {
+        let mut i = 0;
+        let mut stack = Vec::new();
+        let mut repeat = Vec::new();
+        while let Some(line) = lines.get(i) {
+            i += 1;
+            let result = match &line.step {
+                Step::Repeat(n) => {
+                    stack.push(i);
+                    repeat.push((1, *n));
+                    continue;
+                }
+                Step::End => {
+                    let (at, total) = repeat.last_mut().expect("validated repeat");
+                    if *at < *total {
+                        *at += 1;
+                        i = *stack.last().unwrap();
+                    } else {
+                        stack.pop();
+                        repeat.pop();
+                    }
+                    continue;
+                }
+                Step::Log(log) => {
+                    self.log = *log;
+                    continue;
+                }
+                Step::Input(inputs, n) => {
+                    let mut result = Ok(());
+                    for index in 0..*n {
+                        result = self.frame(Some(line), inputs, index, *n, &repeat).await;
+                        if result.is_err() {
+                            break;
+                        }
+                    }
+                    result
+                }
+                _ => self.report(line, &repeat).await,
+            };
+            if let Err(e) = result {
+                if self.record_error.is_some() {
+                    return Err(2);
+                }
+                diagnostic(&self.options.script, line.number, &line.text, &e, self.json);
+                return Err(if matches!(line.step, Step::Shot(_)) {
+                    2
+                } else {
+                    1
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn seconds(&self) -> f64 {
+        self.frame as f64 / f64::from(self.options.fps)
+    }
+
+    async fn frame(
+        &mut self,
+        line: Option<&Line>,
+        inputs: &[script::Input],
+        idx: u64,
+        count: u64,
+        repeat: &[(u32, u32)],
+    ) -> Result<(), String> {
+        let time = self.seconds();
+        let elapsed = Duration::try_from_secs_f64(time).map_err(|_| "frame time out of range")?;
+        let delta = chrono::Duration::from_std(elapsed).map_err(|_| "frame time out of range")?;
+        self.host.clock.set_time(
+            self.start
+                .checked_add_signed(delta)
+                .ok_or("frame time out of range")?,
+        );
+        let changed = self.host.tick(elapsed, inputs, idx, count).await?;
+        if let Some(recorder) = &mut self.recorder {
+            if let Err(error) = recorder
+                .tick(&self.host, self.frame, self.options.fps)
+                .await
+            {
+                self.record_error = Some(error.clone());
+                return Err(error);
+            }
+        }
+        let state = Snapshot::of(&self.host);
+        let log = self.host.session.target().loader.events().await;
+        if self.log != Log::Off {
+            let events = report::event_rows(&log.events_after(self.seen).await)?;
+            let diff = state.changes(&self.previous);
+            if self.log == Log::Frames
+                || !events.is_empty()
+                || !changed.is_empty()
+                || !diff.variables.is_empty()
+                || !diff.selections.is_empty()
+            {
+                let start = Line {
+                    number: 0,
+                    text: "start".into(),
+                    step: Step::Input(vec![], 1),
+                };
+                let line = line.unwrap_or(&start);
+                let (variables, vars) = diff.describe(true, None, "variable ")?;
+                let (selections, sels) = diff.describe(false, None, "selection ")?;
+                let mut lines: Vec<_> = events.iter().map(report::event_text).collect();
+                lines.extend(vars);
+                lines.extend(sels);
+                let mut charts = Vec::new();
+                for index in changed {
+                    let rows = self.host.cells[index]
+                        .chart
+                        .tables()
+                        .first()
+                        .map_or(0, |t| t.num_rows());
+                    lines.push(format!("chart {}  {rows} rows", index + 1));
+                    charts.push(json!({"chart":index+1,"rows":rows}));
+                }
+                if self.json {
+                    println!(
+                        "{}",
+                        json!({"version":1,"kind":"step","line":line.number,"repeat":repeat,"text":line.text,"frame":idx+1,"frames":count,"time":time,"events":events,"variables":variables,"selections":selections,"charts":charts})
+                    );
+                } else {
+                    report::print(&report::header(line, time, repeat, idx, count), &lines);
+                }
+            }
+        }
+        self.previous = state;
+        self.seen = log.len();
+        self.frame += 1;
+        Ok(())
+    }
+
+    async fn report(&mut self, line: &Line, repeat: &[(u32, u32)]) -> Result<(), String> {
+        let kind = line.text.split_whitespace().nth(1).unwrap_or_default();
+        let (mut fields, lines) = match &line.step {
+            Step::Show(Report::Charts) => {
+                let mut charts = Vec::new();
+                let mut lines = Vec::new();
+                for (i, cell) in self.host.cells.iter().enumerate() {
+                    let (n, input) = (i + 1, i == self.host.input);
+                    let [w, h] = cell.app.size();
+                    let unit = if cell.unit.is_empty() {
+                        &self.options.target
+                    } else {
+                        &cell.unit
+                    };
+                    lines.push(format!(
+                        "chart {n}  {unit}  {w}x{h}{}",
+                        if input { "  input" } else { "" }
+                    ));
+                    charts.push(json!({"chart":n,"unit":unit,"width":w,"height":h,"input":input}));
+                }
+                (json!({"charts":charts}), lines)
+            }
+            Step::Show(Report::Variables(name) | Report::Selections(name)) => {
+                let vars = matches!(line.step, Step::Show(Report::Variables(_)));
+                let (value, lines) = self.previous.describe(vars, name.as_deref(), "")?;
+                (
+                    if vars {
+                        json!({"variables":value})
+                    } else {
+                        json!({"selections":value})
+                    },
+                    lines,
+                )
+            }
+            Step::Show(Report::Events) => {
+                let log = self.host.session.target().loader.events().await;
+                let events = report::event_rows(&log.events_after(self.events).await)?;
+                self.events = log.len();
+                let lines = events.iter().map(report::event_text).collect();
+                (json!({"events":events}), lines)
+            }
+            Step::Show(Report::Rows(n)) => {
+                let chart = &self.host.cells[n.map_or(self.host.input, |n| n - 1)].chart;
+                report::table(chart.tables().get(..1).unwrap_or_default(), 10)?
+            }
+            Step::Show(Report::Query(_)) => {
+                let graph = self
+                    .host
+                    .session
+                    .graph()
+                    .ok_or("this session has no graph")?;
+                let plan = self.queries[&line.number]
+                    .inspection_plan(graph, &self.previous.variables)
+                    .map_err(|e| e.to_string())?;
+                let rows = graph
+                    .inspect(plan, self.host.session.clauses())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                report::table(&rows, 10)?
+            }
+            Step::Shot(path) => {
+                let path = std::path::Path::new(path);
+                let scene = self.host.scene()?;
+                let bytes = render::draw(
+                    &scene,
+                    render::Format::of(path)?,
+                    &self.render,
+                    &self.host.renderer,
+                )
+                .await?;
+                std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                (
+                    json!({"path":path}),
+                    vec![format!("wrote {}", path.display())],
+                )
+            }
+            _ => unreachable!(),
+        };
+        let time = self.seconds();
+        if self.json {
+            let request = if matches!(line.step, Step::Shot(_)) {
+                "shot"
+            } else {
+                kind
+            };
+            let mut value = json!({"version":1,"kind":"report","line":line.number,"text":line.text,"time":time,"request":request,"repeat":repeat});
+            value
+                .as_object_mut()
+                .unwrap()
+                .append(fields.as_object_mut().unwrap());
+            println!("{value}");
+        } else {
+            report::print(&report::header(line, time, repeat, 0, 1), &lines);
+        }
+        io::stdout().flush().map_err(|e| e.to_string())
+    }
+}

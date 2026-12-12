@@ -17,10 +17,11 @@ pub(crate) struct Opened {
 /// step with the load.
 pub(crate) async fn load_files(
     files: &ProjectFiles,
+    session: SessionContext,
 ) -> Result<(Analysis, Loader, LoadState), String> {
     let mut analysis = Analysis::new(files).await.map_err(|e| e.to_string())?;
     let (loader, state) =
-        (Loader::load(files.clone(), SessionContext::new()).await).map_err(|e| e.to_string())?;
+        (Loader::load(files.clone(), session).await).map_err(|e| e.to_string())?;
     analysis.apply(&state);
     Ok((analysis, loader, state))
 }
@@ -56,7 +57,7 @@ pub(crate) async fn open(path: Option<&Path>) -> Result<Opened, String> {
     })?;
     let files =
         (ProjectFiles::find(&root).await).map_err(|e| format!("{}: {e}", root.display()))?;
-    let (analysis, loader, state) = load_files(&files)
+    let (analysis, loader, state) = load_files(&files, SessionContext::new())
         .await
         .map_err(|e| format!("{}: {e}", root.display()))?;
     Ok(Opened {

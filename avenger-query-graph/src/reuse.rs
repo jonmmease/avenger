@@ -11,10 +11,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use crate::replay::Seed;
 use async_trait::async_trait;
+use avenger_chart_datafusion::random::Random;
 use avenger_streaming::reuse::{
     has_dynamic_filter, Cell, CellFunction, LiveTable, Reusable, Reusing,
 };
+use datafusion::common::config::ConfigOptions;
 use datafusion::{
     arrow::{array::RecordBatch, compute::SortOptions, datatypes::SchemaRef},
     catalog::{Session, TableProvider},
@@ -67,6 +70,7 @@ struct ReuseKey {
 /// A physical plan that a node reuses, with its cells by the ids of their placeholders and its
 /// slots by the positions of the node's inputs.
 struct Reused {
+    random: Option<Arc<ConfigOptions>>,
     key: ReuseKey,
     plan: Arc<Reusable>,
     cells: Vec<(String, Cell)>,
@@ -127,6 +131,7 @@ enum Found {
 /// A run's use of a reused plan. When it drops, after the execution, an error, or the stop of
 /// the run's task, it empties the plan's slots, and then frees the plan for the next run.
 struct Usage {
+    random: Option<Arc<ConfigOptions>>,
     cells: Vec<(String, Cell)>,
     slots: Vec<Slot>,
     using: Reusing,
@@ -135,6 +140,7 @@ struct Usage {
 impl Usage {
     fn of(reused: &Reused, using: Reusing) -> Self {
         Self {
+            random: reused.random.clone(),
             cells: reused.cells.clone(),
             slots: reused.slots.clone(),
             using,
@@ -184,11 +190,12 @@ pub(crate) async fn reused(
     results: &[Option<Arc<Kept>>],
     state: &SessionState,
     small: bool,
+    seed: Option<Seed>,
 ) -> Result<(Arc<dyn ExecutionPlan>, Vec<RecordBatch>)> {
     let entry = &prepared.entry;
     let reuses = &entry.reuses;
     if !entry.reusable || lock(&entry.reuse_fell_back).is_some() {
-        return fresh(prepared.bind()?, results, state).await;
+        return fresh(prepared.bind()?, results, state, seed).await;
     }
     let limits = (entry.limits.iter())
         .map(|id| match prepared.values.get(id) {
@@ -206,21 +213,29 @@ pub(crate) async fn reused(
     };
     let usage = match reuses.take(&key) {
         Found::Free(usage) => usage,
-        Found::Busy => return fresh(prepared.bind()?, results, state).await,
-        Found::Missing => match build(&prepared, results, state, key).await {
+        Found::Busy => return fresh(prepared.bind()?, results, state, seed).await,
+        Found::Missing => match build(&prepared, results, state, key, seed).await {
             Ok(reused) => reuses.keep(reused),
             Err(error) => {
-                let computed = fresh(prepared.bind()?, results, state).await?;
+                let computed = fresh(prepared.bind()?, results, state, seed).await?;
                 fall_back(&prepared, &error);
                 return Ok(computed);
             }
         },
     };
+    // The plan is exclusively checked out here, including its captured random stream.
+    if let (Some(options), Some(seed)) = (&usage.random, seed) {
+        options
+            .extensions
+            .get::<Random>()
+            .expect("seeded plan")
+            .reset(seed);
+    }
     match usage.execute(&prepared.values, results, state).await {
         Ok(batches) => Ok((usage.using.physical().clone(), batches)),
         Err(error) => {
             drop(usage);
-            let computed = fresh(prepared.bind()?, results, state).await?;
+            let computed = fresh(prepared.bind()?, results, state, seed).await?;
             fall_back(&prepared, &error);
             Ok(computed)
         }
@@ -248,6 +263,7 @@ async fn build(
     results: &[Option<Arc<Kept>>],
     state: &SessionState,
     key: ReuseKey,
+    seed: Option<Seed>,
 ) -> Result<Reused> {
     let values = &prepared.values;
     let slots: Vec<Slot> = results.iter().map(|_| Slot::default()).collect();
@@ -375,6 +391,8 @@ async fn build(
             })
         })?
         .data;
+    let seeded = seed.map(|seed| crate::replay::seeded(state, seed));
+    let state = seeded.as_ref().unwrap_or(state);
     let physical = state
         .query_planner()
         .create_physical_plan(&plan, state)
@@ -383,6 +401,7 @@ async fn build(
         return internal_err!("reusable physical plan holds a dynamic filter");
     }
     Ok(Reused {
+        random: seeded.map(|state| state.config_options().clone()),
         key,
         plan: Reusable::new(physical),
         cells,

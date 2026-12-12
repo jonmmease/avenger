@@ -194,6 +194,11 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
         self.streams[stream.0].settle()
     }
 
+    /// Set the host's modifier snapshot without synthesizing key presses.
+    pub fn set_modifiers(&mut self, modifiers: ModifiersState) {
+        self.modifiers = modifiers;
+    }
+
     fn update_modifiers(&mut self, input: &WindowKeyboardInput) {
         match (input.key, input.state) {
             (Key::Named(NamedKey::Shift), ElementState::Pressed) => self.modifiers.shift = true,

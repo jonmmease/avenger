@@ -1,8 +1,16 @@
 //! The math functions.
 
+use std::sync::{Arc, LazyLock};
+
+use avenger_chart_datafusion::random::Random;
 use datafusion::{
+    arrow::{array::Float64Array, datatypes::DataType},
+    common::Result,
     functions::expr_fn as f,
-    logical_expr::{lit, Expr, Operator},
+    logical_expr::{
+        lit, ColumnarValue, Expr, Operator, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
+        Signature, Volatility,
+    },
 };
 
 use super::{error::guard, lit_f64, null_if_any_null, null_when, Call, Function, Ty};
@@ -11,6 +19,34 @@ use super::{error::guard, lit_f64, null_if_any_null, null_when, Call, Function, 
 /// `INT64`, which becomes a `FLOAT64`.
 const FLOATS: &str = "FLOAT64 | NUMERIC | BIGNUMERIC";
 const NUMBERS: &str = "INT64 | NUMERIC | BIGNUMERIC | FLOAT64";
+
+pub(super) static RAND: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+    Arc::new(ScalarUDF::new_from_impl(Rand(Signature::nullary(
+        Volatility::Volatile,
+    ))))
+});
+
+#[derive(Debug, Eq, PartialEq, Hash)]
+struct Rand(Signature);
+
+impl ScalarUDFImpl for Rand {
+    fn name(&self) -> &str {
+        "$rand"
+    }
+    fn signature(&self) -> &Signature {
+        &self.0
+    }
+    fn return_type(&self, _: &[DataType]) -> Result<DataType> {
+        Ok(DataType::Float64)
+    }
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let Some(stream) = args.config_options.extensions.get::<Random>() else {
+            return datafusion::functions::math::random().invoke_with_args(args);
+        };
+        let values = Float64Array::from(stream.values(args.number_rows));
+        Ok(ColumnarValue::Array(Arc::new(values)))
+    }
+}
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
@@ -74,9 +110,9 @@ pub(super) fn functions() -> Vec<Function> {
         Function::scalar(
             "RAND",
             "Returns a number of chance, at least 0 and less than 1, a new one for each row and \
-             for each run.",
+             for each run. In `avenger interact`, `--seed` fixes the sequence for replay.",
         )
-        .form("() -> FLOAT64", |_| Ok(f::random()))
+        .form("() -> FLOAT64", |_| Ok(RAND.call(vec![])))
         .safe(),
         Function::scalar("SQRT", "Returns the square root of a number.")
             .param("x", "The number.")
