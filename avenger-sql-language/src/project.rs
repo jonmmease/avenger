@@ -510,22 +510,37 @@ impl Project {
                     .iter()
                     .copied()
                     .filter(|s| *s <= d.range.start())
-                    .max(),
+                    .max()
+                    .map(|start| {
+                        // Offsets here use the de-indented script. The LSP
+                        // maps them back to the cell's original indentation.
+                        let before =
+                            &file.document.text()[usize::from(start)..usize::from(d.range.start())];
+                        let options: usize = before
+                            .split_inclusive('\n')
+                            .take_while(|line| {
+                                line.trim_start_matches([' ', '\t']).starts_with("#|")
+                            })
+                            .map(str::len)
+                            .sum();
+                        start + Offset::from(options as u32)
+                    }),
                 FileRole::Chart => Some(Offset::from(0)),
             };
             let Some(start) = insert else { continue };
             let prefix = if matches!(file.role, FileRole::Module { .. }) {
-                "
-"
+                "\n"
             } else {
                 ""
             };
+            let statement = format!("IMPORT MODULE {imported};");
+            d.help = Some(match &replacement {
+                Some(path) => format!("Add `{statement}` and use `{path}` here."),
+                None => format!("Add `{statement}` before this query."),
+            });
             let mut edits = vec![TextEdit::new(
                 TextRange::empty(start),
-                format!(
-                    "{prefix}IMPORT MODULE {imported};
-"
-                ),
+                format!("{prefix}{statement}\n"),
             )];
             if let Some(replacement) = replacement {
                 edits.push(TextEdit::new(t.range, replacement));

@@ -676,6 +676,15 @@ fn only_ad_hoc_queries_read_full_paths_without_imports() {
     }
     std::fs::write(root.join("scratch.av.sql"), script).unwrap();
     assert_eq!(text(&root, &["query", "-f", "scratch.av.sql"]).0, 1);
+    let (status, check) = json(&root, &["check", "scratch.av.sql"]);
+    assert_eq!(status, 1, "{check}");
+    let help = check["diagnostics"][0]["help"].as_str().unwrap();
+    let import = help.split('`').nth(1).unwrap();
+    assert_eq!(import, "IMPORT MODULE summaries;");
+    std::fs::write(root.join("scratch.av.sql"), format!("{import}\n{script}")).unwrap();
+    let (status, saved, err) = text(&root, &["query", "-f", "scratch.av.sql"]);
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(saved, out);
     assert_ne!(
         text(&root, &["query", "-f", "modules/summaries.av.sql:6"]).0,
         0

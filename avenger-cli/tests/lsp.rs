@@ -746,6 +746,44 @@ fn the_program_serves_standard_input_and_output() {
 const REPORT: &str = "# Report\n\n```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n1. Weather\n\n    ```{avenger-sql}\n    FROM wet_days |>   SELECT nope\n    ```\n";
 
 #[test]
+fn a_missing_import_follows_the_options_of_the_indented_cell() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let report = uri(&root, "imports.av.qmd");
+    let text = "```{avenger-sql}\nFROM one_row\n```\n\n1. Sales\n\n    ```{avenger-sql}\n    #| label: sales\n    #| echo: false\n    FROM heavy_by_origin\n    ```\n";
+    std::fs::write(root.join("imports.av.qmd"), text).unwrap();
+    client.open(&report, text);
+    client.until("missing import", |c| {
+        c.messages(&report)
+            .iter()
+            .any(|m| m.contains("Table not found: heavy_by_origin"))
+    });
+    let actions = client.request::<CodeActionRequest>(json!({
+        "textDocument": {"uri": report},
+        "range": {"start": position(9, 10), "end": position(9, 10)},
+        "context": {"diagnostics": []}
+    }));
+    let edit = &actions[0]["edit"]["changes"][report.as_str()][0];
+    assert_eq!(
+        edit["range"],
+        json!({"start":position(9,4),"end":position(9,4)}),
+        "{actions}"
+    );
+    let mut fixed = text.to_owned();
+    fixed.insert_str(
+        text.find("FROM heavy").unwrap(),
+        edit["newText"].as_str().unwrap(),
+    );
+    assert!(
+        fixed.contains("    IMPORT MODULE summaries.heavy_by_origin;\n    FROM heavy_by_origin"),
+        "{fixed}"
+    );
+    let document = avenger_sql_project::qmd::Qmd::parse(fixed);
+    assert_eq!(document.cells[1].options.label.as_deref(), Some("sales"));
+    assert!(document.cells[1].option_errors.is_empty());
+}
+
+#[test]
 fn the_cells_of_a_document_answer_at_their_places_in_it() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();

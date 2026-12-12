@@ -132,9 +132,8 @@ enum Command {
         /// The position: lines and columns from 1, columns in characters.
         at: String,
     },
-    /// List the tables and the views that the project's data scripts define, with their kinds
-    /// and their data scripts: a query of `INFORMATION_SCHEMA.TABLES`, whose `avenger query`
-    /// command prints to standard error.
+    /// List public module tables and views with their qualified names and kinds.
+    /// Print the INFORMATION_SCHEMA query to standard error.
     Tables {
         /// A directory of the project. Without it, the current directory.
         #[arg(long)]
@@ -150,12 +149,10 @@ enum Command {
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
-    /// Print the columns and the types of tables of the project: of the tables named, or of
-    /// every table. A query of `INFORMATION_SCHEMA.COLUMNS`, whose `avenger query` command prints
-    /// to standard error.
+    /// Show column names and types for public module tables and views.
+    /// Print the INFORMATION_SCHEMA query to standard error.
     Schema {
-        /// The tables, as a data script names them, such as `cars` or `datasets.cars`. Without
-        /// one, every table.
+        /// Qualified names such as `datasets.cars`. Omit to list all tables and views.
         tables: Vec<String>,
         /// A directory of the project. Without it, the current directory.
         #[arg(long)]
