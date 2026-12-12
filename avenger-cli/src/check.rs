@@ -145,7 +145,7 @@ async fn check_file(
     let mut reports = Vec::new();
     match role {
         Role::Stylesheet => {}
-        Role::DataScript | Role::ChartScript | Role::Module(_) => {
+        Role::ChartScript | Role::Module(_) => {
             let Some(document) = analysis.project().document(path) else {
                 return reports;
             };
@@ -383,7 +383,7 @@ async fn run_chart(
             Ok(_) => return Vec::new(),
             Err(error) => error,
         },
-        Err(ChartError::Unloaded { .. }) => return Vec::new(),
+
         Err(ChartError::Run(error)) => error,
     };
     failure_reports(&error, file)

@@ -25,6 +25,34 @@ struct Key {
 pub struct ModuleTables(Arc<Mutex<HashMap<Key, Arc<dyn TableProvider>>>>);
 
 impl ModuleTables {
+    /// Follows scans through materialized definitions so watches cover the
+    /// sources behind a table without subscribing to every file in a module.
+    pub fn reads(query: &crate::analysis::PlannedQuery, target: &Arc<dyn TableProvider>) -> bool {
+        fn reads(plan: &LogicalPlan, target: &Arc<dyn TableProvider>) -> bool {
+            use datafusion::common::tree_node::TreeNodeRecursion;
+            let mut found = false;
+            let _ = plan.apply_with_subqueries(|node| {
+                if let LogicalPlan::TableScan(scan) = node {
+                    if let Ok(provider) = datafusion::datasource::source_as_provider(&scan.source) {
+                        found = Arc::ptr_eq(&provider, target)
+                            || provider
+                                .downcast_ref::<Materialized>()
+                                .is_some_and(|m| reads(&m.plan, target));
+                    }
+                }
+                Ok(if found {
+                    TreeNodeRecursion::Stop
+                } else {
+                    TreeNodeRecursion::Continue
+                })
+            });
+            found
+        }
+        reads(&query.plan, target)
+            || query.tables.iter().any(|t| reads(&t.plan, target))
+            || query.variables.iter().any(|v| reads(&v.plan, target))
+    }
+
     pub(crate) fn table(
         &self,
         module: &[String],

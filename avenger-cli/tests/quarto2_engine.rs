@@ -83,7 +83,7 @@ fn kinds(response: &Value) -> Vec<(u64, u64, Vec<String>)> {
 
 /// A document as q2 passes it to the engine, with front matter: a table of cell 1 that cells 2
 /// and 4 read, a cell that `eval: false` keeps from running, and a chart sized by its options.
-const TEXT: &str = "---\ntitle: Report\n---\n\n```{avenger-sql}\nCREATE TABLE t AS (FROM heavy_by_origin)\n```\n\n```{avenger-sql}\nFROM t |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n```{avenger-sql}\n#| eval: false\nFROM nope\n```\n\n```{avenger-sql}\n#| fig-width: 3\n#| fig-height: 2\nFROM t |> AGGREGATE mark_line(x => Origin, y => cars) AS chart\n```\n";
+const TEXT: &str = "---\ntitle: Report\n---\n\n```{avenger-sql}\nIMPORT MODULE summaries.*; CREATE TABLE t AS (FROM heavy_by_origin)\n```\n\n```{avenger-sql}\nFROM t |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n```{avenger-sql}\n#| eval: false\nFROM nope\n```\n\n```{avenger-sql}\n#| fig-width: 3\n#| fig-height: 2\nFROM t |> AGGREGATE mark_line(x => Origin, y => cars) AS chart\n```\n";
 
 #[test]
 fn the_cells_of_a_document_draw_their_values_as_one_script() {
@@ -119,12 +119,13 @@ fn a_failing_cell_fails_the_request_unless_its_error_is_its_output() {
     let (_directory, root) = project();
     let document = root.join("report.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nFROM heavy_by_origin |> SELECT nope\n```\n";
+    let text =
+        "```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin |> SELECT nope\n```\n";
     let (status, response) = engine(&request(&document, text));
     assert_eq!(status, 1);
     let error = response["error"].as_str().unwrap();
     assert!(
-        error.contains("report.av.qmd:2:32: error: Unrecognized name: nope"),
+        error.contains("report.av.qmd:2:59: error: Unrecognized name: nope"),
         "{error}"
     );
     // With `error: true`, of the cell or of the request, the error is the cell's output.
@@ -178,7 +179,7 @@ fn a_result_of_rows_draws_as_a_table() {
     let (_directory, root) = project();
     let document = root.join("report.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nFROM heavy_by_origin |> SELECT Origin, cars\n```\n";
+    let text = "```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin |> SELECT Origin, cars\n```\n";
     let (status, response) = engine(&request(&document, text));
     assert_eq!(status, 0, "{response}");
     let svg = response["cells"][0]["outputs"][0]["data"]["image/svg+xml"]
@@ -199,7 +200,7 @@ fn a_document_of_two_color_schemes_draws_each_chart_in_both() {
     let (_directory, root) = project();
     let document = root.join("report.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nFROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n```{avenger-sql}\n#| error: true\nFROM heavy_by_origin |> SELECT nope\n```\n";
+    let text = "```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n```{avenger-sql}\n#| error: true\nFROM heavy_by_origin |> SELECT nope\n```\n";
     let mut both = request(&document, text);
     both["colorSchemes"] = json!(["dark", "light"]);
     let (status, response) = engine(&both);
@@ -250,7 +251,7 @@ fn a_transparent_png_keeps_the_colors_of_its_edges() {
     let (_directory, root) = project();
     let document = root.join("report.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\n#| fig-format: png\nFROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n";
+    let text = "```{avenger-sql}\n#| fig-format: png\nIMPORT MODULE summaries.*; FROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n";
     let mut both = request(&document, text);
     both["colorSchemes"] = json!(["light", "dark"]);
     let (status, response) = engine(&both);
@@ -487,7 +488,7 @@ fn a_chart_with_tools_draws_interactively_from_the_project_s_runtime() {
     std::fs::write(&document, "").unwrap();
     std::fs::write(root.join("styles/main.css"), "@import 'theme.css';").unwrap();
     std::fs::write(root.join("styles/theme.css"), "mark { opacity: 0.5; }").unwrap();
-    let text = "```{avenger-sql}\nIMPORT MODULE avenger.tools.*;\nFROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars, tools => [navigate(), tooltip()]) AS chart\n```\n\n```{avenger-sql}\nFROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n```{avenger-sql}\nFROM UNNEST([STRUCT(1 AS x, 1 AS y)]) |> AGGREGATE mark_image(x => x, y => y, image => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/eL9GtQAAAABJRU5ErkJggg==', tools => [tooltip()]) AS chart\n```\n";
+    let text = "```{avenger-sql}\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE summaries.*; FROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars, tools => [navigate(), tooltip()]) AS chart\n```\n\n```{avenger-sql}\nFROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n```{avenger-sql}\nFROM UNNEST([STRUCT(1 AS x, 1 AS y)]) |> AGGREGATE mark_image(x => x, y => y, image => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/eL9GtQAAAABJRU5ErkJggg==', tools => [tooltip()]) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -692,7 +693,7 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
     std::fs::write(root.join("data/later.svg"), svg).unwrap();
     let document = root.join("linked-cars.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nIMPORT MODULE avenger.tools.*;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Acceleration, fill => IF(brush, value('steelblue'), value('lightgray'))) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Acceleration, fill => IF(brush, value('steelblue'), value('lightgray'))) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
     // Only the filename changes when the brush removes low-horsepower cars.
     let text = format!("{text}\n```{{avenger-sql}}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE MIN(Horsepower) AS hp |> AGGREGATE mark_image(x => 1, y => 1, image => IF(hp < 150, 'first.svg', 'later.svg')) AS chart\n```\n");
     let mut interactive = request(&document, &text);
@@ -759,7 +760,7 @@ fn the_charts_of_a_document_that_only_restyle_share_a_group_without_a_graph() {
     let (_directory, root) = project();
     let document = root.join("restyled.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nIMPORT MODULE avenger.tools.*;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Acceleration, fill => IF(brush, value('steelblue'), value('lightgray'))) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*), tools => [tooltip()]) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Acceleration, fill => IF(brush, value('steelblue'), value('lightgray'))) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*), tools => [tooltip()]) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -796,7 +797,7 @@ fn a_chart_that_names_no_selection_is_of_no_group_after_a_selection_s_declare() 
     let (_directory, root) = project();
     let document = root.join("plain.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nIMPORT MODULE avenger.tools.*;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -845,7 +846,7 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
     let (_directory, root) = project();
     let document = root.join("widgets.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 20;\nDECLARE twice INT64;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.*;\nSET twice = bins * 2;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(&least, Horsepower) AS controls\n```\n";
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 20;\nDECLARE twice INT64;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.*;\nSET twice = bins * 2;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(&least, Horsepower) AS controls\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -919,7 +920,7 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
     let (_directory, root) = project();
     let document = root.join("ids.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nFROM vega_datasets.cars |> AGGREGATE range_slider(&f, Horsepower) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE range_slider(&f, Miles_per_Gallon) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE f |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE range_slider(&f, Horsepower) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE range_slider(&f, Miles_per_Gallon) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE f |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -961,7 +962,7 @@ fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
     let (_directory, root) = project();
     let document = root.join("beside.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nIMPORT MODULE avenger.controls.*;\nFROM vega_datasets.cars |> AGGREGATE hconcat(slider(&bins, domain => [5, 50], step => 5), mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), y => COUNT(*))) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE hconcat(slider(&bins, domain => [5, 50], step => 5), mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), y => COUNT(*))) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -998,7 +999,7 @@ fn a_chart_of_widgets_alone_fills_its_container() {
     let (_directory, root) = project();
     let document = root.join("sizes.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nDECLARE most INT64 DEFAULT 100;\nIMPORT MODULE avenger.controls.*;\nFROM vega_datasets.cars |> AGGREGATE vconcat(slider(&bins, domain => [5, 50], step => 5), slider(&most, domain => [50, 200], step => 10)) AS controls\n```\n\n```{avenger-sql}\n#| fig-width: 3\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50], step => 5, id => 'slider_1') AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nDECLARE most INT64 DEFAULT 100;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE vconcat(slider(&bins, domain => [5, 50], step => 5), slider(&most, domain => [50, 200], step => 10)) AS controls\n```\n\n```{avenger-sql}\n#| fig-width: 3\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50], step => 5, id => 'slider_1') AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -1029,7 +1030,7 @@ fn a_chart_of_widgets_alone_fills_its_container() {
 }
 
 /// A plain chart, without a tool, a widget, or a selection.
-const BARS: &str = "FROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart";
+const BARS: &str = "IMPORT MODULE summaries.*; FROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart";
 
 /// The response to an interactive request of a document with `front` in its front matter and a
 /// cell of [`BARS`] for each of `cells`, the `#|` lines of its options, with `more` added to the
@@ -1039,8 +1040,13 @@ fn filled(front: &str, cells: &[&str], more: Value) -> (Value, tempfile::TempDir
     let document = root.join("filled.av.qmd");
     std::fs::write(&document, "").unwrap();
     let mut text = format!("---\ntitle: Filled\n{front}---\n");
-    for options in cells {
-        text.push_str(&format!("\n```{{avenger-sql}}\n{options}{BARS}\n```\n"));
+    for (index, options) in cells.iter().enumerate() {
+        let bars = if index == 0 {
+            BARS
+        } else {
+            BARS.trim_start_matches("IMPORT MODULE summaries.*; ")
+        };
+        text.push_str(&format!("\n```{{avenger-sql}}\n{options}{bars}\n```\n"));
     }
     let mut interactive = request(&document, &text);
     interactive["interactive"] = json!(true);
@@ -1158,7 +1164,7 @@ fn a_static_document_keeps_its_charts_images_and_loads_no_runtime() {
     let document = root.join("static.av.qmd");
     std::fs::write(&document, "").unwrap();
     let text = format!(
-        "---\n{front}---\n\n```{{avenger-sql}}\nIMPORT MODULE avenger.tools.*;\nFROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars, tools => [navigate()]) AS chart\n```\n\n```{{avenger-sql}}\n{BARS}\n```\n"
+        "---\n{front}---\n\n```{{avenger-sql}}\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE summaries.*; FROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars, tools => [navigate()]) AS chart\n```\n\n```{{avenger-sql}}\n{}\n```\n",BARS.trim_start_matches("IMPORT MODULE summaries.*; ")
     );
     let mut interactive = request(&document, &text);
     interactive["interactive"] = json!(true);
@@ -1185,7 +1191,7 @@ fn widgets_document(defaults: [&str; 5]) -> String {
          DECLARE widest INT64;\n\
          IMPORT MODULE avenger.controls.*;\n\
          SET widest = power.high - power.low;\n\
-         FROM vega_datasets.cars |> AGGREGATE vconcat(\n\
+         IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE vconcat(\n\
            slider(&bins, domain => [5, 50], step => 5, id => 'bins'),\n\
            range_slider(&power, Horsepower, id => 'power'),\n\
            checkboxes(&origins, Origin, id => 'origins'),\n\
@@ -1222,7 +1228,7 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
         DECLARE picked STRING;\n\
         SET picked = (FROM avenger.events |> WHERE type = 'click' AND mark_id = 'bars' \
                       |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.Origin);\n\
-        CREATE TABLE all_cars AS (FROM vega_datasets.cars |> SELECT Origin);\n\
+        IMPORT MODULE vega_datasets; CREATE TABLE all_cars AS (FROM vega_datasets.cars |> SELECT Origin);\n\
         CREATE TABLE chosen AS (FROM all_cars |> WHERE picked IS NULL OR Origin = picked);\n\
         FROM chosen \
         |> AGGREGATE mark_bar(x => Origin, y => COUNT(*), id => 'bars', keys => ['Origin']) AS chart\n\
@@ -1406,7 +1412,7 @@ fn cells_document(cells: &[&str]) -> String {
 #[test]
 fn a_cell_fails_only_for_the_errors_of_its_part() {
     let (_directory, root) = project();
-    let count = "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n";
+    let count = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n";
     // A cell beside a cell with a syntax error inside a statement draws its value.
     let ran = outcomes(
         &root,
@@ -1434,7 +1440,7 @@ fn a_cell_fails_only_for_the_errors_of_its_part() {
 fn a_set_of_the_variable_of_a_widget_of_another_cell_fails_the_cells_that_read_it() {
     let (_directory, root) = project();
     let cells = [
-        "DECLARE least INT64 DEFAULT 100;\nIMPORT MODULE avenger.controls.*;\nFROM vega_datasets.cars |> AGGREGATE slider(&least, Horsepower) AS chart",
+        "DECLARE least INT64 DEFAULT 100;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, Horsepower) AS chart",
         "SET least = 150;\nFROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
         "FROM vega_datasets.cars |> WHERE Horsepower >= least |> AGGREGATE COUNT(*) AS n",
         "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
@@ -1462,7 +1468,7 @@ fn a_cell_draws_beside_a_table_of_files_that_does_not_build() {
     let load = "LOAD DATA OVERWRITE bad (k STRING) FROM FILES \
                 (format = 'CSV', uris = ['pairs.csv'], skip_leading_rows = 1)";
     let cells = [
-        "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
         load,
         "FROM bad |> AGGREGATE COUNT(*) AS n",
     ];

@@ -1,6 +1,6 @@
 //! The manifest `avenger.toml`, which marks a project's root and gives the paths of its roles.
 
-use std::{fmt, ops::Range, sync::Arc};
+use std::{fmt, ops::Range};
 
 use serde::Deserialize;
 use toml::Spanned;
@@ -8,7 +8,7 @@ use toml::Spanned;
 /// The name of the manifest, at the root of a project.
 pub const MANIFEST: &str = "avenger.toml";
 
-/// The suffix of the name of a file of avenger-sql, a data script, a chart script, or a module,
+/// The suffix of the name of a file of avenger-sql, a script or a module,
 /// which the manifest's patterns and its modules root tell apart: `.av.sql`, which keeps `.sql`
 /// for tools that read SQL and tells an editor avenger-sql from other SQL by its name alone.
 pub const SCRIPT_SUFFIX: &str = ".av.sql";
@@ -38,17 +38,12 @@ pub struct ProjectSection {
     pub format: i64,
 }
 
-/// `[data]`: the data root and the data scripts.
+/// `[data]` sets the root for relative file paths.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataSection {
     /// The data root, the directory that the URIs of the project's files are relative to:
     /// `data` by default, and the empty path for the project's root.
     pub root: String,
-    /// The patterns of the data scripts, `data/**/*.av.sql` by default. Their order is not the
-    /// order of execution, which comes from the dependencies of the scripts.
-    pub scripts: Vec<Pattern>,
-    /// The patterns that no data script, stylesheet, or document matches, none by default.
-    pub exclude: Vec<Pattern>,
 }
 
 impl DataSection {
@@ -115,109 +110,6 @@ pub struct ModulesSection {
     pub root: String,
 }
 
-/// A glob pattern of paths relative to the project root, in which `*` and `?` match within a
-/// name, and `**` as a whole name matches any number of directories, none included. A pattern
-/// matches with case, and `*`, `?`, and `**` match no name that starts with `.`.
-#[derive(Clone, Debug)]
-pub struct Pattern {
-    glob: Arc<glob::Pattern>,
-    range: Option<Range<usize>>,
-    line: Option<usize>,
-}
-
-impl Pattern {
-    /// The pattern of `text`, a path relative to the root by the rules of the manifest's paths,
-    /// without its `.` names and its empty names, at `range` and `line` of the manifest.
-    fn new(
-        text: &str,
-        range: Option<Range<usize>>,
-        line: Option<usize>,
-    ) -> Result<Pattern, ManifestError> {
-        let error = |message: String| ManifestError {
-            message,
-            range: range.clone(),
-            line: None,
-        };
-        let path = crate::path::relative(text).ok_or_else(|| {
-            error(format!(
-                "'{text}' is not a pattern of paths relative to the project root"
-            ))
-        })?;
-        if path.is_empty() {
-            return Err(error(format!(
-                "'{text}' is not a pattern of paths: it names no file"
-            )));
-        }
-        let glob = glob::Pattern::new(&path).map_err(|invalid| {
-            error(format!(
-                "'{text}' is not a pattern of paths: {}",
-                invalid.msg
-            ))
-        })?;
-        Ok(Pattern {
-            glob: Arc::new(glob),
-            range,
-            line,
-        })
-    }
-
-    pub fn as_str(&self) -> &str {
-        self.glob.as_str()
-    }
-
-    /// The range of the pattern's string in the manifest, or `None` for a default.
-    pub fn range(&self) -> Option<Range<usize>> {
-        self.range.clone()
-    }
-
-    /// The line of the start of the pattern's range in the manifest, from 1, or `None` for a
-    /// default.
-    pub fn line(&self) -> Option<usize> {
-        self.line
-    }
-
-    /// The directory of the pattern: its names before the first that holds a character of a
-    /// glob, `*`, `?`, or `[`, or that is the last, as `charts` for `charts/**/*.av.sql`, and the
-    /// empty path for a pattern of the root's files, as `*.av.sql`.
-    pub fn directory(&self) -> &str {
-        let pattern = self.as_str();
-        let (mut start, mut end) = (0, 0);
-        for name in pattern.split('/') {
-            if name.contains(['*', '?', '[']) || start + name.len() == pattern.len() {
-                break;
-            }
-            end = start + name.len();
-            start = end + 1;
-        }
-        &pattern[..end]
-    }
-
-    /// Whether the pattern matches the path `path`, relative to the project root.
-    pub fn matches(&self, path: &str) -> bool {
-        let options = glob::MatchOptions {
-            case_sensitive: true,
-            require_literal_separator: true,
-            require_literal_leading_dot: true,
-        };
-        self.glob.matches_with(path, options)
-    }
-}
-
-impl PartialEq for Pattern {
-    /// Patterns are equal when their texts are, wherever the manifest writes them.
-    fn eq(&self, other: &Pattern) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl Eq for Pattern {}
-
-impl fmt::Display for Pattern {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 /// An error of a manifest, at a range of its text when it has one.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub struct ManifestError {
@@ -241,9 +133,7 @@ impl fmt::Display for ManifestError {
 /// with `.`, has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// A `.av.sql` file that a pattern of `[data]` matches, and no pattern of its `exclude`.
-    DataScript,
-    /// A `.av.sql` file outside the modules root that is not a data script.
+    /// A `.av.sql` file outside the modules root.
     ChartScript,
     /// A `.av.sql` file under the modules root, with its module path: `a/b.av.sql` is `a.b`.
     Module(Vec<String>),
@@ -254,7 +144,7 @@ pub enum Role {
     Document,
 }
 
-/// A file under the modules root that also matches a data script pattern.
+/// A path claimed by more than one project role.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("'{path}' is {}", (.sources.iter()).map(ToString::to_string).collect::<Vec<_>>().join(" and "))]
 pub struct RoleConflict {
@@ -269,31 +159,19 @@ pub struct RoleConflict {
 pub enum RoleSource {
     /// The modules root, which holds the file.
     Module(String),
-    /// A data script pattern that matches the file.
-    DataScript(Pattern),
 }
 
 impl fmt::Display for RoleSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RoleSource::Module(root) => write!(f, "a module under the modules root '{root}'"),
-            RoleSource::DataScript(pattern) => write!(f, "a data script by {}", placed(pattern)),
         }
-    }
-}
-
-/// The pattern `pattern` and its place: its line in the manifest, or that it is a default.
-fn placed(pattern: &Pattern) -> String {
-    match pattern.line {
-        Some(line) => format!("the pattern '{pattern}' at {MANIFEST}:{line}"),
-        None => format!("the default pattern '{pattern}'"),
     }
 }
 
 impl Manifest {
     /// The manifest of a project named `name` with the default of every field.
     pub fn new(name: impl Into<String>) -> Manifest {
-        let pattern = |text: &str| Pattern::new(text, None, None).expect("a valid default pattern");
         Manifest {
             project: ProjectSection {
                 name: name.into(),
@@ -301,8 +179,6 @@ impl Manifest {
             },
             data: DataSection {
                 root: "data".into(),
-                scripts: vec![pattern("data/**/*.av.sql")],
-                exclude: Vec::new(),
             },
             style: StyleSection {
                 root: "styles".into(),
@@ -367,39 +243,19 @@ impl Manifest {
         if path.split('/').any(|name| name.starts_with('.')) {
             return Ok(None);
         }
-        let excluded = self.data.exclude.iter().any(|p| p.matches(path));
         if let Some(file) = path.strip_suffix(SCRIPT_SUFFIX) {
             let module = file
                 .strip_prefix(&self.modules.root)
                 .and_then(|rest| rest.strip_prefix('/'));
-            let mut data = self
-                .data
-                .scripts
-                .iter()
-                .filter(|p| !excluded && p.matches(path));
-            return match (module, data.next()) {
-                (None, None) => Ok(Some(Role::ChartScript)),
-                (None, Some(_)) => Ok(Some(Role::DataScript)),
-                (Some(module), None) => Ok(Some(Role::Module(
-                    module.split('/').map(str::to_owned).collect(),
-                ))),
-                (Some(_), Some(first)) => {
-                    let mut sources = vec![
-                        RoleSource::Module(self.modules.root.clone()),
-                        RoleSource::DataScript(first.clone()),
-                    ];
-                    sources.extend(data.cloned().map(RoleSource::DataScript));
-                    Err(RoleConflict {
-                        path: path.into(),
-                        sources,
-                    })
-                }
-            };
+            return Ok(Some(match module {
+                Some(module) => Role::Module(module.split('/').map(str::to_owned).collect()),
+                None => Role::ChartScript,
+            }));
         }
-        if (path.ends_with(".css") && !excluded) || path == self.style.entry() {
+        if path.ends_with(".css") {
             return Ok(Some(Role::Stylesheet));
         }
-        Ok((path.ends_with(DOCUMENT_SUFFIX) && !excluded).then_some(Role::Document))
+        Ok(path.ends_with(DOCUMENT_SUFFIX).then_some(Role::Document))
     }
 }
 
@@ -432,8 +288,6 @@ struct RawProject {
 #[serde(deny_unknown_fields)]
 struct RawData {
     root: Option<Spanned<String>>,
-    scripts: Option<Vec<Spanned<String>>>,
-    exclude: Option<Vec<Spanned<String>>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -477,24 +331,9 @@ impl RawManifest {
                 });
             }
         }
-        let patterns = |patterns: Option<Vec<Spanned<String>>>, default: Vec<Pattern>| {
-            patterns.map_or(Ok(default), |patterns| {
-                (patterns.into_iter())
-                    .map(|p| {
-                        Pattern::new(
-                            p.get_ref(),
-                            Some(p.span()),
-                            Some(line_of(text, p.span().start)),
-                        )
-                    })
-                    .collect()
-            })
-        };
         if let Some(root) = self.data.root {
             manifest.data.root = relative(&root)?;
         }
-        manifest.data.scripts = patterns(self.data.scripts, manifest.data.scripts)?;
-        manifest.data.exclude = patterns(self.data.exclude, manifest.data.exclude)?;
         if let Some(root) = self.style.root {
             manifest.style.root = relative(&root)?;
         }

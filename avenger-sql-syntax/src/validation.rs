@@ -325,6 +325,9 @@ impl Validator {
                 cell += 1;
                 after_others = false;
             }
+            if matches!(statement, ast::Stmt::ImportStmt(_)) {
+                continue;
+            }
             let declare = matches!(statement, ast::Stmt::DeclareStmt(_));
             if declare && after_others {
                 let message = match cells.is_empty() {

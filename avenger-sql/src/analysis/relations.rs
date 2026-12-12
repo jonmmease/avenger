@@ -265,6 +265,45 @@ impl Pass<'_> {
                 candidates.push((rank, i));
             }
         }
+        // Ad hoc queries can name a public relation by its full path. Keep the
+        // import private to this resolution and report errors at the original path.
+        if scope.is_none()
+            && candidates.is_empty()
+            && mounted.is_empty()
+            && self.catalog.allows_qualified_reads()
+        {
+            for split in 1..names.len() {
+                let (module, item) = names.split_at(split);
+                let Some(text) = self.catalog.module(module) else {
+                    continue;
+                };
+                if relation_visibility(&text, item, false) != Some(true) {
+                    continue;
+                }
+                let existing = self
+                    .imports
+                    .iter()
+                    .find(|i| same_path(&i.names, module))
+                    .map(|i| i.key.clone());
+                let key = existing.or_else(|| {
+                    let import = super::script::ScopeImport {
+                        schema: vec![],
+                        scope: Some("#query".into()),
+                        binds: Binds::All,
+                        key: String::new(),
+                        names: module.to_vec(),
+                        public: false,
+                        range: at,
+                    };
+                    self.plan_import(import, &text, None).map(|(key, _)| key)
+                });
+                if let Some(i) = self.relations.iter().position(|r| {
+                    Some(&r.key) == key.as_ref() && r.public && same_path(&r.names, item)
+                }) {
+                    candidates.push((3, i));
+                }
+            }
+        }
         candidates.sort();
         candidates.dedup();
         mounted.sort_by_key(|(priority, _)| *priority);

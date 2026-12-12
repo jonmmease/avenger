@@ -174,7 +174,7 @@ fn a_reserved_word_that_names_an_argument_or_a_call_is_a_name() {
 fn a_data_script_defines_tables_and_schemas() {
     let text = "CREATE SCHEMA finance; \
                 CREATE EXTERNAL TABLE finance.orders (id INT64) OPTIONS (format = 'CSV'); \
-                LOAD DATA INTO rates FROM FILES (uris = ['r.csv']); \
+                LOAD DATA INTO TEMP TABLE rates FROM FILES (uris = ['r.csv']); \
                 CREATE VIEW recent AS FROM finance.orders";
     let classes: Vec<(String, Highlight, bool)> = highlight(&parse_data(text).syntax())
         .into_iter()

@@ -251,7 +251,6 @@ pub(crate) async fn run_target(
 /// The query of the text `text` in the project `opened`, as a chart script at [`QUERY_PATH`],
 /// with access to INFORMATION_SCHEMA.
 pub(crate) async fn definitions_target(mut opened: Opened, text: String) -> Result<Target, String> {
-    let text = qualified_query(&opened.files, text)?;
     let stylesheet = opened
         .files
         .load_stylesheet()
@@ -283,7 +282,6 @@ pub(crate) async fn definitions_target(mut opened: Opened, text: String) -> Resu
         root: opened.root,
         line: None,
         statement: None,
-        data: false,
     })
 }
 
@@ -476,46 +474,4 @@ fn chart_text(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((texts, batches))
-}
-
-/// Only ad-hoc query text may refer to a complete module path without an import.
-fn qualified_query(
-    files: &avenger_sql_project::ProjectFiles,
-    mut text: String,
-) -> Result<String, String> {
-    let refs = avenger_sql::catalog::references(&avenger_sql_syntax::parse(&text).syntax());
-    let mut edits = Vec::new();
-    let mut imports = String::new();
-    for reference in refs.tables {
-        let names = &reference.names;
-        if names.len() < 2 || names[names.len() - 2].eq_ignore_ascii_case("INFORMATION_SCHEMA") {
-            continue;
-        }
-        let matches = (1..names.len())
-            .filter(|len| files.module(&names[..*len]).is_some())
-            .collect::<Vec<_>>();
-        let len = match matches.as_slice() {
-            [n] => *n,
-            [] => continue,
-            _ => return Err(format!("Ambiguous module path {}", names.join("."))),
-        };
-        let alias = format!("__avenger_module_{}", edits.len());
-        let quote = |path: &[String]| {
-            path.iter()
-                .map(|n| format!("`{}`", n.replace('`', "\\`")))
-                .collect::<Vec<_>>()
-                .join(".")
-        };
-        imports.push_str(&format!(
-            "IMPORT MODULE {} AS {alias};\n",
-            quote(&names[..len])
-        ));
-        let range = usize::from(reference.range.start())..usize::from(reference.range.end());
-        edits.push((range, format!("{alias}.{}", quote(&names[len..]))));
-    }
-    edits.sort_by_key(|(range, _)| range.start);
-    for (range, path) in edits.into_iter().rev() {
-        text.replace_range(range, &path)
-    }
-    Ok(imports + &text)
 }

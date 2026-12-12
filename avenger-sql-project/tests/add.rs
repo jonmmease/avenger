@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use avenger_sql::data::{Compression, Format};
 use std::path::{Path, PathBuf};
 
-use avenger_sql_project::add::{self, adding, table_names, Added, DataFile, NEW_SCRIPT};
+use avenger_sql_project::add::{self, adding, Added, DataFile, NEW_SCRIPT};
 use avenger_sql_project::ProjectFiles;
 use avenger_sql_syntax::Role;
 
@@ -58,7 +58,7 @@ fn the_format_of_a_file_comes_from_its_extensions() {
     // reads as a pattern.
     let error = DataFile::of("notes.txt").unwrap_err();
     assert!(
-        error.starts_with("notes.txt has no format that a data script reads"),
+        error.starts_with("notes.txt has no format that Avenger reads"),
         "{error}"
     );
     assert!(error.contains(".csv"), "{error}");
@@ -319,15 +319,14 @@ async fn a_project_without_data_scripts_gets_one_for_added_files() {
 }
 
 #[tokio::test]
-async fn the_names_of_the_tables_come_from_the_graph() {
-    let (_directory, root) = copy();
-    let files = ProjectFiles::find(&root).await.unwrap();
-    let analysis = avenger_sql_project::Analysis::new(&files).await.unwrap();
-    let names = table_names(analysis.project().graph());
-    assert!(
-        names.contains("heavy_by_origin") && names.contains("wet_days"),
-        "{names:?}"
-    );
-    // A table in a schema has a name of two, which the table of an added file never takes.
-    assert!(!names.contains("cars"), "{names:?}");
+async fn adding_to_a_module_avoids_names_of_private_and_public_tables() {
+    let (_dir, root) = copy();
+    let source = root.join("data/heavy.csv");
+    std::fs::write(&source, SALES).unwrap();
+    let result = add_files(&root, Some("modules/summaries.av.sql"), &[source])
+        .await
+        .unwrap();
+    assert_eq!(result.tables, ["heavy_2"]);
+    assert!(result.text.contains("CREATE PUBLIC EXTERNAL TABLE heavy_2"));
+    assert!(avenger_sql_syntax::parse_module(&result.text).ok());
 }

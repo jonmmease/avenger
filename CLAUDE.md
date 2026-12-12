@@ -76,7 +76,7 @@ cd avenger-wgpu && cargo test
 
 ## Avenger SQL project fixtures
 
-For file-based commands, put an `avenger.toml` in the fixture root. An empty manifest is sufficient. Use `.av.sql` for every SQL role and `.av.qmd` for Avenger documents. Under `modules/` the declaration must match the relative path, so `modules/util/units.av.sql` begins with `MODULE util.units;`. Keep data scripts under `data/` by default and write file URIs relative to the data root. See [project layout and migration](avenger-sql-project/README.md#the-layout).
+For file-based commands, put an `avenger.toml` in the fixture root. An empty manifest is sufficient. Use `.av.sql` for every SQL role and `.av.qmd` for Avenger documents. Under `modules/` the declaration must match the relative path, so `modules/util/units.av.sql` begins with `MODULE util.units;`. Put shared tables and views in modules, import them from scripts and write file URIs relative to the data root. See [project layout and migration](avenger-sql-project/README.md#the-layout).
 
 Test project changes against both an on-disk fixture and an embedded project. For interactive Quarto examples, review the [published images](avenger-cli/quarto2/README.md#page-images) before serving the output. Use a project fixture for editor module smoke tests. An unowned file exercises the missing-manifest diagnostic.
 

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use avenger_sql::{
     analysis::{Member, MemberKind},
-    catalog::{same_path, InformationSchema, Table},
+    catalog::{InformationSchema, Table},
     data::{option_literals, partition_keys, Definition, DefinitionKind, Files, Partitions},
     types::{arrow_type, googlesql_name},
 };
@@ -42,28 +42,9 @@ pub fn tables(
     analysis: &Analysis,
     state: &LoadState,
     name: &str,
-    default_schema: &str,
+    _default_schema: &str,
 ) -> InformationSchema {
     let mut rows = Rows::new(name);
-    let data: Vec<String> = (analysis.project().files())
-        .filter(|path| matches!(analysis.project().role(path), Some(FileRole::Data)))
-        .map(str::to_string)
-        .collect();
-    for path in &data {
-        let Some(document) = analysis.project().document(path) else {
-            continue;
-        };
-        let Some(script) = document.data_analysis() else {
-            continue;
-        };
-        let root = document.root();
-        for definition in script.exported() {
-            let Some(statement) = statement(&root, definition.range) else {
-                continue;
-            };
-            rows.definition(path, definition, &statement, state, default_schema);
-        }
-    }
     let modules: Vec<(String, Vec<String>)> = (analysis.project().files())
         .filter_map(|path| match analysis.project().role(path) {
             Some(FileRole::Module { names }) => Some((path.to_string(), names.clone())),
@@ -426,14 +407,7 @@ impl Rows {
             row.extend([query.into(), "YES".into()]);
             self.views.push(row);
         }
-        // The schema that the loader registered, whose types are the session's, or the
-        // analysis's of a table that did not load.
-        let loaded = (state.scripts.iter())
-            .filter(|script| script.path == path)
-            .flat_map(|script| &script.tables)
-            .find(|loaded| same_path(&loaded.names, &definition.names))
-            .map(|loaded| &loaded.schema);
-        let Some(schema) = loaded.or(definition.schema.as_ref()) else {
+        let Some(schema) = definition.schema.as_ref() else {
             return;
         };
         let partitions = partition_columns(definition, state);

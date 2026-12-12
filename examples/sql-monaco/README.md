@@ -1,6 +1,6 @@
 # sql-monaco
 
-An editor of an avenger-sql project in the browser, with Monaco and avenger-sql-web. The page opens the Vega project of avenger-sql-project's tests as a project in memory, and Monaco edits its chart scripts, data scripts, module, and stylesheet. avenger-sql-web answers Monaco's requests from avenger-sql-language: completions in their order, hover, signature help, errors and their quick fixes, go to definition and references across files, rename, formatting, folding, the outline, and semantic highlighting. A change of a data script loads it again, with the scripts downstream of it, and the preview draws the charts of the open chart script, or of the last one that was open, with the project's stylesheet.
+Monaco edits the Vega project in memory. avenger-sql-web supplies diagnostics, completion, hover, navigation, references, rename and formatting. A module edit refreshes the preview.
 
 ## Run
 
@@ -24,7 +24,7 @@ python3 -m http.server 8782 -d examples/sql-monaco/site
 
 Then open `http://localhost:8782/` in a browser with WebGPU. The page loads Monaco from jsDelivr. The `sql-monaco` entry of `.claude/launch.json` serves the same directory.
 
-The Vega fixture uses the default roots. The editor gets the roles of `.av.sql` files from `chartScripts()`, `dataScripts()` and `modules()`. A local image path such as `logos/a.png` resolves to `project/data/logos/a.png` in the served copy. If you change the data root for this example, update `imageBaseUrl` in `site/editor.js` too. The site builder copies the fixture directory, so use only files you intend to serve.
+The Vega fixture uses the default roots. The editor gets the roles of `.av.sql` files from `chartScripts()` and `modules()`. A local image path such as `logos/a.png` resolves to `project/data/logos/a.png` in the served copy. If you change the data root for this example, update `imageBaseUrl` in `site/editor.js` too. The site builder copies the fixture directory, so use only files you intend to serve.
 
 ## Known limitations
 

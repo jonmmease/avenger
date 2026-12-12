@@ -26,7 +26,6 @@ pub async fn run(paths: &[PathBuf], check: bool, output: &Output) -> Result<Stat
     for project in &selection {
         for (path, role) in &project.paths {
             let kind = match role {
-                Role::DataScript => Kind::Text(TextRole::Data),
                 Role::ChartScript => Kind::Text(TextRole::Script),
                 Role::Module(_) => Kind::Text(TextRole::Module),
                 Role::Document => Kind::Document,

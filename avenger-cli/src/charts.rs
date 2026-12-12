@@ -118,9 +118,7 @@ async fn chart_columns(
             .filter(|field| is_chart_field(field))
             .map(|field| field.name().clone())
             .collect()),
-        Err(ChartError::Run(error)) | Err(ChartError::Unloaded { error, .. }) => {
-            Err(first_line(&error.to_string()))
-        }
+        Err(ChartError::Run(error)) => Err(first_line(&error.to_string())),
     }
 }
 

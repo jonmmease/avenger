@@ -3944,7 +3944,7 @@ impl Pass<'_> {
     /// module `parent` for an import of a module, and records the import. The import's key and
     /// the module's description, or `None` when the import closes a cycle or the module does
     /// not parse.
-    fn plan_import(
+    pub(super) fn plan_import(
         &mut self,
         mut import: ScopeImport,
         text: &str,
