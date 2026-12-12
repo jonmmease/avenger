@@ -1032,6 +1032,10 @@ impl super::Pass<'_> {
             ast::Stmt::DeclareStmt(declare) => (declare.names())
                 .filter_map(|name| Some((name.text()?, name.syntax().text_range())))
                 .collect::<Vec<_>>(),
+            ast::Stmt::CreateViewStmt(create) => (create.name_path())
+                .and_then(|path| Some((path.names()?.join("."), path.syntax().text_range())))
+                .into_iter()
+                .collect(),
             ast::Stmt::CreateTableStmt(create) => (create.name_path())
                 .and_then(|path| Some((path.names()?.join("."), path.syntax().text_range())))
                 .into_iter()
@@ -2681,12 +2685,13 @@ fn key_type_test(body: &ast::ComponentBody) -> Option<(String, TextRange)> {
         if !reads {
             continue;
         }
-        if let ast::Stmt::CreateTableStmt(create) = &stmt {
-            if let Some(name) = create
-                .path()
-                .and_then(|p| p.names())
-                .and_then(|n| n.last().cloned())
-            {
+        let path = match &stmt {
+            ast::Stmt::CreateTableStmt(create) => create.name_path(),
+            ast::Stmt::CreateViewStmt(create) => create.name_path(),
+            _ => None,
+        };
+        {
+            if let Some(name) = path.and_then(|p| p.names()).and_then(|n| n.last().cloned()) {
                 event_tables.push(name);
             }
         }

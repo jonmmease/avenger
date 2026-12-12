@@ -155,8 +155,7 @@ enum Resolution {
   RESOLUTION_INTERSECT = 3;
 }
 
-// A temporary table with a schedule, as `CREATE TEMP TABLE ... OPTIONS (every = ...) AS (query)`
-// is. It has no row before the first run of its statement.
+// A live table starts empty. Its statement runs on a timer or on input changes.
 message ScheduledTableFile {
   // The name of the table.
   string name = 1;
@@ -170,8 +169,7 @@ message ScheduledTableFile {
   // The position of the table's statement among the document's statements on a schedule, as
   // `ScheduleFile.statement` is.
   uint32 statement = 4;
-  // The period of the statement in milliseconds. A statement without it runs at each frame that
-  // the host draws.
+  // A fixed period in milliseconds. A frame timer has no millis, every or on_change.
   optional uint64 millis = 5;
   // The number of the values of `ChartGraphFile.values` that stand before the statement: a run
   // computes them, then the statement runs when it is due, and the values after it read the
@@ -189,6 +187,8 @@ message ScheduledTableFile {
   // The position, among `ChartGraphFile.values`, of the plan of the condition of the
   // statement, as `ScheduleFile.enabled` is.
   optional uint32 enabled = 10;
+  // An input change invalidates the rows. The table has no timer.
+  bool on_change = 11;
 }
 
 // The schedule of a value.

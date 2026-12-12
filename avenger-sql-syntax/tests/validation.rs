@@ -48,7 +48,6 @@ fn a_statement_out_of_its_role_has_one_error_that_names_its_place() {
     // scripts. GoogleSQL takes them in a script, so they are unsupported there.
     let data_statements = [
         "CREATE PUBLIC EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv'])",
-        "CREATE PRIVATE VIEW IF NOT EXISTS v AS FROM t",
         "CREATE OR REPLACE SCHEMA s OPTIONS (description = 'x')",
         "LOAD DATA OVERWRITE t FROM FILES (format = 'CSV', uris = ['t.csv'])",
     ];

@@ -110,7 +110,7 @@ fn an_order_with_a_limit_over_every_match_tells_what_keeps_the_matches() {
     // Two reads of a table that holds the order and the limit read the rows of one limit.
     assert_eq!(
         kinds(&format!(
-            "CREATE TEMP TABLE latest AS {presses} |> ORDER BY began DESC |> LIMIT 1;\nFROM latest |> CROSS JOIN (FROM latest |> SELECT n AS again)"
+            "CREATE VIEW latest AS {presses} |> ORDER BY began DESC |> LIMIT 1;\nFROM latest |> CROSS JOIN (FROM latest |> SELECT n AS again)"
         )),
         []
     );
@@ -118,14 +118,14 @@ fn an_order_with_a_limit_over_every_match_tells_what_keeps_the_matches() {
     // `LatestMissed` hazard.
     assert_eq!(
         kinds(&format!(
-            "CREATE TEMP TABLE presses AS {presses};\nFROM presses |> ORDER BY began DESC |> LIMIT 1 |> CROSS JOIN (FROM presses |> ORDER BY began |> LIMIT 1 |> SELECT n AS first)"
+            "CREATE VIEW presses AS {presses};\nFROM presses |> ORDER BY began DESC |> LIMIT 1 |> CROSS JOIN (FROM presses |> ORDER BY began |> LIMIT 1 |> SELECT n AS first)"
         )),
         []
     );
     // One eligible `LIMIT` alongside one non-literal `LIMIT` still reports `LatestMissed` for the
     // non-literal `LIMIT` because the front must retain full history for it.
     let found = hazard(&format!(
-        "DECLARE k INT64 DEFAULT 1;\nCREATE TEMP TABLE presses AS {presses};\nFROM presses |> ORDER BY began DESC |> LIMIT 1 |> CROSS JOIN (FROM presses |> ORDER BY began |> LIMIT k |> SELECT n AS first)"
+        "DECLARE k INT64 DEFAULT 1;\nCREATE VIEW presses AS {presses};\nFROM presses |> ORDER BY began DESC |> LIMIT 1 |> CROSS JOIN (FROM presses |> ORDER BY began |> LIMIT k |> SELECT n AS first)"
     ));
     assert_eq!(found.kind, HazardKind::LatestMissed);
     assert!(
@@ -136,7 +136,7 @@ fn an_order_with_a_limit_over_every_match_tells_what_keeps_the_matches() {
     // none.
     assert_eq!(
         kinds(&format!(
-            "CREATE TEMP TABLE presses AS {presses};\nFROM presses |> ORDER BY began DESC |> LIMIT 1 |> CROSS JOIN (FROM presses |> AGGREGATE COUNT(*) AS presses)"
+            "CREATE VIEW presses AS {presses};\nFROM presses |> ORDER BY began DESC |> LIMIT 1 |> CROSS JOIN (FROM presses |> AGGREGATE COUNT(*) AS presses)"
         )),
         []
     );
@@ -578,14 +578,14 @@ fn latest_hazards_cover_changing_params_subqueries_overflow_and_aliases() {
     // Structurally identical aliased reads share one `Latest`, and different column predicates
     // under different aliases each get their own `Latest` with no `LatestMissed` hazard.
     let aliased_same = format!(
-        "CREATE TEMP TABLE drags AS ({base});\n\
+        "CREATE VIEW drags AS ({base});\n\
          FROM drags AS a |> WHERE a.first > 0 |> ORDER BY a.last DESC |> LIMIT 1 |> SELECT a.last AS al\n\
          |> CROSS JOIN (FROM drags AS b |> WHERE b.first > 0 |> ORDER BY b.last DESC |> LIMIT 1 |> SELECT b.last AS bl)"
     );
     assert_eq!(kinds(&aliased_same), []);
 
     let aliased_diff = format!(
-        "CREATE TEMP TABLE drags AS ({base});\n\
+        "CREATE VIEW drags AS ({base});\n\
          FROM drags AS a |> WHERE a.first > 0 |> ORDER BY a.last DESC |> LIMIT 1 |> SELECT a.last AS al\n\
          |> CROSS JOIN (FROM drags AS b |> WHERE b.last > 0 |> ORDER BY b.last DESC |> LIMIT 1 |> SELECT b.last AS bl)"
     );
@@ -664,13 +664,13 @@ fn latest_hazards_cover_changing_params_subqueries_overflow_and_aliases() {
 
 #[test]
 fn a_shared_temp_table_in_the_rest_over_a_front_does_not_emit_rest_plans_each_frame() {
-    // A temp table with an aggregate (not cheap-inlined) read twice in the rest over a front
+    // A view with an aggregate (not cheap-inlined) read twice in the rest over a front
     // keeps a `Shared` node in the rest, which now resets cleanly across frames.
     let script = "\
-        CREATE TEMP TABLE per_type AS (
+        CREATE VIEW per_type AS (
             FROM events |> AGGREGATE COUNT(*) AS n GROUP BY type
         );
-        CREATE TEMP TABLE ranked AS (
+        CREATE VIEW ranked AS (
             FROM per_type |> AGGREGATE SUM(n) AS total, MAX(n) AS peak
         );
         FROM ranked AS a |> CROSS JOIN (FROM ranked AS b |> SELECT b.total AS total2)

@@ -116,6 +116,7 @@ const STATEMENTS: &[&str] = &[
     "FROM",
     "DECLARE",
     "SET",
+    "CREATE VIEW",
     "CREATE TEMP TABLE",
     "CREATE TEMP FUNCTION",
     "CREATE TEMP COMPONENT",

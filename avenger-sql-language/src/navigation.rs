@@ -404,6 +404,7 @@ fn defining_name(root: &SyntaxNode, range: TextRange) -> bool {
                 matches!(
                     parent.kind(),
                     SyntaxKind::CREATE_TABLE_STMT
+                        | SyntaxKind::CREATE_VIEW_STMT
                         | SyntaxKind::CREATE_FUNCTION_STMT
                         | SyntaxKind::CREATE_COMPONENT_STMT
                 )

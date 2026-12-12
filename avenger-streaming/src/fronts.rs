@@ -1192,7 +1192,7 @@ mod tests {
 
         // Query A: two distinct `Latest` consumers on one front (no full reader).
         let q_a = format!(
-            "CREATE TEMP TABLE drags AS ({drag});\n\
+            "CREATE VIEW drags AS ({drag});\n\
              FROM drags AS a |> WHERE a.steps >= @min_steps |> ORDER BY a.last DESC |> LIMIT 1 |> SELECT a.first AS af, a.last AS al\n\
              |> CROSS JOIN (FROM drags AS b |> ORDER BY b.first ASC |> LIMIT 1 |> SELECT b.first AS bf, b.last AS bl)"
         );

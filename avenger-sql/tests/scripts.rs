@@ -95,14 +95,21 @@ async fn one_row_is_a_table_of_one_row_that_a_table_of_its_name_replaces() {
 }
 
 #[tokio::test]
-async fn temporary_tables_are_views_of_their_queries() {
+async fn tables_and_views_share_a_namespace() {
     let text =
         table("CREATE TEMP TABLE w (a INT64, b STRING); FROM w |> AGGREGATE COUNT(*) AS n").await;
     assert_eq!(values(&text), ["0"]);
-    let text = table("CREATE TEMP TABLE w AS (FROM t); CREATE OR REPLACE TEMP TABLE w AS (FROM t |> SELECT 9 AS y); FROM w |> AGGREGATE SUM(y) AS s").await;
+    let text=table("CREATE VIEW w AS (FROM t); CREATE VIEW v AS (FROM w |> SELECT 9 AS y); FROM v |> AGGREGATE SUM(y) AS s").await;
     assert_eq!(values(&text), ["27"]);
-    let text = table("CREATE TEMP TABLE w AS (FROM t |> SELECT 1 AS y); CREATE TEMP TABLE IF NOT EXISTS w AS (FROM t |> SELECT 9 AS y); FROM w |> AGGREGATE SUM(y) AS s").await;
-    assert_eq!(values(&text), ["3"]);
+    for left in ["TEMP TABLE", "VIEW"] {
+        for right in ["TEMP TABLE", "VIEW"] {
+            assert!(error(&format!(
+                "CREATE {left} w AS (FROM t); CREATE {right} w AS (FROM t)"
+            ))
+            .contains("already exists"));
+        }
+        assert!(error(&format!("CREATE OR REPLACE {left} w AS (FROM t)")).contains("OR REPLACE"));
+    }
     let text = table("CREATE TEMP TABLE w (k INT64) AS (FROM t |> SELECT CAST(x AS FLOAT64) AS f); FROM w |> AGGREGATE SUM(k) AS s").await;
     assert_eq!(values(&text), ["6"]);
     // A temporary table hides a table of the catalog.
@@ -1990,4 +1997,16 @@ FROM one_row |> SELECT a, b, c";
         .to_string();
     // A `DEFAULT` is computed once, from the values of the script, and a `SET` follows `a`.
     assert!(rows.contains("| 5 | 2 | 15 |"), "{rows}");
+}
+
+#[tokio::test]
+async fn held_tables_capture_statement_inputs_and_share_volatile_rows() {
+    let text=table("DECLARE n INT64 DEFAULT 1; SET n = 3; CREATE TEMP TABLE a AS (FROM one_row |> SELECT n AS x, RAND() AS r); SET n = 8; CREATE TEMP TABLE b AS (FROM a |> SELECT x, r); FROM a JOIN b ON a.r = b.r |> SELECT a.x+n AS answer").await;
+    assert_eq!(values(&text), ["11"]);
+}
+
+#[tokio::test]
+async fn a_held_value_table_preserves_struct_fields() {
+    let text=table("CREATE TEMP TABLE words AS (FROM UNNEST([STRUCT(7 AS level, TRUE AS shown)]) |> WHERE shown); FROM words |> SELECT level").await;
+    assert_eq!(values(&text), ["7"]);
 }

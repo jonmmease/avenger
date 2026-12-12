@@ -307,14 +307,10 @@ pub enum StatementPlan {
         /// open computes it again when a value that it reads changes.
         default: bool,
     },
-    /// A temporary table with a schedule, a `CREATE TEMP TABLE` with `OPTIONS (every = ...)`:
-    /// the plan of its query, which a host that keeps the script open runs at each tick, and
-    /// whose rows the table holds until the next. The plans of the script read the rows of the
-    /// table through [`ScheduledRows`], by its name: the rows that it holds, and the rows that
-    /// it held when the latest tick began, which its own plan reads.
+    /// A table holds the rows from one evaluation until its inputs change or its timer fires.
     Table {
         name: String,
-        /// The columns of the table, of its column list.
+        /// The declared or inferred columns of the table.
         schema: datafusion::arrow::datatypes::SchemaRef,
         plan: LogicalPlan,
         every: Every,
@@ -324,7 +320,7 @@ pub enum StatementPlan {
         /// The plan of the condition `enabled` of the schedule, as that of a `SET` is.
         enabled: Option<LogicalPlan>,
     },
-    /// A statement that defines a name for the statements after it: a temporary table, a
+    /// A statement that defines a name for the statements after it: a view, a
     /// temporary function, or an import, which the pass inlines, or a table of files, which
     /// [`Analysis::file_tables`] holds.
     Definition,
@@ -352,7 +348,7 @@ impl StatementPlan {
         };
         let every = every.and_then(|every| match every {
             Every::Plan(plan) => Some(plan),
-            Every::Millis(_) | Every::Frame => None,
+            Every::Millis(_) | Every::Frame | Every::OnChange => None,
         });
         plan.into_iter().chain(every).chain(enabled)
     }
@@ -518,15 +514,38 @@ impl Analysis {
         overrides: &Overrides,
     ) -> datafusion::common::Result<PlannedQuery> {
         let part = self.part(at);
-        let before = (self.statements[..at].iter().enumerate())
-            .filter(|(index, statement)| match &statement.plan {
-                StatementPlan::Variable { name, .. } => part.variables.contains(name),
-                StatementPlan::Table { .. } => part.statements.contains(index),
-                _ => false,
+        let scheduled = self.scheduled(&part.statements);
+        let mut needed = part.statements.clone();
+        for (plans, before) in &scheduled {
+            needed.extend(before);
+            needed.extend(plans.clone());
+        }
+        let indices: Vec<_> = needed
+            .into_iter()
+            .filter(|&i| {
+                matches!(
+                    self.statements[i].plan,
+                    StatementPlan::Variable { .. } | StatementPlan::Table { .. }
+                )
             })
-            .map(|(_, statement)| statement);
-        let bound = self.bind(before, tables, ctx, overrides).await?;
-        let (variables, held) = Bound::split(bound);
+            .collect();
+        let bound = self
+            .bind(
+                indices.iter().map(|&i| &self.statements[i]),
+                tables,
+                ctx,
+                overrides,
+            )
+            .await?;
+        let schedules = Self::schedules(&scheduled, &indices, &bound);
+        let (variables, held) = Bound::split(
+            indices
+                .into_iter()
+                .zip(bound)
+                .filter(|(i, _)| *i < at && part.statements.contains(i))
+                .map(|(_, v)| v)
+                .collect(),
+        );
         let StatementPlan::Query(plan) = &self.statements[at].plan else {
             unreachable!("a query");
         };
@@ -572,11 +591,30 @@ impl Analysis {
             read_selections: uses(SharedUseKind::ReadsSelection),
             set_variables: uses(SharedUseKind::SetsVariable),
             fields,
-            variable_reads: variable_reads(&self.statements[..at], &plan),
+            variable_reads: part
+                .statements
+                .iter()
+                .filter(|&&i| {
+                    i == at
+                        || matches!(
+                            self.statements[i].plan,
+                            StatementPlan::Table {
+                                every: Every::OnChange,
+                                ..
+                            }
+                        )
+                })
+                .flat_map(|&i| {
+                    self.statements[i]
+                        .plan
+                        .plans()
+                        .flat_map(move |p| variable_reads(&self.statements[..i], p))
+                })
+                .collect(),
             plan,
             variables,
             tables: held,
-            schedules: self.schedules(tables, ctx, overrides).await?,
+            schedules,
             widget_variables: self.widget_variables.clone(),
         })
     }
@@ -585,7 +623,10 @@ impl Analysis {
     /// the indices of the first and past the last plan of each, with the indices of the
     /// statements before it that it reads: those of its part, and every statement of its own
     /// variables with their parts.
-    fn scheduled(&self) -> Vec<(std::ops::Range<usize>, std::collections::BTreeSet<usize>)> {
+    fn scheduled(
+        &self,
+        reachable: &std::collections::BTreeSet<usize>,
+    ) -> Vec<(std::ops::Range<usize>, std::collections::BTreeSet<usize>)> {
         let mut scheduled = Vec::new();
         let mut first = 0;
         while first < self.statements.len() {
@@ -597,9 +638,16 @@ impl Analysis {
                 first += 1;
                 continue;
             }
-            let plans = (self.statements[first..].iter())
-                .take_while(|other| other.index == statement.index)
-                .count();
+            let plans = if matches!(statement.plan, StatementPlan::Table { .. }) {
+                1
+            } else {
+                (self.statements[first..].iter())
+                    .take_while(|other| {
+                        other.index == statement.index
+                            && matches!(other.plan, StatementPlan::Variable { .. })
+                    })
+                    .count()
+            };
             let mut before = std::collections::BTreeSet::new();
             for at in first..first + plans {
                 before.extend(self.part(at).statements);
@@ -620,37 +668,41 @@ impl Analysis {
             scheduled.push((first..first + plans, before));
             first += plans;
         }
+        let mut required = reachable.clone();
+        for (plans, before) in &scheduled {
+            if !matches!(
+                self.statements[plans.start].plan,
+                StatementPlan::Table {
+                    every: Every::OnChange,
+                    ..
+                }
+            ) {
+                required.extend(before);
+            }
+        }
+        scheduled.retain(|(plans, _)| {
+            required.contains(&plans.start)
+                || !matches!(
+                    self.statements[plans.start].plan,
+                    StatementPlan::Table {
+                        every: Every::OnChange,
+                        ..
+                    }
+                )
+        });
         scheduled
     }
 
     /// The statements of the script with a schedule, as [`PlannedQuery::schedules`] holds
     /// them. One run evaluates the statements that they read, and each of them that runs at
     /// the first tick, once, in the order of the script.
-    async fn schedules(
-        &self,
-        tables: &crate::data::ScriptTables,
-        ctx: &datafusion::prelude::SessionContext,
-        overrides: &Overrides,
-    ) -> datafusion::common::Result<Vec<PlannedSchedule>> {
-        let scheduled = self.scheduled();
-        if scheduled.is_empty() {
-            return Ok(Vec::new());
-        }
-        let indices: Vec<usize> = (scheduled.iter())
-            .flat_map(|(plans, before)| before.iter().copied().chain(plans.clone()))
-            .collect::<std::collections::BTreeSet<usize>>()
-            .into_iter()
-            .filter(|index| {
-                matches!(
-                    self.statements[*index].plan,
-                    StatementPlan::Variable { .. } | StatementPlan::Table { .. }
-                )
-            })
-            .collect();
-        let statements = indices.iter().map(|index| &self.statements[*index]);
-        let bound = self.bind(statements, tables, ctx, overrides).await?;
+    fn schedules(
+        scheduled: &[(std::ops::Range<usize>, std::collections::BTreeSet<usize>)],
+        indices: &[usize],
+        bound: &[Bound],
+    ) -> Vec<PlannedSchedule> {
         let of = |wanted: &dyn Fn(usize) -> bool| -> Vec<PlannedVariable> {
-            (indices.iter().zip(&bound))
+            (indices.iter().zip(bound))
                 .filter(|(index, _)| wanted(**index))
                 .filter_map(|(_, bound)| match bound {
                     Bound::Variable(variable) => Some(variable.clone()),
@@ -659,17 +711,18 @@ impl Analysis {
                 .collect()
         };
         let table = |at: usize| {
-            (indices.iter().zip(&bound)).find_map(|(index, bound)| match bound {
+            (indices.iter().zip(bound)).find_map(|(index, bound)| match bound {
                 Bound::Table(table) if *index == at => Some(table.clone()),
                 _ => None,
             })
         };
-        Ok(scheduled
+        scheduled
             .iter()
             .map(|(plans, before)| {
                 let variables = of(&|index| before.contains(&index));
                 match table(plans.start) {
                     Some(table) => PlannedSchedule {
+                        position: plans.start,
                         every: table.every.clone(),
                         enabled: table.enabled.clone(),
                         immediate: table.immediate,
@@ -681,6 +734,7 @@ impl Analysis {
                     None => {
                         let sets = of(&|index| plans.contains(&index));
                         PlannedSchedule {
+                            position: plans.start,
                             every: sets[0].every.clone().expect("the SET has a schedule"),
                             enabled: sets[0].enabled.clone(),
                             immediate: sets[0].immediate,
@@ -692,7 +746,7 @@ impl Analysis {
                     }
                 }
             })
-            .collect())
+            .collect()
     }
 
     /// The index among the statements of the query whose statement has the range `statement`.
@@ -706,39 +760,48 @@ impl Analysis {
     /// plans before it that it reads, in turn.
     ///
     /// A statement reads a variable when its plan holds the placeholder of a `DECLARE` or a
-    /// `SET` of the variable, as a value or as the target of a widget, and the plan of a
-    /// temporary table or a temporary function is part of each plan that reads it. A part holds
-    /// every `DECLARE` and `SET` before `at` of a variable that it reads. A statement reads a
+    /// `SET` of the variable, as a value or as the target of a widget. Follow each
+    /// table to its own statement and each variable to the assignments before the
+    /// read. Views and functions expand in place. A statement reads a
     /// definition, such as a temporary table, a temporary function, or a selection, when the
     /// model resolves a name of its text to the definition.
     fn part(&self, at: usize) -> Part {
         let mut part = Part {
             statements: std::collections::BTreeSet::from([at]),
-            variables: std::collections::BTreeSet::new(),
         };
         let mut queue = vec![at];
         while let Some(index) = queue.pop() {
             let statement = &self.statements[index];
             for plan in statement.plan.plans() {
+                for (name, tick) in held::scheduled_reads(plan) {
+                    if tick != Tick::Now {
+                        continue;
+                    }
+                    if let Some(source) = self.statements[..index].iter().rposition(
+                        |s| matches!(&s.plan,StatementPlan::Table{name:other,..} if other==&name),
+                    ) {
+                        if part.statements.insert(source) {
+                            queue.push(source);
+                        }
+                    }
+                }
                 for read in placeholders(plan) {
-                    let variable =
-                        self.statements[..at]
-                            .iter()
-                            .find_map(|before| match &before.plan {
-                                StatementPlan::Variable { name, id, .. }
-                                    if *id == read || previous_id(name) == read =>
-                                {
-                                    Some(name)
-                                }
-                                _ => None,
-                            });
+                    let variable = self.statements[..index]
+                        .iter()
+                        .find_map(|before| match &before.plan {
+                            StatementPlan::Variable { name, id, .. }
+                                if *id == read || previous_id(name) == read =>
+                            {
+                                Some(name)
+                            }
+                            _ => None,
+                        });
                     let Some(variable) = variable else {
                         continue;
                     };
-                    if !part.variables.insert(variable.clone()) {
-                        continue;
-                    }
-                    for (index, before) in self.statements[..at].iter().enumerate() {
+                    // A table reads the assignments before its own statement.
+                    // A later SET may fail or read this very table.
+                    for (index, before) in self.statements[..index].iter().enumerate() {
                         let names = matches!(
                             &before.plan,
                             StatementPlan::Variable { name, .. } if name == variable
@@ -794,7 +857,7 @@ impl Analysis {
         };
         let mut tables = std::collections::BTreeSet::new();
         // The part of the query, and the `SET`s with a schedule, which every query plans.
-        let scheduled = (self.scheduled().into_iter())
+        let scheduled = (self.scheduled(&self.part(at).statements).into_iter())
             .flat_map(|(plans, before)| before.into_iter().chain(plans));
         for index in self.part(at).statements.into_iter().chain(scheduled) {
             for plan in self.statements[index].plan.plans() {
@@ -911,6 +974,13 @@ impl Analysis {
                         // The table of the statement has no row before its first run.
                         let mut held = held.clone();
                         held.push(PlannedTable {
+                            before: 0,
+                            provider: std::sync::Arc::new(
+                                datafusion::datasource::MemTable::try_new(
+                                    schema.clone(),
+                                    vec![vec![]],
+                                )?,
+                            ),
                             name: name.clone(),
                             schema: schema.clone(),
                             plan: enabled.clone(),
@@ -975,6 +1045,7 @@ impl Analysis {
                 }
                 initial_last.insert(name.clone(), unchanged);
                 variables.push(Bound::Variable(PlannedVariable {
+                    overridden: overrides.contains_key(name),
                     name: name.clone(),
                     id: id.clone(),
                     plan,
@@ -999,6 +1070,28 @@ impl Analysis {
                 let batches = match on && every.runs_first(*immediate) {
                     true => {
                         let bound = with_rows(&plan, &held)?;
+                        let bound = if selection::reads(&bound).is_empty() {
+                            bound
+                        } else {
+                            let initial: Vec<_> = self
+                                .selections
+                                .iter()
+                                .map(|s| {
+                                    (
+                                        selection::placeholder(&s.name),
+                                        avenger_selection::SelectionState::new(
+                                            s.resolution,
+                                            Vec::new(),
+                                        ),
+                                    )
+                                })
+                                .collect();
+                            let states: Vec<_> = initial
+                                .iter()
+                                .map(|(id, state)| (id.as_str(), state))
+                                .collect();
+                            avenger_selection_datafusion::bind_selections(bound, &states)?
+                        };
                         let bound = bound.with_param_values(param_values(&values))?;
                         ctx.execute_logical_plan(bound).await?.collect().await?
                     }
@@ -1014,6 +1107,11 @@ impl Analysis {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 let table = PlannedTable {
+                    before: 0,
+                    provider: std::sync::Arc::new(datafusion::datasource::MemTable::try_new(
+                        schema.clone(),
+                        vec![rows.clone()],
+                    )?),
                     name: name.clone(),
                     schema: schema.clone(),
                     plan,
@@ -1098,13 +1196,11 @@ pub struct PlannedQuery {
     /// computes the value of a `SET` again from these plans when a widget sets a variable that
     /// it reads, and keeps the value of a `DEFAULT` that the run bound.
     pub variables: Vec<PlannedVariable>,
-    /// The temporary tables with a schedule above the query whose rows the query reads, and
-    /// those that they read in turn, in the order of the script, each with the rows of one run
-    /// of its query. [`PlannedQuery::run_plan`] reads those rows.
+    /// The tables that this query reads directly or indirectly, in statement
+    /// order. [`PlannedQuery::run_plan`] reads the rows from the initial run.
     pub tables: Vec<PlannedTable>,
-    /// Every statement of the script with a schedule, a `SET` or a temporary table, in the
-    /// order of the script, above the query or below it, whether the query reads it or not: a
-    /// host runs each one while the script is open.
+    /// All timers plus the tables that this query or a timer needs.
+    /// Linked queries share producers at the same statement position.
     pub schedules: Vec<PlannedSchedule>,
     /// The variables that the widgets of the script set, as [`Analysis::widget_variables`]
     /// holds them.
@@ -1124,6 +1220,8 @@ pub struct PlannedVariable {
     pub plan: LogicalPlan,
     /// The value that the run bound: of the plan, or of an override of the variable.
     pub value: datafusion::scalar::ScalarValue,
+    /// Whether the caller supplied a fixed value for this run.
+    pub overridden: bool,
     /// The schedule of the statement, a `SET` with `OPTIONS (every = ...)`. The run bound the
     /// value of one run of it when it runs at the first tick, as [`Every::runs_first`] tells,
     /// and otherwise the value that the variable has before it.
@@ -1141,12 +1239,15 @@ pub struct PlannedVariable {
     pub default: bool,
 }
 
-/// A temporary table with a schedule above a query, or among the statements with a schedule.
+/// A materialized script table and the plan that produces its rows.
 #[derive(Clone, Debug)]
 pub struct PlannedTable {
+    provider: std::sync::Arc<datafusion::datasource::MemTable>,
+    // Number of variable assignments before this table in the query's slice.
+    before: usize,
     /// The name of the table, as its statement writes it.
     pub name: String,
-    /// The columns of the table, of its column list.
+    /// The declared or inferred columns of the table.
     pub schema: datafusion::arrow::datatypes::SchemaRef,
     /// The plan of the query of the table, which reads the values of the variables by their
     /// placeholders, and the rows of the tables with a schedule through [`ScheduledRows`].
@@ -1177,7 +1278,10 @@ impl Bound {
         for bound in bound {
             match bound {
                 Bound::Variable(variable) => variables.push(variable),
-                Bound::Table(table) => tables.push(table),
+                Bound::Table(mut table) => {
+                    table.before = variables.len();
+                    tables.push(table);
+                }
             }
         }
         (variables, tables)
@@ -1229,29 +1333,17 @@ fn with_rows(
     plan: &LogicalPlan,
     tables: &[PlannedTable],
 ) -> datafusion::common::Result<LogicalPlan> {
-    use datafusion::datasource::MemTable;
     if tables.is_empty() {
         return Ok(plan.clone());
     }
-    let mut failed = None;
-    let plan = replace_held(plan, |held| {
+    replace_held(plan, |held| {
         let Held::Rows(rows) = held else {
             return None;
         };
         let table =
             (tables.iter()).find(|table| rows.tick() == Tick::Now && table.name == rows.name())?;
-        match MemTable::try_new(table.schema.clone(), vec![table.rows.clone()]) {
-            Ok(table) => Some(Arc::new(table) as Arc<dyn datafusion::catalog::TableProvider>),
-            Err(error) => {
-                failed = Some(error);
-                None
-            }
-        }
-    })?;
-    match failed {
-        Some(error) => Err(error),
-        None => Ok(plan),
-    }
+        Some(table.provider.clone())
+    })
 }
 
 /// The id of the placeholder of the value that the variable `name` held when the latest tick
@@ -1260,15 +1352,13 @@ fn previous_id(name: &str) -> String {
     format!("${}", previous_placeholder(name))
 }
 
-/// A statement with a schedule, a `SET` or a temporary table, which a host that keeps the
-/// script open runs at each period of `every` while its condition `enabled` is true, with
-/// the values that the variables have then, its own among them. A statement without a
-/// condition is enabled at the first tick. With `immediate`, or with a period of each frame,
-/// the host also runs the statement in the tick where it is enabled, and a run that happens
-/// once, which is the first tick, runs it. Otherwise it first runs one period after that
-/// tick.
+/// A timer or a table that follows its inputs. The first pass runs tables
+/// without a timer, frame schedules and enabled timers with `immediate`.
+/// The remaining timers wait for their first period.
 #[derive(Clone, Debug)]
 pub struct PlannedSchedule {
+    /// Position in the analysis, shared by linked queries with different read sets.
+    pub position: usize,
     pub every: Every,
     /// The plan of `enabled`, as [`StatementPlan::Variable`] holds it, bound as the plans
     /// of the statement are.
@@ -1288,8 +1378,7 @@ pub struct PlannedSchedule {
     /// the values before the statement, and each holds the value that the first tick gives
     /// its variable. A table has none.
     pub sets: Vec<PlannedVariable>,
-    /// The table of a temporary table with a schedule, with the rows that the first tick
-    /// gives it.
+    /// The table and its initial rows. A scheduled assignment has no table.
     pub table: Option<PlannedTable>,
 }
 
@@ -1297,7 +1386,108 @@ impl PlannedQuery {
     /// The names of the selections whose states the query reads, as a filter or another test of
     /// its rows does, so a new state of another selection leaves its rows as they are.
     pub fn reads(&self) -> std::collections::BTreeSet<String> {
-        selection::reads(&self.plan)
+        let mut reads = selection::reads(&self.plan);
+        for table in &self.tables {
+            reads.extend(selection::reads(&table.plan));
+        }
+        reads
+    }
+
+    /// Refresh the tables downstream of an edited selection for a one-shot
+    /// query. A clone keeps its original providers and its original rows.
+    pub async fn refresh_selection_tables(
+        &mut self,
+        ctx: &datafusion::prelude::SessionContext,
+        changed: &std::collections::BTreeSet<String>,
+    ) -> datafusion::common::Result<bool> {
+        let mut replaced = std::collections::BTreeSet::new();
+        let ids: Vec<_> = self
+            .selections
+            .iter()
+            .map(|(name, state)| (selection::placeholder(name), state))
+            .collect();
+        let states: Vec<_> = ids
+            .iter()
+            .map(|(id, state)| (id.as_str(), *state))
+            .collect();
+        if !self
+            .tables
+            .iter()
+            .any(|t| t.every == Every::OnChange && !selection::reads(&t.plan).is_disjoint(changed))
+        {
+            return Ok(false);
+        }
+        let mut values = last_values(&self.variables);
+        let mut updates = std::collections::HashSet::new();
+        let mut next = 0;
+        // A SET between tables can carry the change to the next table. Walk
+        // the assignments and tables in the same order as the original run.
+        for i in 0..=self.tables.len() {
+            let end = self
+                .tables
+                .get(i)
+                .map_or(self.variables.len(), |t| t.before);
+            let depends = |plan: &LogicalPlan, updates: &std::collections::HashSet<String>| {
+                scheduled_reads(plan)
+                    .iter()
+                    .any(|(name, tick)| *tick == Tick::Now && replaced.contains(name))
+                    || (!updates.is_empty() && !placeholders(plan).is_disjoint(updates))
+            };
+            for variable in &mut self.variables[next..end] {
+                if variable.overridden
+                    || variable.default
+                    || variable.every.is_some()
+                    || !depends(&variable.plan, &updates)
+                {
+                    continue;
+                }
+                let plan = with_rows(&variable.plan, &self.tables[..i])?;
+                let value = one_value(&plan, None, &values, ctx).await?;
+                if value != variable.value {
+                    updates.insert(variable.id.clone());
+                    values.insert(variable.id.clone(), value.clone());
+                    variable.value = value;
+                }
+            }
+            next = end;
+            let (earlier, current) = self.tables.split_at_mut(i);
+            let Some(table) = current.first_mut() else {
+                break;
+            };
+            if table.every != Every::OnChange
+                || (selection::reads(&table.plan).is_disjoint(changed)
+                    && !depends(&table.plan, &updates))
+            {
+                continue;
+            }
+            let plan = with_rows(&table.plan, earlier)?;
+            let plan = avenger_selection_datafusion::bind_selections(plan, &states)?
+                .with_param_values(param_values(&values))?;
+            let batches = ctx.execute_logical_plan(plan).await?.collect().await?;
+            let rows = batches
+                .into_iter()
+                .filter(|b| b.num_rows() > 0)
+                .map(|b| {
+                    datafusion::arrow::array::RecordBatch::try_new(
+                        table.schema.clone(),
+                        b.columns().to_vec(),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if table.rows == rows {
+                continue;
+            }
+            table.provider = std::sync::Arc::new(datafusion::datasource::MemTable::try_new(
+                table.schema.clone(),
+                vec![rows.clone()],
+            )?);
+            table.rows = rows;
+            replaced.insert(table.name.clone());
+        }
+        if !updates.is_empty() {
+            self.params = param_values(&last_values(&self.variables));
+        }
+        Ok(!replaced.is_empty())
     }
 
     /// The rows of the query, with the states of its selections and the values of its variables
@@ -1371,11 +1561,9 @@ fn variable_reads(
         .collect()
 }
 
-/// The statements of a part of a script, by their indices among the statements with plans, and
-/// the names of the variables that the part reads.
+/// The indices of the statements that contribute to a result.
 struct Part {
     statements: std::collections::BTreeSet<usize>,
-    variables: std::collections::BTreeSet<String>,
 }
 
 /// The ids of the placeholders of `plan`, in its subqueries too: those that its rows read, and
@@ -2092,8 +2280,8 @@ impl Pass<'_> {
                 vec![StatementPlan::Definition]
             }
             // The other statements of a data script, which a script's parse reports already.
-            ast::Stmt::CreateViewStmt(_)
-            | ast::Stmt::CreateSchemaStmt(_)
+            ast::Stmt::CreateViewStmt(view) => vec![self.create_view(view)],
+            ast::Stmt::CreateSchemaStmt(_)
             | ast::Stmt::AlterTableStmt(_)
             | ast::Stmt::AlterViewStmt(_) => Vec::new(),
         }

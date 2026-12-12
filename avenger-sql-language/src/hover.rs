@@ -341,7 +341,9 @@ impl Document {
             }
             None => {
                 let path = node_at(root, definition, SyntaxKind::PATH)?;
-                ast::CreateTableStmt::cast(path.parent()?)?.query()?
+                ast::CreateTableStmt::cast(path.parent()?)
+                    .and_then(|c| c.query())
+                    .or_else(|| ast::CreateViewStmt::cast(path.parent()?)?.query())?
             }
         };
         let last = match query.pipe_operators().last() {

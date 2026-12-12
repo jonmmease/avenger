@@ -9,7 +9,7 @@ quarto-events/reports/events.av.qmd
   197:9: events: fast: In value_slider: MATCH_RECOGNIZE front, keeps every match
   232:5: events: fast: In range_stepper: In knob: MATCH_RECOGNIZE front, keeps every match
   233:5: events: fast: In stepper: In knob: MATCH_RECOGNIZE front, keeps every match
-  423:19: events: fast: In box_annotator: ORDER BY ... LIMIT front
+  423:19: events: fast: In box_annotator: MATCH_RECOGNIZE front, keeps every match
   450:10: events: fast: MATCH_RECOGNIZE front, keeps every match
   528:10: events: fast: MATCH_RECOGNIZE front, keeps every match
   666:10: events: fast: MATCH_RECOGNIZE front, the rest keeps the latest match

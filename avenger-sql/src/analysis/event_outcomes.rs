@@ -249,9 +249,6 @@ impl Pass<'_> {
                     }
                 }
             }
-            if let StatementPlan::Table { name, every, .. } = &statement.plan {
-                table_schedules.insert(name.clone(), scheduled(every));
-            }
             let param = |name: &str| match kinds.get(name) {
                 Some(kind) => *kind,
                 None if selection::is_placeholder(name) => Param::State,
@@ -289,20 +286,8 @@ impl Pass<'_> {
                     merge(&mut outcomes, read);
                 }
             }
-            let StatementPlan::Variable {
-                name,
-                id,
-                plan,
-                every,
-                default,
-                ..
-            } = &statement.plan
-            else {
-                continue;
-            };
-            let widget = widgets.iter().any(|widget| widget.name == *name);
-            // The kind of the value of a `SET` without a schedule, by what its plan reads.
-            let read = || {
+            // An unscheduled table or assignment follows the inputs of its plan.
+            let read = |plan: &LogicalPlan| {
                 let reads = crate::bake::variable_placeholders(plan);
                 let reads: Vec<Param> = reads.iter().map(|name| param(name)).collect();
                 let tables = scheduled_reads(plan);
@@ -320,11 +305,35 @@ impl Pass<'_> {
                     (false, false) => Param::Constant,
                 }
             };
+            if let StatementPlan::Table {
+                name, every, plan, ..
+            } = &statement.plan
+            {
+                let kind = if *every == Every::OnChange {
+                    read(plan)
+                } else {
+                    scheduled(every)
+                };
+                table_schedules.insert(name.clone(), kind);
+                continue;
+            }
+            let StatementPlan::Variable {
+                name,
+                id,
+                plan,
+                every,
+                default,
+                ..
+            } = &statement.plan
+            else {
+                continue;
+            };
+            let widget = widgets.iter().any(|widget| widget.name == *name);
             let kind = match (widget, *default, every) {
                 (true, ..) => Param::Value,
                 (false, true, _) => Param::Constant,
                 (false, false, Some(every)) => scheduled(every),
-                (false, false, None) => read(),
+                (false, false, None) => read(plan),
             };
             kinds.insert(key(id), kind);
             if every.is_some() {
@@ -525,6 +534,7 @@ fn scans(plan: &LogicalPlan) -> Vec<TableReference> {
 /// every frame, or at the frames where a period ends.
 fn scheduled(every: &Every) -> Param {
     match every {
+        Every::OnChange => unreachable!("an unscheduled table follows its inputs"),
         Every::Frame => Param::EachFrame,
         Every::Millis(_) | Every::Plan(_) => Param::Frame,
     }

@@ -327,6 +327,12 @@ pub(super) fn shapes(statements: &[ast::Stmt]) -> Vec<Shape> {
                 ast::Stmt::DeclareStmt(declare) if declare.ty().is_none() => (declare.names())
                     .filter_map(|name| name.text().map(Untyped::Variable))
                     .collect(),
+                ast::Stmt::CreateViewStmt(create) => create
+                    .name_path()
+                    .and_then(|p| p.names())
+                    .map(|names| Untyped::Table(names.join(".")))
+                    .into_iter()
+                    .collect(),
                 ast::Stmt::CreateTableStmt(create) if create.column_list().is_none() => (create
                     .name_path())
                 .and_then(|path| path.names())

@@ -439,8 +439,8 @@ fn a_read_of_a_table_with_a_schedule_scans_the_rows_that_a_host_holds() {
     assert_eq!(
         scheduled_reads(plan),
         [
-            ("steps".to_string(), Tick::Now),
-            ("steps".to_string(), Tick::Previous)
+            ("before".to_string(), Tick::Now),
+            ("steps".to_string(), Tick::Now)
         ]
     );
     let text = format!("{}", plan.display_indent());
@@ -449,7 +449,7 @@ fn a_read_of_a_table_with_a_schedule_scans_the_rows_that_a_host_holds() {
     // The plan of the table reads its own rows of the tick before.
     let step = (analysis.statements.iter())
         .find_map(|statement| match &statement.plan {
-            StatementPlan::Table { plan, .. } => Some(plan),
+            StatementPlan::Table { name, plan, .. } if name == "steps" => Some(plan),
             _ => None,
         })
         .unwrap();
@@ -556,7 +556,7 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
         // The table is the one table of its name.
         (
             format!("{table}CREATE OR REPLACE TEMP TABLE steps AS (FROM one_row |> SELECT 1 AS n);\nFROM steps"),
-            "`steps` is a table with a schedule, which is the one table of its name",
+            "Table steps already exists",
             "steps",
         ),
         (
@@ -760,7 +760,7 @@ fn a_period_is_a_literal_or_an_expression_of_whole_milliseconds() {
                     assert_eq!(fields[0].data_type(), &DataType::Int64, "{text}");
                     true
                 }
-                Every::Millis(_) | Every::Frame => false,
+                Every::Millis(_) | Every::Frame | Every::OnChange => false,
             })
             .collect()
     };

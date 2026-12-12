@@ -10,9 +10,9 @@
 //! between the ticks of its period, a run computes it at no other time, and [`ChartGraph::tick`]
 //! runs the statements whose periods ended at the time of the tick, which a host gives.
 //! [`ChartGraph::next_tick`] tells a host when the graph next wants a tick.
-//! [`ChartGraph::with_tables`] names the temporary tables with a schedule of the document, each
-//! a [`ChartTable`]: the graph holds the rows of each between the ticks, in a [`TableRows`] that
-//! the plans scan, and a tick gives a table the rows of the plan of its statement.
+//! [`ChartGraph::with_tables`] adds the document's tables in statement order.
+//! Each [`ChartTable`] supplies its readers with one result. [`Period::OnChange`]
+//! refreshes it on an input change. A timed table follows its schedule.
 //! A live graph can take the log of the events of its document: each plan that scans the log's
 //! table runs as the fronts of avenger-streaming and the rest of the plan over their tables, and
 //! [`ChartGraph::push`] gives the graph the events of a frame.
@@ -281,6 +281,8 @@ pub struct ChartValue {
 /// each tick, and the period starts in the tick where the plan gives a number.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Period {
+    /// The table runs on its first read and after an input changes.
+    OnChange,
     Millis(u64),
     Frame,
     Plan(LogicalPlan),
@@ -336,17 +338,12 @@ pub struct ChartSchedule {
     pub new_events: Option<NewEvents>,
 }
 
-/// A temporary table with a schedule of a document, as `CREATE TEMP TABLE ... OPTIONS (every =
-/// ...) AS (query)` is: its name, the rows `rows` that the graph holds of it, and the plan
-/// `plan` of its query, whose rows are the rows of the table after a run of its statement.
-/// The plans of the graph, the table's own among them, scan the tables of `rows`: that of the
-/// rows of now, and that of the rows that the table held when the latest tick of the graph
-/// began.
+/// A script table and its query. `values` counts the values that precede the
+/// table. The graph runs them before the table and makes the result available
+/// to the values and charts that follow it.
 ///
-/// `statement` is the position of its statement among the document's statements on a
-/// schedule, as [`ChartSchedule::statement`] is, and `period` is its period. `values` is the
-/// number of the graph's values that stand before the statement: a run computes them, then
-/// the statement runs when it is due, and the values after it read its rows.
+/// A timer also has a statement index and access to the rows at tick start.
+/// With [`Period::OnChange`], leave timer options empty and `immediate` false.
 ///
 /// `enabled` is the plan of the condition of the schedule, as [`ChartSchedule::enabled`] is,
 /// and `immediate` is whether the statement also runs in the tick where it is enabled, as
@@ -731,7 +728,7 @@ impl Value {
     }
 }
 
-/// A temporary table with a schedule of a graph: its name, the rows that the graph holds of
+/// A table of a graph: its name, the rows that the graph holds of
 /// it, the graph of its plan, when it has one, its schedule, the number of the graph's values
 /// that stand before its statement, and the events since the last tick of its statement. A
 /// table without a plan, as in a file whose plan did not travel, has no row.
@@ -762,6 +759,7 @@ struct Schedule {
 /// the plan that gives a period its length.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Every {
+    OnChange,
     Millis(u64),
     Frame,
     Value(usize),
@@ -779,6 +777,7 @@ enum Every {
 /// tick changed what a chart reads, until a run or the next tick takes them.
 #[derive(Default)]
 struct Held {
+    installed: HashMap<usize, Vec<crate::key::NodeKey>>,
     started: bool,
     log: usize,
     enabled: BTreeSet<usize>,
@@ -1337,6 +1336,7 @@ impl ChartGraph {
                 let every = match of.period {
                     Period::Millis(millis) => Every::Millis(millis),
                     Period::Frame => Every::Frame,
+                    Period::OnChange => return plan_err!("Only a table can run on input changes"),
                     Period::Plan(plan) => {
                         Every::Value(option_at(of.statement, "every", &value.name, plan))
                     }
@@ -1400,16 +1400,9 @@ impl ChartGraph {
         }
     }
 
-    /// The live graph with the temporary tables with a schedule `tables` of the document, in
-    /// the order of their statements, after [`ChartGraph::with_variables`] gave the graph the
-    /// values that stand before them. The plans of the charts, of the values, and of the
-    /// tables scan the tables of each table's rows.
-    ///
-    /// A table has no row until its statement runs. The first tick of the graph, which its
-    /// first run is, runs each statement of each frame and each statement with `immediate`,
-    /// in the order of the document, and [`ChartGraph::tick`] runs those that are due: the
-    /// rows of the plan of a table are then the rows of the table. A run computes no table at
-    /// another time.
+    /// Add the tables in statement order after [`Self::with_variables`].
+    /// A table without a timer runs on its first pass and when an input changes.
+    /// A timed table starts empty and takes its first rows when its timer fires.
     pub fn with_tables(mut self, tables: Vec<ChartTable>) -> Result<Self> {
         self.name_params()?;
         let Source::Live {
@@ -1434,6 +1427,14 @@ impl ChartGraph {
                     "the table `{}` stands after {} values, which the graph does not hold in the order of its tables",
                     table.name,
                     table.values
+                );
+            }
+            if table.period == Period::OnChange
+                && (table.immediate || table.enabled.is_some() || table.new_events.is_some())
+            {
+                return plan_err!(
+                    "the table `{}` has timer options without a schedule",
+                    table.name
                 );
             }
             if table.new_events.is_some() && self.events.is_none() {
@@ -1474,6 +1475,7 @@ impl ChartGraph {
                 Ok(position)
             };
             let every = match table.period {
+                Period::OnChange => Every::OnChange,
                 Period::Millis(millis) => Every::Millis(millis),
                 Period::Frame => Every::Frame,
                 Period::Plan(plan) => Every::Value(option("every", plan)?),
@@ -1692,6 +1694,7 @@ impl ChartGraph {
             Ok(match every {
                 Every::Millis(millis) => Period::Millis(millis),
                 Every::Frame => Period::Frame,
+                Every::OnChange => Period::OnChange,
                 Every::Value(position) => Period::Plan(over(&values[position])?),
             })
         };
@@ -1780,9 +1783,48 @@ impl ChartGraph {
         else {
             return internal_err!("the bake of a graph that is not live");
         };
-        // The tables whose rows a push or a tick changes.
-        let mut moving = self.held_tables();
+        // Static holders are ordinary sources for the cut. Only a surviving
+        // plan that scans one needs its rows in the file.
+        let bound = self.bound();
+        let mut moving: Vec<_> = self
+            .new_events()
+            .into_iter()
+            .map(NewEvents::table)
+            .collect();
         moving.extend(log.as_ref().map(EventLog::table));
+        // A read of previous can precede the statement that owns the timer.
+        moving.extend(
+            self.tables
+                .iter()
+                .filter(|t| t.schedule.every != Every::OnChange)
+                .map(|t| t.rows.previous()),
+        );
+        let mut live_tables = Vec::new();
+        let mut live_plans = Vec::new();
+        for (index, (table, plan)) in self.tables.iter().zip(scheduled).enumerate() {
+            let reads_log = self
+                .events
+                .iter()
+                .flat_map(|events| &events.plans)
+                .any(|p| Of::Table(index).holds(p.owner));
+            let dynamic = table.schedule.every != Every::OnChange
+                || reads_log
+                || table.graph.as_ref().is_some_and(|graph| {
+                    graph.inner.direct.nodes.iter().any(|node| {
+                        !node.reads.selections.is_empty()
+                            || node.reads.params.iter().any(|id| bound.contains(id))
+                            || node.sources.iter().any(|(_, source)| {
+                                moving.iter().any(|other| Arc::ptr_eq(source, other))
+                            })
+                    })
+                });
+            if dynamic {
+                moving.push(table.rows.now());
+                live_tables.push(table.clone());
+                live_plans.push(plan.clone());
+            }
+        }
+        let scheduled = &live_plans;
         // The first state: empty selections, the first value of each variable, the value of
         // each statement on a schedule before its first run, and the values that the document
         // computes from them.
@@ -1799,7 +1841,6 @@ impl ChartGraph {
         let nodes = inner.direct.clone();
         let count = nodes.nodes.len();
         let fields = fields(selections);
-        let bound = self.bound();
         // A node follows when a run can give it other rows: it reads a selection, a variable or
         // a value that a run binds, or the events or the rows of a table with a schedule, whose
         // scan is a node that follows too. The plan of a value or of a table with a schedule
@@ -1958,7 +1999,7 @@ impl ChartGraph {
             self.variables.clone(),
             values,
             baked_values,
-            self.tables.clone(),
+            live_tables,
             baked_scheduled,
             log,
         )
@@ -2135,11 +2176,11 @@ impl ChartGraph {
         // that gives them.
         let millis = |every: Every| match every {
             Every::Millis(millis) => Some(millis),
-            Every::Frame | Every::Value(_) => None,
+            Every::OnChange | Every::Frame | Every::Value(_) => None,
         };
         let every = |every: Every| match every {
             Every::Value(position) => Some(position as u32),
-            Every::Millis(_) | Every::Frame => None,
+            Every::OnChange | Every::Millis(_) | Every::Frame => None,
         };
         let mut values = Vec::with_capacity(self.values.len());
         for (position, (value, plan)) in self.values.iter().zip(value_plans).enumerate() {
@@ -2183,6 +2224,7 @@ impl ChartGraph {
         let mut scheduled = Vec::with_capacity(self.tables.len());
         for (table, plan) in self.tables.iter().zip(scheduled_plans) {
             let mut file = ScheduledTableFile {
+                on_change: table.schedule.every == Every::OnChange,
                 name: table.name.clone(),
                 schema: schema_bytes(&table.rows.schema())?,
                 plan: None,
@@ -2376,9 +2418,26 @@ impl ChartGraph {
                 None => None,
             });
         }
+        let mut names = BTreeSet::new();
+        let mut preceding = 0;
         let mut scheduled = Vec::with_capacity(file.scheduled.len());
         let mut scheduled_plans = Vec::with_capacity(file.scheduled.len());
         for (table, rows) in file.scheduled.iter().zip(rows) {
+            if !names.insert(table.name.to_lowercase()) || table.values < preceding {
+                return Err(invalid("duplicate or out-of-order table declaration"));
+            }
+            preceding = table.values;
+            if table.on_change
+                && (table.millis.is_some()
+                    || table.every.is_some()
+                    || table.new_events.is_some()
+                    || table.enabled.is_some()
+                    || table.immediate)
+            {
+                return Err(invalid(
+                    "a table without a schedule cannot use timer options",
+                ));
+            }
             if table.values as usize > file.values.len() {
                 return Err(invalid(
                     "a table with a schedule stands after a value of no place",
@@ -2390,7 +2449,11 @@ impl ChartGraph {
                 graph: None,
                 schedule: Schedule {
                     statement: table.statement as usize,
-                    every: period(table.millis, table.every),
+                    every: if table.on_change {
+                        Every::OnChange
+                    } else {
+                        period(table.millis, table.every)
+                    },
                     enabled: table.enabled.map(|position| position as usize),
                     immediate: table.immediate,
                     events: false,
@@ -2399,7 +2462,23 @@ impl ChartGraph {
                 new_events: events_at(table.new_events)?,
             });
             scheduled_plans.push(match &table.plan {
-                Some(bytes) => Some(codec.decode(bytes, &context)?),
+                Some(bytes) => {
+                    let plan = codec.decode(bytes, &context)?;
+                    let expected = scheduled.last().unwrap().rows.schema();
+                    let actual = plan.schema();
+                    if expected.fields().len() != actual.fields().len()
+                        || expected
+                            .fields()
+                            .iter()
+                            .zip(actual.fields())
+                            .any(|(a, b)| a.data_type() != b.data_type())
+                    {
+                        return Err(invalid(
+                            "the table plan has different columns from its declaration",
+                        ));
+                    }
+                    Some(plan)
+                }
                 None => None,
             });
         }
@@ -2410,7 +2489,7 @@ impl ChartGraph {
         for schedule in schedules {
             let every = match schedule.every {
                 Every::Value(position) => Some(("every", position)),
-                Every::Millis(_) | Every::Frame => None,
+                Every::OnChange | Every::Millis(_) | Every::Frame => None,
             };
             let enabled = schedule.enabled.map(|position| ("enabled", position));
             for (option, position) in every.into_iter().chain(enabled) {
@@ -2614,6 +2693,10 @@ impl ChartGraph {
         loop {
             // The tables whose statements stand before the value at the position.
             while let Some((index, table)) = tables.next_if(|(_, table)| table.values <= position) {
+                if table.schedule.every == Every::OnChange {
+                    done.changed |= self.step(index, &params, &selections).await?;
+                    continue;
+                }
                 let Pass::Tick(at) = pass else {
                     continue;
                 };
@@ -2781,7 +2864,7 @@ impl ChartGraph {
         selections: &BTreeMap<String, SelectionState>,
     ) -> Result<Option<Duration>> {
         let position = match schedule.every {
-            Every::Frame => return Ok(None),
+            Every::OnChange | Every::Frame => return Ok(None),
             Every::Millis(millis) => return Ok(Some(period_of(millis))),
             Every::Value(position) => position,
         };
@@ -2836,7 +2919,7 @@ impl ChartGraph {
     ) -> Result<()> {
         let statement = schedule.statement;
         let length = match schedule.every {
-            Every::Frame => return Ok(()),
+            Every::OnChange | Every::Frame => return Ok(()),
             Every::Millis(_) => Ok(None),
             Every::Value(position) => match self.every(position, params, selections).await {
                 Ok(Some(length)) => Ok(Some(length)),
@@ -2918,6 +3001,15 @@ impl ChartGraph {
             ..Inputs::default()
         };
         self.bind(Of::Table(index), &inputs.params).await?;
+        let key = if table.schedule.every == Every::OnChange {
+            let key = crate::run::table_key(graph, &inputs).await?;
+            if self.held().installed.get(&index) == Some(&key) {
+                return Ok(false);
+            }
+            Some(key)
+        } else {
+            None
+        };
         let run = graph.run(&inputs).await?;
         if let (Some(events), Some(read)) = (&table.new_events, read) {
             events.set_read(read);
@@ -2925,9 +3017,14 @@ impl ChartGraph {
         // The table takes its rows before its source has a new version in the store, as the
         // table of a front does.
         let changed = table.rows.set(&run.batches[0]).await?;
+        if let Some(key) = key {
+            self.held().installed.insert(index, key);
+        }
         if changed {
             self.store.provider_changed(&table.rows.now());
-            self.held().moved.insert(index);
+            if table.schedule.every != Every::OnChange {
+                self.held().moved.insert(index);
+            }
         }
         Ok(changed)
     }
@@ -3038,6 +3135,7 @@ impl ChartGraph {
     fn schedules(&self) -> impl Iterator<Item = Schedule> + '_ {
         (self.values.iter().filter_map(|value| value.schedule))
             .chain(self.tables.iter().map(|table| table.schedule))
+            .filter(|s| s.every != Every::OnChange)
     }
 
     /// When the graph next wants a tick, or `None` for a graph without a statement on a
@@ -3057,6 +3155,7 @@ impl ChartGraph {
                 return Some(NextTick::Frame);
             }
             let length = match schedule.every {
+                Every::OnChange => continue,
                 Every::Frame => return Some(NextTick::Frame),
                 Every::Millis(millis) => period_of(millis),
                 Every::Value(_) => match held.lengths.get(&schedule.statement) {
@@ -3264,6 +3363,9 @@ impl ChartGraph {
             kept.values.insert(value.name.clone(), held);
         }
         for table in &self.tables {
+            if table.schedule.every == Every::OnChange {
+                continue;
+            }
             let statement = table.schedule.statement;
             let held = KeptStatement {
                 held: table.rows.rows().await,
@@ -3302,6 +3404,9 @@ impl ChartGraph {
             }
         }
         for (index, table) in self.tables.iter().enumerate() {
+            if table.schedule.every == Every::OnChange {
+                continue;
+            }
             let Some(kept) = kept.rows.get(&table.name) else {
                 continue;
             };
@@ -3386,9 +3491,11 @@ impl ChartGraph {
         &self.variables
     }
 
-    /// The graphs of the charts' plans and of the values' plans.
+    /// The query graphs of charts, computed values and held tables.
     fn graphs(&self) -> impl Iterator<Item = &QueryGraph> {
-        (self.graph.iter()).chain(self.values.iter().filter_map(|value| value.graph.as_ref()))
+        (self.graph.iter())
+            .chain(self.values.iter().filter_map(|value| value.graph.as_ref()))
+            .chain(self.tables.iter().filter_map(|t| t.graph.as_ref()))
     }
 
     /// The error of each node that stopped preparing its plan or reusing its physical plan, as
@@ -3396,13 +3503,12 @@ impl ChartGraph {
     /// each plan of a value or of a table with a schedule, together with the fallbacks of the
     /// streaming fronts ([`Fronts::fallbacks`]).
     pub fn fallbacks(&self) -> Vec<String> {
-        let tables = self.tables.iter().filter_map(|table| table.graph.as_ref());
         let front_fallbacks = self
             .events
             .iter()
             .flat_map(|events| events.fallbacks.iter())
             .flat_map(Fallbacks::get);
-        (self.graphs().chain(tables))
+        self.graphs()
             .flat_map(QueryGraph::fallbacks)
             .chain(front_fallbacks)
             .collect()
@@ -3441,6 +3547,14 @@ impl ChartGraph {
         };
         let mut read = self.graph.as_ref().map(params).unwrap_or_default();
         read.extend(fronts(Of::Charts));
+        for (index, table) in self.tables.iter().enumerate() {
+            if table.schedule.every == Every::OnChange {
+                if let Some(graph) = &table.graph {
+                    read.extend(params(graph));
+                }
+                read.extend(fronts(Of::Table(index)));
+            }
+        }
         // A value reads the variables and the values before it.
         for (position, value) in self.values.iter().enumerate().rev() {
             // A value with a schedule follows its ticks, and no variable that its plan reads.

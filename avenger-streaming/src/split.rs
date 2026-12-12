@@ -72,7 +72,7 @@ impl Bound {
 #[derive(Debug, Clone)]
 pub struct Split {
     /// A front for each read of `events`, in the order of the plan, and one front for the reads
-    /// whose outputs are equal nodes, as the reads of one temporary table are.
+    /// whose outputs are equal nodes, as the reads of one view are.
     pub fronts: Vec<FrontSplit>,
     /// The rest of the query, which reads each front's output through its slot, and joins or
     /// unions the outputs of several fronts.
@@ -402,7 +402,7 @@ impl Kind {
             }
             Kind::TableFunction => "Reduce the events first and apply the function to the result.",
             Kind::SharedInput => {
-                "Reduce the events first, as with an AGGREGATE or a MATCH_RECOGNIZE in a temporary table, and read the result at several places."
+                "Reduce the events first, as with an AGGREGATE or a MATCH_RECOGNIZE in a local table, and read the result at several places."
             }
             Kind::StageSubquery | Kind::FrontSubquery => {
                 "Read the subquery's value through a variable."
@@ -668,7 +668,7 @@ pub fn split(
     }
     // The analyzer names each scan of a table on its own, so the output nodes of two reads that
     // a query writes differ. The reads of one plan that a query holds at several places, as the
-    // plan of a temporary table, have equal output nodes, which hold the same rows: a front reads
+    // plan of a view, have equal output nodes, which hold the same rows: a front reads
     // no table but the events. They have one front, whose slot replaces each of them.
     let mut fronts: Vec<FrontSplit> = Vec::new();
     let mut replaced: Vec<LogicalPlan> = Vec::new();
