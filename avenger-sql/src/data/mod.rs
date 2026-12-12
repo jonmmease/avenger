@@ -50,7 +50,7 @@ pub use options::{
     options_values, unsupported_option, uri_kind, FileOption, OptionPlace, OptionType, OptionValue,
     UnsupportedOption, UriKind, FILE_OPTIONS, UNSUPPORTED_OPTIONS,
 };
-pub use table::{file_table, file_urls, partition_keys, FileUrl};
+pub use table::{file_table, file_urls, partition_keys, resolve_uri, FileUrl};
 
 use crate::{
     analysis::{Diagnostic, Model},

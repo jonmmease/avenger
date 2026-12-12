@@ -60,7 +60,7 @@ use avenger_sql_project::{
     charts_to_run, connected_queries,
     qmd::{OutlineItem, Qmd},
     watch::{watched, Watched},
-    ChartQuery, ProjectStylesheet, Role, MANIFEST,
+    ChartQuery, ProjectFiles, ProjectStylesheet, Role, MANIFEST,
 };
 
 use avenger_chart::results::is_chart_field;
@@ -209,7 +209,7 @@ struct Tabled {
 }
 
 impl Session {
-    /// Opens the project of `chart`, a chart script, `doc.qmd#NAME`, or the statement at a line
+    /// Opens the project of `chart`, a chart script, `doc.av.qmd#NAME`, or the statement at a line
     /// of either as `FILE:LINE`, and runs the chart. A chart whose project does not open fails,
     /// and a chart with errors opens with them.
     ///
@@ -553,15 +553,9 @@ impl Session {
         }
     }
 
-    /// The directory that the window watches: the project's root, or the directory of a loose
-    /// file.
+    /// The project directory watched by this window.
     pub fn watched_directory(&self) -> PathBuf {
-        match &self.target.root {
-            Some(root) => root.clone(),
-            None => {
-                (self.target.file.parent()).map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-            }
-        }
+        self.target.root.clone()
     }
 
     /// The chart's target: its project, its text, and its file.
@@ -571,6 +565,11 @@ impl Session {
 
     pub(crate) fn target_mut(&mut self) -> &mut Target {
         &mut self.target
+    }
+
+    /// The files of the project.
+    pub fn files(&self) -> &ProjectFiles {
+        &self.target.files
     }
 
     /// The stylesheet of the project, as it loaded.
@@ -846,14 +845,11 @@ impl Session {
     /// What the changes of the files at `paths`, canonical paths on disk, do to the chart, in
     /// order: none, a restyle, a run, or both.
     pub async fn changed(&mut self, paths: &[PathBuf]) -> Vec<Outcome> {
-        let Some(root) = self.target.root.clone() else {
-            // A loose file is a project of one file, which opens again when it changes.
-            return match paths.contains(&self.target.file) {
-                true => self.reopen().await,
-                false => Vec::new(),
-            };
-        };
-        if paths.iter().any(|path| *path == root.join(MANIFEST)) {
+        let root = self.target.root.clone();
+        if paths
+            .iter()
+            .any(|path| path.starts_with(&root) && path.ends_with(MANIFEST))
+        {
             return self.reopen().await;
         }
         let (mut run, mut restyle) = (false, false);

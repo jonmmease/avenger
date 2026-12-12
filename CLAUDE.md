@@ -74,6 +74,12 @@ cargo test
 cd avenger-wgpu && cargo test
 ```
 
+## Avenger SQL project fixtures
+
+For file-based commands, put an `avenger.toml` in the fixture root. An empty manifest is sufficient. Use `.av.sql` for every SQL role and `.av.qmd` for Avenger documents. Under `modules/` the declaration must match the relative path, so `modules/util/units.av.sql` begins with `MODULE util.units;`. Keep data scripts under `data/` by default and write file URIs relative to the data root. See [project layout and migration](avenger-sql-project/README.md#the-layout).
+
+Test project changes against both an on-disk fixture and an embedded project. For interactive Quarto examples, review the [published images](avenger-cli/quarto2/README.md#page-images) before serving the output. Use a project fixture for editor module smoke tests. An unowned file exercises the missing-manifest diagnostic.
+
 ## Project Structure
 
 The repository is organized as a Rust workspace with these key crates:
@@ -102,8 +108,8 @@ The repository is organized as a Rust workspace with these key crates:
 - `avenger-streaming`: Queries over the events of a chart, which run frame by frame: the log of the events, the split of a plan into the fronts over its reads of the events and the rest over their outputs, and the fronts of one plan, whose caller runs the rest
 - `avenger-sql`: DataFusion SQL that builds avenger charts: the mark functions and constructors of avenger-chart's `functions` feature as DataFusion functions, the transforms of avenger-datafusion-transforms, and the rewrites that DataFusion needs to plan their queries
 - `avenger-sql-language`: Editor features of avenger-sql scripts from one analysis: diagnostics, semantic highlighting, completion, hover, go to definition, references, rename, signature help, and the outline, in the shape of the Language Server Protocol's requests
-- `avenger-sql-project`: Projects of avenger-sql: the manifest `avenger.toml`, the file source of a directory or of embedded files in an object store, the roles of files, the entry stylesheet, what the charts of a project share (the label engine, the color scheme's preferences and background, and the cascade), the `{avenger-sql}` cells of Quarto documents, with their headings, the queries of a file that share state, the runs of chart queries through a store of results that later runs reuse, a live project whose loader and analysis stay in step, the watch of its files, and adding data files
-- `avenger-cli`: `avenger`, the command-line program of avenger-sql projects: `check`, `fmt`, `tables`, `schema`, `query`, and `charts`, which read a project's data and list its charts, `render`, which draws charts to PNG, SVG, or PDF, `view`, a window on a chart, with the charts of its file that share its selections and its variables, that reloads as its files change, `dap`, a debug adapter of a query's stages, `docs`, the searchable reference of the language, and `complete` and `signature` at a position, with text or JSON output and exit statuses for scripts, CI, and agents, and `lsp`, the Language Server Protocol for editors, of scripts, modules, and the `{avenger-sql}` cells of Quarto documents
+- `avenger-sql-project`: Projects of avenger-sql: the manifest `avenger.toml`, the file source of a directory or of embedded files in an object store, the roles of files, the entry stylesheet, what the charts of a project share (the label engine, the color scheme's preferences and background, and the cascade), the `{avenger-sql}` cells of `.av.qmd` documents, with their headings, the queries of a file that share state, the runs of chart queries through a store of results that later runs reuse, a live project whose loader and analysis stay in step, the watch of its files, and adding data files
+- `avenger-cli`: `avenger`, the command-line program of avenger-sql projects: `check`, `fmt`, `tables`, `schema`, `query`, and `charts`, which read a project's data and list its charts, `render`, which draws charts to PNG, SVG, or PDF, `view`, a window on a chart, with the charts of its file that share its selections and its variables, that reloads as its files change, `dap`, a debug adapter of a query's stages, `docs`, the searchable reference of the language, and `complete` and `signature` at a position, with text or JSON output and exit statuses for scripts, CI, and agents, and `lsp`, the Language Server Protocol for editors, of scripts, modules, and the `{avenger-sql}` cells of `.av.qmd` documents
 - `avenger-style`: The CSS style language of charts: stylesheets, their checks against the vocabulary of the style tree, and property values
 
 ## Important Patterns

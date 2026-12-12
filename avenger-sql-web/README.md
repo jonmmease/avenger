@@ -1,6 +1,10 @@
 # avenger-sql-web
 
+Include `avenger.toml` at the root of the in-memory files. An empty manifest names the catalog `project`. Set `name` under `[project]` to override it.
+
 A WebAssembly library that builds avenger charts and projects from avenger-sql in a page, for an online editor: a project of files that the page holds in memory, its data scripts loaded into a session of DataFusion with their tables of CSV, JSON, Arrow, and Parquet files, the charts of its chart scripts, and the features of an editor at a position of a file. The library holds avenger-query-web's library, which runs the file of a document's baked graph, and avenger-chart-web's, which draws the charts, so its module holds their exports too.
+
+For local image marks, serve the images at a directory URL and pass it as `imageBaseUrl` to the re-exported `ChartView.create`. Files in an in-memory SQL project do not automatically become browser URLs. For example, serve `data/logos/a.png` at `/assets/logos/a.png` and use `{ imageBaseUrl: "/assets/" }` for `image => 'logos/a.png'`.
 
 ## The library
 
@@ -23,7 +27,7 @@ const { range, items } = project.completions("charts/revenue.av.sql", 20);
 const errors = project.diagnostics("charts/revenue.av.sql");
 ```
 
-- `SqlProject.open(name, files)` opens the project of `files`, each a file's text or bytes by its path relative to the project's root, in a store in memory named `name`, and loads its data scripts. A session of one partition runs the queries.
+- `SqlProject.open(name, files)` opens the project of `files`, each a file's text or bytes by its path relative to the project's root, in a store in memory named `name`, and loads its data scripts. A session of one partition runs the queries. Opening the project also reads the file schemas declared in chart scripts and joined document cells. Editing such a script refreshes its file diagnostics without calling `charts`. A relative URI starts at `data/` by default. A path such as `../shared/items.csv` can reach another embedded file, but a file URL cannot access the host machine.
 - `chartScripts()`, `dataScripts()`, and `modules()` give the paths of the chart scripts, the data scripts, and the modules, which all end with `.av.sql`, and `text(path)` the text of a file.
 - `charts(path)` resolves to the bytes of the charts of the chart script's last query, one for each row, which `ChartView` draws, or rejects with the script's error.
 - `setText(path, text)` sets the text of a file, as an editor changes it: every file's analysis reads it, and a data script or a module loads again, with the scripts downstream of it.

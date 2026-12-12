@@ -1,6 +1,8 @@
 # The avenger engine of Quarto 2
 
-The engine extension that runs the `{avenger-sql}` cells of a Quarto 2 document through `avenger quarto2-engine`, which draws their charts. q2's core writes the cells and their figures from the engine's notebook record of the outputs, so captions, labels, cross-references, and the options that show or hide a cell's code and outputs work as they do for a Python cell. The `avenger` binary embeds the extension, and `avenger quarto2-init` installs it in a project.
+Use `.av.qmd` for documents with Avenger cells. `avenger quarto2-init` creates an empty `avenger.toml` when the destination has no project. The engine leaves ordinary `.qmd` documents unchanged.
+
+The engine extension runs the `{avenger-sql}` cells of a Quarto 2 document through `avenger quarto2-engine`, which draws their charts. q2's core writes the cells and their figures from the engine's notebook record of the outputs, so captions, labels, cross-references, and the options that show or hide a cell's code and outputs work as they do for a Python cell. The `avenger` binary embeds the extension, and `avenger quarto2-init` installs it in a project.
 
 - `_extensions/avenger/`: the extension. `src/avenger-engine.ts` is its source, and `dist/avenger-engine.js`, committed, is its bundle, which `q2 call build-ts-extension` builds in this folder, or `npm run build` here.
 - `grammars/avenger-sql/`: the grammar that q2 highlights the cells' code with, from tree-sitter-avenger-sql, which `quarto2-init` writes to a project's `_quarto/grammars/avenger-sql/`. `scripts/sync-grammar.mjs --grammar-root PATH` copies it from a checkout of tree-sitter-avenger-sql whose wasm is built (`node scripts/build_wasm.mjs` there), adds the export `tree_sitter_avenger-sql` that q2 looks for, renames the two captures that q2's palette names otherwise, and records the grammar's commit in `UPSTREAM`. `--check` compares a sync with the committed files.
@@ -8,6 +10,14 @@ The engine extension that runs the `{avenger-sql}` cells of a Quarto 2 document 
 - `loader.js`: the loader that the engine puts in a page's header, with the page's configuration, which imports the runtime when the page's first chart is within one screen of the screen.
 - `tests/avenger-engine.test.ts`: its tests with a fake `avenger`, `node --test tests/*.test.ts` with Node 24, which runs TypeScript by stripping its types.
 - `tests/e2e.mjs`: renders of the documents of `tests/fixtures/` in a temporary project that takes the extension by `q2 add` of this folder, with `avenger` from `AVENGER` or `PATH`.
+
+## Page images
+
+An image mark can select its filename from rows that change after a brush or widget edit. For each interactive page the engine copies all listed `.png`, `.jpg`, `.jpeg` and `.svg` files under the Avenger data root, regardless of extension case. Paths stay relative to that root. The header gives `imageBaseUrl` relative to the document, so `logos/a.png` works in a nested report as well as at the top level. Write literal file names, including spaces, `#` and `%`.
+
+The copies live under `_avenger/images/` in the Quarto project, in a separate folder for each Avenger project. Treat these copies as public. Setting `[data] root = "."` includes the entire visible project. Hidden files, child projects, symlinks and generated folders (`_avenger`, `_output`, `_site`, `_book`, `_extensions`, `_quarto` and `*_files`) are excluded. Use a dedicated data folder if you keep other output alongside the project. Paths outside the data root and external URLs are never copied.
+
+An interactive render refreshes its project's copies, including removals. Keep `"_avenger/**"` in Quarto's `project.resources` so the output receives the files. Static renders skip publication. If publication fails, the engine warns and keeps the still images for that page.
 
 ## The size of a chart in a page
 
@@ -64,9 +74,9 @@ A chart of a canvas shows as empty room where the page cannot draw it: without s
 
 A cell whose chart holds widgets alone is a panel of controls. Its element fills the width of its container and takes the height that its widgets need there. The widgets of a document write its selections and set its variables, so a widget in one cell reaches the charts of every other cell: the page runs each chart again when a widget sets a variable or writes a selection that its query reads.
 
-A brush reaches the charts of every other cell too. When the pointer rests or presses on a plot whose box or point selection the document's queries read, the page aggregates the rows of the charts that filter by the selection once, by the pixels of the box or by the keys of the point selection. Each move of the brush then reads those cells and not the rows, so the charts follow a drag over tables that the page could not filter again at each move. A chart of rows, an aggregate without states such as a median, and the charts of a box with `interval(cell => 0)` filter their rows again at each move. `tests/fixtures/crossfilter.qmd` is a document of three histograms that filter each other this way.
+A brush reaches the charts of every other cell too. When the pointer rests or presses on a plot whose box or point selection the document's queries read, the page aggregates the rows of the charts that filter by the selection once, by the pixels of the box or by the keys of the point selection. Each move of the brush then reads those cells and not the rows, so the charts follow a drag over tables that the page could not filter again at each move. A chart of rows, an aggregate without states such as a median, and the charts of a box with `interval(cell => 0)` filter their rows again at each move. `tests/fixtures/crossfilter.av.qmd` is a document of three histograms that filter each other this way.
 
-`tests/fixtures/dashboard.qmd` is an example dashboard: two cells of widgets in a sidebar, a slider in the toolbar of a card, and the card's chart, which reads the variables of all three.
+`tests/fixtures/dashboard.av.qmd` is an example dashboard: two cells of widgets in a sidebar, a slider in the toolbar of a card, and the card's chart, which reads the variables of all three.
 
 ````markdown
 ---

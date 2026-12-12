@@ -1,19 +1,19 @@
 // The extension end to end: a project in a temporary folder takes the extension by `q2 add` of
 // this checkout's folder and the grammar of grammars/, and `q2 render` of the documents of
 // tests/fixtures/, with `avenger` from AVENGER or PATH, writes the pages of their cells: the
-// static report.qmd's figure, cross-reference, errors, and code, the static themed.qmd's chart in
-// the light and the dark scheme of its themes, and interactive.qmd's charts, which load the
-// runtime of the charts once, deck.qmd's chart alone on a slide, in its figure, widgets.qmd's slider
+// static report.av.qmd's figure, cross-reference, errors, and code, the static themed.av.qmd's chart in
+// the light and the dark scheme of its themes, and interactive.av.qmd's charts, which load the
+// runtime of the charts once, deck.av.qmd's chart alone on a slide, in its figure, widgets.av.qmd's slider
 // and the chart that reads its variable, which
-// are elements of one graph of the page's larger library, crossfilter.qmd's three histograms
-// whose boxes filter each other, dashboard.qmd's widgets in a sidebar
-// and in the toolbar of a card, with a plain chart that fills a card, filled.qmd's charts at the
-// widths of their cells and of their document, maps.qmd's map, and static.qmd's charts, which are
+// are elements of one graph of the page's larger library, crossfilter.av.qmd's three histograms
+// whose boxes filter each other, dashboard.av.qmd's widgets in a sidebar
+// and in the toolbar of a card, with a plain chart that fills a card, filled.av.qmd's charts at the
+// widths of their cells and of their document, maps.av.qmd's map, and static.av.qmd's charts, which are
 // images. Run with
 // `node tests/e2e.mjs`.
 
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,20 +24,21 @@ const project = mkdtempSync(join(tmpdir(), "avenger-quarto2-"));
 const run = (program, args) =>
   execFileSync(program, args, { cwd: project, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
+writeFileSync(join(project, "avenger.toml"), "");
 run("q2", ["add", join(here, ".."), "--no-prompt"]);
 cpSync(join(here, "..", "grammars"), join(project, "_quarto", "grammars"), { recursive: true });
-cpSync(join(here, "fixtures", "report.qmd"), join(project, "report.qmd"));
-cpSync(join(here, "fixtures", "themed.qmd"), join(project, "themed.qmd"));
-cpSync(join(here, "fixtures", "interactive.qmd"), join(project, "interactive.qmd"));
-cpSync(join(here, "fixtures", "deck.qmd"), join(project, "deck.qmd"));
-run("q2", ["render", "report.qmd"]);
-run("q2", ["render", "themed.qmd"]);
-run("q2", ["render", "interactive.qmd"]);
-run("q2", ["render", "deck.qmd"]);
+cpSync(join(here, "fixtures", "report.av.qmd"), join(project, "report.av.qmd"));
+cpSync(join(here, "fixtures", "themed.av.qmd"), join(project, "themed.av.qmd"));
+cpSync(join(here, "fixtures", "interactive.av.qmd"), join(project, "interactive.av.qmd"));
+cpSync(join(here, "fixtures", "deck.av.qmd"), join(project, "deck.av.qmd"));
+run("q2", ["render", "report.av.qmd"]);
+run("q2", ["render", "themed.av.qmd"]);
+run("q2", ["render", "interactive.av.qmd"]);
+run("q2", ["render", "deck.av.qmd"]);
 
-const page = readFileSync(join(project, "report.html"), "utf8");
+const page = readFileSync(join(project, "report.av.html"), "utf8");
 // The chart's figure, its caption, and the resolved cross-reference.
-assert.match(page, /<img src="report_files\/figure-html\/[^"]+\.svg"/);
+assert.match(page, /<img src="report.av_files\/figure-html\/[^"]+\.svg"/);
 assert.match(page, /Figure(\s|&nbsp;|\u00a0)1/);
 assert.match(page, /Cars by origin/);
 assert.doesNotMatch(page, /quarto-unresolved-ref/);
@@ -53,16 +54,16 @@ assert.ok(!blocks.some((block) => text(block).includes("nope")), "the code of an
 // The grammar of avenger-sql highlights the echoed code.
 assert.match(blocks[1], /class="hl-keyword"/);
 assert.match(blocks[1], /class="hl-function"/);
-const figures = readdirSync(join(project, "report_files", "figure-html"));
+const figures = readdirSync(join(project, "report.av_files", "figure-html"));
 assert.equal(figures.filter((name) => name.endsWith(".svg")).length, 1);
 
 // A document of a light and a dark theme: one figure, whose caption and cross-reference are its
 // own, holds an image of each scheme, which the theme's toggle shows in its scheme.
-const themed = readFileSync(join(project, "themed.html"), "utf8");
+const themed = readFileSync(join(project, "themed.av.html"), "utf8");
 assert.match(themed, /quarto-color-scheme-toggle/);
 const figure = themed.match(/<div id="fig-cars"[\s\S]*?<\/figure>/)?.[0] ?? "";
-assert.match(figure, /<div class="light-content[^"]*">\s*<p><img src="themed_files\/figure-html\/[^"]+\.svg"/);
-assert.match(figure, /<div class="dark-content[^"]*">\s*<p><img src="themed_files\/figure-html\/[^"]+\.svg"/);
+assert.match(figure, /<div class="light-content[^"]*">\s*<p><img src="themed.av_files\/figure-html\/[^"]+\.svg"/);
+assert.match(figure, /<div class="dark-content[^"]*">\s*<p><img src="themed.av_files\/figure-html\/[^"]+\.svg"/);
 assert.equal(figure.match(/<figcaption/g)?.length, 1);
 assert.match(themed, /Figure(\s|&nbsp;|\u00a0)1/);
 assert.doesNotMatch(themed, /quarto-unresolved-ref/);
@@ -70,7 +71,7 @@ assert.doesNotMatch(themed, /quarto-unresolved-ref/);
 // reference to it resolves, and the page's header loads the runtime of the project's `_avenger/`
 // once. An element has the room of its height before the runtime loads, and takes the width of
 // the page. A static page loads nothing.
-const interactive = readFileSync(join(project, "interactive.html"), "utf8");
+const interactive = readFileSync(join(project, "interactive.av.html"), "utf8");
 assert.equal(interactive.match(/id="avenger-runtime"/g)?.length, 1);
 assert.equal(interactive.match(/<avenger-chart /g)?.length, 2);
 const interactiveFigure = interactive.match(/<div id="fig-cars"[\s\S]*?<\/figure>/)?.[0] ?? "";
@@ -90,7 +91,7 @@ assert.ok(runtime.includes("avenger_query_web_bg.wasm.gz"));
 assert.equal(config.library, "avenger_chart_web");
 assert.doesNotMatch(page, /avenger-runtime/);
 // A slide of one interactive chart has its element in its figure, with its caption.
-const deck = readFileSync(join(project, "deck.html"), "utf8");
+const deck = readFileSync(join(project, "deck.av.html"), "utf8");
 const deckFigure = deck.match(/<div id="fig-deck"[\s\S]*?<\/figure>/)?.[0] ?? "";
 assert.match(deckFigure, /<avenger-chart width="\d+" height="\d+" style="[^"]+" out-width="100%">/);
 assert.equal(deckFigure.match(/<figcaption/g)?.length, 1);
@@ -99,9 +100,9 @@ assert.doesNotMatch(deck, /r-stretch|<img /);
 // of a transform: both cells are elements of one graph, in the order of the cells, whose file is
 // in the project's `_avenger/graphs/`, and the page loads the library that runs graphs, so the
 // chart runs again in the page when the slider moves. Neither cell has an image.
-cpSync(join(here, "fixtures", "widgets.qmd"), join(project, "widgets.qmd"));
-run("q2", ["render", "widgets.qmd"]);
-const widgets = readFileSync(join(project, "widgets.html"), "utf8");
+cpSync(join(here, "fixtures", "widgets.av.qmd"), join(project, "widgets.av.qmd"));
+run("q2", ["render", "widgets.av.qmd"]);
+const widgets = readFileSync(join(project, "widgets.av.html"), "utf8");
 const elements = [...widgets.matchAll(/<avenger-chart width="\d+" height="\d+" style="[^"]+" out-width="100%" graph="([^"]+)" output="(\d+)"><\/avenger-chart>/g)];
 assert.equal(widgets.match(/<avenger-chart /g)?.length, 2);
 assert.deepEqual(elements.map((element) => element[2]), ["0", "1"]);
@@ -115,9 +116,9 @@ const widgetsFigure = widgets.match(/<div id="fig-values"[\s\S]*?<\/figure>/)?.[
 assert.match(widgetsFigure, /<avenger-chart [^>]*output="1">/);
 // A cross-filter: three histograms whose boxes filter each other are elements of one graph, which
 // the page's larger library runs, with the selection that their boxes write.
-cpSync(join(here, "fixtures", "crossfilter.qmd"), join(project, "crossfilter.qmd"));
-run("q2", ["render", "crossfilter.qmd"]);
-const crossfilter = readFileSync(join(project, "crossfilter.html"), "utf8");
+cpSync(join(here, "fixtures", "crossfilter.av.qmd"), join(project, "crossfilter.av.qmd"));
+run("q2", ["render", "crossfilter.av.qmd"]);
+const crossfilter = readFileSync(join(project, "crossfilter.av.html"), "utf8");
 const filtered = [...crossfilter.matchAll(/<avenger-chart [^>]*graph="([^"]+)" output="(\d+)"><\/avenger-chart>/g)];
 assert.deepEqual(filtered.map((element) => element[2]), ["0", "1", "2"]);
 assert.equal(new Set(filtered.map((element) => element[1])).size, 1);
@@ -129,9 +130,9 @@ assert.doesNotMatch(crossfilter, /<img /);
 // which draws in a canvas too, since a card gives its chart its size. Each is an element of one
 // graph, at its place: the sidebar holds the outputs of its cells without a cell around them,
 // and the card holds the outputs of its toolbar's cell and its own.
-cpSync(join(here, "fixtures", "dashboard.qmd"), join(project, "dashboard.qmd"));
-run("q2", ["render", "dashboard.qmd"]);
-const dashboard = readFileSync(join(project, "dashboard.html"), "utf8");
+cpSync(join(here, "fixtures", "dashboard.av.qmd"), join(project, "dashboard.av.qmd"));
+run("q2", ["render", "dashboard.av.qmd"]);
+const dashboard = readFileSync(join(project, "dashboard.av.html"), "utf8");
 const element = /<avenger-chart width="\d+" height="\d+" style="[^"]+" out-width="100%" graph="([^"]+)" output="(\d+)"><\/avenger-chart>/g;
 const placed = (html) => [...html.matchAll(element)].map((found) => found[2]);
 assert.equal(dashboard.match(/<avenger-chart /g)?.length, 5);
@@ -146,9 +147,9 @@ assert.deepEqual(placed(body), ["3", "4"]);
 // The charts of a document whose block `avenger` sets an `out-width` take that width: each has an
 // element with the width of its cell or of the block, and no image, and a chart whose `fig-width`
 // fixes its width has an element of that width.
-cpSync(join(here, "fixtures", "filled.qmd"), join(project, "filled.qmd"));
-run("q2", ["render", "filled.qmd"]);
-const filled = readFileSync(join(project, "filled.html"), "utf8");
+cpSync(join(here, "fixtures", "filled.av.qmd"), join(project, "filled.av.qmd"));
+run("q2", ["render", "filled.av.qmd"]);
+const filled = readFileSync(join(project, "filled.av.html"), "utf8");
 assert.deepEqual(
   [...filled.matchAll(/<avenger-chart width="\d+" height="\d+" style="[^"]+" ([^>]+)>/g)].map((found) => found[1]),
   ['out-width="80%"', 'out-width="60%"', 'fixed="width"'],
@@ -161,18 +162,35 @@ assert.equal(filledFigure.match(/<figcaption/g)?.length, 1);
 const filledConfig = JSON.parse(filled.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1].replaceAll("<\\/", "</"));
 assert.equal(filledConfig.library, "avenger_chart_web");
 // A map draws in the page too: its chart has its element in its figure, and no image.
-cpSync(join(here, "fixtures", "maps.qmd"), join(project, "maps.qmd"));
-run("q2", ["render", "maps.qmd"]);
-const maps = readFileSync(join(project, "maps.html"), "utf8");
+cpSync(join(here, "fixtures", "maps.av.qmd"), join(project, "maps.av.qmd"));
+run("q2", ["render", "maps.av.qmd"]);
+const maps = readFileSync(join(project, "maps.av.html"), "utf8");
 const mapFigure = maps.match(/<div id="fig-cities"[\s\S]*?<\/figure>/)?.[0] ?? "";
 assert.match(mapFigure, /<avenger-chart [^>]*out-width="100%">/);
 assert.equal(mapFigure.match(/<figcaption/g)?.length, 1);
 assert.doesNotMatch(maps, /<img /);
 assert.match(maps, /id="avenger-runtime"/);
 // A static document shows a chart with tools and an `out-width` as an image, and loads no runtime.
-cpSync(join(here, "fixtures", "static.qmd"), join(project, "static.qmd"));
-run("q2", ["render", "static.qmd"]);
-const fixed = readFileSync(join(project, "static.html"), "utf8");
+cpSync(join(here, "fixtures", "static.av.qmd"), join(project, "static.av.qmd"));
+run("q2", ["render", "static.av.qmd"]);
+const fixed = readFileSync(join(project, "static.av.html"), "utf8");
 assert.doesNotMatch(fixed, /avenger-runtime|<avenger-chart /);
-assert.match(fixed, /<img src="static_files\/figure-html\/[^"]+\.svg"[^>]*style="width:60%"/);
+assert.match(fixed, /<img src="static.av_files\/figure-html\/[^"]+\.svg"[^>]*style="width:60%"/);
+// Check the actual resources of a nested page after q2 copies them into its output tree.
+writeFileSync(join(project, "_quarto.yml"), 'project:\n  type: default\n  output-dir: _output\n  resources: ["_avenger/**"]\n');
+mkdirSync(join(project, "reports"));
+mkdirSync(join(project, "data", "logos"), { recursive: true });
+const logo = '<svg xmlns="http://www.w3.org/2000/svg" width="5" height="5"><circle r="4"/></svg>';
+writeFileSync(join(project, "data", "logos", "a.svg"), logo);
+writeFileSync(join(project, "data", "logos", "later #1%.SVG"), logo);
+writeFileSync(join(project, "reports", "logos.av.qmd"),
+  "```{avenger-sql}\nFROM UNNEST([1]) AS x |> AGGREGATE mark_image(x => x, y => x, image => 'logos/a.svg') AS chart\n```\n");
+run("q2", ["render", "reports/logos.av.qmd"]);
+const reports = join(project, "_output", "reports");
+const logos = readFileSync(join(reports, "logos.av.html"), "utf8");
+const settings = JSON.parse(logos.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1]);
+assert.match(settings.imageBaseUrl, /^\.\.\/_avenger\/images\/[^/]+\/$/);
+for (const name of ["a.svg", "later #1%.SVG"]) {
+  assert.equal(readFileSync(join(reports, settings.imageBaseUrl, "logos", name), "utf8"), logo);
+}
 console.log(`ok: ${project}`);

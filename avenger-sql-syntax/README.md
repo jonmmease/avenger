@@ -14,6 +14,10 @@ for operator in query.pipe_operators() {
 }
 ```
 
+## Choosing a parser
+
+`parse`, `parse_module` and `parse_data` accept SQL text without filesystem access. A file-based host uses [the project's roles](../avenger-sql-project/README.md#roles) to choose the parser. All three use `.av.sql`. The role comes from the manifest and location, so a leading `MODULE` in a chart script is a diagnostic. The project analysis checks that the declared path matches the file under the modules root. For `.av.qmd`, the project extracts the Avenger SQL cells before parsing.
+
 ## Data scripts
 
 `parse_data` reads a data script, a `.av.sql` file of a project whose statements register the tables that the project's scripts read, with a subset of GoogleSQL's DDL:

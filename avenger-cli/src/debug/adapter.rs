@@ -305,7 +305,7 @@ impl<W: Write> Adapter<W> {
         let Some(target) = args["target"].as_str() else {
             self.out.fail(
                 request,
-                "the launch configuration names no `target`: a chart script, `doc.qmd#NAME`, or \
+                "the launch configuration names no `target`: a chart script, `doc.av.qmd#NAME`, or \
                  `FILE:LINE`",
             );
             return;
@@ -329,6 +329,7 @@ impl<W: Write> Adapter<W> {
             let title = format!("avenger dap {}", debuggee.display_name());
             if window.send(Open { title, sink }).is_ok() {
                 if let Ok(sink) = sinks.recv() {
+                    sink.set_files(debuggee.files());
                     let sheet = debuggee.stylesheet().sheet.clone();
                     sink.send(Message::Opened(Ok(sheet)));
                     self.sink = Some(sink);
@@ -463,7 +464,15 @@ impl<W: Write> Adapter<W> {
             return;
         };
         let key = self.stop.map(|index| debuggee.stops().key(index));
-        let outcomes = match self.runtime.block_on(debuggee.changed(paths)) {
+        let root = debuggee.watched_directory();
+        let outcomes = self.runtime.block_on(debuggee.changed(paths));
+        if debuggee.watched_directory() != root {
+            self.watch = Watch::new(&debuggee.watched_directory(), || {}).ok();
+        }
+        if let Some(sink) = &self.sink {
+            sink.set_files(debuggee.files());
+        }
+        let outcomes = match outcomes {
             Ok(outcomes) => outcomes,
             Err(error) => {
                 self.out.console(&error);
@@ -520,6 +529,10 @@ impl<W: Write> Adapter<W> {
         if let Err(error) = self.runtime.block_on(debuggee.reopen()) {
             self.out.fail(request, &error);
             return;
+        }
+        self.watch = Watch::new(&debuggee.watched_directory(), || {}).ok();
+        if let Some(sink) = &self.sink {
+            sink.set_files(debuggee.files());
         }
         self.out.respond(request, json!({}));
         self.rebind();

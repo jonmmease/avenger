@@ -60,8 +60,18 @@ and its disk cache.
   asked for arrive without it, since no view draws them yet, and a failed
   prefetch that `image` then asks for runs it when its wait passes. avenger-app's
   `AvengerApp::with_images` registers one that wakes the app.
+- **Local file changes.** A host can call `invalidate(url)` after a file
+  changes. This discards cached pixels or failures, preserves leases, and
+  ignores the result of a fetch that began before the change. The HTTP
+  disk cache is unaffected. `failure(url)` reads a failure without retrying.
 - **Waiting.** On native targets, `wait(urls, timeout)` requests images and
   waits until each is ready or failed, so an export or a test can draw them.
+
+On WebAssembly a host can set `ImageCacheOptions::image_base_url` to an
+absolute directory URL ending in `/`. Each cache keeps its own base for
+its lifetime. Requests, prefetches and leases use the original name.
+Only the browser fetch resolves relative file names and escapes characters
+such as `#` and `%`. With no base, the browser receives the original URL.
 
 ## Fetchers
 
@@ -69,6 +79,12 @@ An `ImageFetcher` sends a request and returns a `FetchResponse` with the
 status, the caching headers, the validators, and the encoded bytes. It fails
 only when no response arrives. A fetch takes the validators of a conditional
 request.
+
+The cache gives its fetcher every URL but a `data:` URL. So a host's fetcher
+can read the URLs of its own, such as the path of a file, from another place,
+and give the others to a fetcher of HTTP. A response that the disk cache must
+not keep, such as a file's, says `no-store` in its `cache_control`, and a
+failure of such a fetcher is `AvengerImageError::Fetcher` with its message.
 
 `ReqwestImageFetcher`, with the `reqwest` feature on native targets, fetches
 with one blocking reqwest client over rustls. It negotiates HTTP/2 where the

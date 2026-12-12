@@ -237,11 +237,11 @@ async fn the_cells_of_a_document_are_one_chart_script_of_the_project() {
     let root = directory.path();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     let text = "# Report\n\n```{avenger-sql}\nFROM heavy_by_origin |> SELECT cars\n```\n";
-    std::fs::write(root.join("reports/overview.qmd"), text).unwrap();
+    std::fs::write(root.join("reports/overview.av.qmd"), text).unwrap();
     let (_, mut analysis, _) = live(root).await;
-    let document = analysis.qmd("reports/overview.qmd").unwrap();
+    let document = analysis.qmd("reports/overview.av.qmd").unwrap();
     assert_eq!(document.cells.len(), 1);
-    let path = "reports/overview.qmd";
+    let path = "reports/overview.av.qmd";
     assert_eq!(analysis.project().diagnostics(path), Vec::new());
 
     // An edit of a data script reaches the document whose cell reads its table.
@@ -303,4 +303,41 @@ async fn the_analysis_finds_the_files_of_a_column_list_of_strings() {
     assert_eq!(names, ["kind", "n", "region"]);
     assert_eq!(project.diagnostics(EVENTS), []);
     assert_eq!(project.diagnostics(CHART), []);
+}
+
+#[tokio::test]
+async fn a_project_analyzes_a_chart_with_the_tables_of_its_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    std::fs::write(root.join("sales.csv"), "region,amount\neast,1\n").unwrap();
+    let text = |uri: &str, column: &str| {
+        format!(
+            "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['{uri}']);\n\
+             FROM sales |> SELECT {column}\n"
+        )
+    };
+    let path = "sales.av.sql";
+    std::fs::write(root.join("avenger.toml"), "[data]\nroot='.'").unwrap();
+    std::fs::write(root.join(path), text("sales.csv", "nope")).unwrap();
+    let files = ProjectFiles::find(&root).await.unwrap();
+    let mut analysis = Analysis::new(&files).await.unwrap();
+    let (loader, state) = (Loader::load(files, SessionContext::new()).await).unwrap();
+    analysis.apply(&state);
+    let messages = |analysis: &Analysis| -> Vec<String> {
+        (analysis.project().diagnostics(path).into_iter())
+            .map(|diagnostic| diagnostic.message)
+            .collect()
+    };
+    // Before the loader reads the files of the script, their table has an unknown schema.
+    assert_eq!(messages(&analysis), Vec::<String>::new());
+    let unknown = text("sales.csv", "nope");
+    let state = loader.read_chart_files(path, &unknown).await.unwrap();
+    analysis.apply(&state);
+    assert_eq!(messages(&analysis), ["Unrecognized name: nope"]);
+    // A URI that matches no file is an error of the analysis, as it is of a run.
+    let missing = text("missing.csv", "region");
+    (analysis.project_mut()).set_texts([(path, missing.clone())]);
+    let state = loader.read_chart_files(path, &missing).await.unwrap();
+    analysis.apply(&state);
+    assert_eq!(messages(&analysis), ["No file matches 'missing.csv'"]);
 }

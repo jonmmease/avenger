@@ -482,7 +482,7 @@ fn table_url(base: &Url, uri: &str, files: &Files) -> Result<FileUrl, String> {
                 rest => file_glob(rest),
             };
             let url = listing(
-                resolve(base, &format!("{directory}/"))?,
+                resolve_uri(base, &format!("{directory}/"))?,
                 Some(pattern(&glob)?),
             )?;
             return Ok(FileUrl {
@@ -500,14 +500,14 @@ fn table_url(base: &Url, uri: &str, files: &Files) -> Result<FileUrl, String> {
             None if uri.ends_with(SEPARATORS) => (uri, directory_glob()),
             None => {
                 return Ok(FileUrl {
-                    url: listing(resolve(base, uri)?, None)?,
+                    url: listing(resolve_uri(base, uri)?, None)?,
                     files: UrlFiles::File,
                 })
             }
         },
     };
     Ok(FileUrl {
-        url: listing(resolve(base, directory)?, None)?,
+        url: listing(resolve_uri(base, directory)?, None)?,
         files: UrlFiles::Names(pattern(&glob)?),
     })
 }
@@ -616,7 +616,7 @@ impl FileUrl {
 /// a query or a fragment, which `/` or `\` separate, as [`uri_kind`] reads them, and in which `..`
 /// names the parent directory. A `file:` URL follows the syntax of URLs, so a `?` or a `#` in it
 /// starts its query or its fragment.
-fn resolve(base: &Url, path: &str) -> Result<Url, String> {
+pub fn resolve_uri(base: &Url, path: &str) -> Result<Url, String> {
     match uri_kind(path) {
         UriKind::FileUrl => {
             return Url::parse(path).map_err(|error| format!("'{path}' is not a URL: {error}"))

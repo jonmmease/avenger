@@ -88,6 +88,12 @@ view.free();
 - `free()` removes the view's listeners and its resize observer, and frees its GPU resources. A page frees the views that it no longer shows.
 - The views of a page share one WebGPU device, so their pipelines compile once, and one label engine, with GoogleSQL's number and date formats, whose syntaxes the charts of avenger-sql name.
 
+## Image paths
+
+Pass `{ imageBaseUrl: "../assets/photos/" }` to `ChartView.create(canvas, bytes, options)` or include `imageBaseUrl` in the options to `start`. An individual element can override the page setting with `<avenger-chart image-base-url="other/photos/">`. Each view resolves its directory against the document base URI when created. A final slash is optional. The directory applies to later charts installed in the same view, including changes from a graph.
+
+With a base, `logos/a #1%.png` names a file under that directory. Use literal filenames in the chart. The cache encodes each segment for the request. Absolute URLs, inline `data:` images, site-root paths and HTTP tile URLs keep their usual meaning. Without a base the browser resolves requests as usual. Serve the files at URLs the page can fetch. A disk path on the author's machine gives a browser no access to that file.
+
 ## Styles
 
 The `styles` option and `setStyles(styles)` style the chart with a project's stylesheets: `{ entry, files }`, the path of the entry stylesheet and the text of each stylesheet by its path relative to the project's root. The entry stylesheet imports the others by paths relative to itself, as the stylesheets of an avenger-sql project do, and the `std:` stylesheets. The base stylesheet, `std:base.css`, comes first, and the project's stylesheets after it, so their rules win over the base rules. The chart's own style fields win over both, as inline styles do.

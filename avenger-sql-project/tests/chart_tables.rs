@@ -379,6 +379,17 @@ async fn a_uri_that_leaves_the_data_root_is_the_file_source_s_to_read() {
     assert!(total.contains("| 3     |"), "{total}");
     let total = (total_of(&project, path, "../../outside/sales.csv").await).unwrap();
     assert!(total.contains("| 10    |"), "{total}");
+    let outside = root
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("outside/sales.csv");
+    let file_url = url::Url::from_file_path(&outside).unwrap();
+    let absolute = outside.to_str().unwrap().replace('\\', "/");
+    for uri in [absolute.as_str(), file_url.as_str()] {
+        let total = total_of(&project, path, uri).await.unwrap();
+        assert!(total.contains("| 10    |"), "{total}");
+    }
     // A project of embedded files reads a file of its store outside its data root, and its
     // store has no file above its root.
     let source = FileSource::embedded("charts", [manifest, shared])
@@ -391,11 +402,67 @@ async fn a_uri_that_leaves_the_data_root_is_the_file_source_s_to_read() {
         .await
         .unwrap();
     assert!(total.contains("| 3     |"), "{total}");
+    // A native session also has a local disk store. An embedded project
+    // must stay in its own store even if the host could open this CSV.
+    for uri in [absolute.as_str(), file_url.as_str()] {
+        let error = total_of(&project, path, uri).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("is not in the store of the project's files"),
+            "{error}"
+        );
+    }
     let error = (total_of(&project, path, "../../outside/sales.csv").await).unwrap_err();
     assert!(
         error.to_string().contains(
             "'../../outside/sales.csv' goes above the root of the store of the project's files, from memory://charts/data/"
         ),
         "{error}"
+    );
+}
+
+#[tokio::test]
+async fn the_tables_of_a_chart_s_files_read_without_a_run() {
+    let (_root, project) = project().await;
+    let path = "charts/sales.av.sql";
+    // Each set of files, by its URIs, with the columns of its table or the error of its read.
+    let tables = |project: &LoadedProject| -> Vec<String> {
+        (project.file_tables().into_iter())
+            .map(|(files, table)| {
+                let read = match table {
+                    Ok(table) => {
+                        let schema = table.schema();
+                        let names: Vec<&str> =
+                            (schema.fields().iter().map(|f| f.name().as_str())).collect();
+                        names.join(", ")
+                    }
+                    Err(error) => error,
+                };
+                format!("{}: {read}", files.uris.join(", "))
+            })
+            .collect()
+    };
+    assert_eq!(tables(&project), ["regions.csv: region, name"]);
+    project
+        .read_chart_files(path, &total(EXTERNAL))
+        .await
+        .unwrap();
+    assert_eq!(
+        tables(&project),
+        ["regions.csv: region, name", "sales.csv: region, amount"]
+    );
+    // A set of files that does not read has its error, as a run of the chart finds it.
+    let missing = EXTERNAL.replace("sales.csv", "missing.csv");
+    project
+        .read_chart_files(path, &total(&missing))
+        .await
+        .unwrap();
+    assert_eq!(
+        tables(&project),
+        [
+            "regions.csv: region, name",
+            "missing.csv: No file matches 'missing.csv'"
+        ]
     );
 }

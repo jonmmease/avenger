@@ -19,6 +19,12 @@
 //! `INTERVAL`, as in the literal `INTERVAL (x) DAY`. GoogleSQL rejects these, and every text
 //! that GoogleSQL accepts reads as it does there.
 //!
+//! The project host selects the parser by role. Scripts and modules share the
+//! `.av.sql` suffix. A module under `modules/shop/sales.av.sql` declares
+//! `MODULE shop.sales;`. Avenger cells in `.av.qmd` documents use script syntax.
+//! File paths in table and image expressions resolve from the project's data root
+//! when the host loads them. Parsing a string requires no project.
+//!
 //! # The tree
 //!
 //! [`parse`] never fails, and every text gives a tree. The tree is a `rowan` tree of
@@ -203,23 +209,6 @@ pub fn parse_module(source: &str) -> Parse {
 /// ```
 pub fn parse_data(source: &str) -> Parse {
     parse_role(source, Role::Data)
-}
-
-/// Whether `source` starts with a `MODULE` statement: its first token that isn't whitespace, a
-/// comment, or a hint is the keyword `MODULE`, in any case. A file outside a project is a module
-/// when its text does, and a script otherwise.
-///
-/// ```
-/// use avenger_sql_syntax::starts_with_module;
-///
-/// assert!(starts_with_module("-- The scales of the charts.\nmodule charts.scales;"));
-/// assert!(!starts_with_module("IMPORT MODULE charts.scales;"));
-/// ```
-pub fn starts_with_module(source: &str) -> bool {
-    let (tokens, _) = lexer::tokenize(source);
-    (tokens.iter().find(|token| !token.kind.is_trivia())).is_some_and(|token| {
-        token.kind == SyntaxKind::WORD && source[token.range].eq_ignore_ascii_case("MODULE")
-    })
 }
 
 /// The tree of a text of `role`, as [`parse`], [`parse_module`] or [`parse_data`] reads it.

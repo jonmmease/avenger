@@ -60,11 +60,13 @@ use avenger_results_egui::{
 };
 use avenger_sql_project::charts::label_engine;
 use avenger_sql_project::watch::{Burst, Watch};
+use avenger_sql_project::ProjectFiles;
 use avenger_style::{Cascade, ColorScheme, Preferences, Sheet};
 use avenger_typst_label::LabelEngine;
 use datafusion::arrow::array::RecordBatch;
 use eframe::egui;
 
+use crate::images::ProjectImages;
 pub(crate) use session::{lines, outcome};
 pub use session::{Column, Outcome, Section, Session};
 
@@ -94,7 +96,7 @@ pub(crate) enum Message {
 /// leaves the frame the time to draw.
 const FRAME_WAIT: Duration = Duration::from_millis(4);
 
-/// Opens a window on `chart`, a chart script, `doc.qmd#NAME`, or a statement as `FILE:LINE`, in
+/// Opens a window on `chart`, a chart script, `doc.av.qmd#NAME`, or a statement as `FILE:LINE`, in
 /// the color scheme `scheme`, or the system's, until the window closes.
 pub fn run(chart: String, scheme: Option<ColorScheme>) -> Result<(), String> {
     let title = format!("avenger view {chart}");
@@ -110,9 +112,11 @@ pub(crate) struct WindowEvent {
 }
 
 /// What the thread that drives a window sends it through: the window's messages, each of which
-/// wakes it, whether the window closed, and the window's events.
+/// wakes it, whether the window closed, the window's events, and the fetcher of the images of
+/// its charts, which the thread gives the files of its project.
 pub(crate) struct Sink {
     sender: Sender<Message>,
+    images: ProjectImages,
     ctx: egui::Context,
     closed: Arc<AtomicBool>,
     events: crossbeam_channel::Receiver<WindowEvent>,
@@ -132,6 +136,13 @@ impl Sink {
         let sent = self.sender.send(message).is_ok();
         self.ctx.request_repaint();
         sent
+    }
+
+    /// Reads the images that the window's charts name by the path of a file from the data root
+    /// of `files`, the files of the project of the thread: after the project opens, and after a
+    /// change of its files, which can open it again with another data root.
+    pub(crate) fn set_files(&self, files: &ProjectFiles) {
+        self.images.set_files(files);
     }
 
     /// Whether the window closed.
@@ -216,7 +227,8 @@ struct Window {
     settled: Receiver<ChartChange>,
     /// Whether the chart that fills the window has reported its state since it last changed.
     reported: bool,
-    images: Images,
+    images: Arc<Images>,
+    image_warnings: Vec<String>,
     engine: LabelEngine,
     /// The project's entry stylesheet.
     sheet: Option<Sheet>,
@@ -254,6 +266,7 @@ impl Window {
             None => cc.egui_ctx.set_theme(egui::ThemePreference::System),
         }
         let runtime = Exec::new().map_err(|error| error.to_string())?;
+        let (images, window_images) = ProjectImages::window(&cc.egui_ctx)?;
         let (sender, messages) = channel();
         let closed = Arc::new(AtomicBool::new(false));
         let (events, window_events) = crossbeam_channel::unbounded();
@@ -301,6 +314,7 @@ impl Window {
         {
             let sink = Sink {
                 sender,
+                images: images.clone(),
                 ctx: cc.egui_ctx.clone(),
                 closed: closed.clone(),
                 events: window_events,
@@ -323,7 +337,8 @@ impl Window {
             events,
             settled,
             reported: false,
-            images: Images::new(&cc.egui_ctx, crate::render::image_options()?),
+            images: window_images,
+            image_warnings: Vec::new(),
             engine: label_engine(),
             sheet: None,
             cascade: surface.cascade([]),
@@ -566,7 +581,7 @@ impl eframe::App for Window {
                 });
             });
         });
-        if !self.errors.is_empty() {
+        if !self.errors.is_empty() || !self.image_warnings.is_empty() {
             egui::TopBottomPanel::bottom("errors").show(ctx, |ui| {
                 let color = ui.visuals().error_fg_color;
                 egui::ScrollArea::vertical()
@@ -574,6 +589,13 @@ impl eframe::App for Window {
                     .show(ui, |ui| {
                         for error in &self.errors {
                             ui.label(egui::RichText::new(error).monospace().color(color));
+                        }
+                        for warning in &self.image_warnings {
+                            ui.label(
+                                egui::RichText::new(warning)
+                                    .monospace()
+                                    .color(ui.visuals().warn_fg_color),
+                            );
                         }
                     });
             });
@@ -607,6 +629,18 @@ impl eframe::App for Window {
                 self.report(vec![error]);
             }
         });
+        // Keep image diagnostics independent of SQL errors. Replacing the list also
+        // removes warnings when an image recovers or a chart leaves the window.
+        let warnings: Vec<_> = self
+            .images
+            .take_image_failures()
+            .into_iter()
+            .map(|(url, reason)| crate::images::warning(&url, &reason))
+            .collect();
+        if self.image_warnings != warnings {
+            self.image_warnings = warnings;
+            ctx.request_repaint();
+        }
         // The chart's state, once its chart builds and after each gesture that settles, which is
         // only then built, since it formats every scale's domain.
         let changes: Vec<ChartChange> = self.settled.try_iter().collect();
@@ -658,6 +692,7 @@ fn follow(chart: String, sink: Sink) {
             return;
         }
     };
+    sink.set_files(session.files());
     let sheet = session.stylesheet().sheet.clone();
     let mut title = session.title();
     if !send(Message::Opened(Ok(sheet)))
@@ -694,9 +729,13 @@ fn follow(chart: String, sink: Sink) {
     // The frames of events that wait for the next pass, in the order of their capture.
     let mut held: Vec<RecordBatch> = Vec::new();
     let (wake, wakes) = crossbeam_channel::unbounded();
-    let Ok(mut watch) = Watch::new(&session.watched_directory(), move || {
-        let _ = wake.send(());
-    }) else {
+    let watch_project = |session: &Session| {
+        let wake = wake.clone();
+        Watch::new(&session.watched_directory(), move || {
+            let _ = wake.send(());
+        })
+    };
+    let Ok(mut watch) = watch_project(&session) else {
         send(Message::Outcome(
             Outcome::Failed(vec![format!(
                 "{}: the window cannot watch its files, so it shows the chart as it first ran",
@@ -711,7 +750,22 @@ fn follow(chart: String, sink: Sink) {
             Burst::Ended(paths) => {
                 let paths: Vec<PathBuf> = (paths.iter()).map(|path| canonical(path)).collect();
                 // The charts of a new version of a file lay out at the sizes of their content.
-                for outcome in runtime.block_on(session.changed(&paths)) {
+                let root = session.watched_directory();
+                let outcomes = runtime.block_on(session.changed(&paths));
+                if session.watched_directory() != root {
+                    match watch_project(&session) {
+                        Ok(next) => watch = next,
+                        Err(error) => {
+                            send(Message::Outcome(
+                                Outcome::Failed(vec![error.to_string()]),
+                                Layout::Refit,
+                            ));
+                            return;
+                        }
+                    }
+                }
+                sink.set_files(session.files());
+                for outcome in outcomes {
                     if !send(Message::Outcome(outcome, Layout::Refit)) {
                         return;
                     }

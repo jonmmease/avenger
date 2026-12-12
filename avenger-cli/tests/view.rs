@@ -29,7 +29,7 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     walk(&fixture, directory.path());
     let root = directory.path().canonicalize().unwrap();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    std::fs::write(root.join("reports/overview.qmd"), REPORT).unwrap();
+    std::fs::write(root.join("reports/overview.av.qmd"), REPORT).unwrap();
     (directory, root)
 }
 
@@ -53,6 +53,31 @@ fn kinds(outcomes: &[Outcome]) -> Vec<&'static str> {
 async fn edit(session: &mut Session, root: &Path, path: &str, text: &str) -> Vec<Outcome> {
     std::fs::write(root.join(path), text).unwrap();
     session.changed(&[root.join(path)]).await
+}
+
+#[tokio::test]
+async fn the_window_follows_the_nearest_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let child = root.join("child");
+    std::fs::create_dir(&child).unwrap();
+    let chart = child.join("chart.av.sql");
+    std::fs::write(&chart, "FROM UNNEST([1]) AS x |> SELECT x").unwrap();
+    let target = chart.to_str().unwrap();
+    assert!(Session::open(target)
+        .await
+        .err()
+        .unwrap()
+        .contains("avenger.toml"));
+    std::fs::write(root.join("avenger.toml"), "").unwrap();
+    let (mut session, _) = Session::open(target).await.unwrap();
+    assert_eq!(session.watched_directory(), root);
+    edit(&mut session, &child, "avenger.toml", "").await;
+    assert_eq!(session.watched_directory(), child);
+    let manifest = child.join("avenger.toml");
+    std::fs::remove_file(&manifest).unwrap();
+    session.changed(&[manifest]).await;
+    assert_eq!(session.watched_directory(), root);
 }
 
 #[tokio::test]
@@ -153,7 +178,7 @@ async fn a_cell_keeps_its_label_as_its_document_changes() {
     let (_directory, root) = project();
     let cell = format!(
         "{}#fig-weather",
-        root.join("reports/overview.qmd").display()
+        root.join("reports/overview.av.qmd").display()
     );
     let (mut session, first) = Session::open(&cell).await.unwrap();
     assert_eq!(kinds(&[first]), ["ran"]);
@@ -162,7 +187,7 @@ async fn a_cell_keeps_its_label_as_its_document_changes() {
         "# Report\n\n",
         "# Report\n\n```{avenger-sql}\nFROM wet_days |> SELECT date\n```\n\n",
     );
-    let outcomes = edit(&mut session, &root, "reports/overview.qmd", &moved).await;
+    let outcomes = edit(&mut session, &root, "reports/overview.av.qmd", &moved).await;
     let [Outcome::Ran(result)] = outcomes.as_slice() else {
         panic!("a run: {:?}", kinds(&outcomes));
     };
@@ -273,25 +298,25 @@ async fn a_key_that_finds_no_statement_keeps_the_result_and_says_so() {
 #[tokio::test]
 async fn a_cell_at_a_line_keeps_its_label_and_its_title_names_it() {
     let (_directory, root) = project();
-    let target = format!("{}:5", root.join("reports/overview.qmd").display());
+    let target = format!("{}:5", root.join("reports/overview.av.qmd").display());
     let (mut session, first) = Session::open(&target).await.unwrap();
     assert_eq!(kinds(&[first]), ["ran"]);
     assert_eq!(
         session.title(),
-        "reports/overview.qmd:5 · cell fig-weather · result"
+        "reports/overview.av.qmd:5 · cell fig-weather · result"
     );
     let moved = REPORT.replace(
         "# Report\n\n",
         "# Report\n\n```{avenger-sql}\nFROM wet_days |> SELECT date\n```\n\n",
     );
-    let outcomes = edit(&mut session, &root, "reports/overview.qmd", &moved).await;
+    let outcomes = edit(&mut session, &root, "reports/overview.av.qmd", &moved).await;
     let [Outcome::Ran(result)] = outcomes.as_slice() else {
         panic!("a run: {:?}", kinds(&outcomes));
     };
     assert_eq!(result.shape(), Shape::Chart);
     assert_eq!(
         session.title(),
-        "reports/overview.qmd:9 · cell fig-weather · result"
+        "reports/overview.av.qmd:9 · cell fig-weather · result"
     );
     // A target without a line names its file, and its cell.
     let chart = root.join("charts/origins.av.sql");
@@ -1519,8 +1544,11 @@ fn set(name: &str, value: i64) -> avenger_chart_app::ChartChange {
 #[tokio::test]
 async fn a_cell_runs_with_the_cells_that_change_it_and_that_it_changes_under_their_headings() {
     let (_directory, root) = project();
-    std::fs::write(root.join("reports/linked.qmd"), LINKED).unwrap();
-    let document = root.join("reports/linked.qmd").display().to_string();
+    std::fs::write(root.join("reports/linked-cars.av.qmd"), LINKED).unwrap();
+    let document = root
+        .join("reports/linked-cars.av.qmd")
+        .display()
+        .to_string();
     let linked = "# Cars\n## Controls\n[power] The least power of a car\n## Charts\n### Scatter\n\
                   [scatter]\n### Counts\n[counts]\n## Rows\n[rows]\n";
     // The slider, and the chart whose brush the others read, change every cell of the chain,
@@ -1577,7 +1605,7 @@ async fn a_cell_runs_with_the_cells_that_change_it_and_that_it_changes_under_the
     );
     assert_eq!(column.opened, None);
     assert_eq!(column.sections.len(), 5);
-    assert_eq!(session.title(), "reports/linked.qmd");
+    assert_eq!(session.title(), "reports/linked-cars.av.qmd");
 }
 
 #[tokio::test]
@@ -1585,8 +1613,11 @@ async fn a_focus_prepares_the_runs_of_a_column() {
     use avenger_selection::{Clause, Condition, Focus, FocusDimension};
     use std::sync::Arc;
     let (_directory, root) = project();
-    std::fs::write(root.join("reports/linked.qmd"), LINKED).unwrap();
-    let document = root.join("reports/linked.qmd").display().to_string();
+    std::fs::write(root.join("reports/linked-cars.av.qmd"), LINKED).unwrap();
+    let document = root
+        .join("reports/linked-cars.av.qmd")
+        .display()
+        .to_string();
     let target = format!("{document}#scatter");
     let (mut plain, _) = Session::open(&target).await.unwrap();
     let (mut focused, _) = Session::open(&target).await.unwrap();
@@ -1624,8 +1655,11 @@ async fn a_focus_prepares_the_runs_of_a_column() {
 #[tokio::test]
 async fn a_gesture_runs_the_sections_that_read_what_it_changed() {
     let (_directory, root) = project();
-    std::fs::write(root.join("reports/linked.qmd"), LINKED).unwrap();
-    let document = root.join("reports/linked.qmd").display().to_string();
+    std::fs::write(root.join("reports/linked-cars.av.qmd"), LINKED).unwrap();
+    let document = root
+        .join("reports/linked-cars.av.qmd")
+        .display()
+        .to_string();
     let (mut session, first) = Session::open(&format!("{document}#scatter")).await.unwrap();
     let first = column_of(first);
     let all = section_rows(&first.sections, "rows").await;
@@ -1656,7 +1690,7 @@ async fn a_gesture_runs_the_sections_that_read_what_it_changed() {
     let outcomes = edit(
         &mut session,
         &root,
-        "reports/linked.qmd",
+        "reports/linked-cars.av.qmd",
         &format!("{LINKED}\n"),
     )
     .await;
@@ -1670,8 +1704,11 @@ async fn a_gesture_runs_the_sections_that_read_what_it_changed() {
 #[tokio::test]
 async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
     let (_directory, root) = project();
-    std::fs::write(root.join("reports/linked.qmd"), LINKED).unwrap();
-    let document = root.join("reports/linked.qmd").display().to_string();
+    std::fs::write(root.join("reports/linked-cars.av.qmd"), LINKED).unwrap();
+    let document = root
+        .join("reports/linked-cars.av.qmd")
+        .display()
+        .to_string();
     let (mut session, first) = Session::open(&format!("{document}#counts")).await.unwrap();
     assert_eq!(kinds(&[first]), ["column"]);
     // The cell reads its selection no longer, so it shares nothing and runs alone.
@@ -1680,10 +1717,10 @@ async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
         "|> AGGREGATE mark_bar(x => Origin",
     );
     assert_ne!(alone, LINKED);
-    let outcomes = edit(&mut session, &root, "reports/linked.qmd", &alone).await;
+    let outcomes = edit(&mut session, &root, "reports/linked-cars.av.qmd", &alone).await;
     assert_eq!(kinds(&outcomes), ["ran"]);
     // The edit back brings its column back.
-    let outcomes = edit(&mut session, &root, "reports/linked.qmd", LINKED).await;
+    let outcomes = edit(&mut session, &root, "reports/linked-cars.av.qmd", LINKED).await;
     assert_eq!(kinds(&outcomes), ["column"]);
     // An error in another cell of the column gives its errors as its section, in its place,
     // and the other sections run.
@@ -1691,7 +1728,7 @@ async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
         "|> WHERE Horsepower >= least",
         "|> WHERE Horsepowr >= least",
     );
-    let outcomes = edit(&mut session, &root, "reports/linked.qmd", &broken).await;
+    let outcomes = edit(&mut session, &root, "reports/linked-cars.av.qmd", &broken).await;
     let [Outcome::Column(column)] = outcomes.as_slice() else {
         panic!("a column: {:?}", kinds(&outcomes));
     };
@@ -1708,7 +1745,7 @@ async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
         "|> WHERE picked |> AGGREGATE mark_bar",
         "|> WHERE pickd |> AGGREGATE mark_bar",
     );
-    let outcomes = edit(&mut session, &root, "reports/linked.qmd", &broken).await;
+    let outcomes = edit(&mut session, &root, "reports/linked-cars.av.qmd", &broken).await;
     let [Outcome::Column(column)] = outcomes.as_slice() else {
         panic!("a column: {:?}", kinds(&outcomes));
     };
@@ -1786,8 +1823,11 @@ async fn a_line_of_a_cell_s_value_runs_its_column_and_another_line_runs_alone() 
         "#| label: counts\nFROM vega_datasets.cars |> WHERE picked |> LIMIT 5;\n",
     );
     assert_ne!(text, LINKED);
-    std::fs::write(root.join("reports/linked.qmd"), &text).unwrap();
-    let document = root.join("reports/linked.qmd").display().to_string();
+    std::fs::write(root.join("reports/linked-cars.av.qmd"), &text).unwrap();
+    let document = root
+        .join("reports/linked-cars.av.qmd")
+        .display()
+        .to_string();
     let value = "FROM vega_datasets.cars |> WHERE picked |> AGGREGATE mark_bar";
     let (mut session, first) = Session::open(&format!("{document}:{}", line_of(&text, value)))
         .await
@@ -1800,7 +1840,7 @@ async fn a_line_of_a_cell_s_value_runs_its_column_and_another_line_runs_alone() 
     );
     // Lines before the cell move its line, and the target follows its statement.
     let moved = text.replace("# Cars\n", "# Cars\n\nA paragraph.\n\nAnother.\n");
-    let outcomes = edit(&mut session, &root, "reports/linked.qmd", &moved).await;
+    let outcomes = edit(&mut session, &root, "reports/linked-cars.av.qmd", &moved).await;
     let [Outcome::Column(column)] = outcomes.as_slice() else {
         panic!("a column: {:?}", kinds(&outcomes));
     };

@@ -72,6 +72,12 @@ pub enum SourceError {
     NotFound(String),
     #[error("the file '{0}' is not UTF-8 text")]
     NotText(String),
+    /// A URL of another store than the source's: its scheme or its host is not the root's.
+    #[error("'{0}' is not in the store of the project's files")]
+    Outside(String),
+    /// A URI that names no file to read, with the reason.
+    #[error("{0}")]
+    Uri(String),
     #[error(transparent)]
     Store(datafusion::object_store::Error),
 }
@@ -143,6 +149,20 @@ impl FileSource {
         &self.base
     }
 
+    /// The default catalog name for a manifest with no explicit name.
+    pub(crate) fn default_name(&self) -> &str {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(name) = self
+            .disk
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+        {
+            return name;
+        }
+        "project"
+    }
+
     /// The URL of the file at `path`.
     pub fn url(&self, path: &str) -> Result<Url, SourceError> {
         let path = entry(path)?;
@@ -165,6 +185,38 @@ impl FileSource {
         let key = self.key(path)?;
         let not_found = |error| match error {
             datafusion::object_store::Error::NotFound { .. } => SourceError::NotFound(path.into()),
+            error => SourceError::Store(error),
+        };
+        let result = self.store.get(&key).await.map_err(not_found)?;
+        result.bytes().await.map_err(not_found)
+    }
+
+    /// The session may have other object stores, including a native disk
+    /// store. Project files must use the store of this source.
+    pub(crate) fn check_store(&self, url: &Url) -> Result<(), SourceError> {
+        let base = &self.base;
+        if url.scheme() != base.scheme() || url.host() != base.host() || url.port() != base.port() {
+            return Err(SourceError::Outside(url.to_string()));
+        }
+        Ok(())
+    }
+
+    /// The bytes of the file at the URL `url` in the store of the source: a file under the
+    /// root, or another file that the store holds, as the store of a directory on disk holds
+    /// the files of its machine, and a store of embedded files holds no other. A URL of another
+    /// scheme or host than the root's is not in the store. A file that does not exist is named
+    /// by its path from the root when it is under the root, and by its path on disk or its URL
+    /// otherwise, where it is no file of the project.
+    pub async fn read_url(&self, url: &Url) -> Result<Bytes, SourceError> {
+        self.check_store(url)?;
+        let key =
+            Path::from_url_path(url.path()).map_err(|_| SourceError::Outside(url.to_string()))?;
+        let missing = || match key.prefix_match(&self.root) {
+            Some(_) => SourceError::NotFound(self.path_of(&key)),
+            None => SourceError::Uri(format!("no file '{}'", disk_path(url))),
+        };
+        let not_found = |error| match error {
+            datafusion::object_store::Error::NotFound { .. } => missing(),
             error => SourceError::Store(error),
         };
         let result = self.store.get(&key).await.map_err(not_found)?;
@@ -277,6 +329,16 @@ impl FileSource {
         };
         Path::parse(key).map_err(|_| SourceError::Path(path.into()))
     }
+}
+
+/// The path on disk of a `file:` URL, where the machine has paths of files, and the URL itself
+/// otherwise.
+fn disk_path(url: &Url) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let (true, Ok(path)) = (url.scheme() == "file", url.to_file_path()) {
+        return path.display().to_string();
+    }
+    url.to_string()
 }
 
 /// The path `path` of a file or a directory, relative to the root, as [`relative`] reads it,

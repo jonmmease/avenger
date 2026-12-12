@@ -485,14 +485,24 @@ impl Project {
             return;
         };
         let name = written(names);
-        let module = ast::Module::cast(file.document.root());
-        let Some(stated) =
-            (module.and_then(|module| module.module_stmt())).and_then(|stmt| stmt.path())
+        let Some(statement) =
+            ast::Module::cast(file.document.root()).and_then(|module| module.module_stmt())
         else {
-            let missing = diagnostics.iter_mut().find(|diagnostic| {
-                diagnostic.source == Source::Syntax
-                    && diagnostic.message.starts_with("expected `MODULE`,")
-            });
+            return;
+        };
+        let Some(stated) = statement.path() else {
+            // An incomplete MODULE statement already has its keyword. Inserting
+            // a second declaration would leave two syntax errors.
+            if statement
+                .syntax()
+                .children_with_tokens()
+                .any(|node| node.kind() == avenger_sql_syntax::SyntaxKind::MODULE_KW)
+            {
+                return;
+            }
+            let missing = diagnostics
+                .iter_mut()
+                .find(|diagnostic| diagnostic.code == Some(Code::Syntax(DiagnosticCode::Expected)));
             if let Some(diagnostic) = missing {
                 diagnostic.help = Some(format!(
                     "A file under the modules root is a module, which starts with its name, `MODULE {name};`"

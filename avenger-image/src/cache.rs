@@ -40,6 +40,9 @@ pub struct ImageCacheOptions {
     /// The most images that fetch at once: 16 by default on native targets, each on its own
     /// thread, and 6 in the browser. Prefetches leave two of them for visible requests.
     pub max_fetches: usize,
+    /// Absolute directory URL ending in a slash for the relative image paths of one view.
+    #[cfg(target_arch = "wasm32")]
+    pub image_base_url: Option<String>,
     /// The fetcher, [`default_image_fetcher`] by default. The browser fetches with its own
     /// `fetch`.
     #[cfg(not(target_arch = "wasm32"))]
@@ -54,6 +57,8 @@ impl Default for ImageCacheOptions {
     fn default() -> Self {
         Self {
             budget: 128 << 20,
+            #[cfg(target_arch = "wasm32")]
+            image_base_url: None,
             max_fetches: if cfg!(target_arch = "wasm32") { 6 } else { 16 },
             #[cfg(not(target_arch = "wasm32"))]
             fetcher: default_image_fetcher(),
@@ -138,6 +143,29 @@ impl ImageCache {
         *lock(&self.shared.on_change) = Some(Arc::new(callback));
     }
 
+    /// Whether this cache still holds a request, including a pending or failed one.
+    pub fn contains(&self, url: &str) -> bool {
+        self.shared.state().entries.contains_key(url)
+    }
+
+    /// Read the last failure without requesting the image or starting a retry.
+    pub fn failure(&self, url: &str) -> Option<Arc<str>> {
+        match &self.shared.state().entries.get(url)?.status {
+            Status::Failed { message, .. } => Some(message.clone()),
+            _ => None,
+        }
+    }
+
+    /// Drop a decoded image or cached failure when its source changes. Leases survive
+    /// the change. This leaves any HTTP response in the disk cache alone.
+    pub fn invalidate(&self, url: &str) {
+        let wanted = self.shared.state().invalidate(url);
+        if wanted {
+            self.shared.changed();
+            self.shared.pump();
+        }
+    }
+
     /// Request the images at `urls` and wait until each is ready or failed, for at most
     /// `timeout`, so an export or a test can draw them. Returns a lease that keeps them in
     /// memory, or the URLs still pending at the timeout.
@@ -156,7 +184,10 @@ impl ImageCache {
                     state.entries.get(**url).is_none_or(|entry| {
                         matches!(
                             entry.status,
-                            Status::Unrequested | Status::Queued(_) | Status::Fetching
+                            Status::Unrequested
+                                | Status::Queued(_)
+                                | Status::Fetching
+                                | Status::FetchAgain
                         )
                     })
                 })
@@ -411,6 +442,8 @@ enum Status {
     Unrequested,
     Queued(Class),
     Fetching,
+    // A change arrived during a fetch. Discard its result and fetch again.
+    FetchAgain,
     Ready(Arc<RgbaImage>),
     Failed {
         message: Arc<str>,
@@ -464,7 +497,7 @@ impl State {
                 let wake = newly_wanted.then_some(*retry_at);
                 return (ImageState::Failed(message.clone()), wake);
             }
-            Status::Fetching | Status::Queued(Class::Visible) => {
+            Status::Fetching | Status::FetchAgain | Status::Queued(Class::Visible) => {
                 return (ImageState::Pending, None)
             }
             Status::Queued(Class::Prefetch) if class == Class::Prefetch => {
@@ -541,6 +574,38 @@ impl State {
         self.queued[Class::Visible as usize] + self.queued[Class::Prefetch as usize].min(free)
     }
 
+    fn invalidate(&mut self, url: &str) -> bool {
+        let Some(entry) = self.entries.get_mut(url) else {
+            return false;
+        };
+        entry.failures = 0;
+        match entry.status {
+            Status::Fetching | Status::FetchAgain => {
+                entry.status = Status::FetchAgain;
+                return false;
+            }
+            // A queued fetch will already read the new source.
+            Status::Queued(_) | Status::Unrequested => return false,
+            Status::Ready(_) | Status::Failed { .. } => {}
+        }
+        if entry.revalidation == Revalidation::Queued {
+            self.queued[Class::Prefetch as usize] -= 1;
+        }
+        let (leases, wanted) = (entry.leases, entry.wanted);
+        self.forget(url);
+        self.entries.remove(url);
+        if leases > 0 {
+            // The new generation also fences off an outstanding revalidation.
+            let mut fresh = Entry::new(self.generation());
+            fresh.leases = leases;
+            self.entries.insert(url.to_owned(), fresh);
+            if wanted {
+                self.request(url, Class::Visible);
+            }
+        }
+        wanted
+    }
+
     /// Record a fetch's result. An image that drew from a stale stored response queues its
     /// revalidation. Returns whether a view asked for the image, and when a failed image can
     /// fetch again.
@@ -556,6 +621,12 @@ impl State {
         let Some(entry) = self.entries.get_mut(&url) else {
             return (false, None);
         };
+        if matches!(entry.status, Status::FetchAgain) {
+            let next = if entry.wanted { Class::Visible } else { class };
+            entry.status = Status::Queued(next);
+            self.enqueue(&url, next);
+            return (false, None);
+        }
         let revalidate = stale && result.is_ok();
         entry.status = match result {
             Ok(image) => {
@@ -654,7 +725,7 @@ impl State {
                     self.entries.remove(url);
                 }
                 // A fetch that runs keeps its entry, which joins `recency` when it finishes.
-                Status::Fetching => {}
+                Status::Fetching | Status::FetchAgain => {}
                 Status::Ready(_) | Status::Failed { .. } => self.remember(url),
             }
         }
@@ -972,7 +1043,10 @@ impl Shared {
             };
             let shared = self.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let result = crate::browser::fetch_image(&url).await.map(Arc::new);
+                // Keep the original key for requests, leases and completion. The
+                // directory is fixed for this cache, including later graph updates.
+                let source = browser_source(shared.options.image_base_url.as_deref(), &url);
+                let result = crate::browser::fetch_image(&source).await.map(Arc::new);
                 shared.finish(url, class, result, false);
                 shared.pump();
             });
@@ -1014,6 +1088,32 @@ fn wake_at_deadlines(retry: &(Mutex<BTreeSet<Instant>>, Condvar), shared: &Weak<
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A relative image value names a file, so URL delimiters in each name are
+/// literal. Leave URLs (including tile requests) and the default page behavior alone.
+#[cfg(any(target_arch = "wasm32", test))]
+fn browser_source<'a>(base: Option<&str>, path: &'a str) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    let Some(base) = base else {
+        return Cow::Borrowed(path);
+    };
+    let scheme = path.split_once(':').is_some_and(|(s, _)| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
+    });
+    if scheme || path.starts_with('/') {
+        return Cow::Borrowed(path);
+    }
+    let mut url = base.to_owned();
+    for (index, name) in path.split(['/', '\\']).enumerate() {
+        if index > 0 {
+            url.push('/');
+        }
+        url.push_str(&urlencoding::encode(name));
+    }
+    Cow::Owned(url)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -17,7 +17,7 @@ process.env.AVENGER = join(here, "fake-avenger.mjs");
 /** The options of an execute of the Markdown `markdown`, with `units` and q2's offer. */
 function options(markdown: string, units: unknown[], extra: Record<string, unknown> = {}) {
   return {
-    target: { source: "report.qmd", input: "/project/report.qmd", markdown: { value: markdown } },
+    target: { source: "report.av.qmd", input: "/project/report.av.qmd", markdown: { value: markdown } },
     format: { pandoc: { to: "html" }, execute: { error: false } },
     units,
     presentedBy: "core",
@@ -60,7 +60,7 @@ test("the record holds each cell's outputs by its unit's id", async () => {
   const request = JSON.parse(readFileSync(requested, "utf8"));
   assert.deepEqual(
     [request.protocol, request.document, request.text, request.image, request.error],
-    [2, "/project/report.qmd", "# Text", { format: "svg", scale: 1 }, false],
+    [2, "/project/report.av.qmd", "# Text", { format: "svg", scale: 1 }, false],
   );
   assert.deepEqual(request.colorSchemes, ["light"]);
   assert.deepEqual(
@@ -95,7 +95,7 @@ test("avenger's warnings print with the document's path", async (t) => {
   await execute(options("# Text", [unit("a", 5)]));
   assert.deepEqual(
     warn.mock.calls.map((call) => call.arguments[0]),
-    ["avenger: /project/report.qmd: cell 1 stays an image"],
+    ["avenger: /project/report.av.qmd: cell 1 stays an image"],
   );
 });
 
@@ -158,8 +158,8 @@ test("a q2 that doesn't write the cells of a record is an error", async () => {
 
 test("a failed request fails the execute with avenger's error", async () => {
   process.env.FAKE_STATUS = "1";
-  process.env.FAKE_RESPONSE = JSON.stringify({ protocol: 2, error: "report.qmd:6:1: error: nope" });
-  await assert.rejects(execute(options("# Text", [unit("a", 5)])), /report.qmd:6:1: error: nope/);
+  process.env.FAKE_RESPONSE = JSON.stringify({ protocol: 2, error: "report.av.qmd:6:1: error: nope" });
+  await assert.rejects(execute(options("# Text", [unit("a", 5)])), /report.av.qmd:6:1: error: nope/);
   process.env.FAKE_RESPONSE = "not JSON";
   await assert.rejects(execute(options("# Text", [unit("a", 5)])), /avenger answered no response/);
 });
@@ -199,4 +199,10 @@ test("an output format picks the image of cells without their own", () => {
   assert.deepEqual(imageFor("gfm+yaml_metadata_block"), { format: "svg", scale: 1 });
   assert.deepEqual(imageFor("docx"), { format: "png", scale: 2 });
   assert.deepEqual(imageFor("pptx"), { format: "png", scale: 2 });
+});
+
+test("ordinary Quarto documents pass through without invoking Avenger", async () => {
+  const target = { input: "/project/report.qmd", markdown: { value: "# Plain" } };
+  const result = await execute(options("# Plain", [unit("a", 2)], { target }));
+  assert.deepEqual(result, { markdown: "# Plain", supporting: [], filters: [] });
 });

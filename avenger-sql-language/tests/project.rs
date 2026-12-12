@@ -1251,6 +1251,17 @@ fn a_module_s_statement_names_the_path_of_its_file() {
         let found = project(&fixes[0].1).diagnostics(SALES);
         assert!(found.is_empty(), "{text}: {found:?}");
     }
+    for text in ["MODULE", "module ;", "-- Sales\nMODULE ;"] {
+        let found = project(text).diagnostics(SALES);
+        assert!(!found.is_empty());
+        assert!(
+            found
+                .iter()
+                .flat_map(|diagnostic| &diagnostic.fixes)
+                .all(|fix| !fix.label.starts_with("Start the module")),
+            "{found:?}"
+        );
+    }
     // A name of the path that is not a plain name is quoted in the fix.
     const YEAR: &str = "modules/2024/group.av.sql";
     let year = FileRole::Module {

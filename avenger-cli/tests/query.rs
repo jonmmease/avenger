@@ -34,7 +34,7 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     .unwrap();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     std::fs::write(
-        root.join("reports/overview.qmd"),
+        root.join("reports/overview.av.qmd"),
         "# Report\n\n```{avenger-sql}\n#| label: fig-weather\nFROM wet_days |> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM wet_days |> AGGREGATE COUNT(*) AS days\n```\n",
     )
     .unwrap();
@@ -403,7 +403,13 @@ fn query_runs_a_chart_script_or_a_cell_with_its_charts_as_text() {
     assert_eq!(value["columns"][2]["chart"], true);
     let (_, csv, _) = text(
         &root,
-        &["query", "--output", "csv", "-f", "reports/overview.qmd#2"],
+        &[
+            "query",
+            "--output",
+            "csv",
+            "-f",
+            "reports/overview.av.qmd#2",
+        ],
     );
     assert_eq!(csv, "days\n623\n");
     let (_, csv, _) = text(
@@ -413,17 +419,17 @@ fn query_runs_a_chart_script_or_a_cell_with_its_charts_as_text() {
             "--output",
             "csv",
             "-f",
-            "reports/overview.qmd#fig-weather",
+            "reports/overview.av.qmd#fig-weather",
         ],
     );
     assert_eq!(csv, "chart\n<chart>\n");
     // Another file of the project runs in it, with its tables.
     std::fs::write(
-        root.join("scratch.sql"),
+        root.join("scratch.av.sql"),
         "FROM wet_days |> AGGREGATE COUNT(*) AS days\n",
     )
     .unwrap();
-    let (_, csv, _) = text(&root, &["query", "--output", "csv", "-f", "scratch.sql"]);
+    let (_, csv, _) = text(&root, &["query", "--output", "csv", "-f", "scratch.av.sql"]);
     assert_eq!(csv, "days\n623\n");
 }
 
@@ -504,10 +510,17 @@ fn a_query_that_fails_writes_no_rows_and_its_errors_at_their_places() {
     assert_eq!(status, 1);
     assert_eq!(value["diagnostics"][0]["range"]["start"]["column"], 32);
     // A file's errors are at their places in the file.
-    std::fs::write(root.join("scratch.sql"), "FROM wet_days\n|> SELECT nope\n").unwrap();
-    let (status, _, stderr) = text(&root, &["query", "-f", "scratch.sql"]);
+    std::fs::write(
+        root.join("scratch.av.sql"),
+        "FROM wet_days\n|> SELECT nope\n",
+    )
+    .unwrap();
+    let (status, _, stderr) = text(&root, &["query", "-f", "scratch.av.sql"]);
     assert_eq!(status, 1);
-    assert!(stderr.starts_with("scratch.sql:2:11: error: "), "{stderr}");
+    assert!(
+        stderr.starts_with("scratch.av.sql:2:11: error: "),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -528,7 +541,7 @@ fn query_usage_errors_exit_2() {
     let outside = tempfile::tempdir().unwrap();
     let (status, _, stderr) = text(outside.path(), &["query", sql]);
     assert_eq!(status, 2);
-    assert!(stderr.contains("not in an avenger project"), "{stderr}");
+    assert!(stderr.contains("avenger.toml"), "{stderr}");
 }
 
 #[test]
@@ -538,7 +551,7 @@ fn charts_lists_the_names_that_render_takes() {
     assert_eq!((status, stderr.as_str()), (0, ""));
     assert_eq!(
         stdout,
-        "charts/by-origin.av.sql: chart\ncharts/origins.av.sql: chart\ncharts/weather/warm-days.av.sql: chart\nreports/linked.qmd#1: chart\nreports/linked.qmd#2: chart\nreports/linked.qmd#3: chart\nreports/linked.qmd#4: chart\nreports/linked.qmd#5: chart\nreports/overview.qmd#fig-weather: chart\nreports/overview.qmd#2: no charts\n"
+        "charts/by-origin.av.sql: chart\ncharts/origins.av.sql: chart\ncharts/weather/warm-days.av.sql: chart\nreports/linked-cars.av.qmd#1: chart\nreports/linked-cars.av.qmd#2: chart\nreports/linked-cars.av.qmd#3: chart\nreports/linked-cars.av.qmd#4: chart\nreports/linked-cars.av.qmd#5: chart\nreports/overview.av.qmd#fig-weather: chart\nreports/overview.av.qmd#2: no charts\n"
     );
     let (status, value) = json(&root, &["charts"]);
     assert_eq!(status, 0);
@@ -550,7 +563,7 @@ fn charts_lists_the_names_that_render_takes() {
             cell["label"].as_str()
         ),
         (
-            Some("reports/overview.qmd#fig-weather"),
+            Some("reports/overview.av.qmd#fig-weather"),
             Some(1),
             Some("fig-weather")
         )
@@ -668,17 +681,17 @@ fn a_line_without_a_statement_of_rows_is_an_error_that_says_where_they_are() {
 #[test]
 fn a_line_of_a_document_names_its_cell_and_the_statement_in_it() {
     let (_directory, root) = project();
-    let (_, second, _) = rows_of(&root, "reports/overview.qmd#2");
-    let (status, line, stderr) = rows_of(&root, "reports/overview.qmd:9");
+    let (_, second, _) = rows_of(&root, "reports/overview.av.qmd#2");
+    let (status, line, stderr) = rows_of(&root, "reports/overview.av.qmd:9");
     assert_eq!(
         (status, line.as_str(), stderr.as_str()),
         (0, second.as_str(), "")
     );
-    let (status, _, stderr) = rows_of(&root, "reports/overview.qmd:7");
+    let (status, _, stderr) = rows_of(&root, "reports/overview.av.qmd:7");
     assert_eq!(status, 2);
     assert_eq!(
         stderr.trim(),
-        "error: reports/overview.qmd:7: the line is in no `{avenger-sql}` cell; its cells are #1 \
+        "error: reports/overview.av.qmd:7: the line is in no `{avenger-sql}` cell; its cells are #1 \
          at lines 4-5, #2 at lines 9-9"
     );
 }
@@ -911,5 +924,36 @@ fn a_chart_script_reads_no_information_schema() {
                 && reports.contains("avenger query \"FROM INFORMATION_SCHEMA.TABLES\""),
             "{args:?}: {reports}"
         );
+    }
+}
+
+#[test]
+fn a_project_with_data_root_dot_reads_its_own_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(root.join("avenger.toml"), "[data]\nroot='.'").unwrap();
+    std::fs::write(root.join("sales.csv"), "region,total\neast,3\nwest,5\n").unwrap();
+    let script = "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'csv', uris = ['sales.csv']);\nFROM sales |> WHERE total > 3 |> SELECT region, total;\n";
+    std::fs::write(root.join("sales.av.sql"), script).unwrap();
+    // The URI is relative to the directory of the script, whatever the working directory is.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let file = root.join("sales.av.sql");
+    let args = ["query", "-f", file.to_str().unwrap(), "--output", "csv"];
+    let (status, stdout, stderr) = text(elsewhere.path(), &args);
+    assert_eq!(
+        (status, stdout.as_str()),
+        (0, "region,total\nwest,5\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn query_file_requires_an_avenger_suffix() {
+    let (_dir, root) = project();
+    for name in ["scratch.sql", "report.qmd"] {
+        std::fs::write(root.join(name), "FROM wet_days").unwrap();
+        let (status, _, error) = text(&root, &["query", "-f", name]);
+        assert_eq!(status, 2, "{error}");
+        assert!(error.contains(".av.sql"), "{error}");
     }
 }

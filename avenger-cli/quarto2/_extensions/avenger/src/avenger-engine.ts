@@ -266,7 +266,7 @@ export async function execute(options: ExecuteOptions): Promise<ExecuteResult> {
   const offered = options as ExecuteOptions & { units?: Unit[]; presentedBy?: string };
   const units = (offered.units ?? []).filter((unit) => unit.kind === "cell" && unit.owned);
   const markdown = options.target.markdown.value;
-  if (units.length === 0) {
+  if (!options.target.input.endsWith(".av.qmd") || units.length === 0) {
     return { markdown, supporting: [], filters: [] };
   }
   if (offered.presentedBy !== "core") {
@@ -308,7 +308,7 @@ let quarto: QuartoAPI | undefined;
 
 const engine: ExecutionEngineDiscovery = {
   name: "avenger",
-  defaultExt: ".qmd",
+  defaultExt: ".av.qmd",
   defaultYaml: () => [],
   defaultContent: () => [],
   validExtensions: () => [],

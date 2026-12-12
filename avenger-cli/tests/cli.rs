@@ -1,5 +1,5 @@
 //! The `avenger` binary on copies of avenger-sql-project's fixture project: `check` with its
-//! text and JSON output and its exit statuses, a stylesheet's errors, `--run`, a loose script,
+//! text and JSON output and its exit statuses, a stylesheet's errors, `--run`, the project requirement,
 //! and `fmt`.
 
 use std::path::{Path, PathBuf};
@@ -221,54 +221,101 @@ fn run_finds_the_errors_of_a_query_as_it_runs() {
 }
 
 #[test]
-fn a_loose_script_checks_alone() {
-    let directory = tempfile::tempdir().unwrap();
-    std::fs::write(
-        directory.path().join("alone.av.sql"),
-        "FROM sales |> SELECT x\n",
+fn commands_require_a_manifest_and_do_not_search_descendants() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for child in ["a", "b"] {
+        let path = root.join(child);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("avenger.toml"), "").unwrap();
+        std::fs::write(path.join("chart.av.sql"), "FROM UNNEST([1]) AS x\n").unwrap();
+    }
+    std::fs::write(root.join("alone.av.sql"), "FROM sales\n").unwrap();
+    std::fs::write(root.join("lib.av.sql"), "MODULE lib;\n").unwrap();
+    for command in ["check", "fmt"] {
+        for target in [".", "alone.av.sql", "lib.av.sql"] {
+            let (status, _, stderr) = avenger(root, &[command, target]);
+            assert_eq!(status, 2, "{stderr}");
+            assert!(stderr.contains("avenger.toml"), "{stderr}");
+        }
+        assert_eq!(avenger(root, &[command, "a", "b"]).0, 0);
+    }
+    for args in [
+        &["query", "-f", "alone.av.sql"][..],
+        &["render", "alone.av.sql", "-o", "alone.svg"],
+        &["complete", "alone.av.sql:1:1"],
+    ] {
+        let (status, _, stderr) = avenger(root, args);
+        assert_eq!(status, 2, "{stderr}");
+        assert!(stderr.contains("avenger.toml"), "{stderr}");
+    }
+    assert_eq!(avenger(root, &["check", "nope.av.sql"]).0, 2);
+    std::fs::write(root.join("a/notes.txt"), "").unwrap();
+    assert_eq!(avenger(root, &["check", "a/notes.txt"]).0, 2);
+}
+
+/// A chart script that reads the CSV file at `uri` and draws the sum of its column `column` for
+/// each `region`.
+fn sales_script(uri: &str, column: &str) -> String {
+    format!(
+        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'csv', uris = ['{uri}']);\n\
+         FROM sales |> AGGREGATE mark_bar(x => region, y => SUM({column})) AS chart;\n"
     )
-    .unwrap();
-    let (status, stdout, _) = avenger(directory.path(), &["check"]);
-    assert_eq!(status, 1);
-    assert!(
-        stdout.starts_with("alone.av.sql:1:6: error: Table not found: sales"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("= help: The file is in no avenger project"),
-        "{stdout}"
-    );
-    // A path that does not exist, and a file that is no script, can't be checked.
-    assert_eq!(avenger(directory.path(), &["check", "nope.av.sql"]).0, 2);
-    std::fs::write(directory.path().join("notes.txt"), "").unwrap();
-    let (status, _, stderr) = avenger(directory.path(), &["check", "notes.txt"]);
-    assert_eq!(status, 2);
-    assert!(stderr.contains("not an avenger-sql script"), "{stderr}");
 }
 
 #[test]
-fn a_loose_file_that_starts_with_module_is_a_module() {
+fn a_project_with_data_root_dot_reads_its_own_files() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("lib.av.sql");
-    // A comment before the statement, and the case of the keyword, don't change the role.
+    let root = directory.path();
+    std::fs::write(root.join("avenger.toml"), "[data]\nroot='.'").unwrap();
+    std::fs::write(root.join("sales.csv"), "region,total\neast,3\nwest,5\n").unwrap();
+    let write = |text: String| std::fs::write(root.join("sales.av.sql"), text).unwrap();
+    write(sales_script("sales.csv", "total"));
+    let (status, stdout, _) = avenger(root, &["check"]);
+    assert_eq!((status, stdout.as_str()), (0, ""));
+    // With `--run`, the script runs, from any working directory.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let file = root.join("sales.av.sql");
+    let (status, stdout, _) = avenger(
+        elsewhere.path(),
+        &["check", "--run", file.to_str().unwrap()],
+    );
+    assert_eq!((status, stdout.as_str()), (0, ""));
+
+    // The check reads the columns of the file without a run.
+    write(sales_script("sales.csv", "nope"));
+    let (status, stdout, _) = avenger(root, &["check"]);
+    assert_eq!(status, 1);
+    assert!(
+        stdout.starts_with("sales.av.sql:2:56: error: Unrecognized name: nope"),
+        "{stdout}"
+    );
+    // A completion offers them.
+    let (status, stdout, _) = avenger(root, &["complete", "sales.av.sql:2:56"]);
+    assert_eq!(status, 0);
+    assert!(stdout.contains("total"), "{stdout}");
+
+    // A URI that matches no file has the error of a run of the script.
+    write(sales_script("missing.csv", "total"));
+    let (status, checked, _) = avenger(root, &["check"]);
+    assert_eq!(status, 1);
+    let error = "sales.av.sql:1:66: error: No file matches 'missing.csv'";
+    assert!(checked.starts_with(error), "{checked}");
+    let (status, rendered, _) = avenger(root, &["render", "sales.av.sql", "-o", "sales.svg"]);
+    assert_eq!(status, 1);
+    assert!(rendered.starts_with(error), "{rendered}");
+}
+
+#[test]
+fn root_scripts_use_project_modules_and_tables() {
+    let (_directory, root) = project();
     std::fs::write(
-        &path,
-        "-- Helpers.\nmodule lib;\ncreate public constant one=1;\n",
+        root.join("notes.av.sql"),
+        "IMPORT MODULE weather;\nFROM vega_datasets.cars |> SELECT Origin;\n",
     )
     .unwrap();
-    let (status, stdout, _) = avenger(directory.path(), &["check"]);
-    assert_eq!((status, stdout.as_str()), (0, ""));
-    // The file formats as a module: a script would keep its `MODULE` statement, an error, as
-    // written.
-    assert_eq!(avenger(directory.path(), &["fmt"]).0, 0);
-    let formatted = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        formatted.starts_with("-- Helpers.\nMODULE lib;"),
-        "{formatted}"
-    );
-    // Without the statement, the same file is a script, which holds no public constant.
-    std::fs::write(&path, "CREATE PUBLIC CONSTANT one = 1;\n").unwrap();
-    assert_eq!(avenger(directory.path(), &["check"]).0, 1);
+    let (status, stdout, stderr) = avenger(&root, &["check", "--run", "notes.av.sql"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
 }
 
 #[test]
@@ -389,14 +436,14 @@ const REPORT: &str = "# Report\n\n```{avenger-sql}\nFROM heavy_by_origin\n|> AGG
 fn the_cells_of_a_document_check_at_their_places_in_it() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    std::fs::write(root.join("reports/overview.qmd"), REPORT).unwrap();
+    std::fs::write(root.join("reports/overview.av.qmd"), REPORT).unwrap();
     let (status, stdout, _) = avenger(&root, &["check"]);
     assert_eq!(status, 1);
     assert_eq!(
         stdout,
-        "reports/overview.qmd:11:29: error: Unrecognized name: nope\n 11 |     FROM wet_days |> SELECT nope\n    |                             ^^^^\n"
+        "reports/overview.av.qmd:11:29: error: Unrecognized name: nope\n 11 |     FROM wet_days |> SELECT nope\n    |                             ^^^^\n"
     );
-    let (_, stdout, _) = avenger(&root, &["check", "--json", "reports/overview.qmd"]);
+    let (_, stdout, _) = avenger(&root, &["check", "--json", "reports/overview.av.qmd"]);
     let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let range = &value["diagnostics"][0]["range"];
     let start = REPORT.find("nope").unwrap();
@@ -404,21 +451,42 @@ fn the_cells_of_a_document_check_at_their_places_in_it() {
 
     // With `--run`, a cell whose query fails has the error at its first line.
     let cast = "```{avenger-sql}\nFROM vega_datasets.cars\n|> SELECT CAST(Name AS INT64) AS n\n|> AGGREGATE mark_text(text => n) AS chart\n```\n";
-    std::fs::write(root.join("reports/cast.qmd"), cast).unwrap();
-    let (status, stdout, _) = avenger(&root, &["check", "--run", "reports/cast.qmd"]);
+    std::fs::write(root.join("reports/cast.av.qmd"), cast).unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "--run", "reports/cast.av.qmd"]);
     assert_eq!(status, 1);
     assert!(
-        stdout.starts_with("reports/cast.qmd:2:1: error: the chart's query fails:"),
+        stdout.starts_with("reports/cast.av.qmd:2:1: error: the chart's query fails:"),
         "{stdout}"
     );
 
-    // A document outside every project checks its cells alone.
+    // A second project has its own tables.
     let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("alone.qmd"), REPORT).unwrap();
+    std::fs::write(directory.path().join("avenger.toml"), "[data]\nroot='.'").unwrap();
+    std::fs::write(directory.path().join("alone.av.qmd"), REPORT).unwrap();
     let (status, stdout, _) = avenger(directory.path(), &["check"]);
     assert_eq!(status, 1);
     assert!(
-        stdout.starts_with("alone.qmd:4:6: error: Table not found: heavy_by_origin"),
+        stdout.starts_with("alone.av.qmd:4:6: error: Table not found: heavy_by_origin"),
+        "{stdout}"
+    );
+    // Its cells read the files of its directory, and with `--run` they run.
+    std::fs::write(
+        directory.path().join("sales.csv"),
+        "region,total\neast,3\nwest,5\n",
+    )
+    .unwrap();
+    let cells = |column: &str| {
+        let script = sales_script("sales.csv", column);
+        format!("# Sales\n\n```{{avenger-sql}}\n{script}```\n")
+    };
+    std::fs::write(directory.path().join("alone.av.qmd"), cells("total")).unwrap();
+    let (status, stdout, _) = avenger(directory.path(), &["check", "--run"]);
+    assert_eq!((status, stdout.as_str()), (0, ""));
+    std::fs::write(directory.path().join("alone.av.qmd"), cells("nope")).unwrap();
+    let (status, stdout, _) = avenger(directory.path(), &["check"]);
+    assert_eq!(status, 1);
+    assert!(
+        stdout.starts_with("alone.av.qmd:5:56: error: Unrecognized name: nope"),
         "{stdout}"
     );
 }
@@ -428,21 +496,13 @@ fn an_option_of_a_cell_with_the_wrong_type_checks_at_its_value() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     let report = "# Report\n\n```{avenger-sql}\n#| fig-width: wide\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n";
-    std::fs::write(root.join("reports/sized.qmd"), report).unwrap();
-    let (status, stdout, _) = avenger(&root, &["check", "reports/sized.qmd"]);
+    std::fs::write(root.join("reports/sized.av.qmd"), report).unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "reports/sized.av.qmd"]);
     assert_eq!(status, 1);
     assert!(
         stdout.starts_with(
-            "reports/sized.qmd:4:15: error: `fig-width` is a number of inches, as `fig-width: 6`, more than 0"
+            "reports/sized.av.qmd:4:15: error: `fig-width` is a number of inches, as `fig-width: 6`, more than 0"
         ),
-        "{stdout}"
-    );
-    // A document outside every project checks its options too.
-    let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("alone.qmd"), report).unwrap();
-    let (_, stdout, _) = avenger(directory.path(), &["check"]);
-    assert!(
-        stdout.contains("alone.qmd:4:15: error: `fig-width`"),
         "{stdout}"
     );
 }
@@ -451,11 +511,11 @@ fn an_option_of_a_cell_with_the_wrong_type_checks_at_its_value() {
 fn fmt_formats_the_cells_of_a_document() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let document = root.join("reports/overview.qmd");
+    let document = root.join("reports/overview.av.qmd");
     let text = "Some  prose.\n\n  ```{avenger-sql}\n  FROM wet_days|>SELECT date\n  ```\n";
     std::fs::write(&document, text).unwrap();
     let (status, stdout, _) = avenger(&root, &["fmt", "reports"]);
-    assert_eq!((status, stdout.as_str()), (0, "reports/overview.qmd\n"));
+    assert_eq!((status, stdout.as_str()), (0, "reports/overview.av.qmd\n"));
     assert_eq!(
         std::fs::read_to_string(&document).unwrap(),
         "Some  prose.\n\n  ```{avenger-sql}\n  FROM wet_days\n  |> SELECT date\n  ```\n"
@@ -485,11 +545,11 @@ fn render_runs_the_parts_of_a_script_that_have_no_error() {
         .map(|cell| format!("```{{avenger-sql}}\n{cell}\n```\n\n"))
         .collect();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    std::fs::write(root.join("reports/widget.qmd"), document).unwrap();
-    let (status, _, stderr) = render("reports/widget.qmd#1");
+    std::fs::write(root.join("reports/widget.av.qmd"), document).unwrap();
+    let (status, _, stderr) = render("reports/widget.av.qmd#1");
     assert_eq!(status, 0, "{stderr}");
     for cell in [2, 3] {
-        let (status, stdout, _) = render(&format!("reports/widget.qmd#{cell}"));
+        let (status, stdout, _) = render(&format!("reports/widget.av.qmd#{cell}"));
         assert_eq!(status, 1, "cell {cell}");
         assert!(stdout.contains("SET can't assign it"), "{stdout}");
     }
@@ -525,12 +585,12 @@ const CELLS: &str = "# Cells\n\n```{avenger-sql}\nCREATE TEMP TABLE t AS (FROM U
 fn the_cells_of_a_document_read_what_earlier_cells_define() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    std::fs::write(root.join("reports/cells.qmd"), CELLS).unwrap();
+    std::fs::write(root.join("reports/cells.av.qmd"), CELLS).unwrap();
     // The error of cell 3 is the document's, and its `DECLARE` at the start of a cell is none.
-    let (status, stdout, _) = avenger(&root, &["check", "reports/cells.qmd"]);
+    let (status, stdout, _) = avenger(&root, &["check", "reports/cells.av.qmd"]);
     assert_eq!(status, 1);
     assert!(
-        stdout.starts_with("reports/cells.qmd:14:46: error: Unrecognized name: nope"),
+        stdout.starts_with("reports/cells.av.qmd:14:46: error: Unrecognized name: nope"),
         "{stdout}"
     );
     assert!(!stdout.contains("DECLARE"), "{stdout}");
@@ -538,14 +598,14 @@ fn the_cells_of_a_document_read_what_earlier_cells_define() {
     let (_, stdout, _) = avenger(&root, &["charts"]);
     // Cell 5's query, which reads cell 3's table, plans with its error.
     for listed in [
-        "cells.qmd#fig-all: chart",
-        "cells.qmd#4: chart",
-        "cells.qmd#5: error",
+        "cells.av.qmd#fig-all: chart",
+        "cells.av.qmd#4: chart",
+        "cells.av.qmd#5: error",
     ] {
         assert!(stdout.contains(listed), "{stdout}");
     }
     assert!(
-        !stdout.contains("cells.qmd#1") && !stdout.contains("cells.qmd#3"),
+        !stdout.contains("cells.av.qmd#1") && !stdout.contains("cells.av.qmd#3"),
         "{stdout}"
     );
     // A cell runs with what it reads: cell 4 with cell 1's table and cell 3's variable, and not
@@ -553,24 +613,24 @@ fn the_cells_of_a_document_read_what_earlier_cells_define() {
     let out = tempfile::tempdir().unwrap();
     let image = |name: &str| out.path().join(name).to_string_lossy().into_owned();
     for (cell, file) in [("fig-all", "two.svg"), ("4", "four.svg")] {
-        let target = format!("reports/cells.qmd#{cell}");
+        let target = format!("reports/cells.av.qmd#{cell}");
         let (status, _, stderr) = avenger(&root, &["render", &target, "-o", &image(file)]);
         assert_eq!(status, 0, "{cell}: {stderr}");
     }
     let (status, stdout, _) = avenger(
         &root,
-        &["render", "reports/cells.qmd#5", "-o", &image("five.svg")],
+        &["render", "reports/cells.av.qmd#5", "-o", &image("five.svg")],
     );
     assert_eq!(status, 1);
     assert!(
         stdout.starts_with(
-            "reports/cells.qmd:22:1: error: the cell reads cell 3, whose statement at line 14 has an error: Unrecognized name: nope"
+            "reports/cells.av.qmd:22:1: error: the cell reads cell 3, whose statement at line 14 has an error: Unrecognized name: nope"
         ),
         "{stdout}"
     );
     let (status, _, stderr) = avenger(
         &root,
-        &["render", "reports/cells.qmd#1", "-o", &image("one.svg")],
+        &["render", "reports/cells.av.qmd#1", "-o", &image("one.svg")],
     );
     assert_eq!(status, 2);
     assert!(
@@ -586,12 +646,12 @@ fn a_declare_starts_a_cell() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     let late = "```{avenger-sql}\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart;\nDECLARE n INT64 DEFAULT 1;\nFROM heavy_by_origin |> LIMIT n\n```\n";
-    std::fs::write(root.join("reports/late.qmd"), late).unwrap();
-    let (status, stdout, _) = avenger(&root, &["check", "reports/late.qmd"]);
+    std::fs::write(root.join("reports/late.av.qmd"), late).unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "reports/late.av.qmd"]);
     assert_eq!(status, 1);
     assert!(
         stdout.starts_with(
-            "reports/late.qmd:4:1: error: a DECLARE comes before the other statements of its cell"
+            "reports/late.av.qmd:4:1: error: a DECLARE comes before the other statements of its cell"
         ),
         "{stdout}"
     );
@@ -605,8 +665,8 @@ fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     let cells = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 20;\nIMPORT MODULE avenger.controls.*;\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50]) AS controls\n```\n\n```{avenger-sql}\nSET bins = 30;\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50]) AS again\n```\n";
-    std::fs::write(root.join("reports/widgets.qmd"), cells).unwrap();
-    let (status, stdout, _) = avenger(&root, &["check", "reports/widgets.qmd"]);
+    std::fs::write(root.join("reports/widgets.av.qmd"), cells).unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "reports/widgets.av.qmd"]);
     assert_eq!(status, 1);
     let errors: Vec<&str> = (stdout.lines())
         .filter(|line| line.contains(": error: "))
@@ -616,14 +676,14 @@ fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
     };
     assert!(
         set.starts_with(
-            "reports/widgets.qmd:8:5: error: the widget `slider_1` sets `bins`, so SET can't \
+            "reports/widgets.av.qmd:8:5: error: the widget `slider_1` sets `bins`, so SET can't \
              assign it"
         ),
         "{stdout}"
     );
     assert!(
         widgets.starts_with(
-            "reports/widgets.qmd:9:46: error: the widgets `slider_1` and `slider_2` set `bins`, \
+            "reports/widgets.av.qmd:9:46: error: the widgets `slider_1` and `slider_2` set `bins`, \
              and one widget sets a variable"
         ),
         "{stdout}"
@@ -637,8 +697,8 @@ fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     let cells = "```{avenger-sql}\nDECLARE f SELECTION;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.*;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, tools => [select(&f)], id => 'cars') AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE checkboxes(&f, Origin, id => 'cars') AS controls\n```\n";
-    std::fs::write(root.join("reports/ids.qmd"), cells).unwrap();
-    let (status, stdout, _) = avenger(&root, &["check", "reports/ids.qmd"]);
+    std::fs::write(root.join("reports/ids.av.qmd"), cells).unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "reports/ids.av.qmd"]);
     assert_eq!(status, 1);
     let errors: Vec<&str> = (stdout.lines())
         .filter(|line| line.contains(": error: "))
@@ -648,7 +708,7 @@ fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
     };
     assert!(
         id.starts_with(
-            "reports/ids.qmd:9:67: error: the id `cars` names a mark and this widget, and an \
+            "reports/ids.av.qmd:9:67: error: the id `cars` names a mark and this widget, and an \
              id names one part"
         ),
         "{stdout}"
