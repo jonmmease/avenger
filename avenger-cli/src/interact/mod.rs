@@ -444,7 +444,7 @@ impl Player<'_> {
                 Step::Show(Report::Rows(Some(n))) if *n > self.host.cells.len() => {
                     Some(format!("no chart {n}"))
                 }
-                Step::Show(Report::Query(sql)) => match self.plan(sql).await {
+                Step::Show(Report::Query { sql, .. }) => match self.plan(sql).await {
                     Ok(query) => {
                         self.queries.insert(line.number, query);
                         None
@@ -683,9 +683,13 @@ impl Player<'_> {
             }
             Step::Show(Report::Rows(n)) => {
                 let chart = &self.host.cells[n.map_or(self.host.input, |n| n - 1)].chart;
-                report::table(chart.tables().get(..1).unwrap_or_default(), 10)?
+                report::table(
+                    chart.tables().get(..1).unwrap_or_default(),
+                    Some(self.render.rows),
+                    self.json,
+                )?
             }
-            Step::Show(Report::Query(_)) => {
+            Step::Show(Report::Query { limited, .. }) => {
                 let graph = self
                     .host
                     .session
@@ -698,7 +702,7 @@ impl Player<'_> {
                     .inspect(plan, self.host.session.clauses())
                     .await
                     .map_err(|e| e.to_string())?;
-                report::table(&rows, 10)?
+                report::table(&rows, (!limited).then_some(self.render.rows), self.json)?
             }
             Step::Shot(path) => {
                 let path = std::path::Path::new(path);

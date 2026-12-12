@@ -55,37 +55,73 @@ pub(super) fn rows(batches: &[RecordBatch]) -> Result<Value, String> {
     serde_json::from_slice(&crate::query::json_rows(batches)?).map_err(|e| e.to_string())
 }
 
-pub(super) fn table(batches: &[RecordBatch], limit: usize) -> Result<(Value, Vec<String>), String> {
-    let Some(first) = batches.first() else {
-        return Ok((json!({"columns":[],"rows":[]}), vec![]));
-    };
-    let schema = first.schema();
-    let mut left = limit;
-    let mut more = 0;
-    let mut shown = Vec::new();
-    for batch in batches {
-        let n = batch.num_rows().min(left);
-        if n > 0 {
-            shown.push(batch.slice(0, n));
-        }
-        more += batch.num_rows() - n;
-        left -= n;
-    }
-    let columns = schema
-        .fields()
-        .iter()
-        .map(|f| json!({"name":f.name(),"type":f.data_type().to_string()}))
-        .collect::<Vec<_>>();
-    let pretty = datafusion::arrow::util::pretty::pretty_format_batches_with_schema(schema, &shown)
-        .map_err(|e| e.to_string())?;
-    let mut text = vec![pretty.to_string()];
+/// Preview rows after SQL has run. An explicit final LIMIT already selects the page.
+pub(super) fn table(
+    batches: &[RecordBatch],
+    preview: Option<usize>,
+    json: bool,
+) -> Result<(Value, Vec<String>), String> {
+    let total = batches.iter().map(RecordBatch::num_rows).sum::<usize>();
+    let count = preview.unwrap_or(total).min(total);
+    let more = total - count;
+    let mut page = Vec::new();
+    let mut shown = batches;
+    let mut hint = None;
     if more > 0 {
-        text.push(format!("{more} more rows"));
+        let mut left = count;
+        for batch in batches {
+            if left == 0 {
+                break;
+            }
+            let n = batch.num_rows().min(left);
+            page.push(batch.slice(0, n));
+            left -= n;
+        }
+        shown = &page;
+        hint = Some(format!(
+            "To page through ordered results in `show query`, append `|> LIMIT {count} OFFSET {count}`."
+        ));
     }
-    Ok((
-        json!({"columns":columns,"rows":rows(&shown)?,"more":more}),
-        text,
-    ))
+
+    // With an explicit LIMIT the page may be large. Only format the requested output.
+    if json {
+        let columns = batches
+            .first()
+            .map(|batch| {
+                batch
+                    .schema()
+                    .fields()
+                    .iter()
+                    .map(|f| json!({"name":f.name(),"type":f.data_type().to_string()}))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut value = json!({
+            "columns": columns, "total_rows": total, "truncated": more > 0, "more": more
+        });
+        value["rows"] = rows(shown)?;
+        if let Some(hint) = hint {
+            value["hint"] = Value::String(hint);
+        }
+        return Ok((value, vec![]));
+    }
+
+    let mut text = Vec::new();
+    if let Some(first) = batches.first() {
+        let pretty = datafusion::arrow::util::pretty::pretty_format_batches_with_schema(
+            first.schema(),
+            shown,
+        )
+        .map_err(|e| e.to_string())?;
+        text.push(pretty.to_string());
+    }
+    if let Some(hint) = hint {
+        text.push(format!(
+            "Result truncated. Now showing {count} of {total} rows."
+        ));
+        text.push(hint);
+    }
+    Ok((Value::Null, text))
 }
 
 pub(super) fn event_rows(batches: &[RecordBatch]) -> Result<Vec<Value>, String> {

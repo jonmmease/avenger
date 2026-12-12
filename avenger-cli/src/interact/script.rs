@@ -33,7 +33,7 @@ pub(super) enum Report {
     Selections(Option<String>),
     Events,
     Rows(Option<usize>),
-    Query(String),
+    Query { sql: String, limited: bool },
 }
 
 #[derive(Debug)]
@@ -109,12 +109,17 @@ fn key(name: &str) -> Result<Key, String> {
 }
 
 fn frames(word: &str, fps: u32) -> Result<u64, String> {
+    if let Some(count) = word.strip_suffix('f') {
+        return count.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| {
+            format!("expected a positive whole number of frames like 30f, got {word:?}")
+        });
+    }
     let (value, units) = if let Some(ms) = word.strip_suffix("ms") {
         (ms, 1000.)
     } else if let Some(s) = word.strip_suffix('s') {
         (s, 1.)
     } else {
-        return Err("a duration ends in ms or s".into());
+        return Err("a duration ends in f, ms or s (for example 30f, 250ms or 1s)".into());
     };
     let n = value.parse::<f64>().unwrap_or(f64::NAN) * f64::from(fps) / units;
     if n > 0. && n < u64::MAX as f64 {
@@ -259,13 +264,21 @@ pub(super) fn parse(
         if !parsed.ok() {
             return Err(parsed.diagnostics()[0].message.clone());
         }
-        use avenger_sql_syntax::ast::{self, AstNode};
-        let root = ast::Script::cast(parsed.syntax()).ok_or("expected one query")?;
+        use avenger_sql_syntax::ast;
+        let root = parsed.script().ok_or("expected one query")?;
         let mut statements = root.stmts();
-        if !matches!(statements.next(), Some(ast::Stmt::Query(_))) || statements.next().is_some() {
+        let (Some(ast::Stmt::Query(query)), None) = (statements.next(), statements.next()) else {
             return Err("show query takes exactly one query".into());
-        }
-        Show(Query(sql.into()))
+        };
+        // Only the final pipe bounds the output. A join after a LIMIT can expand it again.
+        let limited = matches!(
+            query.pipe_operators().last(),
+            Some(ast::PipeOperator::PipeLimit(_))
+        );
+        Show(Query {
+            sql: sql.into(),
+            limited,
+        })
     } else if parts.len() > 1 {
         let mut joined = Vec::new();
         for part in parts {
@@ -329,6 +342,9 @@ mod tests {
             ("down 1 2; move 4 5 # press", 1),
             ("dblclick 1 2 right", 4),
             ("wait 11ms", 2),
+            ("wait 30f", 30),
+            ("move 1 2 over 7f", 7),
+            ("scroll 1 2 3 over 1f +shift", 1),
             ("type \"λ;#\\n\" # text", 8),
             ("leave", 1),
             ("resize 60 90", 1),
@@ -344,6 +360,10 @@ mod tests {
             "move NaN 3",
             "move 1 2; click 1 2",
             "wait -1s",
+            "wait 0f",
+            "wait -1f",
+            "move 0 0 over 1.5f",
+            "scroll 0 0 1 over 18446744073709551616f",
             "repeat 0",
             "show rows 0",
             "log all",
@@ -353,7 +373,7 @@ mod tests {
         }
         assert!(
             matches!(parse("show query FROM UNNEST([1]) |> SELECT '#' AS s -- keep",1,120,false).unwrap().unwrap().step,
-            Step::Show(Report::Query(sql)) if sql=="FROM UNNEST([1]) |> SELECT '#' AS s -- keep")
+            Step::Show(Report::Query { sql, limited: false }) if sql=="FROM UNNEST([1]) |> SELECT '#' AS s -- keep")
         );
         assert!(parse("show query SET a = 2", 1, 120, false).is_err());
         assert!(parse("resize 500 300", 1, 120, true).is_err());

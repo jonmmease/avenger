@@ -65,10 +65,12 @@ enum Command {
        avenger interact --cursor-license",
         after_help = "Use --script - to stream one line at a time. Each input advances a virtual clock.
   move X Y [over 1s], down/up/click/dblclick X Y [BUTTON], leave, scroll X Y NOTCHES [over 1s]
-  key/keydown/keyup KEY, type \"TEXT\", wait 250ms, resize W H
+  key/keydown/keyup KEY, type \"TEXT\", wait 250ms, wait 30f, resize W H
   show charts/variables/selections/events, show variable/selection NAME, show rows [N]
   show query SQL, shot PATH.png|svg|pdf, log off|changes|frames, repeat N ... end
 
+Durations accept frames (30f at --fps), milliseconds (250ms) or seconds (1s).
+Use a final |> LIMIT N [OFFSET M] in show query to override the 10-row preview.
 A PNG uses logical pixels. --record adds cursor, click and key cues to video only.
 MP4 and MOV use AVFoundation on macOS. Other formats and options after -- use ffmpeg."
     )]

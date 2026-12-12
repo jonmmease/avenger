@@ -269,3 +269,102 @@ fn playback_still_requires_a_target_and_script() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("Usage: avenger interact"));
     }
 }
+
+#[test]
+fn frame_durations_use_the_virtual_clock() {
+    let dir = project();
+    let target = dir.path().join("clock.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(&target, SIMPLE).unwrap();
+    fs::write(
+        &script,
+        "show charts
+wait 30f
+show charts
+move 20 15 over 7f
+scroll 20 15 1 over 3f
+show charts",
+    )
+    .unwrap();
+    let out = interact()
+        .arg(target)
+        .arg("--script")
+        .arg(script)
+        .args(["--fps", "60", "--video-fps", "24", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let reports = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(reports.len(), 4); // Three reports and the final status.
+    for (report, tick) in reports.iter().zip([1, 31, 41]) {
+        assert_eq!(report["time"], f64::from(tick) / 60.);
+    }
+}
+
+#[test]
+fn inspection_reports_truncation_and_honors_the_requested_page() {
+    let dir = project();
+    let target = dir.path().join("data.av.sql");
+    let script = dir.path().join("steps.txt");
+    let source = "FROM UNNEST([1,2,3,4,5,6,7,8,9,10,11,12,13]) AS n";
+    fs::write(
+        &target,
+        format!("{source} |> AGGREGATE mark_symbol(x => n, y => n) AS chart"),
+    )
+    .unwrap();
+    fs::write(
+        &script,
+        format!(
+            "show rows
+show query {source} |> ORDER BY n
+show query {source} |> ORDER BY n |> limit 12 -- explicit page
+show query {source} |> ORDER BY n |> LIMIT 10 OFFSET 10
+show query {source} |> LIMIT 0
+show query FROM ({source} |> LIMIT 12) |> ORDER BY n"
+        ),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = interact()
+            .arg(&target)
+            .arg("--script")
+            .arg(&script)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = run(&[]);
+    assert!(text.contains("showing 10 of 13 rows"), "{text}");
+    assert!(text.contains("append `|> LIMIT 10 OFFSET 10`"), "{text}");
+    let replies = run(&["--json"])
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    for (i, (shown, omitted)) in [(10, 3), (10, 3), (12, 0), (3, 0), (0, 0), (10, 2)]
+        .into_iter()
+        .enumerate()
+    {
+        let r = &replies[i];
+        assert_eq!(r["rows"].as_array().unwrap().len(), shown, "{r}");
+        assert_eq!(r["total_rows"], shown + omitted);
+        assert_eq!(r["more"], omitted);
+        assert_eq!(r["truncated"], omitted > 0);
+        assert_eq!(r.get("hint").is_some(), omitted > 0);
+    }
+    assert_eq!(replies[2]["rows"][11]["n"], 12);
+    assert_eq!(replies[3]["rows"][0]["n"], 11);
+}

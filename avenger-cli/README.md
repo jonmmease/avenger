@@ -153,7 +153,7 @@ Each line sends input, asks for a report, or controls playback. Blank lines and 
 | `scroll X Y NOTCHES [over DURATION]` | Scroll at a point, optionally spreading the amount over time. |
 | `key KEY`, `keydown KEY`, `keyup KEY` | Tap, hold or release a character or named key such as `Space` or `ArrowLeft`. |
 | `type "Hello"` | Type a quoted string. |
-| `wait 250ms`, `resize 640 400` | Advance time or change the input chart's size. Resizing is unavailable during recording. |
+| `wait 30f`, `wait 250ms`, `resize 640 400` | Advance time or change the input chart's size. Resizing is unavailable during recording. |
 | `repeat 3` … `end` | Repeat a block. Blocks can nest. |
 | `show charts`, `show rows [N]` | List the charts and their sizes or print up to ten rows of chart data. |
 | `show variables`, `show selections` | List live state. Use `show variable NAME` or `show selection NAME` for one entry. |
@@ -164,7 +164,18 @@ Each line sends input, asks for a report, or controls playback. Blank lines and 
 
 Use `--size 800x500` for a fixed canvas. Measure positions from its top left in logical pixels. A PNG shot always has one pixel per logical pixel. To drag, send `down 120 80`, `move 300 200 over 1s`, and `up 300 200` on successive lines. Add `+shift`, `+ctrl`, `+alt` or `+meta` to a button, wheel or key line. Hold a modifier across several lines with `keydown Shift` and `keyup Shift`.
 
-Frame zero starts at `2026-01-01T00:00:00Z` and runs without input. Change the start with `--start`, the default 120 ticks per second with `--fps`, and the default random seed of 0 with `--seed`. A tap takes two ticks. Durations round up to whole ticks. Reports and screenshots take no ticks.
+Frame zero starts at `2026-01-01T00:00:00Z` and runs without input. Change the start with `--start`, the default 120 ticks per second with `--fps`, and the default random seed of 0 with `--seed`. A tap takes two ticks. Reports and screenshots take no ticks.
+
+Use a positive whole number followed by `f` to advance an exact number of simulation ticks with `wait`, `move`, or `scroll`. At `--fps 60`, both `wait 30f` and `move 300 200 over 30f` take half a second regardless of `--video-fps`. Durations in milliseconds or seconds round up to whole ticks.
+
+`show rows` and `show query` preview up to 10 rows. To choose a different page size, end `show query` with `|> LIMIT N`. For stable pages, order by a unique key and use `OFFSET` before sending more input. For example, these requests read up to 25 events each from the same point in time.
+
+```text
+show query FROM avenger.events |> ORDER BY seq |> LIMIT 25
+show query FROM avenger.events |> ORDER BY seq |> LIMIT 25 OFFSET 25
+```
+
+In JSON, `total_rows` counts rows returned by the SQL query after any limit and offset. A preview that omits rows sets `truncated` to `true`, gives the omitted count in `more`, and includes a paging `hint`. A complete SQL page has `truncated: false` and `more: 0` even if the source has another page.
 
 With `--script -`, send one line at a time. A repeat block runs after its closing `end`. The clock stays still while the command waits for input. Send a request after input to receive a reply. With `--json`, each reply is one JSON object per line with a `version` and `kind` (`step`, `report`, `diagnostic`, `video` or `end`). The final `end` has the exit status. An invalid line in a stream prints a diagnostic and playback continues with a final status of 1. A file is checked before playback.
 
