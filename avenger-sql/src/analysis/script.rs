@@ -3697,21 +3697,17 @@ impl Pass<'_> {
                 continue;
             };
             let item = &names[len..];
-            if !self.has_mounted_item(prefix, item, wildcard) {
-                match super::relations::relation_visibility(&parse, item, wildcard) {
-                    Some(true) => {}
-                    Some(false) => {
-                        if matches!(target, Target::Missing(_)) {
-                            target = Target::Missing(Some(format!(
-                                "`{}` is private to the module `{}`",
-                                item.join("."),
-                                prefix.join(".")
-                            )));
-                        }
-                        continue;
-                    }
-                    None => continue,
+            if !self.exports_relation(prefix, &parse, item, wildcard) {
+                if matches!(target, Target::Missing(_))
+                    && super::relations::relation_visibility(&parse, item, wildcard) == Some(false)
+                {
+                    target = Target::Missing(Some(format!(
+                        "`{}` is private to the module `{}`",
+                        item.join("."),
+                        prefix.join(".")
+                    )));
                 }
+                continue;
             }
             if !matches!(target, Target::Missing(_)) {
                 self.error(
@@ -3739,7 +3735,7 @@ impl Pass<'_> {
                     self.report(
                         path_range,
                         format!(
-                            "A PUBLIC import binds a function or a constant, or all of a module's items, and {} is a module",
+                            "A PUBLIC import binds one item or all of a module's items, and {} is a module",
                             names.join(".")
                         ),
                     )
@@ -3886,7 +3882,7 @@ impl Pass<'_> {
             .map(|(_, (item, _))| item.clone())
     }
 
-    fn parsed_module(&self, names: &[String]) -> Option<avenger_sql_syntax::Parse> {
+    pub(super) fn parsed_module(&self, names: &[String]) -> Option<avenger_sql_syntax::Parse> {
         self.module_text(names)
             .map(|text| avenger_sql_syntax::parse_module(&text))
     }
@@ -3903,12 +3899,12 @@ impl Pass<'_> {
         let prefix_parse = (!prefix.is_empty())
             .then(|| self.parsed_module(prefix))
             .flatten();
-        let item = self.has_mounted_item(prefix, std::slice::from_ref(last), false)
-            || prefix_parse.as_ref().is_some_and(|parse| {
-                crate::catalog::parsed_exports(prefix, parse, &modules, &mut Vec::new())
+        let item = prefix_parse.as_ref().is_some_and(|parse| {
+            self.exports_relation(prefix, parse, std::slice::from_ref(last), false)
+                || crate::catalog::parsed_exports(prefix, parse, &modules, &mut Vec::new())
                     .iter()
                     .any(|export| export.name.eq_ignore_ascii_case(last))
-            });
+        });
         match (module, prefix_parse) {
             (Some(_), Some(_)) if item => Target::Both,
             (Some(parse), _) => Target::Module(parse),

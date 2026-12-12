@@ -391,7 +391,13 @@ pub(crate) fn parsed_exports(
     }
     for stmt in module.stmts() {
         let create = |path: Option<ast::Path>, scope: Option<ast::Scope>| {
-            let name = path?.names()?.join(".");
+            // This API lists one name per binding. Nested relations are
+            // resolved by their path, never as a single dotted identifier.
+            let segments = path?.names()?;
+            let [name] = segments.as_slice() else {
+                return None;
+            };
+            let name = name.clone();
             (scope == Some(ast::Scope::Public)).then(|| Export {
                 name: name.clone(),
                 item: ModuleItem {

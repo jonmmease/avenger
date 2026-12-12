@@ -1819,7 +1819,7 @@ const BY_NAME: &[Case] = &[
         "a public import of a module",
         &[("pm", "MODULE pm;\nIMPORT PUBLIC MODULE deep;\n")],
         "IMPORT MODULE pm; FROM UNNEST([1]) |> SELECT 1 AS v",
-        Err("In module pm: A PUBLIC import binds a function or a constant, or all of a module's items, and deep is a module"),
+        Err("In module pm: A PUBLIC import binds one item or all of a module's items, and deep is a module"),
     ),
     (
         "a path that names a module and an item",

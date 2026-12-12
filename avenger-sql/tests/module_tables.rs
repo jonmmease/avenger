@@ -109,6 +109,77 @@ async fn imports_bind_a_schema_its_items_or_one_table() {
 }
 
 #[tokio::test]
+async fn public_imports_keep_the_defining_relations_and_path_segments() {
+    let catalog = pass::catalog()
+        .with_module(&["shop", "east"], LIB)
+        .with_module(
+            &["reports"],
+            "MODULE reports;
+            IMPORT PUBLIC MODULE shop.east.sales AS monthly;
+            IMPORT PUBLIC MODULE shop.east.sales.latest AS current_sales;
+            CREATE PUBLIC TABLE `monthly.latest` AS FROM one_row |> SELECT 42 AS x;",
+        )
+        .with_module(
+            &["all_reports"],
+            "MODULE all_reports; IMPORT PUBLIC MODULE reports.*;",
+        );
+    for (sql, rows) in [
+        (
+            "IMPORT MODULE all_reports; FROM all_reports.monthly.latest",
+            2,
+        ),
+        ("IMPORT MODULE all_reports.monthly.*; FROM latest", 2),
+        ("IMPORT MODULE all_reports.monthly.latest AS t; FROM t", 2),
+        ("IMPORT MODULE all_reports.`monthly.latest` AS t; FROM t", 1),
+        (
+            "IMPORT MODULE all_reports.current_sales; FROM current_sales",
+            2,
+        ),
+        (
+            "IMPORT MODULE reports.*; IMPORT MODULE all_reports.*; FROM current_sales",
+            2,
+        ),
+        (
+            "IMPORT MODULE reports.monthly.*; CREATE VIEW latest AS FROM one_row; FROM latest",
+            1,
+        ),
+    ] {
+        let batches = pass::run_in(&pass::session(), &catalog, sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        assert_eq!(
+            batches.iter().map(|b| b.num_rows()).sum::<usize>(),
+            rows,
+            "{sql}"
+        );
+    }
+    let catalog = catalog.with_module(
+        &["west"],
+        "MODULE west; CREATE PUBLIC VIEW current_sales AS FROM one_row;",
+    );
+    for (sql, error) in [
+        (
+            "IMPORT MODULE all_reports; FROM all_reports.held",
+            "Table not found",
+        ),
+        (
+            "IMPORT MODULE reports.*; IMPORT MODULE west.*; FROM current_sales",
+            "Ambiguous table",
+        ),
+    ] {
+        let analysis = pass::analysis_in(&catalog, sql);
+        assert!(
+            analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains(error)),
+            "{sql}: {:?}",
+            analysis.diagnostics
+        );
+    }
+}
+
+#[tokio::test]
 async fn mounted_providers_require_an_import() {
     use avenger_sql::{
         catalog::{ModuleMount, Table},

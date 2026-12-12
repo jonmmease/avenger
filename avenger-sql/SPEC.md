@@ -68,6 +68,8 @@ CREATE PUBLIC VIEW recent AS (FROM sales |> WHERE month > 6);
 
 A script can write `IMPORT MODULE shop; FROM shop.monthly.totals`. It can also import `shop.monthly AS m` and read `m.totals`, import `shop.monthly.totals AS t` and read `t`, or import `shop.monthly.*` and read `totals`. Only one interpretation of a path can match. A local definition takes priority over an import. An explicit item takes priority over a wildcard.
 
+A module can re-export a public table, view or schema. For example, `IMPORT PUBLIC MODULE shop.monthly AS sales;` gives callers access to `sales.totals` through the importing module. A public wildcard import forwards all public items in that scope. The original module still owns the table and its rows.
+
 A view expands in its module's scope when a query reads it. The first successful scan of a query table stores all rows in memory for the loaded project. Concurrent readers share that scan. A reload starts a new generation. A module table cannot use a schedule, variable, selection or event stream. Use a private external table and a public query table to share a snapshot of a file. `LOAD DATA` belongs in a script.
 
 ## Stylesheets

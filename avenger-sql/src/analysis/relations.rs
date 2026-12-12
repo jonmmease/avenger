@@ -58,7 +58,172 @@ pub(super) fn relation_visibility(
     })
 }
 
+enum Source {
+    Declared(usize),
+    Mounted(Table),
+}
+
+impl Binds {
+    /// Translate a reference in the importing scope to a path in the
+    /// defining scope. Keep quoted identifiers intact throughout the walk.
+    fn relation_path(&self, schema: &[String], names: &[String]) -> Option<Vec<String>> {
+        match (self, names) {
+            (Binds::Module(alias), [first, rest @ ..]) if first.eq_ignore_ascii_case(alias) => {
+                Some(rest.to_vec())
+            }
+            (Binds::Item { name, item }, [first, rest @ ..])
+                if first.eq_ignore_ascii_case(name) =>
+            {
+                Some([item.as_slice(), rest].concat())
+            }
+            (Binds::All, _) => Some([schema, names].concat()),
+            _ => None,
+        }
+    }
+}
+
 impl Pass<'_> {
+    /// Before planning an import, determine which module prefix exposes the
+    /// requested path. The planner reports cycles and ambiguous splits.
+    pub(super) fn exports_relation(
+        &self,
+        module: &[String],
+        parse: &avenger_sql_syntax::Parse,
+        item: &[String],
+        schema: bool,
+    ) -> bool {
+        self.exports_through(module, parse, item, schema, &mut Vec::new())
+    }
+
+    fn exports_through(
+        &self,
+        module: &[String],
+        parse: &avenger_sql_syntax::Parse,
+        item: &[String],
+        schema: bool,
+        stack: &mut Vec<Vec<String>>,
+    ) -> bool {
+        if self.has_mounted_item(module, item, schema) {
+            return true;
+        }
+        if let Some(public) = relation_visibility(parse, item, schema) {
+            return public;
+        }
+        if stack.iter().any(|path| same_path(path, module)) {
+            return false;
+        }
+        let Some(root) = parse.module() else {
+            return false;
+        };
+        stack.push(module.to_vec());
+        let found = root.stmts().any(|stmt| {
+            let ast::Stmt::ImportStmt(import) = stmt else {
+                return false;
+            };
+            if import.public_kw().is_none() {
+                return false;
+            }
+            let Some(path) = import.path().and_then(|p| p.names()) else {
+                return false;
+            };
+            let star = import.star().is_some();
+            let alias = super::script::import_alias(&import, &path);
+            (1..=path.len()).rev().any(|split| {
+                let (origin, member) = path.split_at(split);
+                let binding = if star {
+                    Binds::All
+                } else if !member.is_empty() {
+                    Binds::Item {
+                        name: alias.clone(),
+                        item: member.to_vec(),
+                    }
+                } else {
+                    return false;
+                };
+                let Some(next) = binding.relation_path(member, item) else {
+                    return false;
+                };
+                self.parsed_module(origin).is_some_and(|source| {
+                    self.exports_through(origin, &source, &next, schema, stack)
+                })
+            })
+        });
+        stack.pop();
+        found
+    }
+
+    fn same_source(&self, a: &Source, b: &Source) -> bool {
+        match (a, b) {
+            (Source::Mounted(a), Source::Mounted(b)) => same_path(&a.names, &b.names),
+            (Source::Declared(i), Source::Declared(j)) => {
+                let (a, b) = (&self.relations[*i], &self.relations[*j]);
+                same_path(&a.names, &b.names)
+                    && self
+                        .module_of_key(Some(&a.key))
+                        .zip(self.module_of_key(Some(&b.key)))
+                        .is_some_and(|(a, b)| same_path(a, b))
+            }
+            _ => false,
+        }
+    }
+
+    /// Follow planned imports in precedence order. Outside a module we
+    /// follow only public edges. Distinct paths to one definition agree.
+    fn relation_sources(
+        &self,
+        scope: Option<&str>,
+        names: &[String],
+        outside: bool,
+    ) -> Vec<Source> {
+        if let Some((index, relation)) = self
+            .relations
+            .iter()
+            .enumerate()
+            .find(|(_, r)| Some(r.key.as_str()) == scope && same_path(&r.names, names))
+        {
+            return if !outside || relation.public {
+                vec![Source::Declared(index)]
+            } else {
+                vec![]
+            };
+        }
+        if let Some(module) = self.module_of_key(scope) {
+            if let Some(t) = self
+                .catalog
+                .mounts()
+                .iter()
+                .find(|m| same_path(m.names(), module))
+                .and_then(|m| m.tables().iter().find(|t| same_path(&t.names, names)))
+            {
+                return vec![Source::Mounted(Table {
+                    names: [module, names].concat(),
+                    provider: t.provider.clone(),
+                })];
+            }
+        }
+        for wildcard in [false, true] {
+            let mut found = Vec::new();
+            for import in self.imports.iter().filter(|i| {
+                i.scope.as_deref() == scope
+                    && (!outside || i.public)
+                    && matches!(i.binds, Binds::All) == wildcard
+            }) {
+                let Some(path) = import.binds.relation_path(&import.schema, names) else {
+                    continue;
+                };
+                for source in self.relation_sources(Some(&import.key), &path, true) {
+                    if !found.iter().any(|other| self.same_source(other, &source)) {
+                        found.push(source);
+                    }
+                }
+            }
+            if !found.is_empty() {
+                return found;
+            }
+        }
+        Vec::new()
+    }
+
     pub(super) fn has_mounted_item(
         &self,
         module: &[String],
@@ -224,58 +389,11 @@ impl Pass<'_> {
         name: String,
         definition: TextRange,
     ) -> Option<Rows> {
-        let scope = self.module_context.last();
-        let mut candidates = vec![];
-        let mut mounted = vec![];
-        if let Some(i) = self
-            .relations
-            .iter()
-            .position(|r| Some(&r.key) == scope && same_path(&r.names, names))
-        {
-            candidates.push((0, i));
-        }
-        for import in self.imports.iter().filter(|m| m.scope.as_ref() == scope) {
-            let (rank, path) = match (&import.binds, names) {
-                (Binds::Module(alias), [first, rest @ ..]) if first.eq_ignore_ascii_case(alias) => {
-                    (1, rest.to_vec())
-                }
-                (Binds::Item { name: alias, item }, [first, rest @ ..])
-                    if first.eq_ignore_ascii_case(alias) =>
-                {
-                    let mut path = item.clone();
-                    path.extend_from_slice(rest);
-                    (1, path)
-                }
-                (Binds::All, _) => (2, [import.schema.as_slice(), names].concat()),
-                _ => continue,
-            };
-            for mount in self
-                .catalog
-                .mounts()
-                .iter()
-                .filter(|m| same_path(m.names(), &import.names))
-            {
-                if let Some(t) = mount.tables().iter().find(|t| same_path(&t.names, &path)) {
-                    let mut table = t.clone();
-                    table.names = [import.names.clone(), path.clone()].concat();
-                    mounted.push((rank, table));
-                }
-            }
-            if let Some(i) = self
-                .relations
-                .iter()
-                .position(|r| r.key == import.key && r.public && same_path(&r.names, &path))
-            {
-                candidates.push((rank, i));
-            }
-        }
+        let scope = self.module_context.last().map(String::as_str);
+        let mut candidates = self.relation_sources(scope, names, false);
         // Ad hoc queries can name a public relation by its full path. Keep the
         // import private to this resolution and report errors at the original path.
-        if scope.is_none()
-            && candidates.is_empty()
-            && mounted.is_empty()
-            && self.catalog.allows_qualified_reads()
-        {
+        if scope.is_none() && candidates.is_empty() && self.catalog.allows_qualified_reads() {
             for split in 1..names.len() {
                 let (module, item) = names.split_at(split);
                 let existing = self
@@ -286,7 +404,7 @@ impl Pass<'_> {
                 let key = existing.or_else(|| {
                     let text = self.catalog.module(module)?;
                     let parse = avenger_sql_syntax::parse_module(&text);
-                    if relation_visibility(&parse, item, false) != Some(true) {
+                    if !self.exports_relation(module, &parse, item, false) {
                         return None;
                     }
                     let import = super::script::ScopeImport {
@@ -300,34 +418,22 @@ impl Pass<'_> {
                     };
                     self.plan_import(import, &parse, None).map(|(key, _)| key)
                 });
-                if let Some(i) = self.relations.iter().position(|r| {
-                    Some(&r.key) == key.as_ref() && r.public && same_path(&r.names, item)
-                }) {
-                    candidates.push((3, i));
+                if let Some(key) = key {
+                    candidates.extend(self.relation_sources(Some(&key), item, true));
                 }
             }
         }
-        candidates.sort();
-        candidates.dedup();
-        mounted.sort_by_key(|(priority, _)| *priority);
-        if let Some((best, table)) = mounted.first() {
-            let other = candidates.first().map(|(rank, _)| rank);
-            if other == Some(best)
-                || (other.is_none_or(|r| r > best)
-                    && mounted.get(1).is_some_and(|(rank, _)| rank == best))
-            {
+        let i = match candidates.as_slice() {
+            [] => return None,
+            [Source::Declared(i)] => *i,
+            [Source::Mounted(table)] => {
+                return Some(self.scan_table(table.clone(), &[], at, name, definition))
+            }
+            _ => {
                 self.error(at, format!("Ambiguous table {}", names.join(".")));
                 return Some(Rows::failed(vec![], vec![]));
             }
-            if other.is_none_or(|r| r > best) {
-                return Some(self.scan_table(table.clone(), &[], at, name, definition));
-            }
-        }
-        let &(rank, i) = candidates.first()?;
-        if candidates.get(1).is_some_and(|c| c.0 == rank) {
-            self.error(at, format!("Ambiguous table {}", names.join(".")));
-            return Some(Rows::failed(vec![], vec![]));
-        }
+        };
         self.plan_relation(i);
         let r = &self.relations[i];
         let Some(table) = r.table.clone() else {
