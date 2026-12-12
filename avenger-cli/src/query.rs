@@ -1,7 +1,7 @@
 //! `avenger query`: the rows of a query in a project's session, as a chart script of the project
 //! runs, with the tables of its data scripts and its modules. The query is SQL on the command
-//! line, or with `-f`, a chart script or a cell, as `render` takes it, or another file of the
-//! project. The result collects before anything prints, so a query that fails writes no rows,
+//! line, or with `-f`, a project target as `render` takes it. The result collects before
+//! anything prints, so a query that fails writes no rows,
 //! and its errors print as `check` prints them.
 //!
 //! The rows print as a table, CSV, JSON (an array of objects), Parquet, or Arrow IPC, by
@@ -21,7 +21,7 @@ use std::sync::Arc;
 use avenger_chart::results::is_chart_field;
 use avenger_sql::types::googlesql_name;
 use avenger_sql_language::FileRole;
-use avenger_sql_project::{find_root, information_schema, qmd::is_document, ProjectFiles, Role};
+use avenger_sql_project::information_schema;
 use datafusion::arrow::{
     array::{Array, ArrayRef, StringArray},
     datatypes::{DataType, Field, Schema, SchemaRef},
@@ -43,8 +43,7 @@ const QUERY_PATH: &str = "<query>";
 pub enum Source {
     /// SQL of the command line.
     Text(String),
-    /// A chart script, a cell as `doc.qmd#NAME`, or another file of a project, whose text runs
-    /// in the project.
+    /// A project script or a cell of a project document.
     File(String),
 }
 
@@ -177,12 +176,6 @@ pub(crate) fn check(options: &Options, output: &Output) -> Result<(), String> {
     Ok(())
 }
 
-/// The query of the text `text` of the command line in the project `opened`, which reads the
-/// tables of `INFORMATION_SCHEMA`.
-pub(crate) async fn definitions_target(opened: Opened, text: String) -> Result<Target, String> {
-    query_target(opened, text, PathBuf::from(QUERY_PATH), true).await
-}
-
 /// Runs the query of `target` and prints its rows, as `options` says, with `fields` in the
 /// object of `--json`.
 pub(crate) async fn run_target(
@@ -256,26 +249,18 @@ pub(crate) async fn run_target(
 }
 
 /// The query of the text `text` in the project `opened`, as a chart script at [`QUERY_PATH`],
-/// whose reports are of the file `file`. A query of the command line, whose `definitions` is
-/// true, reads the tables of `INFORMATION_SCHEMA` too.
-async fn query_target(
-    mut opened: Opened,
-    text: String,
-    file: PathBuf,
-    definitions: bool,
-) -> Result<Target, String> {
+/// with access to INFORMATION_SCHEMA.
+pub(crate) async fn definitions_target(mut opened: Opened, text: String) -> Result<Target, String> {
     let stylesheet = opened
         .files
         .load_stylesheet()
         .await
         .map_err(|e| e.to_string())?;
-    if definitions {
-        let name = opened.files.manifest().project.name.clone();
-        let schema = opened.loader.default_schema().await;
-        let tables = information_schema::tables(&opened.analysis, &opened.state, &name, &schema);
-        (opened.analysis.project_mut()).set_information_schema(tables.clone());
-        opened.loader.set_information_schema(tables).await;
-    }
+    let name = opened.files.manifest().project.name.clone();
+    let schema = opened.loader.default_schema().await;
+    let tables = information_schema::tables(&opened.analysis, &opened.state, &name, &schema);
+    (opened.analysis.project_mut()).set_information_schema(tables.clone());
+    opened.loader.set_information_schema(tables).await;
     opened
         .analysis
         .project_mut()
@@ -287,47 +272,22 @@ async fn query_target(
         path: QUERY_PATH.to_string(),
         text,
         script: QUERY_PATH.to_string(),
-        file,
+        file: PathBuf::from(QUERY_PATH),
         document: None,
         cell: None,
         part: avenger_sql_project::Part::default(),
         cut: None,
         pick: None,
         files: opened.files,
-        root: Some(opened.root),
-        loose: None,
+        root: opened.root,
         line: None,
         statement: None,
         data: false,
     })
 }
 
-/// The query of `-f`: a chart script, a cell, or a data script's statement, as `render` loads
-/// it, or another file of a project, whose text runs in it. A loose script runs as a project of
-/// one file. The project of the file loads once.
+/// File queries use the same targets as render.
 async fn file_target(file: &str) -> Result<Target, String> {
-    // A file of a project without the role of a chart script runs in its project. A document's
-    // errors, such as a cell that it lacks, are its own.
-    // A target at a line names a statement, as `render` loads it.
-    let (path, line) = crate::statement::split_line(file)?;
-    let document = (path.rsplit_once('#')).is_some_and(|(path, _)| is_document(path));
-    if line.is_none() && !document && !is_document(file) {
-        let canonical = std::fs::canonicalize(file).map_err(|error| format!("{file}: {error}"))?;
-        if let Some(root) = find_root(&canonical) {
-            let files = (ProjectFiles::find(&root).await)
-                .map_err(|error| format!("{}: {error}", root.display()))?;
-            let relative = canonical.strip_prefix(&root).unwrap_or(&canonical);
-            let relative = relative.to_string_lossy().replace('\\', "/");
-            if !matches!(
-                files.manifest().role(&relative),
-                Ok(Some(Role::ChartScript | Role::DataScript))
-            ) {
-                let text = (std::fs::read_to_string(&canonical))
-                    .map_err(|error| format!("{file}: {error}"))?;
-                return query_target(open(Some(&root)).await?, text, canonical, false).await;
-            }
-        }
-    }
     match load(file).await {
         Ok(target) => Ok(target),
         Err(Failure::Usage(error)) => Err(error),

@@ -47,7 +47,9 @@ q2 preview reports/events.av.qmd
 
 `avenger view` shows the charts of the document as a column, which follow the events of each chart. `avenger quarto2-init` installs the engine extension, the grammar, and a `_quarto.yml`, which this folder's `.gitignore` leaves out of the repository. A page needs a server, as `q2 preview` gives, and a browser with WebGPU. An image of the document, as `avenger render` draws it, shows each chart before any event. The schedules of the games run while the window or the page is open, at each frame for the bird.
 
-The two examples of an image draw it from an `https` URL, so they need the network. The image is a PNG file: `avenger render` and `avenger view` draw no JPEG file. The example has no way to save its rectangles or its shapes: they are rows that the queries compute from the events of the session.
+The annotation and pen examples use an HTTPS image and need the network. To use a local copy, put it in `data/logos/demo.png` and replace the two image URLs in `reports/events.av.qmd` with `'logos/demo.png'`. Interactive pages publish all eligible images in `data/`, including images the current charts do not use.
+
+The image is a PNG file: `avenger render` and `avenger view` draw no JPEG file. The example has no way to save its rectangles or its shapes: they are rows that the queries compute from the events of the session.
 
 ## Data
 

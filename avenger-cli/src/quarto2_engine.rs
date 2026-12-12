@@ -29,6 +29,9 @@
 //! Otherwise each element holds its own chart and restyles by the other charts' selections,
 //! with the smaller library.
 //!
+//! Interactive pages also get the images of the Avenger project's data root,
+//! including those a graph may first request after a selection changes.
+//!
 //! A chart whose message is too large to hold in a page is an image at its natural size, and so
 //! is every chart when the runtime does not write, and the response's `warnings` say so. A
 //! document whose block `avenger` sets `static: true` keeps every chart an image, and its page
@@ -183,6 +186,9 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
         serde_json::from_value(value).map_err(|error| format!("the request: {error}"))?;
     let file = std::fs::canonicalize(&request.document)
         .map_err(|error| format!("{}: {error}", request.document.display()))?;
+    if !avenger_sql_project::qmd::is_document(&file.to_string_lossy()) {
+        return Err(format!("{}: expected an .av.qmd document", file.display()));
+    }
     let schemes = color_schemes(&request.color_schemes)?;
     let default = match request.image.format.as_str() {
         "svg" => (Format::Svg, 1.0),
@@ -205,7 +211,7 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
         timeout: std::time::Duration::from_secs(30),
         runtime,
     };
-    let renderer = Renderer::new(&options)?;
+    let renderer = Renderer::new(&options, &project.files)?;
     let chart = file.to_string_lossy().into_owned();
     let mut warnings = Vec::new();
     // The q2 project that holds the runtime, for an interactive request of a document that does
@@ -316,22 +322,29 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
         response["outputs"] = Value::Array(outputs);
         responses.push(response);
     }
+    warnings.extend(renderer.warnings());
     let mut acting = elements(drawable, &mut warnings)?;
     // A runtime that does not write leaves the page without its loader, so the charts keep their
     // images.
     let header = match (!acting.is_empty(), project_dir) {
-        (true, Some(dir)) => match quarto2_runtime::write(&dir) {
-            Ok(folder) => {
+        (true, Some(dir)) => match quarto2_runtime::write(&dir).and_then(|folder| {
+            crate::quarto2_images::publish(&dir, &project).map(|images| (folder, images))
+        }) {
+            Ok((folder, images)) => {
                 let library = graph(&dir, &mut acting, &mut warnings).await;
                 // A chart that acts in the page has its element in place of its images.
                 for element in acting {
                     responses[element.response]["outputs"] = json!([element.output]);
                 }
                 let entry = project.files.manifest().style.entry();
-                let styles = (project.root.as_deref())
-                    .and_then(|root| quarto2_runtime::styles(root, &entry, &project.stylesheet));
+                let styles = quarto2_runtime::styles(&project.root, &entry, &project.stylesheet);
                 Some(quarto2_runtime::header(
-                    &file, &folder, library, &schemes, styles,
+                    &file,
+                    &folder,
+                    images.as_deref(),
+                    library,
+                    &schemes,
+                    styles,
                 ))
             }
             Err(error) => {

@@ -109,8 +109,22 @@ impl RgbaImage {
     /// Decode an image fetched from `url`: an SVG image when the URL's path ends in `.svg`, which
     /// rasterizes at twice its size, or else a format that the `image` crate reads.
     pub fn decode(url: &str, bytes: &[u8]) -> Result<Self, AvengerImageError> {
-        let path = url.split(['?', '#']).next().unwrap_or(url);
-        if path.ends_with(".svg") {
+        // A literal filesystem name can contain a hash or question mark. Only
+        // strip a query or fragment from a URL.
+        let path = match url.split_once(':') {
+            Some((scheme, _))
+                if ["http", "https", "file"]
+                    .iter()
+                    .any(|s| scheme.eq_ignore_ascii_case(s)) =>
+            {
+                url.split(['?', '#']).next().unwrap_or(url)
+            }
+            _ => url,
+        };
+        if path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
+        {
             cfg_if::cfg_if! {
                 if #[cfg(feature = "svg")] {
                     let svg_str = std::str::from_utf8(bytes).map_err(|error| {

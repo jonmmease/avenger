@@ -194,6 +194,14 @@ pub fn run(options: &Options) -> Result<Status, String> {
     }
 
     // The project's files.
+    if avenger_sql_project::find_root(&dir).is_none() {
+        let manifest = dir.join(avenger_sql_project::MANIFEST);
+        if !options.dry_run {
+            std::fs::File::create_new(&manifest)
+                .map_err(|e| format!("{}: {e}", manifest.display()))?;
+        }
+        println!("{}", done(options.dry_run, "avenger.toml: created"));
+    }
     let quarto_yml = dir.join("_quarto.yml");
     match std::fs::read_to_string(&quarto_yml) {
         Err(_) => {

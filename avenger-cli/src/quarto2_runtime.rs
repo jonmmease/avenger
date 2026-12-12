@@ -98,11 +98,14 @@ pub(crate) fn hash() -> &'static str {
 /// `q2 preview --static` renders again on every change of the project's files. The files go to a
 /// folder of a temporary name that takes the place of the folder of another build, so engines that
 /// q2 runs at once for several documents never leave or read a folder half written. It removes
-/// the other folders of `_avenger/` but the documents' graphs.
+/// only the hash-named runtime folders of older builds.
 pub(crate) fn write(project: &Path) -> Result<PathBuf, String> {
     let error = |error: std::io::Error| format!("the runtime of interactive charts: {error}");
     let root = project.join(FOLDER);
     let folder = root.join(RUNTIME);
+    if root.is_symlink() || folder.is_symlink() {
+        return Err("the runtime folder cannot be a symbolic link".into());
+    }
     let hash = hash();
     let current = |folder: &Path| {
         std::fs::read_to_string(folder.join(HASH_FILE)).is_ok_and(|text| text.trim() == hash)
@@ -147,7 +150,10 @@ pub(crate) fn write(project: &Path) -> Result<PathBuf, String> {
     for entry in std::fs::read_dir(&root).map_err(error)?.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name != RUNTIME && name != GRAPHS && !name.starts_with('.') && entry.path().is_dir() {
+        if name.len() == 16
+            && name.bytes().all(|b| b.is_ascii_hexdigit())
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -187,12 +193,14 @@ pub(crate) fn write_graph(project: &Path, bytes: &[u8]) -> Result<String, String
 pub(crate) fn header(
     document: &Path,
     folder: &Path,
+    images: Option<&Path>,
     library: Library,
     schemes: &[ColorScheme],
     styles: Option<Value>,
 ) -> String {
     let from = document.parent().unwrap_or(Path::new(""));
     let config = json!({
+        "imageBaseUrl": images.map(|dir| format!("{}/", relative_url(from, dir))),
         "runtime": format!("{}/", relative_url(from, folder)),
         "version": hash(),
         "library": library.name(),

@@ -158,7 +158,8 @@ async function drawCharts() {
     return;
   }
   show(`${previewed}: ${found.length} chart${found.length === 1 ? "" : "s"}`);
-  const options = { styles: styles(), colorScheme: "light" };
+  // The Vega fixture uses the default data root, served beside its manifest.
+  const options = { styles: styles(), colorScheme: "light", imageBaseUrl: "project/data/" };
   if (views.length === found.length) {
     found.forEach((chart, index) => views[index].setChart(chart));
     views.forEach((view) => view.setStyles(options.styles));

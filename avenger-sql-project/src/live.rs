@@ -278,6 +278,21 @@ impl Loader {
         self.project.read().await.lift(path, text).await
     }
 
+    /// Reads the tables of the files that the chart script at `path`, whose text is `text`,
+    /// reads through its own tables of files, without a run of it, as
+    /// [`LoadedProject::read_chart_files`] does, and returns the state of the load, whose tables
+    /// of files hold them, so that [`Analysis::apply`] gives them to the analysis before the
+    /// chart runs.
+    pub async fn read_chart_files(
+        &self,
+        path: &str,
+        text: &str,
+    ) -> Result<LoadState, DataFusionError> {
+        let project = self.project.read().await;
+        project.read_chart_files(path, text).await?;
+        Ok(LoadState::of(&project))
+    }
+
     /// The table of each set of files that the data scripts and the charts' own tables of files
     /// read, in their last loads and runs, which the analysis reads.
     pub async fn file_tables(&self) -> Vec<(Files, FilesTable)> {
@@ -374,6 +389,19 @@ impl Analysis {
             self.documents.insert(path.to_string(), new);
         }
         reached
+    }
+
+    /// The SQL to pass to the loader for file schema checks. A document's
+    /// cells share one script. Data scripts are handled by the project load.
+    pub fn chart_input(&self, path: &str) -> Option<&str> {
+        if !matches!(
+            self.project.role(path)?,
+            FileRole::Chart | FileRole::Cells { .. }
+        ) {
+            return None;
+        }
+        let document = self.project.document(path)?;
+        (!document.analysis()?.file_tables.is_empty()).then(|| document.text())
     }
 
     pub fn project(&self) -> &Project {

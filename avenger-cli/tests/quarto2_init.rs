@@ -233,3 +233,21 @@ fn a_missing_q2_fails_with_how_to_install_it() {
         "{stderr}"
     );
 }
+
+#[test]
+fn init_creates_only_a_missing_project_manifest() {
+    let bin = fake_q2();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manifest = root.join("avenger.toml");
+    assert_eq!(init(root, bin.path(), &["--dry-run"]).0, 0);
+    assert!(!manifest.exists());
+    assert_eq!(init(root, bin.path(), &[]).0, 0);
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "");
+    std::fs::write(&manifest, "# existing").unwrap();
+    let child = root.join("reports");
+    std::fs::create_dir(&child).unwrap();
+    assert_eq!(init(&child, bin.path(), &[]).0, 0);
+    assert!(!child.join("avenger.toml").exists());
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "# existing");
+}

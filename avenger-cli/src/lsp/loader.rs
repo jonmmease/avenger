@@ -17,6 +17,13 @@ pub enum Load {
     Project {
         project: u64,
         files: Box<ProjectFiles>,
+        charts: BTreeMap<String, String>,
+    },
+    /// Read a chart's own file schemas from the current editor text.
+    Chart {
+        project: u64,
+        path: String,
+        text: String,
     },
     /// Load the data script or the module at `path` again with `text`.
     Script {
@@ -25,7 +32,11 @@ pub enum Load {
         text: String,
     },
     /// Load the data scripts that read the files or the directories at `paths` again.
-    Files { project: u64, paths: Vec<String> },
+    Files {
+        project: u64,
+        paths: Vec<String>,
+        charts: BTreeMap<String, String>,
+    },
     /// Drop the project, as when it opens again after its manifest changes.
     Close { project: u64 },
 }
@@ -33,6 +44,8 @@ pub enum Load {
 /// The result of a load: its project's id, and its state or its error.
 pub struct Loaded {
     pub project: u64,
+    /// For a chart edit, the file and SQL that requested this schema read.
+    pub chart: Option<(String, String)>,
     pub state: Result<LoadState, String>,
 }
 
@@ -79,17 +92,42 @@ fn run(requests: Receiver<Load>, results: Sender<Loaded>) {
     };
     let mut loaders: BTreeMap<u64, Loader> = BTreeMap::new();
     for request in requests {
+        let mut chart = None;
         let (project, state) = match request {
-            Load::Project { project, files } => {
-                let loaded = runtime.block_on(Loader::load(*files, SessionContext::new()));
-                let state = match loaded {
-                    Ok((loader, state)) => {
-                        loaders.insert(project, loader);
-                        Ok(state)
+            Load::Project {
+                project,
+                files,
+                charts,
+            } => {
+                let loaded = runtime.block_on(async {
+                    let (loader, mut state) = Loader::load(*files, SessionContext::new())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    for (path, text) in charts {
+                        state = loader
+                            .read_chart_files(&path, &text)
+                            .await
+                            .map_err(|e| e.to_string())?;
                     }
-                    Err(error) => Err(error.to_string()),
-                };
+                    Ok::<_, String>((loader, state))
+                });
+                let state = loaded.map(|(loader, state)| {
+                    loaders.insert(project, loader);
+                    state
+                });
                 (project, state)
+            }
+            Load::Chart {
+                project,
+                path,
+                text,
+            } => {
+                let Some(loader) = loaders.get(&project) else {
+                    continue;
+                };
+                let read = runtime.block_on(loader.read_chart_files(&path, &text));
+                chart = Some((path, text));
+                (project, read.map_err(|e| e.to_string()))
             }
             Load::Script {
                 project,
@@ -105,21 +143,44 @@ fn run(requests: Receiver<Load>, results: Sender<Loaded>) {
                     reload.map(|(_, state)| state).map_err(|e| e.to_string()),
                 )
             }
-            Load::Files { project, paths } => {
+            Load::Files {
+                project,
+                paths,
+                charts,
+            } => {
                 let Some(loader) = loaders.get(&project) else {
                     continue;
                 };
-                match runtime.block_on(loader.reload_files(&paths)) {
-                    Some((_, state)) => (project, Ok(state)),
-                    None => continue,
-                }
+                let Some((reload, mut state)) = runtime.block_on(loader.reload_files(&paths))
+                else {
+                    continue;
+                };
+                let result = runtime.block_on(async {
+                    for path in reload.charts {
+                        if let Some(text) = charts.get(&path) {
+                            state = loader
+                                .read_chart_files(&path, text)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                        }
+                    }
+                    Ok(state)
+                });
+                (project, result)
             }
             Load::Close { project } => {
                 loaders.remove(&project);
                 continue;
             }
         };
-        if results.send(Loaded { project, state }).is_err() {
+        if results
+            .send(Loaded {
+                project,
+                chart,
+                state,
+            })
+            .is_err()
+        {
             return;
         }
     }

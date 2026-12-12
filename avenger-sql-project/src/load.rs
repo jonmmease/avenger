@@ -12,8 +12,8 @@ use avenger_sql::{
     analyze_data,
     catalog::{imported_modules, in_catalog, references, FilesTable, SessionCatalog},
     data::{
-        file_reads, file_table, file_urls, lower, DataAnalysis, Files, Registered, Registration,
-        ScriptTables,
+        file_reads, file_table, file_urls, lower, uri_kind, DataAnalysis, Files, Registered,
+        Registration, ScriptTables, UriKind,
     },
     library::Library,
     project::{
@@ -537,6 +537,14 @@ impl LoadedProject {
         })
     }
 
+    /// Reads the table of each set of files that the chart script at `path`, whose text is
+    /// `text`, reads through its own tables of files, without a run of it: the project keeps
+    /// them by `path`, as a run does, so [`LoadedProject::file_tables`] holds them, with the
+    /// error of a set of files that does not read, and a later run of the same text takes them.
+    pub async fn read_chart_files(&self, path: &str, text: &str) -> Result<(), DataFusionError> {
+        self.analyzed_chart(path, text).await.map(|_| ())
+    }
+
     /// The chart script at `path`, whose text is `text`, as the script that its lifted calls
     /// plan, with the tables of the session, its own tables of files, and the project's modules,
     /// as [`LoadedProject::run_chart`] analyzes it and [`avenger_sql::analysis::Analysis::lift`]
@@ -709,7 +717,20 @@ impl LoadedProject {
                 (kept.iter()).find(|(read, table)| *read == file_read.files && table.is_ok());
             let table = match kept {
                 Some((_, table)) => table.clone(),
-                None => file_table(&state, &file_read.files, base_url.as_str()).await,
+                None => {
+                    // A relative path stays in the base store. Check every
+                    // independent URI before DataFusion selects a session store.
+                    let checked = file_read
+                        .files
+                        .uris
+                        .iter()
+                        .filter(|uri| matches!(uri_kind(uri), UriKind::Absolute | UriKind::FileUrl))
+                        .try_for_each(|uri| self.files.data_file_url(uri).map(|_| ()));
+                    match checked {
+                        Ok(()) => file_table(&state, &file_read.files, base_url.as_str()).await,
+                        Err(error) => Err(error.to_string()),
+                    }
+                }
             };
             files.push((file_read.files.clone(), table.clone()));
             catalog = catalog.with_files(file_read.files, table);

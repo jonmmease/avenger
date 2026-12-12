@@ -5,22 +5,21 @@
 //! of events. A stylesheet has the errors of
 //! the load of the entry stylesheet. Each `{avenger-sql}` cell of a Quarto document is a chart
 //! script of the document's project, whose diagnostics are at their places in the document. With
-//! `--run`, each chart script and cell without errors runs too. A loose script, module, or cell
-//! analyzes alone.
+//! `--run`, each chart script and cell without errors runs too.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use avenger_sql::{analysis::Options, catalog::MemoryCatalog, library::Library, ScriptError};
+use avenger_sql::ScriptError;
 use avenger_sql_language::{Code, Diagnostic, Document, Severity as LanguageSeverity};
 use avenger_sql_project::{
-    qmd::{is_document, Cell, Qmd},
+    qmd::{Cell, Qmd},
     Analysis, ChartError, Loader, Part, ProjectStylesheet, Role,
 };
 use datafusion::{common::DataFusionError, prelude::SessionContext};
 
 use crate::{
-    files::{loose_role, select, ProjectSelection},
+    files::{select, ProjectSelection},
+    project::read_chart_files,
     render::{cell_aim, Pick},
     report::{EventCause, EventRead, Output, Range, Report, Severity},
     Status,
@@ -45,11 +44,8 @@ pub async fn run(
     let selection = select(paths).await?;
     let mut reports = Vec::new();
     let mut reads = Vec::new();
-    for project in &selection.projects {
+    for project in &selection {
         reports.extend(check_project(project, run, &mut reads).await?);
-    }
-    for path in &selection.loose {
-        reports.extend(check_loose(path, &mut reads)?);
     }
     let failed = reports
         .iter()
@@ -119,53 +115,76 @@ async fn check_project(
     let mut reports = Vec::new();
     for (path, role) in &project.paths {
         let file = project.root.join(path);
-        match role {
-            Role::Stylesheet => {
-                let text = (files.source().read_text(path).await).map_err(|e| error(&e))?;
-                let stylesheet = stylesheet.as_ref().expect("the loaded stylesheet");
-                reports.extend(style_reports(stylesheet, path, &file, &text));
+        if *role == Role::Stylesheet {
+            let text = (files.source().read_text(path).await).map_err(|e| error(&e))?;
+            let stylesheet = stylesheet.as_ref().expect("the loaded stylesheet");
+            reports.extend(style_reports(stylesheet, path, &file, &text));
+            continue;
+        }
+        if matches!(role, Role::ChartScript | Role::Document) {
+            read_chart_files(&mut analysis, &loader, path).await?;
+        }
+        reports.extend(check_file(&analysis, &loader, path, role, &file, run, reads).await);
+    }
+    Ok(reports)
+}
+
+/// The reports of the file at `path` of the analysis, a script, a module, or a document, whose
+/// role is `role` and whose file on disk is `file`, with its reads of `avenger.events` added to
+/// `reads`. With `run`, a chart script without errors runs too, and so does each cell of a
+/// document whose script has none.
+async fn check_file(
+    analysis: &Analysis,
+    loader: &Loader,
+    path: &str,
+    role: &Role,
+    file: &Path,
+    run: bool,
+    reads: &mut Vec<EventRead>,
+) -> Vec<Report> {
+    let mut reports = Vec::new();
+    match role {
+        Role::Stylesheet => {}
+        Role::DataScript | Role::ChartScript | Role::Module(_) => {
+            let Some(document) = analysis.project().document(path) else {
+                return reports;
+            };
+            let text = document.text();
+            let chart = run && *role == Role::ChartScript;
+            let file = File {
+                path: file,
+                text,
+                place: &same,
+                first_line: None,
+            };
+            reads.extend(event_reads(document, &file));
+            reports.extend(check_text(analysis, loader, path, text, chart, &file).await);
+        }
+        Role::Document => {
+            let Some(document) = analysis.qmd(path) else {
+                return reports;
+            };
+            let place = |offset| document.script.to_document(offset);
+            let script = File {
+                path: file,
+                text: &document.text,
+                place: &place,
+                first_line: None,
+            };
+            let text = &document.script.text;
+            if let Some(cells) = analysis.project().document(path) {
+                reads.extend(event_reads(cells, &script));
             }
-            Role::DataScript | Role::ChartScript | Role::Module(_) => {
-                let Some(document) = analysis.project().document(path) else {
-                    continue;
-                };
-                let text = document.text();
-                let chart = run && *role == Role::ChartScript;
-                let file = File {
-                    path: &file,
-                    text,
-                    place: &same,
-                    first_line: None,
-                };
-                reads.extend(event_reads(document, &file));
-                reports.extend(check_text(&analysis, &loader, path, text, chart, &file).await);
-            }
-            Role::Document => {
-                let Some(document) = analysis.qmd(path) else {
-                    continue;
-                };
-                let place = |offset| document.script.to_document(offset);
-                let script = File {
-                    path: &file,
-                    text: &document.text,
-                    place: &place,
-                    first_line: None,
-                };
-                let text = &document.script.text;
-                if let Some(cells) = analysis.project().document(path) {
-                    reads.extend(event_reads(cells, &script));
-                }
-                let checked = check_text(&analysis, &loader, path, text, false, &script).await;
-                let errors = (checked.iter()).any(|report| report.severity == Severity::Error);
-                reports.extend(checked);
-                reports.extend(option_reports(document, &file));
-                if run && !errors {
-                    reports.extend(run_cells(&loader, path, document, &file).await);
-                }
+            let checked = check_text(analysis, loader, path, text, false, &script).await;
+            let errors = (checked.iter()).any(|report| report.severity == Severity::Error);
+            reports.extend(checked);
+            reports.extend(option_reports(document, file));
+            if run && !errors {
+                reports.extend(run_cells(loader, path, document, file).await);
             }
         }
     }
-    Ok(reports)
+    reports
 }
 
 /// The reports of the runs of the values of the cells of `document`, at `path` in the project,
@@ -394,64 +413,4 @@ pub(crate) fn failure_reports(error: &DataFusionError, file: &File<'_>) -> Vec<R
         Some(line) => Report::at(file.path, file.text, line, Severity::Error, message, "run"),
         None => Report::file(file.path, Severity::Error, message, "run"),
     }]
-}
-
-/// The reports of the loose script, module, or document at `path`, which analyzes alone: a
-/// script or a cell as a chart script and a module as a module, with no tables but the ones that
-/// it defines. Its reads of `avenger.events` are added to `reads`.
-fn check_loose(path: &Path, reads: &mut Vec<EventRead>) -> Result<Vec<Report>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let name = path.to_string_lossy();
-    if is_document(&name) {
-        let document = Qmd::parse(text.as_str());
-        let place = |offset| document.script.to_document(offset);
-        let file = File {
-            path,
-            text: &text,
-            place: &place,
-            first_line: None,
-        };
-        let script = Document::new_cells(
-            document.script.text.as_str(),
-            document.script.cell_starts(),
-            Arc::new(MemoryCatalog::new()),
-            Arc::new(Library::new()),
-            Options::default(),
-        );
-        reads.extend(event_reads(&script, &file));
-        let mut reports = loose_reports(&script, &file);
-        reports.extend(option_reports(&document, path));
-        return Ok(reports);
-    }
-    let role = loose_role(&text);
-    let file = File {
-        path,
-        text: &text,
-        place: &same,
-        first_line: None,
-    };
-    let document = Document::new(
-        text.as_str(),
-        role,
-        Arc::new(MemoryCatalog::new()),
-        Arc::new(Library::new()),
-        Options::default(),
-    );
-    reads.extend(event_reads(&document, &file));
-    Ok(loose_reports(&document, &file))
-}
-
-/// The reports of `document`, which analyzes alone, in `file`.
-fn loose_reports(document: &Document, file: &File) -> Vec<Report> {
-    let help = "The file is in no avenger project, or has no role in its manifest, so it reads \
-                no tables of a project: run `avenger check` on it inside a project";
-    (document.diagnostics().iter())
-        .map(|diagnostic| {
-            let report = language_report(file, diagnostic);
-            match diagnostic.message.starts_with("Table not found") {
-                true => report.with_help(Some(help.to_string())),
-                false => report,
-            }
-        })
-        .collect()
 }

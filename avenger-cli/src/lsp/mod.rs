@@ -1,5 +1,5 @@
 //! `avenger lsp`: the Language Server Protocol server of avenger-sql scripts and modules
-//! (`.av.sql`) and the `{avenger-sql}` cells of Quarto documents (`.qmd`), over
+//! (`.av.sql`) and the `{avenger-sql}` cells of Quarto documents (`.av.qmd`), over
 //! avenger-sql-language.
 //!
 //! The server keeps every project that holds an open file live: the language analysis of every
@@ -7,8 +7,7 @@
 //! on the main loop, and the loader of its data scripts on a thread of its own, whose loads come
 //! back to the main loop. An edit analyzes the file and the files that it reaches, and the server
 //! publishes the diagnostics of those files alone. A saved data script or module, and a changed
-//! data file, load again. A file outside every project, or without a role in its project, is
-//! analyzed alone, as a module when its text starts with a `MODULE` statement.
+//! data file, load again.
 //!
 //! Each cell of a document of a project is a chart script of the project's analysis, and the
 //! server answers for positions inside cells and nothing else, so other servers of a document
@@ -20,11 +19,9 @@ mod requests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
-use avenger_sql::{analysis::Options, catalog::MemoryCatalog, library::Library};
-use avenger_sql_language::{Code, Diagnostic, Document, FileRole};
+use avenger_sql_language::{Code, Diagnostic, FileRole};
 use avenger_sql_project::{
     find_root,
     watch::{watched, Burst, Watch, Watched},
@@ -52,7 +49,6 @@ use lsp_types::{
 
 use self::convert::{Encoding, LineIndex, Place};
 use self::loader::{Load, Loaded, LoaderThread};
-use crate::files::loose_role;
 use avenger_sql_project::qmd::{is_document, Qmd};
 
 /// Serves the protocol on standard input and standard output until the client exits.
@@ -197,19 +193,41 @@ struct ProjectState {
 /// Where a file of the client is to the server.
 enum Located {
     /// A script or a module of the project at `root`, at `path` relative to the root.
-    Project { root: PathBuf, path: String },
+    Project {
+        root: PathBuf,
+        path: String,
+        role: FileRole,
+    },
     /// A document of the project at `root`, at `path` relative to the root.
-    Document { root: PathBuf, path: String },
-    /// A script or a module that is analyzed alone.
-    Loose,
-    /// A document outside every project, whose cells are analyzed alone.
-    LooseDocument,
+    Document {
+        root: PathBuf,
+        path: String,
+    },
+    /// A file that no project gives a role.
+    Ignored,
+    Missing,
 }
 
-/// A document outside every project, and the script of its cells, analyzed alone.
-struct LooseDocument {
-    qmd: Qmd,
-    script: Document,
+/// Unsaved buffers have the same roles as files listed on disk.
+fn script_role(role: ManifestRole) -> Option<FileRole> {
+    match role {
+        ManifestRole::Module(names) => Some(FileRole::Module { names }),
+        ManifestRole::DataScript => Some(FileRole::Data),
+        ManifestRole::ChartScript => Some(FileRole::Chart),
+        ManifestRole::Document | ManifestRole::Stylesheet => None,
+    }
+}
+
+/// Only send scripts with file definitions to the background loader.
+fn chart_inputs(analysis: &Analysis) -> BTreeMap<String, String> {
+    let project = analysis.project();
+    project
+        .files()
+        .filter_map(|path| {
+            let text = analysis.chart_input(path)?;
+            Some((path.to_owned(), text.to_owned()))
+        })
+        .collect()
 }
 
 struct Server {
@@ -223,10 +241,8 @@ struct Server {
     runtime: tokio::runtime::Runtime,
     open: HashMap<PathBuf, OpenFile>,
     projects: BTreeMap<PathBuf, ProjectState>,
-    /// The documents of the open files that are analyzed alone, by path.
-    loose: BTreeMap<PathBuf, Document>,
-    /// The open Quarto documents outside every project, by path.
-    loose_documents: BTreeMap<PathBuf, LooseDocument>,
+    /// Open files awaiting a manifest. No language analysis runs for them.
+    missing: BTreeSet<PathBuf>,
     loader: LoaderThread,
     loaded: Receiver<Loaded>,
     wake: Sender<()>,
@@ -250,8 +266,7 @@ impl Server {
                 .expect("a runtime of the main loop"),
             open: HashMap::new(),
             projects: BTreeMap::new(),
-            loose: BTreeMap::new(),
-            loose_documents: BTreeMap::new(),
+            missing: BTreeSet::new(),
             loader: LoaderThread::start(results),
             loaded,
             wake,
@@ -365,39 +380,38 @@ impl Server {
     }
 
     /// Where the file at `path` is: a script, a module, or a document of its project, whose
-    /// project the server opens, or a file that is analyzed alone.
+    /// project the server opens, or a file that no project gives a role.
     fn locate(&mut self, path: &Path) -> Located {
-        let loose = match is_document(&path.to_string_lossy()) {
-            true => Located::LooseDocument,
-            false => Located::Loose,
-        };
         let Some(root) = find_root(path) else {
-            return loose;
+            return Located::Missing;
         };
         let Some(relative) = relative(&root, path) else {
-            return loose;
+            return Located::Ignored;
         };
         if !self.open_project(&root) {
-            return loose;
+            return Located::Ignored;
         }
         let state = &self.projects[&root];
         match state.files.manifest().role(&relative) {
-            Ok(Some(ManifestRole::DataScript | ManifestRole::ChartScript))
-            | Ok(Some(ManifestRole::Module(_))) => Located::Project {
-                root,
-                path: relative,
-            },
             Ok(Some(ManifestRole::Document)) => Located::Document {
                 root,
                 path: relative,
             },
-            _ => loose,
+            Ok(Some(role)) => match script_role(role) {
+                Some(role) => Located::Project {
+                    root,
+                    path: relative,
+                    role,
+                },
+                None => Located::Ignored,
+            },
+            _ => Located::Ignored,
         }
     }
 
     /// Opens the project at `root`, unless it is open, and starts its load, and whether it is
     /// open. A project that does not open, such as one whose manifest has an error, shows its
-    /// error, and its files are analyzed alone.
+    /// error, and its files are those of no project.
     fn open_project(&mut self, root: &Path) -> bool {
         if self.projects.contains_key(root) {
             return true;
@@ -417,12 +431,26 @@ impl Server {
         // The open files of the project analyze with the client's texts.
         let mut texts = Vec::new();
         for (path, file) in &self.open {
+            if find_root(path).as_deref() != Some(root) {
+                continue;
+            }
             let Some(path) = relative(root, path) else {
                 continue;
             };
-            match analysis.qmd(&path) {
-                Some(_) => drop(analysis.set_document(&path, Some(file.text.clone()))),
-                None => texts.push((path, file.text.clone())),
+            match files.manifest().role(&path) {
+                Ok(Some(ManifestRole::Document)) => {
+                    drop(analysis.set_document(&path, Some(file.text.clone())))
+                }
+                Ok(Some(role)) => {
+                    if let Some(role) = script_role(role) {
+                        if analysis.project().document(&path).is_some() {
+                            texts.push((path, file.text.clone()));
+                        } else {
+                            analysis.project_mut().add(path, role, file.text.clone());
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         analysis.project_mut().set_texts(texts);
@@ -441,6 +469,7 @@ impl Server {
         self.loader.send(Load::Project {
             project: id,
             files: Box::new(files.clone()),
+            charts: chart_inputs(&analysis),
         });
         self.projects.insert(
             root.to_path_buf(),
@@ -459,6 +488,10 @@ impl Server {
         let Some(path) = file_path(uri) else {
             return;
         };
+        let name = path.to_string_lossy();
+        if !name.ends_with(avenger_sql_project::SCRIPT_SUFFIX) && !is_document(&name) {
+            return;
+        }
         self.open.insert(
             path.clone(),
             OpenFile {
@@ -472,45 +505,65 @@ impl Server {
     /// Analyzes the file at `path` with `text`, and publishes the diagnostics of the files that
     /// the change reaches.
     fn analyze(&mut self, path: &Path, text: String) {
+        let was_missing = self.missing.remove(path);
         match self.locate(path) {
-            Located::Project { root, path } => {
+            Located::Missing => {
+                let report =
+                    !is_document(&path.to_string_lossy()) || !Qmd::parse(text).cells.is_empty();
+                let mut diagnostics = Vec::new();
+                if report {
+                    self.missing.insert(path.to_path_buf());
+                    diagnostics.push(lsp_types::Diagnostic {
+                        message: "No avenger.toml in this directory or its ancestors. Create an empty avenger.toml to start a project.".into(),
+                        severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+                        source: Some("avenger".into()),
+                        ..Default::default()
+                    });
+                }
+                if report || was_missing {
+                    if let Ok(uri) = Url::from_file_path(path) {
+                        self.publish_diagnostics(
+                            uri,
+                            diagnostics,
+                            self.open.get(path).map(|file| file.version),
+                        );
+                    }
+                }
+            }
+            Located::Ignored => {
+                if was_missing {
+                    if let Ok(uri) = Url::from_file_path(path) {
+                        self.publish_diagnostics(uri, Vec::new(), None);
+                    }
+                }
+            }
+            Located::Project { root, path, role } => {
                 let state = self.projects.get_mut(&root).expect("an open project");
                 let project = state.analysis.project_mut();
-                let current = project.document(&path).map(|document| document.text());
-                let reached = match current == Some(text.as_str()) {
-                    true => BTreeSet::from([path]),
-                    false => project.set_texts([(path, text)]),
+                let reached = match project.document(&path) {
+                    Some(doc) if doc.text() == text => BTreeSet::from([path.clone()]),
+                    Some(_) => project.set_texts([(path.clone(), text)]),
+                    None => project.add(path.clone(), role, text),
                 };
+                self.read_chart(&root, &path);
                 self.publish(&root, &reached);
-            }
-            Located::Loose => {
-                let document = Document::new(
-                    &text,
-                    loose_role(&text),
-                    Arc::new(MemoryCatalog::new()),
-                    Arc::new(Library::new()),
-                    Options::default(),
-                );
-                self.loose.insert(path.to_path_buf(), document);
-                self.publish_loose(path);
             }
             Located::Document { root, path } => {
                 let reached = self.set_document(&root, &path, Some(text));
+                self.read_chart(&root, &path);
                 self.publish(&root, &reached);
             }
-            Located::LooseDocument => {
-                let qmd = Qmd::parse(text);
-                let script = Document::new_cells(
-                    qmd.script.text.as_str(),
-                    qmd.script.cell_starts(),
-                    Arc::new(MemoryCatalog::new()),
-                    Arc::new(Library::new()),
-                    Options::default(),
-                );
-                let document = LooseDocument { qmd, script };
-                self.loose_documents.insert(path.to_path_buf(), document);
-                self.publish_loose(path);
-            }
+        }
+    }
+
+    fn read_chart(&self, root: &Path, path: &str) {
+        let state = &self.projects[root];
+        if let Some(text) = state.analysis.chart_input(path) {
+            self.loader.send(Load::Chart {
+                project: state.id,
+                path: path.to_owned(),
+                text: text.to_owned(),
+            });
         }
     }
 
@@ -544,7 +597,7 @@ impl Server {
         self.analyze(&path, text);
     }
 
-    /// Loads a saved data script or module again, with the text that the client saved.
+    /// Refresh the saved file and its dependencies.
     fn save_file(&mut self, uri: &Url) {
         let Some(path) = file_path(uri) else {
             return;
@@ -552,7 +605,15 @@ impl Server {
         let Some(text) = self.open.get(&path).map(|file| file.text.clone()) else {
             return;
         };
-        if let Located::Project { root, path } = self.locate(&path) {
+        if let Located::Project { root, path, .. } | Located::Document { root, path } =
+            self.locate(&path)
+        {
+            // A first save adds a registration that the original loader lacks.
+            if !self.projects[&root].files.files().contains(&path) && root.join(&path).is_file() {
+                self.reopen(&root);
+                return;
+            }
+            self.read_chart(&root, &path);
             let state = &self.projects[&root];
             let role = state.analysis.project().role(&path).cloned();
             if matches!(role, Some(FileRole::Data | FileRole::Module { .. })) {
@@ -567,19 +628,29 @@ impl Server {
     }
 
     /// Takes the text on disk of a file that the client closes, and clears the diagnostics of a
-    /// file that is analyzed alone.
+    /// file that no project gives a role.
     fn close_file(&mut self, uri: &Url) {
         let Some(path) = file_path(uri) else {
             return;
         };
-        self.open.remove(&path);
-        let loose = self.loose.remove(&path).is_some();
-        if loose || self.loose_documents.remove(&path).is_some() {
+        if self.open.remove(&path).is_none() {
+            return;
+        }
+        if self.missing.remove(&path) || find_root(&path).is_none() {
             self.publish_diagnostics(uri.clone(), Vec::new(), None);
             return;
         }
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            self.analyze(&path, text);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => self.analyze(&path, text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // A discarded draft or a file deleted while open must stop
+                // supplying definitions to other files.
+                if let Some(root) = find_root(&path).filter(|root| self.projects.contains_key(root))
+                {
+                    self.reopen(&root);
+                }
+            }
+            Err(_) => {}
         }
     }
 
@@ -587,13 +658,18 @@ impl Server {
     /// that read it again, a script or a module that the client has not open analyzes its text
     /// on disk, and a changed manifest opens its project again.
     fn files_changed(&mut self, paths: Vec<PathBuf>) {
+        let manifests: Vec<_> = paths
+            .iter()
+            .filter(|path| path.ends_with(MANIFEST))
+            .filter_map(|path| path.parent())
+            .collect();
         let roots: Vec<PathBuf> = self.projects.keys().cloned().collect();
         for root in roots {
             let changed: Vec<&PathBuf> = (paths.iter()).filter(|p| p.starts_with(&root)).collect();
             if changed.is_empty() {
                 continue;
             }
-            if changed.iter().any(|path| **path == root.join(MANIFEST)) {
+            if changed.iter().any(|path| path.ends_with(MANIFEST)) {
                 self.reopen(&root);
                 continue;
             }
@@ -613,6 +689,7 @@ impl Server {
                         if let Ok(Some(ManifestRole::Document)) = role {
                             let text = std::fs::read_to_string(path).ok();
                             let reached = self.set_document(&root, &relative, text);
+                            self.read_chart(&root, &relative);
                             self.publish(&root, &reached);
                             continue;
                         }
@@ -634,6 +711,7 @@ impl Server {
                             (Ok(text), true) => {
                                 let reached = project.set_texts([(relative.clone(), text.clone())]);
                                 let role = project.role(&relative).cloned();
+                                self.read_chart(&root, &relative);
                                 self.publish(&root, &reached);
                                 if matches!(role, Some(FileRole::Data | FileRole::Module { .. })) {
                                     self.loader.send(Load::Script {
@@ -658,8 +736,19 @@ impl Server {
                 self.loader.send(Load::Files {
                     project,
                     paths: data,
+                    charts: chart_inputs(&self.projects[&root].analysis),
                 });
             }
+        }
+        // A manifest can transfer open buffers between an outer and an inner project.
+        let moved: Vec<_> = self
+            .open
+            .iter()
+            .filter(|(path, _)| manifests.iter().any(|dir| path.starts_with(dir)))
+            .map(|(path, file)| (path.clone(), file.text.clone()))
+            .collect();
+        for (path, text) in moved {
+            self.analyze(&path, text);
         }
     }
 
@@ -670,7 +759,9 @@ impl Server {
             return;
         };
         self.loader.send(Load::Close { project: old.id });
-        self.open_project(root);
+        if root.join(MANIFEST).is_file() {
+            self.open_project(root);
+        }
         // The diagnostics of files that the project no longer holds. The others stay until the
         // first load of the project replaces them.
         let state = self.projects.get(root);
@@ -692,7 +783,23 @@ impl Server {
     /// time until the next burst would end.
     fn poll_watches(&mut self) -> Option<Duration> {
         let mut ended = Vec::new();
-        let mut wait: Option<Duration> = None;
+        // There is no project watch yet for a newly created manifest. Check only
+        // the ancestors of open orphan files, without watching entire directory trees.
+        let mut wait = None;
+        if !self.missing.is_empty() {
+            wait = Some(Duration::from_millis(500));
+            let ready: Vec<_> = self
+                .missing
+                .iter()
+                .filter(|path| find_root(path).is_some())
+                .cloned()
+                .collect();
+            for path in ready {
+                if let Some(file) = self.open.get(&path) {
+                    self.analyze(&path, file.text.clone());
+                }
+            }
+        }
         for state in self.projects.values_mut() {
             let Some(watch) = &mut state.watch else {
                 continue;
@@ -710,8 +817,6 @@ impl Server {
         wait
     }
 
-    /// Takes a load of the loader: the tables of its files and the loader's errors, and
-    /// publishes the diagnostics of the files that they reach.
     /// Applies a load of a project that is open, and publishes the diagnostics of the files that
     /// it reaches, or of all the project's files after its first load.
     fn apply(&mut self, loaded: Loaded) {
@@ -720,6 +825,13 @@ impl Server {
         else {
             return;
         };
+        // A chart can change again while its file metadata is being read.
+        // A project reload is already guarded by the project id above.
+        if let Some((path, text)) = loaded.chart {
+            if state.analysis.chart_input(&path) != Some(text.as_str()) {
+                return;
+            }
+        }
         let root = root.clone();
         let first = !state.loaded;
         state.loaded = true;
@@ -752,51 +864,32 @@ impl Server {
         let Some(state) = self.projects.get(root).filter(|state| state.loaded) else {
             return;
         };
-        let project = state.analysis.project();
         for path in paths {
             let file = root.join(path);
             let Ok(uri) = Url::from_file_path(&file) else {
                 continue;
             };
             let version = self.open.get(&file).map(|file| file.version);
-            let mut diagnostics = Vec::new();
-            if let Some(document) = state.analysis.qmd(path) {
-                let place = Place::new(&document.text, Some(document), self.encoding);
-                diagnostics.extend(option_diagnostics(&place, document));
-                diagnostics
-                    .extend((project.diagnostics(path).iter()).map(|d| lsp_diagnostic(&place, d)));
-            } else if let Some(document) = project.document(path) {
-                let place = Place::new(document.text(), None, self.encoding);
-                diagnostics
-                    .extend((project.diagnostics(path).iter()).map(|d| lsp_diagnostic(&place, d)));
-            }
-            self.publish_diagnostics(uri, diagnostics, version);
+            self.publish_diagnostics(uri, self.diagnostics(state, path), version);
         }
     }
 
-    /// Publishes the diagnostics of the file at `path` that is analyzed alone.
-    fn publish_loose(&self, path: &Path) {
-        let Ok(uri) = Url::from_file_path(path) else {
-            return;
-        };
+    /// The diagnostics of the file of the client that holds the file at `path` of the analysis
+    /// of `state`: a document with those of its cells' script and of its cells' options.
+    fn diagnostics(&self, state: &ProjectState, path: &str) -> Vec<lsp_types::Diagnostic> {
+        let project = state.analysis.project();
         let mut diagnostics = Vec::new();
-        if let Some(document) = self.loose.get(path) {
-            let place = Place::new(document.text(), None, self.encoding);
-            diagnostics.extend(
-                document
-                    .diagnostics()
-                    .iter()
-                    .map(|d| lsp_diagnostic(&place, d)),
-            );
-        }
-        if let Some(document) = self.loose_documents.get(path) {
-            let place = Place::new(&document.qmd.text, Some(&document.qmd), self.encoding);
-            diagnostics.extend(option_diagnostics(&place, &document.qmd));
+        if let Some(document) = state.analysis.qmd(path) {
+            let place = Place::new(&document.text, Some(document), self.encoding);
+            diagnostics.extend(option_diagnostics(&place, document));
             diagnostics
-                .extend((document.script.diagnostics().iter()).map(|d| lsp_diagnostic(&place, d)));
+                .extend((project.diagnostics(path).iter()).map(|d| lsp_diagnostic(&place, d)));
+        } else if let Some(document) = project.document(path) {
+            let place = Place::new(document.text(), None, self.encoding);
+            diagnostics
+                .extend((project.diagnostics(path).iter()).map(|d| lsp_diagnostic(&place, d)));
         }
-        let version = self.open.get(path).map(|file| file.version);
-        self.publish_diagnostics(uri, diagnostics, version);
+        diagnostics
     }
 
     fn publish_diagnostics(
@@ -819,8 +912,6 @@ fn client_files(state: &ProjectState) -> BTreeSet<String> {
     (state.analysis.project().files().map(str::to_string)).collect()
 }
 
-/// The diagnostic of the protocol of `diagnostic`, at its place `place`, with its help after its
-/// message.
 /// The diagnostics of the errors of the options of `document` and of its cells, whose place in
 /// the client's file is `place`.
 fn option_diagnostics(place: &Place, document: &Qmd) -> Vec<lsp_types::Diagnostic> {

@@ -1,6 +1,10 @@
 //! The files of a project by their roles.
 
-use avenger_sql::catalog::same_path;
+use avenger_sql::{
+    catalog::same_path,
+    data::{resolve_uri, uri_kind, UriKind},
+};
+use bytes::Bytes;
 use url::Url;
 
 use crate::{
@@ -153,7 +157,7 @@ impl ProjectFiles {
             Err(SourceError::NotFound(_)) => return Err(ProjectError::NoManifest),
             text => text?,
         };
-        let manifest = Manifest::parse(&text)?;
+        let manifest = Manifest::parse_with_name(&text, source.default_name())?;
         let files = source.list("").await?;
         ProjectFiles::new(manifest, source, files)
     }
@@ -188,6 +192,30 @@ impl ProjectFiles {
                 .push("");
         }
         url
+    }
+
+    /// Resolve a single local resource in this project's store. This also
+    /// lets a watcher track a file before it exists.
+    pub fn data_file_url(&self, path: &str) -> Result<Url, SourceError> {
+        if matches!(uri_kind(path), UriKind::Url) {
+            return Err(SourceError::Uri(format!(
+                "'{path}' is a URL, where the path of a file from the data root is due"
+            )));
+        }
+        let url = resolve_uri(&self.data_url(), path).map_err(SourceError::Uri)?;
+        self.source.check_store(&url)?;
+        Ok(url)
+    }
+
+    /// The bytes of the file that `path` names from the data root, as a mark names its image:
+    /// a path relative to the data root, in which `..` names the parent directory, or an
+    /// absolute path of this machine, as `avenger_sql::data::resolve_uri` reads them. A path
+    /// that leaves the data root is the file source's to read, as a URI of a table of files is:
+    /// a project on disk reads the file, and a project of embedded files reads a file of its
+    /// store. A file URL follows the same rules. Other URL schemes are errors.
+    pub async fn read_data(&self, path: &str) -> Result<Bytes, SourceError> {
+        let url = self.data_file_url(path)?;
+        self.source.read_url(&url).await
     }
 
     /// The paths of the files under the data root, relative to it, which an editor offers in a
@@ -227,7 +255,7 @@ impl ProjectFiles {
         &self.stylesheets
     }
 
-    /// The Quarto documents, `.qmd` files that are not data, whose cells are chart scripts.
+    /// The Quarto documents, `.av.qmd` files that are not data, whose cells are chart scripts.
     pub fn documents(&self) -> &[String] {
         &self.documents
     }

@@ -2,6 +2,19 @@
 
 The pipe subset of GoogleSQL, with trailing commas allowed in every comma-separated list, and functions that build avenger charts. This is a short guide for writing avenger-sql. The crate READMEs and `library::reference` hold the details.
 
+## Project files
+
+A file belongs to the nearest `avenger.toml` in its directory or an ancestor. An empty manifest selects the defaults. A nested project owns its own files. The low-level parser and analysis APIs also accept SQL text directly.
+
+| File under the project root | Default interpretation |
+| --- | --- |
+| `modules/shop/sales.av.sql` | A module beginning with `MODULE shop.sales;`. The path comparison ignores case. |
+| `data/tables.av.sql` | A data script that registers tables in the project catalog. |
+| `report.av.sql` or `charts/report.av.sql` | A chart script, like every other visible `.av.sql` file that has neither role above. |
+| `reports/sales.av.qmd` | A document whose Avenger SQL cells form one script. |
+
+The [manifest](../avenger-sql-project/README.md#the-manifest) can move the modules root and change the data script patterns. A file matching both is an error. Relative file URIs start at the data root, independent of the script's location. The editor suggests paths under that root. An absolute path, a `file:` URL or a path above the root produces a portability warning even when the project's store can read the file.
+
 ## Scripts
 
 A script is statements separated by `;`. The value of a script is the rows of its last query. A run of a query runs the query with what it reads: an error of a statement that the query reads stops it, and an error of a statement that it does not read does not. `avenger check` reports every error of a script.
@@ -74,7 +87,7 @@ FROM orders
 
 ## Paths and `INFORMATION_SCHEMA`
 
-- A table's path is `t`, a table of the default schema `public`, or `s.t`. A path of three names starts with the project's catalog, the `name` of `[project]` in `avenger.toml`, matched without regard to case, as `` `my-project`.vega_datasets.cars `` in any script. A path of three names with another first name is an error, and a definition takes no catalog.
+- A table's path is `t`, a table of the default schema `public`, or `s.t`. A path of three names starts with the project's catalog, the directory name on disk or `project` in memory unless `[project]` sets `name` in `avenger.toml`, matched without regard to case, as `` `my-project`.vega_datasets.cars `` in any script. A path of three names with another first name is an error, and a definition takes no catalog.
 - `INFORMATION_SCHEMA` holds [BigQuery's views](https://cloud.google.com/bigquery/docs/information-schema-intro) of the project's definitions: `SCHEMATA`, `SCHEMATA_OPTIONS`, `TABLES`, `TABLE_OPTIONS`, `COLUMNS`, `COLUMN_FIELD_PATHS`, `VIEWS`, `ROUTINES`, `ROUTINE_OPTIONS`, and `PARAMETERS`, and avenger's own `MODULES`, `MODULE_OPTIONS`, `CONSTANTS`, and `CONSTANT_OPTIONS`. Only a query of the command line of `avenger query` reads them, as `avenger query "FROM INFORMATION_SCHEMA.COLUMNS |> WHERE table_name = 'cars'"`. A chart script, a data script, a module, a cell, and `avenger query -f` reject them with an error whose help names `avenger query`, so a chart depends only on its data. A data script defines nothing in the schema `INFORMATION_SCHEMA`. `avenger tables` and `avenger schema` are queries of `TABLES` and `COLUMNS`, and print their `avenger query` commands.
 - `INFORMATION_SCHEMA.TABLES` holds every definition, and `s.INFORMATION_SCHEMA.TABLES` those of the schema or the module `s`. Either takes the project's catalog first. A module of a path of several names, as `charts.helpers`, is read with a filter of `module_name`.
 - The rows are the schemas, the tables, and the views of the data scripts without `TEMP`, and the modules with their `PUBLIC` functions and constants, whose schema is the module's path. A table without a schema is in `public`. A flag is a `STRING` of `YES` or `NO`, a type is its GoogleSQL name, `option_value` is the text of a GoogleSQL literal, as `"The sales region"` with its quotes, and `ddl`, `view_definition`, and `routine_definition` are the text that the script writes. `TABLES` ends with avenger's `table_file`, and `MODULES` has `module_file`: the paths of their files from the root. `PARAMETERS` gives a function's result the position 0. A definition with an error that leaves its columns unknown has its row in `TABLES` and no rows in `COLUMNS`.
@@ -82,7 +95,7 @@ FROM orders
 
 ## Quarto documents
 
-The `{avenger-sql}` cells of a Quarto document (`.qmd`), in order, are one chart script. A cell reads what the cells before it define: temporary tables and functions, imports, variables, and tables of files. Each cell can start with `DECLARE`s, as a block of GoogleSQL can, and no statement spans two cells.
+The `{avenger-sql}` cells of a Quarto document (`.av.qmd`), in order, are one chart script. A cell reads what the cells before it define: temporary tables and functions, imports, variables, and tables of files. Each cell can start with `DECLARE`s, as a block of GoogleSQL can, and no statement spans two cells.
 
 ````markdown
 ```{avenger-sql}
@@ -100,7 +113,7 @@ FROM heavy
 
 - A cell's value is its last query, and a cell without a query, such as the first above, has none. A cell's value runs as a part of the document's script: its query with what the query reads, in its own cell and in the cells before it. An error of a statement that it reads stops it, and so does an error of another statement of its cell, and text before it that is no statement. An error of a statement of another cell that it does not read does not stop it.
 - A cell's leading `#|` lines are its options, a YAML block: avenger reads `label`, `eval`, `fig-width`, `fig-height`, `fig-format`, `fig-dpi`, and `out-width`. A cell with `eval: false` is not part of the script. A chart takes the width of its page, a cell or a document narrows it with `out-width`, and a document with `static: true` in its block `avenger` shows images at their natural sizes.
-- A target names a cell's value as `report.qmd#NUMBER` or `report.qmd#LABEL`, and a statement as `report.qmd:LINE`.
+- A target names a cell's value as `report.av.qmd#NUMBER` or `report.av.qmd#LABEL`, and a statement as `report.av.qmd:LINE`.
 
 ## Queries
 
@@ -226,6 +239,7 @@ FROM penguins
 ```
 
 - A mark's name is `mark_` and its kind, as Altair's methods are: `mark_bar`, `mark_line`, `mark_area`, `mark_symbol`, `mark_rule`, `mark_rect`, `mark_text`, `mark_trail`, `mark_path`, and `mark_image`, their `mark_polar_` forms, such as `mark_polar_bar`, and the `mark_geo_` marks of maps, such as `mark_geo_shape`. So `mark_` completes every mark, and `mark_polar_` the marks of polar plots.
+- In `mark_image` a relative path such as `image => 'logos/a.png'` starts at the project's data root. A browser host supplies the corresponding directory URL with `imageBaseUrl`. Interactive Quarto pages publish the project's PNG, JPG, JPEG and SVG files under that root, including images a query first selects after an interaction. Use a relative path under the data root for a portable local image. Native renderers also accept absolute paths, parent paths and file URLs. A failed local or HTTP(S) image leaves its mark without a picture and produces one warning per source in a render. The native windows follow local file changes and clear the warning on recovery. HTTP(S) and `data:` URLs keep their own meaning.
 - A bare value of the rows goes through the channel's scale, and a bare constant goes through the scale on a position, as `y => 0` does, and is drawn as it is on another channel, as `fill => 'red'` is. `datum(...)` makes a constant go through the scale, as in `color => datum('Adelie')`, and `value(...)` draws a constant or a column as it is, as in `fill => value(css_color)`. A mark draws one instance for each row of its group, also when its channels read no column, so `FROM one_row |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(0.5))` draws one rectangle.
 - A channel with a scale takes its channel function, named after the channel, which keeps the kind of its value and takes the options of the channel's encoding by name: `scale`, `axis`, `title`, `band_position`, `band_level`, and `selection_field` on `x`, `y`, `theta`, and `radius`, none on `x2`, `y2`, `theta2`, and `radius2`, which follow the first position, and `scale`, `legend`, `title`, and `selection_field` on the other channels, such as `color` and `size`. So `fill => fill('red')` draws red, as `fill => 'red'` does. The value of a channel function can be `datum(...)` or `value(...)`:
 

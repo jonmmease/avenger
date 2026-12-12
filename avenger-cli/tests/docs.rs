@@ -27,7 +27,7 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     let root = directory.path().canonicalize().unwrap();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     std::fs::write(
-        root.join("reports/overview.qmd"),
+        root.join("reports/overview.av.qmd"),
         "# Report\n\n```{avenger-sql}\nFROM wet_days |> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n",
     )
     .unwrap();
@@ -368,10 +368,10 @@ fn positions_give_the_hover_the_completions_and_the_signature_help() {
     assert_eq!(status, 0);
     assert!(stdout.starts_with("Horsepower "), "{stdout}");
     // A cell of a document: `FROM wet_days |> AGGREGATE mark_bar(...)` is line 4.
-    let (status, stdout, _) = avenger(&root, &["docs", "--at", "reports/overview.qmd:4:33"]);
+    let (status, stdout, _) = avenger(&root, &["docs", "--at", "reports/overview.av.qmd:4:33"]);
     assert_eq!(status, 0);
     assert!(stdout.starts_with("```googlesql\nmark_bar("), "{stdout}");
-    let (_, value) = json(&root, &["complete", "reports/overview.qmd:4:43"]);
+    let (_, value) = json(&root, &["complete", "reports/overview.av.qmd:4:43"]);
     let labels: Vec<&str> = (value["items"].as_array().unwrap().iter())
         .map(|i| i["label"].as_str().unwrap())
         .collect();
@@ -388,30 +388,31 @@ fn positions_give_the_hover_the_completions_and_the_signature_help() {
             "{text}"
         );
     }
-    // A data script, a module, a loose script, and a loose document.
+    // A data script, a module, a root script, and a document.
     let (status, stdout, _) = avenger(&root, &["docs", "--at", "data/summaries.av.sql:4:14"]);
     assert_eq!(status, 0, "{stdout}");
     let (status, stdout, _) = avenger(&root, &["signature", "modules/weather.av.sql:3:44"]);
     assert_eq!(status, 1, "{stdout}");
     let (status, stdout, _) = avenger(&root, &["complete", "modules/weather.av.sql:3:45"]);
     assert!(status == 0 && stdout.contains("TIMESTAMP "), "{stdout}");
-    let loose = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("avenger.toml"), "").unwrap();
     std::fs::write(
-        loose.path().join("alone.av.sql"),
+        other.path().join("alone.av.sql"),
         "FROM UNNEST([1, 2]) AS v\n|> SELECT ABS(v)\n",
     )
     .unwrap();
-    let (status, stdout, _) = avenger(loose.path(), &["signature", "alone.av.sql:2:15"]);
+    let (status, stdout, _) = avenger(other.path(), &["signature", "alone.av.sql:2:15"]);
     assert!(status == 0 && stdout.starts_with("> ABS("), "{stdout}");
     std::fs::write(
-        loose.path().join("alone.qmd"),
+        other.path().join("alone.av.qmd"),
         "```{avenger-sql}\nFROM UNNEST([1, 2]) AS v\n|> SELECT ABS(v)\n```\n",
     )
     .unwrap();
-    let (status, stdout, _) = avenger(loose.path(), &["signature", "alone.qmd:3:15"]);
+    let (status, stdout, _) = avenger(other.path(), &["signature", "alone.av.qmd:3:15"]);
     assert!(status == 0 && stdout.starts_with("> ABS("), "{stdout}");
     // Outside every cell, and a position that is no position.
-    let (status, _, stderr) = avenger(&root, &["complete", "reports/overview.qmd:1:1"]);
+    let (status, _, stderr) = avenger(&root, &["complete", "reports/overview.av.qmd:1:1"]);
     assert_eq!(status, 2);
     assert!(
         stderr.contains("not in an `{avenger-sql}` cell"),
