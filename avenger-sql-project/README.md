@@ -42,9 +42,10 @@ A project using the default roots might have this layout. The `charts/` and `rep
 ```text
 sales/
   avenger.toml
-  data/                 files the project reads
+  data/                 table files
     sales.csv
-    images/a.png
+  images/               public image files
+    logos/acme.png
   charts/               chart scripts, in folders of any depth
     revenue.av.sql
     regions/
@@ -59,9 +60,11 @@ sales/
     overview.av.qmd
 ```
 
-`data/` is the data root: a URI of files is a path from it, in a module, a chart script, a cell of a document, and a module, wherever the file that writes the URI is. `root` of `[data]` names another directory, and `root = "."` makes the project's root the data root. A URI that leaves the data root, as `../shared/sales.csv` or an absolute path does, is the file source's to read: a project on disk reads the file, and a project of embedded files reads a file of its store, which has no file above its root. A plain `.sql` file, such as a dump, is never a script.
+Modules, chart scripts and document cells resolve relative table paths from `data/`. Set `root` in `[data]` to choose another directory or `root = "."` to use the project directory. A disk project can also read absolute table paths and paths such as `../shared/sales.csv`. A project of embedded files can read only files in its store. A plain `.sql` file, such as a dump, is never a script.
 
-Image marks share the data root with table URIs. With this layout, `image => 'images/a.png'` reads `sales/data/images/a.png` from any script or cell. Native images must stay in the project and cannot cross symbolic links. An embedded project cannot read files on the host machine. An interactive Quarto page publishes the [eligible image files](../avenger-cli/quarto2/README.md#page-images) under `data/images/`, including files that a query might select later.
+Image marks use a separate image root. With this layout, `image => 'logos/acme.png'` reads `sales/images/logos/acme.png` from any script or cell. Set `root = "assets/photos"` in `[images]` to read `sales/assets/photos/logos/acme.png` with the same SQL. The directory must be inside the project. The project root itself (`.`) is invalid.
+
+**Treat the image root as public.** Interactive Quarto pages [publish all eligible images](../avenger-cli/quarto2/README.md#page-images) so a brush or widget can select a different file. Native charts and Quarto accept the same local paths. They exclude absolute paths, `file:` URLs, paths outside the image root, hidden files, symbolic links, nested projects and generated Quarto resources. HTTP(S) and `data:` URLs are independent of the image root.
 
 ## Migrating an existing project
 
@@ -69,8 +72,9 @@ Image marks share the data root with table URIs. With this layout, `image => 'im
 2. Remove `[charts]`, `data.scripts` and `data.exclude`. Move shared definitions to a module. Declare its exported tables `PUBLIC` and its helpers `PRIVATE`. Import them from scripts and documents. Replace a shared `LOAD DATA OVERWRITE` with a private external table and a public query table. Drop `TEMP` from local script definitions.
 3. Rename `modules/shop/sales.av.sqlm` to `modules/shop/sales.av.sql` and start it with `MODULE shop.sales;`. Update any references to the filename. The SQL import is still `IMPORT MODULE shop.sales;`.
 4. Rename Avenger reports from `.qmd` to `.av.qmd` and update links, cell targets and render commands. Ordinary Quarto documents stay outside Avenger.
-5. Rewrite `uris = ['data/files/sales.csv']` as `uris = ['files/sales.csv']` for the default data root. The same rule applies to local images. To retain project-relative paths set `root = "."` in `[data]`. Keep public images in `images/` under the configured data root. Quarto can publish every eligible image in that folder.
-6. For the default entry at `styles/main.css`, remove the old `stylesheet = "styles/main.css"` setting. For a custom entry at `styles/report.css` use `stylesheet = "report.css"` in `[style]`. An explicit entry must exist. CSS `@import` still resolves from the importing file.
+5. Rewrite `uris = ['data/files/sales.csv']` as `uris = ['files/sales.csv']` for the default data root. To retain project-relative table paths set `root = "."` in `[data]`.
+6. Move public images to `images/` or point `[images]` at their existing directory. For example, set `root = "data/images"` to keep `data/images/logos/acme.png` in place. Use `image => 'logos/acme.png'` in either layout.
+7. For the default entry at `styles/main.css`, remove the old `stylesheet = "styles/main.css"` setting. For a custom entry at `styles/report.css` use `stylesheet = "report.css"` in `[style]`. An explicit entry must exist. CSS `@import` still resolves from the importing file.
 
 Run `avenger check` at the project root. It checks the file schemas needed for chart analysis. Use `avenger check --run` to exercise the chart queries too.
 
@@ -85,8 +89,12 @@ name = "sales"
 format = 1
 
 [data]
-# The data root, the directory that the URIs of files are relative to. "." is the project's root.
+# The data root for relative table paths. "." is the project's root.
 root = "data"
+
+[images]
+# Relative to the project. Interactive pages publish eligible images in this directory.
+root = "images"
 
 [style]
 # The styles root, the directory of the entry stylesheet.
@@ -110,11 +118,11 @@ A `FileSource` pairs an object store with a project root URL. `FileSource::direc
 | API | What it resolves |
 | --- | --- |
 | `FileSource::read`, `read_text` and `list` | Paths relative to the project root, using `/` between names. |
-| `ProjectFiles::data_url` | The directory URL used as the base for table and image paths. |
+| `ProjectFiles::data_url` | The directory URL used as the base for table paths. |
 | `ProjectFiles::data_paths` | Names under the data root, relative to it, for URI completion. |
-| `ProjectFiles::data_file_url` and `read_data` | The URL and bytes of one resource, including a native image. Resolving its name works before the file exists. |
+| `ProjectFiles::data_file_url` and `read_data` | The URL and bytes of a data file. Resolving its name works before the file exists. |
 
-The project loader checks the store before asking DataFusion to read table files. A table in a disk project can use an absolute path or a `file:` URL. Native image marks also accept both forms, but the target must belong to the same project and the path cannot cross a symbolic link. An embedded project can use `../shared/sales.csv` from `data/` if the embedded store holds `shared/sales.csv`. It cannot read above the store or switch to the native session's disk store. A literal `#` in a filename stays literal in a path. In a file URL, write `%23`.
+The project loader checks the store before asking DataFusion to read table files. A table in a disk project can use an absolute path or a `file:` URL. An embedded project can use `../shared/sales.csv` from `data/` if the embedded store holds `shared/sales.csv`. It cannot read above the store or switch to the native session's disk store. A literal `#` in a filename stays literal in a path. In a file URL, write `%23`.
 
 A listing leaves out hidden files and directories, whose names start with `.`, such as `.git` and `.DS_Store`, and does not descend into a hidden directory, so a project inside a git checkout never walks `.git`. A directory below the root that holds an `avenger.toml` is the root of a project of its own: the listing leaves out the directory and what is under it, so a copy of a project inside a project gives the outer project no scripts, modules, or stylesheets. A `Listing` holds the paths of the files and the directories that it skipped: a directory under the listed one that the store fails to list, such as one that can't be read, is a `Skipped` with its path and the store's error, and the listing goes on without its files, while a failure to list the listed directory itself is the error. A `LocalFileSystem` leaves out a file whose name ends with `#` and digits, such as `data#1`, and a link that leads nowhere, and a name that a store's path can't hold, such as macOS's `Icon\r` with its carriage return, fails the listing of its directory. In a source of a directory on disk, a directory whose canonical path the listing already reads is skipped, with the error that it links to a folder that the listing already reads, so a link to a directory above it, such as `charts/up` to `..`, or to a directory of the project at another path, adds no files, and the listing reads each directory once, at its shortest path. A link to a directory outside the project is followed.
 

@@ -13,11 +13,16 @@ The engine extension runs the `{avenger-sql}` cells of a Quarto 2 document throu
 
 ## Page images
 
-Use `image => 'images/acme.png'` for `data/images/acme.png` with the default data root. The engine warns when the first draw uses a local file that the page cannot load. It cannot check paths first selected later in the browser.
+Use `image => 'logos/acme.png'` for `images/logos/acme.png` beside the project's `avenger.toml`. Scripts, native windows, Quarto stills and interactive pages resolve paths from the same directory. The image root is independent of `[data]`. To change it, configure a subdirectory of the Avenger project in `avenger.toml`. For example, this setting makes the same chart read `assets/photos/logos/acme.png`.
 
-An image mark can select its filename from rows that change after a brush or widget edit. For each interactive page the engine copies all listed `.png`, `.jpg`, `.jpeg` and `.svg` files in `images/` under the Avenger data root, regardless of extension case. Paths stay relative to that root. The header gives `imageBaseUrl` relative to the document, so `images/logos/a.png` works in a nested report as well as at the top level. Write literal file names, including spaces, `#` and `%`.
+```toml
+[images]
+root = "assets/photos"
+```
 
-The copies live under `_avenger/images/` in the Quarto project, in a separate folder for each Avenger project. Treat these copies as public. The default publication source is `data/images/`. Setting `[data] root = "."` changes it to `images/` beside `avenger.toml`. Hidden files, child projects, symlinks and generated folders (`_avenger`, `_output`, `_site`, `_book`, `_extensions`, `_quarto` and `*_files`) are excluded. The engine skips files outside this directory and external URLs.
+**Everything eligible in this directory is public.** A brush or widget can select a filename that the first draw never uses. The engine copies the complete eligible tree into a separate folder per Avenger project under `_avenger/images/`. The page's `imageBaseUrl` points directly to that folder, including from a nested report. Use literal filenames, including spaces, `#` and `%`.
+
+Local images must have a `.png`, `.jpg`, `.jpeg` or `.svg` extension, regardless of case. The image root cannot be the project directory. Absolute paths, `file:` URLs and paths that escape the image root are invalid. Hidden files, child projects, symlinks and generated directories (`_avenger`, `_output`, `_site`, `_book`, `_extensions`, `_quarto` and `*_files`) are excluded. HTTP(S) and `data:` URLs stay unchanged.
 
 An interactive render refreshes its project's copies, including removals. Keep `"_avenger/**"` in Quarto's `project.resources` so the output receives the files. Static renders skip publication. If publication fails, the engine warns and keeps the still images for that page.
 

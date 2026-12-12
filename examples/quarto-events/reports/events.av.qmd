@@ -435,8 +435,11 @@ FROM UNNEST(
 
 ## A pen on an image
 
-Click on the image to add a corner to a shape, and double-click to close it. One pattern cuts
-the clicks into shapes, one match for each. A double click is two clicks and then a
+Trace a sail on the boat. Click each corner and double-click the last one to close the shape.
+The project stores the tracing sheet in `images/sheets/boat.svg`, so the chart reads
+`sheets/boat.svg` in both the native viewer and this page.
+
+One pattern cuts the clicks into shapes, one match for each. A double click is two clicks and then a
 `double_click`, and the closed shape leaves out its second click, which repeats the last corner.
 A shape without a finish is in progress, so its outline grows with each click, and the click
 after a double click starts the next shape. A closed shape draws back to its first corner.
@@ -465,11 +468,7 @@ CREATE TABLE shapes (
 );
 
 FROM (
-    FROM UNNEST(
-        [
-            'https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png',
-        ],
-    ) AS file
+    FROM UNNEST(['sheets/boat.svg']) AS file
     |> AGGREGATE mark_image(
         image => file,
         x => x(0, scale => scale(domain => [0, 800]), axis => FALSE),

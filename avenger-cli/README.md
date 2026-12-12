@@ -48,9 +48,9 @@ A Quarto document (`.av.qmd`) holds avenger-sql in cells: fenced code blocks who
 
 ### Images in interactive pages
 
-Use `image => 'images/acme.png'` for a file at `data/images/acme.png`, including from a document in `reports/`. The Avenger manifest sets the data root. The Quarto project determines where the generated `_avenger/` resources go. Keep `"_avenger/**"` under `project.resources` in `_quarto.yml` when rendering to an output directory. `avenger quarto2-init` includes this rule in new configurations.
+Use `image => 'logos/acme.png'` for a file at `images/logos/acme.png`, including from a document in `reports/`. The image root defaults to `images/` beside `avenger.toml`. The Quarto project determines where the generated `_avenger/` resources go. Keep `"_avenger/**"` under `project.resources` in `_quarto.yml` when rendering to an output directory. `avenger quarto2-init` includes this rule in new configurations.
 
-**Check what will be public.** Interactive documents publish eligible PNG, JPG, JPEG and SVG files in the `images/` directory under the data root, including files selected only after an interaction. With `[data] root = "."` this is the project’s `images/` directory. Keep private files outside that directory. See [page images](quarto2/README.md#page-images) for exclusions and fallback behavior.
+**Check what will be public.** Interactive documents publish all eligible PNG, JPG, JPEG and SVG files under the image root, even when a chart first selects them after an interaction. Keep private files outside that directory. See [page images](quarto2/README.md#page-images) for exclusions and fallback behavior.
 
 ## Commands
 
@@ -87,7 +87,7 @@ A result of one row whose one column holds a chart is that chart. Any other resu
 
 `--size WxH` is the size of a chart, in pixels: of the chart alone, or of each chart of a table. `Wx` and `xH` fix one side. Without it, a chart takes its own width and height, or its natural size, the sizes of its plots and what stands around them, and a table's columns and rows take the largest natural sizes of their charts. `--scale` is the pixel density of PNG, so `--scale 2` doubles its pixels without changing the layout. `--color-scheme light|dark` sets the color scheme that the stylesheets' `prefers-color-scheme` tests and the background that the image draws on, white or `#1e1e1e`, which the stylesheets read as `env(background)`. `--style CSS` adds a stylesheet after the project's, and `--mode NAME`, which repeats, turns on a mode of the chart.
 
-An image mark such as `image => 'images/acme.png'` reads `data/images/acme.png` by default. Native charts resolve relative paths from the project's data root. Parent paths, absolute paths and `file:` URLs must stay in the same project. A local image cannot cross a symbolic link or a child project boundary. View and debugger windows refresh cached images on project file events. Use an `images/` path relative to the data root for images that an [interactive Quarto page](quarto2/README.md#page-images) needs to publish.
+An image mark such as `image => 'logos/acme.png'` reads `images/logos/acme.png` by default. Set `root = "assets/photos"` in `[images]` to use `assets/photos/logos/acme.png` everywhere. Changing `[data]` has no effect on images. Local paths must stay within the image root. Absolute paths and `file:` URLs are invalid. The same [image rules](quarto2/README.md#page-images) apply to native charts and Quarto.
 
 `render` waits up to `--timeout` seconds (30 by default) for images and map tiles. HTTP(S) requests use the program's User-Agent and disk cache. Local images stay out of that cache. If a file or HTTP(S) image fails, its mark draws without a picture. `render` warns once per image on stderr and still succeeds if the rest of the render succeeds. The Quarto engine returns these warnings for still images. Map tiles produce no individual warnings.
 
