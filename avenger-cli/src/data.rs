@@ -9,6 +9,7 @@
 
 use std::path::Path;
 
+use avenger_sql::catalog::{references, same_path};
 use avenger_sql_project::add::string_literal;
 use serde_json::json;
 
@@ -43,8 +44,29 @@ pub async fn schema(
     let opened = open(options.project.as_deref()).await?;
     let mut tables = Vec::new();
     for name in names {
+        // Parse quoted segments as SQL does, so m.`s.t` and m.s.t
+        // identify different tables. Keep plain CLI names literal.
+        let path: Vec<String> = if name.contains('`') {
+            let sql = format!("FROM {name}");
+            let parsed = avenger_sql_syntax::parse(&sql);
+            let mut reads = references(&parsed.syntax()).tables;
+            match reads.pop() {
+                Some(read)
+                    if parsed.diagnostics().is_empty()
+                        && &sql[std::ops::Range::<usize>::from(read.range)] == name =>
+                {
+                    read.names
+                }
+                _ => return Err(format!("invalid table path: {name}")),
+            }
+        } else {
+            name.split('.').map(str::to_owned).collect()
+        };
         let mut matches = Vec::new();
         for m in opened.files.modules() {
+            if path.len() <= m.names.len() || !same_path(&m.names, &path[..m.names.len()]) {
+                continue;
+            }
             let Some(doc) = opened.analysis.project().document(&m.path) else {
                 continue;
             };
@@ -55,9 +77,8 @@ pub async fn schema(
                 if !public || def.schema.is_none() {
                     continue;
                 }
-                let module = m.names.join(".");
-                let full = format!("{}.{}", module, def.names.join("."));
-                if full.eq_ignore_ascii_case(name) {
+                if same_path(&def.names, &path[m.names.len()..]) {
+                    let module = m.names.join(".");
                     let Some((table, schema)) = def.names.split_last() else {
                         continue;
                     };

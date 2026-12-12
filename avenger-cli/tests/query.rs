@@ -204,6 +204,27 @@ fn schema_runs_a_query_of_the_columns_of_public_tables() {
 }
 
 #[test]
+fn schema_distinguishes_a_quoted_dot_from_a_schema_separator() {
+    let (_d, root) = project();
+    std::fs::write(
+        root.join("modules/orders.av.sql"),
+        "MODULE orders; CREATE PUBLIC SCHEMA sales;
+         CREATE PUBLIC TABLE sales.items AS FROM one_row |> SELECT 1 AS nested;
+         CREATE PUBLIC VIEW `sales.items` AS FROM one_row |> SELECT 2 AS flat;",
+    )
+    .unwrap();
+    for (name, column) in [
+        ("orders.sales.items", "nested"),
+        ("orders.`sales.items`", "flat"),
+    ] {
+        let (status, rows) = json(&root, &["schema", name]);
+        assert_eq!(status, 0, "{rows}");
+        assert_eq!(rows["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(rows["rows"][0]["column_name"], column);
+    }
+}
+
+#[test]
 fn query_prints_rows_as_a_table_csv_json_or_the_object_of_json() {
     let (_directory, root) = project();
     let sql = "FROM summaries.heavy_by_origin |> ORDER BY Origin";
