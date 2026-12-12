@@ -24,7 +24,7 @@ const OTHER: &str = "charts/other.av.sql";
 
 const REGIONS_TEXT: &str =
     "CREATE EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['regions.csv']);";
-const SALES_TEXT: &str = "CREATE TEMP EXTERNAL TABLE sales
+const SALES_TEXT: &str = "CREATE EXTERNAL TABLE sales
 OPTIONS (format = 'CSV', uris = ['sales.csv'], description = 'The sales');
 FROM sales JOIN regions USING (region)
 |> AGGREGATE mark_bar(x => name, y => SUM(amount)) AS chart";
@@ -108,7 +108,7 @@ fn a_chart_s_own_table_has_its_definition_references_and_hover_in_the_chart() {
         let sales = find(&project, SALES, "FROM sales", 0) + Offset::from(5);
         assert_eq!(hover.range, TextRange::at(sales, Offset::from(5)));
         assert!(
-            hover.markdown.contains("TEMP EXTERNAL TABLE sales"),
+            hover.markdown.contains("EXTERNAL TABLE sales"),
             "{}",
             hover.markdown
         );

@@ -84,29 +84,29 @@ FROM penguins
      tools => [navigate(), tooltip(nearest => TRUE)],
    ) AS chart
 scripts
-CREATE TEMP TABLE w (a INT64, b STRING); FROM w |> AGGREGATE COUNT(*) AS n
+CREATE TABLE w (a INT64, b STRING); FROM w |> AGGREGATE COUNT(*) AS n
 scripts
-CREATE TEMP TABLE w AS (FROM t); CREATE OR REPLACE TEMP TABLE w AS (FROM t |> SELECT 9 AS y); FROM w |> AGGREGATE SUM(y) AS s
+CREATE TABLE w AS (FROM t); CREATE OR REPLACE TABLE w AS (FROM t |> SELECT 9 AS y); FROM w |> AGGREGATE SUM(y) AS s
 scripts
-CREATE TEMP TABLE w AS (FROM t |> SELECT 1 AS y); CREATE TEMP TABLE IF NOT EXISTS w AS (FROM t |> SELECT 9 AS y); FROM w |> AGGREGATE SUM(y) AS s
+CREATE TABLE w AS (FROM t |> SELECT 1 AS y); CREATE TABLE IF NOT EXISTS w AS (FROM t |> SELECT 9 AS y); FROM w |> AGGREGATE SUM(y) AS s
 scripts
-CREATE TEMP TABLE w (k INT64) AS (FROM t |> SELECT CAST(x AS FLOAT64) AS f); FROM w |> AGGREGATE SUM(k) AS s
+CREATE TABLE w (k INT64) AS (FROM t |> SELECT CAST(x AS FLOAT64) AS f); FROM w |> AGGREGATE SUM(k) AS s
 scripts
-CREATE TEMP TABLE u AS (FROM t |> WHERE x = 1); FROM u |> AGGREGATE COUNT(*) AS n
+CREATE TABLE u AS (FROM t |> WHERE x = 1); FROM u |> AGGREGATE COUNT(*) AS n
 scripts
-CREATE TEMP FUNCTION f(x INT64) AS (x + 1); CREATE TEMP FUNCTION f2(x INT64) AS (f(x) * 2); FROM t |> SELECT f2(x) AS y |> ORDER BY y
+CREATE FUNCTION f(x INT64) AS (x + 1); CREATE FUNCTION f2(x INT64) AS (f(x) * 2); FROM t |> SELECT f2(x) AS y |> ORDER BY y
 scripts
-CREATE TEMP TABLE FUNCTION tf(n INT64) AS (FROM UNNEST(GENERATE_ARRAY(1, n)) AS v); FROM tf(3) |> AGGREGATE SUM(v) AS s
+CREATE TABLE FUNCTION tf(n INT64) AS (FROM UNNEST(GENERATE_ARRAY(1, n)) AS v); FROM tf(3) |> AGGREGATE SUM(v) AS s
 scripts
-CREATE TEMP TABLE FUNCTION tf2(src ANY TABLE, k INT64) AS (FROM src |> WHERE x >= k); FROM tf2(TABLE t, 2) |> AGGREGATE COUNT(*) AS n
+CREATE TABLE FUNCTION tf2(src ANY TABLE, k INT64) AS (FROM src |> WHERE x >= k); FROM tf2(TABLE t, 2) |> AGGREGATE COUNT(*) AS n
 scripts
 DECLARE k INT64 DEFAULT 2; SET k = k + 1; FROM t |> WHERE x >= k
 highlight
 DECLARE lo FLOAT64 DEFAULT 3000;
 SET lo = lo + 1;
-CREATE TEMP FUNCTION half(v FLOAT64) AS (v / 2);
-CREATE TEMP TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
-CREATE TEMP FUNCTION heavy(v FLOAT64) AS (v > lo);
+CREATE FUNCTION half(v FLOAT64) AS (v / 2);
+CREATE TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
+CREATE FUNCTION heavy(v FLOAT64) AS (v > lo);
 FROM penguins AS p
 |> WHERE p.body_mass_g > lo
 |> EXTEND half(p.body_mass_g) AS half_mass, UPPER(island) AS isle,
@@ -244,19 +244,19 @@ DECLARE a, b INT64; SET (a, b) = (3, 4); FROM t |> SELECT a + b AS c
 googlesql_pipe_5c
 DECLARE f FLOAT64 DEFAULT 1; FROM t |> SELECT f
 googlesql_pipe_5c
-CREATE TEMP TABLE w AS (FROM t |> WHERE x > 1); FROM w
+CREATE TABLE w AS (FROM t |> WHERE x > 1); FROM w
 googlesql_pipe_5c
-CREATE TEMP TABLE w AS (FROM t |> WHERE x > 1); FROM u |> JOIN w USING (x) |> SELECT x, w.s
+CREATE TABLE w AS (FROM t |> WHERE x > 1); FROM u |> JOIN w USING (x) |> SELECT x, w.s
 googlesql_pipe_5c
-CREATE TEMP FUNCTION f(x INT64) RETURNS FLOAT64 AS (x / 2); FROM t |> SELECT f(x) AS y
+CREATE FUNCTION f(x INT64) RETURNS FLOAT64 AS (x / 2); FROM t |> SELECT f(x) AS y
 googlesql_pipe_5c
-CREATE TEMP FUNCTION f(x INT64) AS (x + 1); FROM t |> SELECT f(x => 3) AS y
+CREATE FUNCTION f(x INT64) AS (x + 1); FROM t |> SELECT f(x => 3) AS y
 googlesql_pipe_5c
-CREATE TEMP AGGREGATE FUNCTION h(v INT64, k INT64 NOT AGGREGATE) AS (SUM(v) * k); FROM t |> AGGREGATE h(x, 10) AS total
+CREATE AGGREGATE FUNCTION h(v INT64, k INT64 NOT AGGREGATE) AS (SUM(v) * k); FROM t |> AGGREGATE h(x, 10) AS total
 googlesql_pipe_5c
-DECLARE lo INT64 DEFAULT 0; CREATE TEMP FUNCTION f(a INT64) AS (a + lo); SET lo = 5; FROM t |> SELECT f(x) AS y
+DECLARE lo INT64 DEFAULT 0; CREATE FUNCTION f(a INT64) AS (a + lo); SET lo = 5; FROM t |> SELECT f(x) AS y
 googlesql_pipe_5c
-DECLARE k INT64 DEFAULT 10; CREATE TEMP AGGREGATE FUNCTION h(v INT64) AS (SUM(v) + k); FROM t |> AGGREGATE h(x) AS total
+DECLARE k INT64 DEFAULT 10; CREATE AGGREGATE FUNCTION h(v INT64) AS (SUM(v) + k); FROM t |> AGGREGATE h(x) AS total
 compositions
 FROM penguins
 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart GROUP BY island

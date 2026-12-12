@@ -1,5 +1,5 @@
 //! Add file: the `CREATE EXTERNAL TABLE` statement of a data file, which a tool writes into a data
-//! script of a project, or the `CREATE TEMP EXTERNAL TABLE` statement that it writes into a chart
+//! script of a project, or the `CREATE EXTERNAL TABLE` statement that it writes into a chart
 //! script, as a table of the chart alone. The format of a file comes from its extension, its
 //! table name from the rest of its name, and the statement goes at the end of a data script, or
 //! before a chart's query, in the style of avenger-sql's formatter.
@@ -161,19 +161,15 @@ pub fn table_name(stem: &str, taken: &BTreeSet<String>) -> String {
 
 /// The statement of a script of `role` that reads the file `file` at `uri`, relative to the
 /// project's root, as the table `name`, in the style of avenger-sql's formatter: `CREATE
-/// EXTERNAL TABLE` in a data script, and `CREATE TEMP EXTERNAL TABLE` in a chart script, whose
+/// EXTERNAL TABLE` in a data script, and `CREATE EXTERNAL TABLE` in a chart script, whose
 /// tables of files are its own, with the options `format`, `uris`, and `compression` for a
 /// compressed file.
 pub fn statement(name: &str, file: &DataFile<'_>, uri: &str, role: Role) -> String {
     let compression = (file.compression)
         .map(|compression| format!(", compression = '{}'", compression.name()))
         .unwrap_or_default();
-    let temp = match role {
-        Role::Script => "TEMP ",
-        Role::Data | Role::Module => "",
-    };
     let text = format!(
-        "CREATE {temp}EXTERNAL TABLE {name} OPTIONS (format = '{}', uris = [{}]{compression});",
+        "CREATE EXTERNAL TABLE {name} OPTIONS (format = '{}', uris = [{}]{compression});",
         file.format.name(),
         string_literal(uri)
     );
@@ -201,7 +197,7 @@ pub fn script<'a>(
 }
 
 /// `text`, a chart script, with `statements` before its query, after a blank line: after its
-/// last statement of files, `CREATE TEMP EXTERNAL TABLE` or `LOAD DATA`, and the comment at the
+/// last statement of files, `CREATE EXTERNAL TABLE` or `LOAD DATA`, and the comment at the
 /// end of its line, or without one, before its first statement after its `DECLARE`s, after the
 /// comments before that statement. A chart without such a statement takes them at its end.
 pub fn insert(text: &str, statements: &[String]) -> String {

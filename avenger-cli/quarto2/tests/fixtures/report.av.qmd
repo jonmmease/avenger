@@ -5,7 +5,7 @@ avenger:
 ---
 
 ```{avenger-sql}
-CREATE TEMP TABLE weights AS (
+CREATE TABLE weights AS (
   FROM UNNEST([STRUCT('Europe' AS origin, 3 AS cars), STRUCT('Japan', 5), STRUCT('USA', 8)])
 )
 ```

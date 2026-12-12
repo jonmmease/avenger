@@ -252,10 +252,10 @@ FROM penguins
 
 #[test]
 fn local_temp_tool_and_component_can_shadow_unimported_builtins() {
-    let script = "CREATE TEMP TOOL tooltip() BEGIN
+    let script = "CREATE TOOL tooltip() BEGIN
     FROM one_row |> AGGREGATE mark_rule(x => value(0)) AS chart;
 END;
-CREATE TEMP COMPONENT slider() BEGIN
+CREATE COMPONENT slider() BEGIN
     FROM one_row |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1)) AS chart;
 END;
 FROM penguins

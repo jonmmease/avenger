@@ -57,7 +57,7 @@ async fn rows(text: &str, starts: &str) -> Result<usize, String> {
 
 #[tokio::test]
 async fn a_query_runs_beside_a_statement_with_an_error_that_it_does_not_read() {
-    let text = "CREATE TEMP TABLE broken AS (FROM nope);\nFROM t |> WHERE x > 1";
+    let text = "CREATE TABLE broken AS (FROM nope);\nFROM t |> WHERE x > 1";
     assert_eq!(script(text).diagnostics().len(), 1);
     assert_eq!(rows(text, "FROM t").await, Ok(2));
     // The whole script is the part of its last query.
@@ -69,7 +69,7 @@ async fn a_query_runs_beside_a_statement_with_an_error_that_it_does_not_read() {
 fn a_failed_definition_fails_a_query_that_names_its_table() {
     // The catalog holds a table `t`, so the query plans without an error of its own, and its
     // rows would be those of another table than the one that the script means.
-    let text = "CREATE TEMP TABLE t AS (FROM nope);\nFROM t |> WHERE x > 1";
+    let text = "CREATE TABLE t AS (FROM nope);\nFROM t |> WHERE x > 1";
     let errors = errors(text, "FROM t");
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].contains("nope"), "{errors:?}");
@@ -88,14 +88,14 @@ async fn a_failed_set_fails_a_query_that_reads_its_variable() {
 
 #[test]
 fn duplicate_relations_fail_the_query_that_reads_them() {
-    let text = "CREATE TEMP TABLE a AS (FROM t);\nCREATE VIEW a AS (FROM t);\nFROM a";
+    let text = "CREATE TABLE a AS (FROM t);\nCREATE VIEW a AS (FROM t);\nFROM a";
     let diagnostics = errors(text, "FROM a");
     assert_eq!(diagnostics, ["Table a already exists"]);
 }
 
 #[test]
 fn a_chain_of_failed_definitions_reports_the_first_cause() {
-    let text = "CREATE TEMP TABLE a AS (FROM nope);\nCREATE TEMP TABLE b AS (FROM a);\n\
+    let text = "CREATE TABLE a AS (FROM nope);\nCREATE TABLE b AS (FROM a);\n\
                 FROM b |> LIMIT 1;\nFROM t";
     let errors = errors(text, "FROM b");
     assert_eq!(errors.len(), 3, "{errors:?}");
@@ -206,7 +206,7 @@ async fn a_part_holds_the_variable_of_a_widget_that_its_rows_do_not_read() {
 
 #[test]
 fn the_part_of_a_cell_holds_the_errors_of_the_statements_of_its_cell() {
-    let text = "FROM t;\nCREATE TEMP TABLE broken AS (FROM nope);\nFROM u";
+    let text = "FROM t;\nCREATE TABLE broken AS (FROM nope);\nFROM u";
     let script = script(text);
     let query = statement(text, "FROM u");
     assert!(script.errors(query, None).is_empty());
@@ -229,15 +229,15 @@ fn a_failed_statement_without_a_name_fails_every_statement_after_it() {
     // The catalog holds `t`, so each query plans without an error of its own. The text before
     // it could define `t` or set `n`, and nothing in it tells.
     for text in [
-        "CREATE TEMP TABL t AS (FROM nope);\nFROM t |> WHERE x > 1",
-        "CREATE TEMP TABLE AS (FROM nope);\nFROM t |> WHERE x > 1",
-        "CREATE TEMP FUNCTION (x INT64) AS (x);\nFROM t |> WHERE x > 1",
+        "CREATE TABL t AS (FROM nope);\nFROM t |> WHERE x > 1",
+        "CREATE TABLE AS (FROM nope);\nFROM t |> WHERE x > 1",
+        "CREATE FUNCTION (x INT64) AS (x);\nFROM t |> WHERE x > 1",
         "IMPORT MODULE;\nFROM t |> WHERE x > 1",
         // An import of all of a module's items, whose names its text doesn't tell.
         "IMPORT MODULE nope.*;\nFROM t |> WHERE x > 1",
         "DECLARE n INT64 DEFAULT 1;\nSET = 3;\nFROM t |> LIMIT n",
         // A statement after a query that lacks its `;`.
-        "FROM u CREATE TEMP TABLE t AS (FROM nope);\nFROM t |> WHERE x > 1",
+        "FROM u CREATE TABLE t AS (FROM nope);\nFROM t |> WHERE x > 1",
     ] {
         assert!(!errors(text, "FROM t").is_empty(), "{text}");
     }
@@ -329,7 +329,7 @@ async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads(
 #[tokio::test]
 async fn a_table_ignores_assignments_between_its_definition_and_its_reader() {
     let text = "DECLARE n INT64 DEFAULT 1;
-CREATE TEMP TABLE saved AS (FROM t |> LIMIT n);
+CREATE TABLE saved AS (FROM t |> LIMIT n);
 SET n = (FROM t |> AGGREGATE MAX(CAST(s AS INT64)));
 FROM saved;
 FROM u |> LIMIT n";

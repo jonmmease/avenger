@@ -68,7 +68,7 @@ impl Document {
             // A read of a table that this script defines, which the analysis leaves unresolved
             // while the table has no schema, as a chart's own table before its files are read.
             let table = self.table_at(offset)?;
-            let markdown = crate::data::table_hover(self.definitions(), table.own?);
+            let markdown = crate::data::table_hover(self.definitions(), table.own?, self.role);
             return Some(Hover {
                 range: table.range,
                 markdown,

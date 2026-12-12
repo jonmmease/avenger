@@ -25,10 +25,10 @@
 //
 // The subset: every query, nested ones included, is a `FROM` clause or a query in parentheses,
 // followed by pipe operators. A script holds queries, `IMPORT MODULE`, `DECLARE`, `SET`,
-// `CREATE TEMP TABLE`, and `CREATE FUNCTION` of scalar, aggregate and table functions. A module
+// `CREATE TABLE`, and `CREATE FUNCTION` of scalar, aggregate and table functions. A module
 // holds `IMPORT MODULE` and `CREATE PUBLIC` or `CREATE PRIVATE` functions, table functions and
 // constants. A data script holds `CREATE EXTERNAL TABLE`, `LOAD DATA`, `CREATE VIEW`,
-// `CREATE TABLE ... AS`, `CREATE SCHEMA`, `CREATE TEMP FUNCTION` and `IMPORT MODULE`, which
+// `CREATE TABLE ... AS`, `CREATE SCHEMA`, `CREATE FUNCTION` and `IMPORT MODULE`, which
 // register the tables of a project. Within the subset, the parser accepts what GoogleSQL
 // accepts and rejects what GoogleSQL rejects, with its first error where GoogleSQL reports one.
 //
@@ -131,8 +131,8 @@ CreateFunctionStmt =
 
 // A component or a tool has the header and the body of a GoogleSQL procedure, with `COMPONENT`
 // or `TOOL` in place of `PROCEDURE`. Its scope follows the rules of a function's, its parameters
-// take modes, and its body holds `DECLARE` statements, then `SET`, `CREATE TEMP TABLE` and
-// `CREATE TEMP FUNCTION` statements, then one query: checks of the validation pass.
+// take modes, and its body holds `DECLARE` statements, then `SET`, `CREATE TABLE` and
+// `CREATE FUNCTION` statements, then one query: checks of the validation pass.
 /// `CREATE [TEMP | PUBLIC | PRIVATE] {COMPONENT | TOOL} name (parameters) [OPTIONS (...)] BEGIN
 /// statements END`
 CreateComponentStmt =

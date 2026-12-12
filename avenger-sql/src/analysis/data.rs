@@ -235,6 +235,7 @@ pub(crate) fn script_targets(statements: &[ast::Stmt]) -> Vec<Option<ScriptTarge
 /// beside the pass over its queries.
 #[derive(Default)]
 pub(super) struct DataScript {
+    pub local: bool,
     pub definitions: Vec<Definition>,
     /// What each statement of the script defines, as [`script_targets`] gives it.
     defined: Vec<Option<ScriptTarget>>,
@@ -775,7 +776,7 @@ impl DataScript {
         Some(Target {
             names: statement.names,
             range,
-            temp: statement.temp,
+            temp: self.local || statement.temp,
         })
     }
 

@@ -130,7 +130,7 @@ fn the_statement_is_in_the_style_of_the_formatter() {
     let statement = add::statement("sales", &file, "sales.csv", Role::Script);
     assert_eq!(
         statement,
-        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);"
+        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);"
     );
     assert!(avenger_sql_syntax::parse(&statement).ok());
 }
@@ -170,25 +170,28 @@ fn the_statements_go_into_the_active_script_or_the_first_data_script() {
 
 #[test]
 fn a_chart_takes_its_tables_before_its_query_after_its_other_tables_of_files() {
-    let statements = ["CREATE TEMP EXTERNAL TABLE a OPTIONS ();".to_string()];
+    let statements = ["CREATE EXTERNAL TABLE a OPTIONS ();".to_string()];
     // Before the query, after the comments before it and after the DECLAREs.
     assert_eq!(
-        add::insert("-- A chart.\nDECLARE n INT64 DEFAULT 1;\nFROM t\n", &statements),
-        "-- A chart.\nDECLARE n INT64 DEFAULT 1;\nCREATE TEMP EXTERNAL TABLE a OPTIONS ();\n\nFROM t\n"
+        add::insert(
+            "-- A chart.\nDECLARE n INT64 DEFAULT 1;\nFROM t\n",
+            &statements
+        ),
+        "-- A chart.\nDECLARE n INT64 DEFAULT 1;\nCREATE EXTERNAL TABLE a OPTIONS ();\n\nFROM t\n"
     );
     // After the chart's last statement of files.
-    let text = "LOAD DATA OVERWRITE TEMP TABLE x FROM FILES ();\nSET n = 2;\nCREATE TEMP EXTERNAL TABLE y OPTIONS (); -- y\nFROM x\n";
+    let text = "LOAD DATA OVERWRITE x FROM FILES ();\nSET n = 2;\nCREATE EXTERNAL TABLE y OPTIONS (); -- y\nFROM x\n";
     assert_eq!(
         add::insert(text, &statements),
-        "LOAD DATA OVERWRITE TEMP TABLE x FROM FILES ();\nSET n = 2;\nCREATE TEMP EXTERNAL TABLE y OPTIONS (); -- y\n\nCREATE TEMP EXTERNAL TABLE a OPTIONS ();\nFROM x\n"
+        "LOAD DATA OVERWRITE x FROM FILES ();\nSET n = 2;\nCREATE EXTERNAL TABLE y OPTIONS (); -- y\n\nCREATE EXTERNAL TABLE a OPTIONS ();\nFROM x\n"
     );
     // An empty chart, and a chart of DECLAREs alone, take them at the end.
     assert_eq!(
         add::insert("", &statements),
-        "CREATE TEMP EXTERNAL TABLE a OPTIONS ();\n"
+        "CREATE EXTERNAL TABLE a OPTIONS ();\n"
     );
     // The names that a chart defines.
-    let text = "CREATE TEMP TABLE Recent AS (FROM t);\nCREATE TEMP EXTERNAL TABLE y OPTIONS ();\nFROM recent";
+    let text = "CREATE TABLE Recent AS (FROM t);\nCREATE EXTERNAL TABLE y OPTIONS ();\nFROM recent";
     assert_eq!(
         add::chart_tables(text),
         BTreeSet::from(["recent".to_string(), "y".to_string()])
@@ -281,7 +284,7 @@ async fn an_add_copies_files_and_writes_their_statements() {
     assert_eq!(added.copied, ["data/Sales-2.csv"]);
     assert_eq!(added.tables, ["sales"]);
     assert!(
-        added.text.contains("CREATE TEMP EXTERNAL TABLE sales"),
+        added.text.contains("CREATE EXTERNAL TABLE sales"),
         "{}",
         added.text
     );

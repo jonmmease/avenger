@@ -388,7 +388,7 @@ fn a_project_with_data_root_dot_reads_its_own_files() {
     std::fs::write(root.join("sales.csv"), "region,total\neast,3\nwest,5\n").unwrap();
     let text = |uri: &str, column: &str| {
         format!(
-            "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'csv', uris = ['{uri}']);\n\
+            "CREATE EXTERNAL TABLE sales OPTIONS (format = 'csv', uris = ['{uri}']);\n\
              FROM sales |> SELECT region, {column}\n"
         )
     };
@@ -815,7 +815,7 @@ fn a_cell_reaches_the_definitions_of_earlier_cells() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     // Lines 2 and 6 hold the temporary table and its read, in two indented cells.
-    let text = "1. One\n\n   ```{avenger-sql}\n   CREATE TEMP TABLE t AS (FROM UNNEST([1]) AS a)\n   ```\n\n   ```{avenger-sql}\n   DECLARE n INT64 DEFAULT 1;\n   FROM t |> LIMIT n\n   ```\n";
+    let text = "1. One\n\n   ```{avenger-sql}\n   CREATE TABLE t AS (FROM UNNEST([1]) AS a)\n   ```\n\n   ```{avenger-sql}\n   DECLARE n INT64 DEFAULT 1;\n   FROM t |> LIMIT n\n   ```\n";
     std::fs::write(root.join("reports/overview.av.qmd"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let report = uri(&root, "reports/overview.av.qmd");
@@ -830,7 +830,7 @@ fn a_cell_reaches_the_definitions_of_earlier_cells() {
     assert_eq!(definition["uri"], json!(report), "{definition}");
     assert_eq!(
         definition["range"]["start"],
-        position(3, 21),
+        position(3, 16),
         "{definition}"
     );
     // A rename edits both cells, at their places in the document.
@@ -841,7 +841,7 @@ fn a_cell_reaches_the_definitions_of_earlier_cells() {
         .map(|edit| edit["range"]["start"].clone())
         .collect();
     starts.sort_by_key(|start| start["line"].as_u64());
-    assert_eq!(starts, [position(3, 21), position(8, 8)], "{edit}");
+    assert_eq!(starts, [position(3, 16), position(8, 8)], "{edit}");
 }
 
 #[test]

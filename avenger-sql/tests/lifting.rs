@@ -802,7 +802,7 @@ async fn a_window_beside_an_aggregate_runs_on_the_aggregated_rows() {
             .map(|batch| batch.columns().to_vec())
             .collect()
     };
-    let ranked = "CREATE TEMP FUNCTION ranked(v INT64) OVER w AS (RANK() OVER w * 1000 + v);";
+    let ranked = "CREATE FUNCTION ranked(v INT64) OVER w AS (RANK() OVER w * 1000 + v);";
     for window in ["OVER (PARTITION BY island ORDER BY species)", "OVER series"] {
         let called = format!(
             "{ranked} {PENGUINS} |> AGGREGATE mark_line(x => species, \
@@ -828,7 +828,7 @@ async fn a_window_beside_an_aggregate_runs_on_the_aggregated_rows() {
 /// stages print its call.
 #[tokio::test]
 async fn a_window_function_in_a_channel_takes_its_own_window() {
-    let change = "CREATE TEMP FUNCTION change(v INT64) OVER w AS (v - LAG(v) OVER w);";
+    let change = "CREATE FUNCTION change(v INT64) OVER w AS (v - LAG(v) OVER w);";
     let window = "OVER (PARTITION BY island ORDER BY species)";
     let lifted = format!(
         "{change} {PENGUINS} |> AGGREGATE mark_line(x => species, \
@@ -859,7 +859,7 @@ async fn a_window_function_in_a_channel_takes_its_own_window() {
 async fn a_window_function_over_a_window_of_a_mark_call_reads_one_window() {
     // The running sum reads the order of its rows only through its RANGE frame, which a window
     // of a mark call without the default order would end at the last row of its partition.
-    let step = "CREATE TEMP FUNCTION step(v INT64) OVER w AS (\
+    let step = "CREATE FUNCTION step(v INT64) OVER w AS (\
                 SUM(v) OVER (w RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - LAG(v, 1, 0) OVER w);";
     let rows = |found: &[Chart]| -> Vec<_> {
         (found.iter().flat_map(|chart| chart.tables()))
@@ -911,7 +911,7 @@ async fn a_window_function_over_a_window_of_a_mark_call_reads_one_window() {
 /// argument titles it.
 #[tokio::test]
 async fn a_window_function_takes_its_mark_window_without_over() {
-    let layers = "CREATE TEMP FUNCTION layers(v FLOAT64) OVER w \
+    let layers = "CREATE FUNCTION layers(v FLOAT64) OVER w \
                   OPTIONS (mark_window = 'position', mark_title = 'v') AS (\
                   STRUCT(SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - v AS start, \
                   SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS `end`));";
@@ -968,9 +968,9 @@ async fn a_window_function_takes_its_mark_window_without_over() {
 /// parameter, positional or named, and a call of a function without one by its text.
 #[tokio::test]
 async fn a_function_titles_its_call_by_its_mark_title() {
-    let functions = "CREATE TEMP FUNCTION twice(x FLOAT64, factor FLOAT64) AS (x * factor) \
+    let functions = "CREATE FUNCTION twice(x FLOAT64, factor FLOAT64) AS (x * factor) \
                      OPTIONS (mark_title = 'x'); \
-                     CREATE TEMP FUNCTION thrice(x FLOAT64) AS (x * 3);";
+                     CREATE FUNCTION thrice(x FLOAT64) AS (x * 3);";
     let fields = |found: &[Chart]| -> Vec<String> {
         (found.iter().flat_map(|chart| chart.tables()))
             .flat_map(|batch| {
@@ -1170,7 +1170,7 @@ async fn a_mark_windows_call_checks_a_variable_of_its_values() {
     let script = |value: &str| {
         format!(
             "DECLARE start STRING DEFAULT '{value}';
-             CREATE TEMP FUNCTION layers(v FLOAT64, start STRING NOT AGGREGATE OPTIONS (values = ['zero', 'one'])) OVER w \
+             CREATE FUNCTION layers(v FLOAT64, start STRING NOT AGGREGATE OPTIONS (values = ['zero', 'one'])) OVER w \
              OPTIONS (mark_window = 'position', mark_title = 'v') AS (\
              STRUCT(SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - v + IF(start = 'one', 1, 0) AS start, \
              SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) + IF(start = 'one', 1, 0) AS `end`));
@@ -1205,7 +1205,7 @@ async fn a_mark_windows_call_checks_a_variable_of_its_values() {
 #[tokio::test]
 async fn a_lifted_call_of_a_column_with_options_plans_the_charts_of_its_stages() {
     // The column of the stage keeps the record of the call, so the printout writes no title.
-    let table = "CREATE TEMP TABLE p (species STRING, mass FLOAT64 OPTIONS (title = 'Body mass', \
+    let table = "CREATE TABLE p (species STRING, mass FLOAT64 OPTIONS (title = 'Body mass', \
                  scale = scale(zero => FALSE))) AS (FROM penguins |> WHERE body_mass_g IS NOT NULL \
                  |> SELECT species, body_mass_g);";
     same(

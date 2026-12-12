@@ -2,9 +2,9 @@
 //!
 //! A data script, which [`avenger_sql_syntax::parse_data`] reads, holds `CREATE EXTERNAL TABLE`,
 //! which declares a table over files, `LOAD DATA`, which loads files into a table once, `CREATE
-//! VIEW`, `CREATE TABLE ... AS`, and `CREATE SCHEMA`, with `CREATE TEMP FUNCTION` and `IMPORT
+//! VIEW`, `CREATE TABLE ... AS`, and `CREATE SCHEMA`, with `CREATE FUNCTION` and `IMPORT
 //! MODULE` for its own statements. `TEMP` on a table keeps it inside its script. A chart script
-//! holds `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE` too, for its own tables of
+//! holds `CREATE EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE` too, for its own tables of
 //! files, which [`crate::analyze`] analyzes with the same code.
 //!
 //! [`FILE_OPTIONS`] is the table of the options of files, which the checks read, and

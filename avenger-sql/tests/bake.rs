@@ -369,11 +369,11 @@ async fn a_chart_of_a_subquery_and_a_mark_of_constants_run_in_a_baked_session() 
 #[tokio::test]
 async fn the_views_of_the_instances_of_a_component_run_in_a_baked_session() {
     // A view of constants, and a view over the rows of the call.
-    let constant = "CREATE TEMP COMPONENT badge(label STRING NOT AGGREGATE) BEGIN \
+    let constant = "CREATE COMPONENT badge(label STRING NOT AGGREGATE) BEGIN \
         FROM one_row |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => label, id => 'text') AS chart; \
         END;\n\
         FROM one_row |> SELECT vconcat(badge('a', id => 'one'), badge('b', id => 'two')) AS chart";
-    let rows = "CREATE TEMP COMPONENT badge(v FLOAT64, label STRING NOT AGGREGATE) BEGIN \
+    let rows = "CREATE COMPONENT badge(v FLOAT64, label STRING NOT AGGREGATE) BEGIN \
         FROM GROUP ROWS |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => FORMAT('%s %d', label, COUNT(v)), id => 'text') AS chart; \
         END;\n\
         FROM penguins |> AGGREGATE vconcat(badge(body_mass_g, 'a', id => 'one'), badge(flipper_length_mm, 'b', id => 'two')) AS chart";
@@ -416,8 +416,8 @@ async fn the_check_of_a_parameters_values_travels_with_a_baked_plan() {
     // The variable is a one-value argument of the window function and of the table function,
     // which their results check when the plan runs.
     let text = "DECLARE k INT64 DEFAULT 1;
-CREATE TEMP FUNCTION lagged(v INT64, k INT64 NOT AGGREGATE OPTIONS (values = [1, 2])) OVER w AS (LAG(v, k) OVER w);
-CREATE TEMP TABLE FUNCTION upto(n INT64 OPTIONS (values = [1, 2])) AS (FROM UNNEST([1, 2, 3]) AS x |> WHERE x <= n);
+CREATE FUNCTION lagged(v INT64, k INT64 NOT AGGREGATE OPTIONS (values = [1, 2])) OVER w AS (LAG(v, k) OVER w);
+CREATE TABLE FUNCTION upto(n INT64 OPTIONS (values = [1, 2])) AS (FROM UNNEST([1, 2, 3]) AS x |> WHERE x <= n);
 FROM upto(k) |> SELECT x, lagged(x, k) OVER (ORDER BY x) AS y";
     let session = pass::session();
     let analysis = pass::analysis(text);

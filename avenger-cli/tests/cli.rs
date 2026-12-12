@@ -258,7 +258,7 @@ fn commands_require_a_manifest_and_do_not_search_descendants() {
 /// each `region`.
 fn sales_script(uri: &str, column: &str) -> String {
     format!(
-        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'csv', uris = ['{uri}']);\n\
+        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'csv', uris = ['{uri}']);\n\
          FROM sales |> AGGREGATE mark_bar(x => region, y => SUM({column})) AS chart;\n"
     )
 }
@@ -299,7 +299,7 @@ fn a_project_with_data_root_dot_reads_its_own_files() {
     write(sales_script("missing.csv", "total"));
     let (status, checked, _) = avenger(root, &["check"]);
     assert_eq!(status, 1);
-    let error = "sales.av.sql:1:66: error: No file matches 'missing.csv'";
+    let error = "sales.av.sql:1:61: error: No file matches 'missing.csv'";
     assert!(checked.starts_with(error), "{checked}");
     let (status, rendered, _) = avenger(root, &["render", "sales.av.sql", "-o", "sales.svg"]);
     assert_eq!(status, 1);
@@ -555,13 +555,13 @@ fn render_runs_the_parts_of_a_script_that_have_no_error() {
     }
     // A chart script renders its last query beside a statement with an error that the query
     // does not read, and `check` reports the error.
-    let script = format!("CREATE TEMP TABLE broken AS (FROM nope);\n{bars}\n");
+    let script = format!("CREATE TABLE broken AS (FROM nope);\n{bars}\n");
     std::fs::write(root.join("charts/part.av.sql"), script).unwrap();
     let (status, _, stderr) = render("charts/part.av.sql");
     assert_eq!(status, 0, "{stderr}");
     let (status, stdout, _) = avenger(&root, &["check", "charts/part.av.sql"]);
     assert_eq!(status, 1);
-    assert!(stdout.contains("part.av.sql:1:35: error:"), "{stdout}");
+    assert!(stdout.contains("part.av.sql:1:30: error:"), "{stdout}");
     // A line at an earlier query runs the part of that query, whatever the later statements
     // hold, and the script's value has its own error.
     std::fs::write(
@@ -579,7 +579,7 @@ fn render_runs_the_parts_of_a_script_that_have_no_error() {
 /// A document whose cells read what earlier cells define: a temporary table of cell 1, read by
 /// cells 2, 4, and 5, a variable that cell 3 declares and cell 4 reads, and a table of cell 3
 /// with an error, which only cell 5 reads.
-const CELLS: &str = "# Cells\n\n```{avenger-sql}\nCREATE TEMP TABLE t AS (FROM UNNEST([1, 2, 3]) AS a)\n```\n\n```{avenger-sql}\n#| label: fig-all\nFROM t |> AGGREGATE mark_bar(x => a, y => a) AS chart\n```\n\n```{avenger-sql}\nDECLARE n INT64 DEFAULT 2;\nCREATE TEMP TABLE broken AS (FROM t |> WHERE nope)\n```\n\n```{avenger-sql}\nFROM t |> WHERE a >= n |> AGGREGATE mark_bar(x => a, y => a) AS chart\n```\n\n```{avenger-sql}\nFROM broken |> AGGREGATE mark_bar(x => a, y => a) AS chart\n```\n";
+const CELLS: &str = "# Cells\n\n```{avenger-sql}\nCREATE TABLE t AS (FROM UNNEST([1, 2, 3]) AS a)\n```\n\n```{avenger-sql}\n#| label: fig-all\nFROM t |> AGGREGATE mark_bar(x => a, y => a) AS chart\n```\n\n```{avenger-sql}\nDECLARE n INT64 DEFAULT 2;\nCREATE TABLE broken AS (FROM t |> WHERE nope)\n```\n\n```{avenger-sql}\nFROM t |> WHERE a >= n |> AGGREGATE mark_bar(x => a, y => a) AS chart\n```\n\n```{avenger-sql}\nFROM broken |> AGGREGATE mark_bar(x => a, y => a) AS chart\n```\n";
 
 #[test]
 fn the_cells_of_a_document_read_what_earlier_cells_define() {
@@ -590,7 +590,7 @@ fn the_cells_of_a_document_read_what_earlier_cells_define() {
     let (status, stdout, _) = avenger(&root, &["check", "reports/cells.av.qmd"]);
     assert_eq!(status, 1);
     assert!(
-        stdout.starts_with("reports/cells.av.qmd:14:46: error: Unrecognized name: nope"),
+        stdout.starts_with("reports/cells.av.qmd:14:41: error: Unrecognized name: nope"),
         "{stdout}"
     );
     assert!(!stdout.contains("DECLARE"), "{stdout}");

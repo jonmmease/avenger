@@ -1,4 +1,4 @@
-//! Components and tools: the definitions of `CREATE TEMP COMPONENT` and `CREATE TEMP TOOL`,
+//! Components and tools: the definitions of `CREATE COMPONENT` and `CREATE TOOL`,
 //! and the instances of their calls.
 //!
 //! An instance is one id of a component's or tool's calls: the call's own `id`, or
@@ -72,7 +72,7 @@ pub(super) struct Target {
     pub instance: usize,
 }
 
-/// A component or a tool of the script, by its `CREATE TEMP COMPONENT` or `CREATE TEMP TOOL`.
+/// A component or a tool of the script, by its `CREATE COMPONENT` or `CREATE TOOL`.
 #[derive(Clone, Debug)]
 pub(crate) struct Component {
     /// The name as its `CREATE` writes it.
@@ -787,7 +787,7 @@ impl super::Pass<'_> {
                     let value = (entry.expr().as_ref()).and_then(super::expr::literal_string);
                     let help = match value.as_deref() {
                         Some("plot") => {
-                            "define a plot overlay with `CREATE TEMP TOOL` and call it in `tools => [...]`"
+                            "define a plot overlay with `CREATE TOOL` and call it in `tools => [...]`"
                         }
                         _ => {
                             "use `CREATE COMPONENT` for controls and standalone views, and `CREATE TOOL` for plot overlays in `tools => [...]`"
@@ -1456,7 +1456,7 @@ impl super::Pass<'_> {
                         range,
                         format!(
                             "Component {name} is created below this call, or its definition has \
-                             an error: a call follows the CREATE TEMP COMPONENT (or CREATE TEMP \
+                             an error: a call follows the CREATE COMPONENT (or CREATE \
                              TOOL) of its definition"
                         ),
                     ),

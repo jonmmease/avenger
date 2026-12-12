@@ -313,7 +313,7 @@ pub enum Definition {
         /// Whether this definition is a tool (`CREATE ... TOOL`) rather than a component
         /// (`CREATE ... COMPONENT`).
         is_tool: bool,
-        /// The range of the name that the `CREATE TEMP COMPONENT` or `CREATE TEMP TOOL` of the
+        /// The range of the name that the `CREATE COMPONENT` or `CREATE TOOL` of the
         /// script writes. One of a module has none in the script's text.
         definition: Option<TextRange>,
         /// The `description` of the `OPTIONS` of its `CREATE`.

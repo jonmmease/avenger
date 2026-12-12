@@ -4,7 +4,7 @@
 use std::fmt;
 
 use avenger_sql_syntax::{
-    ast::{self, AstNode, CreateStmt, Scope},
+    ast::{self, AstNode},
     line_column, SyntaxNode,
 };
 
@@ -68,7 +68,7 @@ pub async fn sql(ctx: &SessionContext, text: &str) -> Result<DataFrame> {
 
 /// The rows of the last query of the script `text`, as [`sql`] plans them, with the modules that
 /// `modules` gives for its `IMPORT MODULE`s: the text of the module at a path, or `None` for a
-/// path without one. A script with its own tables of files, `CREATE TEMP EXTERNAL TABLE` and
+/// path without one. A script with its own tables of files, `CREATE EXTERNAL TABLE` and
 /// `LOAD DATA ... TEMP TABLE`, is an error at each, since a project runs it, as
 /// [`crate::data::ScriptTables`] builds the tables of its files.
 pub async fn sql_with_modules(
@@ -175,10 +175,7 @@ fn session_analysis(text: &str, root: &SyntaxNode, catalog: &dyn Catalog) -> Res
 fn outside_project(root: &SyntaxNode) -> Vec<Diagnostic> {
     (root.children())
         .filter(|node| {
-            let external = ast::CreateExternalTableStmt::cast(node.clone())
-                .is_some_and(|create| create.scope_kind() == Some(Scope::Temp));
-            external
-                || ast::LoadDataStmt::cast(node.clone()).is_some_and(|load| load.scope().is_some())
+            ast::CreateExternalTableStmt::cast(node.clone()).is_some() || ast::LoadDataStmt::cast(node.clone()).is_some()
         })
         .map(|node| Diagnostic::new(
             node.text_range(),

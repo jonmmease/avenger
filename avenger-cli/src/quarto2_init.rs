@@ -72,7 +72,7 @@ const IGNORED: &[(&str, &[&str], Option<&str>)] = &[
 ];
 
 /// The document of `--example`.
-const EXAMPLE: &str = "---\ntitle: Avenger and Quarto\n---\n\n```{avenger-sql}\nIMPORT MODULE avenger.tools.*;\n\nCREATE TEMP TABLE cars AS (\n  FROM UNNEST([STRUCT('Europe' AS origin, 3 AS count), STRUCT('Japan', 5), STRUCT('USA', 8)])\n)\n```\n\n```{avenger-sql}\n#| label: fig-cars\n#| fig-cap: Cars by origin\nFROM cars |> AGGREGATE mark_bar(x => origin, y => count, tools => [tooltip()]) AS chart\n```\n\nThe cars by origin are in @fig-cars.\n";
+const EXAMPLE: &str = "---\ntitle: Avenger and Quarto\n---\n\n```{avenger-sql}\nIMPORT MODULE avenger.tools.*;\n\nCREATE TABLE cars AS (\n  FROM UNNEST([STRUCT('Europe' AS origin, 3 AS count), STRUCT('Japan', 5), STRUCT('USA', 8)])\n)\n```\n\n```{avenger-sql}\n#| label: fig-cars\n#| fig-cap: Cars by origin\nFROM cars |> AGGREGATE mark_bar(x => origin, y => count, tools => [tooltip()]) AS chart\n```\n\nThe cars by origin are in @fig-cars.\n";
 
 /// The options of a run.
 pub struct Options {

@@ -631,7 +631,7 @@ fn rename_across_files() {
     let edits = project.rename(SUMMARIES, at, "weighty").unwrap();
     assert_eq!(edits.keys().collect::<Vec<_>>(), [SUMMARIES]);
     let texts = applied(&project, &edits);
-    assert!(texts[SUMMARIES].contains("CREATE TEMP TABLE weighty AS"));
+    assert!(texts[SUMMARIES].contains("CREATE TABLE weighty AS"));
     assert!(texts[SUMMARIES].contains("FROM weighty\n"));
 }
 
@@ -674,7 +674,7 @@ fn refused_renames() {
         "{error}"
     );
     // A rename whose reads would read another table: a temporary table of a chart.
-    let temp = "CREATE TEMP TABLE dry AS (FROM host_sales);\nFROM wet_days";
+    let temp = "CREATE TABLE dry AS (FROM host_sales);\nFROM wet_days";
     project.add("charts/temp.av.sql", FileRole::Chart, temp);
     assert_eq!(project.diagnostics("charts/temp.av.sql"), Vec::new());
     let at = find(&project, "charts/temp.av.sql", "wet_days", 0, 1);
@@ -978,13 +978,16 @@ fn every_file_completes_the_tables_after_a_change() {
 #[test]
 fn a_rename_takes_a_temp_name_of_a_chart_that_does_not_read_the_table() {
     const DEFINER: &str = "data/a.av.sql";
-    let project =
-        small(vec![
-        (DEFINER, FileRole::Data, "CREATE TABLE t AS (FROM host_sales);"),
+    let project = small(vec![
+        (
+            DEFINER,
+            FileRole::Data,
+            "CREATE TABLE t AS (FROM host_sales);",
+        ),
         (
             "charts/other.av.sql",
             FileRole::Chart,
-            "CREATE TEMP EXTERNAL TABLE zz OPTIONS (format = 'CSV', uris = ['z.csv']);\nFROM zz",
+            "CREATE EXTERNAL TABLE zz OPTIONS (format = 'CSV', uris = ['z.csv']);\nFROM zz",
         ),
     ]);
     let at = find(&project, DEFINER, "t AS", 0, 0);

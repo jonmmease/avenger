@@ -510,7 +510,7 @@ fn a_statement_at_a_line_renders_its_rows_as_a_table() {
     let (_directory, root) = project();
     std::fs::write(
         root.join("charts/steps.av.sql"),
-        "CREATE TEMP TABLE origins AS (\n  FROM vega_datasets.cars\n  |> AGGREGATE COUNT(*) AS cars GROUP BY Origin\n);\nFROM origins |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n",
+        "CREATE TABLE origins AS (\n  FROM vega_datasets.cars\n  |> AGGREGATE COUNT(*) AS cars GROUP BY Origin\n);\nFROM origins |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n",
     )
     .unwrap();
     let (status, _, stderr) = avenger(
@@ -533,7 +533,7 @@ fn a_project_with_data_root_dot_reads_its_own_files() {
     let root = directory.path();
     std::fs::write(root.join("avenger.toml"), "[data]\nroot='.'").unwrap();
     std::fs::write(root.join("sales.csv"), "region,total\neast,3\nwest,5\n").unwrap();
-    let script = "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'csv', uris = ['sales.csv']);\nFROM sales |> AGGREGATE mark_bar(x => region, y => SUM(total)) AS chart;\n";
+    let script = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'csv', uris = ['sales.csv']);\nFROM sales |> AGGREGATE mark_bar(x => region, y => SUM(total)) AS chart;\n";
     std::fs::write(root.join("sales.av.sql"), script).unwrap();
     // The URI is relative to the directory of the script, whatever the working directory is.
     let elsewhere = tempfile::tempdir().unwrap();

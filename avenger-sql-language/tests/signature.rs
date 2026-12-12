@@ -88,14 +88,14 @@ fn a_named_argument_of_a_mark_is_the_active_parameter() {
 
 #[test]
 fn a_temporary_function_and_a_table_function_have_signatures() {
-    let text = "CREATE TEMP FUNCTION twice(v INT64) AS (v * 2);\nFROM penguins |> SELECT twice($0)";
+    let text = "CREATE FUNCTION twice(v INT64) AS (v * 2);\nFROM penguins |> SELECT twice($0)";
     let twice = help(text).unwrap();
     assert_eq!(twice.signatures.len(), 1);
     assert_eq!(twice.signatures[0].label, "twice(v INT64)");
     assert_eq!(active(&twice.signatures[0]), Some("v INT64"));
     assert_eq!(twice.signatures[0].documentation, None);
     // The description of a function documents its signature.
-    let text = "CREATE TEMP FUNCTION twice(v INT64) OPTIONS (description = 'Twice v') AS (v * 2);
+    let text = "CREATE FUNCTION twice(v INT64) OPTIONS (description = 'Twice v') AS (v * 2);
 FROM penguins |> SELECT twice($0)";
     let twice = help(text).unwrap();
     assert_eq!(
@@ -103,7 +103,7 @@ FROM penguins |> SELECT twice($0)";
         Some("Twice v")
     );
     // A parameter's options document it, and its label leaves them out.
-    let text = "CREATE TEMP FUNCTION shift(
+    let text = "CREATE FUNCTION shift(
     x INT64,
     step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves'),
 ) AS (x);
@@ -260,7 +260,7 @@ fn a_widget_shows_its_target_its_column_and_its_options() {
 #[test]
 fn a_component_shows_the_modes_of_its_parameters_and_its_target_is_an_argument() {
     let create = "DECLARE clicks INT64;\n\
-                  CREATE TEMP COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE) BEGIN\n\
+                  CREATE COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE) BEGIN\n\
                   FROM one_row |> AGGREGATE mark_text(text => color) AS chart;\n\
                   END;\n";
     let at = |call: &str| {

@@ -250,7 +250,7 @@ async fn an_unchanged_chart_runs_again_from_its_kept_result() {
          fill => IF(brush, value('red'), value('gray')), opacity => datum(0.5)) AS chart",
         "FROM host |> AGGREGATE mark_bar(x => k, y => SUM(v), fill => value('red')) AS chart",
         // A table of files, whose listing a run checks before it reuses a result that reads it.
-        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
+        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
          FROM host JOIN sales USING (k) |> SELECT k, v, amount |> ORDER BY v",
     ];
     for text in texts {
@@ -439,7 +439,7 @@ async fn a_changed_file_gives_its_new_rows() {
     let texts = [
         "FROM regions |> ORDER BY region",
         "FROM east",
-        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
+        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
          FROM sales |> AGGREGATE SUM(amount) AS total",
     ];
     let overrides = Overrides::new();
@@ -2112,7 +2112,7 @@ async fn a_part_runs_a_query_of_a_text_with_what_it_reads() {
     let text = "DECLARE most INT64 DEFAULT 2;\n\
                 FROM host |> WHERE v <= most |> AGGREGATE COUNT(*) AS n;\n\
                 SET most = 3;\n\
-                CREATE TEMP TABLE broken AS (FROM no_such_table);\n\
+                CREATE TABLE broken AS (FROM no_such_table);\n\
                 FROM broken;\n\
                 FROM host |> WHERE v <= most |> AGGREGATE COUNT(*) AS m";
     // The first query reads the `DEFAULT`, and the last one the `SET`.
@@ -2142,7 +2142,7 @@ async fn a_part_runs_a_query_of_a_text_with_what_it_reads() {
 #[tokio::test]
 async fn two_parts_of_a_text_build_a_table_of_files_once() {
     let (root, project, _) = project().await;
-    let text = "LOAD DATA OVERWRITE TEMP TABLE sales \
+    let text = "LOAD DATA OVERWRITE sales \
                 FROM FILES (format = 'CSV', uris = ['sales.csv']);\n\
                 FROM sales |> AGGREGATE SUM(amount) AS total;\n\
                 FROM sales |> AGGREGATE COUNT(*) AS n, SUM(amount) AS total";
@@ -2160,16 +2160,16 @@ async fn two_parts_of_a_text_build_a_table_of_files_once() {
 async fn a_part_builds_only_the_tables_of_files_that_it_reads() {
     let (_root, project, _) = project().await;
     // The files have two columns, and the column list one, so their rows fail to load.
-    let text = "LOAD DATA OVERWRITE TEMP TABLE bad (k STRING) FROM FILES \
+    let text = "LOAD DATA OVERWRITE bad (k STRING) FROM FILES \
                 (format = 'CSV', uris = ['sales.csv'], skip_leading_rows = 1);\n\
-                LOAD DATA OVERWRITE TEMP TABLE sales \
+                LOAD DATA OVERWRITE sales \
                 FROM FILES (format = 'CSV', uris = ['sales.csv']);\n\
                 FROM bad |> AGGREGATE COUNT(*) AS n;\n\
                 DECLARE most INT64 DEFAULT (FROM sales |> AGGREGATE MAX(amount));\n\
                 FROM sales |> WHERE amount < most |> AGGREGATE COUNT(*) AS n";
     let errors = part_errors(run_part(&project, text, "FROM bad").await);
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(text[errors[0].range].starts_with("LOAD DATA OVERWRITE TEMP TABLE bad"));
+    assert!(text[errors[0].range].starts_with("LOAD DATA OVERWRITE bad"));
     // The last query reads the other table, in its plan and in the plan of its variable.
     let rows = part_rows(&project, text, "FROM sales").await;
     assert!(rows.contains("| 1 |"), "{rows}");
@@ -2207,7 +2207,7 @@ async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     let cut = "DECLARE f SELECTION;\n\
                IMPORT MODULE avenger.controls.*;\n\
                FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
-               CREATE TEMP TABLE second AS (FROM events |> AGGREGATE range_slider(&f, v) AS c);\n\
+               CREATE TABLE second AS (FROM events |> AGGREGATE range_slider(&f, v) AS c);\n\
                FROM second";
     let table = project.run_chart("<part>", cut).await.unwrap();
     assert_eq!(widget_id(&table).await, "range_slider_2");
@@ -2589,7 +2589,7 @@ fn clicks_on(mark: &str, count: usize) -> Vec<RecordBatch> {
 #[tokio::test]
 async fn an_instance_of_a_component_counts_the_clicks_on_its_button_in_a_live_graph() {
     let text = "DECLARE clicks INT64;
-CREATE TEMP COMPONENT click_counter(OUT n_clicks INT64)
+CREATE COMPONENT click_counter(OUT n_clicks INT64)
 BEGIN
     SET n_clicks = (
         FROM avenger.events
@@ -2678,7 +2678,7 @@ async fn two_instances_of_a_component_each_count_the_clicks_on_their_own_button(
     let text = "DECLARE a INT64;
 DECLARE b INT64;
 DECLARE last STRING;
-CREATE TEMP COMPONENT click_counter(OUT n_clicks INT64)
+CREATE COMPONENT click_counter(OUT n_clicks INT64)
 BEGIN
     SET n_clicks = (
         FROM avenger.events
@@ -2751,7 +2751,7 @@ FROM one_row
 #[tokio::test]
 async fn the_view_of_a_component_over_the_rows_of_its_call_counts_the_clicks_on_its_marks() {
     let text = "DECLARE a INT64;
-CREATE TEMP COMPONENT strip(OUT n_clicks INT64, v INT64)
+CREATE COMPONENT strip(OUT n_clicks INT64, v INT64)
 BEGIN
     SET n_clicks = (
         FROM avenger.events
@@ -2801,7 +2801,7 @@ FROM events
 
 /// Rectangles drawn, moved, and deleted over the plot of an image, as a plot component whose
 /// tables of drags and edits belong to its instance.
-const BOX_ANNOTATOR: &str = "CREATE TEMP TOOL box_annotator(
+const BOX_ANNOTATOR: &str = "CREATE TOOL box_annotator(
   INOUT boxes ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>,
   stroke STRING DEFAULT 'white' NOT AGGREGATE,
   accent STRING DEFAULT 'orange' NOT AGGREGATE
@@ -2813,7 +2813,7 @@ OPTIONS (
 BEGIN
   DECLARE selected STRING;
 
-  CREATE TEMP TABLE drags AS (
+  CREATE TABLE drags AS (
     FROM avenger.events
     |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up')
     |> MATCH_RECOGNIZE(
@@ -2837,7 +2837,7 @@ BEGIN
        )
   );
 
-  CREATE TEMP TABLE edits AS (
+  CREATE TABLE edits AS (
     FROM drags
     |> SELECT
         latest,
@@ -2872,7 +2872,7 @@ BEGIN
        )
   );
 
-  CREATE TEMP TABLE deleted AS (
+  CREATE TABLE deleted AS (
     FROM avenger.events
     |> WHERE type = 'click'
         OR (type = 'mouse_down' AND mark_id IS NULL)
@@ -3068,7 +3068,7 @@ FROM UNNEST(['https://example.com/photo.png']) AS file
 #[tokio::test]
 async fn the_calls_of_one_id_in_two_charts_show_one_instance_in_a_live_graph() {
     let text = "DECLARE clicks INT64;
-CREATE TEMP COMPONENT click_counter(OUT n_clicks INT64)
+CREATE COMPONENT click_counter(OUT n_clicks INT64)
 BEGIN
     SET n_clicks = (
         FROM avenger.events
@@ -3141,7 +3141,7 @@ async fn a_live_graph_follows_the_frames_of_the_events() {
         ),
         // A temporary table with columns.
         format!(
-            "CREATE TEMP TABLE picked (k STRING) AS ({CLICKED} |> SELECT keys.bars.k AS k);\n\
+            "CREATE TABLE picked (k STRING) AS ({CLICKED} |> SELECT keys.bars.k AS k);\n\
              FROM host |> WHERE k IN (FROM picked |> SELECT k) \
              |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
         ),
@@ -3203,7 +3203,7 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
              |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
         ),
         format!(
-            "CREATE TEMP TABLE chosen (k STRING) AS ({CLICKED} |> SELECT keys.bars.k AS k);\n\
+            "CREATE TABLE chosen (k STRING) AS ({CLICKED} |> SELECT keys.bars.k AS k);\n\
              FROM host |> WHERE k NOT IN (FROM chosen |> SELECT k) \
              |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
         ),
@@ -3342,13 +3342,13 @@ async fn the_log_of_a_project_holds_through_its_reloads() {
 async fn the_file_of_a_graph_holds_a_chart_over_a_long_chain_of_tables() {
     use avenger_query_graph::chart_graph::ChartGraph;
     let mut text = String::from(
-        "CREATE TEMP TABLE t0 AS (FROM avenger.events |> WHERE type = 'click' \
+        "CREATE TABLE t0 AS (FROM avenger.events |> WHERE type = 'click' \
          |> SELECT IFNULL(mark_id, 'none') AS target, 0 AS n);\n",
     );
     for index in 1..=60 {
         let before = index - 1;
         text.push_str(&format!(
-            "CREATE TEMP TABLE t{index} AS (FROM t{before} |> SELECT target, n + 1 AS n);\n"
+            "CREATE TABLE t{index} AS (FROM t{before} |> SELECT target, n + 1 AS n);\n"
         ));
     }
     text.push_str(
@@ -3422,7 +3422,7 @@ const COUNTER: &str = "DECLARE n INT64 DEFAULT 0;\n\
 async fn the_instances_of_a_component_step_their_own_variables_on_a_schedule() {
     let text = "DECLARE a INT64;
 DECLARE b INT64;
-CREATE TEMP COMPONENT ticker(OUT n INT64, step INT64 NOT AGGREGATE) BEGIN
+CREATE COMPONENT ticker(OUT n INT64, step INT64 NOT AGGREGATE) BEGIN
     DECLARE k INT64 DEFAULT 0;
     SET k = IFNULL(avenger.previous.k, 0) + step OPTIONS (every = 1000);
     SET n = k;
@@ -3458,7 +3458,7 @@ async fn the_instances_of_a_component_each_read_the_rows_of_their_own_timer() {
     let text = "DECLARE a INT64;
 DECLARE b INT64;
 DECLARE seen INT64;
-CREATE TEMP COMPONENT timer(OUT ticks INT64) BEGIN
+CREATE COMPONENT timer(OUT ticks INT64) BEGIN
     DECLARE t INT64 DEFAULT 0;
     SET t = t + 1 OPTIONS (every = 1000, events = TRUE);
     SET ticks = (FROM avenger.events |> WHERE type = 'set' AND variable = 't' |> AGGREGATE COUNT(*));
@@ -3828,7 +3828,7 @@ async fn the_variables_of_one_scheduled_set_step_as_one() {
 #[tokio::test]
 async fn a_scheduled_query_follows_its_table_at_its_tick() {
     let text = "DECLARE top INT64 DEFAULT 0;\n\
-                CREATE TEMP EXTERNAL TABLE sales \
+                CREATE EXTERNAL TABLE sales \
                 OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
                 SET top = (FROM sales |> AGGREGATE MAX(amount)) \
                 OPTIONS (every = 1000, immediate = TRUE);\n\
@@ -4015,7 +4015,7 @@ async fn a_row_of_a_scheduled_variable_ends_a_pattern_of_the_clicks() {
     let text = "DECLARE crashed BOOL DEFAULT FALSE;\n\
         SET crashed = (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) >= 2 \
         OPTIONS (every = 500, events = TRUE);\n\
-        CREATE TEMP TABLE games AS (\n\
+        CREATE TABLE games AS (\n\
           FROM avenger.events\n\
           |> WHERE type = 'click' OR variable = 'crashed'\n\
           |> MATCH_RECOGNIZE(\n\
@@ -4077,7 +4077,7 @@ fn table(header: &str, rows: &[&str]) -> String {
 }
 
 /// A table that counts, whose query reads its own rows of the tick before.
-const STEPS: &str = "CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 1000) AS (\n\
+const STEPS: &str = "CREATE TABLE steps (n INT64) OPTIONS (every = 1000) AS (\n\
                          FROM avenger.previous.steps\n\
                          |> SELECT n + 1 AS n\n\
                          |> UNION ALL (FROM one_row |> SELECT 0 AS n)\n\
@@ -4158,7 +4158,7 @@ async fn a_tick_runs_its_statements_in_order_and_keeps_the_tick_before() {
                 DECLARE total INT64 DEFAULT 0;\n\
                 DECLARE most INT64 DEFAULT 0;\n\
                 SET base = base + 1 OPTIONS (every = 'frame');\n\
-                CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (\n\
+                CREATE TABLE steps (n INT64) OPTIONS (every = 'frame') AS (\n\
                     FROM one_row |> SELECT base AS n\n\
                 );\n\
                 SET most = (FROM steps |> AGGREGATE max(n));\n\
@@ -4224,20 +4224,20 @@ const FIRST_SETS: &str = "DECLARE ticks INT64 DEFAULT 0;\n\
 /// Tables of each kind of first run: of each frame, of a period, of a period with
 /// `immediate`, of each frame with a condition that is false, and of a period with
 /// `immediate` and a condition that is true.
-const FIRST_TABLES: &str = "CREATE TEMP TABLE ticks (n INT64) OPTIONS (every = 'frame') AS (\n\
+const FIRST_TABLES: &str = "CREATE TABLE ticks (n INT64) OPTIONS (every = 'frame') AS (\n\
         FROM one_row |> SELECT 1 AS n\n\
     );\n\
-    CREATE TEMP TABLE slow (n INT64) OPTIONS (every = 1000) AS (\n\
+    CREATE TABLE slow (n INT64) OPTIONS (every = 1000) AS (\n\
         FROM one_row |> SELECT 2 AS n\n\
     );\n\
-    CREATE TEMP TABLE soon (n INT64) OPTIONS (every = 1000, immediate = TRUE) AS (\n\
+    CREATE TABLE soon (n INT64) OPTIONS (every = 1000, immediate = TRUE) AS (\n\
         FROM one_row |> SELECT 3 AS n\n\
     );\n\
-    CREATE TEMP TABLE off (n INT64)\n\
+    CREATE TABLE off (n INT64)\n\
     OPTIONS (every = 'frame', enabled = (FROM ticks |> AGGREGATE count(*)) > 5) AS (\n\
         FROM one_row |> SELECT 4 AS n\n\
     );\n\
-    CREATE TEMP TABLE armed (n INT64)\n\
+    CREATE TABLE armed (n INT64)\n\
     OPTIONS (\n\
         every = 1000,\n\
         immediate = TRUE,\n\
@@ -4303,7 +4303,7 @@ async fn a_statement_with_a_schedule_reads_the_events_since_its_last_tick() {
                 SET clicks = clicks \
                 + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
                 OPTIONS (every = 500);\n\
-                CREATE TEMP TABLE marks (id INT64, kind STRING) OPTIONS (every = 'frame') AS (\n\
+                CREATE TABLE marks (id INT64, kind STRING) OPTIONS (every = 'frame') AS (\n\
                     FROM avenger.previous.marks\n\
                     |> UNION ALL (\n\
                         FROM avenger.new_events\n\
@@ -4350,7 +4350,7 @@ async fn a_statement_with_a_schedule_reads_the_events_since_its_last_tick() {
 async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
     let script = |columns: &str, select: &str| {
         format!(
-            "CREATE TEMP TABLE marks ({columns}) OPTIONS (every = 'frame') AS (\n\
+            "CREATE TABLE marks ({columns}) OPTIONS (every = 'frame') AS (\n\
                  FROM avenger.previous.marks\n\
                  |> UNION ALL (FROM avenger.new_events |> WHERE type = 'click' |> SELECT {select})\n\
              );\n\
@@ -4424,7 +4424,7 @@ async fn a_statement_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
     let text = "DECLARE a INT64 DEFAULT 0;\n\
                 DECLARE b INT64 DEFAULT 0;\n\
                 SET a = a + 1 OPTIONS (every = 'frame');\n\
-                CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (\n\
+                CREATE TABLE steps (n INT64) OPTIONS (every = 'frame') AS (\n\
                     FROM one_row |> SELECT DIV(12, 3 - a) AS n\n\
                 );\n\
                 SET b = b + 1 OPTIONS (every = 'frame');\n\
@@ -4637,7 +4637,7 @@ async fn a_period_of_zero_ends_its_tick_with_an_error_until_it_gives_a_length() 
 /// after a run, those of that run.
 #[tokio::test]
 async fn the_period_of_a_table_reads_the_rows_of_its_run() {
-    let text = "CREATE TEMP TABLE steps (n INT64)\n\
+    let text = "CREATE TABLE steps (n INT64)\n\
                 OPTIONS (every = (FROM steps |> AGGREGATE 100 * count(*)), immediate = TRUE) AS (\n\
                     FROM avenger.previous.steps\n\
                     |> SELECT n + 1 AS n\n\
@@ -4879,7 +4879,7 @@ async fn a_condition_reads_a_variable_and_a_table_that_nothing_else_reads() {
                   DECLARE n INT64 DEFAULT 0;\n\
                   SET beat = beat + 1 OPTIONS (every = 'frame');\n\
                   SET half = DIV(beat, 2);\n\
-                  CREATE TEMP TABLE gate (x INT64) OPTIONS (every = 'frame') AS (\n\
+                  CREATE TABLE gate (x INT64) OPTIONS (every = 'frame') AS (\n\
                       FROM one_row |> SELECT 1 AS x\n\
                   );\n\
                   SET n = n + 1\n\
@@ -5024,7 +5024,7 @@ DECLARE hi_n INT64;
 DECLARE picked STRING;
 DECLARE k INT64;
 DECLARE last STRING;
-CREATE TEMP COMPONENT knob(OUT clicks INT64, OUT keys INT64, active BOOL NOT AGGREGATE)
+CREATE COMPONENT knob(OUT clicks INT64, OUT keys INT64, active BOOL NOT AGGREGATE)
 OPTIONS (focusable = TRUE)
 BEGIN
     SET clicks = (FROM avenger.events |> WHERE type = 'click' AND mark_id = 'thumb' |> AGGREGATE COUNT(*));
@@ -5032,7 +5032,7 @@ BEGIN
     FROM one_row
     |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'thumb') AS chart;
 END;
-CREATE TEMP COMPONENT span(OUT lo INT64, OUT hi INT64, OUT part STRING, OUT keys INT64)
+CREATE COMPONENT span(OUT lo INT64, OUT hi INT64, OUT part STRING, OUT keys INT64)
 OPTIONS (focusable = TRUE)
 BEGIN
     SET part = (FROM avenger.events |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id);
@@ -5851,9 +5851,9 @@ async fn input_changes_replace_rows_in_statement_order_without_a_timer() {
         .run_chart(
             CHART,
             "DECLARE bins INT64 DEFAULT 4;
-        CREATE TEMP TABLE fixed AS (FROM host |> AGGREGATE SUM(v) AS total);
-        CREATE TEMP TABLE a AS (FROM fixed |> SELECT total+bins AS n);
-        CREATE TEMP TABLE b AS (FROM a |> SELECT n*2 AS x);
+        CREATE TABLE fixed AS (FROM host |> AGGREGATE SUM(v) AS total);
+        CREATE TABLE a AS (FROM fixed |> SELECT total+bins AS n);
+        CREATE TABLE b AS (FROM a |> SELECT n*2 AS x);
         FROM b",
         )
         .await
@@ -5901,7 +5901,7 @@ async fn input_changes_replace_rows_in_statement_order_without_a_timer() {
 #[tokio::test]
 async fn a_volatile_table_keeps_its_rows_for_all_readers_and_repeated_runs() {
     let (_root, project) = one_partition().await;
-    let text = "CREATE TEMP TABLE r AS (FROM one_row |> SELECT RAND() AS n);
+    let text = "CREATE TABLE r AS (FROM one_row |> SELECT RAND() AS n);
                 FROM r AS a JOIN r AS b ON a.n = b.n |> SELECT a.n AS n";
     let query = project.run_chart(CHART, text).await.unwrap();
     let encoded = encode(std::slice::from_ref(&query)).await;
@@ -5920,7 +5920,7 @@ async fn a_volatile_table_keeps_its_rows_for_all_readers_and_repeated_runs() {
 #[tokio::test]
 async fn a_selection_read_only_in_a_table_invalidates_its_readers() {
     check_selection_change(
-        "CREATE TEMP TABLE counted AS (FROM selected_rows |> AGGREGATE COUNT(*) AS n);",
+        "CREATE TABLE counted AS (FROM selected_rows |> AGGREGATE COUNT(*) AS n);",
     )
     .await;
 }
@@ -5929,7 +5929,7 @@ async fn a_selection_read_only_in_a_table_invalidates_its_readers() {
 async fn a_selection_change_reaches_an_assignment_between_two_tables() {
     check_selection_change(
         "SET total = (FROM selected_rows |> AGGREGATE COUNT(*));
-        CREATE TEMP TABLE counted AS (FROM one_row |> SELECT total AS n);",
+        CREATE TABLE counted AS (FROM one_row |> SELECT total AS n);",
     )
     .await;
 }
@@ -5942,7 +5942,7 @@ async fn check_selection_change(definition: &str) {
             &format!(
                 "DECLARE brush SELECTION;
         DECLARE total INT64;
-        CREATE TEMP TABLE selected_rows AS (FROM host |> WHERE brush);
+        CREATE TABLE selected_rows AS (FROM host |> WHERE brush);
         {definition}
         FROM counted"
             ),
@@ -5979,10 +5979,10 @@ async fn check_selection_change(definition: &str) {
 #[tokio::test]
 async fn a_table_above_a_timer_reads_its_previous_rows_after_baking() {
     let (_root, project) = one_partition().await;
-    let text = "CREATE TEMP TABLE prior_rows AS (
+    let text = "CREATE TABLE prior_rows AS (
                     FROM avenger.previous.steps |> AGGREGATE COUNT(*) AS total
                 );
-                CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 1000) AS (
+                CREATE TABLE steps (n INT64) OPTIONS (every = 1000) AS (
                     FROM one_row |> SELECT 3 AS n
                 );
                 FROM prior_rows";
@@ -6002,7 +6002,7 @@ async fn linked_outputs_share_one_volatile_result_at_its_statement() {
     let (_root, project) = one_partition().await;
     let text = "DECLARE x INT64 DEFAULT 0;
                 SET x = 7;
-                CREATE TEMP TABLE saved AS (FROM one_row |> SELECT x AS was, RAND() AS sample);
+                CREATE TABLE saved AS (FROM one_row |> SELECT x AS was, RAND() AS sample);
                 SET x = 13;";
     let mut queries = Vec::new();
     for query in [
@@ -6040,7 +6040,7 @@ async fn linked_outputs_share_one_volatile_result_at_its_statement() {
 async fn a_failed_table_run_does_not_install_the_failed_inputs() {
     let (_root, project) = one_partition().await;
     let text = "DECLARE bins INT64 DEFAULT 4;
-              CREATE TEMP TABLE results AS (FROM one_row |> SELECT DIV(12, bins) AS value);
+              CREATE TABLE results AS (FROM one_row |> SELECT DIV(12, bins) AS value);
               FROM results";
     let query = project.run_chart(CHART, text).await.unwrap();
     let widget = project.run_chart(CHART, FOLLOWING[0]).await.unwrap();
@@ -6067,8 +6067,8 @@ async fn a_failed_table_run_does_not_install_the_failed_inputs() {
 #[tokio::test]
 async fn a_file_change_refreshes_only_tables_that_read_the_changed_rows() {
     let (root, project, _) = project().await;
-    let text="CREATE TEMP TABLE local_regions AS (FROM regions |> SELECT region);
-              CREATE TEMP TABLE sample AS (FROM local_regions |> AGGREGATE COUNT(*) AS count_regions |> EXTEND RAND() AS draw);
+    let text="CREATE TABLE local_regions AS (FROM regions |> SELECT region);
+              CREATE TABLE sample AS (FROM local_regions |> AGGREGATE COUNT(*) AS count_regions |> EXTEND RAND() AS draw);
               FROM sample";
     let graph = project
         .run_chart(CHART, text)
