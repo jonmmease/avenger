@@ -15,6 +15,35 @@ fn modules() -> Project {
 }
 
 #[test]
+fn private_tables_with_the_same_name_keep_their_own_columns() {
+    let mut project = modules();
+    let other = "MODULE other; CREATE PRIVATE TABLE raw AS FROM one_row |> SELECT 2 AS x;
+                 CREATE PUBLIC VIEW result AS FROM raw |> SELECT x;";
+    project.add(
+        "modules/other.av.sql",
+        FileRole::Module {
+            names: vec!["other".into()],
+        },
+        other,
+    );
+    let src = "modules/src.av.sql";
+    let text = project
+        .document(src)
+        .unwrap()
+        .text()
+        .replace("FROM raw;", "FROM raw |> SELECT n;");
+    for column in ["x", "y"] {
+        project.set_texts([
+            (src, text.clone()),
+            ("modules/other.av.sql", other.replace('x', column)),
+        ]);
+        for file in [src, "modules/other.av.sql"] {
+            assert_eq!(project.diagnostics(file), [], "{file}");
+        }
+    }
+}
+
+#[test]
 fn a_module_edit_reaches_direct_and_transitive_importers() {
     let mut p = modules();
     for file in p.files() {

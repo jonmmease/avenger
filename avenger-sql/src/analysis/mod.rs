@@ -1907,6 +1907,8 @@ impl<'a> Round<'a> {
 
 /// The state of the pass over a script.
 pub(crate) struct Pass<'a> {
+    /// A project shares the generation across charts. A direct call shares it across imports.
+    module_tables: crate::data::ModuleTables,
     catalog: &'a dyn Catalog,
     library: &'a Library,
     options: &'a Options,
@@ -2140,6 +2142,7 @@ impl<'a> Pass<'a> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         root.text().to_string().hash(&mut hasher);
         let mut pass = Pass {
+            module_tables: catalog.module_tables(),
             script: format!("{:08x}", hasher.finish() as u32),
             catalog,
             library,

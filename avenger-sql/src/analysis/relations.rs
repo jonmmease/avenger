@@ -186,19 +186,19 @@ impl Pass<'_> {
             data.definitions.pop()
         });
         self.module_context.pop();
-        let mut qualified = self
-            .module_of_key(Some(&r.key))
-            .unwrap_or_default()
-            .to_vec();
-        let module = qualified.clone();
-        qualified.extend(r.names.clone());
+        let module = self.module_of_key(Some(&r.key));
         let table = definition.as_ref().and_then(|d| {
             let provider: Arc<dyn datafusion::catalog::TableProvider> = match &d.kind {
                 DefinitionKind::View { plan: Some(plan) } => {
                     Arc::new(ViewTable::new(plan.clone(), None))
                 }
                 DefinitionKind::TableAs { plan: Some(plan) } => {
-                    self.catalog.module_tables().table(&module, &r.names, plan)
+                    // A standalone module has no import path. Its relation
+                    // entry owns the provider for the lifetime of this pass.
+                    match module {
+                        Some(path) => self.module_tables.table(path, &r.names, plan),
+                        None => crate::data::ModuleTables::uncached(plan),
+                    }
                 }
                 DefinitionKind::ExternalTable { files: Some(files) } => {
                     self.catalog.files(files)?.ok()?
@@ -206,7 +206,7 @@ impl Pass<'_> {
                 _ => return None,
             };
             Some(Table {
-                names: qualified,
+                names: [module.unwrap_or_default(), &r.names].concat(),
                 provider,
             })
         });

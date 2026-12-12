@@ -24,6 +24,39 @@ async fn a_module_view_reads_a_later_private_table() {
 }
 
 #[test]
+fn two_aliases_share_a_provider_only_within_one_direct_analysis() {
+    use datafusion::{
+        common::tree_node::TreeNodeRecursion, datasource::source_as_provider,
+        logical_expr::LogicalPlan,
+    };
+    use std::sync::Arc;
+
+    let catalog = pass::catalog().with_module(
+        &["sales"],
+        "MODULE sales; CREATE PUBLIC TABLE t AS FROM one_row |> SELECT RAND() AS n;",
+    );
+    let analyze = || {
+        let analysis = pass::analysis_in(&catalog,
+            "IMPORT MODULE sales AS a; IMPORT MODULE sales AS b; FROM a.t AS x JOIN b.t AS y ON x.n = y.n |> SELECT x.n");
+        let mut scans = Vec::new();
+        analysis
+            .plan
+            .unwrap()
+            .apply_with_subqueries(|plan| {
+                if let LogicalPlan::TableScan(scan) = plan {
+                    scans.push(source_as_provider(&scan.source)?);
+                }
+                Ok(TreeNodeRecursion::Continue)
+            })
+            .unwrap();
+        assert_eq!(scans.len(), 2);
+        assert!(Arc::ptr_eq(&scans[0], &scans[1]));
+        scans.pop().unwrap()
+    };
+    assert!(!Arc::ptr_eq(&analyze(), &analyze()));
+}
+
+#[test]
 fn a_module_checks_its_own_schema_and_dependencies() {
     for (decl, reason) in [
         (

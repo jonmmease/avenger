@@ -56,6 +56,13 @@ impl ModuleTables {
             || query.variables.iter().any(|v| reads(&v.plan, target))
     }
 
+    pub(crate) fn uncached(plan: &LogicalPlan) -> Arc<dyn TableProvider> {
+        Arc::new(Materialized {
+            plan: plan.clone(),
+            rows: Default::default(),
+        })
+    }
+
     pub(crate) fn table(
         &self,
         module: &[String],
@@ -71,12 +78,7 @@ impl ModuleTables {
             .lock()
             .expect("module tables")
             .entry(key)
-            .or_insert_with(|| {
-                Arc::new(Materialized {
-                    plan: plan.clone(),
-                    rows: Default::default(),
-                })
-            })
+            .or_insert_with(|| Self::uncached(plan))
             .clone()
     }
 }
