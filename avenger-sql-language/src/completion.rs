@@ -405,7 +405,22 @@ impl Document {
                 // A name of a column, which no expression can take the place of, as in a list of
                 // the columns of `UNPIVOT`.
                 Expected::Name(NameRole::Column) => names = true,
-                Expected::Name(NameRole::Table) => tables = true,
+                // CREATE defines a name. Existing tables and table functions
+                // are useful at a read, not at the declaration.
+                Expected::Name(NameRole::Table) => {
+                    tables = !before
+                        .as_ref()
+                        .and_then(SyntaxToken::parent)
+                        .is_some_and(|n| {
+                            matches!(
+                                n.kind(),
+                                SyntaxKind::CREATE_TABLE_STMT
+                                    | SyntaxKind::CREATE_EXTERNAL_TABLE_STMT
+                                    | SyntaxKind::CREATE_VIEW_STMT
+                                    | SyntaxKind::CREATE_FUNCTION_STMT
+                            )
+                        });
+                }
                 Expected::Name(NameRole::Function(FunctionRole::Table)) => table_functions = true,
                 Expected::Name(NameRole::Variable) => self.variables(&root, start, &mut items),
                 Expected::Name(NameRole::Parameter) => {
@@ -1089,6 +1104,15 @@ impl Document {
             }
         }
         match kind {
+            // A script view takes no options. A scheduled table needs
+            // declared columns for reads of its previous rows.
+            SyntaxKind::OPTIONS_KW if self.role == Role::Script => {
+                match before.parent_ancestors().find_map(ast::Stmt::cast) {
+                    Some(ast::Stmt::CreateViewStmt(_)) => false,
+                    Some(ast::Stmt::CreateTableStmt(table)) => table.column_list().is_some(),
+                    _ => true,
+                }
+            }
             // `GROUP` after `FROM` starts `GROUP ROWS`. A source after a comma or a join can't
             // be `GROUP ROWS`, so a `GROUP` there fits no source and no `GROUP BY`.
             SyntaxKind::GROUP_KW if before.kind() == SyntaxKind::FROM_KW => group_rows_fit(before),
