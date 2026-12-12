@@ -2,7 +2,7 @@
 
 mod common;
 
-use avenger_sql_syntax::{parse, parse_data, DiagnosticCode, Parse, SyntaxKind::*};
+use avenger_sql_syntax::{parse, DiagnosticCode, Parse, SyntaxKind::*};
 use common::*;
 
 fn recovered(text: &str, errors: usize) -> avenger_sql_syntax::SyntaxNode {
@@ -11,7 +11,7 @@ fn recovered(text: &str, errors: usize) -> avenger_sql_syntax::SyntaxNode {
 
 /// As [`recovered`], for a data script.
 fn recovered_data(text: &str, errors: usize) -> avenger_sql_syntax::SyntaxNode {
-    checked(text, parse_data(text), errors)
+    checked(text, parse(text), errors)
 }
 
 fn checked(text: &str, parse: Parse, errors: usize) -> avenger_sql_syntax::SyntaxNode {
@@ -161,8 +161,6 @@ fn unfinished_statements_of_a_data_script_are_one_error_each() {
         "CREATE EXTERNAL TABLE",
         "CREATE VIEW v AS",
         "CREATE VIEW v AS (FROM t",
-        "CREATE SCHEMA",
-        "CREATE SCHEMA s OPTIONS (",
     ] {
         recovered_data(text, 1);
     }
@@ -182,13 +180,30 @@ fn an_unclosed_list_at_the_end_is_one_error() {
 #[test]
 fn a_bad_clause_leaves_the_next_statement() {
     let root = recovered_data(
-        "LOAD DATA INTO t CLUSTER BY a, b FROM FILES (format = 'CSV'); CREATE SCHEMA s",
+        "LOAD DATA INTO t CLUSTER BY a, b FROM FILES (format = 'CSV'); CREATE VIEW w AS FROM t",
         1,
     );
     assert_eq!(text_of(&root, FROM_FILES), "FROM FILES (format = 'CSV')");
-    assert_eq!(text_of(&root, CREATE_SCHEMA_STMT), "CREATE SCHEMA s");
-    let root = recovered_data("CREATE VIEW v AS FROM t |> WHERE; CREATE SCHEMA s", 1);
-    assert_eq!(text_of(&root, CREATE_SCHEMA_STMT), "CREATE SCHEMA s");
+    assert_eq!(
+        nodes(&root, CREATE_VIEW_STMT)
+            .last()
+            .unwrap()
+            .text()
+            .to_string(),
+        "CREATE VIEW w AS FROM t"
+    );
+    let root = recovered_data(
+        "CREATE VIEW v AS FROM t |> WHERE; CREATE VIEW w AS FROM t",
+        1,
+    );
+    assert_eq!(
+        nodes(&root, CREATE_VIEW_STMT)
+            .last()
+            .unwrap()
+            .text()
+            .to_string(),
+        "CREATE VIEW w AS FROM t"
+    );
 }
 
 #[test]

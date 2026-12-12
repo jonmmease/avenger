@@ -125,17 +125,6 @@ const STATEMENTS: &[&str] = &[
     "IMPORT MODULE",
 ];
 
-/// The keywords that start a statement of a data script, beside `LOAD DATA`, which the grammar
-/// gives.
-const DATA_STATEMENTS: &[&str] = &[
-    "CREATE EXTERNAL TABLE",
-    "CREATE VIEW",
-    "CREATE TABLE",
-    "CREATE SCHEMA",
-    "CREATE TEMP FUNCTION",
-    "IMPORT MODULE",
-];
-
 /// The keywords that start a statement of a module after its `MODULE` statement.
 const MODULE_STATEMENTS: &[&str] = &[
     "CREATE PUBLIC EXTERNAL TABLE",
@@ -439,7 +428,6 @@ impl Document {
                         .all(|stmt| matches!(stmt, ast::Stmt::DeclareStmt(_)));
                     let keywords = match self.role {
                         Role::Script => STATEMENTS,
-                        Role::Data => DATA_STATEMENTS,
                         Role::Module => MODULE_STATEMENTS,
                     };
                     for keyword in keywords {

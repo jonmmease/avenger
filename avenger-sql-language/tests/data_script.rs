@@ -12,9 +12,9 @@ use avenger_sql::{
     library::Library,
 };
 use avenger_sql_language::{
-    CompletionKind, Completions, Document, Highlight, Role, Source, SymbolKind, TextRange,
+    CompletionKind, Completions, Document, Highlight, Role, SymbolKind, TextRange,
 };
-use avenger_sql_syntax::{parse_data, NameRole};
+use avenger_sql_syntax::{parse, NameRole};
 use common::{at, find};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 
@@ -58,18 +58,29 @@ fn catalog(text: &str) -> MemoryCatalog {
         Field::new("id", DataType::Int64, true),
         Field::new("amount", DataType::Float64, true),
     ]);
-    for read in file_reads(&parse_data(text).syntax()) {
+    for read in file_reads(&parse(text).syntax()) {
         catalog = catalog.with_files_schema(read.files, Arc::new(files.clone()));
     }
     catalog
 }
 
 /// The document of the data script `text`, in the project of [`PATHS`].
+fn module(body: &str) -> Document {
+    let text = format!("MODULE reports; {body}");
+    Document::new(
+        text.clone(),
+        Role::Module,
+        Arc::new(catalog(&text)),
+        Arc::new(Library::new()),
+        Options::default(),
+    )
+}
+
 fn data(text: &str) -> Document {
     let paths: Vec<String> = PATHS.iter().map(|path| path.to_string()).collect();
     Document::new(
         text,
-        Role::Data,
+        Role::Script,
         Arc::new(catalog(text)),
         Arc::new(Library::new()),
         Options::default(),
@@ -105,69 +116,20 @@ fn hover(document: &Document, needle: &str, n: usize) -> (String, String) {
 const SCRIPT: &str = "CREATE SCHEMA sales OPTIONS (description = 'The sales');
 CREATE EXTERNAL TABLE sales.orders
 OPTIONS (format = 'CSV', uris = ['sales.csv'], description = 'The orders');
-LOAD DATA OVERWRITE TEMP TABLE raw FROM FILES (format = 'JSON', uris = ['cars.json']);
-LOAD DATA INTO TEMP TABLE raw FROM FILES (format = 'CSV', uris = ['2025/*.csv']);
+LOAD DATA OVERWRITE raw FROM FILES (format = 'JSON', uris = ['cars.json']);
+LOAD DATA INTO raw FROM FILES (format = 'CSV', uris = ['2025/*.csv']);
 CREATE VIEW big AS (FROM sales.orders |> WHERE amount > 100);
 CREATE TABLE totals AS (FROM raw |> AGGREGATE SUM(amount) AS total);
 CREATE VIEW finance.recent AS (FROM penguins);";
 
 #[test]
-fn a_data_script_analyzes_as_a_data_script() {
-    let document = data(SCRIPT);
-    assert_eq!(document.role(), Role::Data);
-    assert!(
-        document.diagnostics().is_empty(),
-        "{:?}",
-        document.diagnostics()
+fn script_file_definitions_are_local() {
+    let document = data(
+        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']); FROM sales",
     );
-    assert!(document.analysis().is_none());
-    let analysis = document.data_analysis().unwrap();
-    let names: Vec<String> = (analysis.exported())
-        .map(|definition| definition.names.join("."))
-        .collect();
-    assert_eq!(
-        names,
-        ["sales", "sales.orders", "big", "totals", "finance.recent"]
-    );
-}
-
-#[test]
-fn the_diagnostics_of_a_data_script_come_from_its_parse_and_its_analysis() {
-    let text = "FROM penguins;
-CREATE EXTERNAL TABLE t OPTIONS (forma = 'CSV', uris = ['sales.csv']);
-CREATE VIEW v AS (FROM missing);";
-    let diagnostics = data(text).diagnostics();
-    let syntax = (diagnostics.iter())
-        .find(|d| d.source == Source::Syntax)
-        .unwrap();
-    assert!(
-        syntax
-            .help
-            .as_deref()
-            .is_some_and(|help| help.contains("chart script")),
-        "{syntax:?}"
-    );
-    let messages: Vec<&str> = (diagnostics.iter())
-        .filter(|d| d.source == Source::Analysis)
-        .map(|d| d.message.as_str())
-        .collect();
-    assert!(
-        messages.contains(&"Unknown option forma. Did you mean format?"),
-        "{messages:?}"
-    );
-    assert!(
-        messages.contains(&"Table not found: missing"),
-        "{messages:?}"
-    );
-    // The same text as a chart script has the errors of a chart script.
-    let script = common::document(text);
-    assert!(script.data_analysis().is_none());
-    assert!(
-        (script.diagnostics().iter()).any(|d| d.message.contains("data script")
-            || d.help
-                .as_deref()
-                .is_some_and(|help| help.contains("data script")))
-    );
+    assert_eq!(document.role(), Role::Script);
+    assert_eq!(document.analysis().unwrap().file_tables.len(), 1);
+    assert!(document.module_analysis().is_none());
 }
 
 #[test]
@@ -185,7 +147,7 @@ fn a_module_has_its_own_analysis() {
         "{:?}",
         document.diagnostics()
     );
-    assert!(document.analysis().is_none() && document.data_analysis().is_none());
+    assert!(document.analysis().is_none());
     assert!(!document.highlights().is_empty());
     // Its functions have their types.
     let members = &document.module_analysis().unwrap().members;
@@ -248,7 +210,7 @@ fn hover_shows_an_option_its_type_formats_and_meaning() {
     let (_, markdown) = hover(&document, "max_staleness", 0);
     assert_eq!(
         markdown,
-        "```googlesql\nmax_staleness\n```\n\nAn option of BigQuery that avenger-sql doesn't support: a data script caches no metadata of its files."
+        "```googlesql\nmax_staleness\n```\n\nAn option of BigQuery that avenger-sql doesn't support: Avenger caches no metadata of its files."
     );
     // An option that takes the value that is what avenger-sql does, as GoogleSQL writes it.
     let text =
@@ -275,12 +237,7 @@ fn hover_shows_a_table_its_files_description_and_columns() {
     let (_, markdown) = hover(&document, "raw", 2);
     assert_eq!(
         markdown,
-        "```googlesql\nTEMP TABLE raw\n```\n\nLoads NEWLINE_DELIMITED_JSON files: `cars.json`\n\nLoads CSV files: `2025/*.csv`\n\n- `id`: INT64\n- `amount`: FLOAT64"
-    );
-    let (_, markdown) = hover(&document, "big", 0);
-    assert!(
-        markdown.starts_with("```googlesql\nVIEW big\n```"),
-        "{markdown}"
+        "```googlesql\nTABLE raw\n```\n\nLoads NEWLINE_DELIMITED_JSON files: `cars.json`\n\nLoads CSV files: `2025/*.csv`\n\n- `id`: INT64\n- `amount`: FLOAT64"
     );
     // A table of the catalog, with the place that defines it.
     let (_, markdown) = hover(&document, "penguins", 0);
@@ -292,7 +249,7 @@ fn hover_shows_a_table_its_files_description_and_columns() {
 
 #[test]
 fn hover_shows_a_schema_as_a_dataset() {
-    let document = data(SCRIPT);
+    let document = module("CREATE PUBLIC SCHEMA sales OPTIONS (description = 'The sales'); CREATE PUBLIC VIEW sales.orders AS FROM one_row;");
     let (range, markdown) = hover(&document, "sales", 0);
     assert_eq!(range, "sales");
     assert_eq!(
@@ -303,42 +260,27 @@ fn hover_shows_a_schema_as_a_dataset() {
     let (range, markdown) = hover(&document, "sales.orders", 0);
     assert_eq!(range, "sales");
     assert!(markdown.ends_with("\n\nThe sales"), "{markdown}");
-    let (range, markdown) = hover(&document, "finance", 0);
-    assert_eq!(range, "finance");
-    assert_eq!(
-        markdown,
-        "```googlesql\nSCHEMA finance\n```\n\nA schema of tables, which BigQuery calls a dataset.\n\nThe books\n\nDefined in `data/finance.av.sql`"
-    );
 }
 
 #[test]
-fn a_data_script_completes_its_statements() {
-    let (completions, _, _) = complete("$0");
-    let keywords = labels(&completions, CompletionKind::Keyword);
+fn scripts_complete_local_definitions() {
+    let (items, _, _) = complete("$0");
+    let keywords = labels(&items, CompletionKind::Keyword);
     for keyword in [
         "CREATE EXTERNAL TABLE",
         "LOAD DATA",
         "CREATE VIEW",
-        "CREATE SCHEMA",
+        "DECLARE",
     ] {
         assert!(keywords.contains(&keyword), "{keyword}: {keywords:?}");
     }
-    assert!(!keywords.contains(&"DECLARE") && !keywords.contains(&"FROM"));
-    let (completions, _, _) = complete("CREATE SCHEMA s;\nCREATE $0");
-    let keywords = labels(&completions, CompletionKind::Keyword);
-    for keyword in ["EXTERNAL TABLE", "VIEW", "SCHEMA", "TABLE", "TEMP"] {
+    assert!(!keywords.contains(&"CREATE SCHEMA"));
+    let (items, _, _) = complete("CREATE $0");
+    let keywords = labels(&items, CompletionKind::Keyword);
+    for keyword in ["EXTERNAL TABLE", "VIEW", "TABLE"] {
         assert!(keywords.contains(&keyword), "{keyword}: {keywords:?}");
     }
-    // A chart script creates no views.
-    let (document, offset) = common::at_cursor("CREATE $0");
-    let keywords: Vec<String> = (document.completions(offset).items.into_iter())
-        .filter(|item| item.kind == CompletionKind::Keyword)
-        .map(|item| item.label)
-        .collect();
-    assert!(
-        !keywords.iter().any(|keyword| keyword == "VIEW"),
-        "{keywords:?}"
-    );
+    assert!(!keywords.contains(&"TEMP"));
 }
 
 #[test]
@@ -391,15 +333,12 @@ fn options_complete_by_the_format_of_their_statement() {
     let (completions, _, _) = complete("LOAD DATA INTO t FROM FILES (format = 'CSV', $0");
     let options = labels(&completions, CompletionKind::Option);
     assert!(options.contains(&"skip_leading_rows") && !options.contains(&"description"));
-    // A view and a function take a description, a function that is not a table function takes
+    // A function takes a description, a function that is not a table function takes
     // the title of its marks, and a partition column takes the options of a column.
     for (text, options) in [
+        ("CREATE VIEW v OPTIONS ($0) AS (FROM penguins)", &[][..]),
         (
-            "CREATE VIEW v OPTIONS ($0) AS (FROM penguins)",
-            &["description"][..],
-        ),
-        (
-            "CREATE TEMP FUNCTION f(x INT64) OPTIONS ($0) AS (x)",
+            "CREATE FUNCTION f(x INT64) OPTIONS ($0) AS (x)",
             &["description", "examples", "mark_title"],
         ),
         (
@@ -609,7 +548,9 @@ fn the_hover_of_an_option_tells_its_errors_and_the_values_of_the_build() {
 
 #[test]
 fn the_outline_names_a_path_by_its_names() {
-    let symbols = data("CREATE SCHEMA fin;\nCREATE VIEW fin . /* c */ v AS (FROM t);").symbols();
+    let symbols =
+        module("CREATE PUBLIC SCHEMA fin;\nCREATE PUBLIC VIEW fin . /* c */ v AS (FROM one_row);")
+            .symbols();
     let names: Vec<&str> = (symbols.iter())
         .map(|symbol| symbol.name.as_str())
         .collect();
@@ -620,7 +561,7 @@ fn the_outline_names_a_path_by_its_names() {
 fn a_query_of_a_data_script_completes_its_tables() {
     let (completions, _, _) = complete(
         "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
-LOAD DATA OVERWRITE TEMP TABLE raw FROM FILES (format = 'CSV', uris = ['sales.csv']);
+LOAD DATA OVERWRITE raw FROM FILES (format = 'CSV', uris = ['sales.csv']);
 CREATE VIEW v AS (FROM $0);
 CREATE VIEW later AS (FROM penguins);",
     );
@@ -637,7 +578,7 @@ CREATE VIEW later AS (FROM penguins);",
 }
 
 #[test]
-fn the_outline_holds_the_tables_views_and_schemas_of_a_data_script() {
+fn the_outline_holds_local_tables_and_views() {
     let symbols: Vec<(String, SymbolKind, Option<String>, usize)> = (data(SCRIPT).symbols())
         .into_iter()
         .map(|symbol| {
@@ -655,33 +596,21 @@ fn the_outline_holds_the_tables_views_and_schemas_of_a_data_script() {
     assert_eq!(
         symbols,
         [
-            symbol("sales", SymbolKind::Schema, "SCHEMA", 0),
             symbol("sales.orders", SymbolKind::Table, "EXTERNAL TABLE", 0),
-            symbol(
-                "raw",
-                SymbolKind::Table,
-                "LOAD DATA OVERWRITE TEMP TABLE",
-                0
-            ),
-            symbol("raw", SymbolKind::Table, "LOAD DATA INTO TEMP TABLE", 0),
+            symbol("raw", SymbolKind::Table, "LOAD DATA OVERWRITE", 0),
+            symbol("raw", SymbolKind::Table, "LOAD DATA INTO", 0),
             symbol("big", SymbolKind::View, "VIEW", 1),
-            symbol("totals", SymbolKind::Table, "TABLE", 1),
+            ("totals".to_string(), SymbolKind::Table, None, 1),
             symbol("finance.recent", SymbolKind::View, "VIEW", 0),
         ]
     );
-    let temp = data("CREATE TEMP VIEW v AS (FROM penguins);").symbols();
-    assert_eq!(temp[0].detail.as_deref(), Some("TEMP VIEW"));
-    // A chart script that holds a statement of a data script has an error there, and no symbol.
-    assert!(common::document("CREATE VIEW v AS (FROM penguins);")
-        .symbols()
-        .is_empty());
 }
 
 #[test]
 fn formatting_follows_the_role_of_the_text() {
     let text = "create external table t options(format='CSV',uris=['a.csv']);\nload data into u from files(format='CSV',uris=['b.csv']);\n";
     let document = data(text);
-    let formatted = avenger_sql_syntax::format::format(text, Role::Data);
+    let formatted = avenger_sql_syntax::format::format(text, Role::Script);
     assert_ne!(formatted, text);
     let edits = document.formatting();
     assert_eq!(edits.len(), 1);

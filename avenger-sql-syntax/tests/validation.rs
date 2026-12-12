@@ -3,7 +3,7 @@
 
 mod common;
 
-use avenger_sql_syntax::{parse, parse_data, parse_module, DiagnosticCode, Parse};
+use avenger_sql_syntax::{parse, parse_module, DiagnosticCode, Parse};
 use common::*;
 
 #[test]
@@ -14,17 +14,13 @@ fn rejects_what_googlesql_rejects_after_parsing() {
     for (text, message, at) in VALIDATED_MODULES {
         rejects_module(text, message, at);
     }
-    for (text, message, at) in VALIDATED_DATA {
-        rejects_data(text, message, at);
-    }
 }
 
 #[test]
 fn the_parser_accepts_what_only_validation_rejects() {
     // A text that only validation rejects has a tree without ERROR nodes.
     let parses = (VALIDATED.iter().map(|(text, _, _)| (*text, parse(text))))
-        .chain((VALIDATED_MODULES.iter()).map(|(text, _, _)| (*text, parse_module(text))))
-        .chain((VALIDATED_DATA.iter()).map(|(text, _, _)| (*text, parse_data(text))));
+        .chain((VALIDATED_MODULES.iter()).map(|(text, _, _)| (*text, parse_module(text))));
     for (text, parse) in parses {
         let root = parse.syntax();
         assert!(
@@ -51,21 +47,6 @@ fn a_statement_out_of_its_role_has_one_error_that_names_its_place() {
         let diagnostic = only_diagnostic(text, &parse(text));
         assert!(diagnostic.message.contains("module"), "{text}");
     }
-    // The statements of a script in a data script, whose help names the chart scripts.
-    for text in [
-        "FROM t",
-        "DECLARE x DEFAULT 1",
-        "SET x = 1",
-        "CREATE TABLE t (a INT64)",
-    ] {
-        let diagnostic = only_diagnostic(text, &parse_data(text));
-        assert_eq!(diagnostic.code, DiagnosticCode::InvalidStatement, "{text}");
-        let help = diagnostic.help.unwrap_or_default();
-        assert!(help.contains("chart script"), "{text}: {help}");
-    }
-    // A DECLARE after another statement has its role's error alone.
-    let text = "CREATE SCHEMA s; DECLARE x INT64";
-    only_diagnostic(text, &parse_data(text));
 }
 
 #[test]
@@ -81,20 +62,6 @@ fn a_chart_script_takes_its_own_tables_of_files() {
     // A module requires PUBLIC or PRIVATE on external tables.
     let text = "MODULE m; CREATE TEMP EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv'])";
     assert!(!parse_module(text).ok());
-}
-
-#[test]
-fn a_data_script_takes_tables_with_or_without_temp() {
-    for text in [
-        "CREATE TABLE t AS (FROM u)",
-        "CREATE TEMP TABLE t (a INT64) AS FROM u",
-        "CREATE OR REPLACE TABLE t AS FROM u",
-        "CREATE TEMP TABLE FUNCTION f(x INT64) AS FROM u |> LIMIT x",
-        "CREATE TEMPORARY AGGREGATE FUNCTION f(x INT64) AS (SUM(x))",
-        "IMPORT MODULE charts.scales",
-    ] {
-        accepts_data(text);
-    }
 }
 
 #[test]
@@ -190,7 +157,7 @@ fn the_words_of_components_are_names_outside_their_places() {
 #[test]
 fn create_tool_syntax_validation_and_format() {
     use avenger_sql_syntax::ast::{AstNode, CreateComponentStmt};
-    use avenger_sql_syntax::{format, indent, parse_data, parse_module, Role, SyntaxKind};
+    use avenger_sql_syntax::{format, indent, parse_module, Role, SyntaxKind};
 
     let script = "CREATE TOOL annotator(OUT boxes INT64, label STRING NOT AGGREGATE)\n\
                   BEGIN\n\
@@ -214,12 +181,6 @@ fn create_tool_syntax_validation_and_format() {
                   CREATE PRIVATE TOOL helper() BEGIN FROM t; END";
     let parsed_mod = parse_module(module);
     assert!(parsed_mod.ok(), "{:#?}", parsed_mod.diagnostics());
-
-    // Data script tool is an error naming tools.
-    let bad_data = parse_data("CREATE TOOL a() BEGIN FROM t; END");
-    assert!(bad_data.diagnostics().iter().any(|d| d
-        .message
-        .contains("a data script draws no chart, so it defines no tool")));
 
     // Body without a view query is an error naming tools.
     let bad_body = parse("CREATE TOOL a() BEGIN SET x = 1; END");

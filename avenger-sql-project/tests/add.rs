@@ -93,31 +93,28 @@ fn a_table_name_is_an_identifier_that_no_table_has() {
 fn the_statement_is_in_the_style_of_the_formatter() {
     // On one line when it fits, and otherwise with `OPTIONS` on a line of its own.
     let file = DataFile::of("sales.csv").unwrap();
-    let statement = add::statement("sales", &file, "sales.csv", Role::Data);
+    let statement = add::statement("sales", &file, "sales.csv", Role::Script);
     assert_eq!(
         statement,
         "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);"
     );
     let uri = "vega_datasets/seattle-weather-observations.csv";
-    let statement = add::statement("seattle_weather_observations", &file, uri, Role::Data);
+    let statement = add::statement("seattle_weather_observations", &file, uri, Role::Script);
     assert_eq!(
         statement,
         format!("CREATE EXTERNAL TABLE seattle_weather_observations\nOPTIONS (format = 'CSV', uris = ['{uri}']);")
     );
     assert_eq!(
-        avenger_sql_syntax::format::format(&statement, Role::Data),
+        avenger_sql_syntax::format::format(&statement, Role::Script),
         statement
     );
-    assert!(avenger_sql_syntax::parse_data(&statement).ok());
+    assert!(avenger_sql_syntax::parse(&statement).ok());
 
     // A compressed file has its compression, a JSON file the name of its format, and a quote or
     // a backslash of a URI is escaped.
     let file = DataFile::of("log.json.gz").unwrap();
-    let statement = add::statement("log", &file, "it's\\log.json.gz", Role::Data);
-    assert!(
-        avenger_sql_syntax::parse_data(&statement).ok(),
-        "{statement}"
-    );
+    let statement = add::statement("log", &file, "it's\\log.json.gz", Role::Script);
+    assert!(avenger_sql_syntax::parse(&statement).ok(), "{statement}");
     assert!(
         statement.contains("format = 'NEWLINE_DELIMITED_JSON'"),
         "{statement}"

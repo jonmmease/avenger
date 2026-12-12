@@ -23,40 +23,29 @@ pub(crate) use avenger_sql::analysis::{EVENTS, ONE_ROW};
 pub(crate) const EVENTS_DESCRIPTION: &str = "The built-in table of the events of the charts of a script, with a row for each event, which a host appends frame by frame.";
 pub(crate) const ONE_ROW_DESCRIPTION: &str = "The built-in table of one row and no columns, for a query that needs a row and no data. A table of the same name takes its place.";
 
-/// Whether the analysis of a text of `role` reads the statement `stmt` with its options: each
-/// statement of a data script that defines or alters a table, a view, or a schema; of a chart
-/// script its own tables of files, `CREATE EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`,
-/// its temporary functions, and its `DECLARE`s; and of a module its `MODULE`, its functions, and
-/// its constants.
+/// Whether this file role supports options on the statement.
 pub(crate) fn reads_statement(role: Role, stmt: &SyntaxNode) -> bool {
     use SyntaxKind::*;
-    match (role, stmt.kind()) {
-        (
-            Role::Data,
-            CREATE_EXTERNAL_TABLE_STMT
-            | LOAD_DATA_STMT
-            | CREATE_VIEW_STMT
-            | CREATE_TABLE_STMT
-            | CREATE_SCHEMA_STMT
-            | ALTER_TABLE_STMT
-            | ALTER_VIEW_STMT,
-        ) => true,
-        (Role::Data | Role::Script, CREATE_FUNCTION_STMT) => true,
-        (
-            Role::Module,
-            CREATE_EXTERNAL_TABLE_STMT
-            | CREATE_TABLE_STMT
-            | CREATE_SCHEMA_STMT
-            | CREATE_VIEW_STMT
-            | ALTER_TABLE_STMT
-            | ALTER_VIEW_STMT
-            | MODULE_STMT
-            | CREATE_FUNCTION_STMT
-            | CREATE_CONSTANT_STMT,
-        ) => true,
-        (Role::Script, CREATE_EXTERNAL_TABLE_STMT | LOAD_DATA_STMT | DECLARE_STMT) => true,
-        _ => false,
-    }
+    matches!(
+        (role, stmt.kind()),
+        (Role::Script, CREATE_FUNCTION_STMT)
+            | (
+                Role::Module,
+                CREATE_EXTERNAL_TABLE_STMT
+                    | CREATE_TABLE_STMT
+                    | CREATE_SCHEMA_STMT
+                    | CREATE_VIEW_STMT
+                    | ALTER_TABLE_STMT
+                    | ALTER_VIEW_STMT
+                    | MODULE_STMT
+                    | CREATE_FUNCTION_STMT
+                    | CREATE_CONSTANT_STMT,
+            )
+            | (
+                Role::Script,
+                CREATE_EXTERNAL_TABLE_STMT | LOAD_DATA_STMT | DECLARE_STMT
+            )
+    )
 }
 
 /// A list of the options of a statement of a data script: an `OPTIONS (...)` or a `FROM FILES
@@ -369,7 +358,18 @@ impl Document {
         root: &SyntaxNode,
         offset: Offset,
     ) -> Option<(TextRange, String)> {
-        let definitions = self.definitions();
+        let relations;
+        let definitions = match self.module_analysis() {
+            Some(module) => {
+                relations = module
+                    .relations
+                    .iter()
+                    .map(|(_, def)| def.clone())
+                    .collect::<Vec<_>>();
+                relations.as_slice()
+            }
+            None => self.definitions(),
+        };
         let token = root.token_at_offset(offset).max_by_key(|token| {
             matches!(token.kind(), SyntaxKind::WORD | SyntaxKind::QUOTED_IDENT)
         })?;
@@ -494,22 +494,15 @@ impl Document {
 /// The hover of the table of the definition at `index` of `definitions`, or of the table that it
 /// appends to: what defines it, its description, the format and the URIs of the files of its
 /// statements, and its columns.
-pub(crate) fn table_hover(definitions: &[Definition], index: usize, role: Role) -> String {
+pub(crate) fn table_hover(definitions: &[Definition], index: usize, _role: Role) -> String {
     let root = definitions[index].appends().unwrap_or(index);
     let definition = &definitions[root];
-    let temp = match definition.temp && role == Role::Data {
-        true => "TEMP ",
-        false => "",
-    };
     let what = match definition.kind {
         DefinitionKind::ExternalTable { .. } => "EXTERNAL TABLE",
         DefinitionKind::View { .. } => "VIEW",
         _ => "TABLE",
     };
-    let mut markdown = format!(
-        "```googlesql\n{temp}{what} {}\n```",
-        definition.names.join(".")
-    );
+    let mut markdown = format!("```googlesql\n{what} {}\n```", definition.names.join("."));
     describe(&mut markdown, definition.description.as_deref());
     let statements = (definitions.iter().enumerate())
         .filter(|(at, other)| *at == root || other.appends() == Some(root))

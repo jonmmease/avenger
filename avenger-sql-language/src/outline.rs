@@ -66,15 +66,13 @@ impl Document {
     /// outline too, before its query.
     pub fn symbols(&self) -> Vec<Symbol> {
         let mut symbols = Vec::new();
-        for stmt in statements(&self.root()) {
+        for stmt in self.root().children().filter_map(ast::Stmt::cast) {
             let range = stmt.syntax().text_range();
-            // The statements of data scripts, which another text holds only with an error, apart
-            // from a chart script's own tables of files, as its analysis reads them.
+            // Offer symbols for definitions allowed in this role.
             let data = matches!(
                 stmt,
                 ast::Stmt::CreateExternalTableStmt(_)
                     | ast::Stmt::LoadDataStmt(_)
-                    | ast::Stmt::CreateViewStmt(_)
                     | ast::Stmt::CreateSchemaStmt(_)
             );
             if data && !crate::data::reads_statement(self.role, stmt.syntax()) {
@@ -99,8 +97,7 @@ impl Document {
                     let Some(path) = create.name_path() else {
                         continue;
                     };
-                    // A chart script's tables are temporary, and a data script's tell.
-                    let detail = (self.role == Role::Data).then(|| created("TABLE", &create));
+                    let detail = (self.role == Role::Module).then(|| created("TABLE", &create));
                     symbols.push(Symbol {
                         name: path_name(&path),
                         kind: SymbolKind::Table,

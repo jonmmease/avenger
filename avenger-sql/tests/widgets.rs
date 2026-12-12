@@ -1,6 +1,7 @@
 //! Widgets: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox`, aggregates that
 //! build the chart of a widget that writes a selection or sets a variable.
 
+use pass::common::mounted;
 mod pass;
 
 use arrow::{
@@ -57,7 +58,7 @@ async fn chart(query: &str) -> Chart {
 /// The planning error of `query`, which the analysis accepts.
 async fn planning_error(query: &str) -> String {
     let query = with_imports(query);
-    let result = avenger_sql::sql(&pass::session(), &query).await;
+    let result = mounted::sql(&pass::session(), &query).await;
     let result = match result {
         Ok(frame) => frame.into_optimized_plan().map(|_| ()),
         Err(error) => Err(error),
@@ -68,7 +69,7 @@ async fn planning_error(query: &str) -> String {
 /// The error of the run of `query`, which plans.
 async fn run_error(query: &str) -> String {
     let query = with_imports(query);
-    let frame = avenger_sql::sql(&pass::session(), &query).await.unwrap();
+    let frame = mounted::sql(&pass::session(), &query).await.unwrap();
     frame.collect().await.unwrap_err().to_string()
 }
 
@@ -606,14 +607,14 @@ FROM penguins
    ) AS chart";
     let lifted_on_mark = self::chart(lifted_on_mark_sql).await;
     assert_eq!(plot_widgets(&lifted_on_mark), widgets);
-    let lifted_on_mark_printed = avenger_sql::lift(&pass::session(), lifted_on_mark_sql)
+    let lifted_on_mark_printed = mounted::lift(&pass::session(), lifted_on_mark_sql)
         .await
         .unwrap();
     let reprinted = self::chart(&lifted_on_mark_printed.text).await;
     assert_eq!(plot_widgets(&reprinted), widgets);
     // The script that the branch plans holds the widgets as items of its `AGGREGATE`, and builds
     // the same widgets.
-    let lifted = avenger_sql::lift(&pass::session(), LIFTED).await.unwrap();
+    let lifted = mounted::lift(&pass::session(), LIFTED).await.unwrap();
     assert!(
         lifted.text.contains(
             "|> AGGREGATE range_slider(&f, body_mass_g) AS __item_0_0, checkboxes(&f, island) AS \

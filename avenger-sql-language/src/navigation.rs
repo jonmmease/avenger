@@ -3,7 +3,7 @@
 
 use avenger_sql::{
     analysis::{Definition, Model},
-    catalog::{in_catalog, same_table},
+    catalog::same_table,
     data::DefinitionKind,
     project::{table_paths, table_reads},
 };
@@ -340,10 +340,10 @@ impl Document {
         let catalog: Vec<TextRange> = (table_reads(&root).into_iter())
             .map(|read| read.range)
             .collect();
-        let name = self.catalog.catalog_name();
+
         (table_paths(&root).into_iter())
             .map(move |read| {
-                let names = in_catalog(&read.names, name.as_deref()).to_vec();
+                let names = read.names;
                 (names, read.range)
             })
             .filter(move |(names, range)| {

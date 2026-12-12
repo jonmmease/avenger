@@ -3,8 +3,8 @@
 
 mod pass;
 
-use avenger_sql::{analysis::Options, analyze_data, library::Library};
-use avenger_sql_syntax::parse_data;
+use avenger_sql::{analysis::Options, library::Library};
+use avenger_sql_syntax::parse_module;
 
 /// The header and the rows `1`, `2`, and `3` of a column `n`.
 const ONE_TO_THREE: [&str; 4] = ["n", "1", "2", "3"];
@@ -619,11 +619,11 @@ fn the_forms_of_a_pipe_with_recursive_are_errors_where_googlesql_reports_them() 
     }
 }
 
-/// The view `v` of the data script `text`, and the messages of its diagnostics.
+/// The view `v` of the module body `text`, and the messages of its diagnostics.
 fn view(text: &str) -> (Option<datafusion::logical_expr::LogicalPlan>, Vec<String>) {
-    let parse = parse_data(text);
+    let parse = parse_module(&format!("MODULE views; {text}"));
     assert!(parse.ok(), "{:?}", parse.diagnostics());
-    let analysis = analyze_data(
+    let analysis = avenger_sql::analyze_module(
         &parse.syntax(),
         &pass::catalog(),
         &Library::new(),
@@ -632,9 +632,11 @@ fn view(text: &str) -> (Option<datafusion::logical_expr::LogicalPlan>, Vec<Strin
     let errors = (analysis.diagnostics.iter())
         .map(|diagnostic| diagnostic.message.clone())
         .collect();
-    let plan = (analysis.definitions.into_iter()).find_map(|definition| match definition.kind {
-        avenger_sql::data::DefinitionKind::View { plan } => plan,
-        _ => None,
+    let plan = (analysis.relations.into_iter().map(|(_, d)| d)).find_map(|definition| {
+        match definition.kind {
+            avenger_sql::data::DefinitionKind::View { plan } => plan,
+            _ => None,
+        }
     });
     (plan, errors)
 }
@@ -642,9 +644,9 @@ fn view(text: &str) -> (Option<datafusion::logical_expr::LogicalPlan>, Vec<Strin
 #[tokio::test]
 async fn a_recursive_view_reads_its_own_path() {
     // The path of a view in a schema.
-    let (plan, errors) = view("CREATE SCHEMA s;\nCREATE RECURSIVE VIEW s.v AS FROM one |> SELECT 2 AS key |> UNION ALL (FROM s.v |> WHERE key <= 3 |> SELECT key + 1)");
+    let (plan, errors) = view("CREATE PUBLIC SCHEMA s;\nCREATE PUBLIC RECURSIVE VIEW s.v AS FROM one |> SELECT 2 AS key |> UNION ALL (FROM s.v |> WHERE key <= 3 |> SELECT key + 1)");
     assert!(plan.is_some() && errors.is_empty(), "{errors:?}");
-    let text = "CREATE RECURSIVE VIEW v AS FROM one |> SELECT 2 AS key |> UNION ALL (FROM v |> WHERE key <= 3 |> SELECT key + 1)";
+    let text = "CREATE PUBLIC RECURSIVE VIEW v AS FROM one |> SELECT 2 AS key |> UNION ALL (FROM v |> WHERE key <= 3 |> SELECT key + 1)";
     let (plan, errors) = view(text);
     assert!(errors.is_empty(), "{errors:?}");
     let batches = pass::session()
@@ -660,11 +662,11 @@ async fn a_recursive_view_reads_its_own_path() {
     assert_eq!(sorted(text.lines()), ["2", "3", "4", "key"]);
     // A recursive view that doesn't read its path is a view, and the rule of the form holds.
     assert!(
-        view("CREATE RECURSIVE VIEW v AS FROM one |> SELECT 2 AS key")
+        view("CREATE PUBLIC RECURSIVE VIEW v AS FROM one |> SELECT 2 AS key")
             .1
             .is_empty()
     );
-    let (_, errors) = view("CREATE RECURSIVE VIEW v AS FROM one |> SELECT 2 AS key |> UNION ALL (FROM v) |> WHERE key > 2");
+    let (_, errors) = view("CREATE PUBLIC RECURSIVE VIEW v AS FROM one |> SELECT 2 AS key |> UNION ALL (FROM v) |> WHERE key > 2");
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
         errors[0].starts_with("Recursive query does not have the form"),

@@ -5,13 +5,13 @@
 //! defines, `TEMP` or not, plans a scan of a [`ScriptTable`] of its definition, which a loader
 //! replaces with the table that it registers. A read of a table that a later statement defines
 //! is an error, and a read of any other table goes to the catalog, as in a script. The table of
-//! an external table or a `LOAD DATA` comes from [`Catalog::files`].
+//! an external table or a `LOAD DATA` comes from [`crate::catalog::Catalog::files`].
 
 use std::sync::Arc;
 
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt, Scope as CreateScope},
-    SyntaxKind, SyntaxNode, TextRange,
+    SyntaxKind, TextRange,
 };
 use datafusion::{
     arrow::datatypes::{Field, SchemaRef},
@@ -20,15 +20,15 @@ use datafusion::{
 
 use super::{
     rows::{self, Rows},
-    Diagnostic, DiagnosticCode, Options, Pass,
+    Diagnostic, DiagnosticCode, Pass,
 };
 use crate::{
-    catalog::{same_path, Catalog, ColumnOptions, Table, INFORMATION_SCHEMA},
+    catalog::{same_path, ColumnOptions, Table, INFORMATION_SCHEMA},
     data::{
-        column_list, column_syntax, description, file_options, ColumnDef, DataAnalysis, Definition,
+        column_list, column_syntax, description, file_options, ColumnDef, Definition,
         DefinitionKind, FileStatement, Files, LoadMode, ScriptTable,
     },
-    library::{form::coercion, Library, Ty},
+    library::{form::coercion, Ty},
     types,
 };
 
@@ -46,43 +46,7 @@ pub(super) struct DataTable {
     pub read: bool,
 }
 
-/// Analyzes the data script `root`, a [`avenger_sql_syntax::SyntaxKind::SCRIPT`] node that
-/// [`avenger_sql_syntax::parse_data`] reads: each table, view and schema that it defines, the
-/// plans of the queries of its views and tables, and the reads that leave it. The tables outside
-/// the script, and the tables of its files, come from `catalog`, and its functions from
-/// `library`.
-pub fn analyze_data(
-    root: &SyntaxNode,
-    catalog: &dyn Catalog,
-    library: &Library,
-    options: &Options,
-) -> DataAnalysis {
-    let mut pass = Pass::new(root, catalog, library, options);
-    let mut script = DataScript::default();
-    match ast::Script::cast(root.clone()) {
-        Some(root) => {
-            let statements: Vec<ast::Stmt> = root.stmts().collect();
-            script = DataScript::new(&statements);
-            for (index, statement) in statements.iter().enumerate() {
-                script.later(&mut pass, index);
-                script.statement(&mut pass, statement);
-            }
-        }
-        None => pass.error(
-            root.text_range(),
-            "A data script is a script of statements, not a module",
-        ),
-    }
-    DataAnalysis {
-        definitions: script.definitions,
-        reads: pass.reads,
-        model: pass.model,
-        diagnostics: pass.diagnostics,
-    }
-}
-
-/// The name that a statement of a data script defines, as its syntax writes it, which the
-/// dependency graph of a project's data scripts reads without analyzing them.
+/// The path of a definition in a script or module.
 #[derive(Clone, Debug)]
 pub(crate) struct StatementTarget {
     pub names: Vec<String>,
@@ -189,15 +153,6 @@ pub(crate) struct ScriptTarget {
     /// Whether a later statement of the script defines the name again, which replaces the
     /// statement's definition.
     pub replaced: bool,
-}
-
-impl ScriptTarget {
-    /// Whether the statement defines its name for the other scripts of a project: it defines
-    /// the name without `TEMP`, and no later statement replaces it, as
-    /// [`DataAnalysis::exported`] gives the definitions of an analysis.
-    pub fn exported(&self) -> bool {
-        self.defines && !self.target.temp && !self.replaced
-    }
 }
 
 /// What each of the statements `statements` of a data script defines, in the order of the text,

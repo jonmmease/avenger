@@ -53,70 +53,6 @@ pub struct References {
     pub modules: Vec<Reference>,
 }
 
-impl References {
-    /// The references, with each path of a table in the project's catalog `catalog` as
-    /// [`in_catalog`] gives it.
-    pub fn in_catalog(mut self, catalog: Option<&str>) -> References {
-        for table in &mut self.tables {
-            table.names = in_catalog(&table.names, catalog).to_vec();
-        }
-        self
-    }
-
-    /// The references, with the tables that the texts of `modules`, the modules of the script's
-    /// imports as [`imported_modules`] finds them, and any standard library modules that the
-    /// script or its modules import, name: a function, component, or tool of a module reads them
-    /// in the script's session, as a component reads `avenger.events`. The range of such a
-    /// reference is in the text of its module.
-    pub fn with_module_tables(mut self, modules: &[(Vec<String>, String)]) -> References {
-        let mut seen: Vec<Vec<String>> = Vec::new();
-        let mut pending: Vec<Vec<String>> = (self.modules.iter())
-            .filter(|reference| crate::library::standard::is_standard(&reference.names))
-            .map(|reference| reference.names.clone())
-            .collect();
-        for (_, text) in modules {
-            let parse = avenger_sql_syntax::parse_module(text);
-            let refs = references(&parse.syntax());
-            self.tables.extend(refs.tables);
-            pending.extend(
-                refs.modules
-                    .into_iter()
-                    .filter(|reference| crate::library::standard::is_standard(&reference.names))
-                    .map(|reference| reference.names),
-            );
-        }
-        while let Some(names) = pending.pop() {
-            if seen.iter().any(|path| same_path(path, &names)) {
-                continue;
-            }
-            let Some(text) = crate::library::standard::text(&names) else {
-                continue;
-            };
-            seen.push(names);
-            let parse = avenger_sql_syntax::parse_module(&text);
-            let refs = references(&parse.syntax());
-            self.tables.extend(refs.tables);
-            pending.extend(
-                refs.modules
-                    .into_iter()
-                    .filter(|reference| crate::library::standard::is_standard(&reference.names))
-                    .map(|reference| reference.names),
-            );
-        }
-        self
-    }
-}
-
-/// The path `names` of a table without the project's catalog `catalog`: a path of three names
-/// whose first name is `catalog`, without regard to case, is the path of its other two names.
-/// Any other path, and any path without a catalog, is itself.
-pub fn in_catalog<'a>(names: &'a [String], catalog: Option<&str>) -> &'a [String] {
-    match (names, catalog) {
-        ([first, rest @ ..], Some(catalog)) if rest.len() == 2 && same_name(first, catalog) => rest,
-        _ => names,
-    }
-}
-
 /// The tables and modules that the tree `root` names. When `root` is a script, a read of a table
 /// that an earlier statement defines reads that statement's table, and is not a reference.
 pub fn references(root: &SyntaxNode) -> References {
@@ -290,14 +226,6 @@ pub trait Catalog {
         None
     }
 
-    /// The name of the project's catalog, which a path of three names takes as its first name,
-    /// or `None` when the catalog is not a project's.
-    fn catalog_name(&self) -> Option<String> {
-        None
-    }
-
-    /// The tables of the schema [`INFORMATION_SCHEMA`], which only a query of the command line
-    /// of `avenger query` reads. Every other catalog has none.
     /// Only the ad hoc query catalog accepts a full path without an import.
     fn allows_qualified_reads(&self) -> bool {
         false

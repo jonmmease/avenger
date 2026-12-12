@@ -7,13 +7,14 @@
 //! reports a [`Diagnostic`] at its text, and the operators after it see the columns that its
 //! syntax gives, without types and without a plan, so the model still holds their names.
 //!
-//! [`analyze`] runs the pass over the queries of a script, and [`analyze_data`] over the
-//! statements of a data script. The tables of a script come from a [`Catalog`], which
+//! [`analyze`] runs the pass over a script. Its tables come from a [`Catalog`], which
 //! [`crate::catalog::references`] tells what to load.
 
 mod build;
 mod component;
 mod data;
+#[cfg(test)]
+mod ddl;
 mod event_outcomes;
 mod events;
 mod expr;
@@ -48,8 +49,7 @@ use datafusion::{
     logical_expr::{Expr, LogicalPlan},
 };
 
-pub use data::analyze_data;
-pub(crate) use data::{script_targets, StatementTarget};
+pub(crate) use data::StatementTarget;
 pub use event_outcomes::{EventCause, EventCauseClass, EventFront, EventOutcome, EventRead};
 pub use events::{EventFacet, EventMark};
 pub use held::{

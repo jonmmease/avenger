@@ -404,7 +404,7 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
     },
     unsupported(
         "bigtable_options",
-        "a data script reads files, not Bigtable",
+        "Avenger reads files, not Bigtable",
     ),
     unsupported(
         "column_name_character_map",
@@ -441,7 +441,7 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
         "DataFusion's readers read every column of a file",
         &[OptionValue::Bool(false)],
     ),
-    unsupported("json_extension", "a data script reads no GeoJSON files"),
+    unsupported("json_extension", "Avenger reads no GeoJSON files"),
     accepting(
         "max_bad_records",
         "DataFusion's readers stop at a bad record",
@@ -449,21 +449,21 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
     ),
     unsupported(
         "max_staleness",
-        "a data script caches no metadata of its files",
+        "Avenger caches no metadata of its files",
     ),
     unsupported(
         "metadata_cache_mode",
-        "a data script caches no metadata of its files",
+        "Avenger caches no metadata of its files",
     ),
     unsupported("null_markers", "a table takes one null_marker"),
-    unsupported("object_metadata", "a data script makes no object tables"),
+    unsupported("object_metadata", "Avenger makes no object tables"),
     unsupported(
         "preserve_ascii_control_characters",
         "DataFusion's CSV reader keeps the characters of its fields",
     ),
     unsupported(
         "projection_fields",
-        "a data script reads no Datastore exports",
+        "Avenger reads no Datastore exports",
     ),
     unsupported(
         "reference_file_schema_uri",
@@ -474,7 +474,7 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
         "a query can read every partition of a table",
         &[OptionValue::Bool(false)],
     ),
-    unsupported("sheet_range", "a data script reads no Google Sheets"),
+    unsupported("sheet_range", "Avenger reads no Google Sheets"),
     unsupported(
         "source_column_match",
         "a column list names the columns of a file by their position",
@@ -492,8 +492,8 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
         "a project loads its tables again from their files",
     ),
     table_unsupported("friendly_name", "a table's name is the one that it has"),
-    table_unsupported("labels", "a data script keeps no labels of tables"),
-    table_unsupported("tags", "a data script keeps no tags of tables"),
+    table_unsupported("labels", "Avenger keeps no labels of tables"),
+    table_unsupported("tags", "Avenger keeps no tags of tables"),
     table_unsupported("kms_key_name", "a data script encrypts no tables"),
     table_unsupported(
         "partition_expiration_days",
@@ -1542,7 +1542,7 @@ fn check_uri(reader: &mut Reader, uri: &str, range: TextRange) {
     if uri_kind(uri) == UriKind::Url {
         reader.error(
             range,
-            "A data script reads local files, so a URI is a path or a file: URL, and not a URL of another scheme",
+            "Avenger reads local files, so a URI is a path or a file: URL, and not a URL of another scheme",
         );
     }
 }

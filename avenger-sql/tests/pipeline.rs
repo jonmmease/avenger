@@ -1,6 +1,7 @@
 //! The pipeline of `avenger_sql::sql`: a script over the tables of a session, and its errors as a
 //! `ScriptError` of diagnostics with ranges.
 
+use common::mounted;
 mod common;
 
 use avenger_sql::ScriptError;
@@ -10,7 +11,8 @@ use datafusion::common::DataFusionError;
 /// The diagnostics of `text`, each as its message and the text at its range.
 async fn errors(text: &str) -> Vec<(String, String)> {
     let ctx = session();
-    let error = match avenger_sql::sql(&ctx, text).await {
+    let text = format!("IMPORT MODULE fixture.*;\n{text}");
+    let error = match mounted::sql(&ctx, &text).await {
         Ok(_) => panic!("`{text}` plans"),
         Err(error) => error,
     };
@@ -29,7 +31,7 @@ async fn errors(text: &str) -> Vec<(String, String)> {
 /// The number of rows of the result of `text`.
 async fn count(text: &str) -> usize {
     let ctx = session();
-    let batches = avenger_sql::sql(&ctx, text)
+    let batches = mounted::sql(&ctx, text)
         .await
         .unwrap()
         .collect()
@@ -39,7 +41,10 @@ async fn count(text: &str) -> usize {
 }
 
 #[tokio::test]
-async fn a_query_reads_the_tables_of_the_session() {
+async fn a_query_reads_only_imported_host_tables() {
+    let ctx = session();
+    assert!(avenger_sql::sql(&ctx, "FROM penguins").await.is_err());
+    assert!(avenger_sql::lift(&ctx, "FROM penguins").await.is_err());
     assert_eq!(
         count("FROM penguins |> AGGREGATE COUNT(*) AS n GROUP BY species").await,
         3
@@ -98,17 +103,17 @@ async fn a_syntax_error_comes_before_the_analysis() {
     assert_eq!(found.len(), 1, "{found:?}");
     // The message gives the line and column of each diagnostic.
     let ctx = session();
-    let message = match avenger_sql::sql(&ctx, "FROM penguins\n|> WHERE nope").await {
+    let message = match mounted::sql(&ctx, "FROM penguins\n|> WHERE nope").await {
         Ok(_) => panic!("the query plans"),
         Err(error) => error.to_string(),
     };
-    assert!(message.contains("[at 2:10]"), "{message}");
+    assert!(message.contains("[at 3:10]"), "{message}");
     // The column counts characters, not bytes.
-    let message = match avenger_sql::sql(&ctx, "FROM penguins |> WHERE 'é' = nope").await {
+    let message = match mounted::sql(&ctx, "FROM penguins |> WHERE 'é' = nope").await {
         Ok(_) => panic!("the query plans"),
         Err(error) => error.to_string(),
     };
-    assert!(message.contains("[at 1:30]"), "{message}");
+    assert!(message.contains("[at 2:30]"), "{message}");
 }
 
 #[tokio::test]
@@ -116,7 +121,7 @@ async fn an_ordered_aggregate_reads_a_string_column_of_any_layout() {
     // The session maps strings to views, and the column of the table is `Utf8`: the argument
     // stays the column, which the `ORDER BY` of the call names.
     let ctx = session();
-    let batches = avenger_sql::sql(
+    let batches = mounted::sql(
         &ctx,
         "FROM penguins |> AGGREGATE STRING_AGG(DISTINCT island, ',' ORDER BY island) AS islands",
     )
@@ -144,10 +149,10 @@ async fn a_script_imports_the_modules_that_its_host_gives() {
     }
     };
     let ctx = session();
-    let batches = avenger_sql::sql_with_modules(
+    let batches = avenger_sql::sql_with_sources(
         &ctx,
-        "IMPORT MODULE util; FROM penguins |> WHERE util.heavy(body_mass_g) |> AGGREGATE COUNT(*) AS n",
-        &modules,
+        "IMPORT MODULE fixture.*; IMPORT MODULE util; FROM penguins |> WHERE util.heavy(body_mass_g) |> AGGREGATE COUNT(*) AS n",
+        &modules,&[mounted::fixture(&ctx).await.unwrap()],
     )
     .await
     .unwrap()

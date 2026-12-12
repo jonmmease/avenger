@@ -5,15 +5,14 @@ use std::sync::{Arc, OnceLock};
 
 use avenger_sql::{
     analysis::Options,
-    analyze_data,
     catalog::{Catalog, MemoryCatalog, TableDefinition},
     data::{
-        file_option, file_reads, uri_kind, DataAnalysis, DefinitionKind, FileRead, Format,
-        LoadMode, OptionPlace, Partitions, ScriptTable, UriKind, FILE_OPTIONS, UNSUPPORTED_OPTIONS,
+        file_option, file_reads, uri_kind, DefinitionKind, FileRead, Format, LoadMode, OptionPlace,
+        Partitions, ScriptTable, UriKind, FILE_OPTIONS, UNSUPPORTED_OPTIONS,
     },
     library::Library,
 };
-use avenger_sql_syntax::{parse_data, TextRange};
+use avenger_sql_syntax::{parse, TextRange};
 use datafusion::{
     arrow::datatypes::{DataType, Field, Schema, SchemaRef},
     common::tree_node::{TreeNode, TreeNodeRecursion},
@@ -36,7 +35,7 @@ fn sales() -> SchemaRef {
 }
 
 fn reads(text: &str) -> Vec<FileRead> {
-    file_reads(&parse_data(text).syntax())
+    file_reads(&parse(text).syntax())
 }
 
 /// `catalog`, with a table of the schema of [`sales`] for each file read of `text`.
@@ -47,21 +46,28 @@ fn with_files(text: &str, catalog: MemoryCatalog) -> MemoryCatalog {
 }
 
 /// The analysis of the data script `text` with `catalog`, which has no syntax errors.
-fn analyze_with(text: &str, catalog: &MemoryCatalog) -> DataAnalysis {
-    let parse = parse_data(text);
-    assert!(parse.ok(), "{:?}", parse.diagnostics());
-    analyze_data(&parse.syntax(), catalog, library(), &Options::default())
+fn analyze_with(text: &str, catalog: &MemoryCatalog) -> super::Analysis {
+    let parse = parse(text);
+    // These statement fixtures also cover DDL that the file role rejects.
+    assert!(
+        !parse
+            .syntax()
+            .descendants()
+            .any(|n| n.kind() == avenger_sql_syntax::SyntaxKind::ERROR),
+        "{text}"
+    );
+    super::statements(&parse.syntax(), catalog, library(), &Options::default())
 }
 
 /// The analysis of `text` with the table `t` of [`sales`], and a table of [`sales`] for each of
 /// its file reads.
-fn analyze(text: &str) -> DataAnalysis {
+fn analyze(text: &str) -> super::Analysis {
     let catalog = MemoryCatalog::new().with_schema(&["t"], sales());
     analyze_with(text, &with_files(text, catalog))
 }
 
 /// The errors of `analysis`, each as the text at its range and its message.
-fn errors<'a>(text: &'a str, analysis: &DataAnalysis) -> Vec<(&'a str, String)> {
+fn errors<'a>(text: &'a str, analysis: &super::Analysis) -> Vec<(&'a str, String)> {
     (analysis.diagnostics.iter())
         .map(|diagnostic| (&text[diagnostic.range], diagnostic.message.clone()))
         .collect()
@@ -74,7 +80,7 @@ fn error(text: &str) -> (&str, String) {
     found.into_iter().next().unwrap()
 }
 
-fn assert_ok(analysis: &DataAnalysis) {
+fn assert_ok(analysis: &super::Analysis) {
     assert!(
         analysis.diagnostics.is_empty(),
         "{:?}",
@@ -266,7 +272,7 @@ CREATE TABLE big (region STRING, total FLOAT64) AS (FROM totals |> WHERE total >
 CREATE SCHEMA finance OPTIONS (description = 'The books')";
     let analysis = analyze(text);
     assert_ok(&analysis);
-    let definitions = &analysis.definitions;
+    let definitions = &analysis.file_tables;
     let paths: Vec<String> = definitions.iter().map(|d| d.names.join(".")).collect();
     assert_eq!(paths, ["sales", "totals", "big", "finance"]);
 
@@ -307,7 +313,7 @@ CREATE SCHEMA finance OPTIONS (description = 'The books')";
 
     // The reads stay in the script.
     assert!(analysis.reads.is_empty());
-    assert_eq!(analysis.exported().count(), 4);
+    assert_eq!(super::latest(&analysis).count(), 4);
 }
 
 #[test]
@@ -320,15 +326,15 @@ CREATE VIEW west AS (FROM sales |> WHERE region = 'west')";
         files: Some(_),
         mode: LoadMode::Overwrite,
         appends: None,
-    } = &analysis.definitions[0].kind
+    } = &analysis.file_tables[0].kind
     else {
-        panic!("{:?}", analysis.definitions[0].kind);
+        panic!("{:?}", analysis.file_tables[0].kind);
     };
-    let DefinitionKind::View { plan: Some(plan) } = &analysis.definitions[1].kind else {
-        panic!("{:?}", analysis.definitions[1].kind);
+    let DefinitionKind::View { plan: Some(plan) } = &analysis.file_tables[1].kind else {
+        panic!("{:?}", analysis.file_tables[1].kind);
     };
     assert_eq!(placeholders(plan), [("sales".to_string(), 0)]);
-    assert_eq!(analysis.definitions[1].schema, Some(sales()));
+    assert_eq!(analysis.file_tables[1].schema, Some(sales()));
 }
 
 #[test]
@@ -341,12 +347,12 @@ LOAD DATA INTO copy FROM FILES (format = 'CSV', uris = ['more.csv']);
 CREATE VIEW both AS (FROM sales JOIN copy USING (region, month, amount))";
     let analysis = analyze(text);
     assert_ok(&analysis);
-    let appends: Vec<Option<usize>> = (analysis.definitions.iter())
+    let appends: Vec<Option<usize>> = (analysis.file_tables.iter())
         .map(|definition| definition.appends())
         .collect();
     assert_eq!(appends, [None, None, Some(0), None, Some(3), None]);
     // A read sees the rows of the loads before it.
-    let plan = |index: usize| match &analysis.definitions[index].kind {
+    let plan = |index: usize| match &analysis.file_tables[index].kind {
         DefinitionKind::View { plan: Some(plan) }
         | DefinitionKind::TableAs { plan: Some(plan) } => plan.clone(),
         kind => panic!("{kind:?}"),
@@ -357,7 +363,7 @@ CREATE VIEW both AS (FROM sales JOIN copy USING (region, month, amount))";
         placeholders(&plan(5)),
         [("sales".to_string(), 2), ("copy".to_string(), 4)]
     );
-    let exported: Vec<String> = (analysis.exported())
+    let exported: Vec<String> = (super::latest(&analysis))
         .map(|definition| definition.names.join("."))
         .collect();
     assert_eq!(exported, ["sales", "first", "copy", "both"]);
@@ -462,7 +468,7 @@ LOAD DATA INTO sales OPTIONS (description = 'More') FROM FILES (format = 'CSV', 
         )]
     );
     assert_eq!(
-        analysis.definitions[1].description.as_deref(),
+        analysis.file_tables[1].description.as_deref(),
         Some("Sales")
     );
 }
@@ -486,13 +492,13 @@ CREATE TEMP VIEW recent AS (FROM raw_events |> WHERE month > 6);
 CREATE TABLE events AS (FROM recent JOIN raw_sales USING (region, month, amount))";
     let analysis = analyze(text);
     assert_ok(&analysis);
-    let temp: Vec<bool> = analysis.definitions.iter().map(|d| d.temp).collect();
+    let temp: Vec<bool> = analysis.file_tables.iter().map(|d| d.temp).collect();
     assert_eq!(temp, [true, true, true, false]);
-    let exported: Vec<String> = (analysis.exported())
+    let exported: Vec<String> = (super::latest(&analysis))
         .map(|definition| definition.names.join("."))
         .collect();
     assert_eq!(exported, ["events"]);
-    let DefinitionKind::TableAs { plan: Some(plan) } = &analysis.definitions[3].kind else {
+    let DefinitionKind::TableAs { plan: Some(plan) } = &analysis.file_tables[3].kind else {
         panic!();
     };
     assert_eq!(
@@ -508,7 +514,7 @@ CREATE EXTERNAL TABLE vega_datasets.cars OPTIONS (format = 'JSON', uris = ['cars
 CREATE VIEW vega_datasets.heavy AS (FROM vega_datasets.cars |> WHERE amount > 3000)";
     let analysis = analyze(text);
     assert_ok(&analysis);
-    let DefinitionKind::View { plan: Some(plan) } = &analysis.definitions[2].kind else {
+    let DefinitionKind::View { plan: Some(plan) } = &analysis.file_tables[2].kind else {
         panic!();
     };
     assert_eq!(placeholders(plan), [("vega_datasets.cars".to_string(), 1)]);
@@ -594,7 +600,7 @@ CREATE VIEW w AS (FROM missing)";
         ]
     );
     // A view whose query has an error has no plan, and its reads add no errors.
-    let DefinitionKind::View { plan } = &analysis.definitions[1].kind else {
+    let DefinitionKind::View { plan } = &analysis.file_tables[1].kind else {
         panic!();
     };
     assert!(plan.is_none());
@@ -625,8 +631,8 @@ CREATE VIEW IF NOT EXISTS v AS (FROM t |> SELECT region)";
     let catalog = MemoryCatalog::new().with_schema(&["t"], sales());
     let analysis = analyze_with(text, &catalog);
     assert_ok(&analysis);
-    assert_eq!(analysis.definitions.len(), 2);
-    let exported: Vec<_> = analysis.exported().collect();
+    assert_eq!(analysis.file_tables.len(), 2);
+    let exported: Vec<_> = super::latest(&analysis).collect();
     assert_eq!(exported.len(), 1);
     assert_eq!(exported[0].schema.as_ref().unwrap().fields().len(), 1);
     assert_eq!(
@@ -664,7 +670,7 @@ fn options_are_checked_against_the_table_of_options() {
         (
             "CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['a.csv'], max_staleness = INTERVAL 4 HOUR)",
             "max_staleness",
-            "avenger-sql doesn't support BigQuery's option max_staleness: a data script caches no metadata of its files",
+            "avenger-sql doesn't support BigQuery's option max_staleness: Avenger caches no metadata of its files",
         ),
         (
             "CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['a.csv'], encoding = 'ISO_8859_1')",
@@ -739,7 +745,7 @@ fn options_are_checked_against_the_table_of_options() {
         (
             "CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['s3://bucket/a.csv'])",
             "'s3://bucket/a.csv'",
-            "A data script reads local files, so a URI is a path or a file: URL, and not a URL of another scheme",
+            "Avenger reads local files, so a URI is a path or a file: URL, and not a URL of another scheme",
         ),
         (
             "CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['a.csv'], null_marker = 'NA')",
@@ -824,7 +830,7 @@ fn options_are_checked_against_the_table_of_options() {
         (
             "CREATE SCHEMA s OPTIONS (labels = [])",
             "labels",
-            "avenger-sql doesn't support BigQuery's option labels: a data script keeps no labels of tables",
+            "avenger-sql doesn't support BigQuery's option labels: Avenger keeps no labels of tables",
         ),
     ];
     for (text, at, message) in cases {
@@ -969,7 +975,7 @@ fn the_catalog_gives_the_tables_of_files() {
             "The catalog of this analysis reads no files, so the files have no schema".to_string()
         )]
     );
-    assert_eq!(analysis.definitions[0].schema, None);
+    assert_eq!(analysis.file_tables[0].schema, None);
 
     // The error of reading the files.
     let files = reads(text).remove(0).files;
@@ -1018,7 +1024,7 @@ CREATE VIEW v AS (FROM sales |> SELECT k(amount) AS k, units.twice(month) AS m)"
     );
     let analysis = analyze_with(text, &catalog);
     assert_ok(&analysis);
-    let schema = analysis.definitions[1].schema.as_ref().unwrap();
+    let schema = analysis.file_tables[1].schema.as_ref().unwrap();
     assert_eq!(schema.field(0).data_type(), &DataType::Float64);
     assert_eq!(schema.field(1).data_type(), &DataType::Int64);
 }
@@ -1092,10 +1098,10 @@ fn a_statement_with_syntax_errors_defines_its_table() {
     let text = "CREATE EXTERNAL TABLE e (a INT64);
 LOAD DATA OVERWRITE l (b INT64);
 CREATE VIEW v AS (FROM e JOIN l ON a = b)";
-    let parse = parse_data(text);
+    let parse = parse(text);
     assert!(!parse.ok());
     assert!(file_reads(&parse.syntax()).is_empty());
-    let analysis = analyze_data(
+    let analysis = super::statements(
         &parse.syntax(),
         &MemoryCatalog::new(),
         library(),
@@ -1103,14 +1109,14 @@ CREATE VIEW v AS (FROM e JOIN l ON a = b)";
     );
     assert_ok(&analysis);
     let paths: Vec<String> = analysis
-        .definitions
+        .file_tables
         .iter()
         .map(|d| d.names.join("."))
         .collect();
     assert_eq!(paths, ["e", "l", "v"]);
     assert!(analysis.reads.is_empty());
     assert!(analysis
-        .definitions
+        .file_tables
         .iter()
         .all(|definition| definition.schema.is_none()));
 }
@@ -1149,8 +1155,8 @@ CREATE VIEW v AS (FROM m.recent(5))";
         reads,
         [("m", names("sales")), ("m.recent(5)", names("sales"))]
     );
-    let DefinitionKind::View { plan: Some(plan) } = &analysis.definitions[1].kind else {
-        panic!("{:?}", analysis.definitions[1].kind);
+    let DefinitionKind::View { plan: Some(plan) } = &analysis.file_tables[1].kind else {
+        panic!("{:?}", analysis.file_tables[1].kind);
     };
     assert_eq!(placeholders(plan), []);
 }
@@ -1178,7 +1184,7 @@ CREATE VIEW v AS (FROM m.everything())";
 fn column_descriptions(text: &str, index: usize) -> Vec<(String, String)> {
     let analysis = analyze(text);
     assert_ok(&analysis);
-    (analysis.definitions[index].columns.iter())
+    (analysis.file_tables[index].columns.iter())
         .filter_map(|column| Some((column.name.clone(), column.description.clone()?)))
         .collect()
 }
@@ -1252,7 +1258,7 @@ ALTER TABLE w ALTER COLUMN a SET OPTIONS (description = NULL)";
 fn channel_options(text: &str, index: usize) -> Vec<(String, Vec<&'static str>)> {
     let analysis = analyze(text);
     assert_ok(&analysis);
-    (analysis.definitions[index].columns.iter())
+    (analysis.file_tables[index].columns.iter())
         .map(|column| {
             let title = column.title.as_ref().map(|_| "title");
             let names = title

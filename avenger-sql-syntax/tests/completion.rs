@@ -172,11 +172,10 @@ fn completion_offers_the_statements_of_the_role_of_the_text() {
     let has = |role: Role, text: &str, word: &str| {
         let text = match role {
             Role::Module => format!("MODULE m; {text}"),
-            Role::Script | Role::Data => text.to_string(),
+            Role::Script => text.to_string(),
         };
         words_of(&text, role).iter().any(|w| w == word)
     };
-    assert!(!has(Role::Data, "CREATE TEMP ", "SCHEMA"));
     for word in ["EXTERNAL TABLE", "VIEW", "TABLE"] {
         assert!(has(Role::Script, "CREATE ", word), "{word}");
     }
@@ -186,8 +185,8 @@ fn completion_offers_the_statements_of_the_role_of_the_text() {
     assert!(has(Role::Module, "CREATE ", "PUBLIC"));
     // `LOAD DATA` starts a statement of a data script or a chart script, and `DATA` follows
     // `LOAD` there.
-    assert!(at_end_of("", Role::Data).contains(&Expected::Statement));
-    for role in [Role::Data, Role::Script] {
+    {
+        let role = Role::Script;
         assert!(has(role, "", "LOAD DATA"), "{role:?}");
         assert!(
             has(role, "CREATE FUNCTION f() AS (1); ", "LOAD DATA"),
@@ -195,13 +194,13 @@ fn completion_offers_the_statements_of_the_role_of_the_text() {
         );
         assert!(has(role, "LOAD ", "DATA"), "{role:?}");
     }
-    assert!(has(Role::Data, "CREATE SCHEMA s; ", "LOAD DATA"));
     assert!(!has(Role::Module, "", "LOAD DATA"));
     assert!(!has(Role::Module, "LOAD ", "DATA"));
     // The clauses of the statements of files, in both roles.
-    for role in [Role::Data, Role::Script] {
+    {
+        let role = Role::Script;
         assert!(has(role, "LOAD DATA ", "OVERWRITE"), "{role:?}");
-        assert!(has(role, "LOAD DATA INTO ", "TEMP TABLE"), "{role:?}");
+        assert!(!has(role, "LOAD DATA INTO ", "TEMP TABLE"), "{role:?}");
         assert!(has(role, "LOAD DATA INTO t ", "FROM FILES"), "{role:?}");
         assert!(has(role, "CREATE EXTERNAL TABLE t ", "OPTIONS"), "{role:?}");
     }

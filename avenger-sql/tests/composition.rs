@@ -2,6 +2,7 @@
 //! `facet_column`, and `facet_wrap` over a column of charts, and the scalar compositions `layer`,
 //! `hconcat`, and `vconcat` over the charts of a row.
 
+use common::mounted;
 mod common;
 
 use avenger_chart::{proto, Chart};
@@ -30,7 +31,7 @@ async fn chart(query: &str) -> Chart {
 async fn error(query: &str) -> String {
     let ctx = session();
     let result = async {
-        let frame = avenger_sql::sql(&ctx, query).await?;
+        let frame = mounted::sql(&ctx, query).await?;
         frame.collect().await
     }
     .await;

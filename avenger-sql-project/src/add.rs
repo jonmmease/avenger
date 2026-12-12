@@ -14,10 +14,7 @@ use std::collections::BTreeSet;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
-use avenger_sql::{
-    data::{file_option, Compression, Format},
-    project::Graph,
-};
+use avenger_sql::data::{file_option, Compression, Format};
 use avenger_sql_syntax::{ast, ast::AstNode, Role, SyntaxKind};
 
 use crate::project::ProjectFiles;
@@ -279,19 +276,6 @@ pub fn append(text: &str, statements: &[String]) -> String {
         "" => format!("{statements}\n"),
         text => format!("{text}\n\n{statements}\n"),
     }
-}
-
-/// The names of the tables, views, and schemas of one name that the data scripts of `graph`
-/// define, in lowercase, which the table of an added file does not take.
-pub fn table_names(graph: &Graph) -> BTreeSet<String> {
-    (graph.paths())
-        .filter_map(|path| graph.names(path))
-        .flat_map(|names| &names.definitions)
-        .filter_map(|name| match name.names.as_slice() {
-            [name] => Some(name.to_ascii_lowercase()),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The data files of an add before their copies: the script that takes their statements, and

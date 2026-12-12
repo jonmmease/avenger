@@ -1,28 +1,8 @@
-//! Data scripts: the scripts of a project that register its tables with GoogleSQL's DDL.
+//! File options, definitions and providers for scripts and modules.
 //!
-//! A data script, which [`avenger_sql_syntax::parse_data`] reads, holds `CREATE EXTERNAL TABLE`,
-//! which declares a table over files, `LOAD DATA`, which loads files into a table once, `CREATE
-//! VIEW`, `CREATE TABLE ... AS`, and `CREATE SCHEMA`, with `CREATE FUNCTION` and `IMPORT
-//! MODULE` for its own statements. `TEMP` on a table keeps it inside its script. A chart script
-//! holds `CREATE EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE` too, for its own tables of
-//! files, which [`crate::analyze`] analyzes with the same code.
-//!
-//! [`FILE_OPTIONS`] is the table of the options of files, which the checks read, and
-//! [`UNSUPPORTED_OPTIONS`] the options of BigQuery that a data script rejects. The options of a
-//! statement that reads files give its [`Files`]. Reading the schema of files is I/O, so a loader
-//! collects the files of a script with [`file_reads`] before the analysis, and a [`Catalog`]
-//! gives the table of each, as [`Catalog::files`]. [`crate::analyze_data`] then analyzes the
-//! script into a [`DataAnalysis`]: each table, view and schema that it defines, the reads that
-//! leave it, and its errors.
-//!
-//! [`file_table`] builds the table of a [`Files`] over the object stores of a session, with its
-//! URIs relative to the URL of the project's data root, [`file_urls`] gives the URL of each of its
-//! URIs, whose [`FileUrl::changed_by`] tells whether a change of a file or a directory changes
-//! the files that it reads, and [`lower`] registers the tables, views and schemas of an analyzed
-//! script in a session.
-//!
-//! [`Catalog`]: crate::catalog::Catalog
-//! [`Catalog::files`]: crate::catalog::Catalog::files
+//! [`file_reads`] lists the file schemas needed before analysis. [`file_urls`] resolves
+//! URIs against the data root. [`file_table`] builds a provider over the session's object stores.
+//! [`ScriptTables`] keeps a script's file providers local to its execution.
 
 mod lowering;
 mod materialized;
@@ -42,7 +22,7 @@ use datafusion::{
 };
 
 pub(crate) use lowering::script_tables;
-pub use lowering::{lower, schema_name, LoweringError, Registered, Registration, ScriptTables};
+pub use lowering::{LoweringError, ScriptTables};
 pub(crate) use options::{
     column_list, column_syntax, declares_selection, description, file_options, function_options,
     parameter_options, selection_options, ColumnDef, FileStatement, FunctionOptions,
@@ -53,11 +33,6 @@ pub use options::{
     UnsupportedOption, UriKind, FILE_OPTIONS, UNSUPPORTED_OPTIONS,
 };
 pub use table::{file_table, file_urls, partition_keys, resolve_uri, FileUrl};
-
-use crate::{
-    analysis::{Diagnostic, Model},
-    catalog::Reference,
-};
 
 /// The format of files, the value of the option `format`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -284,44 +259,7 @@ pub fn file_reads(root: &SyntaxNode) -> Vec<FileRead> {
     reads
 }
 
-/// The analysis of a data script, which [`crate::analyze_data`] gives.
-#[derive(Clone, Debug)]
-pub struct DataAnalysis {
-    /// The statements that define a table, a view, or a schema, or load files into a table, in
-    /// the order of the text.
-    pub definitions: Vec<Definition>,
-    /// The reads of tables of the catalog, in the order of the text, whether the catalog holds
-    /// them or not: the reads of tables that the script doesn't define, and every read of the
-    /// code of a module, which reads no table of the script. A read in the body of a function is
-    /// at the call that plans it, and for a function of a module, at the import that checks it
-    /// too.
-    pub reads: Vec<Reference>,
-    /// The semantic model of the queries of the script's views and tables.
-    pub model: Model,
-    pub diagnostics: Vec<Diagnostic>,
-}
-
-impl DataAnalysis {
-    /// The definitions that other scripts see: those without `TEMP` that create their name and
-    /// that no later definition of the script replaces. An append of `LOAD DATA INTO` adds rows
-    /// to its table and defines none.
-    pub fn exported(&self) -> impl Iterator<Item = &Definition> {
-        let definitions = &self.definitions;
-        (definitions.iter().enumerate())
-            .filter(|(_, definition)| !definition.temp && definition.appends().is_none())
-            .filter(move |(index, definition)| {
-                !definitions[index + 1..].iter().any(|later| {
-                    later.appends().is_none()
-                        && later.is_schema() == definition.is_schema()
-                        && crate::catalog::same_path(&later.names, &definition.names)
-                })
-            })
-            .map(|(_, definition)| definition)
-    }
-}
-
-/// A statement of a data script that defines a table, a view, or a schema, or loads files into
-/// a table, or a chart script's statement of its own table of files.
+/// A table, view, schema or file load in statement order.
 #[derive(Clone, Debug)]
 pub struct Definition {
     /// The path of its name, as the statement writes it.
@@ -353,10 +291,6 @@ impl Definition {
             DefinitionKind::LoadData { appends, .. } => *appends,
             _ => None,
         }
-    }
-
-    fn is_schema(&self) -> bool {
-        matches!(self.kind, DefinitionKind::Schema)
     }
 }
 
@@ -405,7 +339,7 @@ pub struct ScriptTable {
 }
 
 impl ScriptTable {
-    /// The table of the definition at the index `definition` of [`DataAnalysis::definitions`],
+    /// The table of the definition at the index `definition` of [`crate::analysis::Analysis::file_tables`],
     /// or of [`crate::analysis::Analysis::file_tables`], named `names`, of the schema `schema`.
     pub(crate) fn new(
         names: Vec<String>,
@@ -426,7 +360,7 @@ impl ScriptTable {
         &self.names
     }
 
-    /// The index of the definition in [`DataAnalysis::definitions`] whose rows a read sees: the
+    /// The index of the definition in [`crate::analysis::Analysis::file_tables`] whose rows a read sees: the
     /// table's definition, or the last append of `LOAD DATA INTO` before the read.
     pub fn definition(&self) -> usize {
         self.definition
