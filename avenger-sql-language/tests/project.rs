@@ -631,7 +631,7 @@ fn rename_across_files() {
     let edits = project.rename(SUMMARIES, at, "weighty").unwrap();
     assert_eq!(edits.keys().collect::<Vec<_>>(), [SUMMARIES]);
     let texts = applied(&project, &edits);
-    assert!(texts[SUMMARIES].contains("CREATE TABLE weighty AS"));
+    assert!(texts[SUMMARIES].contains("CREATE TEMP TABLE weighty AS"));
     assert!(texts[SUMMARIES].contains("FROM weighty\n"));
 }
 

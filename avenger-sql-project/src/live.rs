@@ -141,7 +141,14 @@ impl Loader {
         files: ProjectFiles,
         ctx: SessionContext,
     ) -> Result<(Loader, LoadState), ProjectError> {
-        let project = LoadedProject::load(files, ctx).await?;
+        Self::load_with_mounts(files, ctx, vec![]).await
+    }
+    pub async fn load_with_mounts(
+        files: ProjectFiles,
+        ctx: SessionContext,
+        mounts: Vec<avenger_sql::catalog::ModuleMount>,
+    ) -> Result<(Loader, LoadState), ProjectError> {
+        let project = LoadedProject::load_with_mounts(files, ctx, mounts).await?;
         let state = LoadState::of(&project);
         let project = RwLock::new(project);
         Ok((Loader { project }, state))

@@ -53,7 +53,9 @@ use datafusion::{common::Result, prelude::SessionContext};
 
 pub use analysis::{analyze, analyze_data, analyze_module};
 pub use parts::AnalyzedScript;
-pub use pipeline::{lift, lift_with_modules, sql, sql_with_modules, ScriptError};
+pub use pipeline::{
+    lift, lift_with_modules, lift_with_mounts, sql, sql_with_modules, sql_with_mounts, ScriptError,
+};
 
 /// A new log of the events of the charts of a document, with the columns of
 /// `avenger_chart::events`, which [`register_event_log`] registers in `ctx`.

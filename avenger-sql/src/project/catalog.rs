@@ -29,6 +29,7 @@ use crate::{
 /// no table at a path of three names with another first name.
 #[derive(Clone)]
 pub struct ProjectCatalog {
+    tables: crate::data::ModuleTables,
     base: Arc<dyn Catalog + Send + Sync>,
     /// The project's name, the name of its catalog.
     name: Option<String>,
@@ -41,9 +42,14 @@ pub struct ProjectCatalog {
 }
 
 impl ProjectCatalog {
+    pub fn with_module_tables(mut self, tables: crate::data::ModuleTables) -> Self {
+        self.tables = tables;
+        self
+    }
     /// The catalog of the tables of `base` alone.
     pub fn new(base: Arc<dyn Catalog + Send + Sync>) -> ProjectCatalog {
         ProjectCatalog {
+            tables: base.module_tables(),
             base,
             name: None,
             information_schema: InformationSchema::default(),
@@ -176,6 +182,12 @@ impl fmt::Debug for ProjectCatalog {
 }
 
 impl Catalog for ProjectCatalog {
+    fn mounts(&self) -> &[crate::catalog::ModuleMount] {
+        self.base.mounts()
+    }
+    fn module_tables(&self) -> crate::data::ModuleTables {
+        self.tables.clone()
+    }
     /// The table of the first definition of a table or a view of the data scripts at `names`,
     /// which has none after an error, or else the base's.
     fn table(&self, names: &[String]) -> Option<Table> {

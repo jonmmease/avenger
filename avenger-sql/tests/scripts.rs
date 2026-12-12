@@ -106,7 +106,12 @@ async fn tables_and_views_share_a_namespace() {
             ))
             .contains("already exists"));
         }
-        assert!(error(&format!("CREATE OR REPLACE {left} w AS (FROM t)")).contains("OR REPLACE"));
+        let replacement = format!("CREATE OR REPLACE {left} w AS (FROM t)");
+        if left == "VIEW" {
+            assert!(!avenger_sql_syntax::parse(&replacement).ok());
+        } else {
+            assert!(error(&replacement).contains("OR REPLACE"));
+        }
     }
     let text = table("CREATE TABLE w (k INT64) AS (FROM t |> SELECT CAST(x AS FLOAT64) AS f); FROM w |> AGGREGATE SUM(k) AS s").await;
     assert_eq!(values(&text), ["6"]);
@@ -1846,7 +1851,7 @@ fn an_import_by_name_has_a_help_of_why() {
         (
             &[],
             "IMPORT MODULE mid.nope; FROM UNNEST([1]) |> SELECT 1 AS v",
-            "the module `mid` gives its importers no function, component, or constant `nope`",
+            "the module `mid` exports no item named `nope`",
         ),
         (
             &[],

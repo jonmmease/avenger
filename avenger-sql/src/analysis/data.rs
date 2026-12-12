@@ -236,6 +236,7 @@ pub(crate) fn script_targets(statements: &[ast::Stmt]) -> Vec<Option<ScriptTarge
 #[derive(Default)]
 pub(super) struct DataScript {
     pub local: bool,
+    pub module: bool,
     pub definitions: Vec<Definition>,
     /// What each statement of the script defines, as [`script_targets`] gives it.
     defined: Vec<Option<ScriptTarget>>,
@@ -766,12 +767,14 @@ impl DataScript {
             pass.error(range, format!("Table {name} already exists"));
             return None;
         }
-        if let Some(error) = statement.path_error() {
-            pass.error(range, error);
-            return None;
-        }
-        if let Some((schema, at)) = statement.read_schema() {
-            self.read_schema(pass, &schema, at);
+        if !self.module {
+            if let Some(error) = statement.path_error() {
+                pass.error(range, error);
+                return None;
+            }
+            if let Some((schema, at)) = statement.read_schema() {
+                self.read_schema(pass, &schema, at);
+            }
         }
         Some(Target {
             names: statement.names,

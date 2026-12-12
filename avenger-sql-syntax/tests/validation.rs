@@ -78,7 +78,7 @@ fn a_chart_script_takes_its_own_tables_of_files() {
     ] {
         accepts(text);
     }
-    // A module holds no tables, TEMP or not.
+    // A module requires PUBLIC or PRIVATE on external tables.
     let text = "MODULE m; CREATE TEMP EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv'])";
     assert!(!parse_module(text).ok());
 }

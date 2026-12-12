@@ -259,7 +259,7 @@ impl Validator {
                 let statement = cast::<ast::CreateConstantStmt>(node);
                 self.create(&statement, &[CONSTANT_KW]);
             }
-            ALTER_TABLE_STMT if !self.in_data => {
+            ALTER_TABLE_STMT if self.in_chart() => {
                 if let Some(range) = tokens_range(node, &[ALTER_KW], TABLE_KW) {
                     self.error(
                         DiagnosticCode::Unsupported,
@@ -269,7 +269,7 @@ impl Validator {
                     .help(IN_DATA_SCRIPT);
                 }
             }
-            ALTER_VIEW_STMT if !self.in_data => {
+            ALTER_VIEW_STMT if self.in_chart() => {
                 if let Some(range) = tokens_range(node, &[ALTER_KW], VIEW_KW) {
                     self.error(
                         DiagnosticCode::Unsupported,
@@ -356,7 +356,7 @@ impl Validator {
 
     /// Checks the modifiers of a stored object and rejects it outside its allowed scope.
     fn data_statement(&mut self, statement: &impl CreateStmt, object: &[SyntaxKind], name: &str) {
-        if self.in_data {
+        if self.in_data || self.in_module {
             self.create(statement, object);
             return;
         }
@@ -468,6 +468,8 @@ impl Validator {
                     range,
                     "a CREATE in a module is PUBLIC or PRIVATE",
                 )
+                .fix("Make public",vec![TextEdit::new(scope_token.as_ref().map_or(TextRange::empty(range.start()), |t|t.text_range()),"PUBLIC ")])
+                .fix("Make private",vec![TextEdit::new(scope_token.as_ref().map_or(TextRange::empty(range.start()), |t|t.text_range()),"PRIVATE ")])
                 .help(
                     "PUBLIC objects are visible to the scripts and modules that import the module, and PRIVATE ones only in the module",
                 );
@@ -484,14 +486,6 @@ impl Validator {
         }
         if let Some(range) = object_range {
             match (node.kind(), self.in_module) {
-                (CREATE_TABLE_STMT, true) => {
-                    self.error(
-                        DiagnosticCode::InvalidStatement,
-                        range,
-                        "a module creates functions, table functions and constants, not tables",
-                    )
-                    .help(IN_DATA_SCRIPT);
-                }
                 (CREATE_CONSTANT_STMT, false) => {
                     let in_data = self.in_data;
                     let error = self.error(
@@ -516,7 +510,14 @@ impl Validator {
             }
         }
         if let (true, Some(path)) = (self.in_module, statement.name_path()) {
-            if path.name_refs().nth(1).is_some() {
+            if !matches!(
+                node.kind(),
+                CREATE_TABLE_STMT
+                    | CREATE_EXTERNAL_TABLE_STMT
+                    | CREATE_VIEW_STMT
+                    | CREATE_SCHEMA_STMT
+            ) && path.name_refs().nth(1).is_some()
+            {
                 self.error(
                     DiagnosticCode::InvalidStatement,
                     path.range(),
@@ -529,7 +530,15 @@ impl Validator {
     /// A `CREATE TABLE` takes columns or a query, and in a data script, which gives a table its
     /// rows, a query.
     fn create_table(&mut self, statement: &ast::CreateTableStmt) {
-        let columns = statement.column_list().is_some() && !self.in_data;
+        if self.in_module && statement.as_kw().is_none() {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                statement.range(),
+                "A module table requires AS and a query",
+            );
+            return;
+        }
+        let columns = statement.column_list().is_some() && self.in_chart();
         if columns || statement.as_kw().is_some() {
             return;
         }

@@ -193,7 +193,11 @@ impl Parser<'_> {
         if self.at_data_keywords(LOAD_DATA, true) {
             return Some(self.load_data());
         }
-        if in_module && !self.at_keyword("IMPORT") && !self.at_keyword("CREATE") {
+        if in_module
+            && !self.at_keyword("ALTER")
+            && !self.at_keyword("IMPORT")
+            && !self.at_keyword("CREATE")
+        {
             let range = self.range();
             self.error(
                 DiagnosticCode::InvalidStatement,
@@ -502,7 +506,7 @@ impl Parser<'_> {
             // As in GoogleSQL, a schema takes no scope, an error at its keyword.
             let range = self.range();
             self.bump_keyword();
-            if let Some(scope) = scope {
+            if let Some(scope) = scope.filter(|_| self.role == Role::Data) {
                 self.error(
                     DiagnosticCode::InvalidStatement,
                     range,
@@ -643,7 +647,7 @@ impl Parser<'_> {
         let expected = match self.role {
             Role::Data => true,
             Role::Script => in_chart,
-            Role::Module => false,
+            Role::Module => keywords != LOAD_DATA,
         };
         match (expected, keywords) {
             (true, [keyword]) => self.at_keyword(keyword),

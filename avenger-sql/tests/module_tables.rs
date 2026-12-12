@@ -1,0 +1,134 @@
+mod pass;
+
+const LIB: &str = "MODULE shop.east;
+CREATE PUBLIC VIEW sales.latest AS FROM held;
+CREATE PRIVATE TABLE held AS FROM UNNEST([1, 2]) AS x |> SELECT x;
+CREATE PUBLIC SCHEMA sales;";
+
+#[tokio::test]
+async fn a_module_view_reads_a_later_private_table() {
+    let catalog = pass::catalog().with_module(&["shop", "east"], LIB);
+    let batches = pass::run_in(
+        &pass::session(),
+        &catalog,
+        "IMPORT MODULE shop.east; FROM east.sales.latest",
+    )
+    .await
+    .unwrap();
+    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+    assert!(
+        !pass::analysis_in(&catalog, "IMPORT MODULE shop.east; FROM east.held")
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_module_checks_its_own_schema_and_dependencies() {
+    for (decl, reason) in [
+        (
+            "CREATE PUBLIC VIEW live AS FROM avenger.events",
+            "runtime events",
+        ),
+        (
+            "CREATE PUBLIC VIEW s.v AS FROM UNNEST([1]) AS x |> SELECT x",
+            "Declare schema",
+        ),
+        (
+            "CREATE PRIVATE SCHEMA s; CREATE PUBLIC VIEW s.v AS FROM UNNEST([1]) AS x |> SELECT x",
+            "public schema",
+        ),
+        (
+            "CREATE PUBLIC SCHEMA s; CREATE PRIVATE SCHEMA S",
+            "Duplicate",
+        ),
+        (
+            "CREATE PUBLIC VIEW a AS FROM b; CREATE PRIVATE TABLE b AS FROM a",
+            "Circular dependency",
+        ),
+    ] {
+        let catalog = pass::catalog().with_module(&["m"], &format!("MODULE m; {decl}"));
+        let a = pass::analysis_in(&catalog, "IMPORT MODULE m; FROM UNNEST([0])");
+        assert!(
+            a.diagnostics.iter().any(|d| d.message.contains(reason)),
+            "{decl}: {:?}",
+            a.diagnostics
+        );
+    }
+}
+
+#[tokio::test]
+async fn imports_bind_a_schema_its_items_or_one_table() {
+    let catalog = pass::catalog().with_module(&["shop", "east"], LIB);
+    for (import, read) in [
+        ("shop.east.sales", "sales.latest"),
+        ("shop.east.sales AS s", "s.latest"),
+        ("shop.east.sales.*", "latest"),
+        ("shop.east.sales.latest AS v", "v"),
+        ("shop.east.*", "sales.latest"),
+    ] {
+        let text = format!("IMPORT MODULE {import}; FROM {read}");
+        let batches = pass::run_in(&pass::session(), &catalog, &text)
+            .await
+            .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+    }
+}
+
+#[tokio::test]
+async fn mounted_providers_require_an_import() {
+    use avenger_sql::{
+        catalog::{ModuleMount, Table},
+        sql_with_mounts,
+    };
+    let ctx = pass::session();
+    let (batch, _) = pass::small();
+    ctx.register_batch("hidden", batch).unwrap();
+    let provider = ctx.table_provider("hidden").await.unwrap();
+    let mount = ModuleMount::new(
+        vec!["shop".into()],
+        vec![Table {
+            names: vec!["store".into(), "sales".into()],
+            provider,
+        }],
+    )
+    .unwrap();
+    let mounts = &[mount];
+    assert!(sql_with_mounts(&ctx, "FROM hidden", mounts).await.is_err());
+    assert!(sql_with_mounts(&ctx, "FROM shop.store.sales", mounts)
+        .await
+        .is_err());
+    let frame = sql_with_mounts(&ctx, "IMPORT MODULE shop.store.*; FROM sales", mounts)
+        .await
+        .unwrap();
+    assert!(frame.count().await.unwrap() > 0);
+}
+
+#[tokio::test]
+async fn a_quoted_name_is_one_part_of_an_import() {
+    let catalog = pass::catalog().with_module(
+        &["quoted"],
+        "MODULE quoted; CREATE PUBLIC TABLE `a.b` AS FROM one_row |> SELECT 1 AS n;",
+    );
+    let query = "IMPORT MODULE quoted.`a.b` AS t; FROM t |> SELECT n";
+    let rows = pass::run_in(&pass::session(), &catalog, query)
+        .await
+        .unwrap();
+    assert_eq!(rows[0].num_rows(), 1);
+    let invalid = pass::analysis_in(&catalog, "IMPORT MODULE quoted.a.b AS t; FROM t");
+    assert!(!invalid.diagnostics.is_empty());
+}
+
+#[test]
+fn a_private_relation_import_names_the_defining_module() {
+    let catalog = pass::catalog().with_module(&["shop", "east"], LIB);
+    let script = pass::analysis_in(&catalog, "IMPORT MODULE shop.east.held; FROM one_row");
+    assert!(
+        script.diagnostics.iter().any(|d| d
+            .help
+            .as_ref()
+            .is_some_and(|h| h.contains("private") && h.contains("shop.east"))),
+        "{:?}",
+        script.diagnostics
+    );
+}

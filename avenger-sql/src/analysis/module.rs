@@ -23,6 +23,8 @@ pub(super) const STANDARD_KEY: &str = "standard";
 /// The analysis of a module, which [`crate::analyze_module`] gives.
 #[derive(Clone, Debug, Default)]
 pub struct ModuleAnalysis {
+    /// Relations in this module, including private dependencies.
+    pub relations: Vec<(bool, crate::data::Definition)>,
     /// The functions, the components, and the constants of the module, in that order, each in the
     /// order of the text.
     pub members: Vec<Member>,
@@ -139,6 +141,12 @@ fn analyze(
         });
     let members = functions.chain(components).chain(constants).collect();
     ModuleAnalysis {
+        relations: pass
+            .relations
+            .into_iter()
+            .filter(|r| r.key == key)
+            .filter_map(|r| Some((r.public, r.definition?)))
+            .collect(),
         members,
         model: pass.model,
         diagnostics: pass.diagnostics,

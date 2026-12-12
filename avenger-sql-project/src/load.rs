@@ -50,6 +50,9 @@ use crate::query::ChartQuery;
 /// awaits, and [`lower`] takes a catalog as a `&dyn` reference that is not `Sync`. A host awaits
 /// them on one thread, as a web build does.
 pub struct LoadedProject {
+    module_files: Vec<(Files, FilesTable)>,
+    mounts: Vec<avenger_sql::catalog::ModuleMount>,
+    module_tables: avenger_sql::data::ModuleTables,
     files: ProjectFiles,
     ctx: SessionContext,
     /// The text of each data script, by path.
@@ -269,12 +272,24 @@ impl LoadedProject {
     /// whose query planner avenger-sql can't replace, or a file of the project that can't be
     /// read.
     pub async fn load(files: ProjectFiles, ctx: SessionContext) -> Result<Self, ProjectError> {
+        Self::load_with_mounts(files, ctx, vec![]).await
+    }
+    pub async fn load_with_mounts(
+        files: ProjectFiles,
+        ctx: SessionContext,
+        mounts: Vec<avenger_sql::catalog::ModuleMount>,
+    ) -> Result<Self, ProjectError> {
         avenger_sql::register(&ctx).map_err(ProjectError::Session)?;
         let events = avenger_sql::register_events(&ctx).map_err(ProjectError::Session)?;
         files.source().register(&ctx);
         let (texts, modules) = read(&files).await?;
         let graph = graph(&files, &texts, &modules, &default_schema(&ctx));
+        avenger_sql::catalog::ModuleMount::validate(&mounts, &|n| module_text(&files, &modules, n))
+            .map_err(ProjectError::Session)?;
         let mut project = LoadedProject {
+            module_files: vec![],
+            mounts,
+            module_tables: Default::default(),
             files,
             ctx,
             texts,
@@ -349,6 +364,7 @@ impl LoadedProject {
             .flat_map(|script| script.files.iter().cloned())
             .collect();
         let charts = self.charts.lock().expect("the tables of the charts");
+        tables.extend(self.module_files.iter().cloned());
         tables.extend((charts.values()).flat_map(|chart| chart.files.iter().cloned()));
         tables
     }
@@ -692,6 +708,17 @@ impl LoadedProject {
     /// tables of its files, each the table of `kept`, an earlier read of the same files, or a
     /// read of the files now. A read of `kept` that failed, such as of a file that did not exist
     /// yet, reads again.
+    async fn file_provider(&self, files: &Files) -> FilesTable {
+        for uri in &files.uris {
+            if matches!(uri_kind(uri), UriKind::Absolute | UriKind::FileUrl) {
+                self.files
+                    .data_file_url(uri)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        file_table(&self.ctx.state(), files, self.files.data_url().as_str()).await
+    }
+
     async fn script_catalog(
         &self,
         root: &avenger_sql_syntax::SyntaxNode,
@@ -701,36 +728,30 @@ impl LoadedProject {
         let module = |names: &[String]| module_text(&self.files, &self.modules, names);
         let references = references(root);
         let modules = imported_modules(&references, &module);
+        let mut reads = file_reads(root);
+        for (_, text) in &modules {
+            reads.extend(file_reads(&avenger_sql_syntax::parse_module(text).syntax()));
+        }
         let references = (references.with_module_tables(&modules)).in_catalog(Some(name));
-        let base = (SessionCatalog::load(&self.ctx, &references).await?).with_modules(modules);
+        let base = (SessionCatalog::load(&self.ctx, &references).await?)
+            .with_modules(modules)
+            .with_mounts(self.mounts.clone());
         let mut catalog = ProjectCatalog::new(Arc::new(base))
+            .with_module_tables(self.module_tables.clone())
             .with_name(name)
             .with_information_schema(self.information_schema.clone());
-        let state = self.ctx.state();
-        let base_url = self.files.data_url();
         let mut files: Vec<(Files, FilesTable)> = Vec::new();
-        for file_read in file_reads(root) {
+        for file_read in reads {
             if (files.iter()).any(|(read, _)| *read == file_read.files) {
                 continue;
             }
-            let kept =
-                (kept.iter()).find(|(read, table)| *read == file_read.files && table.is_ok());
+            let kept = kept
+                .iter()
+                .chain(self.module_files.iter())
+                .find(|(read, table)| *read == file_read.files && table.is_ok());
             let table = match kept {
                 Some((_, table)) => table.clone(),
-                None => {
-                    // A relative path stays in the base store. Check every
-                    // independent URI before DataFusion selects a session store.
-                    let checked = file_read
-                        .files
-                        .uris
-                        .iter()
-                        .filter(|uri| matches!(uri_kind(uri), UriKind::Absolute | UriKind::FileUrl))
-                        .try_for_each(|uri| self.files.data_file_url(uri).map(|_| ()));
-                    match checked {
-                        Ok(()) => file_table(&state, &file_read.files, base_url.as_str()).await,
-                        Err(error) => Err(error.to_string()),
-                    }
-                }
+                None => self.file_provider(&file_read.files).await,
             };
             files.push((file_read.files.clone(), table.clone()));
             catalog = catalog.with_files(file_read.files, table);
@@ -825,6 +846,10 @@ impl LoadedProject {
         let (texts, modules) = read(&files).await?;
         let mut set: BTreeSet<String> = self.texts.keys().cloned().collect();
         set.extend(texts.keys().cloned());
+        avenger_sql::catalog::ModuleMount::validate(&self.mounts, &|n| {
+            module_text(&files, &modules, n)
+        })
+        .map_err(ProjectError::Session)?;
         self.graph = graph(&files, &texts, &modules, &default_schema(&self.ctx));
         self.files = files;
         self.texts = texts;
@@ -836,6 +861,18 @@ impl LoadedProject {
     /// that the project still has in the order of the graph, and returns the tables that
     /// changed.
     async fn load_scripts(&mut self, set: BTreeSet<String>) -> Vec<TableChange> {
+        self.module_tables = Default::default();
+        // Discover schemas for the editor and metadata without scanning any CTAS.
+        self.module_files.clear();
+        for text in self.modules.values() {
+            for read in file_reads(&avenger_sql_syntax::parse_module(text).syntax()) {
+                if self.module_files.iter().any(|(f, _)| f == &read.files) {
+                    continue;
+                }
+                let table = self.file_provider(&read.files).await;
+                self.module_files.push((read.files, table));
+            }
+        }
         // The charts read the tables and the modules that change, so their analyses go.
         for chart in (self.charts.get_mut().expect("the tables of the charts")).values_mut() {
             chart.analyzed = None;

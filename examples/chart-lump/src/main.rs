@@ -5,7 +5,7 @@
 //! NULL category of their own, which `null_category` keeps by default:
 //!
 //! ```sql
-//! FROM movies |> EXTEND lump(genre, n => 5) OVER () AS lumped
+//! IMPORT MODULE cinema.movies; FROM movies |> EXTEND lump(genre, n => 5) OVER () AS lumped
 //! ```
 //!
 //! The bars on the left count the movies of each lumped genre, with the kept genres by their
@@ -75,11 +75,15 @@ async fn tables(movies: RecordBatch) -> datafusion::error::Result<Tables> {
     let ctx = SessionContext::new();
     avenger_sql::register(&ctx)?;
     ctx.register_batch("movies", movies)?;
-    let lumped = format!("FROM movies |> EXTEND lump(genre, n => {KEPT}) OVER () AS lumped");
+    let lumped = format!("IMPORT MODULE cinema.movies; FROM movies |> EXTEND lump(genre, n => {KEPT}) OVER () AS lumped");
+    let cinema =
+        avenger_sql::catalog::ModuleMount::from_schema(&ctx, vec!["cinema".into()], "public")
+            .await?;
     let collect = |text: String| {
+        let cinema = cinema.clone();
         let ctx = ctx.clone();
         async move {
-            let frame = avenger_sql::sql(&ctx, &text).await?;
+            let frame = avenger_sql::sql_with_mounts(&ctx, &text, &[cinema]).await?;
             let schema = Arc::new(frame.schema().as_arrow().clone());
             let batches = frame.collect().await?;
             Ok::<_, datafusion::error::DataFusionError>(concat_batches(&schema, &batches)?)

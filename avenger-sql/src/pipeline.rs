@@ -183,3 +183,23 @@ fn outside_project(root: &SyntaxNode) -> Vec<Diagnostic> {
         ))
         .collect()
 }
+
+/// Execute a script with access only to imported host tables and built-ins.
+pub async fn sql_with_mounts(
+    ctx: &SessionContext,
+    text: &str,
+    mounts: &[crate::catalog::ModuleMount],
+) -> Result<DataFrame> {
+    mounted_analysis(text, mounts)?.dataframe(ctx).await
+}
+/// Lift the same script without exposing the session's other registrations.
+pub fn lift_with_mounts(text: &str, mounts: &[crate::catalog::ModuleMount]) -> Result<Lifted> {
+    Ok(mounted_analysis(text, mounts)?
+        .lift(text)
+        .expect("a script without errors lifts"))
+}
+fn mounted_analysis(text: &str, mounts: &[crate::catalog::ModuleMount]) -> Result<Analysis> {
+    crate::catalog::ModuleMount::validate(mounts, &|_| None)?;
+    let root = script_tree(text)?;
+    session_analysis(text, &root, &SessionCatalog::imports_only(mounts.to_vec()))
+}

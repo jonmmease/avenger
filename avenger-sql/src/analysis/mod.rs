@@ -31,6 +31,7 @@ mod print;
 mod query;
 mod records;
 mod recursive;
+mod relations;
 mod reshape;
 mod rows;
 mod script;
@@ -2049,6 +2050,7 @@ pub(crate) struct Pass<'a> {
     imports: Vec<script::ScopeImport>,
     /// The functions and the constants of the imported modules, from their declarations, with
     /// whether the pass has resolved them.
+    relations: Vec<relations::Relation>,
     pending: Vec<script::Pending>,
     /// The pending items that the pass resolves, outermost first.
     resolving: Vec<usize>,
@@ -2196,6 +2198,7 @@ impl<'a> Pass<'a> {
             functions: Vec::new(),
             constants: Vec::new(),
             imports: Vec::new(),
+            relations: Vec::new(),
             pending: Vec::new(),
             resolving: Vec::new(),
             resolved: script::Resolved::default(),

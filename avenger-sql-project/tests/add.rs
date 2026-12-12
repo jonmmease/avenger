@@ -147,16 +147,16 @@ fn a_copy_takes_a_name_that_no_file_has() {
 }
 
 #[test]
-fn the_statements_go_into_the_active_script_or_the_first_data_script() {
+fn the_statements_go_into_the_active_script_or_the_default_module() {
     let scripts = ["data/b.av.sql", "data/a.av.sql"].map(String::from);
     fn script<'a>(active: Option<&'a str>, scripts: &'a [String]) -> &'a str {
         add::script(active, scripts, &["charts/x.av.sql".to_string()])
     }
     assert_eq!(script(Some("data/b.av.sql"), &scripts), "data/b.av.sql");
-    // The active chart takes its own tables, and a file of no script the first data script.
+    // Outside a chart or module the default is the data module.
     assert_eq!(script(Some("charts/x.av.sql"), &scripts), "charts/x.av.sql");
-    assert_eq!(script(Some("styles/main.css"), &scripts), "data/a.av.sql");
-    assert_eq!(script(None, &scripts), "data/a.av.sql");
+    assert_eq!(script(Some("styles/main.css"), &scripts), NEW_SCRIPT);
+    assert_eq!(script(None, &scripts), NEW_SCRIPT);
     assert_eq!(script(Some("charts/x.av.sql"), &[]), "charts/x.av.sql");
     assert_eq!(script(None, &[]), NEW_SCRIPT);
 
@@ -199,7 +199,6 @@ fn a_chart_takes_its_tables_before_its_query_after_its_other_tables_of_files() {
 }
 
 const SALES: &str = "region,amount\nNorth,3\nSouth,5\n";
-const REGIONS: &str = "data/regions.av.sql";
 
 /// A copy of the fixture project in a temporary directory, by its canonical root.
 fn copy() -> (tempfile::TempDir, PathBuf) {
@@ -251,8 +250,8 @@ async fn an_add_copies_files_and_writes_their_statements() {
     let added = add_files(&root, None, &[sales.clone(), under, beside, notes])
         .await
         .unwrap();
-    assert_eq!(added.script, REGIONS);
-    assert!(!added.new);
+    assert_eq!(added.script, NEW_SCRIPT);
+    assert!(added.new);
     assert_eq!(added.tables, ["sales", "heavy_by_origin_2", "rates"]);
     assert_eq!(added.copied, ["data/Sales.csv", "data/rates.csv"]);
     assert_eq!(added.errors.len(), 1);
@@ -263,17 +262,17 @@ async fn an_add_copies_files_and_writes_their_statements() {
     );
     let csv = DataFile::of("x.csv").unwrap();
     let statements = [
-        add::statement("sales", &csv, "Sales.csv", Role::Data),
+        add::statement("sales", &csv, "Sales.csv", Role::Module),
         add::statement(
             "heavy_by_origin_2",
             &csv,
             "extra/heavy-by-origin.csv",
-            Role::Data,
+            Role::Module,
         ),
-        add::statement("rates", &csv, "rates.csv", Role::Data),
+        add::statement("rates", &csv, "rates.csv", Role::Module),
     ];
-    let original = std::fs::read_to_string(root.join(REGIONS)).unwrap();
-    assert_eq!(added.text, add::append(&original, &statements));
+    let original = "MODULE data;";
+    assert_eq!(added.text, add::append(original, &statements));
 
     // The same file again is a copy of its own, and a given chart takes a TEMP table before its
     // query, with a name that no table of the chart has.
@@ -310,7 +309,7 @@ async fn a_project_without_data_scripts_gets_one_for_added_files() {
     assert!(added.new);
     assert_eq!(
         added.text,
-        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n"
+        "MODULE data;\n\nCREATE PUBLIC EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n"
     );
     // No file to add is an error.
     let error = add_files(&root, None, &[outside.path().join("notes.txt")])

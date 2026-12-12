@@ -23,7 +23,7 @@ use avenger_sql_syntax::{ast, ast::AstNode, Role, SyntaxKind};
 use crate::project::ProjectFiles;
 
 /// The data script that takes the statements of a project without one.
-pub const NEW_SCRIPT: &str = "data/tables.av.sql";
+pub const NEW_SCRIPT: &str = "modules/data.av.sql";
 
 /// A data file by its name: the name before its extensions, its extensions, and the format and
 /// the compression that they give.
@@ -168,8 +168,9 @@ pub fn statement(name: &str, file: &DataFile<'_>, uri: &str, role: Role) -> Stri
     let compression = (file.compression)
         .map(|compression| format!(", compression = '{}'", compression.name()))
         .unwrap_or_default();
+    let scope = if role == Role::Module { "PUBLIC " } else { "" };
     let text = format!(
-        "CREATE EXTERNAL TABLE {name} OPTIONS (format = '{}', uris = [{}]{compression});",
+        "CREATE {scope}EXTERNAL TABLE {name} OPTIONS (format = '{}', uris = [{}]{compression});",
         file.format.name(),
         string_literal(uri)
     );
@@ -186,13 +187,13 @@ pub fn string_literal(text: &str) -> String {
 /// the first of `data_scripts` by path, else [`NEW_SCRIPT`].
 pub fn script<'a>(
     given: Option<&'a str>,
-    data_scripts: &'a [String],
+    modules: &'a [String],
     chart_scripts: &[String],
 ) -> &'a str {
-    let script = |path: &str| (data_scripts.iter().chain(chart_scripts)).any(|p| p == path);
+    let script = |path: &str| (modules.iter().chain(chart_scripts)).any(|p| p == path);
     match given {
         Some(given) if script(given) => given,
-        _ => (data_scripts.iter().min()).map_or(NEW_SCRIPT, String::as_str),
+        _ => NEW_SCRIPT,
     }
 }
 
@@ -363,14 +364,25 @@ pub fn adding(
     given: Option<&str>,
     paths: &[PathBuf],
 ) -> Result<Adding, String> {
-    let (data, charts) = (files.data_scripts(), files.chart_scripts());
-    let script = script(given, data, charts).to_string();
-    let new = !data.contains(&script) && !charts.contains(&script);
-    let role = files.manifest().role(&script);
-    if new && !matches!(role, Ok(Some(crate::manifest::Role::DataScript))) {
+    let modules = files
+        .modules()
+        .iter()
+        .map(|m| m.path.clone())
+        .collect::<Vec<_>>();
+    let active = script(given, &modules, files.chart_scripts());
+    let script = if active == NEW_SCRIPT && !modules.iter().any(|p| p == active) {
+        format!("{}/data.av.sql", files.manifest().modules.root)
+    } else {
+        active.to_string()
+    };
+    if !files.chart_scripts().contains(&script)
+        && !matches!(
+            files.manifest().role(&script),
+            Ok(Some(crate::manifest::Role::Module(_)))
+        )
+    {
         return Err(format!(
-            "The project has no data script, and its manifest gives {script} no role of a data \
-             script: make a data script to add files to"
+            "Cannot add a table to {script} outside the modules root"
         ));
     }
     let data = &files.manifest().data;
@@ -483,7 +495,7 @@ impl Copied {
             errors,
         } = self;
         let chart = files.chart_scripts().contains(&script);
-        let new = !chart && !files.data_scripts().contains(&script);
+        let new = !chart && !files.modules().iter().any(|m| m.path == script);
         let text = text.unwrap_or_default();
         let mut taken = taken.clone();
         let role = match chart {
@@ -491,7 +503,24 @@ impl Copied {
                 taken.extend(chart_tables(text));
                 Role::Script
             }
-            false => Role::Data,
+            false => {
+                use avenger_sql_syntax::ast::{CreateStmt, Stmt};
+                if let Some(module) = avenger_sql_syntax::parse_module(text).module() {
+                    for stmt in module.stmts() {
+                        let path = match stmt {
+                            Stmt::CreateTableStmt(s) => s.name_path(),
+                            Stmt::CreateExternalTableStmt(s) => s.name_path(),
+                            Stmt::CreateViewStmt(s) => s.name_path(),
+                            Stmt::CreateSchemaStmt(s) => s.name_path(),
+                            _ => None,
+                        };
+                        if let Some(names) = path.and_then(|p| p.names()) {
+                            taken.insert(names.join(".").to_lowercase());
+                        }
+                    }
+                }
+                Role::Module
+            }
         };
         let (mut statements, mut tables) = (Vec::new(), Vec::new());
         for (name, uri) in &added {
@@ -505,7 +534,7 @@ impl Copied {
             return Err(no_file(&errors));
         }
         let text = match (new, chart) {
-            (true, _) => append("", &statements),
+            (true, _) => append("MODULE data;", &statements),
             (false, true) => insert(text, &statements),
             (false, false) => append(text, &statements),
         };
