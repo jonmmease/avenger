@@ -139,9 +139,7 @@ impl Sink {
         sent
     }
 
-    /// Reads the images that the window's charts name by the path of a file from the data root
-    /// of `files`, the files of the project of the thread: after the project opens, and after a
-    /// change of its files, which can open it again with another data root.
+    /// Refresh the window's image root and invalidate images affected by file changes.
     pub(crate) fn set_files(&self, files: &ProjectFiles, paths: &[PathBuf]) {
         self.images.refresh(&self.window_images, files, paths);
     }

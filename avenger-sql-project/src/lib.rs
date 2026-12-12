@@ -18,8 +18,8 @@ pub mod watch;
 pub use live::{charts_to_run, Analysis, LoadState, Loader};
 pub use load::{Change, ChartError, FileReaders, FilesReload, LoadedProject, Part, TableChange};
 pub use manifest::{
-    DataSection, Manifest, ManifestError, ModulesSection, ProjectSection, Role, StyleSection,
-    DOCUMENT_SUFFIX, FORMAT, MANIFEST, SCRIPT_SUFFIX,
+    DataSection, ImagesSection, Manifest, ManifestError, ModulesSection, ProjectSection, Role,
+    StyleSection, DOCUMENT_SUFFIX, FORMAT, MANIFEST, SCRIPT_SUFFIX,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::find_root;

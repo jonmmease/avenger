@@ -193,14 +193,14 @@ pub(crate) fn write_graph(project: &Path, bytes: &[u8]) -> Result<String, String
 pub(crate) fn header(
     document: &Path,
     folder: &Path,
-    images: Option<&Path>,
+    images: &Path,
     library: Library,
     schemes: &[ColorScheme],
     styles: Option<Value>,
 ) -> String {
     let from = document.parent().unwrap_or(Path::new(""));
     let config = json!({
-        "imageBaseUrl": images.map(|dir| format!("{}/", relative_url(from, dir))),
+        "imageBaseUrl": format!("{}/", relative_url(from, images)),
         "runtime": format!("{}/", relative_url(from, folder)),
         "version": hash(),
         "library": library.name(),

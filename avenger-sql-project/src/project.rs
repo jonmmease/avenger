@@ -208,7 +208,7 @@ impl ProjectFiles {
         Ok(url)
     }
 
-    /// The bytes of the file that `path` names from the data root, as a mark names its image:
+    /// The bytes of the data file at `path`. The path can be
     /// a path relative to the data root, in which `..` names the parent directory, or an
     /// absolute path of this machine, as `avenger_sql::data::resolve_uri` reads them. A path
     /// that leaves the data root is the file source's to read, as a URI of a table of files is:

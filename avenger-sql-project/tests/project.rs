@@ -69,6 +69,7 @@ fn manifest_defaults() {
     assert_eq!(manifest, Manifest::new("sales"));
     assert_eq!(manifest.project.format, FORMAT);
     assert_eq!(manifest.data.root, "data");
+    assert_eq!(manifest.images.root, "images");
 
     assert_eq!(manifest.style.root, "styles");
     assert_eq!(manifest.style.stylesheet, "main.css");
@@ -101,6 +102,8 @@ format = 1
 [data]
 root = "./files/"
 
+[images]
+root = "./assets//photos/"
 
 [style]
 root = "./css/"
@@ -113,6 +116,7 @@ root = "lib/"
     assert_eq!(manifest.project.name, "finance");
     // The data root is a directory, which the URIs of files are relative to.
     assert_eq!(manifest.data.root, "files");
+    assert_eq!(manifest.images.root, "assets/photos");
     assert_eq!(
         manifest.data.under_root("files/2025/sales.csv"),
         Some("2025/sales.csv")
@@ -137,7 +141,10 @@ root = "lib/"
     assert_eq!(root.data.from_root("sales.csv"), "sales.csv");
     let range = manifest.style.range.clone().unwrap();
     assert_eq!(&text[range], "\"./themes//app.css\"");
-    assert_eq!(manifest.style.line, Some(12));
+    assert_eq!(
+        text.lines().nth(manifest.style.line.unwrap() - 1),
+        Some(r#"stylesheet = "./themes//app.css""#)
+    );
     assert_eq!(Manifest::new("a").style.range, None);
     // A styles root that is the project's root.
     let root = Manifest::parse("[project]\nname = \"a\"\n[style]\nroot = \".\"\n").unwrap();
@@ -147,6 +154,18 @@ root = "lib/"
 
 #[test]
 fn manifest_errors() {
+    for root in [
+        "",
+        ".",
+        "././",
+        "/outside",
+        "C:/outside",
+        "../private",
+        ".hidden",
+    ] {
+        let error = manifest_error(&format!("[images]\nroot = '{root}'"));
+        assert_eq!(error.line, Some(2), "{error}");
+    }
     // An unknown key, at its line.
     let error =
         manifest_error("[project]\nname = \"sales\"\n\n[data]\nroot = \"raw\"\nextra = 1\n");

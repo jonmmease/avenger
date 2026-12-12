@@ -29,7 +29,7 @@
 //! Otherwise each element holds its own chart and restyles by the other charts' selections,
 //! with the smaller library.
 //!
-//! Interactive pages also get the images of the Avenger project's data root,
+//! Interactive pages also get the files under the project's image root,
 //! including those a graph may first request after a selection changes.
 //!
 //! A chart whose message is too large to hold in a page is an image at its natural size, and so
@@ -332,13 +332,6 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                 .map(|images| (folder, images))
         }) {
             Ok((folder, images)) => {
-                if let Some(url) = renderer
-                    .local_images()
-                    .filter(|url| !crate::quarto2_images::published(images.as_deref(), url))
-                    .min()
-                {
-                    warnings.push(format!("The page cannot display local image '{url}'. Put public images under images/ in the data root and use a path such as 'images/acme.png'."));
-                }
                 let library = graph(&dir, &mut acting, &mut warnings).await;
                 // A chart that acts in the page has its element in place of its images.
                 for element in acting {
@@ -347,12 +340,7 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                 let entry = project.files.manifest().style.entry();
                 let styles = quarto2_runtime::styles(&project.root, &entry, &project.stylesheet);
                 Some(quarto2_runtime::header(
-                    &file,
-                    &folder,
-                    images.as_deref(),
-                    library,
-                    &schemes,
-                    styles,
+                    &file, &folder, &images, library, &schemes, styles,
                 ))
             }
             Err(error) => {

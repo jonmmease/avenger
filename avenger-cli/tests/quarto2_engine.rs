@@ -293,18 +293,18 @@ fn runtime_config(header: &str) -> Value {
     serde_json::from_str(&header[start..end].replace("<\\/", "</")).unwrap()
 }
 
-const IMAGE_CELL: &str = "```{avenger-sql}\nIMPORT MODULE avenger.tools.*;\nFROM UNNEST([STRUCT(1 AS x, 1 AS y)]) |> AGGREGATE mark_image(x => x, y => y, image => 'images/logos/a.png', tools => [tooltip()]) AS chart\n```\n";
+const IMAGE_CELL: &str = "```{avenger-sql}\nIMPORT MODULE avenger.tools.*;\nFROM UNNEST([STRUCT(1 AS x, 1 AS y)]) |> AGGREGATE mark_image(x => x, y => y, image => 'logos/a.png', tools => [tooltip()]) AS chart\n```\n";
 
-fn page_images(root: &Path, data: &str) -> Value {
+fn page_images(root: &Path, images: &str) -> Value {
     let document = root.join("reports/nested/page.av.qmd");
     std::fs::create_dir_all(document.parent().unwrap()).unwrap();
     std::fs::write(&document, IMAGE_CELL).unwrap();
     std::fs::write(
         root.join("avenger.toml"),
-        format!("[data]\nroot = '{data}'"),
+        format!("[data]\nroot = 'tables'\n[images]\nroot = '{images}'"),
     )
     .unwrap();
-    let logos = root.join(data).join("images/logos");
+    let logos = root.join(images).join("logos");
     std::fs::create_dir_all(&logos).unwrap();
     image::RgbaImage::from_pixel(1, 1, image::Rgba([20, 50, 60, 255]))
         .save(logos.join("a.png"))
@@ -337,10 +337,10 @@ fn a_page_publishes_images_for_the_first_draw_and_later_changes() {
     for _ in 0..2 {
         let base = published_images(&req);
         assert!(base.starts_with(root.join("_avenger/images")));
-        let logos = base.join("images/logos");
+        let logos = base.join("logos");
         assert_eq!(
             std::fs::read(logos.join("a.png")).unwrap(),
-            std::fs::read(root.join("assets/photos/images/logos/a.png")).unwrap()
+            std::fs::read(root.join("assets/photos/logos/a.png")).unwrap()
         );
         assert_eq!(std::fs::read(logos.join("b.svg")).unwrap(), b"<svg/>");
         assert!(!logos.join("private.csv").exists());
@@ -348,23 +348,29 @@ fn a_page_publishes_images_for_the_first_draw_and_later_changes() {
 }
 
 #[test]
-fn an_interactive_document_warns_once_for_private_images() {
+fn static_and_interactive_pages_reject_the_same_out_of_root_path() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let mut req = page_images(&root, "data");
-    std::fs::rename(root.join("data/images/logos"), root.join("data/logos")).unwrap();
-    req["text"] = json!(IMAGE_CELL.replace("images/logos", "logos"));
+    let mut req = page_images(&root, "images");
+    std::fs::copy(root.join("images/logos/a.png"), root.join("private.png")).unwrap();
+    req["text"] = json!(IMAGE_CELL.replace("logos/a.png", "../private.png"));
     req["colorSchemes"] = json!(["light", "dark"]);
-    let (status, page) = engine(&req);
-    assert_eq!(status, 0, "{page}");
-    let warnings = page["warnings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 1, "{page}");
-    let message = warnings[0].as_str().unwrap();
-    assert!(
-        message.contains("logos/a.png") && message.contains("images/"),
-        "{message}"
-    );
-    assert_eq!(live(&page), [true]);
+    let mut messages = vec![];
+    for interactive in [false, true] {
+        req["interactive"] = json!(interactive);
+        let (status, page) = engine(&req);
+        assert_eq!(status, 0, "{page}");
+        let warnings = page["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{page}");
+        let message = warnings[0].as_str().unwrap();
+        assert!(
+            message.contains("../private.png") && message.contains("image root"),
+            "{message}"
+        );
+        messages.push(message.to_owned());
+        assert_eq!(live(&page), [interactive]);
+    }
+    assert_eq!(messages[0], messages[1]);
 }
 
 #[test]
@@ -372,7 +378,7 @@ fn simultaneous_documents_and_distinct_avenger_projects_share_a_site() {
     let dir = tempfile::tempdir().unwrap();
     let site = dir.path().canonicalize().unwrap();
     let request_for = |name: &str| {
-        let mut req = page_images(&site.join(name), "data");
+        let mut req = page_images(&site.join(name), "images");
         req["projectDir"] = json!(site);
         req
     };
@@ -385,36 +391,34 @@ fn simultaneous_documents_and_distinct_avenger_projects_share_a_site() {
     let a = published_images(&first);
     assert_eq!(a, thread.join().unwrap());
     let second = request_for("two");
-    std::fs::write(site.join("two/data/images/logos/b.svg"), "second").unwrap();
+    std::fs::write(site.join("two/images/logos/b.svg"), "second").unwrap();
     let b = published_images(&second);
     assert_ne!(a, b);
-    assert_eq!(
-        std::fs::read(a.join("images/logos/b.svg")).unwrap(),
-        b"<svg/>"
-    );
-    assert_eq!(
-        std::fs::read(b.join("images/logos/b.svg")).unwrap(),
-        b"second"
-    );
+    assert_eq!(std::fs::read(a.join("logos/b.svg")).unwrap(), b"<svg/>");
+    assert_eq!(std::fs::read(b.join("logos/b.svg")).unwrap(), b"second");
     // Removing the last image clears only this source's resources.
-    std::fs::remove_dir_all(site.join("one/data/images/logos")).unwrap();
+    std::fs::remove_dir_all(site.join("one/images/logos")).unwrap();
     let mut changed = first;
     changed["text"] = json!(IMAGE_CELL.replace(
-        "mark_image(x => x, y => y, image => 'images/logos/a.png'",
+        "mark_image(x => x, y => y, image => 'logos/a.png'",
         "mark_symbol(x => x, y => y"
     ));
     let (status, response) = engine(&changed);
     assert_eq!(status, 0, "{response}");
-    assert!(runtime_config(response["header"].as_str().unwrap())["imageBaseUrl"].is_null());
+    let config = runtime_config(response["header"].as_str().unwrap());
+    assert!(config["imageBaseUrl"]
+        .as_str()
+        .unwrap()
+        .contains("_avenger/images/"));
     assert!(!a.exists());
-    assert!(b.join("images/logos/b.svg").exists());
+    assert!(b.join("logos/b.svg").exists());
 }
 
 #[test]
 fn a_static_request_skips_publication_and_a_failed_publication_keeps_the_still() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let mut req = page_images(&root, "data");
+    let mut req = page_images(&root, "images");
     req["interactive"] = json!(false);
     let (status, response) = engine(&req);
     assert_eq!(status, 0, "{response}");
@@ -646,14 +650,14 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
     use std::{collections::BTreeMap, sync::Arc};
     let (_directory, root) = project();
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;
-    std::fs::create_dir_all(root.join("data/images")).unwrap();
-    std::fs::write(root.join("data/images/first.svg"), svg).unwrap();
-    std::fs::write(root.join("data/images/later.svg"), svg).unwrap();
+    std::fs::create_dir_all(root.join("images")).unwrap();
+    std::fs::write(root.join("images/first.svg"), svg).unwrap();
+    std::fs::write(root.join("images/later.svg"), svg).unwrap();
     let document = root.join("linked-cars.av.qmd");
     std::fs::write(&document, "").unwrap();
     let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(&brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Acceleration, fill => IF(brush, value('steelblue'), value('lightgray'))) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
     // Only the filename changes when the brush removes low-horsepower cars.
-    let text = format!("{text}\n```{{avenger-sql}}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE MIN(Horsepower) AS hp |> AGGREGATE mark_image(x => 1, y => 1, image => IF(hp < 150, 'images/first.svg', 'images/later.svg')) AS chart\n```\n");
+    let text = format!("{text}\n```{{avenger-sql}}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE MIN(Horsepower) AS hp |> AGGREGATE mark_image(x => 1, y => 1, image => IF(hp < 150, 'first.svg', 'later.svg')) AS chart\n```\n");
     let mut interactive = request(&document, &text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -683,7 +687,7 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
     assert_eq!(config["library"], "avenger_query_web");
     let images = root.join(config["imageBaseUrl"].as_str().unwrap());
     assert_eq!(
-        std::fs::read_to_string(images.join("images/later.svg")).unwrap(),
+        std::fs::read_to_string(images.join("later.svg")).unwrap(),
         svg
     );
     // The graph runs without the project: a brush of the scatter's horsepower filters the bars,
@@ -1451,13 +1455,13 @@ fn a_cell_draws_beside_a_table_of_files_that_does_not_build() {
 }
 
 #[test]
-fn a_cell_draws_the_image_file_at_a_path_from_the_data_root() {
+fn a_cell_draws_the_image_file_at_a_path_from_the_image_root() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
-    std::fs::create_dir_all(root.join("data")).unwrap();
+    std::fs::create_dir_all(root.join("images")).unwrap();
     std::fs::write(root.join("avenger.toml"), "[project]\nname = \"shop\"\n").unwrap();
     let logo = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
-    logo.save(root.join("data/red.png")).unwrap();
+    logo.save(root.join("images/red.png")).unwrap();
     let document = root.join("report.av.qmd");
     std::fs::write(&document, "").unwrap();
     let cell = |image: &str| {
@@ -1478,6 +1482,6 @@ fn a_cell_draws_the_image_file_at_a_path_from_the_data_root() {
     assert!(!svg_of(&response, 1, 0).contains(picture));
     assert_eq!(
         response["warnings"],
-        json!(["the image 'none.png' does not draw: no file 'data/none.png' in the project"])
+        json!(["the image 'none.png' does not draw: no file 'images/none.png' in the project"])
     );
 }

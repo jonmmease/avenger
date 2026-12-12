@@ -1,53 +1,26 @@
-//! Publish the data root's images/ directory for interactive documents. A later query may
-//! request a file that none of the initial charts used.
+//! Publish the image root for interactive documents. A later query can
+//! select a file that the initial charts did not use.
 
 use std::{
     collections::BTreeMap,
     fs, io,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use sha2::{Digest, Sha256};
 
 use crate::{quarto2_runtime::FOLDER, render::Project};
 
-/// Quarto's generated resources are never input, even with the project as data root.
-fn image(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    ["png", "jpg", "jpeg", "svg"]
-        .iter()
-        .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-        && path.components().all(|part| {
-            let Component::Normal(name) = part else {
-                return false;
-            };
-            let name = name.to_string_lossy();
-            !matches!(
-                name.as_ref(),
-                FOLDER | "_output" | "_site" | "_book" | "_extensions" | "_quarto"
-            ) && !name.ends_with("_files")
-        })
-}
-
 /// The engine owns one directory per Avenger project, even if several projects
-/// render into the same Quarto site. Changing the data root replaces its old files.
+/// render into the same Quarto site. Changing the image root replaces its old files.
 pub(super) fn publish(
     site: &Path,
     project: &Project,
     warnings: &mut Vec<String>,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<PathBuf, String> {
     let images = site.join(FOLDER).join("images");
     publish_at(&images, site, project, warnings)
         .map_err(|e| format!("cannot publish images to {}: {e}", images.display()))
-}
-
-/// Check the same relative path that the page will request. A native image
-/// can be readable even when the page has no public copy.
-pub(super) fn published(base: Option<&Path>, url: &str) -> bool {
-    let path = Path::new(url.strip_prefix("./").unwrap_or(url));
-    path.starts_with("images") && image(path) && base.is_some_and(|dir| dir.join(path).is_file())
 }
 
 fn publish_at(
@@ -55,42 +28,31 @@ fn publish_at(
     site: &Path,
     project: &Project,
     warnings: &mut Vec<String>,
-) -> io::Result<Option<PathBuf>> {
-    let data = &project.files.manifest().data;
+) -> io::Result<PathBuf> {
+    let root = format!("{}/", project.files.manifest().images.root);
     let mut files = BTreeMap::new();
     for path in project.files.files() {
-        let Some(relative) = data.under_root(path) else {
+        let Some(relative) = path.strip_prefix(&root) else {
             continue;
         };
-        if !relative.starts_with("images/") || !image(Path::new(path)) {
+        // Only publish files that resolve to themselves under the native rules.
+        let resolved = crate::images::image_file(&project.files, relative);
+        if resolved.as_ref().ok() != Some(path) || crate::images::has_link(&project.root, path)? {
             continue;
         }
-        let source = project.root.join(path);
-        // Listings can follow links outside the project. Never publish through
-        // a link, including a linked data root or a linked parent directory.
-        match source.canonicalize() {
-            Ok(real) if real == source && real.is_file() => {}
-            Ok(_) => continue,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                warnings.push(format!(
-                    "Skipped '{relative}' because it disappeared before publication."
-                ));
-                continue;
-            }
-            Err(e) => return Err(e),
-        }
-        files.insert(Path::new(relative), source);
+        files.insert(Path::new(relative), project.root.join(path));
     }
+    // Even an empty project needs a scoped base for later browser requests.
+    let identity = project.root.strip_prefix(site).unwrap_or(&project.root);
+    let hash = Sha256::digest(identity.as_os_str().as_encoded_bytes());
+    let target = images.join(format!("{hash:x}"));
     if files.is_empty() && !images.try_exists()? {
-        return Ok(None);
+        return Ok(target);
     }
     if images.is_symlink() {
         return Err(io::Error::other("the image folder is a symbolic link"));
     }
     fs::create_dir_all(images)?;
-    let identity = project.root.strip_prefix(site).unwrap_or(&project.root);
-    let hash = Sha256::digest(identity.as_os_str().as_encoded_bytes());
-    let target = images.join(format!("{hash:x}"));
     // A project can render multiple documents in separate engine processes.
     // Keep the lock outside the directory being exchanged.
     let lock = images.join(".lock");
@@ -101,13 +63,13 @@ fn publish_at(
     guard.lock()?;
     if files.is_empty() {
         if target.try_exists()? {
-            fs::remove_dir_all(target)?;
+            fs::remove_dir_all(&target)?;
         }
-        return Ok(None);
+        return Ok(target);
     }
     // An unchanged preview must not trigger another render.
     if target.try_exists()? && current(&target, &files)? {
-        return Ok(Some(target));
+        return Ok(target);
     }
 
     // Stage outside the resources glob. Never expose a partially copied set.
@@ -139,7 +101,7 @@ fn publish_at(
         }
         return Err(error);
     }
-    Ok(Some(target))
+    Ok(target)
 }
 
 /// Compare the full tree, including files removed from the source since the last render.
@@ -200,7 +162,7 @@ mod tests {
         async fn refresh(root: &Path) -> PathBuf {
             let project = Project::open_root(root).await.unwrap();
             let mut warnings = vec![];
-            let base = publish(root, &project, &mut warnings).unwrap().unwrap();
+            let base = publish(root, &project, &mut warnings).unwrap();
             assert!(warnings.is_empty());
             base
         }
@@ -208,6 +170,9 @@ mod tests {
             "_avenger/other/keep.png",
             "private.png",
             "images/_site/hidden.png",
+            "images/.hidden.png",
+            "images/child/avenger.toml",
+            "images/child/private.png",
             "_output/x.svg",
             "reports/page.av_files/y.png",
             "images/logos/note.txt",
@@ -235,7 +200,7 @@ mod tests {
         }
         let base = refresh(&root).await;
         let modified = || {
-            std::fs::metadata(base.join("images/logos/a.png"))
+            std::fs::metadata(base.join("logos/a.png"))
                 .unwrap()
                 .modified()
                 .unwrap()
@@ -246,18 +211,23 @@ mod tests {
         for file in [
             "_avenger",
             "private.png",
-            "images/_site",
+            "_site",
+            ".hidden.png",
+            "child",
             "_output",
             "reports",
-            "images/logos/note.txt",
-            "images/alias.png",
-            "images/escape",
+            "logos/note.txt",
+            "alias.png",
+            "escape",
         ] {
             assert!(!base.join(file).exists(), "{file}");
         }
         for name in ["a #100%.JpG", "other.JPEG", "more.SVG", "red.PNG"] {
-            let path = format!("images/logos/{name}");
-            assert_eq!(std::fs::read_to_string(base.join(&path)).unwrap(), path);
+            let path = format!("logos/{name}");
+            assert_eq!(
+                std::fs::read_to_string(base.join(&path)).unwrap(),
+                format!("images/{path}")
+            );
         }
         let listed = Project::open_root(&root).await.unwrap();
         std::fs::remove_file(root.join("images/logos/b.svg")).unwrap();
@@ -270,9 +240,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(refresh(&root).await, base);
-        assert!(!base.join("images/logos/b.svg").exists());
+        assert!(!base.join("logos/b.svg").exists());
         assert_eq!(
-            std::fs::read(base.join("images/logos/other.JPEG")).unwrap(),
+            std::fs::read(base.join("logos/other.JPEG")).unwrap(),
             b"images/logos/OTHER.JPEG"
         );
         assert!(root.join("_avenger/other/keep.png").exists());

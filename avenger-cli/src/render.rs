@@ -214,7 +214,7 @@ pub async fn run_all(
 }
 
 /// What every chart of a run shares: the label engine, the extra stylesheet, the image cache, whose
-/// fetcher reads the path of a file from the data root of the project, the runtime that the chart
+/// fetcher reads the path of a file from the image root of the project, the runtime that the chart
 /// apps prepare their charts on, and the warnings of the charts' images.
 pub(crate) struct Renderer {
     engine: LabelEngine,
@@ -247,14 +247,6 @@ impl Renderer {
             .unwrap_or_else(PoisonError::into_inner)
             .entry(url.to_owned())
             .or_insert_with(|| crate::images::warning(url, reason));
-    }
-
-    /// Local images loaded while drawing the document, excluding reported failures.
-    pub(crate) fn local_images(&self) -> impl Iterator<Item = String> + '_ {
-        self.images
-            .urls()
-            .into_iter()
-            .filter(|url| ProjectImages::reads(url) && self.images.failure(url).is_none())
     }
 
     /// The image mark warnings since the last call, once per URL.

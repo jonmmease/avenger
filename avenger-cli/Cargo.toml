@@ -58,7 +58,7 @@ flate2 = "1.1.11"
 tempfile = "3.14"
 sha2 = "0.10.9"
 serde_json = { workspace = true }
-image = { workspace = true }
+image = { workspace = true, features = ["jpeg"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
 
 [dev-dependencies]

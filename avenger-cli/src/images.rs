@@ -1,6 +1,5 @@
-//! The images of a project's charts: the fetcher that reads the path of a file from the data
-//! root of the project, through its file source, and that gives an `http:` or `https:` URL to
-//! the fetcher of the program.
+//! Image marks read local files from the project's image root. HTTP(S)
+//! requests use the shared network cache.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -8,8 +7,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use avenger_image::{
-    error::AvengerImageError, reqwest_fetcher::ReqwestImageFetcher, DiskCacheOptions,
-    FetchResponse, ImageCacheOptions, ImageFetcher, Validators,
+    error::AvengerImageError, is_image_url, project_image_path,
+    reqwest_fetcher::ReqwestImageFetcher, DiskCacheOptions, FetchResponse, ImageCacheOptions,
+    ImageFetcher, Validators,
 };
 use avenger_results_egui::Images;
 use avenger_sql_project::ProjectFiles;
@@ -19,10 +19,7 @@ pub(crate) fn warning(url: &str, reason: &str) -> String {
     format!("the image '{url}' does not draw: {reason}")
 }
 
-/// The fetcher of the images of a project's charts. An `http:` or `https:` URL fetches with the
-/// User-Agent of the program, as the usage policies of tile servers ask. Every other URL, which
-/// is not a `data:` URL, is the path of a file from the data root of the project, as
-/// [`ProjectFiles::data_file_url`] resolves it. Clones share the project’s files.
+/// The renderer and windows use the same file source and image paths.
 #[derive(Clone)]
 pub(crate) struct ProjectImages {
     /// The files of the project, or `None` in a window whose project did not open yet.
@@ -59,13 +56,13 @@ impl ProjectImages {
             .caches()
             .iter()
             .flat_map(|cache| cache.urls())
-            .filter(|url| Self::reads(url))
+            .filter(|url| !is_image_url(url))
             .collect();
         for url in urls {
             if all
-                || files
-                    .data_file_url(&url)
+                || image_file(files, &url)
                     .ok()
+                    .and_then(|path| files.source().url(&path).ok())
                     .and_then(|u| u.to_file_path().ok())
                     .is_some_and(|file| paths.iter().any(|path| file.starts_with(path)))
             {
@@ -81,20 +78,10 @@ impl ProjectImages {
         Ok(images)
     }
 
-    /// Reads the paths of files from the data root of `files` from now on, as after the
-    /// project opens, and after it opens again, when its manifest can name another data root.
+    /// Reload the image root when the project or its manifest changes.
     fn set_files(&self, files: &ProjectFiles) {
         let mut held = self.files.write().unwrap_or_else(PoisonError::into_inner);
         *held = Some(Arc::new(files.clone()));
-    }
-
-    /// Whether `url` is the path of a file, which the fetcher reads from the project: not a
-    /// `data:` URL, which the cache decodes, and not an `http:` or `https:` URL.
-    pub(crate) fn reads(url: &str) -> bool {
-        let scheme = url.split_once(':').map_or("", |(scheme, _)| scheme);
-        !["data", "http", "https"]
-            .iter()
-            .any(|known| scheme.eq_ignore_ascii_case(known))
     }
 
     /// How the charts' images load: through this fetcher, with a disk cache of the responses of
@@ -109,39 +96,33 @@ impl ProjectImages {
     }
 }
 
-/// Use the project's file source for the read. On disk only paths owned by
-/// the project are eligible. Reject links at any depth, including the data root.
-fn check_image(files: &ProjectFiles, file: &Path) -> Result<(), AvengerImageError> {
-    let outside = || {
-        AvengerImageError::Fetcher(format!(
-            "'{}' is not an image file in this project",
-            file.display()
-        ))
-    };
-    let root = files
-        .source()
-        .base()
-        .to_file_path()
-        .map_err(|_| outside())?;
-    let relative = file.strip_prefix(&root).map_err(|_| outside())?;
-    if relative
-        .components()
-        .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        || files.in_nested_project(&relative.to_string_lossy().replace('\\', "/"))
-    {
-        return Err(outside());
+/// Project-relative filename for both the fetcher and publication. This
+/// also resolves files that the watcher has not seen yet.
+pub(crate) fn image_file(files: &ProjectFiles, value: &str) -> Result<String, AvengerImageError> {
+    let relative = project_image_path(value)?;
+    let path = format!("{}/{relative}", files.manifest().images.root);
+    if files.in_nested_project(&path) {
+        return Err(AvengerImageError::Fetcher(format!(
+            "'{path}' belongs to a nested project"
+        )));
     }
-    let mut current = root;
-    for name in relative {
+    // The configured directory can itself be inside generated output.
+    project_image_path(&path)
+}
+
+/// Reject links anywhere along the path, including the image root.
+pub(crate) fn has_link(root: &Path, path: &str) -> std::io::Result<bool> {
+    let mut current = root.to_owned();
+    for name in path.split('/') {
         current.push(name);
         match current.symlink_metadata() {
-            Ok(metadata) if metadata.is_symlink() => return Err(outside()),
+            Ok(metadata) if metadata.is_symlink() => return Ok(true),
             Ok(_) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
-            Err(err) => return Err(AvengerImageError::Fetcher(err.to_string())),
+            Err(err) => return Err(err),
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 impl ImageFetcher for ProjectImages {
@@ -150,7 +131,7 @@ impl ImageFetcher for ProjectImages {
         url: &str,
         validators: &Validators,
     ) -> Result<FetchResponse, AvengerImageError> {
-        if !ProjectImages::reads(url) {
+        if is_image_url(url) {
             return self.remote.fetch(url, validators);
         }
         let files = (self.files.read().unwrap_or_else(PoisonError::into_inner)).clone();
@@ -159,17 +140,16 @@ impl ImageFetcher for ProjectImages {
                 "no project is open to read the image '{url}' from"
             )));
         };
-        // The files of a project of the program are on disk, which reads without a runtime.
-        let resource = files
-            .data_file_url(url)
-            .map_err(|error| AvengerImageError::Fetcher(error.to_string()))?;
-        if resource.scheme() == "file" {
-            let path = resource
-                .to_file_path()
-                .map_err(|_| AvengerImageError::Fetcher(format!("Invalid image path '{url}'")))?;
-            check_image(&files, &path)?;
+        let path = image_file(&files, url)?;
+        let source = files.source();
+        if let Ok(root) = source.base().to_file_path() {
+            if has_link(&root, &path).map_err(|e| AvengerImageError::Fetcher(e.to_string()))? {
+                return Err(AvengerImageError::Fetcher(format!(
+                    "'{path}' crosses a symbolic link"
+                )));
+            }
         }
-        let body = futures::executor::block_on(files.source().read_url(&resource))
+        let body = futures::executor::block_on(source.read(&path))
             .map_err(|error| AvengerImageError::Fetcher(error.to_string()))?;
         Ok(FetchResponse {
             status: 200,
@@ -204,15 +184,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_path_reads_from_the_data_root_of_the_project_once_it_opens() {
+    fn a_path_reads_from_the_image_root_of_the_project_once_it_opens() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir_all(root.join("images")).unwrap();
         std::fs::write(root.join("avenger.toml"), "[project]\nname = \"shop\"\n").unwrap();
-        std::fs::write(root.join("data/logo.png"), "bytes").unwrap();
-        std::fs::create_dir_all(root.join("data/child")).unwrap();
-        std::fs::write(root.join("data/child/avenger.toml"), "").unwrap();
-        std::fs::write(root.join("data/child/private.png"), "private").unwrap();
+        std::fs::write(root.join("images/logo.png"), "bytes").unwrap();
+        std::fs::create_dir_all(root.join("images/child")).unwrap();
+        std::fs::write(root.join("images/child/avenger.toml"), "").unwrap();
+        std::fs::write(root.join("images/child/private.png"), "private").unwrap();
         let images = ProjectImages::new().unwrap();
         let fetch = |url: &str| images.fetch(url, &Validators::default());
         let closed = fetch("logo.png").unwrap_err().to_string();
@@ -233,10 +213,12 @@ mod tests {
         assert_eq!(response.cache_control.as_deref(), Some("no-store"));
         assert_eq!(
             fetch("none.png").unwrap_err().to_string(),
-            "no file 'data/none.png' in the project"
+            "no file 'images/none.png' in the project"
         );
         std::fs::write(root.join("inside.png"), "ok").unwrap();
-        assert_eq!(fetch("../inside.png").unwrap().body.as_slice(), b"ok");
+        assert!(fetch("../inside.png").is_err());
+        assert!(fetch("folder/../logo.png").is_ok());
+        assert!(fetch(".hidden.png").is_err());
         let other = tempfile::tempdir().unwrap();
         let external = other.path().join("outside.png");
         std::fs::write(&external, "outside").unwrap();
@@ -246,14 +228,11 @@ mod tests {
             url.as_str(),
             "../../outside.png",
         ] {
-            assert!(fetch(path)
-                .unwrap_err()
-                .to_string()
-                .contains("in this project"));
+            assert!(fetch(path).unwrap_err().to_string().contains("image root"));
         }
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(other.path(), root.join("data/link")).unwrap();
+            std::os::unix::fs::symlink(other.path(), root.join("images/link")).unwrap();
             assert!(fetch("link/outside.png").is_err());
         }
         for (url, reads) in [
@@ -263,7 +242,7 @@ mod tests {
             ("HTTP://example.com/logo.png", false),
             ("data:image/png;base64,AAAA", false),
         ] {
-            assert_eq!(ProjectImages::reads(url), reads, "{url}");
+            assert_eq!(!is_image_url(url), reads, "{url}");
         }
     }
 
@@ -285,33 +264,31 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let fetcher = ProjectImages::new().unwrap();
         let images = Images::new(&Default::default(), fetcher.options());
-        let open = |data: &str| {
+        let open = |directory: &str| {
             std::fs::write(
                 root.join("avenger.toml"),
-                format!("[data]\nroot = '{data}'"),
+                format!("[images]\nroot = '{directory}'"),
             )
             .unwrap();
             let files = futures::executor::block_on(ProjectFiles::find(&root)).unwrap();
             fetcher.refresh(&images, &files, &[root.join("avenger.toml")]);
         };
         let name = "logos/a #100%.png";
-        let file = root.join("data").join(name);
-        let url = lsp_types::Url::from_file_path(&file).unwrap();
+        let file = root.join("images").join(name);
+        let alias = "./logos/a #100%.png";
         let save = |path: &std::path::Path, red| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             image::RgbaImage::from_pixel(2, 2, image::Rgba([red, 0u8, 0, 255]))
                 .save(path)
                 .unwrap();
         };
-        open("data");
+        open("images");
         let changed = |path: &Path| {
             let files = futures::executor::block_on(ProjectFiles::find(&root)).unwrap();
             fetcher.refresh(&images, &files, &[path.to_owned()]);
         };
         let cache = images.caches().remove(0);
-        let _lease = cache
-            .wait(&[name, url.as_str()], Duration::from_secs(5))
-            .unwrap();
+        let _lease = cache.wait(&[name, alias], Duration::from_secs(5)).unwrap();
         assert!(cache.failure(name).is_some());
         let red = |path| cache.ready(path).map(|image| image.data[0]);
         let arrivals = images.arrivals();
@@ -328,7 +305,7 @@ mod tests {
                 if let Burst::Ended(paths) = watch.changed() {
                     fetcher.refresh(&images, &files, &paths);
                 }
-                red(name) == Some(20) && red(url.as_str()) == Some(20)
+                red(name) == Some(20) && red(alias) == Some(20)
             });
         }
         assert!(images.arrivals() > arrivals && cache.failure(name).is_none());
@@ -336,20 +313,19 @@ mod tests {
         save(&replacement, 40);
         std::fs::rename(replacement, &file).unwrap();
         changed(&file);
-        until(|| red(name) == Some(40) && red(url.as_str()) == Some(40));
+        until(|| red(name) == Some(40) && red(alias) == Some(40));
         std::fs::write(&file, b"broken image").unwrap();
         changed(&file);
         until(|| cache.failure(name).is_some());
         save(&file, 60);
         changed(&file);
-        until(|| red(name) == Some(60) && red(url.as_str()) == Some(60));
+        until(|| red(name) == Some(60) && red(alias) == Some(60));
         save(&root.join("other").join(name), 80);
         open("other");
-        until(|| red(name) == Some(80) && red(url.as_str()) == Some(60));
-        assert_eq!(red(url.as_str()), Some(60));
-        std::fs::remove_file(&file).unwrap();
-        changed(&file);
-        until(|| cache.failure(url.as_str()).is_some());
-        assert_eq!(red(name), Some(80));
+        until(|| red(name) == Some(80) && red(alias) == Some(80));
+        let moved = root.join("other").join(name);
+        std::fs::remove_file(&moved).unwrap();
+        changed(&moved);
+        until(|| cache.failure(name).is_some() && cache.failure(alias).is_some());
     }
 }

@@ -179,18 +179,18 @@ assert.match(fixed, /<img src="static.av_files\/figure-html\/[^"]+\.svg"[^>]*sty
 // Check the actual resources of a nested page after q2 copies them into its output tree.
 writeFileSync(join(project, "_quarto.yml"), 'project:\n  type: default\n  output-dir: _output\n  resources: ["_avenger/**"]\n');
 mkdirSync(join(project, "reports"));
-mkdirSync(join(project, "data", "images", "logos"), { recursive: true });
+mkdirSync(join(project, "images", "logos"), { recursive: true });
 const logo = '<svg xmlns="http://www.w3.org/2000/svg" width="5" height="5"><circle r="4"/></svg>';
-writeFileSync(join(project, "data", "images", "logos", "a.svg"), logo);
-writeFileSync(join(project, "data", "images", "logos", "later #1%.SVG"), logo);
+writeFileSync(join(project, "images", "logos", "a.svg"), logo);
+writeFileSync(join(project, "images", "logos", "later #1%.SVG"), logo);
 writeFileSync(join(project, "reports", "logos.av.qmd"),
-  "```{avenger-sql}\nFROM UNNEST([1]) AS x |> AGGREGATE mark_image(x => x, y => x, image => 'images/logos/a.svg') AS chart\n```\n");
+  "```{avenger-sql}\nFROM UNNEST([1]) AS x |> AGGREGATE mark_image(x => x, y => x, image => 'logos/a.svg') AS chart\n```\n");
 run("q2", ["render", "reports/logos.av.qmd"]);
 const reports = join(project, "_output", "reports");
 const logos = readFileSync(join(reports, "logos.av.html"), "utf8");
 const settings = JSON.parse(logos.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1]);
 assert.match(settings.imageBaseUrl, /^\.\.\/_avenger\/images\/[^/]+\/$/);
 for (const name of ["a.svg", "later #1%.SVG"]) {
-  assert.equal(readFileSync(join(reports, settings.imageBaseUrl, "images", "logos", name), "utf8"), logo);
+  assert.equal(readFileSync(join(reports, settings.imageBaseUrl, "logos", name), "utf8"), logo);
 }
 console.log(`ok: ${project}`);

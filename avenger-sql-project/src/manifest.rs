@@ -23,6 +23,7 @@ pub const FORMAT: i64 = 1;
 pub struct Manifest {
     pub project: ProjectSection,
     pub data: DataSection,
+    pub images: ImagesSection,
     pub style: StyleSection,
     pub modules: ModulesSection,
 }
@@ -36,7 +37,7 @@ pub struct ProjectSection {
     pub format: i64,
 }
 
-/// `[data]` sets the root for relative file paths.
+/// `[data]` sets the root for relative table file paths.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataSection {
     /// The data root, the directory that the URIs of the project's files are relative to:
@@ -55,6 +56,14 @@ impl DataSection {
     pub fn from_root(&self, path: &str) -> String {
         crate::path::join_root(&self.root, path)
     }
+}
+
+/// `[images]` selects the directory of local image marks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImagesSection {
+    /// Project-relative directory, `images` by default. Interactive pages
+    /// publish all eligible images in this directory.
+    pub root: String,
 }
 
 /// `[style]`: the styles root and the entry stylesheet.
@@ -143,6 +152,9 @@ impl Manifest {
             data: DataSection {
                 root: "data".into(),
             },
+            images: ImagesSection {
+                root: "images".into(),
+            },
             style: StyleSection {
                 root: "styles".into(),
                 stylesheet: "main.css".into(),
@@ -174,7 +186,7 @@ impl Manifest {
 
     /// Parses the text of a manifest. An unknown section or key, a value of the wrong type, an
     /// empty `name`, a `format` other than [`FORMAT`], an invalid pattern, a path or a pattern
-    /// that is not relative to the root, and a modules root that is the root are errors. A path
+    /// that is not relative to the root, and using the project root for modules or images are errors. A path
     /// or a pattern is relative to the root when it does not start with `/` and has no `..` name
     /// and no `\`, and it reads without its `.` names and its empty names, so
     /// `./charts//*.av.sql` is `charts/*.av.sql`, and `.` is the root.
@@ -230,11 +242,13 @@ struct RawManifest {
     #[serde(default)]
     project: RawProject,
     #[serde(default)]
-    data: RawData,
+    data: RawRoot,
+    #[serde(default)]
+    images: RawRoot,
     #[serde(default)]
     style: RawStyle,
     #[serde(default)]
-    modules: RawModules,
+    modules: RawRoot,
 }
 
 #[derive(Default, Deserialize)]
@@ -246,7 +260,7 @@ struct RawProject {
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawData {
+struct RawRoot {
     root: Option<Spanned<String>>,
 }
 
@@ -255,12 +269,6 @@ struct RawData {
 struct RawStyle {
     root: Option<Spanned<String>>,
     stylesheet: Option<Spanned<String>>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawModules {
-    root: Option<Spanned<String>>,
 }
 
 impl RawManifest {
@@ -293,6 +301,20 @@ impl RawManifest {
         }
         if let Some(root) = self.data.root {
             manifest.data.root = relative(&root, "project")?;
+        }
+        if let Some(root) = self.images.root {
+            let path = relative(&root, "project")?;
+            if path.is_empty()
+                || path.contains(':')
+                || path.split('/').any(|name| name.starts_with('.'))
+            {
+                return Err(ManifestError {
+                    message: "the image root must be a visible directory inside the project".into(),
+                    range: Some(root.span()),
+                    line: None,
+                });
+            }
+            manifest.images.root = path;
         }
         if let Some(root) = self.style.root {
             manifest.style.root = relative(&root, "project")?;

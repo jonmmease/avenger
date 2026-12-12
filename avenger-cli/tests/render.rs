@@ -603,15 +603,35 @@ fn image_chart(image: &str) -> String {
 }
 
 #[test]
-fn an_image_mark_draws_the_file_at_its_path_from_the_data_root() {
+fn a_jpeg_draws_from_the_configured_image_root() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(
+        root.join("avenger.toml"),
+        "[project]\nname = 'shop'\n[data]\nroot = 'raw'\n[images]\nroot = 'assets/photos'\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("assets/photos")).unwrap();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([255, 0, 0]))
+        .save(root.join("assets/photos/logo.jpg"))
+        .unwrap();
+    std::fs::write(root.join("logo.av.sql"), image_chart("logo.jpg")).unwrap();
+    let (status, _, stderr) = avenger(root, &["render", "logo.av.sql", "-o", "logo.svg"]);
+    assert!(status == 0 && stderr.is_empty(), "{stderr}");
+    let svg = std::fs::read_to_string(root.join("logo.svg")).unwrap();
+    assert!(svg.contains("href=\"data:image/png;base64,"));
+}
+
+#[test]
+fn an_image_mark_draws_from_the_image_root() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
-    std::fs::create_dir_all(root.join("data/logos")).unwrap();
+    std::fs::create_dir_all(root.join("images/logos")).unwrap();
     std::fs::create_dir_all(root.join("charts")).unwrap();
     std::fs::write(root.join("avenger.toml"), "[project]\nname = \"shop\"\n").unwrap();
     let red = image::Rgba([255, 0, 0, 255]);
     let logo = image::RgbaImage::from_pixel(8, 8, red);
-    logo.save(root.join("data/logos/red.png")).unwrap();
+    logo.save(root.join("images/logos/red.png")).unwrap();
     std::fs::write(
         root.join("charts/logo.av.sql"),
         image_chart("logos/red.png"),
@@ -641,15 +661,21 @@ fn an_image_mark_draws_the_file_at_its_path_from_the_data_root() {
     assert!(svg.contains(picture), "{svg}");
     assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
 
-    let escaped = root.join("logo #100%.png");
-    logo.save(&escaped).unwrap();
-    let url = lsp_types::Url::from_file_path(&escaped).unwrap();
-    std::fs::write(root.join("charts/file.av.sql"), image_chart(url.as_str())).unwrap();
-    let (status, _, stderr) = avenger(&root, &["render", "charts/file.av.sql", "-o", "file.svg"]);
-    assert!(status == 0 && stderr.is_empty(), "{stderr}");
-    assert!(std::fs::read_to_string(root.join("file.svg"))
-        .unwrap()
-        .contains(picture));
+    let file = root.join("images/logos/red.png");
+    let url = lsp_types::Url::from_file_path(&file).unwrap();
+    for path in [
+        url.as_str(),
+        file.to_str().unwrap(),
+        "../images/logos/red.png",
+    ] {
+        std::fs::write(root.join("charts/file.av.sql"), image_chart(path)).unwrap();
+        let (status, _, stderr) =
+            avenger(&root, &["render", "charts/file.av.sql", "-o", "file.svg"]);
+        assert!(status == 0 && stderr.contains("image root"), "{stderr}");
+        assert!(!std::fs::read_to_string(root.join("file.svg"))
+            .unwrap()
+            .contains(picture));
+    }
 
     // A file that does not exist is a warning with its path in the project, and its mark draws
     // without a picture.
@@ -657,7 +683,7 @@ fn an_image_mark_draws_the_file_at_its_path_from_the_data_root() {
     assert_eq!(status, 0, "{stderr}");
     assert_eq!(
         stderr,
-        "warning: the image 'logos/none.png' does not draw: no file 'data/logos/none.png' in the project\n"
+        "warning: the image 'logos/none.png' does not draw: no file 'images/logos/none.png' in the project\n"
     );
     let svg = std::fs::read_to_string(root.join("none.svg")).unwrap();
     assert!(!svg.contains(picture), "{svg}");

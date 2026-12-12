@@ -19,8 +19,8 @@
 //! The project host selects the parser by role. Scripts and modules share the
 //! `.av.sql` suffix. A module under `modules/shop/sales.av.sql` declares
 //! `MODULE shop.sales;`. Avenger cells in `.av.qmd` documents use script syntax.
-//! File paths in table and image expressions resolve from the project's data root
-//! when the host loads them. Parsing a string requires no project.
+//! The host resolves table paths from the data root and local image paths
+//! from the image root. Parsing a string requires no project.
 //!
 //! # The tree
 //!
