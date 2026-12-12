@@ -18,17 +18,17 @@ use datafusion::{
     datasource::empty::EmptyTable,
 };
 
-const REGIONS: &str = "data/regions.av.sql";
+const REGIONS: &str = "modules/geo.av.sql";
 const SALES: &str = "charts/sales.av.sql";
 const OTHER: &str = "charts/other.av.sql";
 
 const REGIONS_TEXT: &str =
-    "CREATE EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['regions.csv']);";
+    "MODULE geo; CREATE PUBLIC EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['regions.csv']);";
 const SALES_TEXT: &str = "CREATE EXTERNAL TABLE sales
 OPTIONS (format = 'CSV', uris = ['sales.csv'], description = 'The sales');
-FROM sales JOIN regions USING (region)
+IMPORT MODULE geo.*; FROM sales JOIN regions USING (region)
 |> AGGREGATE mark_bar(x => name, y => SUM(amount)) AS chart";
-const OTHER_TEXT: &str = "FROM regions |> SELECT name";
+const OTHER_TEXT: &str = "IMPORT MODULE geo.*; FROM regions |> SELECT name";
 
 /// The table of each set of files that the scripts `texts` read: the columns `region` and
 /// `name` of the regions, and `region` and `amount` of the other files.
@@ -57,7 +57,13 @@ fn project_with(read: &[&str], sales: &str) -> Project {
     )
     .with_file_tables(tables(read))
     .with_files([
-        (REGIONS, FileRole::Data, REGIONS_TEXT),
+        (
+            REGIONS,
+            FileRole::Module {
+                names: vec!["geo".into()],
+            },
+            REGIONS_TEXT,
+        ),
         (SALES, FileRole::Chart, sales),
         (OTHER, FileRole::Chart, OTHER_TEXT),
     ])

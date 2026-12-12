@@ -41,11 +41,11 @@ use datafusion::{arrow::array::RecordBatch, common::DataFusionError, dataframe::
 
 use crate::{
     cells,
-    check::{check_text, failure_reports, first_line, part_reports, File, Place},
+    check::{failure_reports, first_line, part_reports, File, Place},
     images::ProjectImages,
     project::{load_files, targets},
     report::{Output, Report, Severity},
-    statement::{at_line, by_key, cell_at_line, data_tables, split_line, Script, Shows, Statement},
+    statement::{at_line, by_key, cell_at_line, split_line, Script, Shows, Statement},
     Status,
 };
 
@@ -308,9 +308,6 @@ pub(crate) struct Target {
     /// names one as `FILE:LINE`.
     pub(crate) line: Option<usize>,
     pub(crate) statement: Option<Statement>,
-    /// Whether the target's file is a data script, whose statements show their tables from the
-    /// project's session.
-    pub(crate) data: bool,
 }
 
 impl Target {
@@ -402,7 +399,7 @@ impl Target {
                     cell,
                 };
             }
-            Shows::Table(_) | Shows::Loaded(_) => {
+            Shows::Table(_) => {
                 // The text of a cell's statement is its document's script, whose cells can
                 // start with `DECLARE`s.
                 let role = (self.document.as_ref()).map(|document| FileRole::Cells {
@@ -422,7 +419,6 @@ impl Target {
                     cell,
                 };
             }
-            Shows::Step(_) => {}
         }
         self.line = Some(statement.line);
         self.statement = Some(statement);
@@ -431,9 +427,6 @@ impl Target {
     /// The units of the target's file, in order: the cells of its document that have values,
     /// or the queries of its chart script. A data script has none.
     pub(crate) fn units(&self) -> Vec<Unit> {
-        if self.data {
-            return Vec::new();
-        }
         let Some(document) = &self.document else {
             let queries = crate::statement::queries(self.source());
             return (queries.into_iter().enumerate())
@@ -514,10 +507,7 @@ impl Target {
 
     /// The kind of the target's script.
     pub(crate) fn script_kind(&self) -> Script {
-        match self.data {
-            true => Script::Data,
-            false => Script::Chart,
-        }
+        Script::Chart
     }
 
     pub(crate) fn display_name(&self) -> String {
@@ -555,7 +545,6 @@ impl Target {
     /// statement, whose query the file doesn't hold.
     fn to_file(&self, offset: usize) -> usize {
         match (&self.document, &self.statement) {
-            (_, Some(statement)) if self.data => statement.start,
             (Some(document), _) => document.script.to_document(offset),
             (None, _) => offset,
         }
@@ -668,7 +657,6 @@ pub(crate) struct Aimed {
 #[derive(Clone, Debug)]
 pub(crate) enum Planned {
     Query(Box<ChartQuery>),
-    Step(DataFrame),
 }
 
 impl Planned {
@@ -676,14 +664,12 @@ impl Planned {
     pub(crate) fn frame(&self) -> &DataFrame {
         match self {
             Planned::Query(query) => query.frame(),
-            Planned::Step(frame) => frame,
         }
     }
 
     pub(crate) fn into_frame(self) -> DataFrame {
         match self {
             Planned::Query(query) => (*query).into_frame(),
-            Planned::Step(frame) => frame,
         }
     }
 
@@ -691,7 +677,6 @@ impl Planned {
     pub(crate) async fn collect(&self) -> datafusion::common::Result<Vec<RecordBatch>> {
         match self {
             Planned::Query(query) => query.collect().await,
-            Planned::Step(frame) => frame.clone().collect().await,
         }
     }
 }
@@ -721,66 +706,7 @@ pub(crate) async fn plan_target_with(
     target: &Target,
     overrides: &Overrides,
 ) -> Result<Planned, Failure> {
-    let (analysis, loader) = (&target.analysis, &target.loader);
-    // A data script's errors, such as of its load, keep its tables from showing.
-    if target.data {
-        let same = |offset| offset;
-        let file = target.on_disk(&same);
-        let reports = check_text(analysis, loader, &target.script, file.text, false, &file).await;
-        if (reports.iter()).any(|report| report.severity == Severity::Error) {
-            return Err(Failure::Reports(reports));
-        }
-        // A step of the script builds its table again, apart from the project's session.
-        if let Some(
-            statement @ Statement {
-                shows: Shows::Step(_),
-                ..
-            },
-        ) = &target.statement
-        {
-            let step = loader.step(&target.script, statement.start).await;
-            return (step.map(Planned::Step))
-                .map_err(|errors| step_failure(target, file.text, errors));
-        }
-    }
     plan_chart(target, &target.path, &target.text, target.part, overrides).await
-}
-
-/// The reports of the errors of a step of a data script, at their places in the script's file,
-/// whose text is `text`.
-fn step_failure(
-    target: &Target,
-    text: &str,
-    errors: Vec<avenger_sql_project::ProjectDiagnostic>,
-) -> Failure {
-    let reports = (errors.into_iter())
-        .map(|error| {
-            let span = (
-                usize::from(error.range.start()),
-                usize::from(error.range.end()),
-            );
-            let start = span.0.min(text.len());
-            let span = (start, span.1.clamp(start, text.len()));
-            Report::at(
-                &target.file,
-                text,
-                span,
-                Severity::Error,
-                error.message,
-                "loader",
-            )
-            .with_help(error.help)
-        })
-        .collect();
-    Failure::Reports(reports)
-}
-
-/// The table of the target's data script after its statement at the offset `at` of `text`, a
-/// text of the script in place of its own, such as its statement with its query cut short before
-/// an operator, as the loader's step builds it, or the reports of its errors.
-pub(crate) async fn step_text(target: &Target, text: &str, at: usize) -> Result<Planned, Failure> {
-    let step = target.loader.step_text(&target.script, text, at).await;
-    (step.map(Planned::Step)).map_err(|errors| step_failure(target, &target.script_text(), errors))
 }
 
 /// Checks `text`, a chart script that a stage of the target's script runs, such as the rows that
@@ -842,9 +768,7 @@ async fn plan_chart(
     let query = loader.run_part(path, text, part, overrides).await;
     match query {
         Ok(query) => Ok(Planned::Query(Box::new(query))),
-        Err(ChartError::Run(error)) | Err(ChartError::Unloaded { error, .. }) => {
-            Err(target.failure(error))
-        }
+        Err(ChartError::Run(error)) => Err(target.failure(error)),
     }
 }
 
@@ -936,7 +860,6 @@ pub(crate) async fn load_for_window(chart: &str) -> Result<(Target, bool), Failu
     let file = std::fs::canonicalize(path).map_err(|error| format!("{path}: {error}"))?;
     let project = Project::open(&file, line.is_some(), None).await?;
     let target = project.aim_with(chart, Pick::First)?.target(project);
-    let alone = alone && !target.data;
     Ok((target, alone))
 }
 
@@ -975,7 +898,7 @@ impl Project {
             (ProjectFiles::find(&root).await).map_err(|e| format!("{}: {e}", root.display()))?;
         let relative = relative(&root, file);
         match files.manifest().role(&relative) {
-            Ok(Some(role @ (Role::ChartScript | Role::Document | Role::DataScript))) => {
+            Ok(Some(role @ (Role::ChartScript | Role::Document))) => {
                 let mut project = Project::load(files, root).await?;
                 if let (Some(text), Role::Document) = (text, role) {
                     project.analysis.set_document(&relative, Some(text));
@@ -1039,10 +962,6 @@ impl Project {
         let file = std::fs::canonicalize(path).map_err(|error| format!("{path}: {error}"))?;
         let relative = (self.path_of(&file))
             .ok_or_else(|| format!("{}: not a file of the project", file.display()))?;
-        let data = matches!(
-            self.files.manifest().role(&relative),
-            Ok(Some(Role::DataScript))
-        );
         if let Some(document) = self.analysis.qmd(&relative) {
             let pick = match (name, line) {
                 (_, Some(line)) => Pick::Line(line),
@@ -1066,32 +985,15 @@ impl Project {
                 cut: Some(aim.cut),
                 pick: Some(pick),
                 statement: Some(aim.statement),
-                data: false,
             });
         }
         let path = relative.clone();
         let text = (self.analysis.project().document(&relative))
             .map(|document| document.text().to_string())
             .ok_or_else(|| format!("{}: not a chart script", file.display()))?;
-        if let (true, None) = (data, line) {
-            // A data script has no value: its tables show by their lines.
-            let tables: Vec<String> = (data_tables(&text).into_iter())
-                .map(|(table, line)| format!("{chart}:{line} for `{table}`"))
-                .collect();
-            let tables = match tables.is_empty() {
-                true => "it makes no table that a target shows".to_string(),
-                false => format!("name a table by its line: {}", tables.join(", ")),
-            };
-            return Err(Failure::Usage(format!(
-                "{chart}: a data script has no value; {tables}"
-            )));
-        }
         let statement = match line {
             Some(line) => {
-                let script = match data {
-                    true => Script::Data,
-                    false => Script::Chart,
-                };
+                let script = Script::Chart;
                 let statement = (at_line(&text, line, 0, script))
                     .map_err(|error| format!("{chart}:{line}: {error}"))?;
                 Some(statement)
@@ -1108,7 +1010,6 @@ impl Project {
             cut: None,
             pick: None,
             statement,
-            data,
         })
     }
 }
@@ -1194,10 +1095,9 @@ pub(crate) fn cell_aim(document: &Qmd, file: &str, pick: &Pick) -> Result<CellAi
     // The statement is the last of the script cut after it, so a query is the value of that
     // text, and its key finds it again as the value.
     let cut = document.script.text[..statements[at].end].to_string();
-    let line = cut[..statements[at].start].matches('\n').count() + 1;
     let statement = Statement {
         range: statements[at].range,
-        ..at_line(&cut, line, 0, Script::Chart)?
+        ..crate::statement::at_start(&cut, statements[at].start)?
     };
     Ok(CellAim {
         cell: statements[at].cell.expect("a statement of a cell"),
@@ -1218,7 +1118,6 @@ pub(crate) struct Aim {
     cut: Option<String>,
     pick: Option<Pick>,
     statement: Option<Statement>,
-    data: bool,
 }
 
 impl Aim {
@@ -1241,7 +1140,6 @@ impl Aim {
             pick: self.pick,
             line: None,
             statement: None,
-            data: self.data,
         };
         if let Some(statement) = self.statement {
             target.show(statement);

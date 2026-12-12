@@ -25,7 +25,7 @@ use lsp_types::{
 };
 use serde_json::{json, Value};
 
-const SUMMARIES: &str = "data/summaries.av.sql";
+const SUMMARIES: &str = "modules/summaries.av.sql";
 const ORIGINS: &str = "charts/origins.av.sql";
 
 /// A copy of the fixture project in a temporary directory, by its canonical root.
@@ -304,7 +304,10 @@ fn the_requests_answer_across_the_files_of_a_project() {
     let labels: Vec<&str> = (completions["items"].as_array().unwrap().iter())
         .filter_map(|item| item["label"].as_str())
         .collect();
-    assert!(labels.contains(&"wet_days"), "{labels:?}");
+    assert!(
+        labels.contains(&"heavy_by_origin") && !labels.contains(&"wet_days"),
+        "{labels:?}"
+    );
 
     let document = json!({"textDocument": {"uri": origins}});
     let symbols = client.request::<DocumentSymbolRequest>(document.clone());
@@ -646,8 +649,11 @@ fn a_saved_data_script_loads_again() {
     let (_directory, root) = project();
     std::fs::write(root.join("data/areas.csv"), "Origin,area\nUSA,Americas\n").unwrap();
     let mut client = Client::start(ClientCapabilities::default());
-    let (regions, origins) = (uri(&root, "data/regions.av.sql"), uri(&root, ORIGINS));
-    let text = std::fs::read_to_string(root.join("data/regions.av.sql")).unwrap();
+    let (regions, origins) = (
+        uri(&root, "modules/vega_datasets.av.sql"),
+        uri(&root, ORIGINS),
+    );
+    let text = std::fs::read_to_string(root.join("modules/vega_datasets.av.sql")).unwrap();
     client.open(&regions, &text);
     client.until("the load", |c| c.diagnostics.contains_key(&origins));
     assert_eq!(client.messages(&origins), Vec::<String>::new());
@@ -659,11 +665,9 @@ fn a_saved_data_script_loads_again() {
         "contentChanges": [{"text": edited}]
     }));
     client.until("the unread table", |c| {
-        c.messages(&origins)
-            .iter()
-            .any(|m| m.contains("has not read them"))
+        c.messages(&origins).iter().any(|m| m.contains("no schema"))
     });
-    std::fs::write(root.join("data/regions.av.sql"), &edited).unwrap();
+    std::fs::write(root.join("modules/vega_datasets.av.sql"), &edited).unwrap();
     client.notify::<DidSaveTextDocument>(json!({"textDocument": {"uri": regions}}));
     client.until("the chart's error after the load", |c| {
         c.messages(&origins)
@@ -738,7 +742,7 @@ fn the_program_serves_standard_input_and_output() {
 
 /// A document of the fixture project: a cell, prose, and a cell in an indented fence with an
 /// error.
-const REPORT: &str = "# Report\n\n```{avenger-sql}\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n1. Weather\n\n    ```{avenger-sql}\n    FROM wet_days |>   SELECT nope\n    ```\n";
+const REPORT: &str = "# Report\n\n```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n1. Weather\n\n    ```{avenger-sql}\n    FROM wet_days |>   SELECT nope\n    ```\n";
 
 #[test]
 fn the_cells_of_a_document_answer_at_their_places_in_it() {
@@ -758,14 +762,14 @@ fn the_cells_of_a_document_answer_at_their_places_in_it() {
 
     // Requests inside a cell answer, and in the prose, nothing.
     let at = |line, character| json!({"textDocument": {"uri": report}, "position": position(line, character)});
-    let definition = client.request::<GotoDefinition>(at(3, 7));
+    let definition = client.request::<GotoDefinition>(at(3, 34));
     assert_eq!(
         definition["uri"],
         json!(uri(&root, SUMMARIES)),
         "{definition}"
     );
-    let hover = client.request::<HoverRequest>(at(3, 7));
-    assert_eq!(hover["range"]["start"], position(3, 5), "{hover}");
+    let hover = client.request::<HoverRequest>(at(3, 34));
+    assert_eq!(hover["range"]["start"], position(3, 32), "{hover}");
     assert_eq!(client.request::<HoverRequest>(at(0, 3)), Value::Null);
     assert_eq!(client.request::<HoverRequest>(at(5, 1)), Value::Null);
     let hover = client.request::<HoverRequest>(at(10, 10));
@@ -779,9 +783,14 @@ fn the_cells_of_a_document_answer_at_their_places_in_it() {
     let mut formatting = document;
     formatting["options"] = json!({"tabSize": 2, "insertSpaces": true});
     let edits = client.request::<Formatting>(formatting);
-    assert_eq!(edits.as_array().unwrap().len(), 1, "{edits}");
-    assert_eq!(edits[0]["range"]["start"], position(10, 0), "{edits}");
-    assert_eq!(edits[0]["range"]["end"], position(11, 0), "{edits}");
+    assert_eq!(edits.as_array().unwrap().len(), 2, "{edits:?}");
+    assert!(edits[0]["newText"]
+        .as_str()
+        .unwrap()
+        .starts_with("IMPORT MODULE summaries.*;\nFROM "));
+    let edits = &edits.as_array().unwrap()[1..];
+    assert_eq!(edits[0]["range"]["start"], position(10, 0), "{edits:?}");
+    assert_eq!(edits[0]["range"]["end"], position(11, 0), "{edits:?}");
     assert_eq!(
         edits[0]["newText"],
         "    FROM wet_days\n    |> SELECT nope\n"
@@ -792,7 +801,7 @@ fn the_cells_of_a_document_answer_at_their_places_in_it() {
 fn an_option_of_a_cell_with_the_wrong_type_is_a_diagnostic_at_its_value() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let text = "# Report\n\n```{avenger-sql}\n#| fig-format: pdf\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n";
+    let text = "# Report\n\n```{avenger-sql}\n#| fig-format: pdf\nIMPORT MODULE summaries.*; FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n";
     std::fs::write(root.join("reports/overview.av.qmd"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let report = uri(&root, "reports/overview.av.qmd");
@@ -848,7 +857,7 @@ fn a_cell_reaches_the_definitions_of_earlier_cells() {
 fn a_rename_reaches_the_cells_of_a_closed_document() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let text = "```{avenger-sql}\nFROM heavy_by_origin |> SELECT cars\n```\n\n  ```{avenger-sql}\n  FROM heavy_by_origin |> SELECT Origin\n  ```\n";
+    let text = "```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin |> SELECT cars\n```\n\n  ```{avenger-sql}\n  FROM heavy_by_origin |> SELECT Origin\n  ```\n";
     std::fs::write(root.join("reports/overview.av.qmd"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let (summaries, report) = (uri(&root, SUMMARIES), uri(&root, "reports/overview.av.qmd"));
@@ -876,7 +885,7 @@ fn a_rename_reaches_the_cells_of_a_closed_document() {
     }));
     let edits = edit["changes"][report.as_str()].as_array().unwrap();
     let starts: Vec<&Value> = edits.iter().map(|edit| &edit["range"]["start"]).collect();
-    assert_eq!(starts, [&position(1, 5), &position(5, 7)], "{edit}");
+    assert_eq!(starts, [&position(1, 32), &position(5, 7)], "{edit}");
     assert!(
         edit["changes"][uri(&root, ORIGINS).as_str()].is_array(),
         "{edit}"
@@ -1031,7 +1040,7 @@ fn touches(tokens: &[(u32, u32, u32, u32)], line: u32, (start, end): (u32, u32))
 fn the_typst_markup_of_a_title_takes_no_tokens_and_keeps_its_errors() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let text = "1. Weights\n\n    ```{avenger-sql}\n    FROM heavy_by_origin\n    |> AGGREGATE mark_bar(x => Origin, y => cars, orient => 'vertical', title => '\u{e9} #emph[Cars] $x')\n    ```\n\n```{avenger-sql}\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars, title => title('*Plain*', syntax => 'plain'))\n```\n";
+    let text = "1. Weights\n\n    ```{avenger-sql}\n    IMPORT MODULE summaries.*; FROM heavy_by_origin\n    |> AGGREGATE mark_bar(x => Origin, y => cars, orient => 'vertical', title => '\u{e9} #emph[Cars] $x')\n    ```\n\n```{avenger-sql}\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars, title => title('*Plain*', syntax => 'plain'))\n```\n";
     std::fs::write(root.join("reports/overview.av.qmd"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let report = uri(&root, "reports/overview.av.qmd");
@@ -1069,7 +1078,7 @@ fn the_typst_markup_of_a_title_takes_no_tokens_and_keeps_its_errors() {
 #[test]
 fn the_values_of_typed_literals_take_no_tokens() {
     let (_directory, root) = project();
-    let text = "FROM heavy_by_origin\n|> EXTEND DATE '2024-01-03' AS d, TIMESTAMP '2024-01-03 12:30:00+05:30' AS t, NUMERIC '1.25' AS n, JSON '{}' AS j, 'plain' AS p\n";
+    let text = "IMPORT MODULE summaries.*; FROM heavy_by_origin\n|> EXTEND DATE '2024-01-03' AS d, TIMESTAMP '2024-01-03 12:30:00+05:30' AS t, NUMERIC '1.25' AS n, JSON '{}' AS j, 'plain' AS p\n";
     std::fs::write(root.join("charts/typed.av.sql"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let chart = uri(&root, "charts/typed.av.sql");
@@ -1106,7 +1115,7 @@ fn the_values_of_typed_literals_take_no_tokens() {
 #[test]
 fn format_patterns_take_no_tokens() {
     let (_directory, root) = project();
-    let text = "FROM wet_days\n|> AGGREGATE mark_bar(x => x(date, axis => axis(labels => labels(format => \"%'.2f\"))), y => precipitation) AS chart, ANY_VALUE(FORMAT_DATE('%Y-%m', date)) AS month, ANY_VALUE(CONCAT('plain', weather)) AS w\n";
+    let text = "IMPORT MODULE summaries.*; FROM wet_days\n|> AGGREGATE mark_bar(x => x(date, axis => axis(labels => labels(format => \"%'.2f\"))), y => precipitation) AS chart, ANY_VALUE(FORMAT_DATE('%Y-%m', date)) AS month, ANY_VALUE(CONCAT('plain', weather)) AS w\n";
     std::fs::write(root.join("charts/formats.av.sql"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let chart = uri(&root, "charts/formats.av.sql");
@@ -1134,7 +1143,7 @@ fn format_patterns_take_no_tokens() {
 #[test]
 fn regex_patterns_take_no_tokens() {
     let (_directory, root) = project();
-    let text = "FROM wet_days\n|> EXTEND REGEXP_REPLACE(weather, r'(\\w)+', 'x') AS r, REGEXP_CONTAINS(weather, '^s') AS s\n";
+    let text = "IMPORT MODULE summaries.*; FROM wet_days\n|> EXTEND REGEXP_REPLACE(weather, r'(\\w)+', 'x') AS r, REGEXP_CONTAINS(weather, '^s') AS s\n";
     std::fs::write(root.join("charts/regexes.av.sql"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let chart = uri(&root, "charts/regexes.av.sql");
@@ -1163,9 +1172,9 @@ fn regex_patterns_take_no_tokens() {
 #[test]
 fn a_module_s_member_answers_by_its_qualified_name() {
     let (_directory, root) = project();
-    let chart = "IMPORT MODULE weather;\nFROM vega_datasets.seattle_weather\n|> WHERE weather.warm(temp_max)\n";
+    let chart = "IMPORT MODULE weather;\nIMPORT MODULE vega_datasets; FROM vega_datasets.seattle_weather\n|> WHERE weather.warm(temp_max)\n";
     std::fs::write(root.join("charts/warm.av.sql"), chart).unwrap();
-    let typing = "IMPORT MODULE weather;\nFROM vega_datasets.seattle_weather\n|> WHERE weather.\n";
+    let typing = "IMPORT MODULE weather;\nIMPORT MODULE vega_datasets; FROM vega_datasets.seattle_weather\n|> WHERE weather.\n";
     std::fs::write(root.join("charts/typing.av.sql"), typing).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let warm = uri(&root, "charts/warm.av.sql");

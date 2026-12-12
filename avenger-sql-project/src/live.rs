@@ -15,128 +15,42 @@ use std::sync::Arc;
 
 use avenger_sql::{
     analysis::{Lifted, Options},
-    catalog::{references, same_table, FilesTable, MemoryCatalog},
-    data::{Files, Registration},
+    catalog::{references, FilesTable, MemoryCatalog},
+    data::Files,
     library::Library,
 };
-use avenger_sql_language::{Diagnostic, FileRole, Project, Severity, Source};
-use datafusion::{
-    arrow::datatypes::SchemaRef, common::DataFusionError, dataframe::DataFrame,
-    prelude::SessionContext,
-};
+use avenger_sql_language::{FileRole, Project};
+use datafusion::{common::DataFusionError, prelude::SessionContext};
 use tokio::sync::RwLock;
 
 use crate::{
-    load::{ChartError, FilesReload, LoadedProject, ProjectDiagnostic, ScriptStatus, TableChange},
+    load::{ChartError, FilesReload, LoadedProject, TableChange},
     project::{ProjectError, ProjectFiles},
     qmd::{role, set_script, Qmd},
     query::ChartQuery,
 };
 
-/// The loaded project, which a tool's background work shares. A chart run reads it and a load
-/// of data scripts writes it, so that a chart never reads a project that is partly loaded. A
-/// load or a reload removes the tables of its scripts before it registers them again, so a tool
-/// never stops one before its end.
+/// Chart runs share a read lock. Module and file updates replace a generation under
+/// a write lock so readers see one consistent set of providers.
 pub struct Loader {
     project: RwLock<LoadedProject>,
 }
 
-/// What a load of the data scripts leaves: the result of each data script, and the table of each
-/// set of files that they read, which the analysis reads.
+/// File providers and schema errors passed to the language service.
 #[derive(Clone, Debug)]
 pub struct LoadState {
-    /// The data scripts in the order of the load.
-    pub scripts: Vec<ScriptState>,
     pub file_tables: Vec<(Files, FilesTable)>,
 }
-
-/// The result of the load of a data script.
-#[derive(Clone, Debug)]
-pub struct ScriptState {
-    pub path: String,
-    /// The text that loaded, which the ranges of the diagnostics are in.
-    pub text: String,
-    pub status: Status,
-    /// The loader's errors in the text, with the source [`Source::Loader`].
-    pub diagnostics: Vec<Diagnostic>,
-    /// The tables and views that the script registered, in the order of its text.
-    pub tables: Vec<Table>,
-}
-
-/// Whether a data script loaded, and why it did not.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
-    Loaded,
-    /// The script has errors.
-    Failed,
-    /// The script reads tables of scripts that did not load.
-    NotLoaded,
-    /// The script is in a cycle of scripts, or reads one.
-    Blocked,
-}
-
-/// A table of the session: its path and its schema.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Table {
-    pub names: Vec<String>,
-    pub schema: SchemaRef,
-}
-
 impl LoadState {
-    /// The state of the last load of each data script of `project`.
     pub fn of(project: &LoadedProject) -> Self {
-        let scripts = (project.scripts())
-            .map(|script| {
-                let text = project.text(&script.path).unwrap_or_default().to_string();
-                let status = match &script.status {
-                    ScriptStatus::Loaded(_) => Status::Loaded,
-                    ScriptStatus::Failed => Status::Failed,
-                    ScriptStatus::NotLoaded { .. } => Status::NotLoaded,
-                    ScriptStatus::Blocked => Status::Blocked,
-                };
-                let diagnostics = (script.diagnostics.iter())
-                    .map(|diagnostic| Diagnostic {
-                        range: diagnostic.range,
-                        message: diagnostic.message.clone(),
-                        help: diagnostic.help.clone(),
-                        severity: Severity::Error,
-                        source: Source::Loader,
-                        code: None,
-                        fixes: Vec::new(),
-                    })
-                    .collect();
-                let tables = (script.loaded().into_iter())
-                    .flat_map(|loaded| {
-                        (loaded.registered.iter()).map(move |registered| (loaded, registered))
-                    })
-                    .filter_map(|(loaded, registered)| match &registered.registration {
-                        Registration::Table(table) => Some(Table {
-                            names: loaded.analysis.definitions[registered.definition]
-                                .names
-                                .clone(),
-                            schema: table.schema(),
-                        }),
-                        Registration::Schema(_) => None,
-                    })
-                    .collect();
-                ScriptState {
-                    path: script.path.clone(),
-                    text,
-                    status,
-                    diagnostics,
-                    tables,
-                }
-            })
-            .collect();
         Self {
-            scripts,
             file_tables: project.file_tables(),
         }
     }
 }
 
 impl Loader {
-    /// Loads the data scripts of `files` into the session `ctx`, as [`LoadedProject::load`] does.
+    /// Opens a project and discovers file schemas.
     pub async fn load(
         files: ProjectFiles,
         ctx: SessionContext,
@@ -154,8 +68,7 @@ impl Loader {
         Ok((Loader { project }, state))
     }
 
-    /// Loads the data script or the module at `path` again with `text`, and the scripts
-    /// downstream of it, and returns the tables that changed and the state of the load.
+    /// Replaces a module and returns the new load state.
     pub async fn reload(
         &self,
         path: &str,
@@ -166,11 +79,7 @@ impl Loader {
         Ok((changes, LoadState::of(&project)))
     }
 
-    /// Loads the data scripts that read the files or the directories at `paths`, relative to the
-    /// project's root, again, after they changed on disk, and the scripts downstream of them, and
-    /// returns what changed, the tables and the charts whose own tables of files read them,
-    /// which run again, and the state of the load, or `None` when no data script and no chart
-    /// reads them, so that nothing loads.
+    /// Refreshes providers for changed files and returns the affected charts.
     pub async fn reload_files(&self, paths: &[String]) -> Option<(FilesReload, LoadState)> {
         let mut project = self.project.write().await;
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
@@ -181,8 +90,7 @@ impl Loader {
         Some((reload, LoadState::of(&project)))
     }
 
-    /// Opens the project again from its file source and loads every data script again, as after
-    /// a new data script appears.
+    /// Rediscovers the project after a file is added or removed.
     pub async fn reload_all(&self) -> Result<(Vec<TableChange>, LoadState), ProjectError> {
         let mut project = self.project.write().await;
         let changes = project.reload_all().await?;
@@ -262,23 +170,6 @@ impl Loader {
             .await
     }
 
-    /// The table of the data script at `path` after its statement at the offset `at` of its
-    /// text, as [`LoadedProject::step`] builds it.
-    pub async fn step(&self, path: &str, at: usize) -> Result<DataFrame, Vec<ProjectDiagnostic>> {
-        self.project.read().await.step(path, at).await
-    }
-
-    /// The table of the data script at `path` after its statement at the offset `at` of the text
-    /// `text`, in place of the script's own, as [`LoadedProject::step_text`] builds it.
-    pub async fn step_text(
-        &self,
-        path: &str,
-        text: &str,
-        at: usize,
-    ) -> Result<DataFrame, Vec<ProjectDiagnostic>> {
-        self.project.read().await.step_text(path, text, at).await
-    }
-
     /// The lifted form of the chart script at `path`, whose text is `text`, as
     /// [`LoadedProject::lift`] gives it.
     pub async fn lift(&self, path: &str, text: &str) -> Result<Lifted, DataFusionError> {
@@ -300,8 +191,7 @@ impl Loader {
         Ok(LoadState::of(&project))
     }
 
-    /// The table of each set of files that the data scripts and the charts' own tables of files
-    /// read, in their last loads and runs, which the analysis reads.
+    /// Providers for module files and the files read by charts.
     pub async fn file_tables(&self) -> Vec<(Files, FilesTable)> {
         self.project.read().await.file_tables()
     }
@@ -320,9 +210,7 @@ impl Loader {
     }
 }
 
-/// The language project of a loaded project, which analyzes every data script, chart script,
-/// module, and cell of a document with the tables that the loader read, and the loader's errors
-/// of each data script.
+/// Language analysis of project scripts, modules and Quarto cells.
 pub struct Analysis {
     project: Project,
     /// The documents, by path, with the texts whose cells the language project holds.
@@ -332,15 +220,16 @@ pub struct Analysis {
 }
 
 impl Analysis {
-    /// Analyzes the files of `files`, the data scripts, the chart scripts, the modules, and the
+    /// Analyzes the files of `files`, the chart scripts, the modules, and the
     /// cells of the documents, with their texts from its file source, before any load: a set of
     /// files has no table, so it has an unknown schema until [`Analysis::apply`] takes a
     /// [`LoadState`].
     pub async fn new(files: &ProjectFiles) -> Result<Analysis, ProjectError> {
         let source = files.source();
-        let roles = (files.data_scripts().iter())
-            .map(|path| (path, FileRole::Data))
-            .chain((files.chart_scripts().iter()).map(|path| (path, FileRole::Chart)))
+        let roles = files
+            .chart_scripts()
+            .iter()
+            .map(|path| (path, FileRole::Chart))
             .chain((files.modules().iter()).map(|module| {
                 let role = FileRole::Module {
                     names: module.names.clone(),
@@ -362,7 +251,6 @@ impl Analysis {
             Arc::new(Library::new()),
             Options::default(),
         )
-        .with_name(files.manifest().project.name.clone())
         .with_modules_root(files.manifest().modules.root.clone())
         .with_paths(files.data_paths().into())
         .with_files(texts);
@@ -399,7 +287,7 @@ impl Analysis {
     }
 
     /// The SQL to pass to the loader for file schema checks. A document's
-    /// cells share one script. Data scripts are handled by the project load.
+    /// cells share one script.
     pub fn chart_input(&self, path: &str) -> Option<&str> {
         if !matches!(
             self.project.role(path)?,
@@ -420,23 +308,9 @@ impl Analysis {
         &mut self.project
     }
 
-    /// Takes the state of a load: the tables of the files, and the loader's errors of each data
-    /// script whose text in the analysis is the text that loaded, since an edit since the load
-    /// moves the ranges of its errors. The result is the files whose diagnostics can change: those
-    /// that the tables of the files analyze again, and the data scripts of the load.
+    /// Apply file schemas and return paths whose diagnostics may have changed.
     pub fn apply(&mut self, state: &LoadState) -> BTreeSet<String> {
-        let mut reached = self.set_file_tables(state.file_tables.clone());
-        for script in &state.scripts {
-            reached.insert(script.path.clone());
-            let current = (self.project.document(&script.path))
-                .is_some_and(|document| document.text() == script.text);
-            let diagnostics = match current {
-                true => script.diagnostics.clone(),
-                false => Vec::new(),
-            };
-            (self.project).set_loader_diagnostics(&script.path, diagnostics);
-        }
-        reached
+        self.set_file_tables(state.file_tables.clone())
     }
 
     /// Takes the table of each set of files that the loader read, which a load or a chart's run
@@ -485,11 +359,9 @@ pub fn charts_to_run<'a>(
 }
 
 /// Whether the chart script `text` reads a table of `changes`, or imports a module.
-fn reads(text: &str, changes: &[TableChange], default_schema: &str, catalog: &str) -> bool {
-    let root = avenger_sql_syntax::parse(text).syntax();
-    let read = references(&root).in_catalog(Some(catalog));
-    !read.modules.is_empty()
-        || (read.tables.iter()).any(|table| {
-            (changes.iter()).any(|change| same_table(&change.names, &table.names, default_schema))
-        })
+fn reads(text: &str, changes: &[TableChange], _: &str, _: &str) -> bool {
+    !changes.is_empty()
+        && !references(&avenger_sql_syntax::parse(text).syntax())
+            .modules
+            .is_empty()
 }

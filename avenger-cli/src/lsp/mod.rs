@@ -212,7 +212,6 @@ enum Located {
 fn script_role(role: ManifestRole) -> Option<FileRole> {
     match role {
         ManifestRole::Module(names) => Some(FileRole::Module { names }),
-        ManifestRole::DataScript => Some(FileRole::Data),
         ManifestRole::ChartScript => Some(FileRole::Chart),
         ManifestRole::Document | ManifestRole::Stylesheet => None,
     }
@@ -616,7 +615,7 @@ impl Server {
             self.read_chart(&root, &path);
             let state = &self.projects[&root];
             let role = state.analysis.project().role(&path).cloned();
-            if matches!(role, Some(FileRole::Data | FileRole::Module { .. })) {
+            if matches!(role, Some(FileRole::Module { .. })) {
                 let project = state.id;
                 self.loader.send(Load::Script {
                     project,
@@ -695,11 +694,7 @@ impl Server {
                         }
                         let script = matches!(
                             role,
-                            Ok(Some(
-                                ManifestRole::DataScript
-                                    | ManifestRole::ChartScript
-                                    | ManifestRole::Module(_)
-                            ))
+                            Ok(Some(ManifestRole::ChartScript | ManifestRole::Module(_)))
                         );
                         if !script {
                             continue;
@@ -713,7 +708,7 @@ impl Server {
                                 let role = project.role(&relative).cloned();
                                 self.read_chart(&root, &relative);
                                 self.publish(&root, &reached);
-                                if matches!(role, Some(FileRole::Data | FileRole::Module { .. })) {
+                                if matches!(role, Some(FileRole::Module { .. })) {
                                     self.loader.send(Load::Script {
                                         project: id,
                                         path: relative,

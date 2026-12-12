@@ -1,7 +1,7 @@
 //! Add file: the `CREATE EXTERNAL TABLE` statement of a data file, which a tool writes into a data
 //! script of a project, or the `CREATE EXTERNAL TABLE` statement that it writes into a chart
 //! script, as a table of the chart alone. The format of a file comes from its extension, its
-//! table name from the rest of its name, and the statement goes at the end of a data script, or
+//! table name from the rest of its name, and the statement goes at the end of a module, or
 //! before a chart's query, in the style of avenger-sql's formatter.
 //!
 //! An add is three steps, so that a tool can copy large files in the background: [`adding`]
@@ -91,7 +91,7 @@ impl<'a> DataFile<'a> {
     }
 }
 
-/// The error of a file without the extensions of a format that a data script reads.
+/// The error of a file without the extensions of a format that Avenger reads.
 fn unknown(name: &str) -> String {
     let formats: Vec<String> = (Format::ALL.into_iter())
         .filter(|format| format.available())
@@ -106,7 +106,7 @@ fn unknown(name: &str) -> String {
         .map(|compression| format!(".{}", compression.extension()))
         .collect();
     let mut message = format!(
-        "{name} has no format that a data script reads: the extensions are {}",
+        "{name} has no format that Avenger reads: the extensions are {}",
         list(&formats, "and")
     );
     if !compressions.is_empty() {
@@ -159,11 +159,8 @@ pub fn table_name(stem: &str, taken: &BTreeSet<String>) -> String {
         .expect("a free name")
 }
 
-/// The statement of a script of `role` that reads the file `file` at `uri`, relative to the
-/// project's root, as the table `name`, in the style of avenger-sql's formatter: `CREATE
-/// EXTERNAL TABLE` in a data script, and `CREATE EXTERNAL TABLE` in a chart script, whose
-/// tables of files are its own, with the options `format`, `uris`, and `compression` for a
-/// compressed file.
+/// An external table over a URI relative to the data root. Module tables are
+/// public. Script tables stay local.
 pub fn statement(name: &str, file: &DataFile<'_>, uri: &str, role: Role) -> String {
     let compression = (file.compression)
         .map(|compression| format!(", compression = '{}'", compression.name()))
@@ -182,9 +179,7 @@ pub fn string_literal(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-/// The script that takes the statements: `given`, such as the file that an editor's active tab
-/// shows, when it is a data script of `data_scripts` or a chart script of `chart_scripts`, else
-/// the first of `data_scripts` by path, else [`NEW_SCRIPT`].
+/// Add to the active module or script, falling back to [`NEW_SCRIPT`].
 pub fn script<'a>(
     given: Option<&'a str>,
     modules: &'a [String],
@@ -352,11 +347,10 @@ pub struct Added {
 /// canonical path. A file under the project's data root keeps its path, and [`Adding::copy`]
 /// copies a file outside it, in the project or not, into the data root under a name that no
 /// file there has. The statements go into the script of [`script`], with `given` first. A file
-/// of no format that a data script reads, or with `*` in its path under the data root, is not
+/// of no format that Avenger reads, or with `*` in its path under the data root, is not
 /// added, with its error in [`Added::errors`].
 ///
-/// The add fails when it adds no file, and when the project has no data script and its manifest
-/// gives [`NEW_SCRIPT`] no role of a data script.
+/// Returns an error if no file can be added.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adding(
     root: &Path,
@@ -477,7 +471,7 @@ impl Copied {
     }
 
     /// The statement of each copied file in the text of the script of the project `files`: at
-    /// the end of a data script, or in a chart script, before its query, after its other
+    /// the end of a module, or in a chart script, before its query, after its other
     /// statements of files, as [`insert`] places them. `text` is the script's text, or `None`
     /// for [`NEW_SCRIPT`], which the project lacks. Each table takes a name that `taken`, the
     /// names of the project's tables as [`table_names`] gives them, does not hold, nor in a

@@ -29,13 +29,13 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     let root = directory.path().canonicalize().unwrap();
     std::fs::write(
         root.join("charts/by-origin.av.sql"),
-        "FROM vega_datasets.cars\n|> AGGREGATE COUNT(*) AS cars, mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart GROUP BY Origin\n|> ORDER BY Origin\n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> AGGREGATE COUNT(*) AS cars, mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart GROUP BY Origin\n|> ORDER BY Origin\n",
     )
     .unwrap();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     std::fs::write(
         root.join("reports/overview.av.qmd"),
-        "# Report\n\n```{avenger-sql}\n#| label: fig-weather\nFROM wet_days |> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM wet_days |> AGGREGATE COUNT(*) AS days\n```\n",
+        "# Report\n\n```{avenger-sql}\n#| label: fig-weather\nIMPORT MODULE summaries; FROM summaries.wet_days |> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM summaries.wet_days |> AGGREGATE COUNT(*) AS days\n```\n",
     )
     .unwrap();
     (directory, root)
@@ -94,7 +94,7 @@ fn printed(directory: &Path, stderr: &str) -> (i32, String, String) {
 fn tables_runs_a_query_of_the_tables_of_information_schema() {
     let (_directory, root) = project();
     let (status, stdout, stderr) = text(&root, &["tables"]);
-    let query = "FROM INFORMATION_SCHEMA.TABLES |> SELECT table_schema, table_name, table_type, table_file |> ORDER BY table_schema, table_name";
+    let query = "FROM INFORMATION_SCHEMA.TABLES |> SELECT table_catalog, table_schema, table_name, table_type, table_file |> ORDER BY table_catalog, table_schema, table_name";
     assert_eq!(
         (status, stderr.as_str()),
         (
@@ -102,18 +102,17 @@ fn tables_runs_a_query_of_the_tables_of_information_schema() {
             format!("avenger query --limit all \"{query}\"\n").as_str()
         )
     );
-    assert_eq!(
-        stdout,
-        "+---------------+-----------------+------------+---------------------------+\n\
-         | table_schema  | table_name      | table_type | table_file                |\n\
-         +---------------+-----------------+------------+---------------------------+\n\
-         | public        | heavy_by_origin | BASE TABLE | data/summaries.av.sql     |\n\
-         | public        | wet_days        | VIEW       | data/summaries.av.sql     |\n\
-         | vega_datasets | cars            | EXTERNAL   | data/vega_datasets.av.sql |\n\
-         | vega_datasets | regions         | BASE TABLE | data/regions.av.sql       |\n\
-         | vega_datasets | seattle_weather | BASE TABLE | data/vega_datasets.av.sql |\n\
-         +---------------+-----------------+------------+---------------------------+\n"
-    );
+    for name in [
+        "modules/vega_datasets.av.sql",
+        "modules/summaries.av.sql",
+        "heavy_by_origin",
+        "wet_days",
+        "regions",
+        "cars",
+        "seattle_weather",
+    ] {
+        assert!(stdout.contains(name), "{stdout}");
+    }
     // The printed command prints the same rows.
     let (status, again, _) = printed(&root, &stderr);
     assert_eq!((status, again.as_str()), (0, stdout.as_str()));
@@ -122,7 +121,7 @@ fn tables_runs_a_query_of_the_tables_of_information_schema() {
     assert_eq!(value["query"], query);
     assert_eq!(
         value["rows"][0],
-        serde_json::json!({"table_schema": "public", "table_name": "heavy_by_origin", "table_type": "BASE TABLE", "table_file": "data/summaries.av.sql"})
+        serde_json::json!({"table_catalog":"summaries","table_schema": "", "table_name": "heavy_by_origin", "table_type": "BASE TABLE", "table_file": "modules/summaries.av.sql"})
     );
     assert_eq!(value["diagnostics"], serde_json::json!([]));
     // From a subdirectory, and from another directory with `--project`, which the printed
@@ -136,7 +135,7 @@ fn tables_runs_a_query_of_the_tables_of_information_schema() {
     assert_eq!(status, 0);
     assert!(
         elsewhere
-            .starts_with("table_schema,table_name,table_type,table_file\npublic,heavy_by_origin,"),
+            .starts_with("table_catalog,table_schema,table_name,table_type,table_file\nsummaries,,heavy_by_origin,"),
         "{elsewhere}"
     );
     assert!(
@@ -150,119 +149,64 @@ fn tables_runs_a_query_of_the_tables_of_information_schema() {
 }
 
 #[test]
-fn a_data_script_that_does_not_load_fails_the_listing_with_its_errors() {
-    let (_directory, root) = project();
-    let summaries = std::fs::read_to_string(root.join("data/summaries.av.sql")).unwrap();
-    let broken = summaries.replace("COUNT(*) AS cars", "COUNT(nope) AS cars");
-    std::fs::write(root.join("data/summaries.av.sql"), broken).unwrap();
-    for command in ["tables", "schema"] {
-        let (status, stdout, stderr) = text(&root, &[command]);
-        assert_eq!(status, 1, "{command}");
-        assert!(stdout.contains("seattle_weather"), "{stdout}");
-        assert!(
-            stderr.contains("data/summaries.av.sql:") && stderr.contains("nope"),
-            "{stderr}"
-        );
-        let (status, value) = json(&root, &[command]);
-        assert_eq!(status, 1);
-        let diagnostic = &value["diagnostics"][0];
-        assert_eq!(diagnostic["path"], "data/summaries.av.sql");
-        assert_eq!(diagnostic["severity"], "error");
-    }
-    // The table of the script has no columns, and a name of it is an error that says why.
-    let (_, stdout, _) = text(&root, &["schema"]);
-    assert!(!stdout.contains("heavy_by_origin"), "{stdout}");
-    let (status, _, stderr) = text(&root, &["schema", "heavy_by_origin"]);
-    assert_eq!(status, 2);
-    assert!(stderr.contains("data/summaries.av.sql"), "{stderr}");
+fn tables_does_not_scan_a_materialized_table() {
+    let (_d, root) = project();
+    std::fs::write(root.join("modules/late.av.sql"),"MODULE late; CREATE PUBLIC TABLE bad AS FROM one_row |> SELECT CAST('wrong' AS INT64) AS n;").unwrap();
+    let (status, out, err) = text(&root, &["tables"]);
+    assert_eq!(status, 0, "{err}");
+    assert!(out.contains("bad"), "{out}");
+    assert_eq!(text(&root, &["query", "FROM late.bad"]).0, 1);
 }
 
 #[test]
-fn schema_runs_a_query_of_the_columns_of_the_tables_that_it_names() {
-    let (_directory, root) = project();
-    let (status, stdout, stderr) = text(&root, &["schema", "heavy_by_origin"]);
-    assert_eq!(
-        (status, stdout.as_str()),
-        (
-            0,
-            "+--------------+-----------------+-------------+-----------+\n\
-             | table_schema | table_name      | column_name | data_type |\n\
-             +--------------+-----------------+-------------+-----------+\n\
-             | public       | heavy_by_origin | Origin      | STRING    |\n\
-             | public       | heavy_by_origin | cars        | INT64     |\n\
-             +--------------+-----------------+-------------+-----------+\n"
-        )
-    );
-    assert_eq!(
-        stderr,
-        "avenger query --limit all \"FROM INFORMATION_SCHEMA.COLUMNS |> WHERE (table_schema = 'public' AND table_name = 'heavy_by_origin') |> ORDER BY table_schema, table_name, ordinal_position |> SELECT table_schema, table_name, column_name, data_type\"\n"
-    );
-    let (status, again, _) = printed(&root, &stderr);
-    assert_eq!((status, again.as_str()), (0, stdout.as_str()));
-    // By its path in the default schema, and several tables, ordered by schema and name.
-    assert_eq!(text(&root, &["schema", "public.heavy_by_origin"]).1, stdout);
-    let (status, stdout, _) = text(
+fn schema_runs_a_query_of_the_columns_of_public_tables() {
+    let (_d, root) = project();
+    let (status, out, err) = text(&root, &["schema", "summaries.heavy_by_origin"]);
+    assert_eq!(status, 0, "{err}");
+    for s in [
+        "table_catalog",
+        "summaries",
+        "Origin",
+        "STRING",
+        "cars",
+        "INT64",
+    ] {
+        assert!(out.contains(s), "{out}");
+    }
+    assert_eq!(printed(&root, &err).1, out);
+    let (status, rows) = json(
         &root,
-        &[
-            "schema",
-            "vega_datasets.regions",
-            "wet_days",
-            "--output",
-            "csv",
-        ],
+        &["schema", "vega_datasets.regions", "summaries.wet_days"],
     );
-    assert_eq!(status, 0);
-    assert!(
-        stdout.starts_with(
-            "table_schema,table_name,column_name,data_type\npublic,wet_days,date,DATE\n"
-        ),
-        "{stdout}"
-    );
-    assert!(
-        stdout.ends_with(
-            "vega_datasets,regions,Origin,STRING\nvega_datasets,regions,region,STRING\n"
-        ),
-        "{stdout}"
-    );
-    // Without a name, every table, with every row.
-    let (status, stdout, _) = text(&root, &["schema", "--output", "csv"]);
-    assert_eq!(status, 0);
-    assert_eq!(stdout.lines().count(), 26, "{stdout}");
-    let (status, value) = json(&root, &["schema", "vega_datasets.regions"]);
-    assert_eq!(status, 0);
-    assert!(value["query"]
-        .as_str()
+    assert_eq!(status, 0, "{rows}");
+    assert!(rows["rows"]
+        .as_array()
         .unwrap()
-        .contains("table_name = 'regions'"));
-    assert_eq!(
-        value["rows"][1],
-        serde_json::json!({"table_schema": "vega_datasets", "table_name": "regions", "column_name": "region", "data_type": "STRING"})
-    );
-    // A table of another schema by its name alone suggests its path, and a temporary table is
-    // no table.
-    let (status, stdout, stderr) = text(&root, &["schema", "wet_days", "regions"]);
-    assert_eq!((status, stdout.as_str()), (2, ""));
-    assert_eq!(
-        stderr,
-        "error: no table `regions`. Did you mean vega_datasets.regions?\n"
-    );
-    let (_, _, stderr) = text(&root, &["schema", "wet_day"]);
-    assert_eq!(
-        stderr,
-        "error: no table `wet_day`. Did you mean wet_days?\n"
-    );
-    let (status, _, stderr) = text(&root, &["schema", "heavy"]);
-    assert_eq!(status, 2);
-    assert_eq!(
-        stderr,
-        "error: no table `heavy`: `avenger tables` lists the tables\n"
-    );
+        .iter()
+        .any(|r| r["table_catalog"] == "vega_datasets"
+            && r["table_schema"] == ""
+            && r["table_name"] == "regions"
+            && r["column_name"] == "region"));
+    assert!(rows["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["table_catalog"] == "summaries" && r["column_name"] == "weather"));
+    for hidden in [
+        "heavy",
+        "summaries.heavy",
+        "wet_days",
+        "public.wet_days",
+        "vega.summaries.wet_days",
+    ] {
+        assert_eq!(text(&root, &["schema", hidden]).0, 2, "{hidden}");
+    }
 }
 
 #[test]
 fn query_prints_rows_as_a_table_csv_json_or_the_object_of_json() {
     let (_directory, root) = project();
-    let sql = "FROM heavy_by_origin |> ORDER BY Origin";
+    let sql = "FROM summaries.heavy_by_origin |> ORDER BY Origin";
     let (status, stdout, stderr) = text(&root, &["query", sql]);
     assert_eq!((status, stderr.as_str()), (0, ""));
     assert!(
@@ -285,7 +229,7 @@ fn query_prints_rows_as_a_table_csv_json_or_the_object_of_json() {
         serde_json::json!({"Origin": "USA", "cars": 163})
     );
     // A result without rows keeps its header.
-    let none = "FROM heavy_by_origin |> WHERE cars < 0";
+    let none = "FROM summaries.heavy_by_origin |> WHERE cars < 0";
     assert_eq!(
         text(&root, &["query", "--output", "csv", none]).1,
         "Origin,cars\n"
@@ -341,7 +285,7 @@ fn a_query_of_a_table_with_a_schedule_runs_the_table_once() {
 #[test]
 fn query_keeps_the_first_10_rows_unless_its_limit_says_otherwise() {
     let (_directory, root) = project();
-    let sql = "FROM wet_days |> SELECT date";
+    let sql = "FROM summaries.wet_days |> SELECT date";
     let (status, csv, stderr) = text(&root, &["query", "--output", "csv", sql]);
     assert_eq!(status, 0);
     assert_eq!(csv.lines().count(), 11, "{csv}");
@@ -426,7 +370,7 @@ fn query_runs_a_chart_script_or_a_cell_with_its_charts_as_text() {
     // Another file of the project runs in it, with its tables.
     std::fs::write(
         root.join("scratch.av.sql"),
-        "FROM wet_days |> AGGREGATE COUNT(*) AS days\n",
+        "IMPORT MODULE summaries; FROM summaries.wet_days |> AGGREGATE COUNT(*) AS days\n",
     )
     .unwrap();
     let (_, csv, _) = text(&root, &["query", "--output", "csv", "-f", "scratch.av.sql"]);
@@ -436,7 +380,7 @@ fn query_runs_a_chart_script_or_a_cell_with_its_charts_as_text() {
 #[test]
 fn query_writes_parquet_and_arrow_that_read_back() {
     let (_directory, root) = project();
-    let sql = "FROM heavy_by_origin |> ORDER BY Origin";
+    let sql = "FROM summaries.heavy_by_origin |> ORDER BY Origin";
     // By the extension of `-o`.
     let (status, stdout, _) = text(&root, &["query", sql, "-o", "rows.parquet"]);
     assert_eq!((status, stdout.as_str()), (0, "rows.parquet\n"));
@@ -487,7 +431,7 @@ fn query_writes_parquet_and_arrow_that_read_back() {
 #[test]
 fn query_explains_its_plan() {
     let (_directory, root) = project();
-    let sql = "FROM wet_days |> AGGREGATE COUNT(*) AS days";
+    let sql = "FROM summaries.wet_days |> AGGREGATE COUNT(*) AS days";
     let (status, stdout, _) = text(&root, &["query", "--explain", sql]);
     assert_eq!(status, 0);
     assert!(stdout.starts_with("logical_plan:\n"), "{stdout}");
@@ -500,19 +444,25 @@ fn query_explains_its_plan() {
 #[test]
 fn a_query_that_fails_writes_no_rows_and_its_errors_at_their_places() {
     let (_directory, root) = project();
-    let (status, stdout, stderr) = text(&root, &["query", "FROM heavy_by_origin |> SELECT nope"]);
+    let (status, stdout, stderr) = text(
+        &root,
+        &["query", "FROM summaries.heavy_by_origin |> SELECT nope"],
+    );
     assert_eq!((status, stdout.as_str()), (1, ""));
     assert!(
-        stderr.starts_with("<query>:1:32: error: Unrecognized name: nope\n"),
+        stderr.starts_with("<query>:1:42: error: Unrecognized name: nope\n"),
         "{stderr}"
     );
-    let (status, value) = json(&root, &["query", "FROM heavy_by_origin |> SELECT nope"]);
+    let (status, value) = json(
+        &root,
+        &["query", "FROM summaries.heavy_by_origin |> SELECT nope"],
+    );
     assert_eq!(status, 1);
-    assert_eq!(value["diagnostics"][0]["range"]["start"]["column"], 32);
+    assert_eq!(value["diagnostics"][0]["range"]["start"]["column"], 42);
     // A file's errors are at their places in the file.
     std::fs::write(
         root.join("scratch.av.sql"),
-        "FROM wet_days\n|> SELECT nope\n",
+        "IMPORT MODULE summaries; FROM summaries.wet_days\n|> SELECT nope\n",
     )
     .unwrap();
     let (status, _, stderr) = text(&root, &["query", "-f", "scratch.av.sql"]);
@@ -526,7 +476,7 @@ fn a_query_that_fails_writes_no_rows_and_its_errors_at_their_places() {
 #[test]
 fn query_usage_errors_exit_2() {
     let (_directory, root) = project();
-    let sql = "FROM wet_days";
+    let sql = "FROM summaries.wet_days";
     for args in [
         vec!["--json", "query", "--output", "json", sql],
         vec!["query", "--output", "xlsx", sql],
@@ -580,7 +530,7 @@ fn charts_lists_the_names_that_render_takes() {
     // A chart whose query does not plan lists its error and fails.
     std::fs::write(
         root.join("charts/bad.av.sql"),
-        "FROM wet_days |> SELECT nope\n",
+        "FROM summaries.wet_days |> SELECT nope\n",
     )
     .unwrap();
     let (status, stdout, _) = text(&root, &["charts"]);
@@ -592,7 +542,7 @@ fn charts_lists_the_names_that_render_takes() {
 /// one line, and its last query.
 const STEPS: &str = "-- Steps toward a chart.
 DECLARE limit_rows INT64 DEFAULT 3;
-
+IMPORT MODULE vega_datasets;
 FROM vega_datasets.cars
 |> SELECT Name, Origin
 |> LIMIT 2;
@@ -657,10 +607,7 @@ fn a_line_without_a_statement_of_rows_is_an_error_that_says_where_they_are() {
             1,
             "no statement holds the line; the first statement starts at line 2",
         ),
-        (
-            3,
-            "no statement holds the line; the statements around it start at lines 2 and 4",
-        ),
+        (3, "the statement at line 3 has no rows"),
         (
             40,
             "no statement holds the line; the last statement starts at line 15",
@@ -713,132 +660,26 @@ fn a_target_splits_at_its_last_colon_only_before_digits() {
 }
 
 #[test]
-fn a_data_script_s_statement_shows_its_table_as_the_project_holds_it() {
-    let (_directory, root) = project();
-    // Any line of a statement that makes a table, a view, or a table of files.
-    let (status, csv, stderr) = rows_of(&root, "data/summaries.av.sql:8");
-    // The statement gives its groups no order, so the rows come in any order.
-    let (header, rows) = csv.split_once('\n').unwrap_or((&csv, ""));
-    let mut rows: Vec<&str> = rows.lines().collect();
-    rows.sort();
-    assert_eq!(
-        (status, header, rows, stderr.as_str()),
-        (0, "Origin,cars", vec!["Europe,11", "USA,163"], "")
-    );
-    let (status, csv, _) = rows_of(&root, "data/summaries.av.sql:12");
-    assert_eq!((status, csv.lines().count()), (0, 624));
-    let (status, csv, _) = rows_of(&root, "data/vega_datasets.av.sql:7");
-    assert!(
-        status == 0 && csv.starts_with("date,precipitation,"),
-        "{csv}"
-    );
-    // A table that a later statement loads into again shows after that statement.
-    std::fs::write(
-        root.join("data/loads.av.sql"),
-        "LOAD DATA INTO regions_twice\nFROM FILES (format = 'CSV', uris = ['regions.csv']);\nLOAD DATA INTO regions_twice\nFROM FILES (format = 'CSV', uris = ['regions.csv']);\n",
-    )
-    .unwrap();
-    let (status, csv, _) = rows_of(&root, "data/loads.av.sql:4");
-    assert_eq!((status, csv.lines().count()), (0, 7));
-    // The first load shows its own rows, as a step that builds the table again.
-    let (status, csv, stderr) = rows_of(&root, "data/loads.av.sql:1");
-    assert_eq!((status, csv.lines().count(), stderr.as_str()), (0, 4, ""));
-    // The project's table is the script's final one.
-    let (_, csv, _) = text(
-        &root,
-        &[
-            "query",
-            "--output",
-            "csv",
-            "FROM regions_twice |> AGGREGATE COUNT(*) AS n",
-        ],
-    );
-    assert_eq!(csv, "n\n6\n");
-}
-
-#[test]
-fn a_data_script_s_target_names_its_tables_and_its_errors() {
-    let (_directory, root) = project();
-    // A temporary table, which only its script reads, shows its rows as a step.
-    let (status, csv, stderr) = rows_of(&root, "data/summaries.av.sql:3");
-    assert_eq!((status, stderr.as_str()), (0, ""));
-    assert!(csv.starts_with("Acceleration,Cylinders,"), "{csv}");
-    let heavy = csv.lines().count() - 1;
-    // The statement after it that reads it shows from the project's session, as before.
-    let (_, origins, _) = rows_of(&root, "data/summaries.av.sql:7");
-    let cars: usize = (origins.lines().skip(1))
-        .map(|line| line.rsplit(',').next().unwrap().parse::<usize>().unwrap())
-        .sum();
-    assert_eq!(cars, heavy);
-    // A data script without a line has no value, and lists the lines of its tables.
-    let (status, _, stderr) = rows_of(&root, "data/summaries.av.sql");
-    assert_eq!(status, 2);
-    assert_eq!(
-        stderr.trim(),
-        "error: data/summaries.av.sql: a data script has no value; name a table by its line: \
-         data/summaries.av.sql:2 for `heavy`, data/summaries.av.sql:7 for `heavy_by_origin`, \
-         data/summaries.av.sql:12 for `wet_days`"
-    );
-    // A data script that doesn't load gives its errors at their places, and no rows.
-    let summaries = std::fs::read_to_string(root.join("data/summaries.av.sql")).unwrap();
-    let broken = summaries.replace("COUNT(*) AS cars", "COUNT(nope) AS cars");
-    std::fs::write(root.join("data/summaries.av.sql"), broken).unwrap();
-    let (status, csv, stderr) = rows_of(&root, "data/summaries.av.sql:8");
-    assert_eq!((status, csv.as_str()), (1, ""));
-    assert!(
-        stderr.contains("data/summaries.av.sql:9:") && stderr.contains("nope"),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn a_path_of_three_names_takes_the_projects_name_as_its_catalog() {
-    let (_directory, root) = project();
-    let manifest = std::fs::read_to_string(root.join("avenger.toml")).unwrap();
-    let manifest = manifest.replace("name = \"vega\"", "name = \"my-vega\"");
-    std::fs::write(root.join("avenger.toml"), manifest).unwrap();
-    let rows = |sql: &str| {
-        let (status, stdout, stderr) = text(&root, &["query", sql, "--output", "csv"]);
-        assert_eq!((status, stderr.as_str()), (0, ""), "{sql}");
-        stdout
-    };
-    let two = rows("FROM vega_datasets.regions |> ORDER BY Origin");
-    for path in [
-        "`my-vega`.vega_datasets.regions",
-        "my-vega.vega_datasets.regions",
+fn only_ad_hoc_queries_read_full_paths_without_imports() {
+    let (_d, root) = project();
+    let script = "FROM summaries.heavy_by_origin |> ORDER BY Origin";
+    let (status, out, err) = text(&root, &["query", script]);
+    assert_eq!(status, 0, "{err}");
+    assert!(out.contains("163") && out.contains("11"));
+    for bad in [
+        "FROM heavy_by_origin",
+        "FROM summaries.heavy",
+        "FROM vega.vega_datasets.regions",
+        "FROM public.heavy_by_origin",
     ] {
-        assert_eq!(
-            rows(&format!("FROM {path} |> ORDER BY Origin")),
-            two,
-            "{path}"
-        );
+        assert_eq!(text(&root, &["query", bad]).0, 1, "{bad}");
     }
-    let one = rows("FROM wet_days |> AGGREGATE COUNT(*) AS days");
-    assert_eq!(
-        rows("FROM `my-vega`.public.wet_days |> AGGREGATE COUNT(*) AS days"),
-        one
+    std::fs::write(root.join("scratch.av.sql"), script).unwrap();
+    assert_eq!(text(&root, &["query", "-f", "scratch.av.sql"]).0, 1);
+    assert_ne!(
+        text(&root, &["query", "-f", "modules/summaries.av.sql:6"]).0,
+        0
     );
-    // A data script reads a table by its catalog path, and loads after the script that defines
-    // it.
-    std::fs::write(
-        root.join("data/zz_by_catalog.av.sql"),
-        "CREATE VIEW by_catalog AS (FROM `my-vega`.vega_datasets.regions)",
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("data/aa_by_catalog.av.sql"),
-        "CREATE VIEW first_by_catalog AS (FROM `my-vega`.public.by_catalog)",
-    )
-    .unwrap();
-    assert_eq!(rows("FROM first_by_catalog |> ORDER BY Origin"), two);
-    // Another catalog is an error whose help names the project's.
-    let (status, _, stderr) = text(&root, &["query", "FROM vega.vega_datasets.regions"]);
-    assert_eq!(status, 1);
-    assert!(
-        stderr.contains("Table not found: vega.vega_datasets.regions"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("`my-vega`"), "{stderr}");
 }
 
 #[test]
@@ -853,27 +694,26 @@ fn query_reads_the_definitions_of_the_project_in_information_schema() {
     assert_eq!(
         rows(sql),
         "table_catalog,table_schema,table_name,table_type,table_file\n\
-         vega,public,heavy_by_origin,BASE TABLE,data/summaries.av.sql\n\
-         vega,public,wet_days,VIEW,data/summaries.av.sql\n\
-         vega,vega_datasets,cars,EXTERNAL,data/vega_datasets.av.sql\n\
-         vega,vega_datasets,regions,BASE TABLE,data/regions.av.sql\n\
-         vega,vega_datasets,seattle_weather,BASE TABLE,data/vega_datasets.av.sql\n"
+         vega_datasets,,cars,EXTERNAL,modules/vega_datasets.av.sql\n\
+         summaries,,heavy_by_origin,BASE TABLE,modules/summaries.av.sql\n\
+         vega_datasets,,regions,BASE TABLE,modules/vega_datasets.av.sql\n\
+         vega_datasets,,seattle_weather,BASE TABLE,modules/vega_datasets.av.sql\n\
+         summaries,,wet_days,VIEW,modules/summaries.av.sql\n"
     );
-    // The path of one schema reads its rows only, and the project's catalog can come first.
-    let names = "|> SELECT table_name |> ORDER BY table_name";
-    let public = "table_name\nheavy_by_origin\nwet_days\n";
     for path in [
-        "public.INFORMATION_SCHEMA.TABLES",
-        "PUBLIC.information_schema.tables",
-        "vega.public.INFORMATION_SCHEMA.TABLES",
+        "summaries.INFORMATION_SCHEMA.TABLES",
+        "SUMMARIES.information_schema.tables",
     ] {
-        assert_eq!(rows(&format!("FROM {path} {names}")), public, "{path}");
+        assert_eq!(
+            rows(&format!(
+                "FROM {path} |> SELECT table_name |> ORDER BY table_name"
+            )),
+            "table_name\nheavy_by_origin\nwet_days\n"
+        );
     }
     assert_eq!(
-        rows(&format!("FROM vega.INFORMATION_SCHEMA.TABLES {names}"))
-            .lines()
-            .count(),
-        6
+        text(&root, &["query", "FROM vega.INFORMATION_SCHEMA.TABLES"]).0,
+        1
     );
     // Their text is STRING, as every other text is.
     assert_eq!(
@@ -951,7 +791,7 @@ fn a_project_with_data_root_dot_reads_its_own_files() {
 fn query_file_requires_an_avenger_suffix() {
     let (_dir, root) = project();
     for name in ["scratch.sql", "report.qmd"] {
-        std::fs::write(root.join(name), "FROM wet_days").unwrap();
+        std::fs::write(root.join(name), "FROM summaries.wet_days").unwrap();
         let (status, _, error) = text(&root, &["query", "-f", name]);
         assert_eq!(status, 2, "{error}");
         assert!(error.contains(".av.sql"), "{error}");

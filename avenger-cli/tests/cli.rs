@@ -167,7 +167,7 @@ fn an_error_has_its_place_its_line_and_exit_status_1() {
     let (_directory, root) = project();
     std::fs::write(
         root.join("charts/bad.av.sql"),
-        "FROM vega_datasets.cars\n|> SELECT nope\n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> SELECT nope\n",
     )
     .unwrap();
     let (status, stdout, stderr) = avenger(&root, &["check"]);
@@ -189,7 +189,7 @@ fn an_error_has_its_place_its_line_and_exit_status_1() {
     assert_eq!(diagnostic["source"], "analysis");
     assert_eq!(diagnostic["range"]["start"]["line"], 2);
     assert_eq!(diagnostic["range"]["start"]["column"], 11);
-    assert_eq!(diagnostic["range"]["bytes"][0], 34);
+    assert_eq!(diagnostic["range"]["bytes"][0], 63);
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn a_stylesheet_has_the_errors_of_its_load() {
 #[test]
 fn run_finds_the_errors_of_a_query_as_it_runs() {
     let (_directory, root) = project();
-    let chart = "FROM vega_datasets.cars\n|> SELECT CAST(Name AS INT64) AS n\n|> AGGREGATE mark_text(text => n) AS chart\n";
+    let chart = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> SELECT CAST(Name AS INT64) AS n\n|> AGGREGATE mark_text(text => n) AS chart\n";
     std::fs::write(root.join("charts/cast.av.sql"), chart).unwrap();
     assert_eq!(avenger(&root, &["check"]).0, 0);
     let (status, stdout, _) = avenger(&root, &["check", "--run"]);
@@ -311,7 +311,7 @@ fn root_scripts_use_project_modules_and_tables() {
     let (_directory, root) = project();
     std::fs::write(
         root.join("notes.av.sql"),
-        "IMPORT MODULE weather;\nFROM vega_datasets.cars |> SELECT Origin;\n",
+        "IMPORT MODULE weather;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> SELECT Origin;\n",
     )
     .unwrap();
     let (status, stdout, stderr) = avenger(&root, &["check", "--run", "notes.av.sql"]);
@@ -346,7 +346,7 @@ fn a_module_of_a_project_names_the_path_of_its_file() {
     // A script that imports the module has the error at its import.
     std::fs::write(
         root.join("charts/one.av.sql"),
-        "IMPORT MODULE shop.sales;\nFROM heavy_by_origin |> SELECT cars\n",
+        "IMPORT MODULE shop.sales;\nIMPORT MODULE summaries.*; FROM heavy_by_origin |> SELECT cars\n",
     )
     .unwrap();
     let (status, stdout, _) = avenger(&root, &["check", "charts/one.av.sql"]);
@@ -406,7 +406,7 @@ fn fmt_formats_scripts_in_place_and_check_lists_them() {
     let chart = root.join("charts/origins.av.sql");
     std::fs::write(
         &chart,
-        "FROM heavy_by_origin|>AGGREGATE mark_bar(x=>Origin,y=>cars) AS chart\n",
+        "IMPORT MODULE summaries.*; FROM heavy_by_origin|>AGGREGATE mark_bar(x=>Origin,y=>cars) AS chart\n",
     )
     .unwrap();
     let (status, stdout, stderr) = avenger(&root, &["fmt", "--check", "charts"]);
@@ -430,7 +430,7 @@ fn fmt_formats_scripts_in_place_and_check_lists_them() {
 }
 
 /// A document with an error in a cell after a list, in an indented fence.
-const REPORT: &str = "# Report\n\n```{avenger-sql}\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n1. Weather\n\n    ```{avenger-sql}\n    FROM wet_days |> SELECT nope\n    ```\n";
+const REPORT: &str = "# Report\n\n```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n1. Weather\n\n    ```{avenger-sql}\n    FROM wet_days |> SELECT nope\n    ```\n";
 
 #[test]
 fn the_cells_of_a_document_check_at_their_places_in_it() {
@@ -450,7 +450,7 @@ fn the_cells_of_a_document_check_at_their_places_in_it() {
     assert_eq!(range["bytes"], serde_json::json!([start, start + 4]));
 
     // With `--run`, a cell whose query fails has the error at its first line.
-    let cast = "```{avenger-sql}\nFROM vega_datasets.cars\n|> SELECT CAST(Name AS INT64) AS n\n|> AGGREGATE mark_text(text => n) AS chart\n```\n";
+    let cast = "```{avenger-sql}\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> SELECT CAST(Name AS INT64) AS n\n|> AGGREGATE mark_text(text => n) AS chart\n```\n";
     std::fs::write(root.join("reports/cast.av.qmd"), cast).unwrap();
     let (status, stdout, _) = avenger(&root, &["check", "--run", "reports/cast.av.qmd"]);
     assert_eq!(status, 1);
@@ -466,7 +466,7 @@ fn the_cells_of_a_document_check_at_their_places_in_it() {
     let (status, stdout, _) = avenger(directory.path(), &["check"]);
     assert_eq!(status, 1);
     assert!(
-        stdout.starts_with("alone.av.qmd:4:6: error: Table not found: heavy_by_origin"),
+        stdout.starts_with("alone.av.qmd:4:15: error: Module not found: summaries"),
         "{stdout}"
     );
     // Its cells read the files of its directory, and with `--run` they run.
@@ -495,7 +495,7 @@ fn the_cells_of_a_document_check_at_their_places_in_it() {
 fn an_option_of_a_cell_with_the_wrong_type_checks_at_its_value() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let report = "# Report\n\n```{avenger-sql}\n#| fig-width: wide\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n";
+    let report = "# Report\n\n```{avenger-sql}\n#| fig-width: wide\nIMPORT MODULE summaries.*; FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n";
     std::fs::write(root.join("reports/sized.av.qmd"), report).unwrap();
     let (status, stdout, _) = avenger(&root, &["check", "reports/sized.av.qmd"]);
     assert_eq!(status, 1);
@@ -512,13 +512,13 @@ fn fmt_formats_the_cells_of_a_document() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     let document = root.join("reports/overview.av.qmd");
-    let text = "Some  prose.\n\n  ```{avenger-sql}\n  FROM wet_days|>SELECT date\n  ```\n";
+    let text = "Some  prose.\n\n  ```{avenger-sql}\n  IMPORT MODULE summaries.*; FROM wet_days|>SELECT date\n  ```\n";
     std::fs::write(&document, text).unwrap();
     let (status, stdout, _) = avenger(&root, &["fmt", "reports"]);
     assert_eq!((status, stdout.as_str()), (0, "reports/overview.av.qmd\n"));
     assert_eq!(
         std::fs::read_to_string(&document).unwrap(),
-        "Some  prose.\n\n  ```{avenger-sql}\n  FROM wet_days\n  |> SELECT date\n  ```\n"
+        "Some  prose.\n\n  ```{avenger-sql}\n  IMPORT MODULE summaries.*;\n  FROM wet_days\n  |> SELECT date\n  ```\n"
     );
     assert_eq!(avenger(&root, &["fmt", "--check", "reports"]).0, 0);
 }
@@ -532,14 +532,14 @@ fn render_runs_the_parts_of_a_script_that_have_no_error() {
     let out = tempfile::tempdir().unwrap();
     let image = out.path().join("chart.svg").to_string_lossy().into_owned();
     let render = |target: &str| avenger(&root, &["render", target, "-o", &image]);
-    let bars = "FROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart";
+    let bars = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart";
     // A `SET` of a variable that the widget of another cell sets is an error of the whole
     // document at the `SET`: of its cell and of a later cell that reads the variable, and not
     // of the cell of the widget.
     let cells = [
-        "DECLARE least INT64 DEFAULT 100;\nIMPORT MODULE avenger.controls.*;\nFROM vega_datasets.cars |> AGGREGATE slider(&least, Horsepower) AS chart".to_string(),
-        format!("SET least = 150;\n{bars}"),
-        bars.replace("|> AGGREGATE", "|> WHERE Horsepower >= least |> AGGREGATE"),
+        "DECLARE least INT64 DEFAULT 100;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, Horsepower) AS chart".to_string(),
+        format!("SET least = 150;\n{}",bars.trim_start_matches("IMPORT MODULE vega_datasets; ")),
+        bars.trim_start_matches("IMPORT MODULE vega_datasets; ").replace("|> AGGREGATE", "|> WHERE Horsepower >= least |> AGGREGATE"),
     ];
     let document: String = (cells.iter())
         .map(|cell| format!("```{{avenger-sql}}\n{cell}\n```\n\n"))
@@ -645,7 +645,7 @@ fn the_cells_of_a_document_read_what_earlier_cells_define() {
 fn a_declare_starts_a_cell() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let late = "```{avenger-sql}\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart;\nDECLARE n INT64 DEFAULT 1;\nFROM heavy_by_origin |> LIMIT n\n```\n";
+    let late = "```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart;\nDECLARE n INT64 DEFAULT 1;\nFROM heavy_by_origin |> LIMIT n\n```\n";
     std::fs::write(root.join("reports/late.av.qmd"), late).unwrap();
     let (status, stdout, _) = avenger(&root, &["check", "reports/late.av.qmd"]);
     assert_eq!(status, 1);
@@ -664,7 +664,7 @@ fn a_declare_starts_a_cell() {
 fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let cells = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 20;\nIMPORT MODULE avenger.controls.*;\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50]) AS controls\n```\n\n```{avenger-sql}\nSET bins = 30;\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50]) AS again\n```\n";
+    let cells = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 20;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50]) AS controls\n```\n\n```{avenger-sql}\nSET bins = 30;\nFROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50]) AS again\n```\n";
     std::fs::write(root.join("reports/widgets.av.qmd"), cells).unwrap();
     let (status, stdout, _) = avenger(&root, &["check", "reports/widgets.av.qmd"]);
     assert_eq!(status, 1);
@@ -696,7 +696,7 @@ fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
 fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let cells = "```{avenger-sql}\nDECLARE f SELECTION;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.*;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, tools => [select(&f)], id => 'cars') AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE checkboxes(&f, Origin, id => 'cars') AS controls\n```\n";
+    let cells = "```{avenger-sql}\nDECLARE f SELECTION;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, tools => [select(&f)], id => 'cars') AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE checkboxes(&f, Origin, id => 'cars') AS controls\n```\n";
     std::fs::write(root.join("reports/ids.av.qmd"), cells).unwrap();
     let (status, stdout, _) = avenger(&root, &["check", "reports/ids.av.qmd"]);
     assert_eq!(status, 1);

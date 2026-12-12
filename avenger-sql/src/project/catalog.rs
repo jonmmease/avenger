@@ -255,6 +255,9 @@ impl Catalog for ProjectCatalog {
         self.name.clone()
     }
 
+    fn allows_qualified_reads(&self) -> bool {
+        !self.information_schema.tables.is_empty()
+    }
     fn information_schema(&self) -> InformationSchema {
         self.information_schema.clone()
     }

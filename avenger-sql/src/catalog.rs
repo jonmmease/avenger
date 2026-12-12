@@ -298,6 +298,11 @@ pub trait Catalog {
 
     /// The tables of the schema [`INFORMATION_SCHEMA`], which only a query of the command line
     /// of `avenger query` reads. Every other catalog has none.
+    /// Only the ad hoc query catalog accepts a full path without an import.
+    fn allows_qualified_reads(&self) -> bool {
+        false
+    }
+
     fn information_schema(&self) -> InformationSchema {
         InformationSchema::default()
     }

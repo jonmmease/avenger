@@ -28,7 +28,7 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     std::fs::create_dir_all(root.join("reports")).unwrap();
     std::fs::write(
         root.join("reports/overview.av.qmd"),
-        "# Report\n\n```{avenger-sql}\nFROM wet_days |> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n",
+        "# Report\n\n```{avenger-sql}\nIMPORT MODULE summaries.*; FROM wet_days |> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n",
     )
     .unwrap();
     (directory, root)
@@ -242,10 +242,10 @@ fn style_entries_and_syntax_forms_have_pages() {
     assert!(stdout.contains("A shorthand of `padding-top`"), "{stdout}");
     let (status, stdout, _) = avenger(&here, &["docs", "LOAD DATA"]);
     assert_eq!(status, 0);
-    assert!(stdout.starts_with("## Data scripts\n"), "{stdout}");
+    assert!(stdout.starts_with("## File tables\n"), "{stdout}");
     let (status, stdout, _) = avenger(&here, &["docs", "ALTER TABLE"]);
     assert_eq!(status, 0);
-    assert!(stdout.starts_with("## Data scripts\n"), "{stdout}");
+    assert!(stdout.starts_with("## File tables\n"), "{stdout}");
     // The whole reference holds every function.
     let (_, stdout, _) = avenger(&here, &["docs", "--all"]);
     for name in [
@@ -256,7 +256,7 @@ fn style_entries_and_syntax_forms_have_pages() {
         "# Constructors",
         "## `stroke-width`",
         "## `padding`\n\nA shorthand of ",
-        "## Data scripts",
+        "## Tables and views in modules",
     ] {
         assert!(stdout.contains(name), "{name}");
     }
@@ -334,12 +334,12 @@ fn search_ranks_the_entries_and_names_an_alias() {
 #[test]
 fn positions_give_the_hover_the_completions_and_the_signature_help() {
     let (_directory, root) = project();
-    // `|> AGGREGATE mark_bar(x => region, y => cars) AS chart` is line 4.
-    let (status, stdout, _) = avenger(&root, &["docs", "--at", "charts/origins.av.sql:4:20"]);
+    // `|> AGGREGATE mark_bar(x => region, y => cars) AS chart` is line 6.
+    let (status, stdout, _) = avenger(&root, &["docs", "--at", "charts/origins.av.sql:6:20"]);
     assert_eq!(status, 0);
     assert!(stdout.starts_with("```googlesql\nmark_bar("), "{stdout}");
     // The columns of the project's tables complete.
-    let (status, value) = json(&root, &["complete", "charts/origins.av.sql:4:41"]);
+    let (status, value) = json(&root, &["complete", "charts/origins.av.sql:6:41"]);
     assert_eq!(status, 0);
     let labels: Vec<&str> = (value["items"].as_array().unwrap().iter())
         .map(|i| i["label"].as_str().unwrap())
@@ -348,30 +348,30 @@ fn positions_give_the_hover_the_completions_and_the_signature_help() {
         labels.contains(&"cars") && labels.contains(&"region"),
         "{labels:?}"
     );
-    assert_eq!(value["range"]["start"]["line"], 4);
+    assert_eq!(value["range"]["start"]["line"], 6);
     let (_, stdout, _) = avenger(
         &root,
-        &["complete", "charts/origins.av.sql:4:41", "--limit", "2"],
+        &["complete", "charts/origins.av.sql:6:41", "--limit", "2"],
     );
     assert_eq!(stdout.lines().count(), 2, "{stdout}");
-    let (status, stdout, _) = avenger(&root, &["signature", "charts/origins.av.sql:4:24"]);
+    let (status, stdout, _) = avenger(&root, &["signature", "charts/origins.av.sql:6:24"]);
     assert_eq!(status, 0);
     assert!(stdout.starts_with("> mark_bar("), "{stdout}");
     assert!(stdout.contains("\n`x: ANY`\n"), "{stdout}");
     // A column one past the end of its line, where an editor asks.
     std::fs::write(
         root.join("charts/typing.av.sql"),
-        "FROM vega_datasets.cars\n|> SELECT Hor",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> SELECT Hor",
     )
     .unwrap();
     let (status, stdout, _) = avenger(&root, &["complete", "charts/typing.av.sql:2:14"]);
     assert_eq!(status, 0);
     assert!(stdout.starts_with("Horsepower "), "{stdout}");
     // A cell of a document: `FROM wet_days |> AGGREGATE mark_bar(...)` is line 4.
-    let (status, stdout, _) = avenger(&root, &["docs", "--at", "reports/overview.av.qmd:4:33"]);
+    let (status, stdout, _) = avenger(&root, &["docs", "--at", "reports/overview.av.qmd:4:60"]);
     assert_eq!(status, 0);
     assert!(stdout.starts_with("```googlesql\nmark_bar("), "{stdout}");
-    let (_, value) = json(&root, &["complete", "reports/overview.av.qmd:4:43"]);
+    let (_, value) = json(&root, &["complete", "reports/overview.av.qmd:4:70"]);
     let labels: Vec<&str> = (value["items"].as_array().unwrap().iter())
         .map(|i| i["label"].as_str().unwrap())
         .collect();
@@ -379,7 +379,7 @@ fn positions_give_the_hover_the_completions_and_the_signature_help() {
     assert_eq!(value["range"]["start"]["line"], 4);
     // A value of a set, in an open string and in a closed one.
     for text in ["'ho", "'ho')"] {
-        let chart = format!("FROM vega_datasets.cars\n|> AGGREGATE mark_bar(orient => {text}");
+        let chart = format!("IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> AGGREGATE mark_bar(orient => {text}");
         std::fs::write(root.join("charts/typing.av.sql"), chart).unwrap();
         let (status, stdout, _) = avenger(&root, &["complete", "charts/typing.av.sql:2:35"]);
         assert_eq!(
@@ -389,7 +389,7 @@ fn positions_give_the_hover_the_completions_and_the_signature_help() {
         );
     }
     // A data script, a module, a root script, and a document.
-    let (status, stdout, _) = avenger(&root, &["docs", "--at", "data/summaries.av.sql:4:14"]);
+    let (status, stdout, _) = avenger(&root, &["docs", "--at", "modules/summaries.av.sql:12:20"]);
     assert_eq!(status, 0, "{stdout}");
     let (status, stdout, _) = avenger(&root, &["signature", "modules/weather.av.sql:3:44"]);
     assert_eq!(status, 1, "{stdout}");
@@ -430,7 +430,7 @@ fn check_suggests_the_closest_function_and_column() {
     let (_directory, root) = project();
     std::fs::write(
         root.join("charts/typo.av.sql"),
-        "FROM vega_datasets.cars\n|> SELECT date_trunk(CURRENT_DATE(), MONTH) AS d, Horsepowr\n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> SELECT date_trunk(CURRENT_DATE(), MONTH) AS d, Horsepowr\n",
     )
     .unwrap();
     let (status, stdout, _) = avenger(&root, &["check", "charts/typo.av.sql"]);
@@ -441,7 +441,7 @@ fn check_suggests_the_closest_function_and_column() {
     );
     std::fs::write(
         root.join("charts/typo.av.sql"),
-        "FROM vega_datasets.cars\n|> SELECT Horsepowr\n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> SELECT Horsepowr\n",
     )
     .unwrap();
     let (_, stdout, _) = avenger(&root, &["check", "charts/typo.av.sql"]);

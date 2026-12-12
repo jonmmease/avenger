@@ -779,6 +779,12 @@ impl Project {
         let in_tools = host_array == Some(HostArray::Tools);
         let in_controls = host_array == Some(HostArray::Controls);
         let offers = |kind: &CompletionKind| {
+            if *kind == CompletionKind::Table {
+                return completions.items.iter().any(|i| {
+                    matches!(i.kind, CompletionKind::Table | CompletionKind::Query)
+                        || i.label == "UNNEST"
+                });
+            }
             let role = match kind {
                 CompletionKind::Constant | CompletionKind::Function(FunctionRole::Component) => {
                     FunctionRole::Scalar

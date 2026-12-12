@@ -19,7 +19,6 @@ pub struct ProjectFiles {
     manifest: Manifest,
     source: FileSource,
     files: Vec<String>,
-    data_scripts: Vec<String>,
     chart_scripts: Vec<String>,
     modules: Vec<ModuleFile>,
     stylesheets: Vec<String>,
@@ -78,8 +77,8 @@ pub enum ProjectError {
     /// can't replace.
     #[error(transparent)]
     Session(datafusion::common::DataFusionError),
-    /// A path to reload that is neither a data script nor a module of the project.
-    #[error("'{0}' is neither a data script nor a module of the project")]
+    /// A path to reload that is not a module of the project.
+    #[error("'{0}' is not a module of the project")]
     NotScript(String),
 }
 
@@ -103,7 +102,6 @@ impl ProjectFiles {
             manifest,
             source,
             files: Vec::new(),
-            data_scripts: Vec::new(),
             chart_scripts: Vec::new(),
             modules: Vec::new(),
             stylesheets: Vec::new(),
@@ -113,7 +111,6 @@ impl ProjectFiles {
         let mut conflicts = Vec::new();
         for path in &files {
             match project.manifest.role(path) {
-                Ok(Some(Role::DataScript)) => project.data_scripts.push(path.clone()),
                 Ok(Some(Role::ChartScript)) => project.chart_scripts.push(path.clone()),
                 Ok(Some(Role::Module(names))) => project.modules.push(ModuleFile {
                     path: path.clone(),
@@ -231,10 +228,6 @@ impl ProjectFiles {
     /// data files.
     pub fn files(&self) -> &[String] {
         &self.files
-    }
-
-    pub fn data_scripts(&self) -> &[String] {
-        &self.data_scripts
     }
 
     pub fn chart_scripts(&self) -> &[String] {

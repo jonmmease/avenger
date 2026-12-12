@@ -215,7 +215,7 @@ fn at_result(invalidated: bool) -> (super::adapter::Adapter<Written>, Written) {
     let stopped: Vec<serde_json::Value> = (written.take().into_iter())
         .filter(|message| message["event"] == "stopped")
         .collect();
-    assert_eq!(stopped[0]["body"]["description"], "result at line 2");
+    assert_eq!(stopped[0]["body"]["description"], "result at line 4");
     (adapter, written)
 }
 

@@ -29,13 +29,13 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     let root = directory.path().canonicalize().unwrap();
     std::fs::write(
         root.join("charts/by-origin.av.sql"),
-        "FROM vega_datasets.cars\n|> AGGREGATE COUNT(*) AS cars, mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart GROUP BY Origin\n|> ORDER BY Origin\n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> AGGREGATE COUNT(*) AS cars, mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart GROUP BY Origin\n|> ORDER BY Origin\n",
     )
     .unwrap();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     std::fs::write(
         root.join("reports/overview.av.qmd"),
-        "# Report\n\n```{avenger-sql}\n#| label: fig-weather\nFROM wet_days |> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n",
+        "# Report\n\n```{avenger-sql}\n#| label: fig-weather\nIMPORT MODULE summaries.*; FROM wet_days |> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n",
     )
     .unwrap();
     (directory, root)
@@ -138,15 +138,15 @@ fn a_chart_of_widgets_renders_at_its_natural_size() {
     };
     write(
         "controls",
-        "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\n\nFROM vega_datasets.cars\n|> AGGREGATE vconcat(\n    \
+        "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> AGGREGATE vconcat(\n    \
          range_slider(&f, Horsepower, id => 'power'),\n    \
          checkboxes(&f, Origin, id => 'origins'),\n   ) AS controls\n",
     );
-    let plot = "FROM vega_datasets.cars\n|> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart\n";
+    let plot = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart\n";
     write("plain", plot);
     write(
         "attached",
-        "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\n\nFROM vega_datasets.cars\n|> WHERE f\n|> AGGREGATE mark_symbol(\n    \
+        "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> WHERE f\n|> AGGREGATE mark_symbol(\n    \
          x => Horsepower,\n    \
          y => Miles_per_Gallon,\n    \
          controls => [slider(&f, Cylinders, domain => [3, 8], comparison => 'at_least')],\n   ) AS chart\n",
@@ -198,7 +198,7 @@ DECLARE cyl INT64 DEFAULT 4;
 DECLARE heavy BOOL DEFAULT {heavy};
 IMPORT MODULE avenger.controls.*;
 
-FROM vega_datasets.cars
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 |> AGGREGATE hconcat(
     vconcat(
         slider(&bins, domain => [5, 50], step => 5, readout => '%d'),
@@ -379,12 +379,12 @@ fn a_result_without_charts_renders_as_a_table_of_text_lines() {
     let (_directory, root) = project();
     std::fs::write(
         root.join("charts/rows.av.sql"),
-        "FROM vega_datasets.cars\n|> AGGREGATE COUNT(*) AS cars GROUP BY Origin\n|> ORDER BY Origin\n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> AGGREGATE COUNT(*) AS cars GROUP BY Origin\n|> ORDER BY Origin\n",
     )
     .unwrap();
     std::fs::write(
         root.join("charts/none.av.sql"),
-        "FROM vega_datasets.cars |> WHERE FALSE |> SELECT Name, Origin\n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE FALSE |> SELECT Name, Origin\n",
     )
     .unwrap();
     let (status, _, stderr) = avenger(&root, &["render", "charts/rows.av.sql", "-o", "rows.svg"]);
@@ -470,7 +470,7 @@ fn errors_stop_a_render() {
     // The script's errors, as `check` reports them.
     std::fs::write(
         root.join("charts/bad.av.sql"),
-        "FROM vega_datasets.cars\n|> SELECT nope\n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> SELECT nope\n",
     )
     .unwrap();
     let (status, stdout, _) = avenger(&root, &["render", "charts/bad.av.sql", "-o", "bad.svg"]);
@@ -510,7 +510,7 @@ fn a_statement_at_a_line_renders_its_rows_as_a_table() {
     let (_directory, root) = project();
     std::fs::write(
         root.join("charts/steps.av.sql"),
-        "CREATE TABLE origins AS (\n  FROM vega_datasets.cars\n  |> AGGREGATE COUNT(*) AS cars GROUP BY Origin\n);\nFROM origins |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n",
+        "IMPORT MODULE vega_datasets; CREATE TABLE origins AS (\n  FROM vega_datasets.cars\n  |> AGGREGATE COUNT(*) AS cars GROUP BY Origin\n);\nFROM origins |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n",
     )
     .unwrap();
     let (status, _, stderr) = avenger(

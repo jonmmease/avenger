@@ -8,7 +8,7 @@ use datafusion::{arrow::util::pretty::pretty_format_batches, prelude::SessionCon
 
 const SALES: &str = "region,amount\neast,1\nwest,2\n";
 
-/// A project in a temporary directory, with a data script of the table `regions` and the files
+/// A project in a temporary directory, with a module with the table `regions` and the files
 /// `data/sales.csv` and `data/regions.csv`.
 async fn project() -> (tempfile::TempDir, LoadedProject) {
     let root = tempfile::tempdir().unwrap();
@@ -17,10 +17,10 @@ async fn project() -> (tempfile::TempDir, LoadedProject) {
         ("data/sales.csv", SALES),
         ("data/regions.csv", "region,name\neast,East\nwest,West\n"),
         (
-            "data/regions.av.sql",
-            "CREATE EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['regions.csv']);\n",
+            "modules/geo.av.sql",
+            "MODULE geo; CREATE PUBLIC EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['regions.csv']);\n",
         ),
-        ("charts/sales.av.sql", "FROM regions"),
+        ("charts/sales.av.sql", "IMPORT MODULE geo.*; FROM regions"),
     ];
     for (path, text) in files {
         write(root.path(), path, text);
@@ -59,7 +59,7 @@ const LOAD: &str = "LOAD DATA OVERWRITE sales FROM FILES (format = 'CSV', uris =
 async fn a_chart_reads_its_own_tables_and_no_other_script_does() {
     let (_root, project) = project().await;
     let text = format!(
-        "{EXTERNAL};\nFROM sales JOIN regions USING (region) |> SELECT name, amount |> ORDER BY name"
+        "IMPORT MODULE geo.*; {EXTERNAL};\nFROM sales JOIN regions USING (region) |> SELECT name, amount |> ORDER BY name"
     );
     let expected = "\
 +------+--------+
@@ -170,8 +170,8 @@ async fn a_changed_file_drops_the_tables_of_the_charts_that_read_it() {
     assert!(rows(&project, "charts/new.av.sql", &total(pattern))
         .await
         .is_err());
-    let readers = |data_scripts: &[&str], charts: &[&str]| FileReaders {
-        data_scripts: data_scripts.iter().map(|path| path.to_string()).collect(),
+    let readers = |modules: &[&str], charts: &[&str]| FileReaders {
+        modules: modules.iter().map(|path| path.to_string()).collect(),
         charts: charts.iter().map(|path| path.to_string()).collect(),
     };
     assert_eq!(
@@ -184,7 +184,7 @@ async fn a_changed_file_drops_the_tables_of_the_charts_that_read_it() {
     );
     assert_eq!(
         project.scripts_reading("data/regions.csv"),
-        readers(&["data/regions.av.sql"], &[])
+        readers(&["modules/geo.av.sql"], &[])
     );
 
     // The chart's load reads the changed file at its next run, and a data script's tables stay.
@@ -220,54 +220,30 @@ async fn the_file_tables_hold_the_files_of_the_charts_last_runs() {
         .unwrap();
     assert_eq!(uris(&project), [["regions.csv"], ["sales.csv"]]);
     // A chart that no longer reads files keeps none.
-    rows(&project, "charts/sales.av.sql", "FROM regions")
-        .await
-        .unwrap();
+    rows(
+        &project,
+        "charts/sales.av.sql",
+        "IMPORT MODULE geo.*; FROM regions",
+    )
+    .await
+    .unwrap();
     assert_eq!(uris(&project), [["regions.csv"]]);
 }
 
 #[tokio::test]
-async fn a_step_builds_a_table_of_its_script_apart_from_the_session() {
-    let root = tempfile::tempdir().unwrap();
-    let files = [
-        ("avenger.toml", "[project]\nname = \"steps\"\nformat = 1\n"),
-        ("data/regions.csv", "region,name\neast,East\nwest,West\n"),
-        (
-            "data/regions.av.sql",
-            "LOAD DATA OVERWRITE regions FROM FILES (format = 'CSV', uris = ['regions.csv']);\nCREATE TEMP TABLE east AS (FROM regions |> WHERE region = 'east');\nLOAD DATA INTO regions FROM FILES (format = 'CSV', uris = ['regions.csv']);\n",
-        ),
-    ];
-    for (path, text) in files {
-        write(root.path(), path, text);
+async fn a_script_table_is_local_even_when_it_reads_a_module() {
+    let (_root, project) = project().await;
+    let text="IMPORT MODULE geo; CREATE TABLE east AS (FROM geo.regions |> WHERE region='east'); FROM east";
+    let got = rows(&project, "test.av.sql", text).await.unwrap();
+    assert!(got.contains("East") && !got.contains("West"), "{got}");
+    for name in ["east", "regions"] {
+        assert!(!project.session().table_exist(name).unwrap());
+        assert!(rows(&project, "other.av.sql", &format!("FROM {name}"))
+            .await
+            .is_err());
     }
-    let files = ProjectFiles::open(FileSource::directory(root.path()).unwrap())
-        .await
-        .unwrap();
-    let project = LoadedProject::load(files, SessionContext::new())
-        .await
-        .unwrap();
-    let rows = |frame: datafusion::dataframe::DataFrame| async move {
-        let batches = frame.collect().await.unwrap();
-        batches.iter().map(|batch| batch.num_rows()).sum::<usize>()
-    };
-    let text = std::fs::read_to_string(root.path().join("data/regions.av.sql")).unwrap();
-    let at = |statement: &str| text.find(statement).unwrap();
-    // The first load, before the append, and the temporary table after it.
-    let first = project
-        .step("data/regions.av.sql", at("LOAD DATA OVERWRITE"))
-        .await;
-    assert_eq!(rows(first.unwrap()).await, 2);
-    let east = project.step("data/regions.av.sql", at("CREATE TEMP")).await;
-    assert_eq!(rows(east.unwrap()).await, 1);
-    // The session keeps the script's final table, of both loads, and no temporary table.
-    let session = project.session();
-    assert_eq!(rows(session.table("regions").await.unwrap()).await, 4);
-    assert!(session.table("east").await.is_err());
 }
 
-// The data root.
-
-/// The project of `files` in the directory `root`, loaded.
 async fn directory(root: &Path, files: &[(&str, &str)]) -> LoadedProject {
     for (path, text) in files {
         write(root, path, text);
@@ -301,10 +277,7 @@ async fn a_uri_is_relative_to_the_data_root_wherever_its_script_is() {
     // The URL of the data root ends with `/`, under the URL of the project's root.
     let base = project.files().source().base().as_str();
     assert_eq!(project.files().data_url().as_str(), format!("{base}data/"));
-    assert_eq!(
-        project.files().data_paths(),
-        ["regions.av.sql", "regions.csv", "sales.csv"]
-    );
+    assert_eq!(project.files().data_paths(), ["regions.csv", "sales.csv"]);
 }
 
 #[tokio::test]
@@ -316,20 +289,20 @@ async fn the_manifest_names_the_data_root() {
         ("sales.csv", SALES),
         ("data/regions.csv", "region,name\neast,East\nwest,West\n"),
         (
-            "data/regions.av.sql",
-            "CREATE EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['data/regions.csv']);\n",
+            "modules/geo.av.sql",
+            "MODULE geo; CREATE PUBLIC EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['data/regions.csv']);\n",
         ),
     ];
     let project = directory(root.path(), &files).await;
-    assert!(project.session().table_exist("regions").unwrap());
+    assert!(!project.session().table_exist("regions").unwrap());
     let total = total_of(&project, "charts/sales.av.sql", "sales.csv")
         .await
         .unwrap();
     assert!(total.contains("| 3     |"), "{total}");
     assert_eq!(project.files().data_url(), *project.files().source().base());
     assert_eq!(
-        project.scripts_reading("data/regions.csv").data_scripts,
-        ["data/regions.av.sql"]
+        project.scripts_reading("data/regions.csv").modules,
+        ["modules/geo.av.sql"]
     );
     // Another directory, whose name has a character that a URL encodes.
     let root = tempfile::tempdir().unwrap();
@@ -340,22 +313,20 @@ async fn the_manifest_names_the_data_root() {
         ),
         ("raw files/2025/sales.csv", SALES),
         (
-            "data/sales.av.sql",
-            "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n",
+            "modules/shop.av.sql",
+            "MODULE shop; CREATE PUBLIC EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n",
         ),
     ];
     let project = directory(root.path(), &files).await;
-    assert!(project.session().table_exist("sales").unwrap());
+    assert!(!project.session().table_exist("sales").unwrap());
     assert!(project
         .files()
         .data_url()
         .as_str()
         .ends_with("/raw%20files/2025/"));
     assert_eq!(
-        project
-            .scripts_reading("raw files/2025/sales.csv")
-            .data_scripts,
-        ["data/sales.av.sql"]
+        project.scripts_reading("raw files/2025/sales.csv").modules,
+        ["modules/shop.av.sql"]
     );
     assert_eq!(project.files().data_paths(), ["sales.csv"]);
 }
@@ -461,5 +432,26 @@ async fn the_tables_of_a_chart_s_files_read_without_a_run() {
             "regions.csv: region, name",
             "missing.csv: No file matches 'missing.csv'"
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_module_edit_keeps_file_schemas_of_independent_charts() {
+    let (_root, mut loaded) = project().await;
+    let sql =
+        "CREATE EXTERNAL TABLE amounts OPTIONS (format='CSV',uris=['sales.csv']); FROM amounts";
+    loaded
+        .read_chart_files("charts/sales.av.sql", sql)
+        .await
+        .unwrap();
+    assert_eq!(loaded.file_tables().len(), 2);
+    loaded
+        .reload("modules/geo.av.sql", "MODULE geo;".into())
+        .await
+        .unwrap();
+    assert_eq!(loaded.file_tables().len(), 1);
+    assert_eq!(
+        loaded.scripts_reading("data/sales.csv").charts,
+        ["charts/sales.av.sql"]
     );
 }

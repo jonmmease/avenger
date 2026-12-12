@@ -14,6 +14,7 @@ DECLARE max_mass FLOAT64 DEFAULT 4500.0;
 DECLARE cx FLOAT64;
 DECLARE cy FLOAT64;
 
+IMPORT MODULE tables.penguins;
 IMPORT MODULE avenger.tools.crosshair;
 IMPORT MODULE avenger.controls.playback;
 

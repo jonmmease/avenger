@@ -55,7 +55,6 @@ const SCRIPT = /\.av\.sql$/;
 const editable = manifest.files.filter((path) => SCRIPT.test(path) || path.endsWith(".css"));
 // A script and a module have one extension, and the project gives each file its role.
 const charts = new Set(project.chartScripts());
-const data = new Set(project.dataScripts());
 const modules = new Set(project.modules());
 
 monaco.languages.register({ id: "avenger-sql", extensions: [".av.sql"] });
@@ -210,7 +209,6 @@ function open(path) {
 }
 const roles = [
   ["Charts", (path) => charts.has(path)],
-  ["Data", (path) => data.has(path)],
   ["Modules", (path) => modules.has(path)],
   ["Styles", (path) => path.endsWith(".css")],
 ];

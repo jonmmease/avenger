@@ -538,9 +538,6 @@ impl Session {
                 self.target.aim_again(aimed);
                 match planned {
                     Ok(Planned::Query(query)) => *query,
-                    Ok(Planned::Step(frame)) => {
-                        return Section::Rows(Arc::new(FrameRows { frame }))
-                    }
                     Err(failure) => return Section::Failed(failed(failure)),
                 }
             }
@@ -649,10 +646,6 @@ impl Session {
     async fn run_one(&mut self, planned: Result<Planned, Failure>) -> Outcome {
         let query = match planned {
             Ok(Planned::Query(query)) => query,
-            Ok(planned) => {
-                self.column = None;
-                return outcome(&self.target, planned).await;
-            }
             Err(failure) => return Outcome::Failed(failed(failure)),
         };
         let schema = query.schema();
@@ -718,9 +711,6 @@ impl Session {
                         true => charts.push((place, *query)),
                         false => tables.push((place, *query)),
                     }
-                }
-                Ok(Planned::Step(frame)) => {
-                    sections[place] = Some(Section::Rows(Arc::new(FrameRows { frame })));
                 }
                 Err(failure) => sections[place] = Some(Section::Failed(failed(failure))),
             }
@@ -857,27 +847,6 @@ impl Session {
         let mut changes = Vec::new();
         let mut reading = Vec::new();
         for path in paths {
-            if *path == self.target.file && self.target.data {
-                // A data script's statement shows its table after the script loads again.
-                let Ok(text) = std::fs::read_to_string(path) else {
-                    return self.reopen().await;
-                };
-                let target = &mut self.target;
-                match target.loader.reload(&target.script, text.clone()).await {
-                    Ok((tables, state)) => {
-                        let project = target.analysis.project_mut();
-                        project.set_texts([(target.script.clone(), text.clone())]);
-                        target.analysis.apply(&state);
-                        changes.extend(tables);
-                    }
-                    Err(_) => return self.reopen().await,
-                }
-                match self.own_text_changed(path) {
-                    Ok(()) => run = true,
-                    Err(error) => return vec![Outcome::Failed(vec![error])],
-                }
-                continue;
-            }
             if *path == self.target.file {
                 match self.own_text_changed(path) {
                     Ok(()) => run = true,
@@ -888,7 +857,7 @@ impl Session {
             match watched(&root, &self.target.files, path) {
                 Some(Watched::Project(relative)) => {
                     match self.target.files.manifest().role(&relative) {
-                        Ok(Some(Role::DataScript | Role::Module(_))) => {
+                        Ok(Some(Role::Module(_))) => {
                             let Ok(text) = std::fs::read_to_string(path) else {
                                 // A data script or a module that went away changes the
                                 // project's files.
@@ -922,9 +891,6 @@ impl Session {
             }
         }
         let target = &self.target;
-        // A data script's statement runs again when a load changes a table, since a step builds
-        // its table from the script and its files, which a chart's reads don't show.
-        run |= target.data && !changes.is_empty();
         if !changes.is_empty() || !reading.is_empty() {
             let schema = target.loader.default_schema().await;
             let chart = [(target.path.as_str(), target.text.as_str())];

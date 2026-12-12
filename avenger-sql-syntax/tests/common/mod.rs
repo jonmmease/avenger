@@ -1265,7 +1265,7 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "STRICT",
     ),
     (
-        "IMPORT MODULE m; DECLARE x INT64",
+        "FROM one_row; DECLARE x INT64",
         "a DECLARE comes before",
         "DECLARE x INT64",
     ),
