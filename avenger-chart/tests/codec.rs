@@ -160,8 +160,12 @@ fn a_compressed_stream_fails() {
 }
 
 #[test]
-fn versions_other_than_the_format_version_fail() {
+fn native_version_eight_still_decodes_and_unknown_versions_fail() {
     let mut message = chart(plot(vec![symbols(0)]));
+    message.version = 8;
+    let legacy = Chart::from_parts(message.clone(), vec![points()], vec![]).unwrap();
+    let decoded = Chart::from_bytes(legacy.to_bytes().unwrap()).unwrap();
+    assert_eq!(decoded.message().version, 8);
     message.version = 0;
     let error = Chart::from_parts(message.clone(), vec![points()], vec![]).unwrap_err();
     assert!(matches!(error, ChartError::NotAChart(_)), "{error}");

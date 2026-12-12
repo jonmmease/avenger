@@ -55,10 +55,11 @@ pub(crate) fn hash_condition<H: Hasher>(condition: &Condition, hasher: &mut H) {
             column,
             channel,
             ends,
+            exclude_start,
             exclude_end,
             cells,
         } => {
-            (column, channel, exclude_end, cells.is_some()).hash(hasher);
+            (column, channel, exclude_start, exclude_end, cells.is_some()).hash(hasher);
             hash_array(ends.as_ref(), hasher);
             if let Some(span) = cells {
                 hash_span(span, hasher);

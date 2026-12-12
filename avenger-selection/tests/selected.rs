@@ -47,6 +47,7 @@ fn range(column: &str, low: f64, high: f64) -> Condition {
         column: column.into(),
         channel: None,
         ends: numbers(&[low, high]),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     }
@@ -288,4 +289,31 @@ fn tests_fingerprint_their_content() {
     };
     assert_eq!(grid(5.0).fingerprint(), grid(5.0).fingerprint());
     assert_ne!(grid(5.0).fingerprint(), grid(10.0).fingerprint());
+}
+
+#[test]
+fn writes_replace_a_typed_key_and_clears_never_displace_another_winner() {
+    let key = |panel: &str| Clause::new("set").partition("p", panel.to_owned());
+    let empty = Condition::set(vec!["x".into()], vec![None], vec![numbers(&[])]).unwrap();
+    for resolution in [Resolution::Intersect, Resolution::Union, Resolution::Global] {
+        let mut state = SelectionState::new(resolution, vec![]);
+        state.write(key("a").condition(range("x", 0., 1.)));
+        state.write(key("b").condition(range("x", 1., 2.)));
+        state.write(key("b").condition(empty.clone()));
+        assert_eq!(
+            state.clauses.len(),
+            if resolution == Resolution::Global {
+                1
+            } else {
+                2
+            }
+        );
+        state.write(key("a"));
+        assert_eq!(state.clauses.len(), 1);
+        assert!(
+            matches!(&state.clauses[0].conditions[..], [Condition::Set { values, .. }] if values[0].is_empty())
+        );
+        state.write(key("b"));
+        assert!(state.clauses.is_empty());
+    }
 }

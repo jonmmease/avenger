@@ -17,6 +17,7 @@ use avenger_sql_syntax::{
     SyntaxNode, TextRange,
 };
 use datafusion::{
+    arrow::datatypes::DataType,
     common::DFSchema,
     logical_expr::{Expr, ExprSchemable},
 };
@@ -63,6 +64,7 @@ pub(super) enum Owner {
     Layer,
     /// A concat or a facet.
     Composition,
+    Set,
     Widget,
 }
 
@@ -73,17 +75,21 @@ impl Owner {
             Owner::Layer => "layer",
             Owner::Composition => "composition",
             Owner::Widget => "widget",
+            Owner::Set => "selection SET",
         }
     }
 }
 
 /// What writes a selection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Writer {
+    Set(Vec<(String, DataType)>),
     /// A select tool of a mark.
     Tool,
     /// A widget, and whether it fits its domain to its rows: its call gives no `domain`.
-    Widget { fitted: bool },
+    Widget {
+        fitted: bool,
+    },
 }
 
 /// A read of a selection.
@@ -93,7 +99,7 @@ pub(super) struct Read {
     pub range: TextRange,
     /// The columns of the rows that the read tests: the rows in scope of a query's read, and the
     /// items of its mark for a restyle, or `None` until the mark's channels are known.
-    pub columns: Option<Vec<String>>,
+    pub columns: Option<Vec<(String, Option<DataType>)>>,
     /// Whether the read restyles a mark.
     pub restyle: bool,
     /// The ids of `exclude`, each with its range.
@@ -212,6 +218,7 @@ impl Pass<'_> {
         written: &[Written],
         generated: Option<&str>,
         range: TextRange,
+        schema: Option<&DFSchema>,
     ) {
         // A call that lifts draws each channel from a column that the lift names, as it draws
         // `bin(body_mass_g)` from a column `body_mass_g`, and a tool's clause tests that column.
@@ -240,7 +247,16 @@ impl Pass<'_> {
                 && range.contains_range(read.range)
                 && read.instance == self.instance
             {
-                read.columns = Some(columns.iter().map(|(_, column)| column.clone()).collect());
+                read.columns = Some(
+                    columns
+                        .iter()
+                        .zip(written)
+                        .map(|((_, column), channel)| {
+                            let ty = schema.and_then(|s| channel.value.get_type(s).ok());
+                            (column.clone(), ty)
+                        })
+                        .collect(),
+                );
             }
         }
         // The id of the mark (explicit or generated), qualified in an instance. Deduplicate by
@@ -508,8 +524,12 @@ impl Pass<'_> {
         });
         for (index, later) in ids.iter().enumerate() {
             let earlier = ids[..index].iter().find(|earlier| {
-                earlier.id == later.id
-                    && (earlier.owner == Owner::Widget) != (later.owner == Owner::Widget)
+                if earlier.owner == Owner::Set || later.owner == Owner::Set {
+                    earlier.id.eq_ignore_ascii_case(&later.id)
+                } else {
+                    earlier.id == later.id
+                        && (earlier.owner == Owner::Widget) != (later.owner == Owner::Widget)
+                }
             });
             if let Some(earlier) = earlier {
                 let (other, this) = (earlier.owner.name(), later.owner.name());
@@ -562,11 +582,18 @@ impl Pass<'_> {
                 let lacks = |field: &&String| {
                     !columns
                         .iter()
-                        .any(|column| column.eq_ignore_ascii_case(field))
+                        .any(|(column, _)| column.eq_ignore_ascii_case(field))
                 };
                 if let Some(field) = fields.iter().copied().find(lacks) {
                     let name = &read.selection;
+                    let from_set = writers.iter().any(|w| {
+                        matches!(&w.writer, Writer::Set(evidence)
+                        if evidence.iter().any(|(name,_)| name.eq_ignore_ascii_case(field)))
+                    });
                     let message = match read.restyle {
+                        false if from_set => format!(
+                            "`{name}` tests `{field}`, which these rows lack. Keep `{field}` in the query or change the field in SET"
+                        ),
                         true => format!(
                             "`{name}` tests `{field}`, which the items of this mark lack, so it \
                              can't restyle them: filter the rows with `WHERE {name}` before the \
@@ -581,6 +608,27 @@ impl Pass<'_> {
                     let (at, message) = self.check_span(read.instance, read.range, message);
                     self.error(at, message);
                 }
+                for writer in &writers {
+                    let Writer::Set(evidence) = &writer.writer else {
+                        continue;
+                    };
+                    for (field, ty) in evidence {
+                        let Some((_, Some(column))) = columns
+                            .iter()
+                            .find(|(name, _)| name.eq_ignore_ascii_case(field))
+                        else {
+                            continue;
+                        };
+                        if !compatible(ty, column) {
+                            let expected = crate::types::googlesql_name(column);
+                            let found = crate::types::googlesql_name(ty);
+                            let (at, message) = self.check_span(read.instance, read.range,
+                                format!("Selection `{}` tests `{field}` with {found}, which cannot be converted losslessly to {expected}", read.selection));
+                            self.report(at, message).help(format!("Use a bound of type {expected} in SET or convert the reader's column explicitly"));
+                            break;
+                        }
+                    }
+                }
             }
             // A selection that no tool of the script writes has no ids to check.
             for (id, at) in read.excluded.iter().filter(|_| !writers.is_empty()) {
@@ -591,6 +639,18 @@ impl Pass<'_> {
                         .is_some_and(|owner| self.excludes(id, owner))
                 });
                 if !writes_it {
+                    if writers.iter().any(|w| matches!(w.writer, Writer::Set(_))) {
+                        let (at, message) = self.check_span(
+                            read.instance,
+                            *at,
+                            format!(
+                                "`{id}` does not name a SET, mark or widget writing `{}`",
+                                read.selection
+                            ),
+                        );
+                        self.report(at, message).help("Give the selection SET an id with OPTIONS (id = 'range') and use that id in exclude");
+                        continue;
+                    }
                     let (at, message) = self.check_span(
                         read.instance,
                         *at,
@@ -650,7 +710,7 @@ impl Pass<'_> {
                          under the pointer: {skip}"
                     ),
                     // An explicit domain does not follow the rows, so the widget keeps it.
-                    Writer::Widget { fitted: false } => continue,
+                    Writer::Set(_) | Writer::Widget { fitted: false } => continue,
                     Writer::Widget { fitted: true } => format!(
                         "`{name}` filters the rows of the widget that writes it, so the \
                          widget's domain shrinks to the rows that it kept: {skip}, or give the \
@@ -706,5 +766,21 @@ fn selection_field(list: Option<&ast::ArgList>, channel: &str) -> Option<String>
             named(call.arg_list().as_ref(), "selection_field").and_then(|field| string(&field))
         }
         _ => None,
+    }
+}
+
+/// Reject implicit narrowing. A dictionary compares its values.
+fn compatible(value: &DataType, column: &DataType) -> bool {
+    use DataType::*;
+    match (value, column) {
+        (Null, _) => true,
+        (_, Dictionary(_, inner)) => compatible(value, inner),
+        (Dictionary(_, inner), _) => compatible(inner, column),
+        (Utf8 | Utf8View | LargeUtf8, Utf8 | Utf8View | LargeUtf8) => true,
+        (Int8, Int16 | Int32 | Int64 | Float32 | Float64)
+        | (Int16, Int32 | Int64 | Float32 | Float64)
+        | (Int32, Int64 | Float64)
+        | (Float32, Float64) => true,
+        _ => value == column,
     }
 }

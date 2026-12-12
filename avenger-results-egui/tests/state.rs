@@ -25,6 +25,7 @@ fn a_change_names_its_selections_scales_and_modes() {
             column: "Horsepower".into(),
             channel: Some("x".into()),
             ends: numbers(&[80.0, 140.0]),
+            exclude_start: false,
             exclude_end: false,
             cells: None,
         }],

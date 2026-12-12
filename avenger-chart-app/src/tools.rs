@@ -216,6 +216,7 @@ pub(crate) fn write_moved(state: &mut ChartAppState, only: Option<&Identity>) {
             column,
             channel: label(channel),
             ends: scale.domain().clone(),
+            exclude_start: false,
             exclude_end: false,
             cells: None,
         };

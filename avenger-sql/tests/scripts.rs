@@ -495,6 +495,7 @@ fn a_variable_is_a_plan_of_its_own_and_a_placeholder() {
             StatementPlan::Query(_) => "query",
             StatementPlan::Variable { .. } => "variable",
             StatementPlan::Table { .. } => "table",
+            StatementPlan::Clause(_) => "clause",
             StatementPlan::Definition => "definition",
         })
         .collect();

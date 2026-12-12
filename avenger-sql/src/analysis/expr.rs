@@ -3271,7 +3271,13 @@ impl Pass<'_> {
         if function.family == library::Family::Mark {
             let generated = self.generated_id(list.as_ref(), fname, range);
             self.mark_keys(list.as_ref(), &written, arg_scope.schema);
-            self.mark_selections(list.as_ref(), &written, generated.as_deref(), range);
+            self.mark_selections(
+                list.as_ref(),
+                &written,
+                generated.as_deref(),
+                range,
+                arg_scope.schema,
+            );
             self.owner_id(list.as_ref(), generated.as_deref(), Owner::Mark, range);
             let id = generated.as_deref();
             self.event_mark(fname, list.as_ref(), id, &written, arg_scope, range);

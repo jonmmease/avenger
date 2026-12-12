@@ -39,6 +39,8 @@ mod rows;
 mod script;
 mod selection;
 mod selection_checks;
+mod selection_set;
+pub use selection_set::{ClauseCondition, ClausePlan, ClauseTest};
 mod set;
 mod transforms;
 
@@ -282,6 +284,8 @@ pub struct Statement {
 pub enum StatementPlan {
     /// The rows of a query.
     Query(LogicalPlan),
+    /// An external writer, with separately planned guard and operands.
+    Clause(ClausePlan),
     /// The value of a script variable, by a `DECLARE` or a `SET`: a plan of one row and one
     /// column, whose value the plans after it read as the placeholder `id`, as in
     /// `LogicalPlan::with_param_values`. A runner evaluates each in order and binds its value
@@ -348,13 +352,20 @@ impl StatementPlan {
                 enabled,
                 ..
             } => (Some(plan), Some(every), enabled.as_ref()),
-            StatementPlan::Definition => (None, None, None),
+            StatementPlan::Definition | StatementPlan::Clause(_) => (None, None, None),
         };
         let every = every.and_then(|every| match every {
             Every::Plan(plan) => Some(plan),
             Every::Millis(_) | Every::Frame | Every::OnChange => None,
         });
-        plan.into_iter().chain(every).chain(enabled)
+        let clause = match self {
+            Self::Clause(clause) => Some(clause),
+            _ => None,
+        };
+        plan.into_iter()
+            .chain(every)
+            .chain(enabled)
+            .chain(clause.into_iter().flat_map(ClausePlan::plans))
     }
 }
 
@@ -990,6 +1001,15 @@ impl Analysis {
         overrides: &Overrides,
     ) -> datafusion::common::Result<Vec<Bound>> {
         use datafusion::scalar::ScalarValue;
+        // Until the binding pass publishes writers, never run a query against a
+        // silently empty selection. A writer can follow its reader in the script.
+        if self
+            .statements
+            .iter()
+            .any(|s| matches!(s.plan, StatementPlan::Clause(_)))
+        {
+            return datafusion::common::plan_err!("{}", selection_set::UNAVAILABLE);
+        }
         let mut values: std::collections::HashMap<String, ScalarValue> = Default::default();
         let mut variables = Vec::new();
         // The tables of the statements so far, as the plans after them read their rows.
@@ -1764,6 +1784,16 @@ pub fn analyze(
     let widget_variables = pass.check_variables();
     let event_outcomes = pass.check_event_queries(&statements, &widget_variables);
     let event_variables = pass.row_variables();
+    // Keep the syntax gated until all hosts can publish the planned clauses.
+    // Specific predicate and reader errors take precedence in check and the LSP.
+    if pass.diagnostics.is_empty() {
+        if let Some(writer) = statements
+            .iter()
+            .find(|s| matches!(s.plan, StatementPlan::Clause(_)))
+        {
+            pass.error(writer.range, selection_set::UNAVAILABLE);
+        }
+    }
     Analysis {
         stylesheets: stylesheet_imports(root),
         statements,
@@ -1857,6 +1887,7 @@ impl<'a> Round<'a> {
         }
         pass.written_ids = component::written_ids(stmts, &instances, &entries, library);
         pass.bindings = vec![None; instances.len()];
+        pass.selection_set_ids = selection_set::Ids::reserve(stmts);
         pass.instances = instances;
         pass.row_variables = events::row_variables(stmts);
         if strict {
@@ -2042,6 +2073,8 @@ pub(crate) struct Pass<'a> {
     variables: Vec<script::Variable>,
     /// The script's selections, by their `DECLARE`s.
     selections: Vec<Selection>,
+    /// Canonical names for selection SET statements, including forward references.
+    selection_set_ids: selection_set::Ids,
     /// The ids that the pass generated for the mark calls with select tools and the widget calls
     /// without an `id`, keyed by `(module, range)` so calls in different files never collide.
     generated_ids: Vec<(Option<String>, TextRange, String)>,
@@ -2248,6 +2281,7 @@ impl<'a> Pass<'a> {
             with_names: Vec::new(),
             variables: Vec::new(),
             selections: Vec::new(),
+            selection_set_ids: Default::default(),
             generated_ids: Vec::new(),
             selection_writes: Vec::new(),
             selection_reads: Vec::new(),

@@ -129,8 +129,8 @@ fn a_misuse_of_a_selection_is_an_error_at_its_place() {
         ),
         (
             "DECLARE b SELECTION;\nSET b = 1;\nFROM penguins",
-            "`b` is a selection, which its tools write, so SET can't assign it",
-            "b",
+            "SET of a selection requires a supported predicate or NULL",
+            "1",
         ),
         (
             "DECLARE b SELECTION;\nDECLARE n BOOL DEFAULT b;\nFROM penguins",
@@ -257,6 +257,7 @@ async fn exclude_skips_the_clauses_of_the_tools_of_an_instance_by_its_id() {
                 column: "body_mass_g".into(),
                 channel: None,
                 ends,
+                exclude_start: false,
                 exclude_end: false,
                 cells: None,
             })],

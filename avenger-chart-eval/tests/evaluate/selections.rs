@@ -403,6 +403,15 @@ fn a_range_selects_the_bins_that_it_covers() {
         picked_bins("mass", range(10.0, 30.0)),
         [true, false, false, true]
     );
+    let strict = ValueRange::new("mass")
+        .low(end(10.))
+        .high(end(30.))
+        .exclude_start(true)
+        .exclude_end(true);
+    assert_eq!(
+        picked_bins("mass", Condition::range(strict)),
+        [true, true, false, true]
+    );
     // A range that ends inside a bin does not cover that bin.
     assert_eq!(
         picked_bins("mass", range(5.0, 25.0)),
@@ -416,4 +425,55 @@ fn a_range_selects_the_bins_that_it_covers() {
         picked_bins("bins", range(10.0, 30.0)),
         [true, false, false, true]
     );
+}
+
+#[test]
+fn a_script_range_restyles_without_a_tool_after_a_chart_round_trip() {
+    let color = Encoding::scaled_field("origin").conditional([ConditionalValue::direct_value(
+        Predicate::negate(Predicate::selected("brush")),
+        "lightgray",
+    )]);
+    let symbols = CartesianLayer::symbol(
+        cars(),
+        SymbolMark::builder().x("weight").y("mpg").color(color),
+    );
+    use avenger_chart::{proto, ChangeMessage};
+    use avenger_selection::{Resolution, SelectionState};
+    let low = weights()[0];
+    let strict = Condition::range(ValueRange::new("weight").low(low).exclude_start(true));
+    let empty = Condition::set(ValueSet::new([SetColumn::new("weight", Vec::<f64>::new())]));
+    for (condition, expected) in [
+        (
+            strict,
+            weights().iter().map(|w| *w <= low).collect::<Vec<_>>(),
+        ),
+        (empty, vec![true; weights().len()]),
+    ] {
+        let clause = Clause::new([condition]).owner("keys");
+        let selection = Selection::new("brush", SelectionResolution::Intersect)
+            .external_owners(["keys"])
+            .initial([clause]);
+        let chart = Chart::builder(Plot::cartesian([symbols.clone()]))
+            .selections([selection])
+            .build()
+            .unwrap();
+        let bytes = chart.to_bytes().unwrap();
+        let chart = Chart::from_bytes(bytes.clone()).unwrap();
+        assert_eq!(chart.to_bytes().unwrap(), bytes);
+        let mut evaluator = evaluator(&chart);
+        let size = host([320.0, 240.0]);
+        assert_eq!(grays(&evaluator.evaluate(&size).unwrap()), expected);
+        let clear = ChangeMessage::new(
+            proto::ChartChange::builder().selections([proto::SelectionClauses::new("brush")]),
+        )
+        .unwrap();
+        let clear = ChangeMessage::from_bytes(clear.to_bytes().unwrap()).unwrap();
+        let change = &clear.message().selections[0];
+        assert!(change.clauses.is_empty());
+        let state = SelectionState::new(Resolution::Intersect, vec![]);
+        evaluator.set_selections([(change.name.clone(), state)].into());
+        assert!(grays(&evaluator.evaluate(&size).unwrap())
+            .iter()
+            .all(|gray| !gray));
+    }
 }

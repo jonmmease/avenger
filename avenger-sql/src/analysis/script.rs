@@ -691,16 +691,14 @@ impl Pass<'_> {
                     variables.push(variable);
                     locals.push(name);
                 }
-                None if self.use_selection(&name, at).is_some() => {
-                    self.error(
-                        at,
-                        format!(
-                            "`{name}` is a selection, which its tools write, so SET can't assign it"
-                        ),
-                    );
-                    return Vec::new();
-                }
                 None => {
+                    if let Some(selection) = self.use_selection(&name, at) {
+                        if set.name_list().is_some() {
+                            self.error(at, "A selection SET takes a single target");
+                            return Vec::new();
+                        }
+                        return self.set_selection(set, selection).into_iter().collect();
+                    }
                     self.error(at, format!("Undeclared variable: {name}"));
                     return Vec::new();
                 }

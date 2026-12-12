@@ -94,7 +94,7 @@ import "avenger/chart/v1/widget.proto";
 // widgets of that plot. The outer sizes and the paddings of the charts that combine do not carry over,
 // because they belong to the canvas of a whole chart.
 message Chart {
-  // The format version, which is 1 for these files. A reader rejects every other version, and this
+  // The format version. Writers use 9. Readers also accept 8 for older charts. This
   // field keeps its number in every version. Bytes that are not a chart decode with version 0, or
   // fail to decode, so the version also identifies chart bytes in a column that lost its extension
   // name.

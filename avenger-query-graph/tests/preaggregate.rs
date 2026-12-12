@@ -580,6 +580,7 @@ FROM flights
             column: "delay".into(),
             channel: None,
             ends: Arc::new(Float64Array::from(vec![low, high])),
+            exclude_start: false,
             exclude_end: false,
             cells: None,
         };

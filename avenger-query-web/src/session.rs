@@ -266,6 +266,8 @@ fn with_held_cells(mut written: Vec<Clause>, held: &[Clause]) -> Vec<Clause> {
         };
         for condition in &mut clause.conditions {
             let Condition::Range {
+                exclude_start: false,
+                exclude_end: false,
                 column,
                 ends,
                 cells: cells @ None,
@@ -276,6 +278,8 @@ fn with_held_cells(mut written: Vec<Clause>, held: &[Clause]) -> Vec<Clause> {
             };
             *cells = before.conditions.iter().find_map(|held| match held {
                 Condition::Range {
+                    exclude_start: false,
+                    exclude_end: false,
                     column: known,
                     ends: known_ends,
                     cells: Some(cells),

@@ -395,6 +395,7 @@ fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
             name: "filters".to_string(),
             resolution: proto::SelectionResolution::Intersect as i32,
             initial: vec![clause.clone()],
+            ..Default::default()
         }];
         parts
     };

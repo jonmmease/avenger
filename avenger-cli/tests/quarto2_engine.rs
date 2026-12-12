@@ -721,6 +721,7 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
         column: "Horsepower".into(),
         channel: None,
         ends: Arc::new(arrow::array::Float64Array::from(vec![150.0, 230.0])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     });
@@ -872,6 +873,7 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
         column: "Horsepower".into(),
         channel: None,
         ends: Arc::new(arrow::array::Float64Array::from(vec![150.0, 230.0])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     });

@@ -135,6 +135,8 @@ fn bytes_that_are_not_a_fragment_of_a_change_of_this_version_fail() {
         "`avenger.chart.v1.ModesOn`",
     );
     let mut fragment = change().to_fragment().unwrap();
+    fragment.version = 8;
+    ChangeMessage::from_bytes(fragment.encode_to_vec()).unwrap();
     fragment.version = FORMAT_VERSION + 1;
     invalid(
         ChangeMessage::from_bytes(Fragment::encode_to_vec(&fragment)),

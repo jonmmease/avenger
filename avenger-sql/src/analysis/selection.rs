@@ -4,7 +4,7 @@
 //! A selection is not a value: a read of it lowers to a call of avenger-selection-datafusion's
 //! `selected` on a placeholder of its state, `$__sel_<name>`, which a run binds with
 //! `bind_selections` before it binds the values of the variables. A read needs rows, so a
-//! selection can't stand where a constant does, and it can't be compared or assigned.
+//! selection can't stand where a constant does, and its SET accepts a predicate, never a scalar assignment.
 
 use avenger_selection::Resolution;
 use avenger_sql_syntax::{
@@ -13,7 +13,7 @@ use avenger_sql_syntax::{
 };
 use datafusion::{
     arrow::datatypes::DataType,
-    common::{tree_node::TreeNode, ScalarValue},
+    common::{tree_node::TreeNode, ExprSchema, ScalarValue},
     logical_expr::{
         expr::{Placeholder, ScalarFunction},
         Expr,
@@ -200,13 +200,30 @@ impl Pass<'_> {
             return None;
         }
         let without: Vec<String> = (excluded.iter())
-            .flat_map(|(id, _)| self.excluded_ids(id))
+            .flat_map(|(id, _)| {
+                let canonical = if self.instance.is_none() {
+                    self.selection_set_ids.canonical(id).unwrap_or(id)
+                } else {
+                    id
+                };
+                self.excluded_ids(canonical)
+            })
             .collect();
         // The checks after the pass name the writers by their ids, qualified in an instance.
         let excluded = (excluded.into_iter())
             .map(|(id, at)| (self.instance_qualified(&id), at))
             .collect();
-        let columns = (scope.columns.iter()).map(|col| col.name.clone()).collect();
+        let columns = scope
+            .columns
+            .iter()
+            .map(|col| {
+                let ty = scope
+                    .schema
+                    .and_then(|s| s.data_type(&col.column).ok())
+                    .cloned();
+                (col.name.clone(), ty)
+            })
+            .collect();
         self.read(Read {
             selection: selection.name.clone(),
             range,

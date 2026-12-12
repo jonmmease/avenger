@@ -26,6 +26,7 @@ fn brushed() -> BTreeMap<String, Vec<Clause>> {
         column: "v".into(),
         channel: None,
         ends: Arc::new(Int64Array::from(vec![2, 3])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     });

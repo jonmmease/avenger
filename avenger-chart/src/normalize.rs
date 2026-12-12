@@ -395,12 +395,17 @@ fn selections(
     let mut joined: Vec<proto::Selection> = Vec::new();
     for selection in std::mem::take(selections) {
         match joined.iter_mut().find(|known| known.name == selection.name) {
-            Some(known) => known.initial.extend(selection.initial),
+            Some(known) => {
+                known.initial.extend(selection.initial);
+                known.external_owners.extend(selection.external_owners);
+            }
             None => joined.push(selection),
         }
     }
     joined.sort_by(|a, b| a.name.cmp(&b.name));
     for selection in &mut joined {
+        selection.external_owners.sort();
+        selection.external_owners.dedup();
         let mut clauses: Vec<(usize, proto::Clause)> = Vec::new();
         for mut clause in std::mem::take(&mut selection.initial) {
             by_key(&mut clause.partition, |value| value.column.clone());
@@ -413,7 +418,13 @@ fn selections(
                     })
                     .collect(),
             };
-            let position = owners[&owner.key()];
+            let position = owners.get(&owner.key()).copied().unwrap_or_else(|| {
+                owners.len()
+                    + selection
+                        .external_owners
+                        .binary_search(&clause.owner)
+                        .expect("validation checked the external owner")
+            });
             // Clauses of one owner are equal in a valid chart.
             if !clauses.iter().any(|(known, _)| *known == position) {
                 clauses.push((position, clause));

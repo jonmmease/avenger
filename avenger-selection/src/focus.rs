@@ -49,6 +49,8 @@ pub fn focus_serves(owner: &str, dimensions: &[FocusDimension], state: &Selectio
         .flat_map(|clause| clause.conditions.iter())
         .all(|condition| match condition {
             Condition::Range {
+                exclude_start: false,
+                exclude_end: false,
                 column,
                 cells: Some(cells),
                 ..
@@ -87,6 +89,8 @@ impl Focus {
             }
             for condition in &mut clause.conditions {
                 let Condition::Range {
+                    exclude_start: false,
+                    exclude_end: false,
                     column,
                     ends,
                     cells: cells @ None,

@@ -712,3 +712,18 @@ fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
         "{stdout}"
     );
 }
+
+#[test]
+fn selection_set_check_explains_unsupported_predicates() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("avenger.toml"), "").unwrap();
+    std::fs::write(
+        directory.path().join("set.av.sql"),
+        "DECLARE b SELECTION;\nSET b = x = 1 OR x = 2;\n",
+    )
+    .unwrap();
+    let (status, stdout, _) = avenger(directory.path(), &["check"]);
+    assert_eq!(status, 1, "{stdout}");
+    assert!(stdout.contains("set.av.sql:2:9: error:"), "{stdout}");
+    assert!(stdout.contains("= help: Use IN"), "{stdout}");
+}

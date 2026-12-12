@@ -1657,6 +1657,7 @@ fn powered() -> Vec<avenger_selection::Clause> {
         column: "Horsepower".into(),
         channel: None,
         ends: std::sync::Arc::new(arrow::array::Int64Array::from(vec![100, 150])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     })]

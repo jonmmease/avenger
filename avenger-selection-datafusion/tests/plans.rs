@@ -62,6 +62,7 @@ async fn a_selection_lowers_to_one_row_test() {
         column: "x".into(),
         channel: None,
         ends: Arc::new(Float64Array::from(vec![12.0, 18.0])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     };

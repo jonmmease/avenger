@@ -41,7 +41,7 @@ fn fail(path: impl Into<String>, reason: impl Into<String>) -> ChartError {
 pub(crate) fn check(chart: &Chart) -> Result<()> {
     let message = &chart.message;
     match message.version {
-        FORMAT_VERSION => {}
+        FORMAT_VERSION | crate::codec::LEGACY_VERSION => {}
         0 => {
             return Err(ChartError::NotAChart(
                 "its format version is 0, which no chart has".to_string(),

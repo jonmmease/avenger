@@ -678,6 +678,7 @@ fn mass_range(app: &AvengerApp<ChartAppState>) -> Option<(f64, f64)> {
     let [avenger_selection::Condition::Range {
         column,
         ends,
+        exclude_start: false,
         exclude_end: true,
         cells: None,
         ..

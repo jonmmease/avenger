@@ -281,6 +281,7 @@ fn a_range_matches_the_keys_of_its_cells() {
         column: "x".into(),
         channel: None,
         ends: values(&[Some(10.0), Some(50.0)]),
+        exclude_start: false,
         exclude_end: false,
         cells,
     };
@@ -334,6 +335,7 @@ fn a_focus_gives_the_ranges_of_its_owner_their_cells() {
         column: column.into(),
         channel: None,
         ends: values(&[Some(low), Some(high)]),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     };
@@ -369,6 +371,14 @@ fn a_focus_gives_the_ranges_of_its_owner_their_cells() {
             .partition("panel", avenger_scales::scalar::Scalar::from("a"))
             .condition(range("x", 20.0, 60.0)),
     ];
+    let mut strict = range("x", 20.0, 60.0);
+    if let Condition::Range { exclude_start, .. } = &mut strict {
+        *exclude_start = true;
+    }
+    assert_eq!(
+        cells(&focus.with_cells(&[Clause::new("scatter").condition(strict)])[0]),
+        [None]
+    );
     let restored = focus.with_cells(&clauses);
     assert_eq!(cells(&restored[0]), [Some((4, 11)), None]);
     assert_eq!(cells(&restored[1]), [None]);

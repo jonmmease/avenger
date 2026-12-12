@@ -1386,3 +1386,35 @@ fn an_import_cycle_is_reported_on_the_script() {
         "{messages:?}"
     );
 }
+
+#[test]
+fn selection_set_fix_in_an_indented_quarto_cell() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("avenger.toml"), "").unwrap();
+    let path = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("selection.av.qmd");
+    let text = "Prose é.\n\n    ```{avenger-sql}\n    DECLARE b SELECTION;\n    /* 😀 */ SET b = x = 1 OR x = 2;\n    ```\n";
+    std::fs::write(&path, text).unwrap();
+    let mut client = Client::start(ClientCapabilities::default());
+    let uri = Url::from_file_path(&path).unwrap();
+    client.open(&uri, text);
+    client.until("selection predicate", |c| !c.messages(&uri).is_empty());
+    let diagnostic = &client.diagnostics[&uri][0];
+    let start = "    /* 😀 */ SET b = ".encode_utf16().count() as u32;
+    assert_eq!(
+        diagnostic.range.start,
+        Position::new(4, start),
+        "{diagnostic:?}"
+    );
+    let range = diagnostic.range;
+    let actions = client.request::<CodeActionRequest>(json!({
+        "textDocument": {"uri": uri}, "range": range,
+        "context": {"diagnostics": []}
+    }));
+    let edit = &actions[0]["edit"]["changes"][uri.as_str()][0];
+    assert_eq!(edit["newText"], "x IN (1, 2)", "{actions}");
+    assert_eq!(edit["range"], json!(range));
+}

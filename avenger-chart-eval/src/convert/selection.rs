@@ -146,6 +146,7 @@ fn condition(values: &impl Values, condition: &proto::Condition) -> Result<Condi
                 column: range.column.clone(),
                 channel: label(range.channel),
                 ends: concat(&[low.as_ref(), high.as_ref()])?,
+                exclude_start: range.exclude_start,
                 exclude_end: range.exclude_end,
                 cells: None,
             }
@@ -210,11 +211,13 @@ fn format_condition(condition: &Condition) -> Result<proto::ConditionBuilder> {
             column,
             channel,
             ends,
+            exclude_start,
             exclude_end,
             ..
         } => {
             let mut range = proto::ValueRange::new(column.clone())
                 .channel(channel_of(channel.as_deref())?)
+                .exclude_start(*exclude_start)
                 .exclude_end(*exclude_end);
             // A null end does not bound the range, as an unset end of the format does not.
             let end = |index: usize| {
@@ -683,6 +686,7 @@ pub(crate) fn through_spans(
             column,
             channel,
             ends,
+            exclude_start,
             ..
         } if spans_of(column).is_some() => {
             let column = spans_of(column).expect("a column of spans");
@@ -692,6 +696,8 @@ pub(crate) fn through_spans(
                     column: format!("{column}{name}"),
                     channel: channel.clone(),
                     ends: arrow::compute::concat(&ends)?,
+                    // The bin omits its end, so equality there is always safe.
+                    exclude_start: name == STARTS && *exclude_start,
                     exclude_end: false,
                     cells: None,
                 })

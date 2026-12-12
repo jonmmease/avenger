@@ -300,6 +300,42 @@ fn an_initial_clause_names_a_plot_that_selects_its_selection() {
         "selections[0].initial[1]",
         "differ, which is a conflict",
     );
+    let mut external = chart_parts.clone();
+    external.0.selections[0].initial = vec![clause("z", 1), clause("scatter", 1), clause("a", 1)];
+    let mut other = brush(proto::SelectionResolution::Global);
+    other.external_owners = vec!["z".into(), "a".into(), "z".into()];
+    other.initial = vec![clause("a", 1)];
+    external.0.selections.push(other);
+    let joined = read(external.clone()).unwrap();
+    let selection = &joined.selections()[0];
+    assert_eq!(selection.external_owners, ["a", "z"]);
+    assert_eq!(
+        selection
+            .initial
+            .iter()
+            .map(|c| c.owner.as_str())
+            .collect::<Vec<_>>(),
+        ["scatter", "a", "z"]
+    );
+    let mut partitioned = external.clone();
+    partitioned.0.selections[0].initial[0].partition = vec![value("panel", 0)];
+    invalid(
+        partitioned,
+        "selections[0].initial[0]",
+        "external owner has no partition",
+    );
+    external.0.selections[1].initial[0] = clause("a", 2);
+    invalid(
+        external.clone(),
+        "selections[1].initial[0]",
+        "differ, which is a conflict",
+    );
+    external.0.selections[1].external_owners[0] = "scatter".into();
+    invalid(
+        external,
+        "selections[1].external_owners[0]",
+        "conflicts with a local",
+    );
     chart_parts.0.selections[0].initial = vec![clause("missing", 1)];
     invalid(
         chart_parts,

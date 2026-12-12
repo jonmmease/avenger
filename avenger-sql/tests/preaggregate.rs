@@ -99,6 +99,7 @@ fn boxed(low: f64, high: f64) -> SelectionState {
         column: "body_mass_g".into(),
         channel: None,
         ends: Arc::new(Float64Array::from(ends.to_vec())),
+        exclude_start: false,
         exclude_end: false,
         cells: Some(grid.span(low, high).unwrap()),
     };

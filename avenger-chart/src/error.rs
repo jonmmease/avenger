@@ -7,7 +7,7 @@ pub enum ChartError {
     #[error("the bytes are not an avenger chart: {0}")]
     NotAChart(String),
     /// A chart of another format version than this reader's.
-    #[error("the chart has format version {0}, and this reader reads version 1")]
+    #[error("the chart has format version {0}, and this reader reads versions 8 and 9")]
     UnsupportedVersion(u32),
     /// A part of the chart that breaks a rule of the format, or two parts that conflict, at its
     /// path from the chart, such as `root.plot.cartesian.layers[0].symbol.x`.

@@ -91,6 +91,7 @@ fn gridded(column: &str, grid: PixelGrid, low: f64, high: f64) -> Condition {
         column: column.into(),
         channel: None,
         ends: Arc::new(Float64Array::from(vec![low, high])),
+        exclude_start: false,
         exclude_end: false,
         cells: Some(cells),
     }
@@ -101,6 +102,7 @@ fn exact(column: &str, low: f64, high: f64) -> Condition {
         column: column.into(),
         channel: None,
         ends: Arc::new(Float64Array::from(vec![low, high])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     }

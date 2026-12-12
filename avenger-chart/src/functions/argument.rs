@@ -351,8 +351,10 @@ fn items(values: &ArrayRef) -> Arg {
 fn binary(bytes: &[u8]) -> Arg {
     match proto::Fragment::decode(bytes) {
         Ok(fragment)
-            if fragment.version == FORMAT_VERSION
-                && fragment.r#type.starts_with("avenger.chart.v1.") =>
+            if matches!(
+                fragment.version,
+                FORMAT_VERSION | crate::codec::LEGACY_VERSION
+            ) && fragment.r#type.starts_with("avenger.chart.v1.") =>
         {
             Arg::Fragment(fragment)
         }

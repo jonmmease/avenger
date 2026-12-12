@@ -339,6 +339,7 @@ fn only_a_set_has_a_complement() {
         column: "a".into(),
         channel: None,
         ends: Arc::new(arrow::array::Float64Array::from(vec![0.0, 1.0])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     };
