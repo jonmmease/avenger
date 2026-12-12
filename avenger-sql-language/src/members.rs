@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use avenger_sql::{
     analysis::{Definition, ModuleItem},
-    catalog::{import_exports, module_exports, Export},
+    catalog::{import_exports, module_exports, same_path, Export},
     data::options_description,
     library::standard,
     types::googlesql_name,
@@ -50,10 +50,26 @@ pub(crate) enum Statement {
 /// name, the range of its name in the module's file, its statement, and whether it is public.
 #[derive(Clone, Debug)]
 pub(crate) struct Member {
+    schema: Vec<String>,
     pub(crate) name: String,
     pub(crate) range: TextRange,
     pub(crate) statement: Statement,
     pub(crate) public: bool,
+}
+
+impl Member {
+    fn matches(&self, schema: &[String], name: &str) -> bool {
+        same_path(&self.schema, schema) && self.name.eq_ignore_ascii_case(name)
+    }
+
+    fn display_name(&self) -> String {
+        self.schema
+            .iter()
+            .chain(std::iter::once(&self.name))
+            .map(|s| quote(s))
+            .collect::<Vec<_>>()
+            .join(".")
+    }
 }
 
 /// A name of a document that reaches a member of a module: a qualified name whose qualifier an
@@ -69,6 +85,8 @@ pub(crate) struct Qualified {
     pub(crate) name: String,
     /// The path of the module that defines the member, and the member's name there.
     pub(crate) reaches: ModuleItem,
+    /// Schema segments between the defining module and the member's own name.
+    schema: Vec<String>,
 }
 
 impl Qualified {
@@ -82,7 +100,7 @@ impl Qualified {
 
     /// Whether the document writes the member's own name, and no alias of an import.
     fn own_name(&self) -> bool {
-        self.qualifier.is_some() || self.name.eq_ignore_ascii_case(&self.reaches.name)
+        self.name.eq_ignore_ascii_case(&self.reaches.name)
     }
 }
 
@@ -127,10 +145,11 @@ fn module_members(root: &SyntaxNode) -> Vec<Member> {
     };
     let member = |path: Option<ast::Path>, statement: Statement, scope: Option<Scope>| {
         let path = path?;
-        let names = path.names()?;
+        let mut schema = path.names()?;
         let last = path.name_refs().last()?;
         Some(Member {
-            name: names.join("."),
+            name: schema.pop()?,
+            schema,
             range: trimmed(last.syntax()),
             statement,
             public: scope == Some(Scope::Public),
@@ -231,6 +250,13 @@ fn local_uses(document: &Document, member: &Member) -> Vec<TextRange> {
         })
         .filter_map(|path| {
             let refs: Vec<ast::NameRef> = path.name_refs().collect();
+            if matches!(member.statement, Statement::Relation(..)) {
+                let names = path.names()?;
+                let (last, schema) = names.split_last()?;
+                return member
+                    .matches(schema, last)
+                    .then(|| trimmed(refs.last().unwrap().syntax()));
+            }
             let [name] = refs.as_slice() else {
                 return None;
             };
@@ -277,7 +303,7 @@ impl Project {
             None => self.module_file(&item.module)?.1.root(),
         };
         (module_members(&root).into_iter())
-            .find(|member| member.public && member.name.eq_ignore_ascii_case(&item.name))
+            .find(|member| member.public && member.matches(&[], &item.name))
     }
 
     /// The header of the public function, component, or tool `item`, of a standard module or of
@@ -337,15 +363,7 @@ impl Project {
                     else {
                         return None;
                     };
-                    let reaches = (1..names.len()).rev().find_map(|len| {
-                        let item = ModuleItem {
-                            module: names[..len].to_vec(),
-                            name: names[len..].join("."),
-                        };
-                        self.exported_member(&item)
-                            .filter(|member| matches!(member.statement, Statement::Relation(..)))
-                            .map(|_| item)
-                    })?;
+                    let (reaches, schema) = self.relation_item(names)?;
                     let qualifier = if refs.len() > 1 {
                         let first = refs.first()?;
                         let alias = first.text()?;
@@ -361,29 +379,22 @@ impl Project {
                         member: last.syntax().text_range(),
                         name: last.text()?,
                         reaches,
+                        schema,
                     });
                 }
                 if parent == SyntaxKind::IMPORT_STMT {
                     let last = refs.last()?;
                     let member = last.syntax().text_range();
+                    let (reaches, schema) = match item_at(member) {
+                        Some(item) => (item, vec![]),
+                        None => self.relation_item(&path.names()?)?,
+                    };
                     return Some(Qualified {
                         qualifier: None,
                         member,
                         name: last.text()?,
-                        reaches: item_at(member).or_else(|| {
-                            let names = path.names()?;
-                            (1..names.len()).rev().find_map(|len| {
-                                let item = ModuleItem {
-                                    module: names[..len].to_vec(),
-                                    name: names[len..].join("."),
-                                };
-                                self.exported_member(&item)
-                                    .filter(|member| {
-                                        matches!(member.statement, Statement::Relation(..))
-                                    })
-                                    .map(|_| item)
-                            })
-                        })?,
+                        reaches,
+                        schema,
                     });
                 }
                 if !matches!(
@@ -403,6 +414,7 @@ impl Project {
                             member,
                             name: name.text()?,
                             reaches: item_at(member)?,
+                            schema: vec![],
                         })
                     }
                     [first, second] => {
@@ -427,6 +439,7 @@ impl Project {
                             member: second.syntax().text_range(),
                             name,
                             reaches: export.item,
+                            schema: vec![],
                         })
                     }
                     _ => None,
@@ -435,11 +448,38 @@ impl Project {
             .collect()
     }
 
-    /// The public member `item`, with the path of its module's file.
-    fn public_member(&self, item: &ModuleItem) -> Option<(String, Member)> {
+    /// Keep a quoted dot in a name distinct from a schema boundary. The
+    /// final component alone is edited when a table is renamed.
+    fn relation_item(&self, names: &[String]) -> Option<(ModuleItem, Vec<String>)> {
+        let (name, prefix) = names.split_last()?;
+        (1..=prefix.len()).rev().find_map(|len| {
+            let (module, schema) = prefix.split_at(len);
+            let (_, doc) = self.module_file(module)?;
+            module_members(&doc.root())
+                .iter()
+                .any(|m| {
+                    m.public
+                        && matches!(m.statement, Statement::Relation(..))
+                        && m.matches(schema, name)
+                })
+                .then(|| {
+                    (
+                        ModuleItem {
+                            module: module.to_vec(),
+                            name: name.clone(),
+                        },
+                        schema.to_vec(),
+                    )
+                })
+        })
+    }
+
+    fn public_member(&self, qualified: &Qualified) -> Option<(String, Member)> {
+        let item = &qualified.reaches;
         let (module, document) = self.module_file(&item.module)?;
-        let member = (module_members(&document.root()).into_iter())
-            .find(|member| member.public && member.name.eq_ignore_ascii_case(&item.name))?;
+        let member = module_members(&document.root())
+            .into_iter()
+            .find(|member| member.public && member.matches(&qualified.schema, &item.name))?;
         Some((module.to_string(), member))
     }
 
@@ -456,7 +496,7 @@ impl Project {
                 _ if in_qualifier => Part::Qualifier,
                 _ => continue,
             };
-            let (module, member) = self.public_member(&qualified.reaches)?;
+            let (module, member) = self.public_member(&qualified)?;
             return Some(Found {
                 module,
                 member,
@@ -541,7 +581,7 @@ impl Project {
             // A constant's path as the name writes it, with the type of its value, and not the
             // value, which can be long.
             Statement::Relation(node, what, options) => (
-                format!("{what} {}", member.name),
+                format!("{what} {}", member.display_name()),
                 node.clone(),
                 options.clone(),
             ),
@@ -791,7 +831,7 @@ impl Project {
             ),
             Statement::Relation(_, what, options) => (
                 CompletionKind::Table,
-                format!("{what} {}", member.name),
+                format!("{what} {}", member.display_name()),
                 options.clone(),
             ),
             Statement::Constant(constant) => (
@@ -962,20 +1002,21 @@ impl Project {
                 continue;
             };
             // A name that an import's alias gives is a name of the alias, not of the member.
-            let uses: Vec<ProjectReference> =
-                (self.qualified_names(document).into_iter())
-                    .filter(|qualified| {
-                        qualified.own_name()
-                            && self.public_member(&qualified.reaches).is_some_and(
-                                |(reached, other)| reached == module && other.range == member.range,
-                            )
-                    })
-                    .map(|qualified| ProjectReference {
-                        path: path.clone(),
-                        range: qualified.member,
-                        definition: false,
-                    })
-                    .collect();
+            let uses: Vec<ProjectReference> = (self.qualified_names(document).into_iter())
+                .filter(|qualified| {
+                    qualified.own_name()
+                        && self
+                            .public_member(qualified)
+                            .is_some_and(|(reached, other)| {
+                                reached == module && other.range == member.range
+                            })
+                })
+                .map(|qualified| ProjectReference {
+                    path: path.clone(),
+                    range: qualified.member,
+                    definition: false,
+                })
+                .collect();
             if !uses.is_empty() {
                 found.entry(path).or_default().extend(uses);
             }
@@ -1063,6 +1104,7 @@ impl Project {
                     .filter(|other| {
                         other.qualifier.is_none()
                             && other.reaches == qualified.reaches
+                            && same_path(&other.schema, &qualified.schema)
                             && other.name.eq_ignore_ascii_case(&qualified.name)
                     })
                     .map(|other| TextEdit::new(other.member, replacement.clone())),
@@ -1071,7 +1113,7 @@ impl Project {
         }
         let module = self.document(&found.module).expect("the module's file");
         let collision = (module_members(&module.root()).into_iter()).find(|other| {
-            other.range != found.member.range && other.name.eq_ignore_ascii_case(name)
+            other.range != found.member.range && other.matches(&found.member.schema, name)
         });
         if let Some(other) = collision {
             let kind = match other.statement {

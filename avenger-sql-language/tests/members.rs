@@ -873,15 +873,35 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
 fn a_nested_module_view_has_a_definition_and_hover_through_an_alias() {
     let mut p = project();
     let module = "modules/items.av.sql";
-    p.add(module,FileRole::Module{names:vec!["items".into()]},"MODULE items; CREATE PUBLIC SCHEMA catalog; CREATE PUBLIC VIEW catalog.listing AS FROM UNNEST([1]) AS x |> SELECT x;");
+    p.add(
+        module,
+        FileRole::Module {
+            names: vec!["items".into()],
+        },
+        "MODULE items;
+        CREATE PUBLIC SCHEMA catalog;
+        CREATE PUBLIC VIEW catalog.listing AS FROM UNNEST([1]) AS x |> SELECT x;
+        CREATE PUBLIC VIEW `catalog.listing` AS FROM one_row;
+        CREATE PUBLIC VIEW follow AS FROM catalog.listing;",
+    );
     p.add(
         TYPING,
         FileRole::Chart,
-        "IMPORT MODULE items AS i; FROM i.catalog.listing",
+        "IMPORT MODULE items AS i; FROM i.catalog.listing; FROM i.`catalog.listing`",
     );
     let offset = at(&p, TYPING, "listing", 0, 1);
     let link = p.definition(TYPING, offset).unwrap();
     assert_eq!(link.path, module);
+    assert_eq!(link.target, range(&p, module, "listing", 0));
+    let quoted = at(&p, TYPING, "listing", 1, 1);
+    assert_eq!(
+        p.definition(TYPING, quoted).unwrap().target,
+        range(&p, module, "`catalog.listing`", 0)
+    );
+    let edits = p.rename(TYPING, offset, "renamed").unwrap();
+    assert_eq!(edits[module].len(), 2);
+    assert_eq!(edits[TYPING].len(), 1);
+    assert_eq!(edits[TYPING][0].range, range(&p, TYPING, "listing", 0));
     assert!(p
         .hover(TYPING, offset)
         .unwrap()
