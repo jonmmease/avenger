@@ -113,7 +113,6 @@ async fn check_project(
     };
 
     let mut reports = Vec::new();
-    let mut seen = std::collections::HashSet::new();
     for (path, role) in &project.paths {
         let file = project.root.join(path);
         if *role == Role::Stylesheet {
@@ -123,51 +122,13 @@ async fn check_project(
             continue;
         }
         if matches!(role, Role::ChartScript | Role::Document) {
-            if let Some(doc) = analysis.project().document(path) {
-                let imports = avenger_sql::analysis::stylesheet_imports(&doc.root());
-                if !imports.is_empty() {
-                    let styles = files.check_styles(imports).await.map_err(|e| error(&e))?;
-                    let styles_for_doc = &styles.stylesheet;
-                    let paths: std::collections::BTreeSet<_> = styles_for_doc
-                        .diagnostics
-                        .iter()
-                        .filter_map(|d| styles_for_doc.path(d.span.source))
-                        .collect();
-                    for css in paths {
-                        let text = files.source().read_text(css).await.map_err(|e| error(&e))?;
-                        reports.extend(style_reports(
-                            styles_for_doc,
-                            css,
-                            &project.root.join(css),
-                            &text,
-                        ));
-                    }
-                    if !styles.import_errors.is_empty() {
-                        // The language project already reports missing paths at their SQL ranges.
-                        let diagnostics = analysis.project().diagnostics(path);
-                        let qmd = analysis.qmd(path);
-                        let text = qmd.map_or(doc.text(), |q| q.text.as_str());
-                        let place = |offset| qmd.map_or(offset, |q| q.script.to_document(offset));
-                        for (range, message) in styles.import_errors {
-                            if !diagnostics.iter().any(|d| d.range == range) {
-                                let span = (place(range.start().into()), place(range.end().into()));
-                                reports.push(Report::at(
-                                    &file,
-                                    text,
-                                    span,
-                                    Severity::Error,
-                                    message,
-                                    "style",
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
+            reports.extend(imported_styles(project, &analysis, path, &file).await?);
             read_chart_files(&mut analysis, &loader, path).await?;
         }
         reports.extend(check_file(&analysis, &loader, path, role, &file, run, reads).await);
     }
+    // The same CSS file can occur in the default sheet and in several scripts.
+    let mut seen = std::collections::HashSet::new();
     reports.retain(|r| {
         r.source != "style"
             || seen.insert((
@@ -176,6 +137,62 @@ async fn check_project(
                 r.message.clone(),
             ))
     });
+    Ok(reports)
+}
+
+/// Report CSS problems even when the user selected only the importing script.
+async fn imported_styles(
+    project: &ProjectSelection,
+    analysis: &Analysis,
+    path: &str,
+    file: &Path,
+) -> Result<Vec<Report>, String> {
+    let Some(doc) = analysis.project().document(path) else {
+        return Ok(vec![]);
+    };
+    let imports = avenger_sql::analysis::stylesheet_imports(&doc.root());
+    if imports.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut reports = vec![];
+    let files = &project.files;
+    let error = |error: &dyn std::fmt::Display| format!("{}: {error}", file.display());
+    let styles = files.check_styles(imports).await.map_err(|e| error(&e))?;
+    let stylesheet = &styles.stylesheet;
+    let paths: std::collections::BTreeSet<_> = stylesheet
+        .diagnostics
+        .iter()
+        .filter_map(|d| stylesheet.path(d.span.source))
+        .collect();
+    for css in paths {
+        let text = files.source().read_text(css).await.map_err(|e| error(&e))?;
+        reports.extend(style_reports(
+            stylesheet,
+            css,
+            &project.root.join(css),
+            &text,
+        ));
+    }
+    if !styles.import_errors.is_empty() {
+        // The language project already reports missing paths at their SQL ranges.
+        let diagnostics = analysis.project().diagnostics(path);
+        let qmd = analysis.qmd(path);
+        let text = qmd.map_or(doc.text(), |q| q.text.as_str());
+        let place = |offset| qmd.map_or(offset, |q| q.script.to_document(offset));
+        for (range, message) in styles.import_errors {
+            if !diagnostics.iter().any(|d| d.range == range) {
+                let span = (place(range.start().into()), place(range.end().into()));
+                reports.push(Report::at(
+                    file,
+                    text,
+                    span,
+                    Severity::Error,
+                    message,
+                    "style",
+                ));
+            }
+        }
+    }
     Ok(reports)
 }
 

@@ -421,8 +421,9 @@ fn a_result_without_charts_renders_as_a_table_of_text_lines() {
 fn broken_imports_do_not_hide_other_diagnostics_or_stop_the_batch() {
     let (_directory, root) = project();
     std::fs::write(root.join("styles/broken.css"), "mark { fill: ; }\n").unwrap();
-    std::fs::write(root.join("charts/a.av.sql"),
-        "IMPORT STYLESHEET 'missing.css'; IMPORT STYLESHEET 'broken.css'; IMPORT STYLESHEET 'broken.css'; FROM one_row").unwrap();
+    let valid = std::fs::read_to_string(root.join("charts/by-origin.av.sql")).unwrap();
+    let imports = "IMPORT STYLESHEET 'missing.css'; IMPORT STYLESHEET 'broken.css'; IMPORT STYLESHEET 'broken.css';";
+    std::fs::write(root.join("charts/a.av.sql"), format!("{imports}\n{valid}")).unwrap();
     std::fs::write(root.join("charts/b.av.sql"), "FROM one_row |> SELECT nope").unwrap();
     let (status, stdout, stderr) = avenger(&root, &["check", "--json"]);
     assert_eq!(status, 1, "{stderr}");
@@ -445,8 +446,10 @@ fn broken_imports_do_not_hide_other_diagnostics_or_stop_the_batch() {
         );
         assert!(hits[0]["range"].is_object(), "{stdout}");
     }
-    let (status, _, stderr) = avenger(&root, &["render", "--all", "-o", "all", "--format", "svg"]);
+    let (status, reports, stderr) =
+        avenger(&root, &["render", "--all", "-o", "all", "--format", "svg"]);
     assert_eq!(status, 1, "{stderr}");
+    assert!(reports.contains("missing.css"), "{reports}");
     assert!(
         root.join("all/charts-by-origin.av.sql.svg").is_file(),
         "{stderr}"
