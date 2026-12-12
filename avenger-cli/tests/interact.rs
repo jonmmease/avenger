@@ -244,6 +244,31 @@ show query FROM UNNEST([1, 2, 3]) AS n |> WHERE brush",
 }
 
 #[test]
+fn short_help_points_to_the_full_interaction_reference() {
+    let help = |flag: &str| {
+        let output = interact().arg(flag).output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let short = help("-h");
+    let long = help("--help");
+    assert!(short.contains("avenger interact --help"));
+    assert!(short.contains("--script"));
+    assert!(!short.contains("shot dragging.png"));
+    for example in [
+        "--script -",
+        "shot dragging.png",
+        "wait 30f",
+        "click 120 80 +shift",
+        "show query FROM avenger.events |> ORDER BY seq |> LIMIT 25 OFFSET 25",
+        "truncated",
+        "total_rows",
+    ] {
+        assert!(long.contains(example), "missing {example} in --help");
+    }
+}
+
+#[test]
 fn cursor_notice_is_available_without_a_chart() {
     let output = interact().arg("--cursor-license").output().unwrap();
     assert!(

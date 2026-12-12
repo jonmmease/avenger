@@ -26,7 +26,7 @@ use std::{
 
 #[derive(clap::Args)]
 pub(crate) struct Options {
-    /// Chart script, document cell or FILE:LINE.
+    /// Chart script, FILE#LABEL or FILE:LINE.
     #[arg(required_unless_present = "cursor_license")]
     target: Option<String>,
     /// UTF-8 interaction script, or - for a line-oriented stream.
@@ -50,14 +50,17 @@ pub(crate) struct Options {
     /// Seed of RAND().
     #[arg(long, default_value_t = 0)]
     seed: u64,
+    /// Initial level of playback logging.
     #[arg(long, value_enum, default_value = "off")]
     log: Log,
     /// Set the chart color scheme and recording cursor contrast.
     #[arg(long, default_value = "light", value_parser = ["light", "dark"])]
     color_scheme: String,
+    /// Apply a stylesheet after the project's styles.
     #[arg(long)]
     style: Option<PathBuf>,
-    #[arg(long = "mode")]
+    /// Enable a chart mode. Repeat to enable several.
+    #[arg(long = "mode", value_name = "MODE")]
     modes: Vec<String>,
     /// Seconds to wait for each chart or its images.
     #[arg(long, default_value_t = 10.)]

@@ -1,0 +1,111 @@
+Live session
+  avenger interact chart.av.sql --script - --size 800x500 --json
+
+  Send one line at a time. The chart and held buttons or keys keep their
+  state while you inspect a reply. The virtual clock pauses between lines.
+  For example, inspect the chart, drag partway, then finish the same drag.
+
+    show charts
+    shot before.png
+    move 20 40
+    move 120 80 over 30f
+    down 120 80
+    move 240 140 over 500ms
+    shot dragging.png
+    move 300 200 over 30f
+    up 300 200
+    show selections
+    shot after.png
+
+  Wait for each shot report before opening the file. With logging off,
+  input alone sends no reply. Send a show or shot command to get one.
+  Close stdin (Ctrl-D on an empty line) to end the session and save any video.
+
+Script and clock
+  The CLI checks a script file before playback. In a stream, it checks each
+  line as it arrives and runs a repeat block after the matching end.
+  A syntax error in a stream gives a diagnostic and lets you keep going.
+  Blank lines and # comments are ignored.
+  Quoted text and the SQL after show query keep their own punctuation.
+  Join single-frame inputs with a semicolon to send them in one frame.
+
+  Frame zero runs without input. Most inputs take one simulation frame.
+  Reports, shots and log commands take no frames. For wait, move and scroll,
+  use a positive frame count (30f) or a duration (250ms or 1s). Time rounds
+  up to whole frames. At --fps 60, 30f takes half a second at any --video-fps.
+
+Pointer and canvas
+  X and Y are logical pixels from the top left. Set an initial position
+  with move before a timed move. BUTTON is left (default), middle or right.
+
+  move X Y [over DURATION]       Move immediately or in equal steps.
+  leave                          Move outside the chart.
+  down X Y [BUTTON]              Press and hold at this point.
+  up X Y [BUTTON]                Release at this point.
+  click X Y [BUTTON]             Press and release in two frames.
+  dblclick X Y [BUTTON]          Click twice in four frames.
+  scroll X Y NOTCHES [over DURATION]
+                                 Spread the vertical wheel delta over time.
+  resize W H                     Resize the input chart outside a recording.
+
+Keyboard
+  key KEY                        Press and release in two frames.
+  keydown KEY                    Press and hold.
+  keyup KEY                      Release a held key.
+  type "TEXT"                    Type a JSON string, two frames per character.
+
+  KEY is a single character or one of these case-sensitive names.
+    Space Enter Tab Escape Backspace Delete Home End PageUp PageDown
+    ArrowUp ArrowDown ArrowLeft ArrowRight F1 through F12 CapsLock
+    Shift Control Alt Meta Super MediaPlayPause MediaStop MediaTrackNext
+    MediaTrackPrevious AudioVolumeDown AudioVolumeMute AudioVolumeUp
+
+  Append +shift, +ctrl, +alt or +meta to a button, scroll or key command,
+  as in click 120 80 +shift. Use keydown Shift and keyup Shift to hold
+  a modifier across commands.
+
+Playback
+  wait DURATION                  Advance without input, e.g. wait 30f.
+  repeat N                       Run the following block N times.
+  end                            Close the innermost repeat block.
+  log off                        Print only requested reports (default).
+  log changes                    Also report events and state changes.
+  log frames                     Also report every simulation frame.
+
+Inspect the current session
+  show charts                    List chart numbers, sizes and input chart.
+  show rows [N]                  Preview chart N (1-based) or the input chart.
+  show variables                 List current variable values.
+  show variable NAME             Read one variable.
+  show selections                List current selections.
+  show selection NAME            Read one selection.
+  show events                    Read events since the last show events.
+  show query SQL                 Run one query against live tables and state.
+  shot PATH                      Write the input chart as .png, .svg or .pdf.
+
+Query pages
+  show rows and show query preview up to 10 rows. End with |> LIMIT N
+  in show query to choose a page size. Add OFFSET M to skip M rows. Use a
+  unique sort key and send no input between pages to keep the order stable.
+
+    show query FROM avenger.events |> ORDER BY seq |> LIMIT 25
+    show query FROM avenger.events |> ORDER BY seq |> LIMIT 25 OFFSET 25
+
+  Only a final, outer LIMIT overrides the preview. With --json, total_rows
+  counts the result after SQL applies LIMIT and OFFSET. If the preview hides
+  rows, truncated is true, more counts omitted rows and hint suggests how
+  to page. A value of 0 for more means the entire SQL result was shown.
+  There may still be rows beyond the requested LIMIT.
+
+Output and recording
+  --json emits one object per line. Its kind is step, report, diagnostic,
+  video or end. The final end object includes the exit status.
+
+  avenger interact chart.av.sql --script drag.txt --record drag.mp4
+
+  A PNG has one pixel per logical pixel. Use --video-scale 2 for double
+  resolution with the same coordinates. Only video includes the cursor,
+  click rings and key labels. Use wait 700ms at the end to let cues fade.
+  Recording needs a GPU. Plain MP4 and MOV use AVFoundation on macOS.
+  Other platforms and formats use ffmpeg. Passing --ffmpeg or output
+  arguments after -- also selects ffmpeg.
