@@ -450,6 +450,7 @@ fn broken_imports_do_not_hide_other_diagnostics_or_stop_the_batch() {
         avenger(&root, &["render", "--all", "-o", "all", "--format", "svg"]);
     assert_eq!(status, 1, "{stderr}");
     assert!(reports.contains("missing.css"), "{reports}");
+    assert_eq!(reports.matches("charts/a.av.sql:").count(), 1, "{reports}");
     assert!(
         root.join("all/charts-by-origin.av.sql.svg").is_file(),
         "{stderr}"

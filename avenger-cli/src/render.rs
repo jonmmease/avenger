@@ -914,7 +914,10 @@ impl Project {
                 if let (Some(text), Role::Document) = (text, role) {
                     project.analysis.set_document(&relative, Some(text));
                 }
-                project.styles_for(&relative).await?;
+                project
+                    .styles_for(&relative)
+                    .await
+                    .map_err(|error| format!("{relative}: {error}"))?;
                 Ok(project)
             }
             Some(Role::Module(_)) if statement => Err(format!(
@@ -940,7 +943,7 @@ impl Project {
             .check_styles(imports)
             .await
             .and_then(avenger_sql_project::CheckedStyles::for_render)
-            .map_err(|e| format!("{path}: {e}"))?;
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
