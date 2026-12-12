@@ -934,7 +934,6 @@ impl Session {
         let target = &self.target;
         if !changes.is_empty() || !reading.is_empty() {
             let chart = [(target.path.as_str(), target.text.as_str())];
-            let catalog = &target.files.manifest().project.name;
             run |= !charts_to_run(chart, &changes, &reading).is_empty();
         }
         let mut outcomes = Vec::new();

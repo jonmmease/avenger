@@ -116,6 +116,16 @@ async fn mounted_providers_require_an_import() {
     };
     let ctx = pass::session();
     let (batch, _) = pass::small();
+    let single = ModuleMount::from_batch("movies", "box.office", batch.clone()).unwrap();
+    assert!(ModuleMount::from_batch("avenger", "hidden", batch.clone()).is_err());
+    let frame = sql_with_mounts(
+        &ctx,
+        "IMPORT MODULE movies; FROM movies.`box.office`",
+        &[single],
+    )
+    .await
+    .unwrap();
+    assert_eq!(frame.count().await.unwrap(), batch.num_rows());
     ctx.register_batch("hidden", batch).unwrap();
     let provider = ctx.table_provider("hidden").await.unwrap();
     let mount = ModuleMount::new(

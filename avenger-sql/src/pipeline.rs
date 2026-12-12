@@ -58,19 +58,15 @@ impl fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
-/// The rows of the last query of the script `text`, as a DataFrame of `ctx`: the tables that the
-/// script names come from `ctx`, and each variable that the query reads evaluates first and
-/// binds its value. A script with an error returns a [`ScriptError`] of every diagnostic, as
-/// [`DataFusionError::External`].
+/// Run a self-contained script and return its last query as a DataFrame.
+/// The session supplies execution settings and the event log. Use [`sql_with_mounts`]
+/// to make host tables available through explicit imports.
 pub async fn sql(ctx: &SessionContext, text: &str) -> Result<DataFrame> {
     sql_with_modules(ctx, text, &|_| None).await
 }
 
-/// The rows of the last query of the script `text`, as [`sql`] plans them, with the modules that
-/// `modules` gives for its `IMPORT MODULE`s: the text of the module at a path, or `None` for a
-/// path without one. A script with its own tables of files, `CREATE EXTERNAL TABLE` and
-/// `LOAD DATA ... TEMP TABLE`, is an error at each, since a project runs it, as
-/// [`crate::data::ScriptTables`] builds the tables of its files.
+/// Run a script with SQL module sources supplied by `modules`.
+/// File tables and `LOAD DATA` require a project loader.
 pub async fn sql_with_modules(
     ctx: &SessionContext,
     text: &str,
@@ -121,7 +117,7 @@ fn script_tree(text: &str) -> Result<SyntaxNode> {
 }
 
 /// The script `text` as the script that its lifted calls plan, as [`Analysis::lift`] prints it,
-/// with the tables of `ctx`. A script with an error returns a [`ScriptError`] of every diagnostic.
+/// with the same visibility as [`sql`]. Use [`lift_with_mounts`] for host tables.
 ///
 /// [`Analysis::lift`]: crate::analysis::Analysis::lift
 pub async fn lift(ctx: &SessionContext, text: &str) -> Result<Lifted> {
@@ -141,8 +137,7 @@ pub async fn lift_with_modules(
     Ok(analysis.lift(text).expect("a script without errors lifts"))
 }
 
-/// The catalog of the script whose tree is `root`: the tables of `ctx` that it and the modules
-/// of its imports name, and those modules, which `modules` gives.
+/// Load the event log and explicitly imported SQL modules.
 async fn script_catalog(
     ctx: &SessionContext,
     root: &SyntaxNode,
@@ -186,9 +181,7 @@ fn session_analysis(text: &str, root: &SyntaxNode, catalog: &dyn Catalog) -> Res
     }
 }
 
-/// The errors of the script whose tree is `root` at its own tables of files: one at each `CREATE
-/// TEMP EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`, since a project runs such a chart. These
-/// statements without `TEMP` are errors of the parse.
+/// Report `CREATE EXTERNAL TABLE` and `LOAD DATA` outside a project.
 fn outside_project(root: &SyntaxNode) -> Vec<Diagnostic> {
     (root.children())
         .filter(|node| {

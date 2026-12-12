@@ -179,9 +179,7 @@ pub fn column_options<'c>(columns: &'c [ColumnOptions], name: &str) -> Option<&'
     (columns.iter()).find(|column| column.name.eq_ignore_ascii_case(name))
 }
 
-/// Where the pass looks up the tables of a script. The catalog of a data script's analysis holds
-/// the tables outside the script: those of the host and of the other data scripts of its
-/// project.
+/// Tables, module sources and host mounts available during analysis.
 pub trait Catalog {
     fn mounts(&self) -> &[ModuleMount] {
         &[]
@@ -710,6 +708,24 @@ pub struct ModuleMount {
     tables: Vec<Table>,
 }
 impl ModuleMount {
+    /// Expose one batch without registering any session tables. Each name
+    /// is a single SQL identifier, including any dots it contains.
+    pub fn from_batch(
+        module: &str,
+        name: &str,
+        batch: datafusion::arrow::record_batch::RecordBatch,
+    ) -> Result<Self> {
+        let table = datafusion::datasource::MemTable::try_new(batch.schema(), vec![vec![batch]])?;
+        Self::new(
+            vec![module.into()],
+            vec![Table {
+                names: vec![name.into()],
+                provider: Arc::new(table),
+            }],
+        )
+    }
+
+    /// Mount providers with explicit module and item path segments.
     pub fn new(names: Vec<String>, tables: Vec<Table>) -> datafusion::common::Result<Self> {
         let invalid = |p: &[String]| {
             p.is_empty()

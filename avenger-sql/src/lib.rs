@@ -10,9 +10,11 @@
 //! |> AGGREGATE mark_bar(x => species, y => n) AS chart
 //! ```
 //!
-//! [`sql`] plans a script of GoogleSQL's pipe syntax, the subset that [`avenger_sql_syntax`]
-//! parses, over the tables of a session: it parses the script, loads the tables that it names,
-//! and analyzes it into DataFusion plans, without DataFusion's SQL planner. The functions of a
+//! [`sql`] plans self-contained scripts. Use [`sql_with_modules`] for SQL module text,
+//! [`sql_with_mounts`] for host tables, or [`sql_with_sources`] for both. A registration in a
+//! DataFusion session alone does not expose a host table to SQL. For a single batch, use
+//! [`catalog::ModuleMount::from_batch`] and import it as in the example above.
+//! The functions of a
 //! script are those of the [`library`]: GoogleSQL's functions, the marks and constructors of
 //! avenger-chart, the transforms of avenger-datafusion-transforms, `bin`, `timeunit`, `lump`,
 //! and `impute`, and the functions of the standard library, written in avenger-sql, such as

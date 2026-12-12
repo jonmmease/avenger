@@ -1,6 +1,6 @@
 //! A chart that a SQL query builds: the number of movies of each genre, in a chart app.
 //!
-//! The example reads the movies of `movie-search` into a DataFusion session and runs one query of
+//! The example mounts the movies of `movie-search` as `cinema.movies` and runs one query of
 //! avenger-sql, which counts the movies of each genre, then builds a bar chart of the counts with
 //! the `bar` mark function:
 //!
@@ -29,7 +29,7 @@ use avenger_format_number_googlesql::GoogleSqlNumberFormatProvider;
 use avenger_style::{Cascade, Env, ParseOptions, Sheet, SourceId, StyleTable};
 use avenger_typst_label::LabelEngine;
 use avenger_winit_wgpu::WinitWgpuAvengerApp;
-use datafusion::{datasource::MemTable, prelude::SessionContext};
+use datafusion::prelude::SessionContext;
 
 /// The query that builds the chart.
 const QUERY: &str = "IMPORT MODULE cinema.movies; FROM movies
@@ -61,12 +61,7 @@ fn movies() -> RecordBatch {
 async fn chart() -> datafusion::error::Result<Chart> {
     let ctx = SessionContext::new();
     avenger_sql::register(&ctx)?;
-    let movies = movies();
-    let table = MemTable::try_new(movies.schema(), vec![vec![movies]])?;
-    ctx.register_table("movies", Arc::new(table))?;
-    let cinema =
-        avenger_sql::catalog::ModuleMount::from_schema(&ctx, vec!["cinema".into()], "public")
-            .await?;
+    let cinema = avenger_sql::catalog::ModuleMount::from_batch("cinema", "movies", movies())?;
     let batches = avenger_sql::sql_with_mounts(&ctx, QUERY, &[cinema])
         .await?
         .collect()

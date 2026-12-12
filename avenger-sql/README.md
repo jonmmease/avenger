@@ -9,13 +9,23 @@ FROM penguins
 |> AGGREGATE mark_bar(x => species, y => n) AS chart
 ```
 
-`sql(ctx, text)` plans a script over the tables of a DataFusion session and returns the rows of its last query as a DataFrame. avenger-sql-syntax parses the script, and avenger-sql resolves its names and types by GoogleSQL's rules and plans each statement as a DataFusion logical plan. DataFusion's SQL planner takes no part, and the build of avenger-sql holds no sqlparser. `register(ctx)` adds what the plans of the transforms need to run: avenger-sql's query planner, which plans `impute` and the inputs that a plan reads more than once and runs once, and the optimizer rules that compute cheap shared inputs again and group by the fields of a struct, such as a bin.
+Use `sql(ctx, text)` for self-contained SQL. For the query above, expose the `penguins` Arrow batch as a host table. Registering a batch in the DataFusion session alone does not make it visible to scripts.
+
+```rust
+avenger_sql::register(&ctx)?;
+let fixture = avenger_sql::catalog::ModuleMount::from_batch("fixture", "penguins", penguins)?;
+let frame = avenger_sql::sql_with_mounts(&ctx, text, &[fixture]).await?;
+```
+
+Use `sql_with_modules` for SQL module sources and `sql_with_sources` to combine sources and host mounts. Each function returns the last query as a DataFrame.
+
+avenger-sql-syntax parses the script, and avenger-sql resolves its names and types by GoogleSQL's rules and plans each statement as a DataFusion logical plan. DataFusion's SQL planner takes no part, and the build of avenger-sql holds no sqlparser. `register(ctx)` adds what the plans of the transforms need to run: avenger-sql's query planner, which plans `impute` and the inputs that a plan reads more than once and runs once, and the optimizer rules that compute cheap shared inputs again and group by the fields of a struct, such as a bin.
 
 ## The language
 
 [SPEC.md](SPEC.md) is a short guide to the language. [STYLE.md](STYLE.md) is the layout of scripts, which avenger-sql-syntax's formatter writes. A query is GoogleSQL's pipe syntax, the subset that avenger-sql-syntax parses, with a trailing comma allowed in every comma-separated list. It starts with `FROM`, and its pipe operators are `WHERE`, `SELECT`, `EXTEND`, `SET`, `DROP`, `RENAME`, `AS`, `AGGREGATE` with `GROUP BY`, `GROUPING SETS`, `ROLLUP` and `CUBE`, `ORDER BY`, `LIMIT`, `DISTINCT`, the joins, the set operations, `RECURSIVE UNION`, `IF`, `PIVOT`, `UNPIVOT`, `TABLESAMPLE`, `MATCH_RECOGNIZE`, `WITH` and `WITH RECURSIVE`, and `CALL`.md's "Recursive queries" gives the rules of a recursion. SPEC.md's "Choices of a pipeline" gives the rules of an `IF`, whose branches take the place of the node of avenger-datafusion-if when a scalar condition chooses one, and a `UNION ALL` of arms of a shared input when each row goes to a branch. Expressions include subqueries, `UNNEST`, named windows, and the `WINDOW` clause. A subquery in an item of a pipe `AGGREGATE` reads the rows of its group with `FROM GROUP ROWS`, and SPEC.md's "Rows of a group" gives its rules. The analysis plans such subqueries as a node of avenger-datafusion-group-rows beside the aggregate, joined to its rows by the keys of the groups. A standard `SELECT ... FROM` query isn't in the subset, and its error offers a rewrite to pipe syntax for a simple query. GoogleSQL's other syntax outside the subset, such as DDL and DML statements, gets an error that names it as unsupported.
 
-A script is statements separated by `;`. `DECLARE` and `SET` give script variables, `CREATE TABLE` and `CREATE FUNCTION` define names for the statements after them, and `IMPORT MODULE` imports the public functions and constants of a module that the catalog holds. `sql` returns the rows of the last query, after the variables that it reads.
+A script is statements separated by `;`. `DECLARE` and `SET` give script variables, `CREATE TABLE` and `CREATE FUNCTION` define names for the statements after them, and `IMPORT MODULE` imports public items of a module that the catalog holds. `sql` returns the rows of the last query, after the variables that it reads.
 
 The functions are those of the `library`: GoogleSQL's functions, avenger-chart's marks and compositions, and the transforms of avenger-datafusion-transforms, with avenger-chart's constructors, which only the arguments of a chart function call. Each function declares its forms, with GoogleSQL's types and coercion, and documents itself and its parameters. `library::reference` renders the reference of every function, which notes where a function differs from GoogleSQL. A parameter keeps its name when it is a reserved word of GoogleSQL, as `range` of `scale` does, because the parser reads a word that `=>` follows as an argument's name.
 
