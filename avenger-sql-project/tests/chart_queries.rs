@@ -5944,10 +5944,24 @@ async fn a_baked_table_keeps_its_initial_draw_until_its_own_input_changes() {
         .await
         .unwrap();
     let graphs = three_graphs(&[query, a, b]).await;
-    // Baking has already evaluated the live graph with the default controls.
-    let first = draw(&graphs[0], 4, 4).await;
-    for graph in &graphs[1..] {
-        assert_eq!(draw(graph, 4, 6).await, first);
+    // Baking starts a fresh graph with its own random draws. Compare the
+    // baked and decoded graphs to the exact rows shipped for the first draw.
+    let encoded = graphs[1].encode().await.unwrap();
+    let file = avenger_query_graph::proto::ChartGraphFile::from_bytes(&encoded.bytes).unwrap();
+    let ipc = &file.charts[0].first.as_ref().unwrap().ipc;
+    let batch = datafusion::arrow::ipc::reader::StreamReader::try_new(ipc.as_slice(), None)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let saved = |i| ScalarValue::try_from_array(batch.column(i), 0).unwrap();
+    for (index, graph) in graphs.iter().enumerate() {
+        let first = if index == 0 {
+            draw(graph, 4, 4).await
+        } else {
+            (saved(0), saved(1))
+        };
+        assert_eq!(draw(graph, 4, 6).await, first, "graph {index}");
         let changed = draw(graph, 8, 6).await;
         assert_eq!(changed.0, first.0);
         assert_eq!(draw(graph, 8, 4).await, changed);
