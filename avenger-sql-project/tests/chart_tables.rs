@@ -52,10 +52,8 @@ fn total(statements: &str) -> String {
     format!("{statements};\nFROM sales |> AGGREGATE SUM(amount) AS total")
 }
 
-const EXTERNAL: &str =
-    "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv'])";
-const LOAD: &str =
-    "LOAD DATA OVERWRITE TEMP TABLE sales FROM FILES (format = 'CSV', uris = ['sales.csv'])";
+const EXTERNAL: &str = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv'])";
+const LOAD: &str = "LOAD DATA OVERWRITE sales FROM FILES (format = 'CSV', uris = ['sales.csv'])";
 
 #[tokio::test]
 async fn a_chart_reads_its_own_tables_and_no_other_script_does() {
@@ -113,7 +111,7 @@ async fn a_chart_keeps_its_tables_until_its_statements_of_files_change() {
 async fn a_failing_statement_of_files_is_an_error_at_the_statement() {
     let (root, project) = project().await;
     // The files have two columns, and the column list one, so their rows fail to load.
-    let text = "LOAD DATA OVERWRITE TEMP TABLE sales (region STRING)
+    let text = "LOAD DATA OVERWRITE sales (region STRING)
 FROM FILES (format = 'CSV', uris = ['sales.csv'], skip_leading_rows = 1);
 FROM sales |> AGGREGATE COUNT(*) AS n";
     let Err(ChartError::Run(error)) = project.run_chart("charts/sales.av.sql", text).await else {
@@ -126,8 +124,7 @@ FROM sales |> AGGREGATE COUNT(*) AS n";
     assert_eq!(error.diagnostics.len(), 1);
     assert!(text[error.diagnostics[0].range].starts_with("LOAD DATA"));
     // A URI that matches no file is an error at the URIs.
-    let text =
-        total("CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['none.csv'])");
+    let text = total("CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['none.csv'])");
     let Err(ChartError::Run(error)) = project.run_chart("charts/sales.av.sql", &text).await else {
         panic!("an error of the run");
     };
@@ -169,7 +166,7 @@ async fn a_changed_file_drops_the_tables_of_the_charts_that_read_it() {
     let path = "charts/sales.av.sql";
     rows(&project, path, &total(LOAD)).await.unwrap();
     // A pattern that matches no file yet, whose chart fails.
-    let pattern = "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['new/*.csv'])";
+    let pattern = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['new/*.csv'])";
     assert!(rows(&project, "charts/new.av.sql", &total(pattern))
         .await
         .is_err());
@@ -285,7 +282,7 @@ async fn directory(root: &Path, files: &[(&str, &str)]) -> LoadedProject {
 /// `project` reads it.
 async fn total_of(project: &LoadedProject, path: &str, uri: &str) -> Result<String, ChartError> {
     let external =
-        format!("CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['{uri}'])");
+        format!("CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['{uri}'])");
     rows(project, path, &total(&external)).await
 }
 

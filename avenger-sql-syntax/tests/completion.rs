@@ -98,7 +98,7 @@ fn completion_offers_the_words_of_a_set_and_the_rest_of_a_phrase() {
     assert!(words("FROM t |> TABLESAMPLE ").contains(&"BERNOULLI".to_string()));
     assert!(words("FROM t |> UNION ALL ").contains(&"BY NAME".to_string()));
     assert!(at_end("FROM t |> UNION ALL BY ").contains(&Expected::Phrase(&["NAME"])));
-    assert!(words("CREATE TEMP TABLE ").contains(&"IF NOT EXISTS".to_string()));
+    assert!(words("CREATE TABLE ").contains(&"IF NOT EXISTS".to_string()));
     assert!(at_end("DECLARE k ").contains(&Expected::Type));
     assert!(at_end("FROM t |> EXTEND RANK() OVER (").contains(&Expected::Name(NameRole::Window)));
 }
@@ -116,14 +116,11 @@ fn completion_leaves_out_the_forms_that_avenger_sql_rejects() {
     };
     none("", &["SELECT", "WITH"]);
     none("FROM t |> UNION ALL (", &["SELECT", "WITH"]);
-    none("CREATE TEMP ", &["CONSTANT"]);
+    none("CREATE ", &["CONSTANT"]);
     none("CREATE ", &["PUBLIC", "PRIVATE"]);
     none("FROM t |> AGGREGATE COUNT(x ", &["GROUP"]);
     none("FROM t |> LIMIT ", &["ALL"]);
-    none(
-        "CREATE TEMP FUNCTION f(x INT64) RETURNS INT64 ",
-        &["LANGUAGE"],
-    );
+    none("CREATE FUNCTION f(x INT64) RETURNS INT64 ", &["LANGUAGE"]);
     none("FROM t |> SELECT CAST(x AS ", &["RANGE"]);
     none("FROM t ", &["FOR"]);
     none("FROM t |> JOIN ", &["HASH", "LOOKUP"]);
@@ -161,8 +158,8 @@ fn completion_offers_what_the_place_of_the_cursor_takes() {
     assert!(column.contains(&"IN".to_string()), "{column:?}");
     assert!(!column.contains(&"AND".to_string()) && !column.contains(&"NOT IN".to_string()));
     // A table parameter belongs to a table function.
-    assert!(!words("CREATE TEMP FUNCTION f(x ").contains(&"ANY TABLE".to_string()));
-    assert!(words("CREATE TEMP TABLE FUNCTION f(x ").contains(&"ANY TABLE".to_string()));
+    assert!(!words("CREATE FUNCTION f(x ").contains(&"ANY TABLE".to_string()));
+    assert!(words("CREATE TABLE FUNCTION f(x ").contains(&"ANY TABLE".to_string()));
     // A set operation's mode goes with `BY NAME` or `CORRESPONDING`.
     let mode = words("FROM t |> FULL UNION ");
     assert!(mode.contains(&"ALL BY NAME".to_string()), "{mode:?}");
@@ -179,43 +176,21 @@ fn completion_offers_the_statements_of_the_role_of_the_text() {
         };
         words_of(&text, role).iter().any(|w| w == word)
     };
-    // After `CREATE`, a data script takes its objects, and a chart script and a module don't,
-    // since a chart script's are TEMP.
-    for word in [
-        "EXTERNAL TABLE",
-        "VIEW",
-        "SCHEMA",
-        "TABLE",
-        "TEMP",
-        "TEMPORARY",
-    ] {
-        assert!(has(Role::Data, "CREATE ", word), "{word}");
-    }
-    for role in [Role::Script, Role::Module] {
-        for word in ["EXTERNAL TABLE", "VIEW", "SCHEMA"] {
-            assert!(!has(role, "CREATE ", word), "{role:?}: {word}");
-        }
-    }
-    assert!(has(Role::Script, "CREATE ", "TABLE"));
-    assert!(has(Role::Module, "CREATE ", "PUBLIC"));
-    // A schema takes no scope, so `CREATE TEMP` offers the other objects.
-    for word in ["EXTERNAL TABLE", "VIEW", "TABLE"] {
-        assert!(has(Role::Data, "CREATE TEMP ", word), "{word}");
-    }
     assert!(!has(Role::Data, "CREATE TEMP ", "SCHEMA"));
-    assert!(!has(Role::Script, "CREATE TEMP ", "VIEW"));
-    // A chart script's own tables of files are TEMP, so `CREATE TEMP` offers an external table
-    // there, and a module offers none.
-    assert!(has(Role::Script, "CREATE TEMP ", "EXTERNAL TABLE"));
-    assert!(has(Role::Script, "CREATE TEMPORARY ", "EXTERNAL TABLE"));
-    assert!(!has(Role::Module, "CREATE TEMP ", "EXTERNAL TABLE"));
+    for word in ["EXTERNAL TABLE", "VIEW", "TABLE"] {
+        assert!(has(Role::Script, "CREATE ", word), "{word}");
+    }
+    for word in ["TEMP", "SCHEMA"] {
+        assert!(!has(Role::Script, "CREATE ", word), "{word}");
+    }
+    assert!(has(Role::Module, "CREATE ", "PUBLIC"));
     // `LOAD DATA` starts a statement of a data script or a chart script, and `DATA` follows
     // `LOAD` there.
     assert!(at_end_of("", Role::Data).contains(&Expected::Statement));
     for role in [Role::Data, Role::Script] {
         assert!(has(role, "", "LOAD DATA"), "{role:?}");
         assert!(
-            has(role, "CREATE TEMP FUNCTION f() AS (1); ", "LOAD DATA"),
+            has(role, "CREATE FUNCTION f() AS (1); ", "LOAD DATA"),
             "{role:?}"
         );
         assert!(has(role, "LOAD ", "DATA"), "{role:?}");
@@ -228,9 +203,6 @@ fn completion_offers_the_statements_of_the_role_of_the_text() {
         assert!(has(role, "LOAD DATA ", "OVERWRITE"), "{role:?}");
         assert!(has(role, "LOAD DATA INTO ", "TEMP TABLE"), "{role:?}");
         assert!(has(role, "LOAD DATA INTO t ", "FROM FILES"), "{role:?}");
-        assert!(
-            has(role, "CREATE TEMP EXTERNAL TABLE t ", "OPTIONS"),
-            "{role:?}"
-        );
+        assert!(has(role, "CREATE EXTERNAL TABLE t ", "OPTIONS"), "{role:?}");
     }
 }

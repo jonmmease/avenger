@@ -1,5 +1,5 @@
 //! Scripts and modules: statements separated by `;`. A script's statement is a pipe query,
-//! `IMPORT MODULE`, `DECLARE`, `SET`, `CREATE TEMP TABLE`, or `CREATE FUNCTION` of a scalar,
+//! `IMPORT MODULE`, `DECLARE`, `SET`, `CREATE TABLE`, or `CREATE FUNCTION` of a scalar,
 //! aggregate or table function. A module starts with `MODULE name` and holds
 //! `IMPORT MODULE` and `CREATE PUBLIC` or `CREATE PRIVATE` statements of functions, table
 //! functions and constants, following GoogleSQL's modules. A data script registers the tables of
@@ -59,14 +59,14 @@ enum Object {
 
 /// The help of a statement that a script doesn't hold.
 const SCRIPT_HOLDS: &str =
-    "a script holds pipe queries, IMPORT MODULE, DECLARE, SET, CREATE TEMP TABLE, CREATE TEMP FUNCTION, CREATE TEMP EXTERNAL TABLE and LOAD DATA ... TEMP TABLE";
+    "a script holds pipe queries, IMPORT MODULE, DECLARE, SET, CREATE TABLE, CREATE FUNCTION, CREATE EXTERNAL TABLE and LOAD DATA ... TEMP TABLE";
 
 /// The help of a procedural statement of GoogleSQL in the body of a component or a tool: the form
 /// that takes its place in a body that runs again as events arrive.
 fn component_statement_help(word: &str, tool: bool) -> &'static str {
     match word {
         "IF" | "CASE" => {
-            "a SET or a CREATE TEMP TABLE of the body runs while the condition of its `OPTIONS (enabled = ...)` holds"
+            "a SET or a CREATE TABLE of the body runs while the condition of its `OPTIONS (enabled = ...)` holds"
         }
         "LOOP" | "REPEAT" | "WHILE" | "FOR" | "BREAK" | "LEAVE" | "CONTINUE" | "ITERATE" => {
             "a body runs again as events arrive, and a SET with `OPTIONS (every = ...)` steps its state at each period"
@@ -449,8 +449,8 @@ impl Parser<'_> {
         // validation pass checks, so the parser expects the scopes of the text that it reads.
         let in_module = self.role == Role::Module;
         let scopes: [(&str, bool); 4] = [
-            ("TEMP", !in_module),
-            ("TEMPORARY", !in_module),
+            ("TEMP", self.role == Role::Data),
+            ("TEMPORARY", self.role == Role::Data),
             ("PUBLIC", in_module),
             ("PRIVATE", in_module),
         ];
@@ -462,8 +462,8 @@ impl Parser<'_> {
         if let Some(scope) = scope {
             self.eat_keyword(scope);
         }
-        // A chart script's own table of files is `TEMP`.
-        let temp = matches!(scope, Some("TEMP" | "TEMPORARY"));
+        // Chart scripts can define their own external tables.
+        let temp = self.role == Role::Script;
         let object = if self.eat_keywords(&["AGGREGATE", "FUNCTION"]) {
             Some(Object::Function(FunctionKind::Aggregate))
         } else if self.at_keywords(&["TABLE", "FUNCTION"]) {
@@ -488,7 +488,7 @@ impl Parser<'_> {
         {
             Some(Object::ExternalTable)
         } else if self.eat_data_keywords(&["RECURSIVE", "VIEW"], false)
-            || self.eat_data_keywords(&["VIEW"], false)
+            || self.eat_data_keywords(&["VIEW"], true)
         {
             Some(Object::View)
         } else if self.keyword_at(0, "RECURSIVE") {

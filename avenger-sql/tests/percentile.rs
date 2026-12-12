@@ -212,7 +212,7 @@ fn errors_follow_googlesql() {
 
 #[tokio::test]
 async fn a_not_aggregate_parameter_of_an_aggregate_function_is_a_percentile() {
-    let text = "CREATE TEMP AGGREGATE FUNCTION quantile(x FLOAT64, p FLOAT64 NOT AGGREGATE) AS (PERCENTILE_CONT(x, p));
+    let text = "CREATE AGGREGATE FUNCTION quantile(x FLOAT64, p FLOAT64 NOT AGGREGATE) AS (PERCENTILE_CONT(x, p));
 FROM UNNEST([1, 2, 3, 40]) AS x |> AGGREGATE quantile(x, 0.5) AS median, quantile(x, 0.25) AS lower_quartile";
     let rows = pass::rows(text).await;
     assert!(
@@ -221,7 +221,7 @@ FROM UNNEST([1, 2, 3, 40]) AS x |> AGGREGATE quantile(x, 0.5) AS median, quantil
         "{rows:#?}"
     );
     let errors = pass::errors(
-        "CREATE TEMP AGGREGATE FUNCTION quantile(x FLOAT64, p FLOAT64 NOT AGGREGATE) AS (PERCENTILE_CONT(x, p));
+        "CREATE AGGREGATE FUNCTION quantile(x FLOAT64, p FLOAT64 NOT AGGREGATE) AS (PERCENTILE_CONT(x, p));
 FROM UNNEST([1, 2]) AS x |> AGGREGATE quantile(x, 2) AS p",
     );
     assert_eq!(errors.len(), 1, "{errors:?}");

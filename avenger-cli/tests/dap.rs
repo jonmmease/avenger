@@ -39,7 +39,7 @@ fn project() -> (tempfile::TempDir, PathBuf) {
 const BROKEN: &str = "\
 DECLARE min_weight INT64 DEFAULT 3000;
 SET min_weight = 4000;
-CREATE TEMP TABLE heavy AS (
+CREATE TABLE heavy AS (
     FROM vega_datasets.cars
     |> WHERE Weight_in_lbs > min_weight
     |> SELECT Origin, nope
@@ -403,7 +403,7 @@ fn a_cell_s_session_stops_at_the_statements_of_its_part() {
     let (_directory, root) = project();
     // Line 4 holds a table that the last cell reads, line 8 a query with an error that it does
     // not read, and lines 12 and 13 its own query.
-    let text = "# Parts\n\n```{avenger-sql}\nCREATE TEMP TABLE wet AS (FROM wet_days |> WHERE weather = 'rain')\n```\n\n```{avenger-sql}\nFROM wet_days |> SELECT nope\n```\n\n```{avenger-sql}\nFROM wet\n|> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n";
+    let text = "# Parts\n\n```{avenger-sql}\nCREATE TABLE wet AS (FROM wet_days |> WHERE weather = 'rain')\n```\n\n```{avenger-sql}\nFROM wet_days |> SELECT nope\n```\n\n```{avenger-sql}\nFROM wet\n|> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n";
     std::fs::write(root.join("reports/parts.av.qmd"), text).unwrap();
     let (mut client, breakpoints) = launched(
         &root,

@@ -211,7 +211,7 @@ pub(super) fn names_every(options: &avenger_sql_syntax::SyntaxNode) -> bool {
         .any(|name| name.eq_ignore_ascii_case("every"))
 }
 
-/// Whether `stmt` is a statement with a schedule: a `SET` or a `CREATE TEMP TABLE` whose
+/// Whether `stmt` is a statement with a schedule: a `SET` or a `CREATE TABLE` whose
 /// `OPTIONS` name `every`.
 pub(super) fn has_schedule(stmt: &ast::Stmt) -> bool {
     let options = match stmt {
@@ -1532,11 +1532,6 @@ impl Pass<'_> {
             return StatementPlan::Definition;
         };
         let path_range = path.syntax().text_range();
-        if create.scope_kind() != Some(CreateScope::Temp) {
-            self.report(range, "A chart script shares no table, so its tables are TEMP")
-                .help("`CREATE TEMP TABLE t AS (FROM u)` keeps the table in this file, and a project's data scripts share the tables that its scripts read");
-            return StatementPlan::Definition;
-        }
         let name = self.created_table(names.join("."));
         if self.duplicate_relation(&name, path_range, &names) {
             return StatementPlan::Definition;
@@ -1582,7 +1577,7 @@ impl Pass<'_> {
                 None => return StatementPlan::Definition,
             },
             (None, None) => {
-                self.error(range, "CREATE TEMP TABLE takes columns or AS and a query");
+                self.error(range, "CREATE TABLE takes columns or AS and a query");
                 return StatementPlan::Definition;
             }
         };
@@ -1662,7 +1657,7 @@ impl Pass<'_> {
             self.error(
                 path_range,
                 format!(
-                    "a table with a schedule takes its columns, as in `CREATE TEMP TABLE {name} \
+                    "a table with a schedule takes its columns, as in `CREATE TABLE {name} \
                      (x INT64) OPTIONS (every = 16) AS (...)`: a statement reads \
                      `avenger.previous.{name}` before the statement of the table ran"
                 ),
@@ -1926,7 +1921,7 @@ impl Pass<'_> {
         Some(found)
     }
 
-    /// A `CREATE TEMP FUNCTION`, or a function of the module `module`.
+    /// A `CREATE FUNCTION`, or a function of the module `module`.
     pub(super) fn create_function(
         &mut self,
         create: &ast::CreateFunctionStmt,
@@ -1959,12 +1954,7 @@ impl Pass<'_> {
         let public = match (module, create.scope_kind()) {
             (Some(_), Some(CreateScope::Public)) => true,
             (Some(_), _) => false,
-            (None, Some(CreateScope::Temp)) => true,
-            (None, _) => {
-                self.report(range, "A chart script shares no function, so its functions are TEMP")
-                    .help("`CREATE TEMP FUNCTION` keeps a function in this file, and a module shares functions with `CREATE PUBLIC FUNCTION`");
-                return None;
-            }
+            (None, _) => true,
         };
         let kind = match create.function_kind() {
             ast::FunctionKind::Scalar => Kind::Scalar,

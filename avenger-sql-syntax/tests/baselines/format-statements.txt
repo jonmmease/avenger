@@ -21,7 +21,7 @@ SET falls = falls + 1 OPTIONS (
     immediate = TRUE,
     events = TRUE,
 );
-CREATE TEMP TABLE steps (n INT64, at_time_ms INT64)
+CREATE TABLE steps (n INT64, at_time_ms INT64)
 OPTIONS (
     every = greatest(50, 1000 - 50 * level),
     enabled = falling AND NOT paused,
@@ -30,20 +30,20 @@ OPTIONS (
     FROM avenger.previous.steps
     |> SELECT n + 1 AS n, at_time_ms
 );
-CREATE TEMP FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
-CREATE TEMP FUNCTION change(v float64, n int64 NOT AGGREGATE) OVER w AS (v - lag(v, n) OVER w);
-CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64 OPTIONS (
+CREATE FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
+CREATE FUNCTION change(v float64, n int64 NOT AGGREGATE) OVER w AS (v - lag(v, n) OVER w);
+CREATE FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64 OPTIONS (
     description = 'Each value as a percent of the first value of its series',
 ) AS (100 * v / first_value(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
-CREATE TEMP TABLE FUNCTION evens(k INT64) AS (
+CREATE TABLE FUNCTION evens(k INT64) AS (
     FROM t
     |> WHERE mod(x, k) = 0
 );
-CREATE TEMP FUNCTION shifted(
+CREATE FUNCTION shifted(
     x float64,
     amount float64 DEFAULT 0 OPTIONS (description = 'The shift'),
 ) AS (x + amount);
-CREATE TEMP AGGREGATE FUNCTION spread(
+CREATE AGGREGATE FUNCTION spread(
     x FLOAT64,
     start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (
         values = ['zero', 'center', 'normalize'],
@@ -104,7 +104,7 @@ FROM t
     mark_symbol(x => a, tools => [select(selection => &brush)]),
     slider(&least, a),
    ) AS chart;
-CREATE TEMP COMPONENT counter(OUT clicks int64, IN color string DEFAULT 'red') OPTIONS (
+CREATE COMPONENT counter(OUT clicks int64, IN color string DEFAULT 'red') OPTIONS (
     description = 'counts clicks',
 )
 BEGIN
@@ -113,7 +113,7 @@ BEGIN
     FROM t
     |> AGGREGATE mark_text(text => CAST(count(*) AS string), color => color);
 END;
-CREATE TEMP COMPONENT empty() BEGIN END;
+CREATE COMPONENT empty() BEGIN END;
 FROM t |> WHERE (;
 FROM t
 |> LIMIT 3

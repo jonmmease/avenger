@@ -6,7 +6,7 @@ use avenger_sql_language::Document;
 use common::{at, document, find};
 
 const TEXT: &str = "DECLARE lo INT64 DEFAULT 1;
-CREATE TEMP FUNCTION twice(v INT64) AS (v * 2);
+CREATE FUNCTION twice(v INT64) AS (v * 2);
 FROM penguins AS p
 |> WITH heavy AS (FROM penguins |> SELECT species, body_mass_g)
 |> EXTEND twice(p.body_mass_g) AS doubled, SUBSTR(species, 1, 3) AS short
@@ -107,7 +107,7 @@ fn hover_shows_functions_with_their_resolved_forms() {
     let (_, markdown) = hover(&document, "twice", 1).unwrap();
     assert_eq!(
         markdown,
-        "```googlesql\nCREATE TEMP FUNCTION twice(v INT64)\n```\n\nA temporary function."
+        "```googlesql\nCREATE FUNCTION twice(v INT64)\n```\n\nA temporary function."
     );
 }
 
@@ -131,7 +131,7 @@ fn hover_shows_a_name_in_an_option_of_a_schedule() {
         "DECLARE pace INT64 DEFAULT 500;
 DECLARE falling BOOL DEFAULT TRUE;
 DECLARE falls INT64 DEFAULT 0;
-CREATE TEMP FUNCTION slower(v INT64) AS (v * 2);
+CREATE FUNCTION slower(v INT64) AS (v * 2);
 SET falls = falls + 1 OPTIONS (every = slower(pace), enabled = falling AND falls < 9);
 FROM one_row |> SELECT falls",
     );
@@ -152,7 +152,7 @@ FROM one_row |> SELECT falls",
     assert_eq!(range, "slower");
     assert_eq!(
         markdown,
-        "```googlesql\nCREATE TEMP FUNCTION slower(v INT64)\n```\n\nA temporary function."
+        "```googlesql\nCREATE FUNCTION slower(v INT64)\n```\n\nA temporary function."
     );
 }
 
@@ -269,7 +269,7 @@ fn hover_shows_a_channel_function_and_the_channel_that_takes_it() {
 #[test]
 fn hover_shows_a_channel_function_in_an_argument_of_a_sql_function() {
     let document = common::document(
-        "CREATE TEMP AGGREGATE FUNCTION f(v FLOAT64) AS ((
+        "CREATE AGGREGATE FUNCTION f(v FLOAT64) AS ((
   FROM GROUP ROWS |> AGGREGATE mark_symbol(y => v)
 ));
 FROM penguins |> AGGREGATE f(y(body_mass_g, title => 'Body mass')) AS chart",
@@ -553,7 +553,7 @@ FROM penguins
 #[test]
 fn hover_names_the_mark_window_and_the_mark_title_of_a_function() {
     let document = document(
-        "CREATE TEMP FUNCTION running(v FLOAT64) OVER w
+        "CREATE FUNCTION running(v FLOAT64) OVER w
     AS (SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW))
     OPTIONS (mark_window = 'series', mark_title = 'v');
 FROM penguins
@@ -568,7 +568,7 @@ FROM penguins
     assert_eq!(range, "running");
     assert_eq!(
         markdown,
-        "```googlesql\nCREATE TEMP FUNCTION running(v FLOAT64) OVER w\n```\n\nA temporary \
+        "```googlesql\nCREATE FUNCTION running(v FLOAT64) OVER w\n```\n\nA temporary \
          function. In a mark's channel, a call without `OVER` takes `OVER series`. In a mark's \
          channel, its argument for `v` titles a call."
     );
@@ -577,7 +577,7 @@ FROM penguins
 #[test]
 fn hover_of_a_temporary_function_documents_its_parameters_options() {
     let document = document(
-        "CREATE TEMP FUNCTION shift(
+        "CREATE FUNCTION shift(
     x INT64,
     step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves'),
 ) OPTIONS (description = 'Moves x') AS (x);
@@ -591,7 +591,7 @@ FROM penguins |> SELECT shift(1, 'up') AS y",
     let (_, markdown) = hover(&document, "shift", 1).unwrap();
     assert_eq!(
         markdown,
-        "```googlesql\nCREATE TEMP FUNCTION shift(x INT64, step STRING DEFAULT 'none') OPTIONS (description = 'Moves x')\n```\n\nMoves x\n\n+ `step`: How x moves\n\n  Values: 'none', 'up'\n\nA temporary function."
+        "```googlesql\nCREATE FUNCTION shift(x INT64, step STRING DEFAULT 'none') OPTIONS (description = 'Moves x')\n```\n\nMoves x\n\n+ `step`: How x moves\n\n  Values: 'none', 'up'\n\nA temporary function."
     );
 }
 
@@ -599,7 +599,7 @@ FROM penguins |> SELECT shift(1, 'up') AS y",
 fn hover_on_a_call_of_a_component_shows_its_header_with_the_modes_and_its_description() {
     let document = document(
         "DECLARE clicks INT64;
-CREATE TEMP COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE)
+CREATE COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE)
 OPTIONS (description = 'Counts the clicks')
 BEGIN
 FROM one_row |> AGGREGATE mark_text(text => color) AS chart;
@@ -609,7 +609,7 @@ FROM one_row |> SELECT tally(&clicks, 'red') AS chart",
     let (range, markdown) = hover(&document, "tally", 1).unwrap();
     assert_eq!(range, "tally");
     for part in [
-        "CREATE TEMP COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE)",
+        "CREATE COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE)",
         "Counts the clicks",
     ] {
         assert!(markdown.contains(part), "{part}: {markdown}");
@@ -619,7 +619,7 @@ FROM one_row |> SELECT tally(&clicks, 'red') AS chart",
 #[test]
 fn hover_on_a_call_of_a_tool_describes_it_as_a_tool() {
     let document = document(
-        "CREATE TEMP TOOL crosshair(spot FLOAT64 NOT AGGREGATE)
+        "CREATE TOOL crosshair(spot FLOAT64 NOT AGGREGATE)
 OPTIONS (description = 'Draws a guide line')
 BEGIN
 FROM one_row |> AGGREGATE mark_rule(x => spot) AS chart;
@@ -629,7 +629,7 @@ FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm,
     let (range, markdown) = hover(&document, "crosshair", 1).unwrap();
     assert_eq!(range, "crosshair");
     for part in [
-        "CREATE TEMP TOOL crosshair(spot FLOAT64 NOT AGGREGATE)",
+        "CREATE TOOL crosshair(spot FLOAT64 NOT AGGREGATE)",
         "Draws a guide line",
         "A tool of the script",
     ] {

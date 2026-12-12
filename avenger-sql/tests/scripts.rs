@@ -84,8 +84,7 @@ async fn one_row_is_a_table_of_one_row_that_a_table_of_its_name_replaces() {
     );
     // A temporary table of the name takes its place.
     let text =
-        table("CREATE TEMP TABLE one_row AS (FROM t); FROM one_row |> AGGREGATE COUNT(*) AS n")
-            .await;
+        table("CREATE TABLE one_row AS (FROM t); FROM one_row |> AGGREGATE COUNT(*) AS n").await;
     assert_eq!(values(&text), ["3"]);
     // A path of two names is no built-in table.
     assert_eq!(
@@ -96,13 +95,12 @@ async fn one_row_is_a_table_of_one_row_that_a_table_of_its_name_replaces() {
 
 #[tokio::test]
 async fn tables_and_views_share_a_namespace() {
-    let text =
-        table("CREATE TEMP TABLE w (a INT64, b STRING); FROM w |> AGGREGATE COUNT(*) AS n").await;
+    let text = table("CREATE TABLE w (a INT64, b STRING); FROM w |> AGGREGATE COUNT(*) AS n").await;
     assert_eq!(values(&text), ["0"]);
     let text=table("CREATE VIEW w AS (FROM t); CREATE VIEW v AS (FROM w |> SELECT 9 AS y); FROM v |> AGGREGATE SUM(y) AS s").await;
     assert_eq!(values(&text), ["27"]);
-    for left in ["TEMP TABLE", "VIEW"] {
-        for right in ["TEMP TABLE", "VIEW"] {
+    for left in ["TABLE", "VIEW"] {
+        for right in ["TABLE", "VIEW"] {
             assert!(error(&format!(
                 "CREATE {left} w AS (FROM t); CREATE {right} w AS (FROM t)"
             ))
@@ -110,31 +108,32 @@ async fn tables_and_views_share_a_namespace() {
         }
         assert!(error(&format!("CREATE OR REPLACE {left} w AS (FROM t)")).contains("OR REPLACE"));
     }
-    let text = table("CREATE TEMP TABLE w (k INT64) AS (FROM t |> SELECT CAST(x AS FLOAT64) AS f); FROM w |> AGGREGATE SUM(k) AS s").await;
+    let text = table("CREATE TABLE w (k INT64) AS (FROM t |> SELECT CAST(x AS FLOAT64) AS f); FROM w |> AGGREGATE SUM(k) AS s").await;
     assert_eq!(values(&text), ["6"]);
     // A temporary table hides a table of the catalog.
     let text =
-        table("CREATE TEMP TABLE u AS (FROM t |> WHERE x = 1); FROM u |> AGGREGATE COUNT(*) AS n")
-            .await;
+        table("CREATE TABLE u AS (FROM t |> WHERE x = 1); FROM u |> AGGREGATE COUNT(*) AS n").await;
     assert_eq!(values(&text), ["1"]);
 }
 
 #[tokio::test]
 async fn temporary_functions_inline_their_bodies() {
-    let text = table("CREATE TEMP FUNCTION f(x INT64) AS (x + 1); CREATE TEMP FUNCTION f2(x INT64) AS (f(x) * 2); FROM t |> SELECT f2(x) AS y |> ORDER BY y").await;
+    let text = table("CREATE FUNCTION f(x INT64) AS (x + 1); CREATE FUNCTION f2(x INT64) AS (f(x) * 2); FROM t |> SELECT f2(x) AS y |> ORDER BY y").await;
     assert_eq!(values(&text), ["4", "6", "8"]);
-    let text = table("CREATE TEMP TABLE FUNCTION tf(n INT64) AS (FROM UNNEST(GENERATE_ARRAY(1, n)) AS v); FROM tf(3) |> AGGREGATE SUM(v) AS s").await;
+    let text = table("CREATE TABLE FUNCTION tf(n INT64) AS (FROM UNNEST(GENERATE_ARRAY(1, n)) AS v); FROM tf(3) |> AGGREGATE SUM(v) AS s").await;
     assert_eq!(values(&text), ["6"]);
-    let text = table("CREATE TEMP TABLE FUNCTION tf2(src ANY TABLE, k INT64) AS (FROM src |> WHERE x >= k); FROM tf2(TABLE t, 2) |> AGGREGATE COUNT(*) AS n").await;
+    let text = table("CREATE TABLE FUNCTION tf2(src ANY TABLE, k INT64) AS (FROM src |> WHERE x >= k); FROM tf2(TABLE t, 2) |> AGGREGATE COUNT(*) AS n").await;
     assert_eq!(values(&text), ["2"]);
     // A function is visible to the statements after its CREATE.
     assert_eq!(
-        error("FROM t |> SELECT f(1); CREATE TEMP FUNCTION f(x INT64) AS (x + 1); FROM t |> SELECT f(1)"),
+        error(
+            "FROM t |> SELECT f(1); CREATE FUNCTION f(x INT64) AS (x + 1); FROM t |> SELECT f(1)"
+        ),
         "Function not found: f"
     );
     // The body of an ANY TYPE parameter is planned at each call, and its errors go to the call.
     assert_eq!(
-        error("CREATE TEMP FUNCTION g(v ANY TYPE) AS (v + 1); FROM t |> SELECT g(TRUE)"),
+        error("CREATE FUNCTION g(v ANY TYPE) AS (v + 1); FROM t |> SELECT g(TRUE)"),
         "In g: No matching signature for operator + for argument types: BOOL, INT64"
     );
 }
@@ -142,7 +141,7 @@ async fn temporary_functions_inline_their_bodies() {
 #[test]
 fn the_model_keeps_a_body_from_its_create() {
     // The body's forms are those of its `CREATE`, and each call is one form of its own.
-    let text = "CREATE TEMP FUNCTION f(x INT64) AS (x + 1); FROM t |> SELECT f(x) AS y, f(2) AS z";
+    let text = "CREATE FUNCTION f(x INT64) AS (x + 1); FROM t |> SELECT f(x) AS y, f(2) AS z";
     let analysis = pass::analysis_in(&catalog(), text);
     let forms: Vec<&str> = (analysis.model.calls.iter())
         .map(|call| call.form.as_str())
@@ -169,7 +168,7 @@ fn an_unknown_name_suggests_the_closest_function_or_column() {
     );
     // A temporary function, and a module's function by its path.
     assert_eq!(
-        error("CREATE TEMP FUNCTION double(x INT64) AS (x * 2); FROM t |> SELECT doubel(x)"),
+        error("CREATE FUNCTION double(x INT64) AS (x * 2); FROM t |> SELECT doubel(x)"),
         "Function not found: doubel. Did you mean double?"
     );
     assert_eq!(
@@ -201,12 +200,11 @@ fn an_unknown_name_suggests_the_closest_function_or_column() {
 
 /// The window function of the proposal's example: each value as a percent of the first value of
 /// its series.
-const INDEX_TO_FIRST: &str = "CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
+const INDEX_TO_FIRST: &str = "CREATE FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
     AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));";
 
 /// The change of each value from the value `periods` rows before, as a fraction.
-const PCT_CHANGE: &str =
-    "CREATE TEMP FUNCTION pct_change(v FLOAT64, periods INT64 NOT AGGREGATE) OVER w
+const PCT_CHANGE: &str = "CREATE FUNCTION pct_change(v FLOAT64, periods INT64 NOT AGGREGATE) OVER w
     AS ((v - LAG(v, periods) OVER w) / LAG(v, periods) OVER w);";
 
 /// A window function's body reads the window of its call by the name of its `OVER`, and gives the
@@ -245,7 +243,7 @@ async fn window_functions_read_the_window_of_their_call() {
     assert_eq!(values(&variable), ["", "", "2.0"]);
     // A NOT AGGREGATE parameter is a frame bound, whose argument is an integer literal.
     let moving = table(
-        "CREATE TEMP FUNCTION moving_sum(v INT64, n INT64 NOT AGGREGATE) OVER w
+        "CREATE FUNCTION moving_sum(v INT64, n INT64 NOT AGGREGATE) OVER w
             AS (SUM(v) OVER (w ROWS BETWEEN n PRECEDING AND CURRENT ROW));
         FROM t |> SELECT x, moving_sum(x, 1) OVER (ORDER BY x) AS v |> ORDER BY x |> SELECT v",
     )
@@ -253,7 +251,7 @@ async fn window_functions_read_the_window_of_their_call() {
     assert_eq!(values(&moving), ["1", "3", "5"]);
     // A NOT AGGREGATE parameter chooses a branch of the body.
     let chosen = table(
-        "CREATE TEMP FUNCTION top_or_other(c STRING, n INT64 NOT AGGREGATE) OVER w
+        "CREATE FUNCTION top_or_other(c STRING, n INT64 NOT AGGREGATE) OVER w
             AS (IF(RANK() OVER w <= n, c, 'Other'));
         FROM sales |> AGGREGATE SUM(m) AS total GROUP BY sp
         |> SELECT top_or_other(sp, 1) OVER (ORDER BY total DESC) AS c |> ORDER BY c",
@@ -282,7 +280,7 @@ async fn window_functions_read_the_window_of_their_call() {
 fn window_functions_check_their_bodies_and_their_calls() {
     let create = |body: &str| {
         error(&format!(
-            "CREATE TEMP FUNCTION f(v INT64, n INT64 NOT AGGREGATE) OVER w AS ({body})"
+            "CREATE FUNCTION f(v INT64, n INT64 NOT AGGREGATE) OVER w AS ({body})"
         ))
     };
     assert_eq!(
@@ -312,7 +310,7 @@ fn window_functions_check_their_bodies_and_their_calls() {
     // The calls.
     let call = |query: &str| {
         error(&format!(
-            "{PCT_CHANGE} CREATE TEMP FUNCTION g(v INT64) AS (v + 1); {query}"
+            "{PCT_CHANGE} CREATE FUNCTION g(v INT64) AS (v + 1); {query}"
         ))
     };
     assert_eq!(
@@ -345,16 +343,16 @@ fn window_functions_check_their_bodies_and_their_calls() {
     );
     // The window of a mark call that a call without OVER takes in a mark's channel.
     assert_eq!(
-        error("CREATE TEMP FUNCTION g(v INT64) OPTIONS (mark_window = 'position') AS (v + 1)"),
+        error("CREATE FUNCTION g(v INT64) OPTIONS (mark_window = 'position') AS (v + 1)"),
         "mark_window is an option of a window function, whose parameters an OVER and the name of its window follow"
     );
     assert_eq!(
-        error("CREATE TEMP FUNCTION f(v INT64) OVER w OPTIONS (mark_window = 'rows') AS (v)"),
+        error("CREATE FUNCTION f(v INT64) OVER w OPTIONS (mark_window = 'rows') AS (v)"),
         "Unknown mark_window 'rows': it is one of panel, position, series"
     );
     assert_eq!(
         error(
-            "CREATE TEMP FUNCTION running(v INT64) OVER w OPTIONS (mark_window = 'series')
+            "CREATE FUNCTION running(v INT64) OVER w OPTIONS (mark_window = 'series')
                 AS (SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW));
             FROM t |> SELECT running(x)"
         ),
@@ -363,7 +361,7 @@ fn window_functions_check_their_bodies_and_their_calls() {
     // Whether the OVER of a call takes an ORDER BY.
     let running = |need: &str, over: &str| {
         error(&format!(
-            "CREATE TEMP FUNCTION running(v INT64) OVER w
+            "CREATE FUNCTION running(v INT64) OVER w
                 AS (SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW))
                 OPTIONS (order_by = '{need}');
             FROM t |> SELECT running(x) OVER ({over})"
@@ -378,11 +376,11 @@ fn window_functions_check_their_bodies_and_their_calls() {
         "Window ORDER BY is not allowed for analytic function running"
     );
     assert_eq!(
-        error("CREATE TEMP FUNCTION g(v INT64) AS (v + 1) OPTIONS (order_by = 'required')"),
+        error("CREATE FUNCTION g(v INT64) AS (v + 1) OPTIONS (order_by = 'required')"),
         "order_by is an option of a window function, whose parameters an OVER and the name of its window follow"
     );
     assert_eq!(
-        error("CREATE TEMP FUNCTION f(v INT64) OVER w AS (v) OPTIONS (order_by = 'rows')"),
+        error("CREATE FUNCTION f(v INT64) OVER w AS (v) OPTIONS (order_by = 'rows')"),
         "Unknown order_by 'rows': it is one of required, allowed, forbidden"
     );
     assert_eq!(
@@ -391,15 +389,15 @@ fn window_functions_check_their_bodies_and_their_calls() {
     );
     // The parameter whose argument titles a call in a mark's channel.
     assert_eq!(
-        error("CREATE TEMP FUNCTION g(v INT64) AS (v + 1) OPTIONS (mark_title = 'w')"),
+        error("CREATE FUNCTION g(v INT64) AS (v + 1) OPTIONS (mark_title = 'w')"),
         "mark_title names no parameter of g: w"
     );
     assert_eq!(
-        error("CREATE TEMP FUNCTION f(v INT64, n INT64 NOT AGGREGATE) OVER w AS (v) OPTIONS (mark_title = 'n')"),
+        error("CREATE FUNCTION f(v INT64, n INT64 NOT AGGREGATE) OVER w AS (v) OPTIONS (mark_title = 'n')"),
         "mark_title names n, a NOT AGGREGATE parameter, which takes one value for the call"
     );
     assert_eq!(
-        error("CREATE TEMP TABLE FUNCTION t2(n INT64) OPTIONS (mark_title = 'n') AS (FROM t)"),
+        error("CREATE TABLE FUNCTION t2(n INT64) OPTIONS (mark_title = 'n') AS (FROM t)"),
         "Table function t2 goes in FROM, so mark_title titles none of its calls"
     );
     // A module's private window function is not a function of the module's importer.
@@ -410,7 +408,7 @@ fn window_functions_check_their_bodies_and_their_calls() {
     assert_eq!(
         error(
             "DECLARE k INT64 DEFAULT 1;
-            CREATE TEMP FUNCTION moving_sum(v INT64, n INT64 NOT AGGREGATE) OVER w
+            CREATE FUNCTION moving_sum(v INT64, n INT64 NOT AGGREGATE) OVER w
                 AS (SUM(v) OVER (w ROWS BETWEEN n PRECEDING AND CURRENT ROW));
             FROM t |> SELECT moving_sum(x, k) OVER (ORDER BY x)"
         ),
@@ -777,7 +775,7 @@ const HIDDEN: &[Case] = &[
         &[
             ("user3", "MODULE user3;\nCREATE PUBLIC FUNCTION u(x INT64) AS (onlyscript(x));\n"),
         ],
-        "CREATE TEMP FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE user3; FROM UNNEST([1]) |> SELECT user3.u(1) AS v",
+        "CREATE FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE user3; FROM UNNEST([1]) |> SELECT user3.u(1) AS v",
         Err("In module user3: Function not found: onlyscript"),
     ),
     (
@@ -785,7 +783,7 @@ const HIDDEN: &[Case] = &[
         &[
             ("ab", "MODULE ab;\nCREATE PUBLIC FUNCTION a(x INT64) AS (ABS(x));\n"),
         ],
-        "CREATE TEMP FUNCTION abs(x INT64) AS (x * 100); IMPORT MODULE ab; FROM UNNEST([1]) |> SELECT ab.a(-2) AS v",
+        "CREATE FUNCTION abs(x INT64) AS (x * 100); IMPORT MODULE ab; FROM UNNEST([1]) |> SELECT ab.a(-2) AS v",
         Ok("2"),
     ),
     (
@@ -923,7 +921,7 @@ const HIDDEN: &[Case] = &[
         &[
             ("ts", "MODULE ts;\nCREATE PUBLIC TABLE FUNCTION t(n INT64) AS (FROM UNNEST([1]) |> SELECT onlyscript(n) AS v);\n"),
         ],
-        "CREATE TEMP FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE ts; FROM ts.t(1) |> SELECT v",
+        "CREATE FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE ts; FROM ts.t(1) |> SELECT v",
         Err("In module ts: Function not found: onlyscript"),
     ),
     (
@@ -939,7 +937,7 @@ const HIDDEN: &[Case] = &[
         &[
             ("wm2", "MODULE wm2;\nCREATE PUBLIC FUNCTION w(x INT64) OVER win AS (SUM(onlyscript(x)) OVER (win ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));\n"),
         ],
-        "CREATE TEMP FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE wm2; FROM UNNEST([1, 2]) AS x |> SELECT wm2.w(x) OVER () AS v",
+        "CREATE FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE wm2; FROM UNNEST([1, 2]) AS x |> SELECT wm2.w(x) OVER () AS v",
         Err("In module wm2: Function not found: onlyscript"),
     ),
     (
@@ -964,7 +962,7 @@ const HIDDEN: &[Case] = &[
         &[
             ("am2", "MODULE am2;\nCREATE PUBLIC AGGREGATE FUNCTION s(x INT64) AS (SUM(onlyscript(x)));\n"),
         ],
-        "CREATE TEMP FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE am2; FROM UNNEST([1, 2]) AS x |> AGGREGATE am2.s(x) AS v",
+        "CREATE FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE am2; FROM UNNEST([1, 2]) AS x |> AGGREGATE am2.s(x) AS v",
         Err("In module am2: Function not found: onlyscript"),
     ),
     (
@@ -1051,7 +1049,7 @@ const KEPT: &[Case] = &[
     (
         "script function named as a built-in",
         &[],
-        "CREATE TEMP FUNCTION abs(x INT64) AS (x * 100); FROM UNNEST([1]) |> SELECT abs(-2) AS v",
+        "CREATE FUNCTION abs(x INT64) AS (x * 100); FROM UNNEST([1]) |> SELECT abs(-2) AS v",
         Ok("-200"),
     ),
     (
@@ -1193,13 +1191,13 @@ const KEPT: &[Case] = &[
         &[
             ("tab1", "MODULE tab1;\nCREATE PUBLIC FUNCTION g() AS ((FROM st |> AGGREGATE COUNT(*) AS c));\n"),
         ],
-        "CREATE TEMP TABLE st AS (FROM UNNEST([1]) AS a |> SELECT a); IMPORT MODULE tab1; FROM UNNEST([1]) |> SELECT tab1.g() AS v",
+        "CREATE TABLE st AS (FROM UNNEST([1]) AS a |> SELECT a); IMPORT MODULE tab1; FROM UNNEST([1]) |> SELECT tab1.g() AS v",
         Err("In module tab1: Table not found: st"),
     ),
     (
         "script function calls a module's private function",
         &[],
-        "IMPORT MODULE mid; CREATE TEMP FUNCTION t(x INT64) AS (mid.priv(x)); FROM UNNEST([1]) |> SELECT t(1) AS v",
+        "IMPORT MODULE mid; CREATE FUNCTION t(x INT64) AS (mid.priv(x)); FROM UNNEST([1]) |> SELECT t(1) AS v",
         Err("Function not found: mid.priv"),
     ),
     (
@@ -1243,7 +1241,7 @@ fn a_hidden_name_has_a_help_of_why() {
         (&[("reach", REACH)], "IMPORT MODULE reach; FROM UNNEST([1]) |> SELECT reach.t(1) AS v", "the imports of `mid` are its own: import `deep` to call `deep.f`"),
         (&[], "IMPORT MODULE mid; FROM UNNEST([1]) |> SELECT mid.deep.dk AS v", "the imports of `mid` are its own: import `deep` to read `deep.dk`"),
         (&[("selfq", SELFQ)], "IMPORT MODULE selfq; FROM UNNEST([1]) |> SELECT selfq.b() AS v", "a module's function calls its module's functions by their names alone, as `a`"),
-        (&[("user3", USER3)], "CREATE TEMP FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE user3; FROM UNNEST([1]) |> SELECT user3.u(1) AS v", "a module's function reads only its module, the public items of its imports, and the library"),
+        (&[("user3", USER3)], "CREATE FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE user3; FROM UNNEST([1]) |> SELECT user3.u(1) AS v", "a module's function reads only its module, the public items of its imports, and the library"),
     ];
     for (modules, script, help) in cases {
         assert_eq!(
@@ -1477,7 +1475,7 @@ async fn a_module_takes_allowed_references_builtin_only() {
     // A table's options have no such option.
     let (message, _) = names_error(
         &[],
-        "CREATE TEMP EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv'], allowed_references = 'builtin'); FROM t |> SELECT 1 AS a",
+        "CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv'], allowed_references = 'builtin'); FROM t |> SELECT 1 AS a",
     );
     assert!(
         message.starts_with("Unknown option allowed_references"),
@@ -1487,61 +1485,61 @@ async fn a_module_takes_allowed_references_builtin_only() {
 
 /// The functions of the tests of the values of parameters.
 const VALUED: &str = "
-CREATE TEMP FUNCTION shift(x INT64, step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves')) AS (IF(step = 'up', x + 1, x));
-CREATE TEMP FUNCTION lagged(v INT64, k INT64 NOT AGGREGATE OPTIONS (values = [1, 2])) OVER w AS (LAG(v, k) OVER w);
-CREATE TEMP TABLE FUNCTION upto(n INT64 OPTIONS (values = [1, 2])) AS (FROM UNNEST([1, 2, 3]) AS x |> WHERE x <= n);
-CREATE TEMP AGGREGATE FUNCTION scaled(x INT64 OPTIONS (values = [1, 2]), scale INT64 NOT AGGREGATE OPTIONS (values = [1, 10])) AS (SUM(x) * scale);
+CREATE FUNCTION shift(x INT64, step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves')) AS (IF(step = 'up', x + 1, x));
+CREATE FUNCTION lagged(v INT64, k INT64 NOT AGGREGATE OPTIONS (values = [1, 2])) OVER w AS (LAG(v, k) OVER w);
+CREATE TABLE FUNCTION upto(n INT64 OPTIONS (values = [1, 2])) AS (FROM UNNEST([1, 2, 3]) AS x |> WHERE x <= n);
+CREATE AGGREGATE FUNCTION scaled(x INT64 OPTIONS (values = [1, 2]), scale INT64 NOT AGGREGATE OPTIONS (values = [1, 10])) AS (SUM(x) * scale);
 ";
 
 #[test]
 fn the_options_of_a_parameter_are_checked_at_its_create() {
     let cases = [
         (
-            "CREATE TEMP FUNCTION f(x ANY TYPE OPTIONS (values = [1])) AS (x)",
+            "CREATE FUNCTION f(x ANY TYPE OPTIONS (values = [1])) AS (x)",
             "Option values belongs to a parameter of a type, not of ANY TYPE",
         ),
         (
-            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = [])) AS (x)",
+            "CREATE FUNCTION f(x STRING OPTIONS (values = [])) AS (x)",
             "Option values takes one value or more",
         ),
         (
-            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = ['a', NULL])) AS (x)",
+            "CREATE FUNCTION f(x STRING OPTIONS (values = ['a', NULL])) AS (x)",
             "The option values takes no NULL",
         ),
         (
-            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = ['a', 'b', 'a'])) AS (x)",
+            "CREATE FUNCTION f(x STRING OPTIONS (values = ['a', 'b', 'a'])) AS (x)",
             "The option values takes 'a' twice",
         ),
         (
-            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = ['a', 1])) AS (x)",
+            "CREATE FUNCTION f(x STRING OPTIONS (values = ['a', 1])) AS (x)",
             "A value of the option values is of type INT64, not STRING",
         ),
         (
-            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = [UPPER('a')])) AS (x)",
+            "CREATE FUNCTION f(x STRING OPTIONS (values = [UPPER('a')])) AS (x)",
             "A value of the option values is a literal",
         ),
         (
-            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = 'a')) AS (x)",
+            "CREATE FUNCTION f(x STRING OPTIONS (values = 'a')) AS (x)",
             "Option values takes ARRAY of the parameter's type; found STRING",
         ),
         (
-            "CREATE TEMP FUNCTION f(x STRING DEFAULT 'c' OPTIONS (values = ['a', 'b'])) AS (x)",
+            "CREATE FUNCTION f(x STRING DEFAULT 'c' OPTIONS (values = ['a', 'b'])) AS (x)",
             "`x` takes one of 'a', 'b'",
         ),
         (
-            "CREATE TEMP FUNCTION f(x STRING OPTIONS (colour = 'red')) AS (x)",
+            "CREATE FUNCTION f(x STRING OPTIONS (colour = 'red')) AS (x)",
             "Unknown option colour",
         ),
         (
-            "CREATE TEMP FUNCTION f(x STRING OPTIONS (examples = [('1', '1')])) AS (x)",
+            "CREATE FUNCTION f(x STRING OPTIONS (examples = [('1', '1')])) AS (x)",
             "examples is an option of a function, which goes in the OPTIONS (...) of its CREATE FUNCTION",
         ),
         (
-            "CREATE TEMP FUNCTION f(x STRING) OPTIONS (values = ['a']) AS (x)",
+            "CREATE FUNCTION f(x STRING) OPTIONS (values = ['a']) AS (x)",
             "values is an option of a parameter, which goes in the OPTIONS (...) after the parameter's type",
         ),
         (
-            "CREATE TEMP FUNCTION f(x STRING) OPTIONS (examples = ['f(1)']) AS (x)",
+            "CREATE FUNCTION f(x STRING) OPTIONS (examples = ['f(1)']) AS (x)",
             "Option examples takes a literal of ARRAY<STRUCT<STRING, STRING>>",
         ),
     ];
@@ -1549,7 +1547,7 @@ fn the_options_of_a_parameter_are_checked_at_its_create() {
         assert!(error(text).starts_with(message), "{text}: {}", error(text));
     }
     // A function's examples are pairs of strings, as tuples or structs.
-    let text = "CREATE TEMP FUNCTION twice(x INT64) OPTIONS (examples = [('twice(2)', '4'), STRUCT('twice(3)' AS query, '6' AS result)]) AS (x * 2); FROM one_row |> SELECT twice(1) AS y";
+    let text = "CREATE FUNCTION twice(x INT64) OPTIONS (examples = [('twice(2)', '4'), STRUCT('twice(3)' AS query, '6' AS result)]) AS (x * 2); FROM one_row |> SELECT twice(1) AS y";
     assert!(pass::analysis_in(&catalog(), text).diagnostics.is_empty());
 }
 
@@ -1688,7 +1686,7 @@ const BY_NAME: &[Case] = &[
     (
         "a script's own function hides a name of an import of all items",
         &[],
-        "IMPORT MODULE deep.*; CREATE TEMP FUNCTION f(x INT64) AS (x * 100); FROM UNNEST([1]) |> SELECT f(1) AS v",
+        "IMPORT MODULE deep.*; CREATE FUNCTION f(x INT64) AS (x * 100); FROM UNNEST([1]) |> SELECT f(1) AS v",
         Ok("100"),
     ),
     (
@@ -1791,13 +1789,13 @@ const BY_NAME: &[Case] = &[
     (
         "an import of one item and a function of the script after it",
         &[],
-        "IMPORT MODULE deep.f; CREATE TEMP FUNCTION f(x INT64) AS (x); FROM UNNEST([1]) |> SELECT f(1) AS v",
+        "IMPORT MODULE deep.f; CREATE FUNCTION f(x INT64) AS (x); FROM UNNEST([1]) |> SELECT f(1) AS v",
         Err("Imported name 'f' conflicts with a function of the same scope with the same name"),
     ),
     (
         "an import of one item and a function of the script before it",
         &[],
-        "CREATE TEMP FUNCTION f(x INT64) AS (x); IMPORT MODULE deep.f; FROM UNNEST([1]) |> SELECT f(1) AS v",
+        "CREATE FUNCTION f(x INT64) AS (x); IMPORT MODULE deep.f; FROM UNNEST([1]) |> SELECT f(1) AS v",
         Err("Imported name 'f' conflicts with a function of the same scope with the same name"),
     ),
     (
@@ -1963,7 +1961,7 @@ CREATE PUBLIC FUNCTION abs(x INT64) AS (x + 2000);
 
 #[test]
 fn the_conflict_of_an_import_of_one_item_is_one_error_at_the_import() {
-    let text = "IMPORT MODULE deep.f; CREATE TEMP FUNCTION f(x INT64) AS (x); FROM UNNEST([1]) |> SELECT f(1) AS v";
+    let text = "IMPORT MODULE deep.f; CREATE FUNCTION f(x INT64) AS (x); FROM UNNEST([1]) |> SELECT f(1) AS v";
     let analysis = pass::analysis_in(&names_catalog(&[]), text);
     let found: Vec<&str> = (analysis.diagnostics.iter())
         .map(|diagnostic| &text[diagnostic.range])
@@ -2001,12 +1999,12 @@ FROM one_row |> SELECT a, b, c";
 
 #[tokio::test]
 async fn held_tables_capture_statement_inputs_and_share_volatile_rows() {
-    let text=table("DECLARE n INT64 DEFAULT 1; SET n = 3; CREATE TEMP TABLE a AS (FROM one_row |> SELECT n AS x, RAND() AS r); SET n = 8; CREATE TEMP TABLE b AS (FROM a |> SELECT x, r); FROM a JOIN b ON a.r = b.r |> SELECT a.x+n AS answer").await;
+    let text=table("DECLARE n INT64 DEFAULT 1; SET n = 3; CREATE TABLE a AS (FROM one_row |> SELECT n AS x, RAND() AS r); SET n = 8; CREATE TABLE b AS (FROM a |> SELECT x, r); FROM a JOIN b ON a.r = b.r |> SELECT a.x+n AS answer").await;
     assert_eq!(values(&text), ["11"]);
 }
 
 #[tokio::test]
 async fn a_held_value_table_preserves_struct_fields() {
-    let text=table("CREATE TEMP TABLE words AS (FROM UNNEST([STRUCT(7 AS level, TRUE AS shown)]) |> WHERE shown); FROM words |> SELECT level").await;
+    let text=table("CREATE TABLE words AS (FROM UNNEST([STRUCT(7 AS level, TRUE AS shown)]) |> WHERE shown); FROM words |> SELECT level").await;
     assert_eq!(values(&text), ["7"]);
 }

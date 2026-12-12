@@ -10,7 +10,7 @@ use avenger_sql::{
     types::googlesql_name,
 };
 use avenger_sql_syntax::{
-    ast::{self, AstNode, CreateStmt, Scope},
+    ast::{self, AstNode},
     Role, SyntaxKind, SyntaxNode, SyntaxToken, TextRange,
 };
 
@@ -25,7 +25,7 @@ pub(crate) const ONE_ROW_DESCRIPTION: &str = "The built-in table of one row and 
 
 /// Whether the analysis of a text of `role` reads the statement `stmt` with its options: each
 /// statement of a data script that defines or alters a table, a view, or a schema; of a chart
-/// script its own tables of files, `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`,
+/// script its own tables of files, `CREATE EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`,
 /// its temporary functions, and its `DECLARE`s; and of a module its `MODULE`, its functions, and
 /// its constants.
 pub(crate) fn reads_statement(role: Role, stmt: &SyntaxNode) -> bool {
@@ -43,14 +43,7 @@ pub(crate) fn reads_statement(role: Role, stmt: &SyntaxNode) -> bool {
         ) => true,
         (Role::Data | Role::Script, CREATE_FUNCTION_STMT) => true,
         (Role::Module, MODULE_STMT | CREATE_FUNCTION_STMT | CREATE_CONSTANT_STMT) => true,
-        (Role::Script, CREATE_EXTERNAL_TABLE_STMT) => {
-            (ast::CreateExternalTableStmt::cast(stmt.clone()))
-                .is_some_and(|create| create.scope_kind() == Some(Scope::Temp))
-        }
-        (Role::Script, DECLARE_STMT) => true,
-        (Role::Script, LOAD_DATA_STMT) => {
-            ast::LoadDataStmt::cast(stmt.clone()).is_some_and(|load| load.scope().is_some())
-        }
+        (Role::Script, CREATE_EXTERNAL_TABLE_STMT | LOAD_DATA_STMT | DECLARE_STMT) => true,
         _ => false,
     }
 }
@@ -412,7 +405,10 @@ impl Document {
                 self.schema_hover(definitions, &definition.names[..1]),
             ));
         }
-        Some((definition.name_range, table_hover(definitions, index)))
+        Some((
+            definition.name_range,
+            table_hover(definitions, index, self.role),
+        ))
     }
 
     /// The hover of the table at the path `names`, read at `offset`: the definition of the data
@@ -420,7 +416,7 @@ impl Document {
     /// its description.
     pub(crate) fn table_read_hover(&self, names: &[String], offset: Offset) -> Option<String> {
         if let Some(index) = self.own_table(names, offset) {
-            return Some(table_hover(self.definitions(), index));
+            return Some(table_hover(self.definitions(), index, self.role));
         }
         let Some(table) = self.catalog.table(names) else {
             // A built-in table, which the analysis reads when no table has its name.
@@ -487,10 +483,10 @@ impl Document {
 /// The hover of the table of the definition at `index` of `definitions`, or of the table that it
 /// appends to: what defines it, its description, the format and the URIs of the files of its
 /// statements, and its columns.
-pub(crate) fn table_hover(definitions: &[Definition], index: usize) -> String {
+pub(crate) fn table_hover(definitions: &[Definition], index: usize, role: Role) -> String {
     let root = definitions[index].appends().unwrap_or(index);
     let definition = &definitions[root];
-    let temp = match definition.temp {
+    let temp = match definition.temp && role == Role::Data {
         true => "TEMP ",
         false => "",
     };

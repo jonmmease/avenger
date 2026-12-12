@@ -359,7 +359,7 @@ async fn a_pipe_call_of_impute_adds_the_missing_rows() {
 #[tokio::test]
 async fn impute_in_from_takes_a_table_or_a_query() {
     let script = format!(
-        "CREATE TEMP TABLE counts AS ({COUNTS});
+        "CREATE TABLE counts AS ({COUNTS});
 FROM impute(TABLE counts, island, [species], n, method => 'max') AS i
 |> WHERE i.species = 'Chinstrap'
 |> SELECT i.island, i.n

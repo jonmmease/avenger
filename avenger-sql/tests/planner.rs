@@ -553,7 +553,7 @@ async fn the_pass_plans_googlesqls_forms() {
             "| a  | n  | r    | i  |\n| 0c | f0 | 0080 | 15 |",
         ),
         (
-            "CREATE TEMP TABLE FUNCTION top_n(src ANY TABLE, k INT64) AS (FROM src |> ORDER BY x DESC |> LIMIT k); FROM t |> CALL top_n(2) |> SELECT x",
+            "CREATE TABLE FUNCTION top_n(src ANY TABLE, k INT64) AS (FROM src |> ORDER BY x DESC |> LIMIT k); FROM t |> CALL top_n(2) |> SELECT x",
             "| x |\n| 2 |\n| 3 |",
         ),
         (
@@ -604,7 +604,7 @@ async fn the_forms_fail_where_googlesql_fails() {
             "Bitwise shift by negative offset.",
         ),
         (
-            "CREATE TEMP TABLE FUNCTION f(k INT64) AS (FROM t |> LIMIT k); FROM t |> CALL f(2)",
+            "CREATE TABLE FUNCTION f(k INT64) AS (FROM t |> LIMIT k); FROM t |> CALL f(2)",
             "Table-valued function cannot be called with pipe CALL syntax because its signature does not include a table-typed argument",
         ),
         (
@@ -1192,7 +1192,7 @@ async fn repeated_names_repeated_partitions_and_sql_aggregates() {
             r#"[{"id":1,"id":1,"n":1},{"id":2,"id":2,"n":1},{"id":3,"id":3,"n":1},{"id":4,"id":4,"n":1}]"#,
         ),
         (
-            format!("CREATE TEMP AGGREGATE FUNCTION ag(x INT64) AS (MAX(x)); {data} |> MATCH_RECOGNIZE(ORDER BY id MEASURES ag(b.price) AS m, ag(price) AS n PATTERN (a b) DEFINE a AS TRUE, b AS TRUE) |> ORDER BY m"),
+            format!("CREATE AGGREGATE FUNCTION ag(x INT64) AS (MAX(x)); {data} |> MATCH_RECOGNIZE(ORDER BY id MEASURES ag(b.price) AS m, ag(price) AS n PATTERN (a b) DEFINE a AS TRUE, b AS TRUE) |> ORDER BY m"),
             r#"[{"m":8,"n":10},{"m":9,"n":9}]"#,
         ),
         (
@@ -1225,7 +1225,7 @@ fn errors_of_names_function_bodies_and_correlation() {
             "Cannot access columns through pattern variables.",
         ),
         (
-            format!("CREATE TEMP FUNCTION f(x ANY TYPE) AS (x > PREV(x)); {data} |> MATCH_RECOGNIZE(ORDER BY id MEASURES COUNT(*) AS m PATTERN (a) DEFINE a AS f(price))"),
+            format!("CREATE FUNCTION f(x ANY TYPE) AS (x > PREV(x)); {data} |> MATCH_RECOGNIZE(ORDER BY id MEASURES COUNT(*) AS m PATTERN (a) DEFINE a AS f(price))"),
             "In f: function PREV must be directly inside a MATCH_RECOGNIZE's DEFINE clause, without any enclosing subquery",
         ),
         (
@@ -1242,14 +1242,14 @@ fn errors_of_names_function_bodies_and_correlation() {
 
 #[test]
 fn a_column_of_a_temporary_table_needs_a_type_of_avenger_sql() {
-    let found = errors("CREATE TEMP TABLE w (a INT32, b STRING); FROM w");
+    let found = errors("CREATE TABLE w (a INT32, b STRING); FROM w");
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].0, "`INT32` is not a type of avenger-sql");
 }
 
 #[test]
 fn a_table_function_of_typed_parameters_has_the_errors_of_its_body_at_its_definition() {
-    let text = "CREATE TEMP TABLE FUNCTION f(k INT64) AS (FROM nowhere |> LIMIT k)";
+    let text = "CREATE TABLE FUNCTION f(k INT64) AS (FROM nowhere |> LIMIT k)";
     let found = errors(text);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(
@@ -1261,7 +1261,7 @@ fn a_table_function_of_typed_parameters_has_the_errors_of_its_body_at_its_defini
     );
     // A parameter of any table plans the body only at a call.
     assert_eq!(
-        errors("CREATE TEMP TABLE FUNCTION g(src ANY TABLE) AS (FROM nowhere)"),
+        errors("CREATE TABLE FUNCTION g(src ANY TABLE) AS (FROM nowhere)"),
         Vec::new()
     );
 }
@@ -1292,8 +1292,8 @@ async fn trailing_commas_plan_as_their_lists_without_them() {
             "FROM sales |> EXTEND SUM(m) OVER (PARTITION BY sp ORDER BY isl ROWS UNBOUNDED PRECEDING) AS run |> ORDER BY sp, isl",
         ),
         (
-            "CREATE TEMP FUNCTION f(a INT64, b INT64,) AS (a + b); FROM t |> SELECT f(x, 1,) AS y |> ORDER BY y",
-            "CREATE TEMP FUNCTION f(a INT64, b INT64) AS (a + b); FROM t |> SELECT f(x, 1) AS y |> ORDER BY y",
+            "CREATE FUNCTION f(a INT64, b INT64,) AS (a + b); FROM t |> SELECT f(x, 1,) AS y |> ORDER BY y",
+            "CREATE FUNCTION f(a INT64, b INT64) AS (a + b); FROM t |> SELECT f(x, 1) AS y |> ORDER BY y",
         ),
         (
             "FROM t, u, |> AGGREGATE COUNT(*) AS n",

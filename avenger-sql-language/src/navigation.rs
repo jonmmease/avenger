@@ -395,7 +395,7 @@ fn references(root: &SyntaxNode, model: &Model, key: &Key) -> Vec<Reference> {
 }
 
 /// Whether `range` is a name that the script defines: a `NAME` node, such as an alias or a
-/// variable of a `DECLARE`, or the path of a `CREATE TEMP TABLE` or a `CREATE FUNCTION`.
+/// variable of a `DECLARE`, or the path of a `CREATE TABLE` or a `CREATE FUNCTION`.
 fn defining_name(root: &SyntaxNode, range: TextRange) -> bool {
     node_at(root, range, SyntaxKind::NAME).is_some()
         || node_at(root, range, SyntaxKind::PATH)

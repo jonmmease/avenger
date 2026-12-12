@@ -839,7 +839,7 @@ async fn temporary_tables_stay_in_their_script() {
     let project = Project::new(&[("data/sales.csv", SALES_CSV)]).await;
     let registered = project
         .load(
-            "CREATE TEMP EXTERNAL TABLE raw_sales
+            "CREATE EXTERNAL TABLE raw_sales
             OPTIONS (format = 'CSV', uris = ['data/sales.csv']);
             CREATE TABLE east AS (FROM raw_sales |> WHERE region = 'east');",
         )

@@ -17,7 +17,7 @@ it leads to in its key, so the place of the document is the key of the latest cl
 DECLARE here STRING DEFAULT '';
 
 -- One row for each place of each level: its path, the path of its parent, and its total.
-CREATE TEMP TABLE places AS (
+CREATE TABLE places AS (
     FROM sales
     |> AGGREGATE sum(amount) AS amount
     |> SELECT '' AS path, CAST(NULL AS STRING) AS parent, 'All' AS label, 0 AS depth, amount
@@ -106,7 +106,7 @@ FROM penguins
 ```
 
 ```{avenger-sql}
-CREATE TEMP TABLE picked AS (
+CREATE TABLE picked AS (
     FROM avenger.events
     |> WHERE type = 'click' AND mark_id = 'species_bars'
     |> ORDER BY seq DESC
@@ -262,7 +262,7 @@ by Daniel G., Ed g2s, and CyberShadow, from Wikimedia Commons, under CC BY-SA 3.
 DECLARE regions ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> DEFAULT ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>[];
 
 -- Rectangles drawn, moved, resized, and deleted on the plot of a mark or layer.
-CREATE TEMP TOOL box_annotator(
+CREATE TOOL box_annotator(
     INOUT boxes ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>,
     stroke STRING DEFAULT 'white' NOT AGGREGATE,
     accent STRING DEFAULT 'orange' NOT AGGREGATE,
@@ -274,7 +274,7 @@ BEGIN
     DECLARE selected STRING;
 
     -- One row for each drag: what its press was on, and where the pointer went.
-    CREATE TEMP TABLE drags AS (
+    CREATE TABLE drags AS (
         FROM avenger.events
         |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up')
         |> MATCH_RECOGNIZE(
@@ -300,7 +300,7 @@ BEGIN
 
     -- The rectangle that each drag gives: a moved one, a resized one, or a new one, after the
     -- starting rectangles of the target.
-    CREATE TEMP TABLE edits AS (
+    CREATE TABLE edits AS (
         FROM drags
         |> SELECT
             latest,
@@ -338,7 +338,7 @@ BEGIN
 
     -- The rectangles that a Delete or Backspace key removed: the one that the click before it
     -- selected. A press on the image between them selects none, so the key then removes none.
-    CREATE TEMP TABLE deleted AS (
+    CREATE TABLE deleted AS (
         FROM avenger.events
         |> WHERE type = 'click'
             OR (type = 'mouse_down' AND mark_id IS NULL)
@@ -442,7 +442,7 @@ after a double click starts the next shape. A closed shape draws back to its fir
 
 ```{avenger-sql}
 -- One row for each shape: its corners in the order of their clicks, and whether it is closed.
-CREATE TEMP TABLE shapes (
+CREATE TABLE shapes (
     shape INT64,
     corners ARRAY<STRUCT<x FLOAT64, y FLOAT64>>,
     closed BOOL,
@@ -516,7 +516,7 @@ DECLARE fresh BOOL;
 SET pair_beat = current_timestamp() OPTIONS (every = 100);
 
 -- The deck: sixteen cards in four rows, each symbol twice.
-CREATE TEMP TABLE deck AS (
+CREATE TABLE deck AS (
     FROM UNNEST(
         ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'E', 'A', 'H', 'C', 'G', 'B', 'D', 'F'],
     ) AS symbol WITH OFFSET AS card
@@ -524,7 +524,7 @@ CREATE TEMP TABLE deck AS (
 );
 
 -- The turns: a click on a card that is face down, then a click on another one.
-CREATE TEMP TABLE turns AS (
+CREATE TABLE turns AS (
     FROM avenger.events
     |> WHERE type = 'click' AND mark_id = 'cards' AND NOT keys.cards.matched
     |> MATCH_RECOGNIZE(
@@ -540,7 +540,7 @@ CREATE TEMP TABLE turns AS (
 );
 
 -- The pairs that a turn found: its two cards show one symbol.
-CREATE TEMP TABLE pairs AS (
+CREATE TABLE pairs AS (
     FROM turns
     |> JOIN deck AS da ON da.card = a
     |> JOIN deck AS db ON db.card = b
@@ -558,7 +558,7 @@ SET fresh = (
 );
 
 -- The cards of the latest turn, while it is fresh.
-CREATE TEMP TABLE shown AS (
+CREATE TABLE shown AS (
     FROM turns
     |> ORDER BY turn DESC
     |> LIMIT 1
@@ -569,7 +569,7 @@ CREATE TEMP TABLE shown AS (
 
 -- The cards: a found card stays face up, and so do the cards of the latest turn while it is
 -- fresh.
-CREATE TEMP TABLE cards (
+CREATE TABLE cards (
     card INT64,
     symbol STRING,
     col INT64,
@@ -657,7 +657,7 @@ DECLARE since TIMESTAMP;
 -- The latest game: a click on the sky or a press of the space bar starts it, each later one
 -- flaps, a crash ends it, and one more dismisses it. The table declares its columns, since the
 -- chart below reads it and its query names the mark of the sky.
-CREATE TEMP TABLE latest_game (
+CREATE TABLE latest_game (
     began TIMESTAMP,
     ended TIMESTAMP,
     flaps ARRAY<TIMESTAMP>,
@@ -709,7 +709,7 @@ OPTIONS (every = 1500, enabled = phase = 'playing', immediate = TRUE, events = T
 
 -- The game in progress or over, with its clock, which stops at the crash, and no row at the
 -- start.
-CREATE TEMP TABLE game AS (
+CREATE VIEW game AS (
     FROM latest_game
     |> WHERE NOT dismissed
     |> SELECT
@@ -721,7 +721,7 @@ CREATE TEMP TABLE game AS (
 
 -- The bird: each flap throws it up at one speed, so its height is a sum over its flaps. Its
 -- foot and its head are the bottom and the top of the box that its mark draws.
-CREATE TEMP TABLE bird AS (
+CREATE VIEW bird AS (
     FROM game
     |> CROSS JOIN UNNEST(flaps) AS flapped WITH OFFSET AS n
     |> WHERE flapped <= clock
@@ -734,7 +734,7 @@ CREATE TEMP TABLE bird AS (
 -- The pipes: each new value of `gap` since the game began is a pipe, made at the right edge
 -- with its opening there. One aggregate keeps the pipes of the game, so a frame reads no
 -- other row.
-CREATE TEMP TABLE pipes AS (
+CREATE VIEW pipes AS (
     FROM avenger.events
     |> WHERE variable = 'gap' AND ts >= since
     |> AGGREGATE array_agg(STRUCT(ts AS made, 30 + 40 * value.gap AS middle) ORDER BY seq) AS made
@@ -756,7 +756,7 @@ SET crashed = phase = 'playing'
            )
     ) OPTIONS (every = 'frame', events = TRUE);
 
-CREATE TEMP TABLE words AS (
+CREATE TABLE words AS (
     FROM UNNEST(
         [
             STRUCT(

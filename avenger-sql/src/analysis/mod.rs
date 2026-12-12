@@ -160,7 +160,7 @@ pub struct Analysis {
     pub diagnostics: Vec<Diagnostic>,
     /// The pipe `AGGREGATE`s that hold lifted calls, which [`Analysis::lift`] prints.
     pub lifted: Vec<LiftedOperator>,
-    /// The script's own tables of files, in the order of the text: each `CREATE TEMP EXTERNAL
+    /// The script's own tables of files, in the order of the text: each `CREATE EXTERNAL
     /// TABLE` and `LOAD DATA ... TEMP TABLE`, analyzed as a data script's statement is. A read of
     /// one plans a scan of the [`ScriptTable`] of its definition, which a loader replaces with
     /// the table of its files before the plans run, as [`Analysis::planned_statement`] does.
@@ -1761,6 +1761,7 @@ impl<'a> Round<'a> {
         let pass = &mut round.pass;
         pass.scheduled = scheduled_tables(stmts);
         round.data = DataScript::new(stmts);
+        round.data.local = true;
         // The statements of the loop: the script's, and the heads and the bodies of the
         // instances of its components above the statements that call them.
         let modules = |names: &[String]| pass.module_text(names);
@@ -2236,7 +2237,7 @@ impl Pass<'_> {
                     *range,
                     "avenger.new_events holds the events since the last tick of the statement \
                      that reads it, so only the query of a statement with a schedule reads it: \
-                     a CREATE TEMP TABLE or a SET with `OPTIONS (every = ...)`",
+                     a CREATE TABLE or a SET with `OPTIONS (every = ...)`",
                 );
             }
         }

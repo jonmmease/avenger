@@ -505,7 +505,7 @@ async fn generated_ids_count_the_marks_and_the_widgets_of_the_script() {
     // A mark with a select tool, a widget, a widget with an id, which takes no number, and a
     // widget.
     let text = "DECLARE f SELECTION;
-CREATE TEMP TABLE a AS (
+CREATE TABLE a AS (
   FROM penguins
   |> AGGREGATE mark_symbol(
       x => bill_length_mm,
@@ -513,10 +513,10 @@ CREATE TEMP TABLE a AS (
       tools => [select(&f)],
      ) AS chart
 );
-CREATE TEMP TABLE b AS (
+CREATE TABLE b AS (
   FROM penguins |> AGGREGATE range_slider(&f, body_mass_g) AS chart
 );
-CREATE TEMP TABLE c AS (
+CREATE TABLE c AS (
   FROM penguins |> AGGREGATE checkboxes(&f, species, id => 'kinds') AS chart
 );
 FROM penguins |> AGGREGATE radio(&f, island) AS chart";

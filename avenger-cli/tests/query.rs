@@ -321,7 +321,7 @@ fn a_query_of_a_table_with_a_schedule_runs_the_table_once() {
     let (_directory, root) = project();
     let script = "DECLARE first INT64 DEFAULT 10;\n\
                   DECLARE most INT64 DEFAULT 0;\n\
-                  CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (\n\
+                  CREATE TABLE steps (n INT64) OPTIONS (every = 'frame') AS (\n\
                       FROM avenger.previous.steps\n\
                       |> SELECT n + 1 AS n\n\
                       |> UNION ALL (FROM UNNEST([first, first + 1]) AS n |> SELECT n)\n\
@@ -597,7 +597,7 @@ FROM vega_datasets.cars
 |> SELECT Name, Origin
 |> LIMIT 2;
 
-CREATE TEMP TABLE heavy AS (
+CREATE TABLE heavy AS (
   FROM vega_datasets.cars
   |> WHERE Weight_in_lbs > 4500
   |> SELECT Name, Weight_in_lbs
@@ -933,7 +933,7 @@ fn a_project_with_data_root_dot_reads_its_own_files() {
     let root = directory.path();
     std::fs::write(root.join("avenger.toml"), "[data]\nroot='.'").unwrap();
     std::fs::write(root.join("sales.csv"), "region,total\neast,3\nwest,5\n").unwrap();
-    let script = "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'csv', uris = ['sales.csv']);\nFROM sales |> WHERE total > 3 |> SELECT region, total;\n";
+    let script = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'csv', uris = ['sales.csv']);\nFROM sales |> WHERE total > 3 |> SELECT region, total;\n";
     std::fs::write(root.join("sales.av.sql"), script).unwrap();
     // The URI is relative to the directory of the script, whatever the working directory is.
     let elsewhere = tempfile::tempdir().unwrap();

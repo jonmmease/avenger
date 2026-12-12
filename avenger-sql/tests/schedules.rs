@@ -252,10 +252,10 @@ fn a_schedule_asks_for_a_run_at_the_first_tick() {
         "DECLARE a, b, n INT64 DEFAULT 0;\n\
          SET (a, b) = (b, a + 1) OPTIONS (Immediate = true, every = 1000);\n\
          SET n = n + 1 OPTIONS (every = 5, immediate = FALSE);\n\
-         CREATE TEMP TABLE soon (n INT64) OPTIONS (every = 16, IMMEDIATE = TRUE) AS (\n\
+         CREATE TABLE soon (n INT64) OPTIONS (every = 16, IMMEDIATE = TRUE) AS (\n\
              FROM one_row |> SELECT 1 AS n\n\
          );\n\
-         CREATE TEMP TABLE slow (n INT64) OPTIONS (every = 16) AS (FROM one_row |> SELECT 1 AS n);\n\
+         CREATE TABLE slow (n INT64) OPTIONS (every = 16) AS (FROM one_row |> SELECT 1 AS n);\n\
          FROM soon |> UNION ALL (FROM slow) |> SELECT n + a + b AS n",
     );
     assert!(
@@ -371,11 +371,11 @@ fn tables(text: &str) -> Vec<(String, Every, Vec<String>)> {
 fn a_temporary_table_takes_a_schedule() {
     assert_eq!(
         tables(
-            "CREATE TEMP TABLE steps (n INT64, speed FLOAT64) OPTIONS (every = 'frame') AS (\n\
+            "CREATE TABLE steps (n INT64, speed FLOAT64) OPTIONS (every = 'frame') AS (\n\
                  FROM avenger.previous.steps\n\
                  |> SELECT n + 1 AS n, speed\n\
              );\n\
-             CREATE TEMP TABLE slow (n INT64) options (EVERY = 250) AS (\n\
+             CREATE TABLE slow (n INT64) options (EVERY = 250) AS (\n\
                  FROM steps |> SELECT n\n\
              );\n\
              FROM slow |> SELECT n"
@@ -397,8 +397,7 @@ fn a_temporary_table_takes_a_schedule() {
 
 #[test]
 fn a_column_of_a_table_with_a_schedule_takes_only_a_description() {
-    let text =
-        "CREATE TEMP TABLE steps (n INT64 OPTIONS (description = 'The step', title = 'Step')) \
+    let text = "CREATE TABLE steps (n INT64 OPTIONS (description = 'The step', title = 'Step')) \
                 OPTIONS (every = 'frame') AS (FROM one_row |> SELECT 1 AS n);\n\
                 FROM steps |> SELECT n";
     let errors = pass::errors(text);
@@ -418,10 +417,10 @@ fn a_column_of_a_table_with_a_schedule_takes_only_a_description() {
 fn a_read_of_a_table_with_a_schedule_scans_the_rows_that_a_host_holds() {
     use avenger_sql::analysis::{scheduled_reads, Tick};
     let analysis = pass::analysis(
-        "CREATE TEMP TABLE before AS (\n\
+        "CREATE TABLE before AS (\n\
              FROM avenger.previous.steps |> SELECT n AS was\n\
          );\n\
-         CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (\n\
+         CREATE TABLE steps (n INT64) OPTIONS (every = 'frame') AS (\n\
              FROM avenger.previous.steps\n\
              |> SELECT n + 1 AS n\n\
              |> UNION ALL (FROM one_row |> SELECT 0 AS n)\n\
@@ -510,63 +509,63 @@ fn an_expression_reads_the_value_of_the_tick_before_of_a_variable() {
 #[test]
 fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
     let step = "FROM avenger.previous.steps |> SELECT n + 1 AS n";
-    let table = format!("CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS ({step});\n");
+    let table = format!("CREATE TABLE steps (n INT64) OPTIONS (every = 16) AS ({step});\n");
     let cases: Vec<(String, &str, &str)> = vec![
         // The columns give a read above the statement its type.
         (
-            format!("CREATE TEMP TABLE steps OPTIONS (every = 16) AS ({step});\nFROM steps"),
+            format!("CREATE TABLE steps OPTIONS (every = 16) AS ({step});\nFROM steps"),
             "a table with a schedule takes its columns",
             "steps",
         ),
         (
-            "CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16);\nFROM steps".into(),
+            "CREATE TABLE steps (n INT64) OPTIONS (every = 16);\nFROM steps".into(),
             "a table with a schedule takes AS and a query",
-            "CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16)",
+            "CREATE TABLE steps (n INT64) OPTIONS (every = 16)",
         ),
         (
-            format!("CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16, events = TRUE) AS ({step});\nFROM steps"),
+            format!("CREATE TABLE steps (n INT64) OPTIONS (every = 16, events = TRUE) AS ({step});\nFROM steps"),
             "the rows of a table with a schedule are no rows of the events",
             "events",
         ),
         (
-            format!("CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 0) AS ({step});\nFROM steps"),
+            format!("CREATE TABLE steps (n INT64) OPTIONS (every = 0) AS ({step});\nFROM steps"),
             "`every` is a whole number of milliseconds, more than 0, or 'frame'",
             "0",
         ),
         (
-            "CREATE TEMP TABLE steps (n INT64) OPTIONS (period = 5) AS (FROM one_row |> SELECT 1 AS n);\nFROM steps".into(),
+            "CREATE TABLE steps (n INT64) OPTIONS (period = 5) AS (FROM one_row |> SELECT 1 AS n);\nFROM steps".into(),
             "a temporary table takes the options `every`, `enabled`, and `immediate`, not `period`",
             "period",
         ),
         (
-            format!("CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16, immediate = 1) AS ({step});\nFROM steps"),
+            format!("CREATE TABLE steps (n INT64) OPTIONS (every = 16, immediate = 1) AS ({step});\nFROM steps"),
             "`immediate` is TRUE or FALSE",
             "1",
         ),
         (
-            format!("CREATE TEMP TABLE steps (n INT64) OPTIONS (immediate = FALSE, every = 16, immediate = TRUE) AS ({step});\nFROM steps"),
+            format!("CREATE TABLE steps (n INT64) OPTIONS (immediate = FALSE, every = 16, immediate = TRUE) AS ({step});\nFROM steps"),
             "a table sets `immediate` once",
             "immediate",
         ),
         (
-            format!("CREATE OR REPLACE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS ({step});\nFROM steps"),
+            format!("CREATE OR REPLACE TABLE steps (n INT64) OPTIONS (every = 16) AS ({step});\nFROM steps"),
             "a table with a schedule takes no OR REPLACE and no IF NOT EXISTS",
-            "CREATE OR REPLACE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS (FROM avenger.previous.steps |> SELECT n + 1 AS n)",
+            "CREATE OR REPLACE TABLE steps (n INT64) OPTIONS (every = 16) AS (FROM avenger.previous.steps |> SELECT n + 1 AS n)",
         ),
         // The table is the one table of its name.
         (
-            format!("{table}CREATE OR REPLACE TEMP TABLE steps AS (FROM one_row |> SELECT 1 AS n);\nFROM steps"),
+            format!("{table}CREATE OR REPLACE TABLE steps AS (FROM one_row |> SELECT 1 AS n);\nFROM steps"),
             "Table steps already exists",
             "steps",
         ),
         (
-            format!("CREATE TEMP TABLE steps AS (FROM one_row |> SELECT 1 AS n);\n{table}FROM steps"),
+            format!("CREATE TABLE steps AS (FROM one_row |> SELECT 1 AS n);\n{table}FROM steps"),
             "`steps` is a table with a schedule, which is the one table of its name",
             "steps",
         ),
         // The plain name is the rows of now, below the statement of the table.
         (
-            "CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS (\
+            "CREATE TABLE steps (n INT64) OPTIONS (every = 16) AS (\
              FROM steps |> SELECT n + 1 AS n);\nFROM steps"
                 .into(),
             "`steps` is the table of this statement, which has a schedule",
@@ -579,7 +578,7 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
         ),
         // The rows of a tick before are those of a table with a schedule.
         (
-            "CREATE TEMP TABLE once AS (FROM one_row |> SELECT 1 AS n);\n\
+            "CREATE TABLE once AS (FROM one_row |> SELECT 1 AS n);\n\
              FROM avenger.previous.once"
                 .into(),
             "`once` has no schedule, so it holds no rows of a tick before",
@@ -613,8 +612,8 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
             "avenger.new_events",
         ),
         (
-            "CREATE TEMP TABLE clicks AS (FROM avenger.new_events |> SELECT seq);\n\
-             CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS (\
+            "CREATE TABLE clicks AS (FROM avenger.new_events |> SELECT seq);\n\
+             CREATE TABLE steps (n INT64) OPTIONS (every = 16) AS (\
              FROM clicks |> SELECT seq AS n);\nFROM steps"
                 .into(),
             "only the query of a statement with a schedule reads it",
@@ -639,7 +638,7 @@ fn a_statement_with_a_schedule_reads_the_new_events() {
         "DECLARE clicks INT64 DEFAULT 0;\n\
          SET clicks = clicks + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE count(*))\n\
              OPTIONS (every = 'frame');\n\
-         CREATE TEMP TABLE balls (id INT64, stamp TIMESTAMP) OPTIONS (every = 'frame') AS (\n\
+         CREATE TABLE balls (id INT64, stamp TIMESTAMP) OPTIONS (every = 'frame') AS (\n\
              FROM avenger.previous.balls\n\
              |> UNION ALL (\n\
                  FROM avenger.new_events\n\
@@ -681,10 +680,10 @@ async fn a_run_that_happens_once_runs_the_tables_of_the_first_tick() {
              DECLARE most INT64 DEFAULT 0;\n\
              DECLARE total INT64 DEFAULT 0;\n\
              SET first = first * 2;\n\
-             CREATE TEMP TABLE before AS (\n\
+             CREATE TABLE before AS (\n\
                  FROM avenger.previous.steps |> AGGREGATE count(*) AS was\n\
              );\n\
-             CREATE TEMP TABLE steps (n INT64, label STRING) OPTIONS (every = 'frame') AS (\n\
+             CREATE TABLE steps (n INT64, label STRING) OPTIONS (every = 'frame') AS (\n\
                  FROM avenger.previous.steps\n\
                  |> SELECT n + 1 AS n, label\n\
                  |> UNION ALL (FROM UNNEST([first, first + 1]) AS n |> SELECT n, 'new' AS label)\n\
@@ -692,7 +691,7 @@ async fn a_run_that_happens_once_runs_the_tables_of_the_first_tick() {
              SET most = (FROM steps |> AGGREGATE max(n));\n\
              SET total = total + (FROM steps |> AGGREGATE sum(n)) \
              OPTIONS (every = 1000{immediate});\n\
-             CREATE TEMP TABLE twice (n INT64) OPTIONS (every = 500{immediate}) AS (\n\
+             CREATE TABLE twice (n INT64) OPTIONS (every = 500{immediate}) AS (\n\
                  FROM steps |> SELECT n * 2 + total AS n\n\
              );\n\
              FROM steps\n\
@@ -796,10 +795,10 @@ fn a_period_is_a_literal_or_an_expression_of_whole_milliseconds() {
     assert_eq!(
         plans(
             "DECLARE n, m INT64 DEFAULT 0;\n\
-             CREATE TEMP TABLE above (x INT64) OPTIONS (every = 'frame') AS (FROM t |> SELECT x);\n\
+             CREATE TABLE above (x INT64) OPTIONS (every = 'frame') AS (FROM t |> SELECT x);\n\
              SET n = n + 1 OPTIONS (every = 100 + avenger.previous.m);\n\
              SET m = m + 1 OPTIONS (every = (FROM above |> AGGREGATE 100 + count(*)));\n\
-             CREATE TEMP TABLE own (x INT64)\n\
+             CREATE TABLE own (x INT64)\n\
              OPTIONS (every = (FROM own |> AGGREGATE 100 + count(*))) AS (FROM t |> SELECT x);\n\
              FROM own |> AGGREGATE count(*) + any_value(n) + any_value(m)"
         ),
@@ -921,11 +920,11 @@ fn a_schedule_takes_a_condition() {
     assert_eq!(
         conditions(
             "DECLARE n, m INT64 DEFAULT 0;\n\
-             CREATE TEMP TABLE above (x INT64) OPTIONS (every = 'frame') AS (FROM t |> SELECT x);\n\
+             CREATE TABLE above (x INT64) OPTIONS (every = 'frame') AS (FROM t |> SELECT x);\n\
              SET n = n + 1 OPTIONS (every = 100, enabled = avenger.previous.m > 2);\n\
              SET m = m + 1\n\
              OPTIONS (every = 100, enabled = (FROM above |> AGGREGATE count(*)) > 0);\n\
-             CREATE TEMP TABLE own (x INT64)\n\
+             CREATE TABLE own (x INT64)\n\
              OPTIONS (every = 100, enabled = (FROM own |> AGGREGATE count(*)) = 0) AS (\n\
                  FROM t |> SELECT x\n\
              );\n\
@@ -947,7 +946,7 @@ fn a_schedule_takes_a_condition() {
             "enabled",
         ),
         (
-            "CREATE TEMP TABLE steps (n INT64)\n\
+            "CREATE TABLE steps (n INT64)\n\
              OPTIONS (every = 100, enabled = TRUE, enabled = FALSE) AS (FROM one_row |> SELECT 1);\n\
              FROM steps",
             "a table sets `enabled` once",
@@ -999,10 +998,10 @@ async fn a_run_that_happens_once_runs_no_statement_that_is_not_enabled() {
                 SET b = b + 1 OPTIONS (every = 'frame', enabled = ready AND a = 0);\n\
                 SET c = c + 1 OPTIONS (every = 100, immediate = TRUE, enabled = b = 1);\n\
                 SET d = d + 1 OPTIONS (every = 100, immediate = TRUE, enabled = NULL);\n\
-                CREATE TEMP TABLE off (n INT64) OPTIONS (every = 'frame', enabled = c = 0) AS (\n\
+                CREATE TABLE off (n INT64) OPTIONS (every = 'frame', enabled = c = 0) AS (\n\
                     FROM one_row |> SELECT 7 AS n\n\
                 );\n\
-                CREATE TEMP TABLE once (n INT64)\n\
+                CREATE TABLE once (n INT64)\n\
                 OPTIONS (every = 'frame', enabled = (FROM once |> AGGREGATE count(*)) = 0) AS (\n\
                     FROM one_row |> SELECT 8 AS n\n\
                 );\n\
@@ -1025,7 +1024,7 @@ async fn a_run_that_happens_once_runs_no_statement_that_is_not_enabled() {
 /// is an error at the read, as in the `DECLARE` of a later cell of a document.
 #[test]
 fn a_default_that_reads_a_table_with_a_schedule_is_an_error_at_the_read() {
-    let text = "CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS \
+    let text = "CREATE TABLE steps (n INT64) OPTIONS (every = 16) AS \
                 (FROM avenger.previous.steps |> SELECT n + 1 AS n);\n\
                 DECLARE count INT64 DEFAULT (FROM steps |> AGGREGATE COUNT(*));\n\
                 FROM one_row |> SELECT count";

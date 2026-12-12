@@ -83,7 +83,7 @@ fn kinds(response: &Value) -> Vec<(u64, u64, Vec<String>)> {
 
 /// A document as q2 passes it to the engine, with front matter: a table of cell 1 that cells 2
 /// and 4 read, a cell that `eval: false` keeps from running, and a chart sized by its options.
-const TEXT: &str = "---\ntitle: Report\n---\n\n```{avenger-sql}\nCREATE TEMP TABLE t AS (FROM heavy_by_origin)\n```\n\n```{avenger-sql}\nFROM t |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n```{avenger-sql}\n#| eval: false\nFROM nope\n```\n\n```{avenger-sql}\n#| fig-width: 3\n#| fig-height: 2\nFROM t |> AGGREGATE mark_line(x => Origin, y => cars) AS chart\n```\n";
+const TEXT: &str = "---\ntitle: Report\n---\n\n```{avenger-sql}\nCREATE TABLE t AS (FROM heavy_by_origin)\n```\n\n```{avenger-sql}\nFROM t |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n```{avenger-sql}\n#| eval: false\nFROM nope\n```\n\n```{avenger-sql}\n#| fig-width: 3\n#| fig-height: 2\nFROM t |> AGGREGATE mark_line(x => Origin, y => cars) AS chart\n```\n";
 
 #[test]
 fn the_cells_of_a_document_draw_their_values_as_one_script() {
@@ -156,7 +156,7 @@ fn a_document_requires_a_manifest() {
     );
     let document = directory.path().join("alone.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nCREATE TEMP TABLE t AS (FROM UNNEST([1, 2, 3]) AS a)\n```\n\n```{avenger-sql}\nFROM t |> AGGREGATE mark_bar(x => a, y => a) AS chart\n```\n";
+    let text = "```{avenger-sql}\nCREATE TABLE t AS (FROM UNNEST([1, 2, 3]) AS a)\n```\n\n```{avenger-sql}\nFROM t |> AGGREGATE mark_bar(x => a, y => a) AS chart\n```\n";
     let (status, response) = engine(&request(&document, text));
     assert!(
         response["error"]
@@ -1222,8 +1222,8 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
         DECLARE picked STRING;\n\
         SET picked = (FROM avenger.events |> WHERE type = 'click' AND mark_id = 'bars' \
                       |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.Origin);\n\
-        CREATE TEMP TABLE all_cars AS (FROM vega_datasets.cars |> SELECT Origin);\n\
-        CREATE TEMP TABLE chosen AS (FROM all_cars |> WHERE picked IS NULL OR Origin = picked);\n\
+        CREATE TABLE all_cars AS (FROM vega_datasets.cars |> SELECT Origin);\n\
+        CREATE TABLE chosen AS (FROM all_cars |> WHERE picked IS NULL OR Origin = picked);\n\
         FROM chosen \
         |> AGGREGATE mark_bar(x => Origin, y => COUNT(*), id => 'bars', keys => ['Origin']) AS chart\n\
         ```\n\n\
@@ -1421,7 +1421,7 @@ fn a_cell_fails_only_for_the_errors_of_its_part() {
     let after = ran[2].as_deref().unwrap();
     assert!(after.contains("the cell reads cell 2"), "{after}");
     // A cell whose value is right fails for an error of another statement of the cell.
-    let broken = format!("CREATE TEMP TABLE broken AS (FROM nope);\n{count}");
+    let broken = format!("CREATE TABLE broken AS (FROM nope);\n{count}");
     let ran = outcomes(&root, &cells_document(&[count, &broken]));
     assert!(ran[0].is_none(), "{ran:?}");
     assert!(ran[1].as_deref().unwrap().contains("nope"), "{ran:?}");
@@ -1459,7 +1459,7 @@ fn a_cell_draws_beside_a_table_of_files_that_does_not_build() {
     let (_directory, root) = project();
     std::fs::write(root.join("data/pairs.csv"), "k,v\na,1\nb,2\n").unwrap();
     // The file has two columns, and the column list one, so its rows fail to load.
-    let load = "LOAD DATA OVERWRITE TEMP TABLE bad (k STRING) FROM FILES \
+    let load = "LOAD DATA OVERWRITE bad (k STRING) FROM FILES \
                 (format = 'CSV', uris = ['pairs.csv'], skip_leading_rows = 1)";
     let cells = [
         "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
