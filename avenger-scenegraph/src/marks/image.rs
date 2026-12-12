@@ -153,67 +153,89 @@ impl SceneImageMark {
 
     pub fn transformed_path_iter(&self, origin: [f32; 2]) -> Box<dyn Iterator<Item = Path> + '_> {
         Box::new(
-            izip!(
-                self.image_iter(),
-                self.x_iter(),
-                self.y_iter(),
-                self.width_iter(),
-                self.height_iter(),
-                self.baseline_iter(),
-                self.align_iter(),
-            )
-            .map(move |(img, x, y, width, height, baseline, align)| {
-                let x = *x + origin[0];
-                let y = *y + origin[1];
+            self.placement_iter(origin)
+                .map(|(_, [left, top, width, height])| {
+                    // Create rect path
+                    let mut path_builder = Path::builder();
+                    path_builder.begin(lyon_path::math::point(left, top));
+                    path_builder.line_to(lyon_path::math::point(left + width, top));
+                    path_builder.line_to(lyon_path::math::point(left + width, top + height));
+                    path_builder.line_to(lyon_path::math::point(left, top + height));
+                    path_builder.close();
+                    path_builder.build()
+                }),
+        )
+    }
 
-                // Compute image left
-                let left = match *align {
-                    ImageAlign::Left => x,
-                    ImageAlign::Center => x - *width / 2.0,
-                    ImageAlign::Right => x - *width,
-                };
+    /// Source and fitted rectangle [left, top, width, height] in drawing order.
+    pub fn placement_iter(
+        &self,
+        origin: [f32; 2],
+    ) -> impl Iterator<Item = (&SceneImageSource, [f32; 4])> {
+        izip!(
+            self.image_iter(),
+            self.x_iter(),
+            self.y_iter(),
+            self.width_iter(),
+            self.height_iter(),
+            self.baseline_iter(),
+            self.align_iter(),
+        )
+        .map(move |(img, x, y, width, height, baseline, align)| {
+            let x = *x + origin[0];
+            let y = *y + origin[1];
 
-                // Compute image top
-                let top = match *baseline {
-                    ImageBaseline::Top => y,
-                    ImageBaseline::Middle => y - *height / 2.0,
-                    ImageBaseline::Bottom => y - *height,
-                };
+            // A negative target height can become positive when fitting to width.
+            // Keep one empty placement for an invalid instance so indices stay aligned.
+            if !width.is_finite()
+                || !height.is_finite()
+                || *width <= 0.0
+                || *height <= 0.0
+                || (self.aspect && img.size().contains(&0))
+            {
+                return (img, [0.0; 4]);
+            }
 
-                // Adjust position and dimensions if aspect ratio should be preserved
-                let (left, top, width, height) = if self.aspect {
-                    let [img_width, img_height] = img.size();
-                    let img_aspect = img_width as f32 / img_height as f32;
-                    let outline_aspect = *width / *height;
-                    if img_aspect > outline_aspect {
-                        // image is wider than the box, so we scale
-                        // image to box width and center vertically
-                        let aspect_height = *width / img_aspect;
-                        let aspect_top = top + (*height - aspect_height) / 2.0;
-                        (left, aspect_top, *width, aspect_height)
-                    } else if img_aspect < outline_aspect {
-                        // image is taller than the box, so we scale
-                        // image to box height an center horizontally
-                        let aspect_width = *height * img_aspect;
-                        let aspect_left = left + (*width - aspect_width) / 2.0;
-                        (aspect_left, top, aspect_width, *height)
-                    } else {
-                        (left, top, *width, *height)
-                    }
+            // Compute image left
+            let left = match *align {
+                ImageAlign::Left => x,
+                ImageAlign::Center => x - *width / 2.0,
+                ImageAlign::Right => x - *width,
+            };
+
+            // Compute image top
+            let top = match *baseline {
+                ImageBaseline::Top => y,
+                ImageBaseline::Middle => y - *height / 2.0,
+                ImageBaseline::Bottom => y - *height,
+            };
+
+            // Adjust position and dimensions if aspect ratio should be preserved
+            let (left, top, width, height) = if self.aspect {
+                let [img_width, img_height] = img.size();
+                let img_aspect = img_width as f32 / img_height as f32;
+                let outline_aspect = *width / *height;
+                if img_aspect > outline_aspect {
+                    // image is wider than the box, so we scale
+                    // image to box width and center vertically
+                    let aspect_height = *width / img_aspect;
+                    let aspect_top = top + (*height - aspect_height) / 2.0;
+                    (left, aspect_top, *width, aspect_height)
+                } else if img_aspect < outline_aspect {
+                    // image is taller than the box, so we scale
+                    // image to box height an center horizontally
+                    let aspect_width = *height * img_aspect;
+                    let aspect_left = left + (*width - aspect_width) / 2.0;
+                    (aspect_left, top, aspect_width, *height)
                 } else {
                     (left, top, *width, *height)
-                };
+                }
+            } else {
+                (left, top, *width, *height)
+            };
 
-                // Create rect path
-                let mut path_builder = Path::builder();
-                path_builder.begin(lyon_path::math::point(left, top));
-                path_builder.line_to(lyon_path::math::point(left + width, top));
-                path_builder.line_to(lyon_path::math::point(left + width, top + height));
-                path_builder.line_to(lyon_path::math::point(left, top + height));
-                path_builder.close();
-                path_builder.build()
-            }),
-        )
+            (img, [left, top, width, height])
+        })
     }
 }
 

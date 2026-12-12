@@ -63,6 +63,8 @@ pub struct Options {
     pub size: [Option<f32>; 2],
     /// The pixel density of PNG.
     pub scale: f32,
+    /// Opt in to WGPU for native PNG exports.
+    pub wgpu: bool,
     /// The reader's color scheme, light or dark, with its background.
     pub color_scheme: ColorScheme,
     /// Draw on a transparent background, which the surface around the image shows through: a
@@ -110,6 +112,19 @@ impl Format {
         }
     }
 
+    pub(crate) fn validate(self, options: &Options) -> Result<(), String> {
+        if options.wgpu && self != Format::Png {
+            return Err("`--wgpu` requires PNG output".into());
+        }
+        let scale = options.scale;
+        if self == Format::Png && (!scale.is_finite() || scale <= 0.0) {
+            return Err(format!(
+                "PNG scale must be finite and positive, got {scale}"
+            ));
+        }
+        Ok(())
+    }
+
     fn extension(self) -> &'static str {
         match self {
             Format::Png => "png",
@@ -140,6 +155,7 @@ pub async fn run(
     output: &Output,
 ) -> Result<Status, String> {
     let format = Format::of(out)?;
+    format.validate(options)?;
     let rendered = async {
         let target = load(chart).await?;
         let renderer = Renderer::new(options, &target.files)?;
@@ -169,6 +185,7 @@ pub async fn run_all(
     options: &Options,
     output: &Output,
 ) -> Result<Status, String> {
+    format.validate(options)?;
     let canonical =
         std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let root = find_root(&canonical)
@@ -831,7 +848,9 @@ pub(crate) async fn result_image(
         }
         (None, None) => table_scene(result, &cascade, options, renderer).await?,
     };
-    let bytes = (draw(&scene, format, options, renderer).await).map_err(Failure::Usage)?;
+    let bytes = draw(&scene, format, options, renderer)
+        .await
+        .map_err(Failure::Usage)?;
     Ok(Image {
         bytes,
         size: [scene.width, scene.height],
@@ -1551,24 +1570,48 @@ async fn draw(
     let background = (!options.transparent).then(|| options.color_scheme.background_rgba());
     let images: Arc<dyn ImageResolver> = Arc::new(renderer.images.clone());
     match format {
-        Format::Png => {
+        Format::Png if options.wgpu => {
             let dimensions = CanvasDimensions {
                 size: [scene.width, scene.height],
                 scale: options.scale,
             };
+            // PngCanvas requests WGPU's default native limits. Reject invalid
+            // extents before texture creation can trigger a validation panic.
+            let limit = avenger_wgpu::wgpu::Limits::default().max_texture_dimension_2d;
+            let width = dimensions.to_physical_width();
+            let height = dimensions.to_physical_height();
+            if !(1..=limit).contains(&width) || !(1..=limit).contains(&height) {
+                return Err(format!(
+                    "invalid WGPU PNG size {width}x{height}, each side must be 1 to {limit} pixels"
+                ));
+            }
             let config = CanvasConfig {
                 images: Some(images),
                 ..Default::default()
             };
-            let mut canvas = (PngCanvas::new(dimensions, config).await)
-                .map_err(|e| format!("{e}; without a GPU, `.svg` renders without one"))?;
+            let mut canvas = PngCanvas::new(dimensions, config).await.map_err(|e| {
+                format!("cannot initialize WGPU ({e}), omit `--wgpu` to render on the CPU")
+            })?;
             canvas.set_background(background.unwrap_or([0.0; 4]));
-            (canvas.set_scene(scene, &renderer.engine)).map_err(|e| e.to_string())?;
+            canvas
+                .set_scene(scene, &renderer.engine)
+                .map_err(|e| e.to_string())?;
             let image = canvas.render().await.map_err(|e| e.to_string())?;
             let mut bytes = std::io::Cursor::new(Vec::new());
-            (image.write_to(&mut bytes, image::ImageFormat::Png)).map_err(|e| e.to_string())?;
+            image
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .map_err(|e| e.to_string())?;
             Ok(bytes.into_inner())
         }
+        Format::Png => avenger_png::PngRenderer::new()
+            .with_options(avenger_png::PngRenderOptions {
+                scale: options.scale,
+                background,
+                allow_unready_images: true,
+            })
+            .with_images(images)
+            .render_scene_graph(scene, &renderer.engine)
+            .map_err(|e| e.to_string()),
         Format::Svg => {
             let svg = avenger_svg::SvgRenderer::new()
                 .with_options(avenger_svg::SvgRenderOptions {

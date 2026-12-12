@@ -255,23 +255,20 @@ fn a_transparent_png_keeps_the_colors_of_its_edges() {
     let mut both = request(&document, text);
     both["colorSchemes"] = json!(["light", "dark"]);
     let (status, response) = engine(&both);
-    if status != 0
-        && response["error"]
-            .as_str()
-            .unwrap_or("")
-            .contains("without a GPU")
-    {
-        eprintln!("no wgpu adapter, so no PNG: {response}");
-        return;
-    }
     assert_eq!(status, 0, "{response}");
-    let dark = response["cells"][0]["outputs"][1]["data"]["image/png"]
-        .as_str()
-        .unwrap();
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(dark)
-        .unwrap();
-    let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
+    let outputs = response["cells"][0]["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), 2);
+    let decode = |output: &Value| {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(output["data"]["image/png"].as_str().unwrap())
+            .unwrap();
+        let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!(image.get_pixel(0, 0)[3], 0);
+        image
+    };
+    let light = decode(&outputs[0]);
+    let image = decode(&outputs[1]);
+    assert_ne!(light, image);
     // The faint edges of the dark scheme's light text keep its light color, with straight alpha,
     // as PNG stores it, and not its color times its alpha, which draws dark fringes.
     let faint: Vec<u8> = (image.pixels())
@@ -624,23 +621,43 @@ fn a_png_has_its_size_in_css_pixels() {
     let document = directory.path().join("alone.av.qmd");
     std::fs::write(&document, "").unwrap();
     let text = "```{avenger-sql}\n#| fig-format: retina\n#| fig-width: 3\n#| fig-height: 2\n#| error: true\nFROM UNNEST([1, 2]) AS a |> AGGREGATE mark_bar(x => a, y => a) AS chart\n```\n";
-    let (status, response) = engine(&request(&document, text));
-    assert_eq!(status, 0, "{response}");
-    let output = &response["cells"][0]["outputs"][0];
-    // PNG needs a wgpu adapter, which some machines lack.
-    if output["output_type"] == "error" {
-        let message = output["evalue"].as_str().unwrap();
-        assert!(
-            message.contains("GPU") || message.contains("adapter"),
-            "{message}"
+    use base64::Engine as _;
+    let png = text.replace("retina", "png");
+    for (source, expected) in [
+        (text.to_string(), (576, 384)),
+        (
+            png.replace("fig-format: png", "fig-format: png\n#| fig-dpi: 150"),
+            (450, 300),
+        ),
+    ] {
+        let mut req = request(&document, &source);
+        req["image"]["scale"] = json!(0.0); // Both cell overrides take precedence.
+        let (status, response) = engine(&req);
+        assert_eq!(status, 0, "{response}");
+        let output = &response["cells"][0]["outputs"][0];
+        assert_eq!(
+            output["metadata"]["image/png"],
+            json!({"width":288.0,"height":192.0}),
+            "{output}"
         );
-        return;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(output["data"]["image/png"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            image::load_from_memory(&bytes)
+                .unwrap()
+                .to_rgba8()
+                .dimensions(),
+            expected
+        );
     }
-    assert!(output["data"]["image/png"].is_string());
-    assert_eq!(
-        output["metadata"]["image/png"],
-        json!({"width": 288.0, "height": 192.0})
-    );
+    let mut req = request(&document, &png);
+    req["image"]["scale"] = json!(0.);
+    let (status, response) = engine(&req);
+    assert_eq!(status, 0, "{response}");
+    let error = &response["cells"][0]["outputs"][0];
+    assert_eq!(error["output_type"], "error", "{error}");
+    assert!(error["evalue"].as_str().unwrap().contains("PNG scale"));
 }
 
 #[test]

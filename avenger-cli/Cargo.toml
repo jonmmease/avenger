@@ -34,7 +34,6 @@ avenger-streaming = { path = "../avenger-streaming" }
 avenger-style = { path = "../avenger-style" }
 avenger-svg = { path = "../avenger-svg" }
 avenger-typst-label = { path = "../avenger-typst-label" }
-avenger-wgpu = { path = "../avenger-wgpu" }
 clap = { version = "4.5", features = ["derive"] }
 crossbeam-channel = "0.5"
 datafusion = { workspace = true }
@@ -58,13 +57,16 @@ flate2 = "1.1.11"
 tempfile = "3.14"
 sha2 = "0.10.9"
 serde_json = { workspace = true }
-image = { workspace = true, features = ["jpeg"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+avenger-png = { path = "../avenger-png" }
+avenger-wgpu = { path = "../avenger-wgpu" }
+image = { workspace = true, features = ["jpeg"] }
 
 [dev-dependencies]
 arrow = { workspace = true }
 avenger-eventstream = { path = "../avenger-eventstream" }
-image = { workspace = true }
 lsp-server = "0.7"
 lsp-types = "0.95"
 serde_json = { workspace = true }

@@ -362,23 +362,44 @@ impl LabelEngine {
     /// is invalid.
     #[cfg(feature = "raster")]
     pub fn raster(&self, label: &Label, scale: f32) -> Result<TextRaster, RasterError> {
+        self.raster_bounded(label, scale, u64::MAX)
+    }
+
+    /// Like [Self::raster], limiting the number of pixels in the output (including
+    /// cache hits) and in any bitmap glyph texture allocated on a cache miss.
+    #[cfg(feature = "raster")]
+    pub fn raster_bounded(
+        &self,
+        label: &Label,
+        scale: f32,
+        max_pixels: u64,
+    ) -> Result<TextRaster, RasterError> {
         let label = &self.resolve(label)?;
         plain_fallback(
             label,
             |error| matches!(error, RasterError::Label(LabelError::Source { .. })),
             |label| {
                 let key = TextRasterKey::new(LabelKey::new(label), &label.options, scale);
-                self.rasterized.get_or_try_insert(key.clone(), || {
+                let result = self.rasterized.get_or_try_insert(key.clone(), || {
                     let compiled = self.compile_label(label)?;
                     let mut raster = super::raster::raster(
                         &compiled,
                         label.options.text.font_size,
                         scale,
                         key,
+                        max_pixels,
                     )?;
                     raster.bounds.overhang = self.bounds(label)?.overhang;
-                    Ok(raster)
-                })
+                    Ok::<_, RasterError>(raster)
+                })?;
+                if let Some(image) = &result.image {
+                    crate::typst_render::check_size(
+                        image.width(),
+                        image.height(),
+                        max_pixels,
+                    )?;
+                }
+                Ok(result)
             },
         )
     }

@@ -201,6 +201,7 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
     let mut options = Options {
         size: [None, None],
         scale: 1.0,
+        wgpu: false,
         color_scheme: schemes[0],
         // Images of several schemes take the color of the page around them.
         transparent: schemes.len() > 1,
@@ -550,6 +551,7 @@ async fn images(
     schemes: &[ColorScheme],
     renderer: &Renderer,
 ) -> Result<Drawn, Failure> {
+    format.validate(options)?;
     let planned = plan_target(target).await?;
     let query = match &planned {
         Planned::Query(query) => Some((**query).clone()),

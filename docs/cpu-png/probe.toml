@@ -1,0 +1,24 @@
+[package]
+name = "cpu-png-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "probe"
+path = "probe.rs"
+
+[dependencies]
+avenger-render-fixtures = { path = "../../avenger-render-fixtures" }
+avenger-scenegraph = { path = "../../avenger-scenegraph" }
+avenger-svg = { path = "../../avenger-svg" }
+avenger-typst-label = { path = "../../avenger-typst-label", features = ["bundled-fonts"] }
+avenger-color = { path = "../../avenger-color" }
+vello_cpu = { version = "=0.5.0", default-features = false, features = ["std", "f32_pipeline"] }
+raqote = { version = "=0.8.5", default-features = false }
+resvg = { version = "=0.51.0", default-features = false, features = ["raster-images", "text"] }
+base64 = "0.22.1"
+font-subset = { version = "=0.1.0", features = ["woff2"] }
+png = "=0.18.1"

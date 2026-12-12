@@ -49,8 +49,8 @@ pub struct Case {
     pub scene: SceneGraph,
     /// Colors at scene points.
     pub samples: Vec<([u32; 2], [u8; 4])>,
-    /// Whether resvg draws the case's SVG, so that other backends compare against it. resvg
-    /// ignores a radial gradient's starting radius.
+    /// Whether the PDF and WGPU tests compare the entire image against resvg. The two-circle
+    /// gradient cases use independent color samples for those backends.
     pub resvg_reference: bool,
 }
 

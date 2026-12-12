@@ -559,6 +559,8 @@ impl SymbolPaint {
 /// Why a pattern cannot be drawn.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PatternValidationError {
+    #[error("pattern geometry exceeds the rendering budget or index range")]
+    TooComplex,
     #[error("pattern {0} must be finite")]
     NonFinite(&'static str),
     #[error("pattern {0} must be positive")]

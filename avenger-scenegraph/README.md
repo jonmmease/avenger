@@ -111,5 +111,6 @@ Mark properties use `ScalarOrArray<T>` for efficient storage:
 ## Integration
 
 - **Input**: `avenger-vega` converts Vega scenegraphs to this representation
-- **Output**: `avenger-wgpu` renders scene graphs using GPU acceleration
+- [`avenger-png`](../avenger-png/README.md) exports static PNG and RGBA on the CPU in native applications.
+- `avenger-wgpu` renders scene graphs using GPU acceleration.
 - **Dependencies**: Uses `avenger-typst-label` for labels and `avenger-image` for image data

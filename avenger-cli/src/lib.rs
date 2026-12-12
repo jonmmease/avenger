@@ -268,6 +268,9 @@ enum Command {
         /// The pixel density of PNG.
         #[arg(long, default_value_t = 1.0)]
         scale: f32,
+        /// Use WGPU for PNG export. By default, PNG renders on the CPU.
+        #[arg(long)]
+        wgpu: bool,
         /// The color scheme that the stylesheets' `prefers-color-scheme` tests, and its background:
         /// light or dark.
         #[arg(long, default_value = "light")]
@@ -388,6 +391,7 @@ pub fn main() -> ExitCode {
             format,
             size,
             scale,
+            wgpu,
             color_scheme,
             style,
             modes,
@@ -403,6 +407,7 @@ pub fn main() -> ExitCode {
             let options = render::Options {
                 size: parse_size(size.as_deref())?,
                 scale,
+                wgpu,
                 color_scheme: match color_scheme.as_str() {
                     "light" => avenger_style::ColorScheme::Light,
                     "dark" => avenger_style::ColorScheme::Dark,
