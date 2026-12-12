@@ -116,9 +116,9 @@ pub struct FilesReload {
 pub enum Change {
     /// A table that the session lacked.
     Registered,
-    /// A table that a data script registered again, with the rows and the files of the load.
+    /// A table that a module registered again, with the rows and the files of the load.
     Replaced,
-    /// A table that its data script no longer registers.
+    /// A table that its module no longer registers.
     Removed,
 }
 /// Why a chart script fails.

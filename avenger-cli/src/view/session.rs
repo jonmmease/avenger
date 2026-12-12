@@ -1,10 +1,7 @@
-//! The chart of a window, without the window: its project, loaded as `render` loads it, its runs,
-//! and what each change of the project's files does to it. A change of the chart's own text runs
-//! it again, and a change of a data script whose statement the window shows loads the script
-//! again first. A change of a data script or a module loads it again, and runs the chart again when
-//! a table that it reads changed or it imports a module. A change of a data file loads the data
-//! scripts that read it, and runs the chart again on the same terms. A change of a stylesheet
-//! restyles the chart without running it, and a change of the manifest opens the project again.
+//! The chart, its loaded project and its response to file changes.
+//! Edits to the chart rerun it. Changes to modules and data files reload
+//! affected dependencies. Stylesheet edits restyle the last result without
+//! running SQL. Manifest changes reopen the project.
 //! A change of another chart does nothing.
 //!
 //! A window follows its brushes and its widgets through the live graph of its chart, as a page
@@ -136,7 +133,7 @@ pub struct Session {
     /// run takes the values of the variables that the widgets of its script set, and no others.
     variables: BTreeMap<String, ScalarValue>,
     /// The live graph of the chart of the last run, with the schema of the chart's query, of a
-    /// result without rows, or `None` for a table without charts, for a data script's step, for
+    /// result without rows, or `None` for a table without charts, for
     /// a column, and after a run that failed.
     live: Option<(Live, SchemaRef)>,
     /// Whether the target names a file alone, whose every unit the window shows.
@@ -916,7 +913,7 @@ impl Session {
                                     target.analysis.apply(&state);
                                     changes.extend(tables);
                                 }
-                                // A new data script, which the loader lacks, changes the
+                                // A new module, which the loader lacks, changes the
                                 // project's files.
                                 Err(_) => return self.reopen().await,
                             }

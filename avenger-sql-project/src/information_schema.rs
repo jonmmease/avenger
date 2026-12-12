@@ -1,8 +1,5 @@
-//! The tables of `INFORMATION_SCHEMA`, in the shape of BigQuery's views of the same names, with
-//! four tables of avenger's own for modules and constants: the schemas, the tables, and the
-//! views of a project's data scripts, and the modules of the project with their public functions
-//! and constants. `avenger query` gives them to a query of its command line, and no other script
-//! sees them.
+//! `INFORMATION_SCHEMA` exposes public module definitions to command-line
+//! queries. Chart scripts do not have access to these tables.
 //!
 //! Each table keeps the columns of BigQuery's view that avenger has a fact for, in BigQuery's
 //! order, with flags as the strings `YES` and `NO`, types as the text of their GoogleSQL names,
@@ -341,7 +338,7 @@ impl Rows {
         self.catalog.as_str().into()
     }
 
-    /// Adds the rows of `definition`, a definition of the data script at `path` whose statement
+    /// Adds the rows of `definition`, a definition of the module at `path` whose statement
     /// is `statement`.
     fn definition(
         &mut self,
@@ -586,7 +583,7 @@ impl Rows {
     }
 
     /// The tables of the rows, with a row of `SCHEMATA` without a `ddl` for each schema that
-    /// holds a table and that no data script creates.
+    /// holds a table and that no module creates.
     fn finish(mut self) -> InformationSchema {
         let created: Vec<String> = (self.schemata.rows.iter())
             .filter_map(|row| match &row[1] {

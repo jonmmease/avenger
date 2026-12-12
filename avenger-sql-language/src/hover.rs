@@ -29,7 +29,7 @@ pub(crate) const STRINGS: usize = 3;
 
 impl Document {
     /// Markdown on what is at `offset`: a name that the analysis resolved, a string that a
-    /// parameter takes as one value of a set, or in a data script, an option, a schema, or a
+    /// parameter takes as one value of a set, or in a module, an option, a schema, or a
     /// name that a statement defines.
     pub fn hover(&self, offset: Offset) -> Option<Hover> {
         let offset = self.clamp(offset);

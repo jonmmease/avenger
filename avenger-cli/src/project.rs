@@ -13,7 +13,7 @@ pub(crate) struct Opened {
     pub state: LoadState,
 }
 
-/// The analysis of `files` and their loader, with the data scripts loaded and the analysis in
+/// The analysis of `files` and their loader, with the modules loaded and the analysis in
 /// step with the load.
 pub(crate) async fn load_files(
     files: &ProjectFiles,

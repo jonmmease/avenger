@@ -77,8 +77,7 @@ impl Statement {
     /// The text of a chart script whose last query gives the rows of the statement of the
     /// script `text`: the whole text for its value, the text through the statement for another
     /// query, which becomes the text's last, the text through the statement and a query of its
-    /// table for a chart's table, and a query of a data script's table in the project's
-    /// session. A step of a data script runs through its loader, so its text is the script's.
+    /// table for a chart's table.
     /// A target runs a query as a part of its script, and its table and the stages of a
     /// debugger from this text.
     pub(crate) fn text(&self, text: &str) -> String {
@@ -173,14 +172,7 @@ fn table(stmt: &ast::Stmt) -> Option<(String, String, bool)> {
     Some((written, name, temporary))
 }
 
-/// The statement of the script `text`, of the kind `script`, at its line `line`, from 1: the
-/// top-level statement whose first token and last token are on the line or around it, the first
-/// of two that start on it. The errors name lines of the file, which has `before` lines before
-/// the text, as a cell's document does.
-///
-/// A data script's statement shows its table as the statement leaves it: as the project's session
-/// holds it, or for a temporary table or a table that a later statement makes again, as a step
-/// that builds it again.
+/// The chart statement whose first token starts at byte `start`.
 pub(crate) fn at_start(text: &str, start: usize) -> Result<Statement, String> {
     let entries = statements(text, Script::Chart);
     let at = entries
@@ -190,6 +182,8 @@ pub(crate) fn at_start(text: &str, start: usize) -> Result<Statement, String> {
     describe(&entries, at, 0, Script::Chart)
 }
 
+/// The statement at a one-based line of a script or cell. If an import
+/// shares the line with a query, the query takes precedence.
 pub(crate) fn at_line(
     text: &str,
     line: usize,

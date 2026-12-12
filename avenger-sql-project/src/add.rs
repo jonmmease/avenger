@@ -19,7 +19,7 @@ use avenger_sql_syntax::{ast, ast::AstNode, Role, SyntaxKind};
 
 use crate::project::ProjectFiles;
 
-/// The data script that takes the statements of a project without one.
+/// The default module path for new data definitions.
 pub const NEW_SCRIPT: &str = "modules/data.av.sql";
 
 /// A data file by its name: the name before its extensions, its extensions, and the format and

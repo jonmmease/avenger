@@ -1,4 +1,4 @@
-//! The loader's thread: a `Loader` for each project, which loads the data scripts in DataFusion.
+//! The loader's thread: a `Loader` for each project, which loads the modules in DataFusion.
 //! Its futures are not `Send`, so they run here, on a runtime of one thread, apart from the
 //! server's main loop, which never waits for a load. Each request names its project by the id
 //! that the server gave it when it opened, and comes back as a [`Loaded`] with the state of the
@@ -13,7 +13,7 @@ use datafusion::prelude::SessionContext;
 
 /// A request to the loader's thread.
 pub enum Load {
-    /// Load the data scripts of the project `files` in a new session.
+    /// Load the modules of the project `files` in a new session.
     Project {
         project: u64,
         files: Box<ProjectFiles>,
@@ -25,13 +25,13 @@ pub enum Load {
         path: String,
         text: String,
     },
-    /// Load the data script or the module at `path` again with `text`.
+    /// Reload the module at `path` with `text`.
     Script {
         project: u64,
         path: String,
         text: String,
     },
-    /// Load the data scripts that read the files or the directories at `paths` again.
+    /// Load the modules that read the files or the directories at `paths` again.
     Files {
         project: u64,
         paths: Vec<String>,

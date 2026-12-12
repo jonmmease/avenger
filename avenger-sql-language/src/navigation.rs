@@ -246,26 +246,21 @@ pub(crate) struct TableName {
     pub(crate) names: Vec<String>,
     /// The range of the path of the name.
     pub(crate) range: TextRange,
-    /// The index in the definitions of the script, a data script's or a chart script's own tables
-    /// of files, of the definition that creates the table, of a table of this script. `None` for
-    /// a table of the catalog.
+    /// The index of the local definition, or `None` for a catalog table.
     pub(crate) own: Option<usize>,
 }
 
 /// Which table the names of [`Document::table_names`] name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TableOwner {
-    /// A table that this script defines: a data script's, `TEMP` or not, or a chart script's own
-    /// table of files, which is `TEMP`.
+    /// A table defined in this document.
     Own { temp: bool },
     /// A table of the catalog.
     Catalog,
 }
 
 impl Document {
-    /// The table that the name at `offset` names: the name of a statement that defines or loads a
-    /// table, of a data script or of a chart script's own tables of files, or a read of a table,
-    /// which the analysis resolved or not.
+    /// The table defined or read at `offset`, including unresolved reads.
     pub(crate) fn table_at(&self, offset: Offset) -> Option<TableName> {
         let root = self.root();
         let offset = self.clamp(offset);

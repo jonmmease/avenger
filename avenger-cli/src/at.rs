@@ -1,6 +1,6 @@
 //! A position of a file, `PATH:LINE:COLUMN`, as the commands of positions take it: `docs --at`,
 //! `complete`, and `signature`. Lines and columns start at 1, and a column counts characters, as
-//! the diagnostics print them. A script, a data script, or a module of a project is a file of its
+//! the diagnostics print them. A script or module of a project is a file of its
 //! project's analysis, a position of a Quarto document is in the `{avenger-sql}` cell that holds
 //! it.
 

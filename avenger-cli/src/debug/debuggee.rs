@@ -68,7 +68,7 @@ async fn stops_of(target: &Target, name: &str) -> Result<Script, String> {
 
 impl Debuggee {
     /// Loads the project of `target`, as `view` takes it: a chart script, a cell `doc.av.qmd#NAME`,
-    /// or the statement at a line of either, `FILE:LINE`, of a chart script or a data script.
+    /// or the statement at a line of either, `FILE:LINE`, of a chart script or cell.
     pub(crate) async fn open(target: &str) -> Result<Debuggee, String> {
         let (session, _) = Session::open_single(target).await?;
         let (text, part, stops) = stops_of(session.target(), target).await?;

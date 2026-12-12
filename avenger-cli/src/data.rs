@@ -3,9 +3,7 @@
 //! `schema` reads `COLUMNS`, of the tables that it names, or of every table. Each prints the
 //! `avenger query` command of its query to standard error, then its rows, so a reader can copy
 //! the command and change the query, and with `--json`, adds the text of the query to the
-//! object as `query`. The data scripts load as `check` loads them, and the errors of a data
-//! script that did not load go to standard error, or with `--json`, to the object's
-//! `diagnostics`.
+//! object as `query`. Both commands read the public definitions in modules.
 
 use std::path::Path;
 
@@ -112,8 +110,7 @@ pub async fn schema(
     run(opened, text, options, output).await
 }
 
-/// Runs the query of the text `text` in the project `opened`, after the `avenger query` command
-/// of it, with the errors of the data scripts that did not load, which fail the command.
+/// Prints the equivalent `avenger query` command or includes the SQL in the JSON response.
 async fn run(
     opened: Opened,
     text: String,

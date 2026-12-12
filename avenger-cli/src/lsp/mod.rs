@@ -4,10 +4,10 @@
 //!
 //! The server keeps every project that holds an open file live: the language analysis of every
 //! script and module of the project, with the text of an open file in place of the text on disk,
-//! on the main loop, and the loader of its data scripts on a thread of its own, whose loads come
+//! on the main loop, and the loader of its modules on a thread of its own, whose loads come
 //! back to the main loop. An edit analyzes the file and the files that it reaches, and the server
-//! publishes the diagnostics of those files alone. A saved data script or module, and a changed
-//! data file, load again.
+//! publishes the diagnostics of those files alone. Saving a module or changing a data file
+//! triggers a reload.
 //!
 //! Each cell of a document of a project is a chart script of the project's analysis, and the
 //! server answers for positions inside cells and nothing else, so other servers of a document

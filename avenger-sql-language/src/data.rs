@@ -1,5 +1,4 @@
-//! The requests on the statements of data scripts: the options of files and of tables, with their
-//! values, the URIs of files, and the tables, views, and schemas that a script defines.
+//! Editor support for file paths, options and relation definitions in scripts and modules.
 
 use avenger_sql::{
     catalog::same_path,
@@ -48,8 +47,7 @@ pub(crate) fn reads_statement(role: Role, stmt: &SyntaxNode) -> bool {
     )
 }
 
-/// A list of the options of a statement of a data script: an `OPTIONS (...)` or a `FROM FILES
-/// (...)`.
+/// The entries in `OPTIONS (...)` or `FROM FILES (...)`.
 pub(crate) struct OptionList {
     node: SyntaxNode,
     /// The places of the options that the list takes.
@@ -115,7 +113,7 @@ impl OptionList {
         self.node.children().filter_map(ast::OptionEntry::cast)
     }
 
-    /// The format that the list's `format` sets, when it is one that a data script reads.
+    /// The format that the list's `format` sets, if supported.
     fn format(&self) -> Option<Format> {
         option_format(&self.node).map(|(format, _)| format)
     }
@@ -166,7 +164,7 @@ fn entry_name(entry: &ast::OptionEntry) -> Option<String> {
 }
 
 /// The value of an option of a statement that the analysis of a text of `role` reads that
-/// follows `token`: the option, or `None` for an option that a data script doesn't take, when
+/// follows `token`: the option, or `None` for an unsupported option, when
 /// `token` is the `=` of its entry, or the `[` or a `,` of the array of its value, where an
 /// option takes no other values.
 pub(crate) fn value_after(token: &SyntaxToken, role: Role) -> Option<Option<&'static FileOption>> {
@@ -183,7 +181,7 @@ pub(crate) fn value_after(token: &SyntaxToken, role: Role) -> Option<Option<&'st
     Some(option.filter(|_| token.kind() == SyntaxKind::EQ))
 }
 
-/// What a string literal of the options of a data script's statement is.
+/// The role of a string literal in a statement option.
 pub(crate) enum FileString {
     /// The value of an option, such as `format`.
     Value(&'static FileOption),
@@ -280,7 +278,7 @@ pub(crate) fn paths(
 }
 
 /// The hover of the option named `name`: its type, its meaning, the formats that it applies to,
-/// and the values that this build reads, or, for an option of BigQuery that a data script
+/// and the values that this build reads, or, for a BigQuery option that Avenger
 /// rejects, the reason.
 pub(crate) fn option_hover(name: &str) -> Option<String> {
     if let Some(option) = file_option(name) {
@@ -350,9 +348,7 @@ pub(crate) fn option_hover(name: &str) -> Option<String> {
 }
 
 impl Document {
-    /// The hover of the name of a data script at `offset` that the tree tells: an option of a
-    /// statement's `OPTIONS` or `FROM FILES`, or the path that a statement defines, as a table, a
-    /// view, or a schema, and in a table's path, its schema.
+    /// Hover text for an option, table, view or schema at `offset`.
     pub(crate) fn data_hover(
         &self,
         root: &SyntaxNode,
@@ -454,10 +450,7 @@ impl Document {
         Some(markdown)
     }
 
-    /// The definition of this script that a read of the table `names` at `offset` reads: the
-    /// last definition of the table that ends before the read, by its index in the definitions
-    /// of a data script or of a chart script's own tables of files. `None` for a read of a
-    /// table of the catalog, and in a module.
+    /// Index of the last local table definition before this read.
     pub(crate) fn own_table(&self, names: &[String], offset: Offset) -> Option<usize> {
         (self.definitions().iter()).rposition(|definition| {
             definition.range.end() <= offset

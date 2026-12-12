@@ -436,7 +436,7 @@ impl Target {
     }
 
     /// The units of the target's file, in order: the cells of its document that have values,
-    /// or the queries of its chart script. A data script has none.
+    /// or the queries of its chart script.
     pub(crate) fn units(&self) -> Vec<Unit> {
         let Some(document) = &self.document else {
             let queries = crate::statement::queries(self.source());
@@ -551,9 +551,7 @@ impl Target {
         Failure::Reports(failure_reports(&error, &self.on_disk(&place)))
     }
 
-    /// The offset in the file on disk of the offset `offset` of the target's text: the same for
-    /// a script, in its document for a cell, and the start of the statement for a data script's
-    /// statement, whose query the file doesn't hold.
+    /// Maps an offset in a script or a cell back to the source file.
     fn to_file(&self, offset: usize) -> usize {
         match (&self.document, &self.statement) {
             (Some(document), _) => document.script.to_document(offset),
@@ -662,9 +660,7 @@ pub(crate) struct Aimed {
     statement: Option<Statement>,
 }
 
-/// The rows of a target, planned and unrun: the query of a chart script, which collects through
-/// the project's store of results, or the frame of a step of a data script, which builds its
-/// tables again on each run, so it collects directly.
+/// A target query that the host can inspect before collecting its rows.
 #[derive(Clone, Debug)]
 pub(crate) enum Planned {
     Query(Box<ChartQuery>),
@@ -882,10 +878,8 @@ fn split_name(chart: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// A project loaded for the targets that run in it: its files, its analysis, its loader, and its
-/// stylesheet. It loads once, and each
-/// of its targets takes it and gives it back, so a run of several targets loads its data scripts
-/// once.
+/// A batch reuses the loaded modules across targets. Each script selects
+/// its own stylesheets before rendering.
 pub(crate) struct Project {
     pub(crate) loader: Loader,
     pub(crate) analysis: Analysis,

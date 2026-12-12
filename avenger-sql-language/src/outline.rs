@@ -27,12 +27,11 @@ pub struct Symbol {
 pub enum SymbolKind {
     /// A variable of a `DECLARE`.
     Variable,
-    /// A table: a temporary table of a chart script, or a table of a data script, which an
-    /// external table, a `LOAD DATA`, or a `CREATE TABLE ... AS` defines.
+    /// A table defined in a script or module.
     Table,
-    /// A view of a data script.
+    /// A view defined in a script or module.
     View,
-    /// A schema of a data script.
+    /// A schema of a module.
     Schema,
     /// A temporary function.
     Function,
@@ -58,12 +57,8 @@ pub struct FoldingRange {
 const QUERY_NAME: usize = 60;
 
 impl Document {
-    /// The outline of the script: its variables, temporary tables and functions, imports, and
-    /// queries, and under a query, its pipe operators, and under a pipe `WITH`, its names. In a
-    /// data script, the tables, views, and schemas that its statements define, each with its
-    /// statement, as `TEMP EXTERNAL TABLE` or `LOAD DATA INTO`, and under a view or a table of a
-    /// query, the query's pipe operators. A chart script's own tables of files are tables of the
-    /// outline too, before its query.
+    /// Lists the declarations, imports and queries in source order.
+    /// Query symbols include their pipe operators and pipe `WITH` names.
     pub fn symbols(&self) -> Vec<Symbol> {
         let mut symbols = Vec::new();
         for stmt in self.root().children().filter_map(ast::Stmt::cast) {

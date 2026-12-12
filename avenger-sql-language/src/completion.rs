@@ -36,7 +36,7 @@ use crate::{
 pub struct Completions {
     /// The text that an item replaces when an editor inserts it at the cursor: the part of the
     /// name before the cursor, without the opening backtick of a quoted name, or the string
-    /// literal that holds the cursor, or in a URI of a data script, the text inside its quotes
+    /// literal that holds the cursor, or in a file URI, the text inside its quotes
     /// before the cursor.
     pub range: TextRange,
     /// The text that an item replaces when an editor replaces the whole name at the cursor: the
@@ -91,7 +91,7 @@ pub enum CompletionKind {
     Type,
     /// A named window of a `WINDOW` clause.
     Window,
-    /// An option of a statement of a data script, as `format = ` in `OPTIONS (...)`.
+    /// A statement option, such as `format = ` in `OPTIONS (...)`.
     Option,
     /// A file of the project, in a URI.
     File,
@@ -212,7 +212,7 @@ impl Document {
         let mut items = Items(Vec::new(), HashSet::new());
 
         // In a string literal, the values of the set that its parameter takes, if any, and in
-        // the options of a statement of files or of a data script's statement, the values of the
+        // the options of a statement of files or of a module's statement, the values of the
         // option or the paths of a URI.
         if let Some(string) = (root.token_at_offset(offset).left_biased()).filter(|token| {
             token.kind() == SyntaxKind::STRING && token.text_range().start() < offset
@@ -298,7 +298,7 @@ impl Document {
             }
         }
 
-        // In the options of a statement of files or of a data script's statement, the names of
+        // In the options of a statement of files or of a module's statement, the names of
         // the options that it takes, and in the value of an option, the values that the option
         // takes, if any.
         if let Some(before) = before.as_ref() {
@@ -1783,7 +1783,7 @@ fn escape_string(path: &str, quote: char) -> String {
     text
 }
 
-/// The values that `option` of a data script's statement takes, as string literals, and `TRUE`
+/// The values that `option` accepts, as string literals, and `TRUE`
 /// and `FALSE` for a `BOOL` outside of a string, `in_string`.
 fn push_option_values(option: &FileOption, in_string: bool, items: &mut Items) {
     for value in data::values(option) {
@@ -1882,7 +1882,7 @@ fn temporary_functions(
         .collect()
 }
 
-/// The `CREATE TEMP COMPONENT` and `CREATE TEMP TOOL` statements of the script before `start`.
+/// The `CREATE COMPONENT` and `CREATE TOOL` statements of the script before `start`.
 fn temporary_components(
     text: &str,
     root: &SyntaxNode,

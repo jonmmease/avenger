@@ -1,5 +1,5 @@
 //! `avenger query`: the rows of a query in a project's session, as a chart script of the project
-//! runs, with the tables of its data scripts and its modules. The query is SQL on the command
+//! runs, with access to its modules. The query is SQL on the command
 //! line, or with `-f`, a project target as `render` takes it. The result collects before
 //! anything prints, so a query that fails writes no rows,
 //! and its errors print as `check` prints them.

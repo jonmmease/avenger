@@ -615,7 +615,7 @@ impl eframe::App for Window {
         }
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.opening {
-                // A project's data scripts can take a while to load.
+                // A project's modules can take a while to load.
                 ui.centered_and_justified(|ui| {
                     ui.horizontal(|ui| {
                         ui.spinner();
