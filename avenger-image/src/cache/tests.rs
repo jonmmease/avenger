@@ -510,29 +510,45 @@ fn browser_image_paths_are_local_to_the_view() {
     let a = Some("https://example.org/report/a/");
     let b = Some("https://example.org/report/b/");
     let path = "logos/café #1%?.png";
-    assert_eq!(browser_source(None, path), path);
+    assert_eq!(browser_source(None, path).unwrap(), path);
     assert_eq!(
-        browser_source(a, path),
+        browser_source(a, path).unwrap(),
         "https://example.org/report/a/logos/caf%C3%A9%20%231%25%3F.png"
     );
     assert_eq!(
-        browser_source(b, path),
+        browser_source(b, path).unwrap(),
         "https://example.org/report/b/logos/caf%C3%A9%20%231%25%3F.png"
     );
     assert_eq!(
-        browser_source(a, r"late\b.svg"),
+        browser_source(a, r"./other/../late\b.svg").unwrap(),
         "https://example.org/report/a/late/b.svg"
     );
     for url in [
         "data:image/png;base64,aA==",
         "https://tiles.example/7/1/2.png?key=x",
         "http://example.org/a.jpg#b",
-        "blob:https://example.org/1",
-        "//cdn.example/1",
-        "/logo.png",
     ] {
-        assert_eq!(browser_source(a, url), url);
+        assert_eq!(browser_source(a, url).unwrap(), url);
     }
+    for path in [
+        "/logo.png",
+        "//host/logo.png",
+        r"C:\logo.png",
+        "file:///logo.png",
+        "../logo.png",
+        r"logos\..\..\logo.png",
+        ".hidden/a.png",
+        "_avenger/a.svg",
+        "cache_files/a.jpg",
+        "logo.txt",
+    ] {
+        assert!(browser_source(a, path).is_err(), "{path}");
+        assert_eq!(browser_source(None, path).unwrap(), path);
+    }
+    assert_eq!(
+        browser_source(a, "%2e%2e/logo.PNG").unwrap(),
+        "https://example.org/report/a/%252e%252e/logo.PNG"
+    );
 }
 
 #[test]

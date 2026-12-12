@@ -25,6 +25,51 @@ pub use fetcher::{default_image_fetcher, FetchResponse, ImageFetcher, Validators
 pub use resolver::{ImageLease, ImageResolver, ImageState};
 use serde::{Deserialize, Serialize};
 
+/// HTTP(S) and inline images bypass a project's image directory.
+pub fn is_image_url(value: &str) -> bool {
+    value.split_once(':').is_some_and(|(scheme, _)| {
+        ["data", "http", "https"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s))
+    })
+}
+
+/// Resolve a literal filename within a project's image root. Native loads,
+/// publication and browser requests all use the same relative path.
+pub fn project_image_path(value: &str) -> Result<String, AvengerImageError> {
+    let invalid = || {
+        AvengerImageError::Fetcher(
+            "use a relative PNG, JPG, JPEG or SVG path inside the project's image root".into(),
+        )
+    };
+    if value.starts_with(['/', '\\']) || value.contains([':', '\0']) {
+        return Err(invalid());
+    }
+    let mut parts = Vec::new();
+    for part in value.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                parts.pop().ok_or_else(invalid)?;
+            }
+            // Never expose hidden files or generated Quarto resources.
+            "_avenger" | "_output" | "_site" | "_book" | "_extensions" | "_quarto" => {
+                return Err(invalid())
+            }
+            _ if part.starts_with('.') || part.ends_with("_files") => return Err(invalid()),
+            _ => parts.push(part),
+        }
+    }
+    let (_, ext) = value.rsplit_once('.').ok_or_else(invalid)?;
+    if !["png", "jpg", "jpeg", "svg"]
+        .iter()
+        .any(|s| ext.eq_ignore_ascii_case(s))
+    {
+        return Err(invalid());
+    }
+    Ok(parts.join("/"))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub struct RgbaImage {
     pub width: u32,

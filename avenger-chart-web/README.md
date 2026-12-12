@@ -92,7 +92,7 @@ view.free();
 
 Pass `{ imageBaseUrl: "../assets/photos/" }` to `ChartView.create(canvas, bytes, options)` or include `imageBaseUrl` in the options to `start`. An individual element can override the page setting with `<avenger-chart image-base-url="other/photos/">`. Each view resolves its directory against the document base URI when created. A final slash is optional. The directory applies to later charts installed in the same view, including changes from a graph.
 
-With a base, `logos/a #1%.png` names a file under that directory. Use literal filenames in the chart. The cache encodes each segment for the request. Absolute URLs, inline `data:` images, site-root paths and HTTP tile URLs keep their usual meaning. Without a base the browser resolves requests as usual. Serve the files at URLs the page can fetch. A disk path on the author's machine gives a browser no access to that file.
+With a base, `logos/a #1%.png` names a file under that directory. Use literal filenames in the chart. The cache encodes each segment for the request. With a base, local paths must stay inside the image directory and name PNG, JPG, JPEG or SVG files. Absolute paths and `file:` URLs are invalid. HTTP(S) URLs, including tile requests, and inline `data:` images keep their usual meaning. Without a base the browser resolves requests as usual. Serve the files at URLs the page can fetch. A disk path on the author's machine gives a browser no access to that file.
 
 ## Styles
 

@@ -70,8 +70,9 @@ and its disk cache.
 On WebAssembly a host can set `ImageCacheOptions::image_base_url` to an
 absolute directory URL ending in `/`. Each cache keeps its own base for
 its lifetime. Requests, prefetches and leases use the original name.
-Only the browser fetch resolves relative file names and escapes characters
-such as `#` and `%`. With no base, the browser receives the original URL.
+The browser resolves project image paths under that base, escaping characters
+such as `#` and `%`. The same `project_image_path` function checks local names
+for native readers and the browser. HTTP(S) and `data:` URLs bypass the base. With no base, the browser receives the original URL.
 
 ## Fetchers
 

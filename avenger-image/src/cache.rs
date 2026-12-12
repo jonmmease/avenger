@@ -1047,7 +1047,10 @@ impl Shared {
                 // Keep the original key for requests, leases and completion. The
                 // directory is fixed for this cache, including later graph updates.
                 let source = browser_source(shared.options.image_base_url.as_deref(), &url);
-                let result = crate::browser::fetch_image(&source).await.map(Arc::new);
+                let result = match source {
+                    Ok(source) => crate::browser::fetch_image(&source).await.map(Arc::new),
+                    Err(error) => Err(Failure::lasting(error)),
+                };
                 shared.finish(url, class, result, false);
                 shared.pump();
             });
@@ -1091,30 +1094,26 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A relative image value names a file, so URL delimiters in each name are
-/// literal. Leave URLs (including tile requests) and the default page behavior alone.
+/// A configured base identifies a project image directory. Without one the
+/// host uses ordinary browser URL resolution.
 #[cfg(any(target_arch = "wasm32", test))]
-fn browser_source<'a>(base: Option<&str>, path: &'a str) -> std::borrow::Cow<'a, str> {
+fn browser_source<'a>(
+    base: Option<&str>,
+    path: &'a str,
+) -> Result<std::borrow::Cow<'a, str>, crate::error::AvengerImageError> {
     use std::borrow::Cow;
-    let Some(base) = base else {
-        return Cow::Borrowed(path);
+    let Some(base) = base.filter(|_| !crate::is_image_url(path)) else {
+        return Ok(Cow::Borrowed(path));
     };
-    let scheme = path.split_once(':').is_some_and(|(s, _)| {
-        s.starts_with(|c: char| c.is_ascii_alphabetic())
-            && s.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
-    });
-    if scheme || path.starts_with('/') {
-        return Cow::Borrowed(path);
-    }
+    let path = crate::project_image_path(path)?;
     let mut url = base.to_owned();
-    for (index, name) in path.split(['/', '\\']).enumerate() {
+    for (index, name) in path.split('/').enumerate() {
         if index > 0 {
             url.push('/');
         }
         url.push_str(&urlencoding::encode(name));
     }
-    Cow::Owned(url)
+    Ok(Cow::Owned(url))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
