@@ -418,6 +418,43 @@ fn a_result_without_charts_renders_as_a_table_of_text_lines() {
 }
 
 #[test]
+fn broken_imports_do_not_hide_other_diagnostics_or_stop_the_batch() {
+    let (_directory, root) = project();
+    std::fs::write(root.join("styles/broken.css"), "mark { fill: ; }\n").unwrap();
+    std::fs::write(root.join("charts/a.av.sql"),
+        "IMPORT STYLESHEET 'missing.css'; IMPORT STYLESHEET 'broken.css'; IMPORT STYLESHEET 'broken.css'; FROM one_row").unwrap();
+    std::fs::write(root.join("charts/b.av.sql"), "FROM one_row |> SELECT nope").unwrap();
+    let (status, stdout, stderr) = avenger(&root, &["check", "--json"]);
+    assert_eq!(status, 1, "{stderr}");
+    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let diagnostics = value["diagnostics"].as_array().unwrap();
+    for (path, message) in [
+        ("charts/a.av.sql", "missing.css"),
+        ("charts/b.av.sql", "nope"),
+        ("styles/broken.css", ""),
+    ] {
+        let hits: Vec<_> = diagnostics
+            .iter()
+            .filter(|d| d["path"] == path && d["message"].as_str().unwrap().contains(message))
+            .collect();
+        assert!(!hits.is_empty(), "{stdout}");
+        assert_eq!(
+            hits.iter().filter(|d| **d == hits[0]).count(),
+            1,
+            "{stdout}"
+        );
+        assert!(hits[0]["range"].is_object(), "{stdout}");
+    }
+    let (status, _, stderr) = avenger(&root, &["render", "--all", "-o", "all", "--format", "svg"]);
+    assert_eq!(status, 1, "{stderr}");
+    assert!(
+        root.join("all/charts-by-origin.av.sql.svg").is_file(),
+        "{stderr}"
+    );
+    assert!(!root.join("all/charts-a.av.sql.svg").exists());
+}
+
+#[test]
 fn a_cell_renders_by_its_number_or_its_label_and_all_renders_each_chart() {
     let (_directory, root) = project();
     for cell in [

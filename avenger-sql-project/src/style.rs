@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use avenger_sql_syntax::TextRange;
 use avenger_style::{
     resolve_import, Diagnostic, Loaded, ParseOptions, Sheet, SourceId, Stylesheet,
 };
@@ -33,6 +34,31 @@ pub struct ProjectStylesheet {
     pub unreached: Vec<String>,
 }
 
+/// A cascade with its SQL source locations, retained only while checking it.
+pub struct CheckedStyles {
+    pub stylesheet: ProjectStylesheet,
+    /// Errors on the SQL string literal, distinct from errors in a CSS file.
+    pub import_errors: Vec<(TextRange, String)>,
+    /// One SQL import that reaches each stylesheet, for SQL-only editors.
+    pub origins: BTreeMap<String, TextRange>,
+}
+
+impl CheckedStyles {
+    /// Rendering a script with a partial cascade would silently change its appearance.
+    pub fn for_render(self) -> Result<ProjectStylesheet, ProjectError> {
+        if let Some((_, error)) = self.import_errors.first() {
+            return Err(ProjectError::Style(error.clone()));
+        }
+        if self.stylesheet.script_entry.is_some() {
+            if let Some(d) = self.stylesheet.diagnostics.iter().find(|d| d.is_error()) {
+                let file = self.stylesheet.path(d.span.source).unwrap_or("stylesheet");
+                return Err(ProjectError::Style(format!("{file}: {}", d.message)));
+            }
+        }
+        Ok(self.stylesheet)
+    }
+}
+
 impl ProjectStylesheet {
     /// The path of the file of the source `source`.
     pub fn path(&self, source: SourceId) -> Option<&str> {
@@ -51,7 +77,7 @@ impl ProjectFiles {
     /// and so is an entry stylesheet that the manifest names and the project lacks, an error of
     /// the manifest at its value.
     pub async fn load_stylesheet(&self) -> Result<ProjectStylesheet, ProjectError> {
-        self.load_script_styles("").await
+        Ok(self.check_styles(vec![]).await?.stylesheet)
     }
 
     /// CSS files outside the union of the default and every script's import tree.
@@ -60,22 +86,15 @@ impl ProjectFiles {
         &self,
         analysis: &crate::Analysis,
     ) -> Result<Vec<String>, ProjectError> {
-        let mut unused = self.load_stylesheet().await?.unreached;
         let mut seen = BTreeSet::new();
-        for path in analysis.project().files() {
-            let Some(doc) = analysis.project().document(path) else {
-                continue;
-            };
-            for (url, span) in avenger_sql::analysis::stylesheet_imports(&doc.root()) {
-                if !seen.insert(url) {
-                    continue;
-                }
-                let import = format!("IMPORT STYLESHEET {}", &doc.text()[span]);
-                let sheet = self.load_script_styles(&import).await?;
-                unused.retain(|path| sheet.unreached.binary_search(path).is_ok());
-            }
-        }
-        Ok(unused)
+        let imports = analysis
+            .project()
+            .files()
+            .filter_map(|path| analysis.project().document(path))
+            .flat_map(|doc| avenger_sql::analysis::stylesheet_imports(&doc.root()))
+            .filter(|(url, _)| seen.insert(url.clone()))
+            .collect();
+        Ok(self.check_styles(imports).await?.stylesheet.unreached)
     }
 
     /// Loads only the sheets of this document. The default comes first.
@@ -83,17 +102,24 @@ impl ProjectFiles {
         &self,
         script: &str,
     ) -> Result<ProjectStylesheet, ProjectError> {
+        let imports =
+            avenger_sql::analysis::stylesheet_imports(&avenger_sql_syntax::parse(script).syntax());
+        self.check_styles(imports).await?.for_render()
+    }
+
+    /// Check all imports in document order, retaining repeats in the cascade.
+    /// Invalid imports are reported alongside diagnostics in reachable CSS.
+    pub async fn check_styles(
+        &self,
+        imports: Vec<(String, TextRange)>,
+    ) -> Result<CheckedStyles, ProjectError> {
+        let mut import_errors = vec![];
+        let mut origins = BTreeMap::new();
+        let mut entry_ranges = vec![];
         let sources = self.stylesheets().to_vec();
         let style = &self.manifest().style;
         let default = style.entry();
         let index = sources.iter().position(|path| path == &default);
-        let problem = |message| {
-            ProjectError::Manifest(ManifestError {
-                message,
-                range: None,
-                line: None,
-            })
-        };
         if index.is_none() && style.range.is_some() {
             return Err(ProjectError::Manifest(ManifestError {
                 message: format!("the project has no entry stylesheet '{default}'"),
@@ -101,16 +127,18 @@ impl ProjectFiles {
                 line: style.line,
             }));
         }
-        let imports =
-            avenger_sql::analysis::stylesheet_imports(&avenger_sql_syntax::parse(script).syntax());
         let (entry_path, entry_index, entry_text, script_entry) = if imports.is_empty() {
             let Some(i) = index else {
-                return Ok(ProjectStylesheet {
-                    script_entry: None,
-                    sheet: None,
-                    diagnostics: vec![],
-                    unreached: sources.clone(),
-                    sources,
+                return Ok(CheckedStyles {
+                    import_errors,
+                    origins,
+                    stylesheet: ProjectStylesheet {
+                        script_entry: None,
+                        sheet: None,
+                        diagnostics: vec![],
+                        unreached: sources.clone(),
+                        sources,
+                    },
                 });
             };
             let text = self.source().read_text(&default).await?;
@@ -120,31 +148,42 @@ impl ProjectFiles {
             // and native and page loads use the same cascade.
             let mut paths = Vec::new();
             if index.is_some() {
-                paths.push(default)
+                paths.push((default, None))
             }
             for (url, range) in imports {
-                let error =
-                    |why: &str| problem(format!("IMPORT STYLESHEET '{url}' at {range:?}: {why}"));
-                let relative = avenger_style::stylesheet_path(&url).map_err(|e| error(&e))?;
-                if relative.starts_with("std:") {
-                    paths.push(relative);
-                } else {
-                    let path = crate::path::join_root(&style.root, &relative);
-                    if !sources.contains(&path) {
-                        return Err(error("file missing under the styles root"));
+                let path = avenger_style::stylesheet_path(&url).and_then(|relative| {
+                    if relative.starts_with("std:") {
+                        return Ok(relative);
                     }
-                    paths.push(path);
+                    let path = crate::path::join_root(&style.root, &relative);
+                    if path.chars().any(char::is_control) || !sources.contains(&path) {
+                        return Err("file missing under the styles root".into());
+                    }
+                    Ok(path)
+                });
+                match path {
+                    Ok(path) => {
+                        origins.entry(path.clone()).or_insert(range);
+                        paths.push((path, Some(range)));
+                    }
+                    Err(why) => import_errors.push((
+                        range,
+                        format!("IMPORT STYLESHEET '{url}' at {range:?}: {why}"),
+                    )),
                 }
             }
             let mut css = String::new();
-            for path in paths {
+            for (path, range) in paths {
                 if path.chars().any(char::is_control) {
-                    return Err(problem("Invalid character in stylesheet path".into()));
+                    return Err(ProjectError::Style(
+                        "Invalid character in stylesheet path".into(),
+                    ));
                 }
                 css.push_str(&format!(
                     "@import \"{}\";\n",
                     path.replace('\\', "\\\\").replace('"', "\\\"")
                 ));
+                entry_ranges.push((css.len(), range));
             }
             let mut path = "__avenger_imports.css".to_string();
             while sources.contains(&path) {
@@ -170,6 +209,9 @@ impl ProjectFiles {
                 let Ok(import) = resolve_import(&import.url, &path) else {
                     continue;
                 };
+                if let Some(&range) = origins.get(&path) {
+                    origins.entry(import.clone()).or_insert(range);
+                }
                 if texts.contains_key(&import) || !indices.contains_key(import.as_str()) {
                     continue;
                 }
@@ -196,7 +238,7 @@ impl ProjectFiles {
                 text,
             })
         };
-        let (sheet, diagnostics) = Sheet::load(
+        let (sheet, mut diagnostics) = Sheet::load(
             &entry_text,
             Some(entry),
             SourceId(entry_index as u32),
@@ -208,19 +250,31 @@ impl ProjectFiles {
             .cloned()
             .collect();
         if script_entry.is_some() {
-            if let Some(diagnostic) = diagnostics
+            // A file may disappear between discovery and reading. Never
+            // expose a span in the synthetic entry point to the caller.
+            for d in diagnostics
                 .iter()
-                .find(|d| d.severity == avenger_style::Severity::Error)
+                .filter(|d| d.span.source.0 as usize == entry_index)
             {
-                return Err(problem(diagnostic.message.clone()));
+                let Some((_, Some(range))) =
+                    entry_ranges.iter().find(|(end, _)| d.span.start < *end)
+                else {
+                    return Err(ProjectError::Style(d.message.clone()));
+                };
+                import_errors.push((*range, d.message.clone()));
             }
+            diagnostics.retain(|d| d.span.source.0 as usize != entry_index);
         }
-        Ok(ProjectStylesheet {
-            script_entry,
-            sheet: Some(sheet),
-            diagnostics,
-            sources,
-            unreached,
+        Ok(CheckedStyles {
+            import_errors,
+            origins,
+            stylesheet: ProjectStylesheet {
+                script_entry,
+                sheet: Some(sheet),
+                diagnostics,
+                sources,
+                unreached,
+            },
         })
     }
 }

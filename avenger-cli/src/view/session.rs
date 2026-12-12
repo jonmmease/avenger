@@ -938,12 +938,18 @@ impl Session {
         }
         let mut outcomes = Vec::new();
         if restyle {
-            let script = target
-                .analysis
-                .project()
-                .document(&target.script)
-                .map_or(target.text.as_str(), |d| d.text());
-            match target.files.load_script_styles(script).await {
+            let styles = match target.analysis.project().document(&target.script) {
+                Some(doc) => {
+                    let imports = avenger_sql::analysis::stylesheet_imports(&doc.root());
+                    target
+                        .files
+                        .check_styles(imports)
+                        .await
+                        .and_then(avenger_sql_project::CheckedStyles::for_render)
+                }
+                None => target.files.load_script_styles(&target.text).await,
+            };
+            match styles {
                 Ok(stylesheet) => {
                     self.target.stylesheet = stylesheet.clone();
                     outcomes.push(Outcome::Restyled(stylesheet));

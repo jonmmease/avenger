@@ -872,24 +872,43 @@ impl Server {
         // The language service can resolve names without I/O. Check transitive
         // CSS imports against the same file source that renders this document.
         if let Some(doc) = project.document(path) {
-            for (_, range) in avenger_sql::analysis::stylesheet_imports(&doc.root()) {
-                if reports.iter().any(|d| d.range == range) {
-                    continue;
-                }
-                let import = format!("IMPORT STYLESHEET {}", &doc.text()[range]);
-                if let Err(error) = self
-                    .runtime
-                    .block_on(state.files.load_script_styles(&import))
-                {
-                    reports.push(Diagnostic {
-                        range,
-                        message: error.to_string(),
-                        help: None,
-                        source: avenger_sql_language::Source::Project,
-                        severity: avenger_sql_language::Severity::Error,
-                        code: None,
-                        fixes: vec![],
-                    });
+            let imports = avenger_sql::analysis::stylesheet_imports(&doc.root());
+            if let Some((_, first)) = imports.first().cloned() {
+                let mut report = |range, message, direct: bool| {
+                    if !reports
+                        .iter()
+                        .any(|d| d.range == range && (direct || d.message == message))
+                    {
+                        reports.push(Diagnostic {
+                            range,
+                            message,
+                            help: None,
+                            source: avenger_sql_language::Source::Project,
+                            severity: avenger_sql_language::Severity::Error,
+                            code: None,
+                            fixes: vec![],
+                        });
+                    }
+                };
+                match self.runtime.block_on(state.files.check_styles(imports)) {
+                    Err(error) => report(first, error.to_string(), true),
+                    Ok(styles) => {
+                        for d in styles
+                            .stylesheet
+                            .diagnostics
+                            .iter()
+                            .filter(|d| d.is_error())
+                        {
+                            if let Some(css) = styles.stylesheet.path(d.span.source) {
+                                if let Some(&range) = styles.origins.get(css) {
+                                    report(range, format!("{css}: {}", d.message), false);
+                                }
+                            }
+                        }
+                        for (range, message) in styles.import_errors {
+                            report(range, message, true);
+                        }
+                    }
                 }
             }
         }

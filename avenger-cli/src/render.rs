@@ -183,13 +183,15 @@ pub async fn run_all(
         let file = out.join(name);
         let chart = root.join(&target).to_string_lossy().into_owned();
         let rendered = match project.aim(&chart) {
-            Ok(aim) => {
-                project.styles_for(&aim.script).await?;
-                let target = aim.target(project);
-                let rendered = render_target(&target, &file, format, options, &renderer).await;
-                project = target.into_project();
-                rendered
-            }
+            Ok(aim) => match project.styles_for(&aim.script).await {
+                Err(error) => Err(Failure::Usage(error)),
+                Ok(()) => {
+                    let target = aim.target(project);
+                    let rendered = render_target(&target, &file, format, options, &renderer).await;
+                    project = target.into_project();
+                    rendered
+                }
+            },
             Err(failure) => Err(failure),
         };
         match rendered {
@@ -919,15 +921,17 @@ impl Project {
     }
 
     async fn styles_for(&mut self, path: &str) -> Result<(), String> {
-        let script = self
+        let imports = self
             .analysis
             .project()
             .document(path)
-            .map_or("", |d| d.text());
+            .map(|doc| avenger_sql::analysis::stylesheet_imports(&doc.root()))
+            .unwrap_or_default();
         self.stylesheet = self
             .files
-            .load_script_styles(script)
+            .check_styles(imports)
             .await
+            .and_then(avenger_sql_project::CheckedStyles::for_render)
             .map_err(|e| format!("{path}: {e}"))?;
         Ok(())
     }

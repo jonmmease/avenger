@@ -65,6 +65,8 @@ pub enum ProjectError {
     NotInProject(std::path::PathBuf),
     #[error(transparent)]
     Manifest(#[from] ManifestError),
+    #[error("{0}")]
+    Style(String),
     #[error(transparent)]
     Source(#[from] SourceError),
     /// The modules whose module paths are those of earlier modules or of the standard library,
