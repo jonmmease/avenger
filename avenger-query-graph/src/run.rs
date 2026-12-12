@@ -155,11 +155,20 @@ pub(crate) async fn table_key(graph: &QueryGraph, inputs: &Inputs) -> Result<Vec
             .filter_map(|id| state.sources.get(id).map(|source| (*id, source.version)))
             .collect()
     };
+    table_key_at(inner, inputs, &versions)
+}
+
+/// Baking already knows the source versions for its initial, local providers.
+pub(crate) fn table_key_at(
+    inner: &GraphInner,
+    inputs: &Inputs,
+    versions: &HashMap<usize, u64>,
+) -> Result<Vec<NodeKey>> {
     inner
         .direct
         .nodes
         .iter()
-        .map(|n| node_key(inner, n, inputs, &versions))
+        .map(|n| node_key(inner, n, inputs, versions))
         .collect()
 }
 

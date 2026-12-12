@@ -70,6 +70,20 @@ async fn a_checked_in_file_follows_its_variable() {
     assert_eq!(chart(&moved[0]), chart(&first[0]));
 }
 
+#[tokio::test]
+async fn older_files_compute_missing_initial_table_rows_on_first_use() {
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let bytes = include_bytes!("baselines/chart_graph/held.graph");
+    let graph = ChartGraph::decode(bytes, &session.state()).unwrap();
+    // The fixture computes (sum(1,2,3,4) + bins) * 2 through two held tables.
+    let moved = BTreeMap::from([("bins".to_string(), ScalarValue::from(8_i64))]);
+    let rows = graph.run(&BTreeMap::new(), &moved, None).await.unwrap();
+    assert_eq!(
+        ScalarValue::try_from_array(rows[0][0].column(0), 0).unwrap(),
+        ScalarValue::from(36_i64)
+    );
+}
+
 #[test]
 fn a_held_table_cannot_claim_a_timer_or_another_tables_name() {
     use avenger_query_graph::proto::ChartGraphFile;

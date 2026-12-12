@@ -5893,7 +5893,7 @@ async fn input_changes_replace_rows_in_statement_order_without_a_timer() {
     assert!(file
         .scheduled
         .iter()
-        .all(|s| s.on_change && s.plan.is_some()));
+        .all(|s| s.on_change && s.plan.is_some() && s.first_ipc.is_some()));
     for graph in three_graphs(&queries).await {
         assert_eq!(graph.next_tick(), None);
         assert!(graph.variable_reads().contains("bins"));
@@ -5966,6 +5966,10 @@ async fn a_baked_table_keeps_its_initial_draw_until_its_own_input_changes() {
         assert_eq!(changed.0, first.0);
         assert_eq!(draw(graph, 8, 4).await, changed);
     }
+    // Re-encoding an interactive graph must describe the original draw.
+    let moved = graphs[1].encode().await.unwrap();
+    let after = avenger_query_graph::proto::ChartGraphFile::from_bytes(&moved.bytes).unwrap();
+    assert_eq!(after.scheduled[0].first_ipc, file.scheduled[0].first_ipc);
 }
 
 #[tokio::test]

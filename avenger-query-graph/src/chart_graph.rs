@@ -118,9 +118,15 @@ fn value_bytes(value: &ScalarValue) -> Result<Vec<u8>> {
     let field = Field::new(VALUE, array.data_type().clone(), true);
     let schema = Arc::new(Schema::new(vec![field]));
     let batch = RecordBatch::try_new(schema.clone(), vec![array])?;
+    batch_bytes(&schema, &[batch])
+}
+
+fn batch_bytes(schema: &Schema, batches: &[RecordBatch]) -> Result<Vec<u8>> {
     let mut ipc = Vec::new();
-    let mut writer = StreamWriter::try_new(&mut ipc, &schema)?;
-    writer.write(&batch)?;
+    let mut writer = StreamWriter::try_new(&mut ipc, schema)?;
+    for batch in batches {
+        writer.write(batch)?;
+    }
     writer.finish()?;
     drop(writer);
     Ok(ipc)
@@ -189,13 +195,7 @@ impl ResultFile {
     /// The file of `kept`, whose batches take the schema `schema` of the columns that it holds.
     fn of(kept: &Kept, schema: SchemaRef) -> Result<Self> {
         let batches = kept.project(&kept.columns, schema.clone())?;
-        let mut ipc = Vec::new();
-        let mut writer = StreamWriter::try_new(&mut ipc, &schema)?;
-        for batch in &batches {
-            writer.write(batch)?;
-        }
-        writer.finish()?;
-        drop(writer);
+        let ipc = batch_bytes(&schema, &batches)?;
         Ok(Self {
             columns: kept.columns.iter().map(|column| *column as u32).collect(),
             ordered: kept.ordered,
@@ -731,11 +731,14 @@ impl Value {
 /// A table of a graph: its name, the rows that the graph holds of
 /// it, the graph of its plan, when it has one, its schedule, the number of the graph's values
 /// that stand before its statement, and the events since the last tick of its statement. A
-/// table without a plan, as in a file whose plan did not travel, has no row.
+/// table without a plan keeps its initial rows.
 #[derive(Clone)]
 struct Table {
     name: String,
     rows: TableRows,
+    // Snapshot at bake time. The mutable provider may have moved by the time
+    // we encode the graph. Some(empty) is a valid initial result.
+    first: Option<Vec<RecordBatch>>,
     graph: Option<QueryGraph>,
     schedule: Schedule,
     values: usize,
@@ -1487,6 +1490,7 @@ impl ChartGraph {
             self.tables.push(Table {
                 name: table.name,
                 rows: table.rows,
+                first: None,
                 graph: Some(graph),
                 schedule: Schedule {
                     statement: table.statement,
@@ -1630,14 +1634,10 @@ impl ChartGraph {
     /// So the baked graph follows the frames that its host pushes, as this graph does, and the
     /// events of this graph's log stay here.
     ///
-    /// A value with a schedule keeps its plan, whatever the plan reads, and its value before
-    /// the first run of its statement, which is its value in the first state: the bake runs no
-    /// statement on a schedule, and the baked graph starts as this graph did. A table with a
-    /// schedule keeps its plan likewise, and has no row in the first state: the baked graph
-    /// holds rows of its own, which the rows of this graph's tables do not join, and each
-    /// chart and each value that reads the rows of a table keeps its plan. A chart or a value
-    /// without a schedule that calls the time or a chance and reads nothing that a run binds
-    /// keeps the rows of the bake.
+    /// Timers do not fire during baking. Timed tables start empty. A table that
+    /// runs on input changes keeps its initial rows and its plan when the plan
+    /// reads a changing input. This preserves the initial sample across unrelated
+    /// edits. Each decoded graph has its own mutable providers.
     pub async fn bake(&self, session: &SessionState) -> Result<ChartGraph> {
         let Source::Live {
             store,
@@ -1831,6 +1831,11 @@ impl ChartGraph {
         let (none, first) = (BTreeMap::new(), BTreeMap::new());
         let mut done = Walked::default();
         let inputs = (self.walk(&none, &first, Pass::First, &mut done)).await?;
+        for table in &mut live_tables {
+            if table.schedule.every == Every::OnChange {
+                table.first = Some(table.rows.rows().await);
+            }
+        }
         let params = &inputs.params;
         let all: Vec<LogicalPlan> = (plans.iter().chain(values).chain(scheduled))
             .cloned()
@@ -2225,6 +2230,11 @@ impl ChartGraph {
         for (table, plan) in self.tables.iter().zip(scheduled_plans) {
             let mut file = ScheduledTableFile {
                 on_change: table.schedule.every == Every::OnChange,
+                first_ipc: table
+                    .first
+                    .as_ref()
+                    .map(|rows| batch_bytes(&table.rows.schema(), rows))
+                    .transpose()?,
                 name: table.name.clone(),
                 schema: schema_bytes(&table.rows.schema())?,
                 plan: None,
@@ -2329,10 +2339,27 @@ impl ChartGraph {
             Some(log) => codec.with_events(log.table()),
             None => codec,
         };
-        // The tables that the graph holds between the ticks of its statements, which are new.
-        let rows = (file.scheduled.iter())
-            .map(|table| TableRows::new(schema_of(&table.schema)?))
-            .collect::<Result<Vec<_>>>()?;
+        // Decode the holders before their consumers so the plans scan the
+        // same providers that the first input keys describe.
+        let mut rows = Vec::with_capacity(file.scheduled.len());
+        for table in &file.scheduled {
+            let schema = schema_of(&table.schema)?;
+            let first = match &table.first_ipc {
+                None => None,
+                Some(_) if !table.on_change => {
+                    return Err(invalid("initial rows on a timer table"))
+                }
+                Some(bytes) => {
+                    let reader = StreamReader::try_new(bytes.as_slice(), None)?;
+                    if reader.schema() != schema {
+                        return Err(invalid("initial rows do not match the table schema"));
+                    }
+                    Some(reader.collect::<Result<Vec<_>, _>>()?)
+                }
+            };
+            let holder = TableRows::with_rows(schema, first.clone().unwrap_or_default())?;
+            rows.push((holder, first));
+        }
         let mut new_events = Vec::with_capacity(file.new_events as usize);
         for _ in 0..file.new_events {
             let Some(log) = &log else {
@@ -2349,9 +2376,11 @@ impl ChartGraph {
             },
             None => Ok(None),
         };
-        let held = (rows.iter().flat_map(|rows| [rows.now(), rows.previous()]))
-            .chain(new_events.iter().map(NewEvents::table))
-            .collect();
+        let held = (rows
+            .iter()
+            .flat_map(|(rows, _)| [rows.now(), rows.previous()]))
+        .chain(new_events.iter().map(NewEvents::table))
+        .collect();
         let codec = codec.with_held(held);
         let context = TaskContext::from(state);
         let mut plans = Vec::new();
@@ -2422,7 +2451,7 @@ impl ChartGraph {
         let mut preceding = 0;
         let mut scheduled = Vec::with_capacity(file.scheduled.len());
         let mut scheduled_plans = Vec::with_capacity(file.scheduled.len());
-        for (table, rows) in file.scheduled.iter().zip(rows) {
+        for (table, (rows, first)) in file.scheduled.iter().zip(rows) {
             if !names.insert(table.name.to_lowercase()) || table.values < preceding {
                 return Err(invalid("duplicate or out-of-order table declaration"));
             }
@@ -2446,6 +2475,7 @@ impl ChartGraph {
             scheduled.push(Table {
                 name: table.name.clone(),
                 rows,
+                first,
                 graph: None,
                 schedule: Schedule {
                     statement: table.statement as usize,
@@ -2520,6 +2550,15 @@ impl ChartGraph {
     /// schedule takes none: its first value is no result of its plan.
     fn seed(&self) -> Result<()> {
         let inputs = self.first_inputs()?;
+        // Only install keys for materializations actually present in the
+        // holders. A first interaction may already change an upstream table.
+        for (index, table) in self.tables.iter().enumerate() {
+            if let (Some(graph), Some(_)) = (&table.graph, &table.first) {
+                let inner = &graph.inner;
+                let key = crate::run::table_key_at(inner, &inputs, &versions(inner))?;
+                self.held().installed.insert(index, key);
+            }
+        }
         if let Some(graph) = &self.graph {
             let inner = &graph.inner;
             let versions = versions(inner);

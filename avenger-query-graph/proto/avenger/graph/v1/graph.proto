@@ -164,7 +164,7 @@ message ScheduledTableFile {
   bytes schema = 2;
   // The plan of the table's query above the tables of the file, as `ChartFile.plan` is, whose
   // rows are the rows of the table after a run of its statement. It is set when the plan
-  // travels. A table without a plan has no row.
+  // travels. A table without a plan keeps its initial rows.
   optional bytes plan = 3;
   // The position of the table's statement among the document's statements on a schedule, as
   // `ScheduleFile.statement` is.
@@ -189,6 +189,9 @@ message ScheduledTableFile {
   optional uint32 enabled = 10;
   // An input change invalidates the rows. The table has no timer.
   bool on_change = 11;
+  // Arrow IPC stream of the rows used to draw the initial charts. Only for
+  // on_change tables. Absent in older files, which recompute on first use.
+  optional bytes first_ipc = 12;
 }
 
 // The schedule of a value.

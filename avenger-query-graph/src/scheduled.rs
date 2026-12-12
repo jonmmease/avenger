@@ -48,8 +48,12 @@ impl fmt::Debug for TableRows {
 impl TableRows {
     /// The rows of a table of the columns `schema`, which has no row.
     pub fn new(schema: SchemaRef) -> Result<Self> {
+        Self::with_rows(schema, Vec::new())
+    }
+
+    pub(crate) fn with_rows(schema: SchemaRef, batches: Vec<RecordBatch>) -> Result<Self> {
         Ok(Self {
-            now: empty(&schema)?,
+            now: Arc::new(MemTable::try_new(schema.clone(), vec![batches])?),
             previous: empty(&schema)?,
             schema,
         })
