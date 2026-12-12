@@ -76,6 +76,7 @@ fn kinds(outcomes: &[Outcome]) -> Vec<&'static str> {
             Outcome::Sections(_) => "sections",
             Outcome::Failed(_) => "failed",
             Outcome::Restyled(_) => "restyled",
+            Outcome::StyleFailed(_) => "style error",
         })
         .collect()
 }
@@ -168,6 +169,26 @@ async fn changing_an_import_alone_restyles_without_running_queries() {
     let chart = root.join(path);
     let sql = std::fs::read_to_string(&chart).unwrap();
     let (mut session, _) = Session::open(chart.to_str().unwrap()).await.unwrap();
+    let imported = format!("IMPORT STYLESHEET 'later.css';\n{sql}");
+    assert_eq!(
+        kinds(&edit(&mut session, &root, path, &imported).await),
+        ["style error"]
+    );
+    assert_eq!(
+        kinds(
+            &edit(
+                &mut session,
+                &root,
+                "styles/later.css",
+                "mark { opacity: 0.5; }"
+            )
+            .await
+        ),
+        ["restyled"]
+    );
+    let sheet = root.join("styles/later.css");
+    std::fs::remove_file(&sheet).unwrap();
+    assert_eq!(kinds(&session.changed(&[sheet]).await), ["style error"]);
     for name in ["std:reset.css", "std:base.css"] {
         let changed = format!(
             "{};\nIMPORT STYLESHEET '{name}';",

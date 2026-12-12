@@ -157,9 +157,14 @@ impl Project {
         self
     }
 
-    /// The project with `paths`, the paths of the files under its data root, as
-    /// [`Project::set_paths`] takes them.
+    /// Resolve stylesheet imports relative to the project's styles root.
     pub fn with_styles(mut self, root: &str, paths: &[String]) -> Self {
+        self.set_styles(root, paths);
+        self
+    }
+
+    /// Refresh stylesheet names without reparsing the SQL or replacing its tables.
+    pub fn set_styles(&mut self, root: &str, paths: &[String]) {
         self.styles = paths
             .iter()
             .filter_map(|p| {
@@ -171,9 +176,9 @@ impl Project {
                 Some((relative.to_string(), p.clone()))
             })
             .collect();
-        self
     }
 
+    /// Set the files under the data root, as [`Project::set_paths`] takes them.
     pub fn with_paths(mut self, paths: Arc<[String]>) -> Self {
         self.set_paths(paths);
         self

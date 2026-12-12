@@ -482,6 +482,12 @@ impl<W: Write> Adapter<W> {
         let mut runs = false;
         for outcome in outcomes {
             match outcome {
+                Outcome::StyleFailed(ref error) => {
+                    self.out.console(error);
+                    if let Some(sink) = &self.sink {
+                        sink.send(Message::Outcome(outcome, Layout::Refit));
+                    }
+                }
                 Outcome::Restyled(stylesheet) => {
                     if let Some(sink) = &self.sink {
                         sink.send(Message::Outcome(

@@ -236,8 +236,9 @@ struct Window {
     surface: Surface,
     cascade: Arc<Cascade>,
     preferences: Preferences,
-    /// The errors of the last run, or of a stylesheet, which the bar shows.
+    /// SQL and stylesheet edits recover independently.
     errors: Vec<String>,
+    style_errors: Vec<String>,
     /// Whether the project has not opened yet.
     opening: bool,
     messages: Receiver<Message>,
@@ -348,6 +349,7 @@ impl Window {
             preferences: surface.preferences(),
             surface,
             errors: Vec::new(),
+            style_errors: Vec::new(),
             opening: true,
             messages,
             closed,
@@ -495,6 +497,10 @@ impl Window {
                 }
             }
             Message::Outcome(Outcome::Failed(errors), _) => self.report(errors),
+            Message::Outcome(Outcome::StyleFailed(error), _) => {
+                eprintln!("{error}");
+                self.style_errors = vec![error];
+            }
             Message::Outcome(Outcome::Restyled(stylesheet), _) => {
                 let errors: Vec<String> = (stylesheet.diagnostics.iter())
                     .map(|diagnostic| match stylesheet.path(diagnostic.span.source) {
@@ -502,9 +508,10 @@ impl Window {
                         None => format!("error: {}", diagnostic.message),
                     })
                     .collect();
-                if !errors.is_empty() {
-                    self.report(errors);
+                for error in &errors {
+                    eprintln!("{error}");
                 }
+                self.style_errors = errors;
                 self.sheet = stylesheet.sheet;
                 self.restyle(state);
             }
@@ -584,13 +591,16 @@ impl eframe::App for Window {
                 });
             });
         });
-        if !self.errors.is_empty() || !self.image_warnings.is_empty() {
+        if !self.errors.is_empty()
+            || !self.style_errors.is_empty()
+            || !self.image_warnings.is_empty()
+        {
             egui::TopBottomPanel::bottom("errors").show(ctx, |ui| {
                 let color = ui.visuals().error_fg_color;
                 egui::ScrollArea::vertical()
                     .max_height(160.0)
                     .show(ui, |ui| {
-                        for error in &self.errors {
+                        for error in self.errors.iter().chain(&self.style_errors) {
                             ui.label(egui::RichText::new(error).monospace().color(color));
                         }
                         for warning in &self.image_warnings {

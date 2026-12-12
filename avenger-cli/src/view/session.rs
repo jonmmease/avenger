@@ -99,6 +99,8 @@ pub enum Outcome {
     Failed(Vec<String>),
     /// The project's stylesheets changed, with their new load.
     Restyled(ProjectStylesheet),
+    /// A stylesheet edit failed. Keep the last good cascade and SQL result.
+    StyleFailed(String),
 }
 
 /// The units of a file as a column: its outline, the headings of a document that lead to its
@@ -863,6 +865,7 @@ impl Session {
             return self.reopen().await;
         }
         let (mut run, mut restyle) = (false, false);
+        let mut relist_styles = false;
         let mut data = Vec::new();
         let mut changes = Vec::new();
         let mut reading = Vec::new();
@@ -884,9 +887,10 @@ impl Session {
                     .document(&self.target.script)
                     .and_then(|doc| style_edit(doc.parse()));
                 restyle |= self.target.stylesheet.script_entry.is_some()
-                    || after
-                        .as_ref()
-                        .is_some_and(|(imports, _)| !imports.is_empty());
+                    || before
+                        .iter()
+                        .chain(&after)
+                        .any(|(imports, _)| !imports.is_empty());
                 let only_styles = self.target.document.is_none()
                     && before.zip(after).is_some_and(
                         |((old_styles, old_sql), (new_styles, new_sql))| {
@@ -917,7 +921,11 @@ impl Session {
                                 Err(_) => return self.reopen().await,
                             }
                         }
-                        Some(Role::Stylesheet) => restyle = true,
+                        Some(Role::Stylesheet) => {
+                            restyle = true;
+                            relist_styles |= self.target.files.stylesheets().contains(&relative)
+                                != path.is_file();
+                        }
                         _ => {}
                     }
                 }
@@ -929,6 +937,20 @@ impl Session {
             if let Some((reload, state)) = self.target.loader.reload_files(&data).await {
                 self.target.analysis.apply(&state);
                 reading.extend(reload.charts);
+            }
+        }
+        if relist_styles {
+            // Reload the listing once per burst. Reopening the session would
+            // needlessly redraw samples and reset the running graph.
+            match ProjectFiles::open(self.target.files.source().clone()).await {
+                Ok(files) => {
+                    self.target
+                        .analysis
+                        .project_mut()
+                        .set_styles(&files.manifest().style.root, files.stylesheets());
+                    self.target.files = files;
+                }
+                Err(error) => return vec![Outcome::StyleFailed(error.to_string())],
             }
         }
         let target = &self.target;
@@ -954,7 +976,7 @@ impl Session {
                     self.target.stylesheet = stylesheet.clone();
                     outcomes.push(Outcome::Restyled(stylesheet));
                 }
-                Err(error) => outcomes.push(Outcome::Failed(vec![error.to_string()])),
+                Err(error) => outcomes.push(Outcome::StyleFailed(error.to_string())),
             }
         }
         if run {
