@@ -12,13 +12,13 @@ use datafusion::{
 };
 use url::Url;
 
-use crate::path::relative;
+use crate::{manifest::MANIFEST, path::relative};
 
 /// The files of a project: an object store and the URL of the project's root in it, such as
 /// `file:///home/me/sales/` for a directory or `memory://sales/` for embedded files.
 ///
 /// A path of a file is relative to the root, with `/` between its names, as
-/// `data/files/sales.csv`, and reads without its `.` names and its empty names. The key of the
+/// `data/sales.csv`, and reads without its `.` names and its empty names. The key of the
 /// file in the store is the path of the root's URL and the file's path, as DataFusion reads it
 /// from the file's URL, so a session in which
 /// [`register`](FileSource::register) puts the store reads the file at the root's URL joined with
@@ -138,8 +138,7 @@ impl FileSource {
         &self.store
     }
 
-    /// The URL of the project's root, which ends with `/`, against which
-    /// `avenger_sql::data::file_table` resolves the URIs of data scripts.
+    /// The URL of the project's root, which ends with `/`.
     pub fn base(&self) -> &Url {
         &self.base
     }
@@ -181,6 +180,8 @@ impl FileSource {
     /// The files under the directory `directory`, and under its directories in turn. The empty
     /// path is the root. A hidden file or directory, whose name starts with `.`, such as `.git`
     /// or `.DS_Store`, is not listed, and the listing does not descend into a hidden directory.
+    /// A directory below the root that holds a manifest is the root of a project of its own,
+    /// whose files are that project's: the listing leaves out the directory and what is under it.
     /// A directory under `directory` that the store fails to list is skipped, with its error,
     /// and a failure to list `directory` itself is the error. In a directory on disk, a
     /// directory whose canonical path the listing already reads, such as a link to a directory
@@ -213,6 +214,11 @@ impl FileSource {
                 }
                 Err(error) => return Err(SourceError::Store(error)),
             };
+            let project =
+                (level.objects.iter()).any(|meta| meta.location.filename() == Some(MANIFEST));
+            if project && prefix != self.root {
+                continue;
+            }
             for directory in level.common_prefixes.into_iter().filter(visible) {
                 let canonical = self.canonical(&directory);
                 if canonical.is_none_or(|canonical| read.insert(canonical)) {

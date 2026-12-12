@@ -18,19 +18,19 @@ const FILES: &[(&str, &str)] = &[
         "avenger.toml",
         "[project]\nname = \"info-test\"\nformat = 1\n",
     ),
-    ("data/files/sales.csv", "region,amount\nnorth,1\nsouth,2\n"),
-    ("data/files/readings/year=2025/a.csv", "value\n1\n"),
-    ("data/files/parts/year=2024/p.csv", "part\nbolt\n"),
+    ("data/sales.csv", "region,amount\nnorth,1\nsouth,2\n"),
+    ("data/readings/year=2025/a.csv", "value\n1\n"),
+    ("data/parts/year=2024/p.csv", "part\nbolt\n"),
     (
         "data/shop.av.sql",
         "CREATE SCHEMA shop OPTIONS (description = 'The shop');
 CREATE EXTERNAL TABLE shop.sales
-OPTIONS (format = 'CSV', uris = ['data/files/sales.csv'], description = 'Monthly \"sales\"');
+OPTIONS (format = 'CSV', uris = ['sales.csv'], description = 'Monthly \"sales\"');
 CREATE VIEW shop.big AS (FROM shop.sales |> WHERE amount > 1);
 CREATE EXTERNAL TABLE readings WITH PARTITION COLUMNS
-OPTIONS (format = 'CSV', uris = ['data/files/readings/'], hive_partition_uri_prefix = 'data/files/readings/');
+OPTIONS (format = 'CSV', uris = ['readings/'], hive_partition_uri_prefix = 'readings/');
 LOAD DATA OVERWRITE parts (part STRING NOT NULL OPTIONS (description = 'The part'))
-FROM FILES (format = 'CSV', uris = ['data/files/parts/'], hive_partition_uri_prefix = 'data/files/parts/', skip_leading_rows = 1)
+FROM FILES (format = 'CSV', uris = ['parts/'], hive_partition_uri_prefix = 'parts/', skip_leading_rows = 1)
 WITH PARTITION COLUMNS (year INT64);
 CREATE TABLE nested AS (
   FROM shop.sales
@@ -39,7 +39,7 @@ CREATE TABLE nested AS (
 CREATE TEMP TABLE hidden AS (FROM shop.sales)",
     ),
     (
-        "modules/util.av.sqlm",
+        "modules/util.av.sql",
         "MODULE util OPTIONS (description = 'Helpers');
 CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles', examples = [('twice(2)', '4')]);
 CREATE PUBLIC FUNCTION add_any(x ANY TYPE, y ANY TYPE) AS (x + y);
@@ -189,14 +189,14 @@ async fn the_tables_hold_the_definitions_of_the_data_scripts() {
         table(&tables, "TABLE_OPTIONS", &[1, 2, 3, 4, 5]).await,
         [
             r#"shop | sales | format | STRING | "CSV""#,
-            r#"shop | sales | uris | ARRAY<STRING> | ["data/files/sales.csv"]"#,
+            r#"shop | sales | uris | ARRAY<STRING> | ["sales.csv"]"#,
             r#"shop | sales | description | STRING | "Monthly \"sales\"""#,
             r#"public | readings | format | STRING | "CSV""#,
-            r#"public | readings | uris | ARRAY<STRING> | ["data/files/readings/"]"#,
-            r#"public | readings | hive_partition_uri_prefix | STRING | "data/files/readings/""#,
+            r#"public | readings | uris | ARRAY<STRING> | ["readings/"]"#,
+            r#"public | readings | hive_partition_uri_prefix | STRING | "readings/""#,
             r#"public | parts | format | STRING | "CSV""#,
-            r#"public | parts | uris | ARRAY<STRING> | ["data/files/parts/"]"#,
-            r#"public | parts | hive_partition_uri_prefix | STRING | "data/files/parts/""#,
+            r#"public | parts | uris | ARRAY<STRING> | ["parts/"]"#,
+            r#"public | parts | hive_partition_uri_prefix | STRING | "parts/""#,
             "public | parts | skip_leading_rows | INT64 | 1",
         ]
     );
@@ -239,7 +239,7 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
     let tables = tables(root.path()).await.tables;
     assert_eq!(
         util(&tables, "MODULES", &[0, 1, 2, 3]).await,
-        ["info-test | util | modules/util.av.sqlm | MODULE util OPTIONS (description = 'Helpers')"]
+        ["info-test | util | modules/util.av.sql | MODULE util OPTIONS (description = 'Helpers')"]
     );
     assert_eq!(
         util(&tables, "MODULE_OPTIONS", &[1, 2, 3, 4]).await,

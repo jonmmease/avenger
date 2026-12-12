@@ -54,27 +54,27 @@ pub const MODULES: &[StandardModule] = &[
     StandardModule {
         path: PRELUDE,
         family: None,
-        text: include_str!("avenger/prelude.sqlm"),
+        text: include_str!("avenger/prelude.av.sql"),
     },
     StandardModule {
         path: &["avenger", "stack"],
         family: Some(Family::Transform),
-        text: include_str!("avenger/stack.sqlm"),
+        text: include_str!("avenger/stack.av.sql"),
     },
     StandardModule {
         path: &["avenger", "distribution"],
         family: Some(Family::Mark),
-        text: include_str!("avenger/distribution.sqlm"),
+        text: include_str!("avenger/distribution.av.sql"),
     },
     StandardModule {
         path: &["avenger", "tools"],
         family: Some(Family::Tool),
-        text: include_str!("avenger/tools.sqlm"),
+        text: include_str!("avenger/tools.av.sql"),
     },
     StandardModule {
         path: &["avenger", "controls"],
         family: Some(Family::Component),
-        text: include_str!("avenger/controls.sqlm"),
+        text: include_str!("avenger/controls.av.sql"),
     },
 ];
 

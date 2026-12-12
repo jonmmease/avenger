@@ -86,8 +86,8 @@ async fn a_changed_path_is_a_file_of_the_project_or_a_data_file() {
     let project = |path: &str| Some(Watched::Project(path.to_string()));
 
     assert_eq!(
-        watched(&root.join("data/files/regions.csv")),
-        data("data/files/regions.csv")
+        watched(&root.join("data/regions.csv")),
+        data("data/regions.csv")
     );
     assert_eq!(
         watched(&root.join("data/regions.av.sql")),
@@ -103,18 +103,47 @@ async fn a_changed_path_is_a_file_of_the_project_or_a_data_file() {
         project("reports/overview.qmd")
     );
     // A removed file, whose directory is still there.
-    assert_eq!(
-        watched(&root.join("data/files/gone.csv")),
-        data("data/files/gone.csv")
-    );
+    assert_eq!(watched(&root.join("data/gone.csv")), data("data/gone.csv"));
     // The manifest, a hidden file or directory, and a file outside the root are neither.
     let neither = [
         root.join("avenger.toml"),
         root.join(".git/index"),
-        root.join("data/files/.regions.csv.swp"),
+        root.join("data/.regions.csv.swp"),
         std::env::temp_dir().join("regions.csv"),
     ];
     for path in neither {
         assert_eq!(watched(&path), None, "{}", path.display());
+    }
+}
+
+#[tokio::test]
+async fn a_changed_file_of_a_project_inside_the_project_is_not_the_project_s() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = canonical(directory.path());
+    let manifest = "[project]\nname = \"sales\"\n";
+    for (path, text) in [
+        ("avenger.toml", manifest),
+        ("styles/main.css", ""),
+        ("copy/avenger.toml", manifest),
+        ("copy/styles/main.css", ""),
+        ("copy/data/sales.csv", "x\n1\n"),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let files = ProjectFiles::find(&root).await.unwrap();
+    let watched = |path: &str| watched(&root, &files, &root.join(path));
+    assert_eq!(
+        watched("styles/main.css"),
+        Some(Watched::Project("styles/main.css".to_string()))
+    );
+    for path in [
+        "copy/avenger.toml",
+        "copy/styles/main.css",
+        "copy/data/sales.csv",
+        "copy/data/gone.csv",
+    ] {
+        assert_eq!(watched(path), None, "{path}");
     }
 }

@@ -77,10 +77,10 @@ fn analyze(text: &str, catalog: &dyn Catalog) -> DataAnalysis {
 }
 
 const SALES: &str = "CREATE EXTERNAL TABLE sales
-OPTIONS (format = 'CSV', uris = ['data/files/sales.csv'], description = 'Monthly sales')";
+OPTIONS (format = 'CSV', uris = ['sales.csv'], description = 'Monthly sales')";
 
 const REGIONS: &str = "LOAD DATA OVERWRITE regions (region STRING, manager STRING)
-FROM FILES (format = 'CSV', uris = ['data/files/regions.csv'], skip_leading_rows = 1)";
+FROM FILES (format = 'CSV', uris = ['regions.csv'], skip_leading_rows = 1)";
 
 const DERIVED: &str = "CREATE VIEW revenue AS (
   FROM sales
@@ -334,7 +334,7 @@ fn temp_names_repeat_across_scripts_and_stay_in_their_script() {
         (
             "events.sql",
             "CREATE TEMP EXTERNAL TABLE raw
-OPTIONS (format = 'CSV', uris = ['data/files/events/*.csv']);
+OPTIONS (format = 'CSV', uris = ['events/*.csv']);
 CREATE TABLE events AS (FROM raw |> WHERE amount IS NOT NULL)",
         ),
         (
@@ -375,7 +375,7 @@ fn a_table_in_a_schema_depends_on_the_script_that_creates_the_schema() {
         (
             "orders.sql",
             "CREATE EXTERNAL TABLE finance.orders
-OPTIONS (format = 'CSV', uris = ['data/files/orders.csv'])",
+OPTIONS (format = 'CSV', uris = ['orders.csv'])",
         ),
         (
             "finance.sql",
@@ -744,7 +744,7 @@ CREATE OR REPLACE VIEW w AS (FROM finance.big)",
 
 const FINANCE: &str = "CREATE SCHEMA finance OPTIONS (description = 'The books');
 CREATE EXTERNAL TABLE finance.orders
-OPTIONS (format = 'CSV', uris = ['data/files/orders.csv'], description = 'The orders');
+OPTIONS (format = 'CSV', uris = ['orders.csv'], description = 'The orders');
 CREATE TEMP VIEW scratch AS (FROM finance.orders)";
 
 /// The project catalog of the analysis of [`FINANCE`] at `data/finance.sql`, over a base of the

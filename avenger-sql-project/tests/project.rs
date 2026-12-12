@@ -3,8 +3,8 @@
 
 use avenger_sql::data::{file_table, CsvOptions, Files, Format};
 use avenger_sql_project::{
-    FileSource, Manifest, ManifestError, ModuleFile, ProjectError, ProjectFiles, Role, SourceError,
-    FORMAT,
+    FileSource, Manifest, ManifestError, ModuleFile, ProjectError, ProjectFiles, Role,
+    RoleConflict, RoleSource, SourceError, FORMAT,
 };
 use avenger_style::SourceId;
 use datafusion::prelude::SessionContext;
@@ -72,9 +72,12 @@ fn manifest_defaults() {
         patterns.iter().map(ToString::to_string).collect()
     };
     assert_eq!(patterns(&manifest.data.scripts), ["data/**/*.av.sql"]);
-    assert_eq!(patterns(&manifest.data.exclude), ["data/files/**"]);
+    assert_eq!(manifest.data.root, "data");
+    assert!(manifest.data.exclude.is_empty());
     assert_eq!(patterns(&manifest.charts.scripts), ["charts/**/*.av.sql"]);
-    assert_eq!(manifest.style.stylesheet, "styles/main.css");
+    assert_eq!(manifest.style.root, "styles");
+    assert_eq!(manifest.style.stylesheet, "main.css");
+    assert_eq!(manifest.style.entry(), "styles/main.css");
     assert_eq!(manifest.modules.root, "modules");
     assert_eq!(manifest.data.scripts[0].range(), None);
 }
@@ -102,14 +105,16 @@ name = "finance"
 format = 1
 
 [data]
+root = "./files/"
 scripts = ["./sql//**/*.av.sql", "extra.av.sql"]
-exclude = []
+exclude = ["sql/raw/**"]
 
 [charts]
 scripts = ["views/*.av.sql"]
 
 [style]
-stylesheet = "./css/app.css"
+root = "./css/"
+stylesheet = "./themes//app.css"
 
 [modules]
 root = "lib/"
@@ -119,18 +124,44 @@ root = "lib/"
     // A pattern reads without its `.` names and its empty names, as a path does.
     let texts: Vec<&str> = manifest.data.scripts.iter().map(|p| p.as_str()).collect();
     assert_eq!(texts, ["sql/**/*.av.sql", "extra.av.sql"]);
-    assert!(manifest.data.exclude.is_empty());
+    assert_eq!(manifest.data.exclude[0].as_str(), "sql/raw/**");
     assert_eq!(manifest.charts.scripts[0].as_str(), "views/*.av.sql");
-    assert_eq!(manifest.style.stylesheet, "css/app.css");
+    // The data root is a directory, which the URIs of files are relative to.
+    assert_eq!(manifest.data.root, "files");
+    assert_eq!(
+        manifest.data.under_root("files/2025/sales.csv"),
+        Some("2025/sales.csv")
+    );
+    assert_eq!(manifest.data.under_root("files2/sales.csv"), None);
+    assert_eq!(
+        manifest.data.from_root("2025/sales.csv"),
+        "files/2025/sales.csv"
+    );
+    // The entry stylesheet is a path under the styles root.
+    assert_eq!(manifest.style.root, "css");
+    assert_eq!(manifest.style.stylesheet, "themes/app.css");
+    assert_eq!(manifest.style.entry(), "css/themes/app.css");
     assert_eq!(manifest.modules.root, "lib");
     // A pattern keeps the range of its string and its line, and so does the entry stylesheet.
     let range = manifest.data.scripts[1].range().unwrap();
     assert_eq!(&text[range], "\"extra.av.sql\"");
-    assert_eq!(manifest.data.scripts[1].line(), Some(7));
+    assert_eq!(manifest.data.scripts[1].line(), Some(8));
+    // `.` as the data root is the project's root, where every file is under the data root.
+    let root = Manifest::parse("[project]\nname = \"a\"\n[data]\nroot = \".\"\n").unwrap();
+    assert_eq!(root.data.root, "");
+    assert_eq!(
+        root.data.under_root("data/sales.csv"),
+        Some("data/sales.csv")
+    );
+    assert_eq!(root.data.from_root("sales.csv"), "sales.csv");
     let range = manifest.style.range.clone().unwrap();
-    assert_eq!(&text[range], "\"./css/app.css\"");
-    assert_eq!(manifest.style.line, Some(14));
+    assert_eq!(&text[range], "\"./themes//app.css\"");
+    assert_eq!(manifest.style.line, Some(16));
     assert_eq!(Manifest::new("a").style.range, None);
+    // A styles root that is the project's root.
+    let root = Manifest::parse("[project]\nname = \"a\"\n[style]\nroot = \".\"\n").unwrap();
+    assert_eq!(root.style.root, "");
+    assert_eq!(root.style.entry(), "main.css");
     // The directory of a pattern is its names before the first glob or the last name.
     let directories: Vec<&str> = (manifest.data.scripts.iter())
         .chain(&manifest.charts.scripts)
@@ -215,6 +246,27 @@ fn manifest_errors() {
     assert_eq!(error.line, Some(4), "{error}");
     let error = manifest_error("[project]\nname = \"sales\"\n[modules]\nroot = \"/usr/lib\"\n");
     assert_eq!(error.line, Some(4), "{error}");
+    let error = manifest_error("[project]\nname = \"sales\"\n[style]\nroot = \"../styles\"\n");
+    assert_eq!(error.line, Some(4), "{error}");
+    // An entry stylesheet that names no file under the styles root.
+    let error = manifest_error("[project]\nname = \"sales\"\n[style]\nstylesheet = \"./\"\n");
+    assert_eq!(error.line, Some(4), "{error}");
+    assert_eq!(
+        error.message,
+        "the entry stylesheet is a file, not the styles root"
+    );
+    // A modules root that is the project's root, whose scripts would all be modules.
+    for root in ["", ".", "./"] {
+        let text = format!("[project]\nname = \"sales\"\n[modules]\nroot = \"{root}\"\n");
+        let error = manifest_error(&text);
+        assert_eq!(error.line, Some(4), "{root}: {error}");
+        assert_eq!(&text[error.range.clone().unwrap()], format!("\"{root}\""));
+        assert_eq!(
+            error.message,
+            "the modules root is a directory under the project's root, not the root, whose \
+             scripts would all be modules"
+        );
+    }
     // Text that is not TOML.
     let error = manifest_error("[project\nname = \"sales\"\n");
     assert_eq!(error.line, Some(1), "{error}");
@@ -225,8 +277,8 @@ fn manifest_errors() {
 #[tokio::test]
 async fn embedded_source() {
     let source = source(&[
-        ("data/files/sales.csv", "region,revenue\neast,10\nwest,20\n"),
-        ("data/files/[raw]/x?.csv", "a\n1\n"),
+        ("data/sales.csv", "region,revenue\neast,10\nwest,20\n"),
+        ("data/[raw]/x?.csv", "a\n1\n"),
         ("charts/a.av.sql", "FROM sales"),
     ])
     .await;
@@ -237,7 +289,7 @@ async fn embedded_source() {
     );
     assert_eq!(
         source.list("data").await.unwrap().paths,
-        ["data/files/[raw]/x?.csv", "data/files/sales.csv"]
+        ["data/[raw]/x?.csv", "data/sales.csv"]
     );
     let listing = source.list("").await.unwrap();
     assert_eq!(
@@ -245,8 +297,8 @@ async fn embedded_source() {
         [
             "avenger.toml",
             "charts/a.av.sql",
-            "data/files/[raw]/x?.csv",
-            "data/files/sales.csv"
+            "data/[raw]/x?.csv",
+            "data/sales.csv"
         ]
     );
     assert!(listing.skipped.is_empty());
@@ -280,12 +332,12 @@ async fn embedded_source() {
         );
     }
     assert_eq!(
-        source.url("data/files/sales.csv").unwrap().as_str(),
-        "memory://sales/data/files/sales.csv"
+        source.url("data/sales.csv").unwrap().as_str(),
+        "memory://sales/data/sales.csv"
     );
     // A session where the source is registered reads the files at their URIs.
-    assert_eq!(read_csv(&source, "data/files/sales.csv").await, 2);
-    assert_eq!(read_csv(&source, "data/files/*.csv").await, 2);
+    assert_eq!(read_csv(&source, "data/sales.csv").await, 2);
+    assert_eq!(read_csv(&source, "data/*.csv").await, 2);
     // A name of the base URL is a host name.
     assert!(matches!(
         FileSource::embedded("a/b", [("x", "y")]).await,
@@ -300,24 +352,21 @@ async fn roles() {
     let project = project(&[
         ("data/sources.av.sql", ""),
         ("data/finance/derived.av.sql", ""),
-        ("data/files/dump.av.sql", ""),
-        ("data/files/sales.csv", ""),
+        ("data/sales.csv", ""),
         ("data/notes.txt", ""),
         ("charts/revenue.av.sql", ""),
         ("charts/regions/by-month.av.sql", ""),
         ("scratch.av.sql", ""),
         ("styles/main.css", ""),
         ("styles/brand.css", ""),
-        ("modules/stats.av.sqlm", ""),
-        ("modules/geo/projections.av.sqlm", ""),
-        ("charts/local.av.sqlm", ""),
+        ("modules/stats.av.sql", ""),
+        ("modules/geo/projections.av.sql", ""),
         ("charts/.hidden.av.sql", ""),
         (".git/HEAD", ""),
         (".git/refs/main.css", ""),
         ("data/.cache/stale.av.sql", ""),
         ("reports/overview.qmd", ""),
         ("index.qmd", ""),
-        ("data/files/notes.qmd", ""),
         (".quarto/cached.qmd", ""),
     ])
     .await
@@ -334,11 +383,11 @@ async fn roles() {
         project.modules(),
         [
             ModuleFile {
-                path: "modules/geo/projections.av.sqlm".into(),
+                path: "modules/geo/projections.av.sql".into(),
                 names: strings(&["geo", "projections"]),
             },
             ModuleFile {
-                path: "modules/stats.av.sqlm".into(),
+                path: "modules/stats.av.sql".into(),
                 names: strings(&["stats"]),
             },
         ]
@@ -347,33 +396,36 @@ async fn roles() {
         project.stylesheets(),
         ["styles/brand.css", "styles/main.css"]
     );
-    // A `.qmd` file is a document, unless it is among the data or hidden.
+    // A `.qmd` file is a document, unless it is hidden.
     assert_eq!(project.documents(), ["index.qmd", "reports/overview.qmd"]);
-    assert_eq!(project.files().len(), 17);
+    assert_eq!(project.files().len(), 14);
     // Hidden files and directories are not listed, so they have no role.
     assert!(!(project.files().iter()).any(|path| path.contains("/.") || path.starts_with('.')));
     let manifest = project.manifest();
-    assert_eq!(manifest.role("data/files/dump.av.sql"), Ok(None));
-    assert_eq!(manifest.role("data/files/events/old.av.sql"), Ok(None));
-    assert_eq!(manifest.role("data/files/sales.csv"), Ok(None));
+    assert_eq!(manifest.role("data/sales.csv"), Ok(None));
     assert_eq!(manifest.role("scratch.av.sql"), Ok(None));
-    assert_eq!(manifest.role("charts/local.av.sqlm"), Ok(None));
     assert_eq!(manifest.role("data/new.av.sql"), Ok(Some(Role::DataScript)));
-    // A plain `.sql` or `.sqlm` file has no role, wherever it is.
+    // A `.av.sql` file under the modules root is a module, whose path names it, and one under
+    // a directory whose name only starts with the root's is not.
+    assert_eq!(
+        manifest.role("modules/geo/albers/usa.av.sql"),
+        Ok(Some(Role::Module(strings(&["geo", "albers", "usa"]))))
+    );
+    assert_eq!(manifest.role("modules2/stats.av.sql"), Ok(None));
+    // A plain `.sql` file has no role, wherever it is.
     assert_eq!(manifest.role("data/new.sql"), Ok(None));
     assert_eq!(manifest.role("charts/new.sql"), Ok(None));
-    assert_eq!(manifest.role("modules/stats.sqlm"), Ok(None));
-    // A `.css` file among the data is data, not a stylesheet.
-    assert_eq!(manifest.role("data/files/report.css"), Ok(None));
+    assert_eq!(manifest.role("modules/stats.sql"), Ok(None));
+    // A `.css` file is a stylesheet and a `.qmd` file a document, among the data too.
     assert_eq!(manifest.role("data/report.css"), Ok(Some(Role::Stylesheet)));
     assert_eq!(manifest.role("reports/new.qmd"), Ok(Some(Role::Document)));
-    assert_eq!(manifest.role("data/files/notes.qmd"), Ok(None));
+    assert_eq!(manifest.role("data/notes.qmd"), Ok(Some(Role::Document)));
     // A hidden file, or a file under a hidden directory, has no role.
     for path in [
         "charts/.hidden.av.sql",
         ".git/refs/main.css",
         "data/.cache/stale.av.sql",
-        "modules/.cache/stats.av.sqlm",
+        "modules/.cache/stats.av.sql",
         ".styles/main.css",
         ".quarto/cached.qmd",
     ] {
@@ -391,17 +443,23 @@ async fn role_patterns() {
 name = "sales"
 [data]
 scripts = ["sql/*.av.sql"]
-exclude = ["sql/old*.av.sql"]
+exclude = ["sql/old*.av.sql", "sql/raw/**"]
 [charts]
 scripts = ["**/*.av.sql"]
 [modules]
-root = ""
+root = "lib/sql"
 "#;
     let manifest = Manifest::parse(manifest).unwrap();
     // `*` matches within a name, and `**` any number of directories.
     assert_eq!(
         manifest.role("sql/a.av.sql"),
-        Err(conflict(&manifest, "sql/a.av.sql"))
+        Err(RoleConflict {
+            path: "sql/a.av.sql".into(),
+            sources: vec![
+                RoleSource::DataScript(manifest.data.scripts[0].clone()),
+                RoleSource::ChartScript(manifest.charts.scripts[0].clone()),
+            ],
+        })
     );
     assert_eq!(
         manifest.role("sql/a.av.sql").unwrap_err().to_string(),
@@ -417,23 +475,39 @@ root = ""
         Ok(Some(Role::ChartScript))
     );
     assert_eq!(manifest.role("top.av.sql"), Ok(Some(Role::ChartScript)));
-    // The modules of the root.
+    // A pattern of `exclude` keeps a `.css` file and a `.qmd` file out of their roles too.
+    assert_eq!(manifest.role("sql/raw/report.css"), Ok(None));
+    assert_eq!(manifest.role("sql/raw/notes.qmd"), Ok(None));
+    assert_eq!(manifest.role("sql/report.css"), Ok(Some(Role::Stylesheet)));
+    // A file under the modules root that a pattern of the scripts matches has two roles.
     assert_eq!(
-        manifest.role("a/b.av.sqlm"),
+        manifest.role("lib/sql/a/b.av.sql"),
+        Err(RoleConflict {
+            path: "lib/sql/a/b.av.sql".into(),
+            sources: vec![
+                RoleSource::Module("lib/sql".into()),
+                RoleSource::ChartScript(manifest.charts.scripts[0].clone()),
+            ],
+        })
+    );
+    assert_eq!(
+        manifest.role("lib/sql/a/b.av.sql").unwrap_err().to_string(),
+        "'lib/sql/a/b.av.sql' is a module under the modules root 'lib/sql' and a chart script by \
+         the pattern '**/*.av.sql' at avenger.toml:8"
+    );
+    // The modules of a root of two names, which no pattern of the scripts matches.
+    let manifest = "[project]\nname = \"sales\"\n[modules]\nroot = \"lib/sql\"\n";
+    let manifest = Manifest::parse(manifest).unwrap();
+    assert_eq!(
+        manifest.role("lib/sql/a/b.av.sql"),
         Ok(Some(Role::Module(strings(&["a", "b"]))))
     );
     assert_eq!(
-        manifest.role("stats.av.sqlm"),
+        manifest.role("lib/sql/stats.av.sql"),
         Ok(Some(Role::Module(strings(&["stats"]))))
     );
-
-    fn conflict(manifest: &Manifest, path: &str) -> avenger_sql_project::RoleConflict {
-        avenger_sql_project::RoleConflict {
-            path: path.into(),
-            data: manifest.data.scripts[0].clone(),
-            chart: manifest.charts.scripts[0].clone(),
-        }
-    }
+    assert_eq!(manifest.role("lib/stats.av.sql"), Ok(None));
+    assert_eq!(manifest.role("modules/stats.av.sql"), Ok(None));
 }
 
 #[tokio::test]
@@ -442,7 +516,6 @@ async fn role_conflict() {
     let error = project(&[
         ("avenger.toml", manifest),
         ("data/sources.av.sql", ""),
-        ("data/files/dump.av.sql", ""),
         ("charts/revenue.av.sql", ""),
     ])
     .await
@@ -458,50 +531,52 @@ async fn role_conflict() {
          script by the pattern '**/*.av.sql' at avenger.toml:4"
     );
     // The chart pattern is at its place in the manifest, and the data pattern is the default.
-    let range = conflicts[0].chart.range().unwrap();
-    assert_eq!(&manifest[range], "\"**/*.av.sql\"");
-    assert_eq!(conflicts[0].data.range(), None);
+    let [RoleSource::DataScript(data), RoleSource::ChartScript(chart)] =
+        conflicts[0].sources.as_slice()
+    else {
+        panic!("{error}");
+    };
+    assert_eq!(&manifest[chart.range().unwrap()], "\"**/*.av.sql\"");
+    assert_eq!(data.range(), None);
 }
 
 #[tokio::test]
 async fn modules_of_one_module_path() {
     let error = project(&[
-        ("modules/geo/States.av.sqlm", ""),
-        ("modules/Geo/states.av.sqlm", ""),
-        ("modules/geo/states.av.sqlm", ""),
+        ("modules/geo/States.av.sql", ""),
+        ("modules/Geo/states.av.sql", ""),
+        ("modules/geo/states.av.sql", ""),
     ])
     .await
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "the modules 'modules/geo/States.av.sqlm' and 'modules/Geo/states.av.sqlm' have the same module \
-         path, which ignores case\nthe modules 'modules/geo/states.av.sqlm' and \
-         'modules/Geo/states.av.sqlm' have the same module path, which ignores case"
+        "the modules 'modules/geo/States.av.sql' and 'modules/Geo/states.av.sql' have the same module \
+         path, which ignores case\nthe modules 'modules/geo/states.av.sql' and \
+         'modules/Geo/states.av.sql' have the same module path, which ignores case"
     );
     // A module path finds its module without regard to case.
-    let files = project(&[("modules/geo/States.av.sqlm", "")])
-        .await
-        .unwrap();
+    let files = project(&[("modules/geo/States.av.sql", "")]).await.unwrap();
     let names = ["GEO".to_string(), "states".to_string()];
     assert_eq!(
         files.module(&names).unwrap().path,
-        "modules/geo/States.av.sqlm"
+        "modules/geo/States.av.sql"
     );
 }
 
 #[tokio::test]
 async fn a_module_path_under_avenger_is_the_standard_librarys() {
     let error = project(&[
-        ("modules/Avenger/stack.av.sqlm", ""),
-        ("modules/avenger.av.sqlm", ""),
-        ("modules/avengers.av.sqlm", ""),
+        ("modules/Avenger/stack.av.sql", ""),
+        ("modules/avenger.av.sql", ""),
+        ("modules/avengers.av.sql", ""),
     ])
     .await
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "the module 'modules/Avenger/stack.av.sqlm' has a module path that starts with avenger, \
-         which names the modules of the standard library\nthe module 'modules/avenger.av.sqlm' has \
+        "the module 'modules/Avenger/stack.av.sql' has a module path that starts with avenger, \
+         which names the modules of the standard library\nthe module 'modules/avenger.av.sql' has \
          a module path that starts with avenger, which names the modules of the standard library"
     );
 }
@@ -532,7 +607,6 @@ async fn stylesheet_imports() {
         ("shared/colors.css", ":root { --accent: teal; }\n"),
         ("styles/charts/bars.css", "mark[type=bar] { corner-radius: 2; }\n"),
         ("styles/unused.css", "mark { fill: red; }\n"),
-        ("data/files/report.css", ""),
     ])
     .await
     .unwrap();
@@ -542,10 +616,6 @@ async fn stylesheet_imports() {
     assert_eq!(sheet.imports().len(), 3);
     assert_eq!(sheet.imports()[1].imports().len(), 1);
     assert_eq!(sheet.imports()[1].imports()[0].stylesheet().rules.len(), 1);
-    // A `.css` file among the data is not a stylesheet.
-    assert!(project
-        .files()
-        .contains(&"data/files/report.css".to_string()));
     assert_eq!(style.unreached, ["styles/unused.css"]);
     assert_eq!(
         style.sources,
@@ -643,7 +713,8 @@ async fn no_entry_stylesheet() {
 async fn missing_entry_stylesheet() {
     // An entry stylesheet that the manifest names is an error of the manifest at its value
     // when the project lacks it.
-    let manifest = "[project]\nname = \"sales\"\n[style]\nstylesheet = \"css/typo.css\"\n";
+    let manifest =
+        "[project]\nname = \"sales\"\n[style]\nroot = \"css\"\nstylesheet = \"typo.css\"\n";
     let project = project(&[
         ("avenger.toml", manifest),
         ("css/main.css", "mark { fill: teal; }\n"),
@@ -654,11 +725,142 @@ async fn missing_entry_stylesheet() {
     let ProjectError::Manifest(error) = &error else {
         panic!("{error}");
     };
-    assert_eq!(&manifest[error.range.clone().unwrap()], "\"css/typo.css\"");
+    assert_eq!(&manifest[error.range.clone().unwrap()], "\"typo.css\"");
     assert_eq!(
         error.to_string(),
-        "avenger.toml:4: the project has no entry stylesheet 'css/typo.css'"
+        "avenger.toml:5: the project has no entry stylesheet 'css/typo.css'"
     );
+}
+
+#[tokio::test]
+async fn the_entry_stylesheet_is_under_the_styles_root() {
+    // The manifest names the entry stylesheet from the styles root, and an import inside a
+    // stylesheet is relative to the file that holds it.
+    let manifest = "[project]\nname = \"sales\"\n[style]\nroot = \"theme\"\n";
+    let project = project(&[
+        ("avenger.toml", manifest),
+        ("theme/main.css", "@import 'parts/brand.css';\n"),
+        ("theme/parts/brand.css", "@import '../../shared.css';\n"),
+        ("shared.css", "mark { fill: teal; }\n"),
+        ("styles/main.css", "mark { fill: red; }\n"),
+    ])
+    .await
+    .unwrap();
+    let style = project.load_stylesheet().await.unwrap();
+    assert!(style.diagnostics.is_empty(), "{:?}", style.diagnostics);
+    let sheet = style.sheet.unwrap();
+    assert_eq!(sheet.imports()[0].imports()[0].stylesheet().rules.len(), 1);
+    // The file at the default path is no entry stylesheet under another root.
+    assert_eq!(style.unreached, ["styles/main.css"]);
+
+    // A manifest that writes the root alone names no entry stylesheet, so a project without
+    // the default name under the root has no stylesheet of its own.
+    let project = self::project(&[
+        ("avenger.toml", manifest),
+        ("styles/main.css", "mark { fill: red; }\n"),
+    ])
+    .await
+    .unwrap();
+    let style = project.load_stylesheet().await.unwrap();
+    assert!(style.sheet.is_none());
+    assert_eq!(style.unreached, ["styles/main.css"]);
+
+    // The root of the project as the styles root.
+    let manifest = "[project]\nname = \"sales\"\n[style]\nroot = \".\"\nstylesheet = \"app.css\"\n";
+    let project = self::project(&[
+        ("avenger.toml", manifest),
+        ("app.css", "mark { fill: teal; }\n"),
+    ])
+    .await
+    .unwrap();
+    let style = project.load_stylesheet().await.unwrap();
+    assert_eq!(style.sheet.unwrap().stylesheet().rules.len(), 1);
+}
+
+// A project inside a project.
+
+/// The files of a project that holds two projects of their own below its root, each a path and
+/// its text.
+const NESTED: &[(&str, &str)] = &[
+    ("avenger.toml", MANIFEST),
+    ("data/sources.av.sql", ""),
+    ("charts/revenue.av.sql", ""),
+    ("modules/stats.av.sql", ""),
+    ("styles/main.css", ""),
+    ("copy/avenger.toml", MANIFEST),
+    ("copy/data/sources.av.sql", ""),
+    ("copy/charts/revenue.av.sql", ""),
+    ("copy/modules/geo.av.sql", ""),
+    ("copy/styles/main.css", ""),
+    ("copy/notes.txt", ""),
+    ("modules/vendor/avenger.toml", MANIFEST),
+    ("modules/vendor/modules/geo.av.sql", ""),
+    ("modules/vendor/shapes.av.sql", ""),
+];
+
+/// Checks the files of the outer project of [`NESTED`]: its own, and none of the projects
+/// below its root.
+fn outer_files(project: &ProjectFiles) {
+    assert_eq!(
+        project.files(),
+        [
+            "avenger.toml",
+            "charts/revenue.av.sql",
+            "data/sources.av.sql",
+            "modules/stats.av.sql",
+            "styles/main.css",
+        ]
+    );
+    assert!(project.skipped().is_empty(), "{:?}", project.skipped());
+    assert_eq!(project.data_scripts(), ["data/sources.av.sql"]);
+    assert_eq!(project.chart_scripts(), ["charts/revenue.av.sql"]);
+    // A module of an inner project, also one under the outer modules root, is no module of
+    // the outer project.
+    assert_eq!(
+        project.modules(),
+        [ModuleFile {
+            path: "modules/stats.av.sql".into(),
+            names: strings(&["stats"]),
+        }]
+    );
+    assert!(project.module(&strings(&["vendor", "shapes"])).is_none());
+    assert!(project.module(&strings(&["geo"])).is_none());
+    assert_eq!(project.stylesheets(), ["styles/main.css"]);
+}
+
+#[tokio::test]
+async fn a_project_inside_a_project_keeps_its_files() {
+    outer_files(&project(NESTED).await.unwrap());
+    // The inner project, opened at its own root, has its files.
+    let inner: Vec<(&str, &str)> = (NESTED.iter())
+        .filter_map(|(path, text)| Some((path.strip_prefix("copy/")?, *text)))
+        .collect();
+    let inner = project(&inner).await.unwrap();
+    assert_eq!(inner.modules()[0].path, "modules/geo.av.sql");
+    assert_eq!(inner.files().len(), 6);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn a_project_inside_a_project_on_disk_keeps_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sales");
+    for (path, text) in NESTED {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    outer_files(&ProjectFiles::find(&root).await.unwrap());
+    // The nearest manifest above a file is the root of its project.
+    let inner = ProjectFiles::find(root.join("copy/charts/revenue.av.sql"))
+        .await
+        .unwrap();
+    assert_eq!(inner.modules()[0].path, "modules/geo.av.sql");
+    assert_eq!(inner.chart_scripts(), ["charts/revenue.av.sql"]);
+    let vendor = ProjectFiles::find(root.join("modules/vendor"))
+        .await
+        .unwrap();
+    assert_eq!(vendor.modules()[0].path, "modules/geo.av.sql");
 }
 
 // A project on disk.
@@ -672,7 +874,7 @@ async fn directory() {
         ("avenger.toml", MANIFEST),
         ("data/sources.av.sql", ""),
         (
-            "data/files/sales.csv",
+            "data/sales.csv",
             "region,revenue\neast,10\nwest,20\nnorth,5\n",
         ),
         ("charts/regions/by-month.av.sql", "FROM sales"),
@@ -738,7 +940,7 @@ async fn directory() {
         [
             "avenger.toml",
             "charts/regions/by-month.av.sql",
-            "data/files/sales.csv",
+            "data/sales.csv",
             "data/sources.av.sql",
             "styles/brand.css",
             "styles/main.css",

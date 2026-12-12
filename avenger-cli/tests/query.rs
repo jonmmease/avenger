@@ -722,7 +722,7 @@ fn a_data_script_s_statement_shows_its_table_as_the_project_holds_it() {
     // A table that a later statement loads into again shows after that statement.
     std::fs::write(
         root.join("data/loads.av.sql"),
-        "LOAD DATA INTO regions_twice\nFROM FILES (format = 'CSV', uris = ['data/files/regions.csv']);\nLOAD DATA INTO regions_twice\nFROM FILES (format = 'CSV', uris = ['data/files/regions.csv']);\n",
+        "LOAD DATA INTO regions_twice\nFROM FILES (format = 'CSV', uris = ['regions.csv']);\nLOAD DATA INTO regions_twice\nFROM FILES (format = 'CSV', uris = ['regions.csv']);\n",
     )
     .unwrap();
     let (status, csv, _) = rows_of(&root, "data/loads.av.sql:4");

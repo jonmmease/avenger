@@ -1,5 +1,5 @@
-//! `avenger lsp`: the Language Server Protocol server of avenger-sql scripts (`.av.sql`),
-//! modules (`.av.sqlm`), and the `{avenger-sql}` cells of Quarto documents (`.qmd`), over
+//! `avenger lsp`: the Language Server Protocol server of avenger-sql scripts and modules
+//! (`.av.sql`) and the `{avenger-sql}` cells of Quarto documents (`.qmd`), over
 //! avenger-sql-language.
 //!
 //! The server keeps every project that holds an open file live: the language analysis of every
@@ -8,7 +8,7 @@
 //! back to the main loop. An edit analyzes the file and the files that it reaches, and the server
 //! publishes the diagnostics of those files alone. A saved data script or module, and a changed
 //! data file, load again. A file outside every project, or without a role in its project, is
-//! analyzed alone.
+//! analyzed alone, as a module when its text starts with a `MODULE` statement.
 //!
 //! Each cell of a document of a project is a chart script of the project's analysis, and the
 //! server answers for positions inside cells and nothing else, so other servers of a document
@@ -24,11 +24,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use avenger_sql::{analysis::Options, catalog::MemoryCatalog, library::Library};
-use avenger_sql_language::{Code, Diagnostic, Document, FileRole, Role};
+use avenger_sql_language::{Code, Diagnostic, Document, FileRole};
 use avenger_sql_project::{
     find_root,
     watch::{watched, Burst, Watch, Watched},
-    Analysis, ProjectFiles, Role as ManifestRole, MANIFEST, MODULE_SUFFIX,
+    Analysis, ProjectFiles, Role as ManifestRole, MANIFEST,
 };
 use crossbeam_channel::{never, select, Receiver, Sender};
 use lsp_server::{Connection, Message, Notification, Request};
@@ -52,6 +52,7 @@ use lsp_types::{
 
 use self::convert::{Encoding, LineIndex, Place};
 use self::loader::{Load, Loaded, LoaderThread};
+use crate::files::loose_role;
 use avenger_sql_project::qmd::{is_document, Qmd};
 
 /// Serves the protocol on standard input and standard output until the client exits.
@@ -483,13 +484,9 @@ impl Server {
                 self.publish(&root, &reached);
             }
             Located::Loose => {
-                let role = match path.to_string_lossy().ends_with(MODULE_SUFFIX) {
-                    true => Role::Module,
-                    false => Role::Script,
-                };
                 let document = Document::new(
                     &text,
-                    role,
+                    loose_role(&text),
                     Arc::new(MemoryCatalog::new()),
                     Arc::new(Library::new()),
                     Options::default(),

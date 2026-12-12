@@ -21,11 +21,11 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema};
 /// The paths of the project of the tests.
 const PATHS: &[&str] = &[
     "README.md",
-    "data/files/2025/january.csv",
-    "data/files/cars.json",
-    "data/files/sales.csv",
-    "data/files/sales.csv.gz",
-    "data/sales.av.sql",
+    "archive/raw/2025/january.csv",
+    "archive/raw/cars.json",
+    "archive/raw/sales.csv",
+    "archive/raw/sales.csv.gz",
+    "archive/sales.av.sql",
 ];
 
 /// The catalog of a data script `text`: the table `penguins` of the host, with the place that
@@ -104,9 +104,9 @@ fn hover(document: &Document, needle: &str, n: usize) -> (String, String) {
 
 const SCRIPT: &str = "CREATE SCHEMA sales OPTIONS (description = 'The sales');
 CREATE EXTERNAL TABLE sales.orders
-OPTIONS (format = 'CSV', uris = ['data/files/sales.csv'], description = 'The orders');
-LOAD DATA OVERWRITE TEMP TABLE raw FROM FILES (format = 'JSON', uris = ['data/files/cars.json']);
-LOAD DATA INTO TEMP TABLE raw FROM FILES (format = 'CSV', uris = ['data/files/2025/*.csv']);
+OPTIONS (format = 'CSV', uris = ['sales.csv'], description = 'The orders');
+LOAD DATA OVERWRITE TEMP TABLE raw FROM FILES (format = 'JSON', uris = ['cars.json']);
+LOAD DATA INTO TEMP TABLE raw FROM FILES (format = 'CSV', uris = ['2025/*.csv']);
 CREATE VIEW big AS (FROM sales.orders |> WHERE amount > 100);
 CREATE TABLE totals AS (FROM raw |> AGGREGATE SUM(amount) AS total);
 CREATE VIEW finance.recent AS (FROM penguins);";
@@ -134,7 +134,7 @@ fn a_data_script_analyzes_as_a_data_script() {
 #[test]
 fn the_diagnostics_of_a_data_script_come_from_its_parse_and_its_analysis() {
     let text = "FROM penguins;
-CREATE EXTERNAL TABLE t OPTIONS (forma = 'CSV', uris = ['data/files/sales.csv']);
+CREATE EXTERNAL TABLE t OPTIONS (forma = 'CSV', uris = ['sales.csv']);
 CREATE VIEW v AS (FROM missing);";
     let diagnostics = data(text).diagnostics();
     let syntax = (diagnostics.iter())
@@ -227,7 +227,7 @@ fn the_names_that_statements_define_have_their_classes() {
 
 #[test]
 fn hover_shows_an_option_its_type_formats_and_meaning() {
-    let text = "LOAD DATA OVERWRITE t FROM FILES (format = 'CSV', uris = ['data/files/sales.csv'], skip_leading_rows = 0, max_staleness = 1)";
+    let text = "LOAD DATA OVERWRITE t FROM FILES (format = 'CSV', uris = ['sales.csv'], skip_leading_rows = 0, max_staleness = 1)";
     let document = data(text);
     let (range, markdown) = hover(&document, "skip_leading_rows", 0);
     assert_eq!(range, "skip_leading_rows");
@@ -266,7 +266,7 @@ fn hover_shows_a_table_its_files_description_and_columns() {
     // A table of the script, at its definition and at a read of it.
     let (range, markdown) = hover(&document, "orders", 0);
     assert_eq!(range, "sales.orders");
-    let expected = "```googlesql\nEXTERNAL TABLE sales.orders\n```\n\nThe orders\n\nReads CSV files: `data/files/sales.csv`\n\n- `id`: INT64\n- `amount`: FLOAT64";
+    let expected = "```googlesql\nEXTERNAL TABLE sales.orders\n```\n\nThe orders\n\nReads CSV files: `sales.csv`\n\n- `id`: INT64\n- `amount`: FLOAT64";
     assert_eq!(markdown, expected);
     let (range, markdown) = hover(&document, "sales.orders |>", 0);
     assert_eq!(range, "sales.orders");
@@ -275,7 +275,7 @@ fn hover_shows_a_table_its_files_description_and_columns() {
     let (_, markdown) = hover(&document, "raw", 2);
     assert_eq!(
         markdown,
-        "```googlesql\nTEMP TABLE raw\n```\n\nLoads NEWLINE_DELIMITED_JSON files: `data/files/cars.json`\n\nLoads CSV files: `data/files/2025/*.csv`\n\n- `id`: INT64\n- `amount`: FLOAT64"
+        "```googlesql\nTEMP TABLE raw\n```\n\nLoads NEWLINE_DELIMITED_JSON files: `cars.json`\n\nLoads CSV files: `2025/*.csv`\n\n- `id`: INT64\n- `amount`: FLOAT64"
     );
     let (_, markdown) = hover(&document, "big", 0);
     assert!(
@@ -456,68 +456,68 @@ fn a_uri_completes_the_paths_of_the_project() {
     let (completions, range, replace) =
         complete("LOAD DATA INTO t FROM FILES (format = 'CSV', uris = ['$0'])");
     assert_eq!((range.as_str(), replace.as_str()), ("", ""));
-    assert_eq!(labels(&completions, CompletionKind::Folder), ["data/"]);
+    assert_eq!(labels(&completions, CompletionKind::Folder), ["archive/"]);
     // A URI of one file reads it whatever its name, so the files of other names complete too.
     assert_eq!(labels(&completions, CompletionKind::File), ["README.md"]);
     // One segment past what is typed: the files that a directory of the format reads first, and
     // a compressed file only with its compression.
     let (completions, range, replace) =
-        complete("LOAD DATA INTO t FROM FILES (format = 'CSV', uris = ['data/files/$0x'])");
+        complete("LOAD DATA INTO t FROM FILES (format = 'CSV', uris = ['archive/raw/$0x'])");
     assert_eq!(
         (range.as_str(), replace.as_str()),
-        ("data/files/", "data/files/x")
+        ("archive/raw/", "archive/raw/x")
     );
     assert_eq!(
         labels(&completions, CompletionKind::Folder),
-        ["data/files/2025/"]
+        ["archive/raw/2025/"]
     );
     assert_eq!(
         labels(&completions, CompletionKind::File),
         [
-            "data/files/sales.csv",
-            "data/files/cars.json",
-            "data/files/sales.csv.gz"
+            "archive/raw/sales.csv",
+            "archive/raw/cars.json",
+            "archive/raw/sales.csv.gz"
         ]
     );
     let (completions, _, _) = complete(
-        "LOAD DATA INTO t FROM FILES (format = 'CSV', compression = 'GZIP', uris = ['data/files/s$0'])",
+        "LOAD DATA INTO t FROM FILES (format = 'CSV', compression = 'GZIP', uris = ['archive/raw/s$0'])",
     );
     assert_eq!(
         labels(&completions, CompletionKind::File),
-        ["data/files/sales.csv.gz", "data/files/sales.csv"]
+        ["archive/raw/sales.csv.gz", "archive/raw/sales.csv"]
     );
     // Without a format, every file.
-    let (completions, _, _) = complete("CREATE EXTERNAL TABLE t OPTIONS (uris = ['data/$0'])");
+    let (completions, _, _) = complete("CREATE EXTERNAL TABLE t OPTIONS (uris = ['archive/$0'])");
     assert_eq!(
         labels(&completions, CompletionKind::Folder),
-        ["data/files/"]
+        ["archive/raw/"]
     );
     assert_eq!(
         labels(&completions, CompletionKind::File),
-        ["data/sales.av.sql"]
+        ["archive/sales.av.sql"]
     );
     let (completions, _, _) = complete(
-        "CREATE EXTERNAL TABLE t OPTIONS (format = 'JSON', uris = ['a.csv', 'data/files/c$0'])",
+        "CREATE EXTERNAL TABLE t OPTIONS (format = 'JSON', uris = ['a.csv', 'archive/raw/c$0'])",
     );
     assert_eq!(
         labels(&completions, CompletionKind::File),
-        ["data/files/cars.json"]
+        ["archive/raw/cars.json"]
     );
     // An unclosed string runs to the end of its line, and an item replaces the text before the
     // cursor alone.
     let (completions, range, replace) =
-        complete("LOAD DATA INTO t FROM FILES (format = 'CSV', uris = ['data/$0]);\nCREATE VIEW v AS (FROM t);");
-    assert_eq!((range.as_str(), replace.as_str()), ("data/", "data/"));
+        complete("LOAD DATA INTO t FROM FILES (format = 'CSV', uris = ['archive/$0]);\nCREATE VIEW v AS (FROM t);");
+    assert_eq!((range.as_str(), replace.as_str()), ("archive/", "archive/"));
     assert_eq!(
         labels(&completions, CompletionKind::Folder),
-        ["data/files/"]
+        ["archive/raw/"]
     );
     // An unclosed string that ends with a character of more than one byte.
     let (completions, range, replace) =
-        complete("LOAD DATA INTO t FROM FILES (format = 'CSV', uris = ['data/files/café$0");
+        complete("LOAD DATA INTO t FROM FILES (format = 'CSV', uris = ['archive/raw/café$0");
     assert_eq!(
         (range.as_str(), replace.as_str()),
-        ("data/files/café", "data/files/café")
+        ("archive/raw/café", "archive/raw/café")
     );
     assert!(labels(&completions, CompletionKind::File).is_empty());
 }
@@ -619,8 +619,8 @@ fn the_outline_names_a_path_by_its_names() {
 #[test]
 fn a_query_of_a_data_script_completes_its_tables() {
     let (completions, _, _) = complete(
-        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);
-LOAD DATA OVERWRITE TEMP TABLE raw FROM FILES (format = 'CSV', uris = ['data/files/sales.csv']);
+        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
+LOAD DATA OVERWRITE TEMP TABLE raw FROM FILES (format = 'CSV', uris = ['sales.csv']);
 CREATE VIEW v AS (FROM $0);
 CREATE VIEW later AS (FROM penguins);",
     );

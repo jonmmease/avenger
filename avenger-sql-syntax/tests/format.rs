@@ -233,11 +233,11 @@ FROM t   |>   LIMIT 3",
         "format-data",
         Role::Data,
         "create schema if not exists vega_datasets options (description = 'The datasets of the Vega examples');
-create external table vega_datasets.cars options (format = 'JSON', uris = ['data/files/vega_datasets/cars.json']);
-CREATE EXTERNAL TABLE trips OPTIONS (format = 'PARQUET', uris = ['data/files/trips/*.parquet']);
+create external table vega_datasets.cars options (format = 'JSON', uris = ['vega_datasets/cars.json']);
+CREATE EXTERNAL TABLE trips OPTIONS (format = 'PARQUET', uris = ['trips/*.parquet']);
 CREATE TEMP EXTERNAL TABLE IF NOT EXISTS raw_events (id INT64 NOT NULL, kind STRING, observed_at TIMESTAMP, payload STRING)
     WITH PARTITION COLUMNS (year INT64, month STRING)
-    OPTIONS (format = 'PARQUET', uris = ['data/files/events/2024/', 'data/files/events/2025/', 'data/files/events/2026/', 'data/files/events/2027/']);
+    OPTIONS (format = 'PARQUET', uris = ['partitions/events/2024/', 'partitions/events/2025/', 'partitions/events/2026/', 'partitions/events/2027/']);
 CREATE EXTERNAL TABLE logs -- every log
 WITH PARTITION COLUMNS OPTIONS (format = 'JSON', uris = ['logs/*.json'],);
 
@@ -245,9 +245,9 @@ WITH PARTITION COLUMNS OPTIONS (format = 'JSON', uris = ['logs/*.json'],);
 LOAD DATA INTO TEMP TABLE staging.rates (day DATE, rate FLOAT64)
     -- the table's own options
     OPTIONS (description = 'daily rates')
-    FROM FILES (format = 'CSV', uris = ['data/files/rates.csv'], skip_leading_rows = 1)
+    FROM FILES (format = 'CSV', uris = ['rates.csv'], skip_leading_rows = 1)
     WITH PARTITION COLUMNS (region STRING);
-load data overwrite sales from files (format = 'CSV', uris = ['data/files/sales.csv']);
+load data overwrite sales from files (format = 'CSV', uris = ['sales.csv']);
 CREATE VIEW finance.recent OPTIONS (description = 'the orders of the last week') AS (FROM finance.orders |> WHERE day > DATE '2025-01-01');
 CREATE TEMP VIEW kinds AS FROM raw_events |> AGGREGATE COUNT(*) GROUP BY kind;
 create recursive view reach as from edges |> union all (from reach |> join edges using (id));

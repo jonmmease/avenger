@@ -11,8 +11,8 @@ await init();
 const project = await SqlProject.open("sales", {
   "avenger.toml": '[project]\nname = "sales"\n',
   "data/sources.av.sql":
-    "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);",
-  "data/files/sales.csv": "region,revenue\neast,10\nwest,20\n",
+    "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);",
+  "data/sales.csv": "region,revenue\neast,10\nwest,20\n",
   "charts/revenue.av.sql": "FROM sales |> AGGREGATE mark_bar(x => region, y => revenue) AS chart",
 });
 const [chart] = await project.charts("charts/revenue.av.sql");
@@ -24,7 +24,7 @@ const errors = project.diagnostics("charts/revenue.av.sql");
 ```
 
 - `SqlProject.open(name, files)` opens the project of `files`, each a file's text or bytes by its path relative to the project's root, in a store in memory named `name`, and loads its data scripts. A session of one partition runs the queries.
-- `chartScripts()` gives the paths of the chart scripts, and `text(path)` the text of a file.
+- `chartScripts()`, `dataScripts()`, and `modules()` give the paths of the chart scripts, the data scripts, and the modules, which all end with `.av.sql`, and `text(path)` the text of a file.
 - `charts(path)` resolves to the bytes of the charts of the chart script's last query, one for each row, which `ChartView` draws, or rejects with the script's error.
 - `setText(path, text)` sets the text of a file, as an editor changes it: every file's analysis reads it, and a data script or a module loads again, with the scripts downstream of it.
 - `diagnostics(path)`, with each error's quick fixes, `completions(path, at)`, with each item's sort key, `hover(path, at)`, `signatureHelp(path, at)`, `symbols(path)`, `highlights(path)`, `definition(path, at)`, `references(path, at)`, `prepareRename(path, at)`, `rename(path, at, name)`, `formatting(path)`, and `foldingRanges(path)` give avenger-sql-language's answers to an editor's requests as plain objects, for an editor such as Monaco. A rename's edits span files, and the editor sets each file's text after it applies them. Positions and ranges count UTF-16 code units, as the strings of JavaScript do.

@@ -12,11 +12,11 @@ use avenger_sql_language::{Document, Offset, Role as TextRole};
 use avenger_sql_project::{
     find_root,
     qmd::{is_document, Qmd},
-    MODULE_SUFFIX,
 };
 use lsp_types::Position;
 
 use crate::{
+    files::loose_role,
     lsp::convert::{Encoding, LineIndex, Place},
     project::{open, Opened},
 };
@@ -97,10 +97,7 @@ impl At {
                 offset,
             });
         }
-        let role = match file.to_string_lossy().ends_with(MODULE_SUFFIX) {
-            true => TextRole::Module,
-            false => TextRole::Script,
-        };
+        let role = loose_role(&text);
         let offset = LineIndex::new(&text, Encoding::Utf32).offset(position);
         Ok(At {
             analyzed: Analyzed::Alone(Box::new(alone(&text, role))),

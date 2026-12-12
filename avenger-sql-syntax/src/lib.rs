@@ -4,9 +4,10 @@
 //! A script is statements separated by `;`: pipe queries, `IMPORT MODULE`, `DECLARE` and `SET`
 //! of variables, `CREATE TEMP TABLE`, and `CREATE FUNCTION` of scalar, aggregate and table
 //! functions. A query is a `FROM` clause, or a query in parentheses, and pipe operators, and
-//! every nested query has the same form. [`parse_module`] reads a module, a `.av.sqlm` file of
-//! GoogleSQL, whose public functions, table functions and constants a script imports with
-//! `IMPORT MODULE`. [`parse_data`] reads a data script, which registers the tables of a project
+//! every nested query has the same form. [`parse_module`] reads a module of GoogleSQL, a text
+//! that starts with a `MODULE` statement, whose public functions, table functions and constants
+//! a script imports with `IMPORT MODULE`. [`parse_data`] reads a data script, which registers
+//! the tables of a project
 //! with GoogleSQL's `CREATE EXTERNAL TABLE`, `LOAD DATA`, `CREATE VIEW`, `CREATE TABLE ... AS`
 //! and `CREATE SCHEMA`, and the scripts of [`parse`] read those tables. Within the subset, the
 //! crate accepts what GoogleSQL accepts, rejects what it rejects, and reports its first error
@@ -114,7 +115,7 @@ pub enum Role {
     /// `CREATE TEMP TABLE`, `CREATE TEMP FUNCTION`, and its own tables of files, `CREATE TEMP
     /// EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`.
     Script,
-    /// A module, a `.av.sqlm` file, which [`parse_module`] reads.
+    /// A module, a text that starts with a `MODULE` statement, which [`parse_module`] reads.
     Module,
     /// A data script, which [`parse_data`] reads.
     Data,
@@ -179,7 +180,7 @@ pub fn parse_cells(source: &str, cells: &[TextSize]) -> Parse {
     Parse::with_cells(green, diagnostics, Role::Script, cells)
 }
 
-/// The tree of a module, the text of a `.av.sqlm` file.
+/// The tree of a module, a text that starts with a `MODULE` statement.
 pub fn parse_module(source: &str) -> Parse {
     parse_role(source, Role::Module)
 }
@@ -202,6 +203,23 @@ pub fn parse_module(source: &str) -> Parse {
 /// ```
 pub fn parse_data(source: &str) -> Parse {
     parse_role(source, Role::Data)
+}
+
+/// Whether `source` starts with a `MODULE` statement: its first token that isn't whitespace, a
+/// comment, or a hint is the keyword `MODULE`, in any case. A file outside a project is a module
+/// when its text does, and a script otherwise.
+///
+/// ```
+/// use avenger_sql_syntax::starts_with_module;
+///
+/// assert!(starts_with_module("-- The scales of the charts.\nmodule charts.scales;"));
+/// assert!(!starts_with_module("IMPORT MODULE charts.scales;"));
+/// ```
+pub fn starts_with_module(source: &str) -> bool {
+    let (tokens, _) = lexer::tokenize(source);
+    (tokens.iter().find(|token| !token.kind.is_trivia())).is_some_and(|token| {
+        token.kind == SyntaxKind::WORD && source[token.range].eq_ignore_ascii_case("MODULE")
+    })
 }
 
 /// The tree of a text of `role`, as [`parse`], [`parse_module`] or [`parse_data`] reads it.

@@ -1,22 +1,29 @@
 //! `avenger fmt`: the selected scripts and modules in the style of `avenger-sql/STYLE.md`, by the
-//! roles that their projects give them, and the `{avenger-sql}` cells of the selected Quarto
-//! documents, as chart scripts, with the rest of each document as it is. A statement with a
-//! syntax error stays as written.
+//! roles that their projects give them, or of a loose file, as a module when it starts with a
+//! `MODULE` statement, and the `{avenger-sql}` cells of the selected Quarto documents, as chart
+//! scripts, with the rest of each document as it is. A statement with a syntax error stays as
+//! written.
 
 use std::path::{Path, PathBuf};
 
 use avenger_sql_project::{
     qmd::{is_document, Qmd},
-    Role, MODULE_SUFFIX,
+    Role,
 };
 use avenger_sql_syntax::{format::format, Role as TextRole};
 
-use crate::{files::select, report::Output, Status};
+use crate::{
+    files::{loose_role, select},
+    report::Output,
+    Status,
+};
 
-/// How a file formats: as a text of a role, or as a document of cells.
+/// How a file formats: as a text of a role, as a loose text, whose role its text gives, or as
+/// a document of cells.
 #[derive(Clone, Copy)]
 enum Kind {
     Text(TextRole),
+    Loose,
     Document,
 }
 
@@ -39,12 +46,9 @@ pub async fn run(paths: &[PathBuf], check: bool, output: &Output) -> Result<Stat
     }
     for path in &selection.loose {
         let name = path.to_string_lossy();
-        let kind = if is_document(&name) {
-            Kind::Document
-        } else if name.ends_with(MODULE_SUFFIX) {
-            Kind::Text(TextRole::Module)
-        } else {
-            Kind::Text(TextRole::Script)
+        let kind = match is_document(&name) {
+            true => Kind::Document,
+            false => Kind::Loose,
         };
         files.push((path.clone(), kind));
     }
@@ -68,6 +72,7 @@ fn format_file(path: &Path, kind: Kind, check: bool) -> Result<bool, String> {
     let text = std::fs::read_to_string(path).map_err(error)?;
     let formatted = match kind {
         Kind::Text(role) => format(&text, role),
+        Kind::Loose => format(&text, loose_role(&text)),
         Kind::Document => Qmd::parse(text.as_str()).format(|cell| format(cell, TextRole::Script)),
     };
     if formatted == text {

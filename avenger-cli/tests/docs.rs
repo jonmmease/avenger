@@ -391,9 +391,9 @@ fn positions_give_the_hover_the_completions_and_the_signature_help() {
     // A data script, a module, a loose script, and a loose document.
     let (status, stdout, _) = avenger(&root, &["docs", "--at", "data/summaries.av.sql:4:14"]);
     assert_eq!(status, 0, "{stdout}");
-    let (status, stdout, _) = avenger(&root, &["signature", "modules/weather.av.sqlm:3:44"]);
+    let (status, stdout, _) = avenger(&root, &["signature", "modules/weather.av.sql:3:44"]);
     assert_eq!(status, 1, "{stdout}");
-    let (status, stdout, _) = avenger(&root, &["complete", "modules/weather.av.sqlm:3:45"]);
+    let (status, stdout, _) = avenger(&root, &["complete", "modules/weather.av.sql:3:45"]);
     assert!(status == 0 && stdout.contains("TIMESTAMP "), "{stdout}");
     let loose = tempfile::tempdir().unwrap();
     std::fs::write(

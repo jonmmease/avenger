@@ -368,13 +368,13 @@ impl LoadedProject {
         let Ok(changed) = self.files.source().url(path) else {
             return FileReaders::default();
         };
-        let base = self.files.source().base().as_str();
+        let base = self.files.data_url();
         let state = self.ctx.state();
         let ignore_subdirectory =
             (state.config_options().execution).listing_table_ignore_subdirectory;
         let reads = |files: &[(Files, FilesTable)]| {
             (files.iter()).any(|(files, _)| {
-                (file_urls(files, base).into_iter().flatten())
+                (file_urls(files, base.as_str()).into_iter().flatten())
                     .any(|uri| uri.changed_by(&changed, ignore_subdirectory))
             })
         };
@@ -699,7 +699,7 @@ impl LoadedProject {
             .with_name(name)
             .with_information_schema(self.information_schema.clone());
         let state = self.ctx.state();
-        let base_url = self.files.source().base().as_str();
+        let base_url = self.files.data_url();
         let mut files: Vec<(Files, FilesTable)> = Vec::new();
         for file_read in file_reads(root) {
             if (files.iter()).any(|(read, _)| *read == file_read.files) {
@@ -709,7 +709,7 @@ impl LoadedProject {
                 (kept.iter()).find(|(read, table)| *read == file_read.files && table.is_ok());
             let table = match kept {
                 Some((_, table)) => table.clone(),
-                None => file_table(&state, &file_read.files, base_url).await,
+                None => file_table(&state, &file_read.files, base_url.as_str()).await,
             };
             files.push((file_read.files.clone(), table.clone()));
             catalog = catalog.with_files(file_read.files, table);

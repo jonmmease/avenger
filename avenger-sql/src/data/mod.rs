@@ -16,7 +16,7 @@
 //! leave it, and its errors.
 //!
 //! [`file_table`] builds the table of a [`Files`] over the object stores of a session, with its
-//! URIs relative to the URL of the project's root, [`file_urls`] gives the URL of each of its
+//! URIs relative to the URL of the project's data root, [`file_urls`] gives the URL of each of its
 //! URIs, whose [`FileUrl::changed_by`] tells whether a change of a file or a directory changes
 //! the files that it reads, and [`lower`] registers the tables, views and schemas of an analyzed
 //! script in a session.
@@ -226,8 +226,8 @@ pub enum Partitions {
 pub struct Files {
     pub format: Format,
     /// The URIs as the script writes them: paths or `file:` URLs, each with one `*` at most. A
-    /// loader resolves a relative path against the project root, and decides whether it reads
-    /// an absolute path, a path above the root, or a `file:` URL.
+    /// loader resolves a relative path against the data root of its project, and decides whether
+    /// it reads an absolute path, a path above that root, or a `file:` URL.
     pub uris: Vec<String>,
     /// The columns of the statement's column list, whose types the files' values cast to.
     /// Without one, the table takes the schema of its files.
