@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use avenger_sql::{
     analysis::{Definition, ModuleItem},
-    catalog::{import_exports, module_exports, Export},
+    catalog::{import_exports, module_exports, same_path, Export},
     data::options_description,
     library::standard,
     types::googlesql_name,
@@ -43,16 +43,33 @@ pub(crate) enum Statement {
     Function(ast::CreateFunctionStmt),
     Component(ast::CreateComponentStmt),
     Constant(ast::CreateConstantStmt),
+    Relation(SyntaxNode, &'static str, Option<ast::Options>),
 }
 
 /// A statement of a module that a qualified name can reach, or that only its module reads: its
 /// name, the range of its name in the module's file, its statement, and whether it is public.
 #[derive(Clone, Debug)]
 pub(crate) struct Member {
+    schema: Vec<String>,
     pub(crate) name: String,
     pub(crate) range: TextRange,
     pub(crate) statement: Statement,
     pub(crate) public: bool,
+}
+
+impl Member {
+    fn matches(&self, schema: &[String], name: &str) -> bool {
+        same_path(&self.schema, schema) && self.name.eq_ignore_ascii_case(name)
+    }
+
+    fn display_name(&self) -> String {
+        self.schema
+            .iter()
+            .chain(std::iter::once(&self.name))
+            .map(|s| quote(s))
+            .collect::<Vec<_>>()
+            .join(".")
+    }
 }
 
 /// A name of a document that reaches a member of a module: a qualified name whose qualifier an
@@ -68,6 +85,8 @@ pub(crate) struct Qualified {
     pub(crate) name: String,
     /// The path of the module that defines the member, and the member's name there.
     pub(crate) reaches: ModuleItem,
+    /// Schema segments between the defining module and the member's own name.
+    schema: Vec<String>,
 }
 
 impl Qualified {
@@ -81,7 +100,7 @@ impl Qualified {
 
     /// Whether the document writes the member's own name, and no alias of an import.
     fn own_name(&self) -> bool {
-        self.qualifier.is_some() || self.name.eq_ignore_ascii_case(&self.reaches.name)
+        self.name.eq_ignore_ascii_case(&self.reaches.name)
     }
 }
 
@@ -126,16 +145,38 @@ fn module_members(root: &SyntaxNode) -> Vec<Member> {
     };
     let member = |path: Option<ast::Path>, statement: Statement, scope: Option<Scope>| {
         let path = path?;
-        let mut names = path.names()?;
-        (names.len() == 1).then(|| Member {
-            name: names.pop().expect("a name"),
-            range: trimmed(path.syntax()),
+        let mut schema = path.names()?;
+        let last = path.name_refs().last()?;
+        Some(Member {
+            name: schema.pop()?,
+            schema,
+            range: trimmed(last.syntax()),
             statement,
             public: scope == Some(Scope::Public),
         })
     };
     (module.stmts())
         .filter_map(|stmt| match stmt {
+            ast::Stmt::CreateTableStmt(create) => member(
+                create.name_path(),
+                Statement::Relation(create.syntax().clone(), "TABLE", create.options()),
+                create.scope_kind(),
+            ),
+            ast::Stmt::CreateViewStmt(create) => member(
+                create.name_path(),
+                Statement::Relation(create.syntax().clone(), "VIEW", create.options()),
+                create.scope_kind(),
+            ),
+            ast::Stmt::CreateExternalTableStmt(create) => member(
+                create.name_path(),
+                Statement::Relation(create.syntax().clone(), "EXTERNAL TABLE", create.options()),
+                create.scope_kind(),
+            ),
+            ast::Stmt::CreateSchemaStmt(create) => member(
+                create.name_path(),
+                Statement::Relation(create.syntax().clone(), "SCHEMA", create.options()),
+                create.scope_kind(),
+            ),
             ast::Stmt::CreateFunctionStmt(create) => member(
                 create.name_path(),
                 Statement::Function(create.clone()),
@@ -200,6 +241,7 @@ fn local_uses(document: &Document, member: &Member) -> Vec<TextRange> {
         ],
         Statement::Component(_) => &[SyntaxKind::CALL_EXPR],
         Statement::Constant(_) => &[SyntaxKind::PATH_EXPR],
+        Statement::Relation(..) => &[SyntaxKind::TABLE_SOURCE],
     };
     (document.root().descendants())
         .filter_map(ast::Path::cast)
@@ -208,6 +250,13 @@ fn local_uses(document: &Document, member: &Member) -> Vec<TextRange> {
         })
         .filter_map(|path| {
             let refs: Vec<ast::NameRef> = path.name_refs().collect();
+            if matches!(member.statement, Statement::Relation(..)) {
+                let names = path.names()?;
+                let (last, schema) = names.split_last()?;
+                return member
+                    .matches(schema, last)
+                    .then(|| trimmed(refs.last().unwrap().syntax()));
+            }
             let [name] = refs.as_slice() else {
                 return None;
             };
@@ -254,7 +303,7 @@ impl Project {
             None => self.module_file(&item.module)?.1.root(),
         };
         (module_members(&root).into_iter())
-            .find(|member| member.public && member.name.eq_ignore_ascii_case(&item.name))
+            .find(|member| member.public && member.matches(&[], &item.name))
     }
 
     /// The header of the public function, component, or tool `item`, of a standard module or of
@@ -263,7 +312,7 @@ impl Project {
         match self.exported_member(item)?.statement {
             Statement::Function(create) => Some(Header::from(&create)),
             Statement::Component(create) => Some(Header::from(&create)),
-            Statement::Constant(_) => None,
+            Statement::Constant(_) | Statement::Relation(..) => None,
         }
     }
 
@@ -307,14 +356,45 @@ impl Project {
             .filter_map(|path| {
                 let parent = path.syntax().parent()?.kind();
                 let refs: Vec<ast::NameRef> = path.name_refs().collect();
+                if parent == SyntaxKind::TABLE_SOURCE {
+                    let last = refs.last()?;
+                    let range = path.syntax().text_range();
+                    let Definition::Table { names } = &model.name_at(range.start())?.definition
+                    else {
+                        return None;
+                    };
+                    let (reaches, schema) = self.relation_item(names)?;
+                    let qualifier = if refs.len() > 1 {
+                        let first = refs.first()?;
+                        let alias = first.text()?;
+                        imports
+                            .iter()
+                            .find(|(name, _)| name.eq_ignore_ascii_case(&alias))
+                            .map(|(_, import)| (first.syntax().text_range(), import.clone()))
+                    } else {
+                        None
+                    };
+                    return Some(Qualified {
+                        qualifier,
+                        member: last.syntax().text_range(),
+                        name: last.text()?,
+                        reaches,
+                        schema,
+                    });
+                }
                 if parent == SyntaxKind::IMPORT_STMT {
                     let last = refs.last()?;
                     let member = last.syntax().text_range();
+                    let (reaches, schema) = match item_at(member) {
+                        Some(item) => (item, vec![]),
+                        None => self.relation_item(&path.names()?)?,
+                    };
                     return Some(Qualified {
                         qualifier: None,
                         member,
                         name: last.text()?,
-                        reaches: item_at(member)?,
+                        reaches,
+                        schema,
                     });
                 }
                 if !matches!(
@@ -334,6 +414,7 @@ impl Project {
                             member,
                             name: name.text()?,
                             reaches: item_at(member)?,
+                            schema: vec![],
                         })
                     }
                     [first, second] => {
@@ -358,6 +439,7 @@ impl Project {
                             member: second.syntax().text_range(),
                             name,
                             reaches: export.item,
+                            schema: vec![],
                         })
                     }
                     _ => None,
@@ -366,11 +448,38 @@ impl Project {
             .collect()
     }
 
-    /// The public member `item`, with the path of its module's file.
-    fn public_member(&self, item: &ModuleItem) -> Option<(String, Member)> {
+    /// Keep a quoted dot in a name distinct from a schema boundary. The
+    /// final component alone is edited when a table is renamed.
+    fn relation_item(&self, names: &[String]) -> Option<(ModuleItem, Vec<String>)> {
+        let (name, prefix) = names.split_last()?;
+        (1..=prefix.len()).rev().find_map(|len| {
+            let (module, schema) = prefix.split_at(len);
+            let (_, doc) = self.module_file(module)?;
+            module_members(&doc.root())
+                .iter()
+                .any(|m| {
+                    m.public
+                        && matches!(m.statement, Statement::Relation(..))
+                        && m.matches(schema, name)
+                })
+                .then(|| {
+                    (
+                        ModuleItem {
+                            module: module.to_vec(),
+                            name: name.clone(),
+                        },
+                        schema.to_vec(),
+                    )
+                })
+        })
+    }
+
+    fn public_member(&self, qualified: &Qualified) -> Option<(String, Member)> {
+        let item = &qualified.reaches;
         let (module, document) = self.module_file(&item.module)?;
-        let member = (module_members(&document.root()).into_iter())
-            .find(|member| member.public && member.name.eq_ignore_ascii_case(&item.name))?;
+        let member = module_members(&document.root())
+            .into_iter()
+            .find(|member| member.public && member.matches(&qualified.schema, &item.name))?;
         Some((module.to_string(), member))
     }
 
@@ -387,7 +496,7 @@ impl Project {
                 _ if in_qualifier => Part::Qualifier,
                 _ => continue,
             };
-            let (module, member) = self.public_member(&qualified.reaches)?;
+            let (module, member) = self.public_member(&qualified)?;
             return Some(Found {
                 module,
                 member,
@@ -471,6 +580,11 @@ impl Project {
             ),
             // A constant's path as the name writes it, with the type of its value, and not the
             // value, which can be long.
+            Statement::Relation(node, what, options) => (
+                format!("{what} {}", member.display_name()),
+                node.clone(),
+                options.clone(),
+            ),
             Statement::Constant(create) => {
                 let ty = match document
                     .model()
@@ -490,6 +604,7 @@ impl Project {
             Statement::Component(create) if create.is_tool() => "A tool",
             Statement::Component(_) => "A component",
             Statement::Constant(_) => "A constant",
+            Statement::Relation(..) => "A module relation",
         };
         let mut markdown = format!("```googlesql\n{header}\n```");
         describe(
@@ -547,6 +662,56 @@ impl Project {
                 items: Vec::new(),
             };
         };
+        for import in document
+            .root()
+            .children()
+            .filter_map(ast::ImportStylesheetStmt::cast)
+        {
+            let Some(literal) = import.literal() else {
+                continue;
+            };
+            let span = literal.syntax().text_range();
+            if !span.contains_inclusive(offset) {
+                continue;
+            }
+            let text = &document.text()[span];
+            let Some(quote) = text.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+                continue;
+            };
+            let start = span.start() + Offset::from(1);
+            let end = if text.len() > 1 && text.ends_with(quote) {
+                span.end() - Offset::from(1)
+            } else {
+                span.end()
+            };
+            if offset < start || offset > end {
+                continue;
+            }
+            let typed = &document.text()[TextRange::new(start, offset)];
+            let items = self
+                .styles
+                .keys()
+                .map(String::as_str)
+                .chain(["std:base.css", "std:reset.css", "std:vegalite.css"])
+                .filter(|name| name.starts_with(typed))
+                .map(|name| CompletionItem {
+                    label: name.into(),
+                    insert: name
+                        .replace('\\', "\\\\")
+                        .replace(quote, &format!("\\{quote}")),
+                    kind: CompletionKind::File,
+                    filter: None,
+                    sort: name.into(),
+                    documentation: None,
+                    detail: None,
+                })
+                .collect();
+            return Completions {
+                range: TextRange::new(start, offset),
+                replace: TextRange::new(start, end),
+                items,
+            };
+        }
         let mut completions = document.completions(offset);
         let root = document.root();
         let Some(dot) = token_before(&root, completions.range.start())
@@ -643,7 +808,12 @@ impl Project {
                 kind,
                 detail: Some(function.summary.clone()),
                 documentation: Some(avenger_sql::library::entry(function)),
-                insert: quote(&export.name),
+                insert: export
+                    .name
+                    .split('.')
+                    .map(quote)
+                    .collect::<Vec<_>>()
+                    .join("."),
                 sort: member_sort(kind, &export.name),
             });
         }
@@ -659,6 +829,11 @@ impl Project {
                 component_detail(&export.name, create),
                 create.options(),
             ),
+            Statement::Relation(_, what, options) => (
+                CompletionKind::Table,
+                format!("{what} {}", member.display_name()),
+                options.clone(),
+            ),
             Statement::Constant(constant) => (
                 CompletionKind::Constant,
                 format!("CONSTANT {}", member.name),
@@ -671,7 +846,12 @@ impl Project {
             kind,
             detail: Some(detail),
             documentation: options.as_ref().and_then(options_description),
-            insert: quote(&export.name),
+            insert: export
+                .name
+                .split('.')
+                .map(quote)
+                .collect::<Vec<_>>()
+                .join("."),
             sort: member_sort(kind, &export.name),
         })
     }
@@ -689,6 +869,12 @@ impl Project {
         let in_tools = host_array == Some(HostArray::Tools);
         let in_controls = host_array == Some(HostArray::Controls);
         let offers = |kind: &CompletionKind| {
+            if *kind == CompletionKind::Table {
+                return completions.items.iter().any(|i| {
+                    matches!(i.kind, CompletionKind::Table | CompletionKind::Query)
+                        || i.label == "UNNEST"
+                });
+            }
             let role = match kind {
                 CompletionKind::Constant | CompletionKind::Function(FunctionRole::Component) => {
                     FunctionRole::Scalar
@@ -816,20 +1002,21 @@ impl Project {
                 continue;
             };
             // A name that an import's alias gives is a name of the alias, not of the member.
-            let uses: Vec<ProjectReference> =
-                (self.qualified_names(document).into_iter())
-                    .filter(|qualified| {
-                        qualified.own_name()
-                            && self.public_member(&qualified.reaches).is_some_and(
-                                |(reached, other)| reached == module && other.range == member.range,
-                            )
-                    })
-                    .map(|qualified| ProjectReference {
-                        path: path.clone(),
-                        range: qualified.member,
-                        definition: false,
-                    })
-                    .collect();
+            let uses: Vec<ProjectReference> = (self.qualified_names(document).into_iter())
+                .filter(|qualified| {
+                    qualified.own_name()
+                        && self
+                            .public_member(qualified)
+                            .is_some_and(|(reached, other)| {
+                                reached == module && other.range == member.range
+                            })
+                })
+                .map(|qualified| ProjectReference {
+                    path: path.clone(),
+                    range: qualified.member,
+                    definition: false,
+                })
+                .collect();
             if !uses.is_empty() {
                 found.entry(path).or_default().extend(uses);
             }
@@ -917,6 +1104,7 @@ impl Project {
                     .filter(|other| {
                         other.qualifier.is_none()
                             && other.reaches == qualified.reaches
+                            && same_path(&other.schema, &qualified.schema)
                             && other.name.eq_ignore_ascii_case(&qualified.name)
                     })
                     .map(|other| TextEdit::new(other.member, replacement.clone())),
@@ -925,7 +1113,7 @@ impl Project {
         }
         let module = self.document(&found.module).expect("the module's file");
         let collision = (module_members(&module.root()).into_iter()).find(|other| {
-            other.range != found.member.range && other.name.eq_ignore_ascii_case(name)
+            other.range != found.member.range && other.matches(&found.member.schema, name)
         });
         if let Some(other) = collision {
             let kind = match other.statement {
@@ -933,6 +1121,7 @@ impl Project {
                 Statement::Component(create) if create.is_tool() => "tool",
                 Statement::Component(_) => "component",
                 Statement::Constant(_) => "constant",
+                Statement::Relation(..) => "relation",
             };
             return Err(format!(
                 "The module `{}` has a {kind} `{}` already",

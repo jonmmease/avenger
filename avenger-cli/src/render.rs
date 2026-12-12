@@ -1,7 +1,7 @@
 //! `avenger render`: the chart of a chart script, or of a cell of a Quarto document, drawn to
 //! PNG, SVG, or PDF by the chart app of `avenger view`, offscreen, with its widgets.
 //!
-//! The script runs through its project, or a loose script as a project of one file, and its
+//! The script runs through its project, and its
 //! result decides the image: one row of one column of charts is that chart, and any other result
 //! is a table, with a header of the column names, a row for each result row, each chart in its
 //! cell, and the other columns as text, a row of text alone one line tall. `--size` is the size of a chart,
@@ -10,8 +10,9 @@
 //! The image waits for the images of its charts, such as the tiles of a map, up to a timeout.
 
 use avenger_sql::analysis::Overrides;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use avenger_chart::{
@@ -21,7 +22,7 @@ use avenger_chart::{
 use avenger_chart_app::{ChartApp, ChartUpdates};
 use avenger_chart_eval::{ChartEvaluator, Registry};
 use avenger_common::canvas::CanvasDimensions;
-use avenger_image::{ImageCache, ImageCacheOptions, ImageResolver};
+use avenger_image::{ImageCache, ImageResolver};
 use avenger_scenegraph::{
     marks::{group::SceneGroup, mark::SceneMark, rule::SceneRuleMark, text::SceneTextMark},
     scene_graph::SceneGraph,
@@ -31,8 +32,7 @@ use avenger_sql_project::{
     charts::label_engine,
     find_root,
     qmd::{is_document, Cell, Qmd},
-    Analysis, ChartError, ChartQuery, FileSource, Loader, Part, ProjectFiles, ProjectStylesheet,
-    Role,
+    Analysis, ChartError, ChartQuery, Loader, Part, ProjectFiles, ProjectStylesheet, Role,
 };
 use avenger_style::{Cascade, ColorScheme, HostInputs, ParseOptions, Sheet, SourceId};
 use avenger_typst_label::{LabelEngine, LabelOptions, LabelWidth, TextStyle};
@@ -41,10 +41,11 @@ use datafusion::{arrow::array::RecordBatch, common::DataFusionError, dataframe::
 
 use crate::{
     cells,
-    check::{check_text, failure_reports, first_line, part_reports, File, Place},
+    check::{failure_reports, first_line, part_reports, File, Place},
+    images::ProjectImages,
     project::{load_files, targets},
     report::{Output, Report, Severity},
-    statement::{at_line, by_key, cell_at_line, data_tables, split_line, Script, Shows, Statement},
+    statement::{at_line, by_key, cell_at_line, split_line, Script, Shows, Statement},
     Status,
 };
 
@@ -139,9 +140,13 @@ pub async fn run(
     output: &Output,
 ) -> Result<Status, String> {
     let format = Format::of(out)?;
-    let renderer = Renderer::new(options)?;
-    let rendered =
-        async { render_target(&load(chart).await?, out, format, options, &renderer).await };
+    let rendered = async {
+        let target = load(chart).await?;
+        let renderer = Renderer::new(options, &target.files)?;
+        let rendered = render_target(&target, out, format, options, &renderer).await;
+        renderer.print_warnings();
+        rendered
+    };
     match rendered.await {
         Ok(()) => {
             output.written(&[out.to_path_buf()]);
@@ -167,23 +172,26 @@ pub async fn run_all(
     let canonical =
         std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let root = find_root(&canonical)
-        .ok_or_else(|| format!("{}: not in an avenger project", path.display()))?;
+        .ok_or_else(|| avenger_sql_project::ProjectError::NotInProject(path.into()).to_string())?;
     let mut project = Project::open_root(&root).await?;
     let targets = targets(&project.files, &project.analysis);
     std::fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
-    let renderer = Renderer::new(options)?;
+    let renderer = Renderer::new(options, &project.files)?;
     let (mut written, mut reports) = (Vec::new(), Vec::new());
     for target in targets {
         let name = format!("{}.{}", target.replace(['/', '#'], "-"), format.extension());
         let file = out.join(name);
         let chart = root.join(&target).to_string_lossy().into_owned();
         let rendered = match project.aim(&chart) {
-            Ok(aim) => {
-                let target = aim.target(project);
-                let rendered = render_target(&target, &file, format, options, &renderer).await;
-                project = target.into_project();
-                rendered
-            }
+            Ok(aim) => match project.styles_for(&aim.script).await {
+                Err(error) => Err(Failure::Usage(error)),
+                Ok(()) => {
+                    let target = aim.target(project);
+                    let rendered = render_target(&target, &file, format, options, &renderer).await;
+                    project = target.into_project();
+                    rendered
+                }
+            },
             Err(failure) => Err(failure),
         };
         match rendered {
@@ -195,6 +203,7 @@ pub async fn run_all(
             }
         }
     }
+    renderer.print_warnings();
     output.written(&written);
     let failed = !reports.is_empty();
     output.diagnostics(reports);
@@ -204,17 +213,20 @@ pub async fn run_all(
     })
 }
 
-/// What every chart of a run shares: the label engine, the extra stylesheet, the image cache, and the
-/// runtime that the chart apps prepare their charts on.
+/// What every chart of a run shares: the label engine, the extra stylesheet, the image cache, whose
+/// fetcher reads the path of a file from the image root of the project, the runtime that the chart
+/// apps prepare their charts on, and the warnings of the charts' images.
 pub(crate) struct Renderer {
     engine: LabelEngine,
     extra: Option<Sheet>,
     images: ImageCache,
     runtime: tokio::runtime::Handle,
+    warnings: Mutex<BTreeMap<String, String>>,
 }
 
 impl Renderer {
-    pub(crate) fn new(options: &Options) -> Result<Renderer, String> {
+    /// The renderer of the charts of the project of `files`.
+    pub(crate) fn new(options: &Options, files: &ProjectFiles) -> Result<Renderer, String> {
         let extra = match &options.style {
             Some(path) => Some(load_sheet(path)?),
             None => None,
@@ -222,9 +234,33 @@ impl Renderer {
         Ok(Renderer {
             engine: label_engine(),
             extra,
-            images: ImageCache::with_options(image_options()?),
+            images: ImageCache::with_options(ProjectImages::of(files)?.options()),
             runtime: options.runtime.clone(),
+            warnings: Mutex::default(),
         })
+    }
+
+    /// A URL can occur in several cells or schemes, or fail differently on retry.
+    fn warn(&self, url: &str, reason: &str) {
+        self.warnings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(url.to_owned())
+            .or_insert_with(|| crate::images::warning(url, reason));
+    }
+
+    /// The image mark warnings since the last call, once per URL.
+    pub(crate) fn warnings(&self) -> Vec<String> {
+        std::mem::take(&mut *self.warnings.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_values()
+            .collect()
+    }
+
+    /// Prints the warnings of the charts' images to the standard error.
+    fn print_warnings(&self) {
+        for warning in self.warnings() {
+            eprintln!("warning: {warning}");
+        }
     }
 }
 
@@ -244,44 +280,6 @@ fn load_sheet(path: &Path) -> Result<Sheet, String> {
         return Err(format!("{}: {}", path.display(), error.message));
     }
     Ok(sheet)
-}
-
-/// How the charts' images load: with the User-Agent of the program, as the usage policies of tile
-/// servers ask, and with a disk cache in the platform's cache directory, when it has one.
-pub(crate) fn image_options() -> Result<ImageCacheOptions, String> {
-    const USER_AGENT: &str = concat!(
-        "avenger-cli/",
-        env!("CARGO_PKG_VERSION"),
-        " (+https://github.com/jonmmease/avenger)"
-    );
-    let fetcher = avenger_image::reqwest_fetcher::ReqwestImageFetcher::new(
-        USER_AGENT,
-        Duration::from_secs(30),
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(ImageCacheOptions {
-        fetcher: Arc::new(fetcher),
-        disk: cache_dir().map(|dir| avenger_image::DiskCacheOptions::new(dir.join("images"))),
-        ..Default::default()
-    })
-}
-
-/// The directory of the program's caches: `~/Library/Caches/avenger` on macOS,
-/// `%LOCALAPPDATA%\avenger` on Windows, and `$XDG_CACHE_HOME/avenger` or `~/.cache/avenger`
-/// elsewhere.
-fn cache_dir() -> Option<PathBuf> {
-    let home = || std::env::var_os("HOME").map(PathBuf::from);
-    let base = if cfg!(target_os = "macos") {
-        home()?.join("Library/Caches")
-    } else if cfg!(windows) {
-        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-    } else {
-        match std::env::var_os("XDG_CACHE_HOME") {
-            Some(dir) => PathBuf::from(dir),
-            None => home()?.join(".cache"),
-        }
-    };
-    Some(base.join("avenger"))
 }
 
 /// A chart script or a cell, ready to run: the analysis path of its text, the text, and its
@@ -306,19 +304,13 @@ pub(crate) struct Target {
     /// runs, and how the target names it, which finds it again after the document changes.
     pub(crate) cut: Option<String>,
     pub(crate) pick: Option<Pick>,
-    /// The files of the project, and its root on disk, or `None` for a loose file, which runs as
-    /// a project of one file.
+    /// The files of the project, and its root on disk.
     pub(crate) files: ProjectFiles,
-    pub(crate) root: Option<PathBuf>,
-    /// The loose file of a project of one file, and its path in the project.
-    pub(crate) loose: Option<(PathBuf, String)>,
+    pub(crate) root: PathBuf,
     /// The line of the file that the target names, from 1, and its statement, when the target
     /// names one as `FILE:LINE`.
     pub(crate) line: Option<usize>,
     pub(crate) statement: Option<Statement>,
-    /// Whether the target's file is a data script, whose statements show their tables from the
-    /// project's session.
-    pub(crate) data: bool,
 }
 
 impl Target {
@@ -330,7 +322,6 @@ impl Target {
             stylesheet: self.stylesheet,
             files: self.files,
             root: self.root,
-            loose: self.loose,
         }
     }
 
@@ -411,7 +402,7 @@ impl Target {
                     cell,
                 };
             }
-            Shows::Table(_) | Shows::Loaded(_) => {
+            Shows::Table(_) => {
                 // The text of a cell's statement is its document's script, whose cells can
                 // start with `DECLARE`s.
                 let role = (self.document.as_ref()).map(|document| FileRole::Cells {
@@ -431,18 +422,14 @@ impl Target {
                     cell,
                 };
             }
-            Shows::Step(_) => {}
         }
         self.line = Some(statement.line);
         self.statement = Some(statement);
     }
 
     /// The units of the target's file, in order: the cells of its document that have values,
-    /// or the queries of its chart script. A data script has none.
+    /// or the queries of its chart script.
     pub(crate) fn units(&self) -> Vec<Unit> {
-        if self.data {
-            return Vec::new();
-        }
         let Some(document) = &self.document else {
             let queries = crate::statement::queries(self.source());
             return (queries.into_iter().enumerate())
@@ -523,20 +510,11 @@ impl Target {
 
     /// The kind of the target's script.
     pub(crate) fn script_kind(&self) -> Script {
-        match self.data {
-            true => Script::Data,
-            false => Script::Chart,
-        }
+        Script::Chart
     }
 
-    /// The name of the target's file, as a window names it: its path in its project, or the name
-    /// of a loose file.
     pub(crate) fn display_name(&self) -> String {
-        let name = (self.file.file_name()).map(|name| name.to_string_lossy().to_string());
-        match (&self.root, name) {
-            (Some(_), _) | (None, None) => self.script.clone(),
-            (None, Some(name)) => name,
-        }
+        self.script.clone()
     }
 
     /// The name of the target's cell, its label, or its number from 1, which finds it again after
@@ -548,7 +526,7 @@ impl Target {
     }
 
     /// The window's title of the target: its file, with the line of its statement, its cell, and
-    /// what its statement shows, as `overview.qmd:40 · cell 2 · query 1`.
+    /// what its statement shows, as `overview.av.qmd:40 · cell 2 · query 1`.
     pub(crate) fn title(&self) -> String {
         let line = self.line.map(|line| format!(":{line}")).unwrap_or_default();
         let mut parts = vec![format!("{}{line}", self.display_name())];
@@ -565,12 +543,9 @@ impl Target {
         Failure::Reports(failure_reports(&error, &self.on_disk(&place)))
     }
 
-    /// The offset in the file on disk of the offset `offset` of the target's text: the same for
-    /// a script, in its document for a cell, and the start of the statement for a data script's
-    /// statement, whose query the file doesn't hold.
+    /// Maps an offset in a script or a cell back to the source file.
     fn to_file(&self, offset: usize) -> usize {
         match (&self.document, &self.statement) {
-            (_, Some(statement)) if self.data => statement.start,
             (Some(document), _) => document.script.to_document(offset),
             (None, _) => offset,
         }
@@ -677,13 +652,10 @@ pub(crate) struct Aimed {
     statement: Option<Statement>,
 }
 
-/// The rows of a target, planned and unrun: the query of a chart script, which collects through
-/// the project's store of results, or the frame of a step of a data script, which builds its
-/// tables again on each run, so it collects directly.
+/// A target query that the host can inspect before collecting its rows.
 #[derive(Clone, Debug)]
 pub(crate) enum Planned {
     Query(Box<ChartQuery>),
-    Step(DataFrame),
 }
 
 impl Planned {
@@ -691,14 +663,12 @@ impl Planned {
     pub(crate) fn frame(&self) -> &DataFrame {
         match self {
             Planned::Query(query) => query.frame(),
-            Planned::Step(frame) => frame,
         }
     }
 
     pub(crate) fn into_frame(self) -> DataFrame {
         match self {
             Planned::Query(query) => (*query).into_frame(),
-            Planned::Step(frame) => frame,
         }
     }
 
@@ -706,7 +676,6 @@ impl Planned {
     pub(crate) async fn collect(&self) -> datafusion::common::Result<Vec<RecordBatch>> {
         match self {
             Planned::Query(query) => query.collect().await,
-            Planned::Step(frame) => frame.clone().collect().await,
         }
     }
 }
@@ -736,66 +705,7 @@ pub(crate) async fn plan_target_with(
     target: &Target,
     overrides: &Overrides,
 ) -> Result<Planned, Failure> {
-    let (analysis, loader) = (&target.analysis, &target.loader);
-    // A data script's errors, such as of its load, keep its tables from showing.
-    if target.data {
-        let same = |offset| offset;
-        let file = target.on_disk(&same);
-        let reports = check_text(analysis, loader, &target.script, file.text, false, &file).await;
-        if (reports.iter()).any(|report| report.severity == Severity::Error) {
-            return Err(Failure::Reports(reports));
-        }
-        // A step of the script builds its table again, apart from the project's session.
-        if let Some(
-            statement @ Statement {
-                shows: Shows::Step(_),
-                ..
-            },
-        ) = &target.statement
-        {
-            let step = loader.step(&target.script, statement.start).await;
-            return (step.map(Planned::Step))
-                .map_err(|errors| step_failure(target, file.text, errors));
-        }
-    }
     plan_chart(target, &target.path, &target.text, target.part, overrides).await
-}
-
-/// The reports of the errors of a step of a data script, at their places in the script's file,
-/// whose text is `text`.
-fn step_failure(
-    target: &Target,
-    text: &str,
-    errors: Vec<avenger_sql_project::ProjectDiagnostic>,
-) -> Failure {
-    let reports = (errors.into_iter())
-        .map(|error| {
-            let span = (
-                usize::from(error.range.start()),
-                usize::from(error.range.end()),
-            );
-            let start = span.0.min(text.len());
-            let span = (start, span.1.clamp(start, text.len()));
-            Report::at(
-                &target.file,
-                text,
-                span,
-                Severity::Error,
-                error.message,
-                "loader",
-            )
-            .with_help(error.help)
-        })
-        .collect();
-    Failure::Reports(reports)
-}
-
-/// The table of the target's data script after its statement at the offset `at` of `text`, a
-/// text of the script in place of its own, such as its statement with its query cut short before
-/// an operator, as the loader's step builds it, or the reports of its errors.
-pub(crate) async fn step_text(target: &Target, text: &str, at: usize) -> Result<Planned, Failure> {
-    let step = target.loader.step_text(&target.script, text, at).await;
-    (step.map(Planned::Step)).map_err(|errors| step_failure(target, &target.script_text(), errors))
 }
 
 /// Checks `text`, a chart script that a stage of the target's script runs, such as the rows that
@@ -857,9 +767,7 @@ async fn plan_chart(
     let query = loader.run_part(path, text, part, overrides).await;
     match query {
         Ok(query) => Ok(Planned::Query(Box::new(query))),
-        Err(ChartError::Run(error)) | Err(ChartError::Unloaded { error, .. }) => {
-            Err(target.failure(error))
-        }
+        Err(ChartError::Run(error)) => Err(target.failure(error)),
     }
 }
 
@@ -930,8 +838,7 @@ pub(crate) async fn result_image(
     })
 }
 
-/// Loads the project of the chart `chart`, a path of a chart script or `doc.qmd#NAME`, or a
-/// loose script or document as a project of one file, and finds its text. A target at a line,
+/// Loads the project of the chart `chart`, a path of a chart script or `doc.av.qmd#NAME`, and finds its text. A target at a line,
 /// `FILE:LINE`, names the statement at a line of a script or of a document's cell.
 pub(crate) async fn load(chart: &str) -> Result<Target, Failure> {
     let (file, line) = split_line(chart)?;
@@ -952,7 +859,6 @@ pub(crate) async fn load_for_window(chart: &str) -> Result<(Target, bool), Failu
     let file = std::fs::canonicalize(path).map_err(|error| format!("{path}: {error}"))?;
     let project = Project::open(&file, line.is_some(), None).await?;
     let target = project.aim_with(chart, Pick::First)?.target(project);
-    let alone = alone && !target.data;
     Ok((target, alone))
 }
 
@@ -964,96 +870,77 @@ fn split_name(chart: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// A project loaded for the targets that run in it: its files, its analysis, its loader, and its
-/// stylesheet, or a loose script or document as a project of one file. It loads once, and each
-/// of its targets takes it and gives it back, so a run of several targets loads its data scripts
-/// once.
+/// A batch reuses the loaded modules across targets. Each script selects
+/// its own stylesheets before rendering.
 pub(crate) struct Project {
     pub(crate) loader: Loader,
     pub(crate) analysis: Analysis,
     pub(crate) stylesheet: ProjectStylesheet,
     pub(crate) files: ProjectFiles,
-    /// The root of the project on disk, or `None` for a loose file.
-    pub(crate) root: Option<PathBuf>,
-    /// The loose file of a project of one file, and its path in the project.
-    pub(crate) loose: Option<(PathBuf, String)>,
+    /// The root of the project on disk.
+    pub(crate) root: PathBuf,
 }
 
 impl Project {
-    /// Loads the project of the file `file`, a canonical path: the project above it, or the file
-    /// alone when no project holds it as a chart script, a document, or a data script. A
-    /// document's text `text` takes the place of its text on disk. A target at a statement
-    /// (`statement`) of a module is an error, since a module's statements don't run.
+    /// A Quarto request supplies the current document text in place of its text on disk.
     pub(crate) async fn open(
         file: &Path,
         statement: bool,
         text: Option<String>,
     ) -> Result<Project, String> {
-        let Some(root) = find_root(file) else {
-            return Project::loose(file, text).await;
-        };
+        let root = find_root(file).ok_or_else(|| {
+            avenger_sql_project::ProjectError::NotInProject(file.into()).to_string()
+        })?;
         let files =
             (ProjectFiles::find(&root).await).map_err(|e| format!("{}: {e}", root.display()))?;
         let relative = relative(&root, file);
         match files.manifest().role(&relative) {
-            Ok(Some(role @ (Role::ChartScript | Role::Document | Role::DataScript))) => {
-                let mut project = Project::load(files, Some(root), None).await?;
+            Some(role @ (Role::ChartScript | Role::Document)) => {
+                let mut project = Project::load(files, root).await?;
                 if let (Some(text), Role::Document) = (text, role) {
                     project.analysis.set_document(&relative, Some(text));
                 }
+                project
+                    .styles_for(&relative)
+                    .await
+                    .map_err(|error| format!("{relative}: {error}"))?;
                 Ok(project)
             }
-            Ok(Some(Role::Module(_))) if statement => Err(format!(
+            Some(Role::Module(_)) if statement => Err(format!(
                 "{}: a statement of a module is no target",
                 file.display()
             )),
-            _ => Project::loose(file, text).await,
+            _ => Err(format!(
+                "{}: expected a project script (.av.sql) or document (.av.qmd)",
+                file.display()
+            )),
         }
+    }
+
+    async fn styles_for(&mut self, path: &str) -> Result<(), String> {
+        let imports = self
+            .analysis
+            .project()
+            .document(path)
+            .map(|doc| avenger_sql::analysis::stylesheet_imports(&doc.root()))
+            .unwrap_or_default();
+        self.stylesheet = self
+            .files
+            .check_styles(imports)
+            .await
+            .and_then(avenger_sql_project::CheckedStyles::for_render)
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// Loads the project whose root is `root`.
     pub(crate) async fn open_root(root: &Path) -> Result<Project, String> {
         let files =
             (ProjectFiles::find(root).await).map_err(|e| format!("{}: {e}", root.display()))?;
-        Project::load(files, Some(root.to_path_buf()), None).await
+        Project::load(files, root.to_path_buf()).await
     }
 
-    /// The project of one file, the loose script or document `file`, with the text `text`, or
-    /// its text on disk without one: a script under `charts/`, and a document at the root.
-    pub(crate) async fn loose(file: &Path, text: Option<String>) -> Result<Project, String> {
-        let text = match text {
-            Some(text) => text,
-            None => std::fs::read_to_string(file)
-                .map_err(|error| format!("{}: {error}", file.display()))?,
-        };
-        let name = (file.file_name().and_then(|name| name.to_str())).unwrap_or("chart.av.sql");
-        let relative = match is_document(name) {
-            true => name.to_string(),
-            false => format!("charts/{name}"),
-        };
-        let source = FileSource::embedded(
-            "loose",
-            [
-                (
-                    "avenger.toml".to_string(),
-                    "[project]\nname = \"loose\"\n".to_string(),
-                ),
-                (relative.clone(), text),
-            ],
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        let files = ProjectFiles::open(source)
-            .await
-            .map_err(|error| error.to_string())?;
-        Project::load(files, None, Some((file.to_path_buf(), relative))).await
-    }
-
-    async fn load(
-        files: ProjectFiles,
-        root: Option<PathBuf>,
-        loose: Option<(PathBuf, String)>,
-    ) -> Result<Project, String> {
+    async fn load(files: ProjectFiles, root: PathBuf) -> Result<Project, String> {
         let (analysis, loader, _) = load_files(&files).await?;
         let stylesheet = files.load_stylesheet().await.map_err(|e| e.to_string())?;
         Ok(Project {
@@ -1062,18 +949,14 @@ impl Project {
             stylesheet,
             files,
             root,
-            loose,
         })
     }
 
     /// The path in the project of the file `file`, a canonical path, or `None` for a file that
     /// the project doesn't hold.
     fn path_of(&self, file: &Path) -> Option<String> {
-        match (&self.root, &self.loose) {
-            (Some(root), _) => file.starts_with(root).then(|| relative(root, file)),
-            (None, Some((loose, relative))) => (loose == file).then(|| relative.clone()),
-            (None, None) => None,
-        }
+        file.starts_with(&self.root)
+            .then(|| relative(&self.root, file))
     }
 
     /// What the target of the chart `chart`, as [`load`] names it, runs in the project: its
@@ -1096,10 +979,6 @@ impl Project {
         let file = std::fs::canonicalize(path).map_err(|error| format!("{path}: {error}"))?;
         let relative = (self.path_of(&file))
             .ok_or_else(|| format!("{}: not a file of the project", file.display()))?;
-        let data = matches!(
-            self.files.manifest().role(&relative),
-            Ok(Some(Role::DataScript))
-        );
         if let Some(document) = self.analysis.qmd(&relative) {
             let pick = match (name, line) {
                 (_, Some(line)) => Pick::Line(line),
@@ -1123,32 +1002,15 @@ impl Project {
                 cut: Some(aim.cut),
                 pick: Some(pick),
                 statement: Some(aim.statement),
-                data: false,
             });
         }
         let path = relative.clone();
         let text = (self.analysis.project().document(&relative))
             .map(|document| document.text().to_string())
             .ok_or_else(|| format!("{}: not a chart script", file.display()))?;
-        if let (true, None) = (data, line) {
-            // A data script has no value: its tables show by their lines.
-            let tables: Vec<String> = (data_tables(&text).into_iter())
-                .map(|(table, line)| format!("{chart}:{line} for `{table}`"))
-                .collect();
-            let tables = match tables.is_empty() {
-                true => "it makes no table that a target shows".to_string(),
-                false => format!("name a table by its line: {}", tables.join(", ")),
-            };
-            return Err(Failure::Usage(format!(
-                "{chart}: a data script has no value; {tables}"
-            )));
-        }
         let statement = match line {
             Some(line) => {
-                let script = match data {
-                    true => Script::Data,
-                    false => Script::Chart,
-                };
+                let script = Script::Chart;
                 let statement = (at_line(&text, line, 0, script))
                     .map_err(|error| format!("{chart}:{line}: {error}"))?;
                 Some(statement)
@@ -1165,7 +1027,6 @@ impl Project {
             cut: None,
             pick: None,
             statement,
-            data,
         })
     }
 }
@@ -1251,10 +1112,9 @@ pub(crate) fn cell_aim(document: &Qmd, file: &str, pick: &Pick) -> Result<CellAi
     // The statement is the last of the script cut after it, so a query is the value of that
     // text, and its key finds it again as the value.
     let cut = document.script.text[..statements[at].end].to_string();
-    let line = cut[..statements[at].start].matches('\n').count() + 1;
     let statement = Statement {
         range: statements[at].range,
-        ..at_line(&cut, line, 0, Script::Chart)?
+        ..crate::statement::at_start(&cut, statements[at].start)?
     };
     Ok(CellAim {
         cell: statements[at].cell.expect("a statement of a cell"),
@@ -1275,7 +1135,6 @@ pub(crate) struct Aim {
     cut: Option<String>,
     pick: Option<Pick>,
     statement: Option<Statement>,
-    data: bool,
 }
 
 impl Aim {
@@ -1287,7 +1146,6 @@ impl Aim {
             stylesheet: project.stylesheet,
             files: project.files,
             root: project.root,
-            loose: project.loose,
             path: self.path,
             text: self.text,
             script: self.script,
@@ -1299,7 +1157,6 @@ impl Aim {
             pick: self.pick,
             line: None,
             statement: None,
-            data: self.data,
         };
         if let Some(statement) = self.statement {
             target.show(statement);
@@ -1465,12 +1322,23 @@ async fn chart_marks(
             break;
         }
         let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
-        if let Err(timeout) = renderer.images.wait(&refs, options.timeout) {
-            eprintln!(
-                "warning: {} images did not load in {:?} and draw without their pictures",
-                timeout.pending.len(),
-                options.timeout
-            );
+        // Keep the lease through inspection. Tiles also need time to load, but only
+        // images named by marks produce individual warnings.
+        let result = renderer.images.wait(&refs, options.timeout);
+        for url in app
+            .scenes()
+            .iter()
+            .flat_map(|scene| scene.external_image_mark_urls())
+        {
+            if let Some(reason) = renderer.images.failure(url) {
+                renderer.warn(url, &reason);
+            } else if let Err(timeout) = &result {
+                if timeout.pending.iter().any(|pending| pending == url) {
+                    renderer.warn(url, &format!("timed out after {:?}", options.timeout));
+                }
+            }
+        }
+        if result.is_err() {
             break;
         }
         waited.extend(urls);

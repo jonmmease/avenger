@@ -1,9 +1,8 @@
-//! The `{avenger-sql}` cells of Quarto documents (`.qmd`). A document's cells, in order, form one
+//! The `{avenger-sql}` cells of Quarto documents (`.av.qmd`). A document's cells, in order, form one
 //! chart script of its project, its [`DocumentScript`], a file of the language project at the
 //! document's path, so a cell sees what the cells before it define: temporary tables and
 //! functions, imports, variables, and tables of files. A cell's value is its last query, and a
 //! cell without a query has none. A cell can start with `DECLARE`s, as a block of GoogleSQL can.
-//! A document outside every project is a project of its own.
 //!
 //! A line scanner finds the fenced code blocks of a document, as Pandoc does: a fence of three
 //! or more backticks or tildes, which a line of the same character, at least as long, closes.

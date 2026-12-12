@@ -15,8 +15,8 @@ fn target<'a>(document: &'a Document, needle: &str, n: usize) -> Option<(&'a str
 #[test]
 fn a_name_goes_to_its_definition() {
     let text = "DECLARE lo INT64 DEFAULT 1;
-CREATE TEMP TABLE big AS FROM penguins |> WHERE body_mass_g > 4000;
-CREATE TEMP FUNCTION twice(v INT64) AS (v * 2);
+CREATE TABLE big AS FROM penguins |> WHERE body_mass_g > 4000;
+CREATE FUNCTION twice(v INT64) AS (v * 2);
 FROM big AS p
 |> WITH heavy AS (FROM penguins |> WHERE body_mass_g > 5000)
 |> EXTEND twice(p.body_mass_g) AS doubled
@@ -58,7 +58,7 @@ FROM big AS p
 #[test]
 fn a_read_of_the_tick_before_goes_to_its_table_or_its_variable() {
     let text = "DECLARE most INT64 DEFAULT 0;
-CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (
+CREATE TABLE steps (n INT64) OPTIONS (every = 'frame') AS (
   FROM avenger.previous.steps |> SELECT n + 1 AS n
 );
 SET most = avenger.previous.most + 1 OPTIONS (every = 'frame');
@@ -109,8 +109,8 @@ fn a_name_in_an_option_of_a_schedule_goes_to_its_definition() {
     let text = "DECLARE pace INT64 DEFAULT 500;
 DECLARE falling BOOL DEFAULT TRUE;
 DECLARE falls INT64 DEFAULT 0;
-CREATE TEMP FUNCTION slower(v INT64) AS (v * 2);
-CREATE TEMP TABLE steps (n INT64)
+CREATE FUNCTION slower(v INT64) AS (v * 2);
+CREATE TABLE steps (n INT64)
 OPTIONS (every = slower(pace), enabled = falling AND (FROM steps |> AGGREGATE COUNT(*)) < 9) AS (
   FROM avenger.previous.steps |> SELECT n + 1 AS n
 );
@@ -369,7 +369,7 @@ fn the_names_of_a_recursion_go_to_their_definitions() {
 #[test]
 fn a_call_of_a_component_of_the_script_goes_to_its_definition_and_renames_with_it() {
     let text = "DECLARE clicks INT64;
-CREATE TEMP COMPONENT tally(OUT n INT64) BEGIN
+CREATE COMPONENT tally(OUT n INT64) BEGIN
     SET n = (FROM avenger.events |> AGGREGATE COUNT(*));
     FROM one_row |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart;
 END;
@@ -389,11 +389,11 @@ FROM one_row |> SELECT tally(&clicks) AS chart";
 #[test]
 fn a_call_of_a_component_in_the_view_of_a_component_goes_to_its_definition_and_renames_with_it() {
     let text = "DECLARE t INT64;
-CREATE TEMP COMPONENT knob(OUT v INT64) BEGIN
+CREATE COMPONENT knob(OUT v INT64) BEGIN
     SET v = (FROM avenger.events |> AGGREGATE COUNT(*));
     FROM one_row |> AGGREGATE mark_text(text => CAST(v AS STRING), id => 'thumb') AS chart;
 END;
-CREATE TEMP COMPONENT panel(OUT total INT64) BEGIN
+CREATE COMPONENT panel(OUT total INT64) BEGIN
     FROM one_row |> SELECT knob(&total, id => 'a') AS chart;
 END;
 FROM one_row |> SELECT panel(&t) AS chart";

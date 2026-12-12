@@ -10,7 +10,7 @@ use crate::statement::Script;
 /// the chart's query, whose last operator spans lines.
 const SCRIPT: &str = "\
 DECLARE min_weight INT64 DEFAULT 3000;
-CREATE TEMP TABLE heavy AS (
+CREATE TABLE heavy AS (
     FROM vega_datasets.cars
     -- the heavy cars
     |> WHERE Weight_in_lbs > min_weight
@@ -87,7 +87,7 @@ fn a_session_of_a_part_stops_at_the_statements_of_the_part() {
 #[test]
 fn a_stage_runs_the_text_before_its_pipe_at_the_same_offsets() {
     let stops = stops();
-    // Inside a `CREATE TEMP TABLE`, the statement's head becomes spaces, and the comment before
+    // Inside a `CREATE TABLE`, the statement's head becomes spaces, and the comment before
     // the `|>` is cut.
     let text = stops.text(0, SCRIPT);
     let cut = SCRIPT.find("vega_datasets.cars").unwrap() + "vega_datasets.cars".len();
@@ -215,7 +215,7 @@ fn at_result(invalidated: bool) -> (super::adapter::Adapter<Written>, Written) {
     let stopped: Vec<serde_json::Value> = (written.take().into_iter())
         .filter(|message| message["event"] == "stopped")
         .collect();
-    assert_eq!(stopped[0]["body"]["description"], "result at line 2");
+    assert_eq!(stopped[0]["body"]["description"], "result at line 4");
     (adapter, written)
 }
 

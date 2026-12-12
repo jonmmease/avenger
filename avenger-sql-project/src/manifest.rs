@@ -1,6 +1,6 @@
 //! The manifest `avenger.toml`, which marks a project's root and gives the paths of its roles.
 
-use std::{fmt, ops::Range, sync::Arc};
+use std::{fmt, ops::Range};
 
 use serde::Deserialize;
 use toml::Spanned;
@@ -8,28 +8,22 @@ use toml::Spanned;
 /// The name of the manifest, at the root of a project.
 pub const MANIFEST: &str = "avenger.toml";
 
-/// The suffix of the name of a script, a data script or a chart script, which the manifest's
-/// patterns tell apart: `.av.sql`, which keeps `.sql` for tools that read SQL and tells an editor
-/// an avenger-sql script from other SQL by its name alone.
+/// Scripts and modules share this suffix. Their directory determines their role.
 pub const SCRIPT_SUFFIX: &str = ".av.sql";
-
-/// The suffix of the name of a module: `.av.sqlm`.
-pub const MODULE_SUFFIX: &str = ".av.sqlm";
 
 /// The suffix of the name of a Quarto document, whose `{avenger-sql}` cells are chart scripts
 /// of its project.
-pub const DOCUMENT_SUFFIX: &str = ".qmd";
+pub const DOCUMENT_SUFFIX: &str = ".av.qmd";
 
 /// The version of the project format that this crate reads.
 pub const FORMAT: i64 = 1;
 
-/// The manifest of a project, `avenger.toml`. Every section but `[project]` and every field but
-/// `name` is optional, with the defaults of [`Manifest::new`].
+/// The manifest of a project, `avenger.toml`. All fields are optional, with the defaults of [`Manifest::new`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub project: ProjectSection,
     pub data: DataSection,
-    pub charts: ChartsSection,
+    pub images: ImagesSection,
     pub style: StyleSection,
     pub modules: ModulesSection,
 }
@@ -43,29 +37,43 @@ pub struct ProjectSection {
     pub format: i64,
 }
 
-/// `[data]`: the data scripts.
+/// `[data]` sets the root for relative table file paths.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataSection {
-    /// The patterns of the data scripts, `data/**/*.av.sql` by default. Their order is not the
-    /// order of execution, which comes from the dependencies of the scripts.
-    pub scripts: Vec<Pattern>,
-    /// The patterns that no data script matches, `data/files/**` by default, the data's own
-    /// folder.
-    pub exclude: Vec<Pattern>,
+    /// The data root, the directory that the URIs of the project's files are relative to:
+    /// `data` by default, and the empty path for the project's root.
+    pub root: String,
 }
 
-/// `[charts]`: the chart scripts.
+impl DataSection {
+    /// The path under the data root of the file at `path`, relative to the project's root, or
+    /// `None` for a file outside the data root.
+    pub fn under_root<'a>(&self, path: &'a str) -> Option<&'a str> {
+        crate::path::strip_root(&self.root, path)
+    }
+
+    /// The path from the project's root of the file at `path`, relative to the data root.
+    pub fn from_root(&self, path: &str) -> String {
+        crate::path::join_root(&self.root, path)
+    }
+}
+
+/// `[images]` selects the directory of local image marks.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChartsSection {
-    /// The patterns of the chart scripts, `charts/**/*.av.sql` by default.
-    pub scripts: Vec<Pattern>,
+pub struct ImagesSection {
+    /// Project-relative directory, `images` by default. Interactive pages
+    /// publish all eligible images in this directory.
+    pub root: String,
 }
 
-/// `[style]`: the entry stylesheet.
+/// `[style]`: the styles root and the entry stylesheet.
 #[derive(Clone, Debug)]
 pub struct StyleSection {
-    /// The path of the entry stylesheet, `styles/main.css` by default, whose `@import` rules
-    /// load the project's other stylesheets in cascade order.
+    /// The styles root, the directory under which the manifest names the entry stylesheet:
+    /// `styles` by default, and the empty path for the project's root.
+    pub root: String,
+    /// The entry stylesheet, a path under the styles root, `main.css` by default, whose
+    /// `@import` rules load the project's other stylesheets in cascade order.
     pub stylesheet: String,
     /// The range of the stylesheet's string in the manifest, or `None` for the default.
     pub range: Option<Range<usize>>,
@@ -73,10 +81,19 @@ pub struct StyleSection {
     pub line: Option<usize>,
 }
 
+impl StyleSection {
+    /// The path of the entry stylesheet from the project's root: the styles root and the
+    /// stylesheet under it, `styles/main.css` by default.
+    pub fn entry(&self) -> String {
+        crate::path::join_root(&self.root, &self.stylesheet)
+    }
+}
+
 impl PartialEq for StyleSection {
-    /// Sections are equal when their stylesheets are, wherever the manifest writes them.
+    /// Sections are equal when their roots and their stylesheets are, wherever the manifest
+    /// writes them.
     fn eq(&self, other: &StyleSection) -> bool {
-        self.stylesheet == other.stylesheet
+        self.root == other.root && self.stylesheet == other.stylesheet
     }
 }
 
@@ -85,112 +102,10 @@ impl Eq for StyleSection {}
 /// `[modules]`: the modules that `IMPORT MODULE` reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModulesSection {
-    /// The directory where `IMPORT MODULE a.b` finds `a/b.av.sqlm`, `modules` by default, and the
-    /// empty path for the root.
+    /// The directory whose `.av.sql` files are the modules, where `IMPORT MODULE a.b` finds
+    /// `a/b.av.sql`: `modules` by default. It is a directory under the project's root, not the
+    /// root, whose scripts would all be modules.
     pub root: String,
-}
-
-/// A glob pattern of paths relative to the project root, in which `*` and `?` match within a
-/// name, and `**` as a whole name matches any number of directories, none included. A pattern
-/// matches with case, and `*`, `?`, and `**` match no name that starts with `.`.
-#[derive(Clone, Debug)]
-pub struct Pattern {
-    glob: Arc<glob::Pattern>,
-    range: Option<Range<usize>>,
-    line: Option<usize>,
-}
-
-impl Pattern {
-    /// The pattern of `text`, a path relative to the root by the rules of the manifest's paths,
-    /// without its `.` names and its empty names, at `range` and `line` of the manifest.
-    fn new(
-        text: &str,
-        range: Option<Range<usize>>,
-        line: Option<usize>,
-    ) -> Result<Pattern, ManifestError> {
-        let error = |message: String| ManifestError {
-            message,
-            range: range.clone(),
-            line: None,
-        };
-        let path = crate::path::relative(text).ok_or_else(|| {
-            error(format!(
-                "'{text}' is not a pattern of paths relative to the project root"
-            ))
-        })?;
-        if path.is_empty() {
-            return Err(error(format!(
-                "'{text}' is not a pattern of paths: it names no file"
-            )));
-        }
-        let glob = glob::Pattern::new(&path).map_err(|invalid| {
-            error(format!(
-                "'{text}' is not a pattern of paths: {}",
-                invalid.msg
-            ))
-        })?;
-        Ok(Pattern {
-            glob: Arc::new(glob),
-            range,
-            line,
-        })
-    }
-
-    pub fn as_str(&self) -> &str {
-        self.glob.as_str()
-    }
-
-    /// The range of the pattern's string in the manifest, or `None` for a default.
-    pub fn range(&self) -> Option<Range<usize>> {
-        self.range.clone()
-    }
-
-    /// The line of the start of the pattern's range in the manifest, from 1, or `None` for a
-    /// default.
-    pub fn line(&self) -> Option<usize> {
-        self.line
-    }
-
-    /// The directory of the pattern: its names before the first that holds a character of a
-    /// glob, `*`, `?`, or `[`, or that is the last, as `charts` for `charts/**/*.av.sql`, and the
-    /// empty path for a pattern of the root's files, as `*.av.sql`.
-    pub fn directory(&self) -> &str {
-        let pattern = self.as_str();
-        let (mut start, mut end) = (0, 0);
-        for name in pattern.split('/') {
-            if name.contains(['*', '?', '[']) || start + name.len() == pattern.len() {
-                break;
-            }
-            end = start + name.len();
-            start = end + 1;
-        }
-        &pattern[..end]
-    }
-
-    /// Whether the pattern matches the path `path`, relative to the project root.
-    pub fn matches(&self, path: &str) -> bool {
-        let options = glob::MatchOptions {
-            case_sensitive: true,
-            require_literal_separator: true,
-            require_literal_leading_dot: true,
-        };
-        self.glob.matches_with(path, options)
-    }
-}
-
-impl PartialEq for Pattern {
-    /// Patterns are equal when their texts are, wherever the manifest writes them.
-    fn eq(&self, other: &Pattern) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl Eq for Pattern {}
-
-impl fmt::Display for Pattern {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
 }
 
 /// An error of a manifest, at a range of its text when it has one.
@@ -216,60 +131,33 @@ impl fmt::Display for ManifestError {
 /// with `.`, has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// A `.av.sql` file that a pattern of `[data]` matches, and no pattern of its `exclude`.
-    DataScript,
-    /// A `.av.sql` file that a pattern of `[charts]` matches.
+    /// A `.av.sql` file outside the modules root.
     ChartScript,
-    /// A `.av.sqlm` file under the modules root, with its module path: `a/b.av.sqlm` is `a.b`.
+    /// A `.av.sql` file under the modules root, with its module path: `a/b.av.sql` is `a.b`.
     Module(Vec<String>),
-    /// A `.css` file that no pattern of `[data]`'s `exclude` matches, or the entry stylesheet.
+    /// A project stylesheet.
     Stylesheet,
-    /// A `.qmd` file that no pattern of `[data]`'s `exclude` matches: a Quarto document, whose
-    /// `{avenger-sql}` cells are chart scripts of the project.
+    /// A Quarto document with the `.av.qmd` suffix.
     Document,
-}
-
-/// A file that the patterns of two roles match.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "'{path}' is a data script by {} and a chart script by {}",
-    placed(.data),
-    placed(.chart)
-)]
-pub struct RoleConflict {
-    pub path: String,
-    /// The first pattern of `[data]` that matches the file.
-    pub data: Pattern,
-    /// The first pattern of `[charts]` that matches the file.
-    pub chart: Pattern,
-}
-
-/// The pattern `pattern` and its place: its line in the manifest, or that it is a default.
-fn placed(pattern: &Pattern) -> String {
-    match pattern.line {
-        Some(line) => format!("the pattern '{pattern}' at {MANIFEST}:{line}"),
-        None => format!("the default pattern '{pattern}'"),
-    }
 }
 
 impl Manifest {
     /// The manifest of a project named `name` with the default of every field.
     pub fn new(name: impl Into<String>) -> Manifest {
-        let pattern = |text: &str| Pattern::new(text, None, None).expect("a valid default pattern");
         Manifest {
             project: ProjectSection {
                 name: name.into(),
                 format: FORMAT,
             },
             data: DataSection {
-                scripts: vec![pattern("data/**/*.av.sql")],
-                exclude: vec![pattern("data/files/**")],
+                root: "data".into(),
             },
-            charts: ChartsSection {
-                scripts: vec![pattern("charts/**/*.av.sql")],
+            images: ImagesSection {
+                root: "images".into(),
             },
             style: StyleSection {
-                stylesheet: "styles/main.css".into(),
+                root: "styles".into(),
+                stylesheet: "main.css".into(),
                 range: None,
                 line: None,
             },
@@ -297,11 +185,19 @@ impl Manifest {
     }
 
     /// Parses the text of a manifest. An unknown section or key, a value of the wrong type, an
-    /// empty `name`, a `format` other than [`FORMAT`], an invalid pattern, and a path or a
-    /// pattern that is not relative to the root are errors. A path or a pattern is relative to
-    /// the root when it does not start with `/` and has no `..` name and no `\`, and it reads
-    /// without its `.` names and its empty names, so `./charts//*.av.sql` is `charts/*.av.sql`.
+    /// empty `name`, a `format` other than [`FORMAT`], an invalid pattern, a path or a pattern
+    /// that is not relative to the root, and using the project root for modules or images are errors. A path
+    /// or a pattern is relative to the root when it does not start with `/` and has no `..` name
+    /// and no `\`, and it reads without its `.` names and its empty names, so
+    /// `./charts//*.av.sql` is `charts/*.av.sql`, and `.` is the root.
     pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
+        Self::parse_with_name(text, "project")
+    }
+
+    pub(crate) fn parse_with_name(
+        text: &str,
+        default_name: &str,
+    ) -> Result<Manifest, ManifestError> {
         let line = |error: ManifestError| ManifestError {
             line: (error.range.as_ref()).map(|range| line_of(text, range.start)),
             ..error
@@ -313,44 +209,25 @@ impl Manifest {
                 line: None,
             })
         })?;
-        raw.validate(text).map_err(line)
+        raw.validate(text, default_name).map_err(line)
     }
 
     /// The role of the file at `path`, relative to the root, or `None` for a file without one,
     /// such as a data file or a hidden file.
-    pub fn role(&self, path: &str) -> Result<Option<Role>, RoleConflict> {
+    pub fn role(&self, path: &str) -> Option<Role> {
         if path.split('/').any(|name| name.starts_with('.')) {
-            return Ok(None);
+            return None;
         }
-        let excluded = self.data.exclude.iter().any(|p| p.matches(path));
-        if path.ends_with(SCRIPT_SUFFIX) {
-            let first = |patterns: &[Pattern]| patterns.iter().find(|p| p.matches(path)).cloned();
-            let data = first(&self.data.scripts).filter(|_| !excluded);
-            let chart = first(&self.charts.scripts);
-            return match (data, chart) {
-                (Some(data), Some(chart)) => Err(RoleConflict {
-                    path: path.into(),
-                    data,
-                    chart,
-                }),
-                (Some(_), None) => Ok(Some(Role::DataScript)),
-                (None, Some(_)) => Ok(Some(Role::ChartScript)),
-                (None, None) => Ok(None),
-            };
+        if let Some(file) = path.strip_suffix(SCRIPT_SUFFIX) {
+            return Some(match crate::path::strip_root(&self.modules.root, file) {
+                Some(module) => Role::Module(module.split('/').map(str::to_owned).collect()),
+                None => Role::ChartScript,
+            });
         }
-        if (path.ends_with(".css") && !excluded) || path == self.style.stylesheet {
-            return Ok(Some(Role::Stylesheet));
+        if path.ends_with(".css") {
+            return Some(Role::Stylesheet);
         }
-        if path.ends_with(DOCUMENT_SUFFIX) {
-            return Ok((!excluded).then_some(Role::Document));
-        }
-        let module = match self.modules.root.as_str() {
-            "" => Some(path),
-            root => (path.strip_prefix(root)).and_then(|rest| rest.strip_prefix('/')),
-        };
-        let names = (module.and_then(|module| module.strip_suffix(MODULE_SUFFIX)))
-            .map(|module| module.split('/').map(str::to_string).collect());
-        Ok(names.map(Role::Module))
+        path.ends_with(DOCUMENT_SUFFIX).then_some(Role::Document)
     }
 }
 
@@ -362,62 +239,54 @@ fn line_of(text: &str, offset: usize) -> usize {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawManifest {
+    #[serde(default)]
     project: RawProject,
     #[serde(default)]
-    data: RawData,
+    data: RawRoot,
     #[serde(default)]
-    charts: RawCharts,
+    images: RawRoot,
     #[serde(default)]
     style: RawStyle,
     #[serde(default)]
-    modules: RawModules,
+    modules: RawRoot,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawProject {
-    name: Spanned<String>,
+    name: Option<Spanned<String>>,
     format: Option<Spanned<i64>>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawData {
-    scripts: Option<Vec<Spanned<String>>>,
-    exclude: Option<Vec<Spanned<String>>>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawCharts {
-    scripts: Option<Vec<Spanned<String>>>,
+struct RawRoot {
+    root: Option<Spanned<String>>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawStyle {
-    stylesheet: Option<Spanned<String>>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawModules {
     root: Option<Spanned<String>>,
+    stylesheet: Option<Spanned<String>>,
 }
 
 impl RawManifest {
     /// The manifest of the raw manifest, which `Manifest::parse` read from `text`, the text of
     /// the lines of its places.
-    fn validate(self, text: &str) -> Result<Manifest, ManifestError> {
-        let name = self.project.name;
-        if name.get_ref().is_empty() {
-            return Err(ManifestError {
-                message: "the name of the project is empty".into(),
-                range: Some(name.span()),
-                line: None,
-            });
-        }
-        let mut manifest = Manifest::new(name.into_inner());
+    fn validate(self, text: &str, default_name: &str) -> Result<Manifest, ManifestError> {
+        let name = match self.project.name {
+            None => default_name.to_owned(),
+            Some(name) if name.get_ref().is_empty() => {
+                return Err(ManifestError {
+                    message: "the name of the project is empty".into(),
+                    range: Some(name.span()),
+                    line: None,
+                });
+            }
+            Some(name) => name.into_inner(),
+        };
+        let mut manifest = Manifest::new(name);
         if let Some(format) = self.project.format {
             if *format.get_ref() != FORMAT {
                 return Err(ManifestError {
@@ -430,27 +299,31 @@ impl RawManifest {
                 });
             }
         }
-        let patterns = |patterns: Option<Vec<Spanned<String>>>, default: Vec<Pattern>| {
-            patterns.map_or(Ok(default), |patterns| {
-                (patterns.into_iter())
-                    .map(|p| {
-                        Pattern::new(
-                            p.get_ref(),
-                            Some(p.span()),
-                            Some(line_of(text, p.span().start)),
-                        )
-                    })
-                    .collect()
-            })
-        };
-        manifest.data.scripts = patterns(self.data.scripts, manifest.data.scripts)?;
-        manifest.data.exclude = patterns(self.data.exclude, manifest.data.exclude)?;
-        manifest.charts.scripts = patterns(self.charts.scripts, manifest.charts.scripts)?;
+        if let Some(root) = self.data.root {
+            manifest.data.root = relative(&root, "project")?;
+        }
+        if let Some(root) = self.images.root {
+            let path = relative(&root, "project")?;
+            if path.is_empty()
+                || path.contains(':')
+                || path.split('/').any(|name| name.starts_with('.'))
+            {
+                return Err(ManifestError {
+                    message: "the image root must be a visible directory inside the project".into(),
+                    range: Some(root.span()),
+                    line: None,
+                });
+            }
+            manifest.images.root = path;
+        }
+        if let Some(root) = self.style.root {
+            manifest.style.root = relative(&root, "project")?;
+        }
         if let Some(stylesheet) = self.style.stylesheet {
-            let path = relative(&stylesheet)?;
+            let path = relative(&stylesheet, "styles")?;
             if path.is_empty() {
                 return Err(ManifestError {
-                    message: "the entry stylesheet is a file, not the root".into(),
+                    message: "the entry stylesheet is a file, not the styles root".into(),
                     range: Some(stylesheet.span()),
                     line: None,
                 });
@@ -459,21 +332,30 @@ impl RawManifest {
                 stylesheet: path,
                 range: Some(stylesheet.span()),
                 line: Some(line_of(text, stylesheet.span().start)),
+                ..manifest.style
             };
         }
         if let Some(root) = self.modules.root {
-            manifest.modules.root = relative(&root)?;
+            let path = relative(&root, "project")?;
+            if path.is_empty() {
+                return Err(ManifestError {
+                    message: "the modules root is a directory under the project's root, not the root, whose scripts would all be modules".into(),
+                    range: Some(root.span()),
+                    line: None,
+                });
+            }
+            manifest.modules.root = path;
         }
         Ok(manifest)
     }
 }
 
-/// The path `path` relative to the project root, as [`crate::path::relative`] reads it, and
+/// The path `path` relative to its base, as [`crate::path::relative`] reads it, and
 /// the empty path for the root itself. A path that is not relative to the root is an error.
-fn relative(path: &Spanned<String>) -> Result<String, ManifestError> {
+fn relative(path: &Spanned<String>, base: &str) -> Result<String, ManifestError> {
     let text = path.get_ref();
     crate::path::relative(text).ok_or_else(|| ManifestError {
-        message: format!("'{text}' is not a path relative to the project root"),
+        message: format!("'{text}' is not a path relative to the {base} root"),
         range: Some(path.span()),
         line: None,
     })

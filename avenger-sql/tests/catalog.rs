@@ -35,14 +35,15 @@ FROM my-project.ds.events";
         ]
     );
     assert_eq!(&text[found.tables[0].range], "sales.orders");
-    // A path of an import without `.*` names a module, or an item of the module at its prefix.
+    // A wildcard can also name a schema inside a module.
     let modules: Vec<Vec<String>> = found.modules.iter().map(|r| r.names.clone()).collect();
     assert_eq!(
         modules,
         [
             names("charts.scales"),
             names("charts"),
-            names("charts.colors")
+            names("charts.colors"),
+            names("charts")
         ]
     );
 }

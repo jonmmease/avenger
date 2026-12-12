@@ -329,8 +329,13 @@ mod tests {
             .into()
         };
         let images = SceneImageMark {
-            len: 3,
-            image: ScalarOrArray::new_array(vec![url("b"), url("a"), RgbaImage::default().into()]),
+            len: 4,
+            image: ScalarOrArray::new_array(vec![
+                url("b"),
+                url("a"),
+                RgbaImage::default().into(),
+                url("data:inline"),
+            ]),
             ..Default::default()
         };
         let mesh = SceneMeshImageMark {
@@ -355,7 +360,8 @@ mod tests {
             height: 10.0,
             origin: [0.0; 2],
         };
-        assert_eq!(scene.image_urls(), ["b", "a", "c"]);
+        assert_eq!(scene.image_urls(), ["b", "a", "data:inline", "c"]);
+        assert_eq!(scene.external_image_mark_urls(), ["b", "a"]);
 
         /// Holds images, and fails a test that requests one.
         struct Held(HashMap<String, Arc<RgbaImage>>);
@@ -379,7 +385,10 @@ mod tests {
         )]));
         let resolved = scene.resolve_images(Some(&held));
         assert_eq!(resolved.ready.keys().collect::<Vec<_>>(), ["a"]);
-        assert_eq!(resolved.unready, ["b", "c"]);
-        assert_eq!(scene.resolve_images(None).unready, ["b", "a", "c"]);
+        assert_eq!(resolved.unready, ["b", "data:inline", "c"]);
+        assert_eq!(
+            scene.resolve_images(None).unready,
+            ["b", "a", "data:inline", "c"]
+        );
     }
 }

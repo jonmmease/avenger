@@ -43,7 +43,7 @@ pub enum Highlight {
     /// `FROM FILES (format = 'CSV', ...)`, which a theme can show as a constant.
     Format,
     /// A string of the option `uris` of the files that a statement reads, as
-    /// `'data/files/sales.csv'`, which a theme can show as a path.
+    /// `'sales.csv'`, which a theme can show as a path.
     Uri,
     /// An integer or a float literal.
     Number,
@@ -196,6 +196,9 @@ fn file_string(token: &SyntaxToken) -> Option<Highlight> {
     }
     let literal = token.parent().filter(|node| node.kind() == LITERAL)?;
     let parent = literal.parent()?;
+    if parent.kind() == IMPORT_STYLESHEET_STMT {
+        return Some(Highlight::Uri);
+    }
     let (entry, class, option) = match parent.kind() {
         OPTION_ENTRY => (parent, Highlight::Format, "format"),
         ARRAY_EXPR => (

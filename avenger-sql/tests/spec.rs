@@ -1,6 +1,6 @@
 //! The examples of `SPEC.md`, the short guide to the language, which agents copy, and of the
 //! README: each parses, and each runs in a session of the tests' tables, so a chart example with a
-//! wrong name, such as a constructor that its argument does not take, fails. A data script's
+//! wrong name, such as a constructor that its argument does not take, fails. A module's
 //! example analyzes without errors, over files of the columns that it reads.
 
 mod common;
@@ -46,14 +46,14 @@ fn files_catalog(parse: &avenger_sql_syntax::Parse) -> MemoryCatalog {
     })
 }
 
-/// The errors of the analysis of the data script `example`, over the tables of
+/// The errors of the analysis of the module `example`, over the tables of
 /// [`files_catalog`].
-fn analyze_data(example: &str) -> Result<usize, String> {
-    let parse = avenger_sql_syntax::parse_data(example);
+fn analyze_module(example: &str) -> Result<usize, String> {
+    let parse = avenger_sql_syntax::parse_module(example);
     let catalog = files_catalog(&parse);
     let library = avenger_sql::library::Library::new();
     let analysis =
-        avenger_sql::analyze_data(&parse.syntax(), &catalog, &library, &Default::default());
+        avenger_sql::analyze_module(&parse.syntax(), &catalog, &library, &Default::default());
     match analysis.diagnostics.is_empty() {
         true => Ok(0),
         false => Err(format!("{:?}", analysis.diagnostics)),
@@ -84,8 +84,8 @@ async fn run_chart(ctx: &SessionContext, example: &str) -> Result<usize, String>
 /// The number of charts that `example` builds in its column `chart`, or the error of its parse,
 /// its plan, its run, or the reading of a chart.
 async fn run(ctx: &SessionContext, example: &str) -> Result<usize, String> {
-    if avenger_sql_syntax::parse_data(example).ok() && !avenger_sql_syntax::parse(example).ok() {
-        return analyze_data(example);
+    if example.starts_with("MODULE ") {
+        return analyze_module(example);
     }
     let parse = avenger_sql_syntax::parse(example);
     if !parse.diagnostics().is_empty() {
@@ -94,7 +94,11 @@ async fn run(ctx: &SessionContext, example: &str) -> Result<usize, String> {
     if examples::reads_files(example) {
         return run_chart(ctx, example).await;
     }
-    let frame = avenger_sql::sql(ctx, example)
+    let mount =
+        avenger_sql::catalog::ModuleMount::from_schema(ctx, vec!["fixture".into()], "public")
+            .await
+            .map_err(|e| e.to_string())?;
+    let frame = avenger_sql::sql_with_mounts(ctx, example, &[mount])
         .await
         .map_err(|error| error.to_string())?;
     count_charts(frame).await

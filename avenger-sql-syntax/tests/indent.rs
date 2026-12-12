@@ -47,8 +47,7 @@ fn every_line_of_the_formatted_corpora_has_its_depth() {
         check(text, Role::Script);
     }
     check(common::MODULE, Role::Module);
-    assert!(common::parse_as(common::DATA, Role::Data).ok());
-    check(common::DATA, Role::Data);
+    check(common::DATA, Role::Script);
     // The formatter's snapshots, statement by statement, since some hold a statement with an
     // error.
     let baselines = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/baselines");
@@ -57,7 +56,7 @@ fn every_line_of_the_formatted_corpora_has_its_depth() {
         ("lists", Role::Script),
         ("expressions", Role::Script),
         ("statements", Role::Script),
-        ("data", Role::Data),
+        ("data", Role::Script),
     ];
     for (name, role) in snapshots {
         let text = std::fs::read_to_string(baselines.join(format!("format-{name}.txt"))).unwrap();
@@ -156,7 +155,7 @@ fn a_new_line_of_a_data_script_takes_the_depth_of_its_statement_or_its_list() {
         4
     );
     assert_eq!(after("LOAD DATA INTO t\nFROM FILES ("), 4);
-    assert_eq!(after("CREATE TEMP EXTERNAL TABLE t ("), 4);
+    assert_eq!(after("CREATE EXTERNAL TABLE t ("), 4);
     assert_eq!(after("CREATE VIEW v AS ("), 4);
     assert_eq!(after("CREATE TABLE t AS (\n    FROM u"), 4);
     // The closer of a list, and a new statement.

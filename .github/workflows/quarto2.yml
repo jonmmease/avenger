@@ -64,6 +64,7 @@ jobs:
           project="$RUNNER_TEMP/init"
           mkdir -p "$project" && cd "$project"
           "$avenger" quarto2-init --example
+          test -f avenger.toml
           test -f _extensions/avenger/.quarto-source.yml
           # A second run changes nothing.
           # The output is read whole, since `grep -q` closes the pipe at its first match.

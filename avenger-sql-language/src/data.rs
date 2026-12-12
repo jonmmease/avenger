@@ -1,5 +1,4 @@
-//! The requests on the statements of data scripts: the options of files and of tables, with their
-//! values, the URIs of files, and the tables, views, and schemas that a script defines.
+//! Editor support for file paths, options and relation definitions in scripts and modules.
 
 use avenger_sql::{
     catalog::same_path,
@@ -10,7 +9,7 @@ use avenger_sql::{
     types::googlesql_name,
 };
 use avenger_sql_syntax::{
-    ast::{self, AstNode, CreateStmt, Scope},
+    ast::{self, AstNode},
     Role, SyntaxKind, SyntaxNode, SyntaxToken, TextRange,
 };
 
@@ -23,40 +22,32 @@ pub(crate) use avenger_sql::analysis::{EVENTS, ONE_ROW};
 pub(crate) const EVENTS_DESCRIPTION: &str = "The built-in table of the events of the charts of a script, with a row for each event, which a host appends frame by frame.";
 pub(crate) const ONE_ROW_DESCRIPTION: &str = "The built-in table of one row and no columns, for a query that needs a row and no data. A table of the same name takes its place.";
 
-/// Whether the analysis of a text of `role` reads the statement `stmt` with its options: each
-/// statement of a data script that defines or alters a table, a view, or a schema; of a chart
-/// script its own tables of files, `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`,
-/// its temporary functions, and its `DECLARE`s; and of a module its `MODULE`, its functions, and
-/// its constants.
+/// Whether this file role supports options on the statement.
 pub(crate) fn reads_statement(role: Role, stmt: &SyntaxNode) -> bool {
     use SyntaxKind::*;
-    match (role, stmt.kind()) {
-        (
-            Role::Data,
-            CREATE_EXTERNAL_TABLE_STMT
-            | LOAD_DATA_STMT
-            | CREATE_VIEW_STMT
-            | CREATE_TABLE_STMT
-            | CREATE_SCHEMA_STMT
-            | ALTER_TABLE_STMT
-            | ALTER_VIEW_STMT,
-        ) => true,
-        (Role::Data | Role::Script, CREATE_FUNCTION_STMT) => true,
-        (Role::Module, MODULE_STMT | CREATE_FUNCTION_STMT | CREATE_CONSTANT_STMT) => true,
-        (Role::Script, CREATE_EXTERNAL_TABLE_STMT) => {
-            (ast::CreateExternalTableStmt::cast(stmt.clone()))
-                .is_some_and(|create| create.scope_kind() == Some(Scope::Temp))
-        }
-        (Role::Script, DECLARE_STMT) => true,
-        (Role::Script, LOAD_DATA_STMT) => {
-            ast::LoadDataStmt::cast(stmt.clone()).is_some_and(|load| load.scope().is_some())
-        }
-        _ => false,
-    }
+    matches!(
+        (role, stmt.kind()),
+        (Role::Script, CREATE_FUNCTION_STMT)
+            | (
+                Role::Module,
+                CREATE_EXTERNAL_TABLE_STMT
+                    | CREATE_TABLE_STMT
+                    | CREATE_SCHEMA_STMT
+                    | CREATE_VIEW_STMT
+                    | ALTER_TABLE_STMT
+                    | ALTER_VIEW_STMT
+                    | MODULE_STMT
+                    | CREATE_FUNCTION_STMT
+                    | CREATE_CONSTANT_STMT,
+            )
+            | (
+                Role::Script,
+                CREATE_EXTERNAL_TABLE_STMT | LOAD_DATA_STMT | DECLARE_STMT
+            )
+    )
 }
 
-/// A list of the options of a statement of a data script: an `OPTIONS (...)` or a `FROM FILES
-/// (...)`.
+/// The entries in `OPTIONS (...)` or `FROM FILES (...)`.
 pub(crate) struct OptionList {
     node: SyntaxNode,
     /// The places of the options that the list takes.
@@ -122,7 +113,7 @@ impl OptionList {
         self.node.children().filter_map(ast::OptionEntry::cast)
     }
 
-    /// The format that the list's `format` sets, when it is one that a data script reads.
+    /// The format that the list's `format` sets, if supported.
     fn format(&self) -> Option<Format> {
         option_format(&self.node).map(|(format, _)| format)
     }
@@ -173,7 +164,7 @@ fn entry_name(entry: &ast::OptionEntry) -> Option<String> {
 }
 
 /// The value of an option of a statement that the analysis of a text of `role` reads that
-/// follows `token`: the option, or `None` for an option that a data script doesn't take, when
+/// follows `token`: the option, or `None` for an unsupported option, when
 /// `token` is the `=` of its entry, or the `[` or a `,` of the array of its value, where an
 /// option takes no other values.
 pub(crate) fn value_after(token: &SyntaxToken, role: Role) -> Option<Option<&'static FileOption>> {
@@ -190,7 +181,7 @@ pub(crate) fn value_after(token: &SyntaxToken, role: Role) -> Option<Option<&'st
     Some(option.filter(|_| token.kind() == SyntaxKind::EQ))
 }
 
-/// What a string literal of the options of a data script's statement is.
+/// The role of a string literal in a statement option.
 pub(crate) enum FileString {
     /// The value of an option, such as `format`.
     Value(&'static FileOption),
@@ -287,7 +278,7 @@ pub(crate) fn paths(
 }
 
 /// The hover of the option named `name`: its type, its meaning, the formats that it applies to,
-/// and the values that this build reads, or, for an option of BigQuery that a data script
+/// and the values that this build reads, or, for a BigQuery option that Avenger
 /// rejects, the reason.
 pub(crate) fn option_hover(name: &str) -> Option<String> {
     if let Some(option) = file_option(name) {
@@ -357,15 +348,24 @@ pub(crate) fn option_hover(name: &str) -> Option<String> {
 }
 
 impl Document {
-    /// The hover of the name of a data script at `offset` that the tree tells: an option of a
-    /// statement's `OPTIONS` or `FROM FILES`, or the path that a statement defines, as a table, a
-    /// view, or a schema, and in a table's path, its schema.
+    /// Hover text for an option, table, view or schema at `offset`.
     pub(crate) fn data_hover(
         &self,
         root: &SyntaxNode,
         offset: Offset,
     ) -> Option<(TextRange, String)> {
-        let definitions = self.definitions();
+        let relations;
+        let definitions = match self.module_analysis() {
+            Some(module) => {
+                relations = module
+                    .relations
+                    .iter()
+                    .map(|(_, def)| def.clone())
+                    .collect::<Vec<_>>();
+                relations.as_slice()
+            }
+            None => self.definitions(),
+        };
         let token = root.token_at_offset(offset).max_by_key(|token| {
             matches!(token.kind(), SyntaxKind::WORD | SyntaxKind::QUOTED_IDENT)
         })?;
@@ -412,7 +412,10 @@ impl Document {
                 self.schema_hover(definitions, &definition.names[..1]),
             ));
         }
-        Some((definition.name_range, table_hover(definitions, index)))
+        Some((
+            definition.name_range,
+            table_hover(definitions, index, self.role),
+        ))
     }
 
     /// The hover of the table at the path `names`, read at `offset`: the definition of the data
@@ -420,7 +423,7 @@ impl Document {
     /// its description.
     pub(crate) fn table_read_hover(&self, names: &[String], offset: Offset) -> Option<String> {
         if let Some(index) = self.own_table(names, offset) {
-            return Some(table_hover(self.definitions(), index));
+            return Some(table_hover(self.definitions(), index, self.role));
         }
         let Some(table) = self.catalog.table(names) else {
             // A built-in table, which the analysis reads when no table has its name.
@@ -447,10 +450,7 @@ impl Document {
         Some(markdown)
     }
 
-    /// The definition of this script that a read of the table `names` at `offset` reads: the
-    /// last definition of the table that ends before the read, by its index in the definitions
-    /// of a data script or of a chart script's own tables of files. `None` for a read of a
-    /// table of the catalog, and in a module.
+    /// Index of the last local table definition before this read.
     pub(crate) fn own_table(&self, names: &[String], offset: Offset) -> Option<usize> {
         (self.definitions().iter()).rposition(|definition| {
             definition.range.end() <= offset
@@ -487,22 +487,15 @@ impl Document {
 /// The hover of the table of the definition at `index` of `definitions`, or of the table that it
 /// appends to: what defines it, its description, the format and the URIs of the files of its
 /// statements, and its columns.
-pub(crate) fn table_hover(definitions: &[Definition], index: usize) -> String {
+pub(crate) fn table_hover(definitions: &[Definition], index: usize, _role: Role) -> String {
     let root = definitions[index].appends().unwrap_or(index);
     let definition = &definitions[root];
-    let temp = match definition.temp {
-        true => "TEMP ",
-        false => "",
-    };
     let what = match definition.kind {
         DefinitionKind::ExternalTable { .. } => "EXTERNAL TABLE",
         DefinitionKind::View { .. } => "VIEW",
         _ => "TABLE",
     };
-    let mut markdown = format!(
-        "```googlesql\n{temp}{what} {}\n```",
-        definition.names.join(".")
-    );
+    let mut markdown = format!("```googlesql\n{what} {}\n```", definition.names.join("."));
     describe(&mut markdown, definition.description.as_deref());
     let statements = (definitions.iter().enumerate())
         .filter(|(at, other)| *at == root || other.appends() == Some(root))

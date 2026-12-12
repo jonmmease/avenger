@@ -3,7 +3,7 @@
 
 use avenger_sql::{
     analysis::{Definition, Model},
-    catalog::{in_catalog, same_table},
+    catalog::same_table,
     data::DefinitionKind,
     project::{table_paths, table_reads},
 };
@@ -246,26 +246,21 @@ pub(crate) struct TableName {
     pub(crate) names: Vec<String>,
     /// The range of the path of the name.
     pub(crate) range: TextRange,
-    /// The index in the definitions of the script, a data script's or a chart script's own tables
-    /// of files, of the definition that creates the table, of a table of this script. `None` for
-    /// a table of the catalog.
+    /// The index of the local definition, or `None` for a catalog table.
     pub(crate) own: Option<usize>,
 }
 
 /// Which table the names of [`Document::table_names`] name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TableOwner {
-    /// A table that this script defines: a data script's, `TEMP` or not, or a chart script's own
-    /// table of files, which is `TEMP`.
+    /// A table defined in this document.
     Own { temp: bool },
     /// A table of the catalog.
     Catalog,
 }
 
 impl Document {
-    /// The table that the name at `offset` names: the name of a statement that defines or loads a
-    /// table, of a data script or of a chart script's own tables of files, or a read of a table,
-    /// which the analysis resolved or not.
+    /// The table defined or read at `offset`, including unresolved reads.
     pub(crate) fn table_at(&self, offset: Offset) -> Option<TableName> {
         let root = self.root();
         let offset = self.clamp(offset);
@@ -340,10 +335,10 @@ impl Document {
         let catalog: Vec<TextRange> = (table_reads(&root).into_iter())
             .map(|read| read.range)
             .collect();
-        let name = self.catalog.catalog_name();
+
         (table_paths(&root).into_iter())
             .map(move |read| {
-                let names = in_catalog(&read.names, name.as_deref()).to_vec();
+                let names = read.names;
                 (names, read.range)
             })
             .filter(move |(names, range)| {
@@ -395,7 +390,7 @@ fn references(root: &SyntaxNode, model: &Model, key: &Key) -> Vec<Reference> {
 }
 
 /// Whether `range` is a name that the script defines: a `NAME` node, such as an alias or a
-/// variable of a `DECLARE`, or the path of a `CREATE TEMP TABLE` or a `CREATE FUNCTION`.
+/// variable of a `DECLARE`, or the path of a `CREATE TABLE` or a `CREATE FUNCTION`.
 fn defining_name(root: &SyntaxNode, range: TextRange) -> bool {
     node_at(root, range, SyntaxKind::NAME).is_some()
         || node_at(root, range, SyntaxKind::PATH)
@@ -404,6 +399,7 @@ fn defining_name(root: &SyntaxNode, range: TextRange) -> bool {
                 matches!(
                     parent.kind(),
                     SyntaxKind::CREATE_TABLE_STMT
+                        | SyntaxKind::CREATE_VIEW_STMT
                         | SyntaxKind::CREATE_FUNCTION_STMT
                         | SyntaxKind::CREATE_COMPONENT_STMT
                 )

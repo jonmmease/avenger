@@ -6,8 +6,8 @@
 //! widget whose target is a variable sets it after its `DEFAULT`, so no `SET` assigns it, and a
 //! host that follows the widget runs the graph of the script's charts with the widget's value
 //! in place of the `DEFAULT`. A
-//! temporary table is a view: a read of it plans its query in place, under a qualifier of its
-//! own. A temporary function is inlined: a call plans its body with each parameter bound to its
+//! table holds the result of its query for all readers. Each read of a view expands
+//! the query under its own qualifier. A temporary function is inlined: a call plans its body with each parameter bound to its
 //! argument, `ANY TYPE` taking the argument's type; an aggregate function's body computes its
 //! aggregates in the caller's `AGGREGATE`, and a `NOT AGGREGATE` parameter takes a constant; a
 //! table function's body is a query whose table parameters are the tables of its arguments.
@@ -91,6 +91,8 @@ pub struct WidgetVariable {
 /// When a statement with a schedule runs again: the `every` of its `OPTIONS`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Every {
+    /// Evaluate a table on demand when an input changes. No timer is armed.
+    OnChange,
     /// After each period of this many milliseconds, a literal.
     Millis(u64),
     /// Once for each frame that the host draws.
@@ -110,7 +112,7 @@ impl Every {
     /// a statement whose `OPTIONS` hold `immediate = TRUE`. Another statement first runs
     /// one period after the first tick.
     pub fn runs_first(&self, immediate: bool) -> bool {
-        immediate || matches!(self, Every::Frame)
+        immediate || matches!(self, Every::Frame | Every::OnChange)
     }
 }
 
@@ -209,7 +211,7 @@ pub(super) fn names_every(options: &avenger_sql_syntax::SyntaxNode) -> bool {
         .any(|name| name.eq_ignore_ascii_case("every"))
 }
 
-/// Whether `stmt` is a statement with a schedule: a `SET` or a `CREATE TEMP TABLE` whose
+/// Whether `stmt` is a statement with a schedule: a `SET` or a `CREATE TABLE` whose
 /// `OPTIONS` name `every`.
 pub(super) fn has_schedule(stmt: &ast::Stmt) -> bool {
     let options = match stmt {
@@ -402,6 +404,8 @@ pub(crate) struct InModule {
 /// An `IMPORT MODULE` of a script or of a module.
 #[derive(Clone, Debug)]
 pub(crate) struct ScopeImport {
+    /// Prefix for a wildcard import of a schema.
+    pub schema: Vec<String>,
     /// The path of the import of the module that imports, or `None` for the script.
     pub scope: Option<String>,
     pub binds: Binds,
@@ -424,7 +428,7 @@ pub(crate) enum Binds {
     Module(String),
     /// The function or the constant, or both, that the module gives its importers as `item`,
     /// under the name `name`, in lower case.
-    Item { name: String, item: String },
+    Item { name: String, item: Vec<String> },
     /// Each name that the module gives its importers, by its own name.
     All,
     /// Each name that `avenger.prelude` gives, by the implicit import of every scope but a
@@ -1471,9 +1475,56 @@ impl Pass<'_> {
         )))
     }
 
-    /// A `CREATE TEMP TABLE`: the table of its query, or an empty table of its columns, which
-    /// the statements after it read as a view, or, with `OPTIONS (every = ...)`, a table with
-    /// a schedule, whose plan the statement has.
+    fn duplicate_relation(&mut self, name: &str, at: TextRange, names: &[String]) -> bool {
+        if let Some(table) = self
+            .temp_tables
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(name))
+        {
+            let first = table.definition;
+            self.report(at, format!("Table {name} already exists"))
+                .help(format!(
+                "The first definition starts at byte {}. Give each table or view a distinct name.",
+                u32::from(first.start())
+            ));
+            true
+        } else if self.data_tables.iter().any(|t| same_path(&t.names, names)) {
+            self.error(at, format!("Table {name} already exists"));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn create_view(&mut self, view: &ast::CreateViewStmt) -> StatementPlan {
+        if view.or_replace() || view.if_not_exists() {
+            self.error(
+                view.syntax().text_range(),
+                "A script defines each view once, without OR REPLACE or IF NOT EXISTS",
+            );
+            return StatementPlan::Definition;
+        }
+        if let (Some(path), Some(query)) = (view.name_path(), view.query()) {
+            if let Some(names) = path.names() {
+                let name = self.created_table(names.join("."));
+                let definition = path.syntax().text_range();
+                if !self.duplicate_relation(&name, definition, &names) {
+                    let rows = self.query(&query);
+                    if rows.plan.is_some() {
+                        self.temp_tables.push(WithName {
+                            name,
+                            definition,
+                            rows,
+                            recursion: None,
+                        });
+                    }
+                }
+            }
+        }
+        StatementPlan::Definition
+    }
+
+    /// Bind later reads to a typed stand-in for the result at this statement.
     pub(super) fn create_table(&mut self, create: &ast::CreateTableStmt) -> StatementPlan {
         let range = create.syntax().text_range();
         let Some(path) = create.name_path() else {
@@ -1483,32 +1534,22 @@ impl Pass<'_> {
             return StatementPlan::Definition;
         };
         let path_range = path.syntax().text_range();
-        if create.scope_kind() != Some(CreateScope::Temp) {
-            self.report(range, "A chart script shares no table, so its tables are TEMP")
-                .help("`CREATE TEMP TABLE t AS (FROM u)` keeps the table in this file, and a project's data scripts share the tables that its scripts read");
+        let name = self.created_table(names.join("."));
+        if self.duplicate_relation(&name, path_range, &names) {
             return StatementPlan::Definition;
         }
-        let name = self.created_table(names.join("."));
-        let existing =
-            (self.temp_tables.iter()).position(|table| table.name.eq_ignore_ascii_case(&name));
-        // A table of files of the script has its name too.
-        let file_table = (self.data_tables.iter()).any(|table| same_path(&table.names, &names));
         if let Some(options) = create.options() {
             let scheduled = names_every(options.syntax());
             let schedule = self.schedule(options.syntax(), None);
             if scheduled {
-                if existing.is_some() || file_table {
-                    self.error(path_range, format!("Table {name} already exists"));
-                    return StatementPlan::Definition;
-                }
                 return self.scheduled_table(create, name, path_range, schedule);
             }
         }
-        if existing.is_some() && create.if_not_exists() {
-            return StatementPlan::Definition;
-        }
-        if (existing.is_some() && !create.or_replace()) || file_table {
-            self.error(path_range, format!("Table {name} already exists"));
+        if create.or_replace() || create.if_not_exists() {
+            self.error(
+                range,
+                "A script defines each table once, without OR REPLACE or IF NOT EXISTS",
+            );
             return StatementPlan::Definition;
         }
         let scheduled = &self.scheduled;
@@ -1538,23 +1579,61 @@ impl Pass<'_> {
                 None => return StatementPlan::Definition,
             },
             (None, None) => {
-                self.error(range, "CREATE TEMP TABLE takes columns or AS and a query");
+                self.error(range, "CREATE TABLE takes columns or AS and a query");
                 return StatementPlan::Definition;
             }
         };
-        if rows.plan.is_none() {
-            return StatementPlan::Definition;
+        let value_table = rows.value_var().is_some();
+        let columns = rows.columns.clone();
+        let plan = match super::rows::finish(&mut self.qualifiers, rows) {
+            Ok(Some(plan)) => plan,
+            Ok(None) => return StatementPlan::Definition,
+            Err(error) => {
+                self.datafusion_error(range, error);
+                return StatementPlan::Definition;
+            }
+        };
+        let schema = Arc::new(plan.schema().as_arrow().clone());
+        let provider = Arc::new(super::ScheduledRows::new(
+            name.clone(),
+            super::Tick::Now,
+            schema.clone(),
+        ));
+        let mut scan = self.scan_rows(provider, &[], name.clone(), path_range, path_range);
+        for (target, source) in scan.columns.iter_mut().zip(columns) {
+            target.name = source.name;
+            target.record = source.record;
+            target.description = source.description;
+            target.definition = source.definition;
         }
-        if let Some(existing) = existing {
-            self.temp_tables.remove(existing);
+        if value_table {
+            // Materialization stores the struct once. Recreate its hidden
+            // fields so a later query can still select them by name.
+            let (mut projected, fields) = self.with_value_fields(scan, range);
+            projected.vars = vec![super::rows::RangeVar {
+                name: name.clone(),
+                definition: Some(path_range),
+                columns: fields,
+                value: Some(projected.columns[0].column.clone()),
+            }];
+            scan = projected;
+        } else if let Some(var) = scan.vars.first_mut() {
+            var.columns = scan.columns.clone();
         }
         self.temp_tables.push(WithName {
-            name,
+            name: name.clone(),
             definition: path_range,
-            rows,
+            rows: scan,
             recursion: None,
         });
-        StatementPlan::Definition
+        StatementPlan::Table {
+            name,
+            schema,
+            plan,
+            every: Every::OnChange,
+            immediate: false,
+            enabled: None,
+        }
     }
 
     /// The temporary table `name` with a schedule, of the statement `create`, whose schedule
@@ -1580,7 +1659,7 @@ impl Pass<'_> {
             self.error(
                 path_range,
                 format!(
-                    "a table with a schedule takes its columns, as in `CREATE TEMP TABLE {name} \
+                    "a table with a schedule takes its columns, as in `CREATE TABLE {name} \
                      (x INT64) OPTIONS (every = 16) AS (...)`: a statement reads \
                      `avenger.previous.{name}` before the statement of the table ran"
                 ),
@@ -1742,6 +1821,12 @@ impl Pass<'_> {
                     }
                 }
             }
+            ast::Stmt::CreateViewStmt(create) => {
+                if let Some(names) = create.name_path().and_then(|p| p.names()) {
+                    let name = self.created_table(names.join("."));
+                    self.waiting_tables.push(name);
+                }
+            }
             ast::Stmt::CreateTableStmt(create) => {
                 let Some(path) = create.name_path() else {
                     return;
@@ -1838,7 +1923,7 @@ impl Pass<'_> {
         Some(found)
     }
 
-    /// A `CREATE TEMP FUNCTION`, or a function of the module `module`.
+    /// A `CREATE FUNCTION`, or a function of the module `module`.
     pub(super) fn create_function(
         &mut self,
         create: &ast::CreateFunctionStmt,
@@ -1871,12 +1956,7 @@ impl Pass<'_> {
         let public = match (module, create.scope_kind()) {
             (Some(_), Some(CreateScope::Public)) => true,
             (Some(_), _) => false,
-            (None, Some(CreateScope::Temp)) => true,
-            (None, _) => {
-                self.report(range, "A chart script shares no function, so its functions are TEMP")
-                    .help("`CREATE TEMP FUNCTION` keeps a function in this file, and a module shares functions with `CREATE PUBLIC FUNCTION`");
-                return None;
-            }
+            (None, _) => true,
         };
         let kind = match create.function_kind() {
             ast::FunctionKind::Scalar => Kind::Scalar,
@@ -2453,12 +2533,17 @@ impl Pass<'_> {
             })
             .collect();
         let imports: Vec<&ScopeImport> = (self.imports.iter())
-            .filter(|import| import.scope.as_deref() == scope && (!outside || import.public))
+            .filter(|import| {
+                import.schema.is_empty()
+                    && import.scope.as_deref() == scope
+                    && (!outside || import.public)
+            })
             .collect();
         for import in &imports {
             let Binds::Item { name, item } = &import.binds else {
                 continue;
             };
+            let [item] = item.as_slice() else { continue };
             let given = self.bound_names(items, Some(&import.key), true);
             bound.extend(
                 (given.into_iter())
@@ -2524,7 +2609,8 @@ impl Pass<'_> {
                     && match &import.binds {
                         Binds::All => exists(Some(&import.key), name),
                         Binds::Item { name: bound, item } => {
-                            bound.eq_ignore_ascii_case(name) && exists(Some(&import.key), item)
+                            bound.eq_ignore_ascii_case(name)
+                                && matches!(item.as_slice(),[one] if exists(Some(&import.key),one))
                         }
                         Binds::Module(_) | Binds::Prelude => false,
                     }
@@ -3591,21 +3677,65 @@ impl Pass<'_> {
         let scope = parent.map(|parent| parent.path.clone());
         let public = import.public_kw().is_some();
         let alias = import_alias(import, &names).to_ascii_lowercase();
-        let target = match import.star() {
-            Some(_) => match self.module_text(&names) {
-                Some(text) => Target::All(text),
-                None => Target::Missing(None),
-            },
-            None => self.import_target(&names),
+        let wildcard = import.star().is_some();
+        let mut split = names.len();
+        let mut target = if wildcard {
+            self.parsed_module(&names)
+                .map_or(Target::Missing(None), Target::All)
+        } else {
+            self.import_target(&names)
         };
-        let (binds, module, text) = match target {
-            Target::All(text) => (Binds::All, names.clone(), text),
-            Target::Module(text) => {
+        if matches!(target, Target::Item(_)) {
+            split -= 1;
+        }
+        for len in (1..names.len()).rev() {
+            if !wildcard && len + 1 == names.len() {
+                continue;
+            }
+            let prefix = &names[..len];
+            let Some(parse) = self.parsed_module(prefix) else {
+                continue;
+            };
+            let item = &names[len..];
+            if !self.exports_relation(prefix, &parse, item, wildcard) {
+                if matches!(target, Target::Missing(_))
+                    && super::relations::relation_visibility(&parse, item, wildcard) == Some(false)
+                {
+                    target = Target::Missing(Some(format!(
+                        "`{}` is private to the module `{}`",
+                        item.join("."),
+                        prefix.join(".")
+                    )));
+                }
+                continue;
+            }
+            if !matches!(target, Target::Missing(_)) {
+                self.error(
+                    path_range,
+                    format!(
+                        "Ambiguous import {} through modules {} and {}",
+                        names.join("."),
+                        prefix.join("."),
+                        names[..split].join(".")
+                    ),
+                );
+                return;
+            }
+            split = len;
+            target = if wildcard {
+                Target::All(parse)
+            } else {
+                Target::Item(parse)
+            };
+        }
+        let (binds, module, parse) = match target {
+            Target::All(parse) => (Binds::All, names[..split].to_vec(), parse),
+            Target::Module(parse) => {
                 if public {
                     self.report(
                         path_range,
                         format!(
-                            "A PUBLIC import binds a function or a constant, or all of a module's items, and {} is a module",
+                            "A PUBLIC import binds one item or all of a module's items, and {} is a module",
                             names.join(".")
                         ),
                     )
@@ -3615,12 +3745,12 @@ impl Pass<'_> {
                     ));
                     return;
                 }
-                (Binds::Module(alias), names.clone(), text)
+                (Binds::Module(alias), names.clone(), parse)
             }
-            Target::Item(text) => {
-                let item = names.last().cloned().unwrap_or_default();
-                let module = names[..names.len() - 1].to_vec();
-                (Binds::Item { name: alias, item }, module, text)
+            Target::Item(parse) => {
+                let item = names[split..].to_vec();
+                let module = names[..split].to_vec();
+                (Binds::Item { name: alias, item }, module, parse)
             }
             Target::Both => {
                 let [prefix @ .., last] = names.as_slice() else {
@@ -3646,6 +3776,11 @@ impl Pass<'_> {
             }
         };
         let scope_import = ScopeImport {
+            schema: if wildcard {
+                names[split..].to_vec()
+            } else {
+                vec![]
+            },
             scope,
             binds,
             key: String::new(),
@@ -3659,7 +3794,8 @@ impl Pass<'_> {
             if let Some(first) = first {
                 let help = match &first.binds {
                     Binds::Item { item, .. } => format!(
-                        "`{alias}` already names the item {item} of the module {}",
+                        "`{alias}` already names the item {} of the module {}",
+                        item.join("."),
                         first.module()
                     ),
                     _ => format!(
@@ -3693,7 +3829,7 @@ impl Pass<'_> {
             }
             Binds::Module(_) | Binds::All | Binds::Prelude => None,
         };
-        let Some((key, description)) = self.plan_import(scope_import, &text, parent) else {
+        let Some((key, description)) = self.plan_import(scope_import, &parse, parent) else {
             return;
         };
         let Some(item) = item else {
@@ -3702,7 +3838,7 @@ impl Pass<'_> {
         };
         // The module's path, and the item's name, which reads the function, or the constant.
         let refs: Vec<ast::NameRef> = path.name_refs().collect();
-        let [.., before, last] = refs.as_slice() else {
+        let Some(before) = refs.get(module.len().saturating_sub(1)) else {
             return;
         };
         let first = refs[0].syntax().text_range().start();
@@ -3713,23 +3849,27 @@ impl Pass<'_> {
                 description,
             },
         );
+        let [item] = item.as_slice() else {
+            return;
+        };
+        let Some(last) = refs.last() else { return };
         let at = last.syntax().text_range();
-        if let Some(function) = self.given(&self.functions, &key, &item) {
+        if let Some(function) = self.given(&self.functions, &key, item) {
             let definition = self.function_definition(&function);
             self.use_name(at, definition);
             return;
         }
-        if let Some(constant) = self.given(&self.constants, &key, &item) {
-            let definition = self.constant_definition(&constant, std::slice::from_ref(&item));
+        if let Some(constant) = self.given(&self.constants, &key, item) {
+            let definition = self.constant_definition(&constant, std::slice::from_ref(item));
             self.use_name(at, definition);
             return;
         }
-        if let Some(component) = self.given(&self.components, &key, &item) {
+        if let Some(component) = self.given(&self.components, &key, item) {
             let definition = self.component_definition(&component);
             self.use_name(at, definition);
             return;
         }
-        if let Some(builtin) = self.given(standard::BUILTINS, &key, &item) {
+        if let Some(builtin) = self.given(standard::BUILTINS, &key, item) {
             let definition = self.builtin_definition(&builtin);
             self.use_name(at, definition);
         }
@@ -3742,32 +3882,44 @@ impl Pass<'_> {
             .map(|(_, (item, _))| item.clone())
     }
 
+    pub(super) fn parsed_module(&self, names: &[String]) -> Option<avenger_sql_syntax::Parse> {
+        self.module_text(names)
+            .map(|text| avenger_sql_syntax::parse_module(&text))
+    }
+
     /// What the path `names` of an `IMPORT MODULE` without `.*` names, from the texts of the
     /// catalog's modules: a module, or a function or a constant that the module at its prefix
     /// gives its importers.
     fn import_target(&self, names: &[String]) -> Target {
-        let module = self.module_text(names);
+        let module = self.parsed_module(names);
         let [prefix @ .., last] = names else {
             return Target::Missing(None);
         };
         let modules = |names: &[String]| self.module_text(names);
-        let prefix_text = (!prefix.is_empty())
-            .then(|| self.module_text(prefix))
+        let prefix_parse = (!prefix.is_empty())
+            .then(|| self.parsed_module(prefix))
             .flatten();
-        let item = prefix_text.is_some()
-            && (crate::catalog::module_exports(prefix, &modules).iter())
-                .any(|export| export.name.eq_ignore_ascii_case(last));
-        match (module, prefix_text) {
+        let item = prefix_parse.as_ref().is_some_and(|parse| {
+            self.exports_relation(prefix, parse, std::slice::from_ref(last), false)
+                || crate::catalog::parsed_exports(prefix, parse, &modules, &mut Vec::new())
+                    .iter()
+                    .any(|export| export.name.eq_ignore_ascii_case(last))
+        });
+        match (module, prefix_parse) {
             (Some(_), Some(_)) if item => Target::Both,
-            (Some(text), _) => Target::Module(text),
-            (None, Some(text)) if item => Target::Item(text),
-            (None, Some(text)) => {
+            (Some(parse), _) => Target::Module(parse),
+            (None, Some(parse)) if item => Target::Item(parse),
+            (None, Some(parse)) => {
                 let prefix = prefix.join(".");
-                let help = match private_item(&text, last) {
+                let help = match private_item(&parse, last)
+                    || super::relations::relation_visibility(
+                        &parse,
+                        std::slice::from_ref(last),
+                        false,
+                    ) == Some(false)
+                {
                     true => format!("`{last}` is private to the module `{prefix}`"),
-                    false => format!(
-                        "the module `{prefix}` gives its importers no function, component, or constant `{last}`"
-                    ),
+                    false => format!("the module `{prefix}` exports no item named `{last}`"),
                 };
                 Target::Missing(Some(help))
             }
@@ -3791,14 +3943,14 @@ impl Pass<'_> {
         .help("give the import another name with AS");
     }
 
-    /// Plans the module of the text `text` for the import `import`, under a new key, within the
+    /// Plans the parsed module for the import `import`, under a new key, within the
     /// module `parent` for an import of a module, and records the import. The import's key and
     /// the module's description, or `None` when the import closes a cycle or the module does
     /// not parse.
-    fn plan_import(
+    pub(super) fn plan_import(
         &mut self,
         mut import: ScopeImport,
-        text: &str,
+        parse: &avenger_sql_syntax::Parse,
         parent: Option<&InModule>,
     ) -> Option<(String, Option<String>)> {
         let names = import.names.clone();
@@ -3817,10 +3969,16 @@ impl Pass<'_> {
         let at = parent
             .and_then(|parent| parent.import)
             .unwrap_or(path_range);
-        let id = names.join(".").to_ascii_lowercase();
-        if let Some(start) = self.importing.iter().position(|module| *module == id) {
-            let mut cycle = self.importing[start..].to_vec();
-            cycle.push(id);
+        if let Some(start) = self
+            .importing
+            .iter()
+            .position(|module| same_path(module, &names))
+        {
+            let cycle: Vec<_> = self.importing[start..]
+                .iter()
+                .chain(std::iter::once(&names))
+                .map(|path| path.join(".").to_ascii_lowercase())
+                .collect();
             self.error(
                 at,
                 format!(
@@ -3831,7 +3989,6 @@ impl Pass<'_> {
             );
             return None;
         }
-        let parse = avenger_sql_syntax::parse_module(text);
         if let Some(diagnostic) = parse.diagnostics().first() {
             self.error(
                 at,
@@ -3840,6 +3997,21 @@ impl Pass<'_> {
             return None;
         }
         let module = parse.module()?;
+        // A module's name is the path that finds it, which its statement states.
+        let stated = (module.module_stmt().and_then(|stmt| stmt.path()))
+            .and_then(|path| path.names())
+            .filter(|stated| !same_path(stated, &names));
+        if let Some(stated) = stated {
+            self.error(
+                at,
+                format!(
+                    "In module {}: Its MODULE statement names {}",
+                    names.join("."),
+                    stated.join(".")
+                ),
+            );
+            return None;
+        }
         if declared {
             let options = module.module_stmt().and_then(|stmt| stmt.options());
             let description =
@@ -3851,7 +4023,7 @@ impl Pass<'_> {
             import: Some(at),
         };
         let prefix = format!("In module {}: ", names.join("."));
-        self.importing.push(id);
+        self.importing.push(names);
         let description = self.inlined(&prefix, at, |pass| {
             pass.in_module(|pass| pass.module_body(&module, &context))
         });
@@ -3899,10 +4071,11 @@ impl Pass<'_> {
             .iter()
             .map(|name| name.to_string())
             .collect();
-        let Some(text) = standard::text(&names) else {
+        let Some(parse) = self.parsed_module(&names) else {
             return;
         };
         let import = ScopeImport {
+            schema: Vec::new(),
             scope: parent.map(|parent| parent.path.clone()),
             binds: Binds::Prelude,
             key: String::new(),
@@ -3910,7 +4083,7 @@ impl Pass<'_> {
             public: false,
             range: TextRange::default(),
         };
-        self.plan_import(import, &text, parent);
+        self.plan_import(import, &parse, parent);
     }
 
     /// The text of the module at the path `names` of an import: of the standard library for a
@@ -3993,9 +4166,15 @@ impl Pass<'_> {
                     constants.push((name, index));
                 }
                 ast::Stmt::CreateFunctionStmt(_) | ast::Stmt::CreateComponentStmt(_) => {}
+                ast::Stmt::CreateTableStmt(_)
+                | ast::Stmt::CreateViewStmt(_)
+                | ast::Stmt::CreateSchemaStmt(_)
+                | ast::Stmt::CreateExternalTableStmt(_)
+                | ast::Stmt::AlterTableStmt(_)
+                | ast::Stmt::AlterViewStmt(_) => {}
                 other => self.error(
                     other.syntax().text_range(),
-                    "A module holds functions, components, constants and imports",
+                    "A module holds declarations, column options and imports",
                 ),
             }
         }
@@ -4071,6 +4250,11 @@ impl Pass<'_> {
                 decl,
                 state: State::Waiting,
             });
+        }
+        let first_relation = self.relations.len();
+        self.declare_relations(key, &stmts);
+        for index in first_relation..self.relations.len() {
+            self.plan_relation(index);
         }
         // A standard module's bodies plan at their first reads.
         for index in (first..self.pending.len()).filter(|_| !standard) {
@@ -4401,22 +4585,21 @@ impl Pass<'_> {
 
 /// What the path of an `IMPORT MODULE` names.
 enum Target {
-    /// With `.*`, a module, with its text.
-    All(String),
-    /// A module, with its text.
-    Module(String),
+    /// With `.*`, a module, with its parse.
+    All(avenger_sql_syntax::Parse),
+    /// A module, with its parse.
+    Module(avenger_sql_syntax::Parse),
     /// A function or a constant that the module at the prefix of the path gives its importers,
-    /// with the text of that module.
-    Item(String),
+    /// with that module’s parse.
+    Item(avenger_sql_syntax::Parse),
     /// Both a module and an item.
     Both,
     /// Neither, with the help of a module at the prefix that gives no item of the name.
     Missing(Option<String>),
 }
 
-/// Whether the module of the text `text` creates a private function or constant named `name`.
-fn private_item(text: &str, name: &str) -> bool {
-    let parse = avenger_sql_syntax::parse_module(text);
+/// Whether the module creates a private function or constant named `name`.
+fn private_item(parse: &avenger_sql_syntax::Parse, name: &str) -> bool {
     let Some(module) = ast::Module::cast(parse.syntax()) else {
         return false;
     };

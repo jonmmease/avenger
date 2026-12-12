@@ -18,17 +18,17 @@ use datafusion::{
     datasource::empty::EmptyTable,
 };
 
-const REGIONS: &str = "data/regions.av.sql";
+const REGIONS: &str = "modules/geo.av.sql";
 const SALES: &str = "charts/sales.av.sql";
 const OTHER: &str = "charts/other.av.sql";
 
 const REGIONS_TEXT: &str =
-    "CREATE EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['data/files/regions.csv']);";
-const SALES_TEXT: &str = "CREATE TEMP EXTERNAL TABLE sales
-OPTIONS (format = 'CSV', uris = ['data/files/sales.csv'], description = 'The sales');
-FROM sales JOIN regions USING (region)
+    "MODULE geo; CREATE PUBLIC EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['regions.csv']);";
+const SALES_TEXT: &str = "CREATE EXTERNAL TABLE sales
+OPTIONS (format = 'CSV', uris = ['sales.csv'], description = 'The sales');
+IMPORT MODULE geo.*; FROM sales JOIN regions USING (region)
 |> AGGREGATE mark_bar(x => name, y => SUM(amount)) AS chart";
-const OTHER_TEXT: &str = "FROM regions |> SELECT name";
+const OTHER_TEXT: &str = "IMPORT MODULE geo.*; FROM regions |> SELECT name";
 
 /// The table of each set of files that the scripts `texts` read: the columns `region` and
 /// `name` of the regions, and `region` and `amount` of the other files.
@@ -38,7 +38,7 @@ fn tables(texts: &[&str]) -> Vec<(Files, FilesTable)> {
         .flat_map(|text| file_reads(&parse(text).syntax()))
         .map(|read| {
             let second = match read.files.uris[0].as_str() {
-                "data/files/regions.csv" => column("name", DataType::Utf8),
+                "regions.csv" => column("name", DataType::Utf8),
                 _ => column("amount", DataType::Float64),
             };
             let schema = Schema::new(vec![column("region", DataType::Utf8), second]);
@@ -57,7 +57,13 @@ fn project_with(read: &[&str], sales: &str) -> Project {
     )
     .with_file_tables(tables(read))
     .with_files([
-        (REGIONS, FileRole::Data, REGIONS_TEXT),
+        (
+            REGIONS,
+            FileRole::Module {
+                names: vec!["geo".into()],
+            },
+            REGIONS_TEXT,
+        ),
         (SALES, FileRole::Chart, sales),
         (OTHER, FileRole::Chart, OTHER_TEXT),
     ])
@@ -108,7 +114,7 @@ fn a_chart_s_own_table_has_its_definition_references_and_hover_in_the_chart() {
         let sales = find(&project, SALES, "FROM sales", 0) + Offset::from(5);
         assert_eq!(hover.range, TextRange::at(sales, Offset::from(5)));
         assert!(
-            hover.markdown.contains("TEMP EXTERNAL TABLE sales"),
+            hover.markdown.contains("EXTERNAL TABLE sales"),
             "{}",
             hover.markdown
         );
@@ -131,7 +137,7 @@ fn a_chart_s_own_table_renames_in_the_chart_alone() {
 
 #[test]
 fn a_chart_s_uri_outside_the_root_is_a_warning() {
-    let text = SALES_TEXT.replace("'data/files/sales.csv'", "'../sales.csv'");
+    let text = SALES_TEXT.replace("'sales.csv'", "'../sales.csv'");
     let project = project_with(&[REGIONS_TEXT, &text], &text);
     let warnings: Vec<(Source, Severity)> = (project.diagnostics(SALES).into_iter())
         .map(|diagnostic| (diagnostic.source, diagnostic.severity))

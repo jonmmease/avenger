@@ -29,13 +29,13 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     let root = directory.path().canonicalize().unwrap();
     std::fs::write(
         root.join("charts/by-origin.av.sql"),
-        "FROM vega_datasets.cars\n|> AGGREGATE COUNT(*) AS cars, mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart GROUP BY Origin\n|> ORDER BY Origin\n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> AGGREGATE COUNT(*) AS cars, mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart GROUP BY Origin\n|> ORDER BY Origin\n",
     )
     .unwrap();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     std::fs::write(
-        root.join("reports/overview.qmd"),
-        "# Report\n\n```{avenger-sql}\n#| label: fig-weather\nFROM wet_days |> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n",
+        root.join("reports/overview.av.qmd"),
+        "# Report\n\n```{avenger-sql}\n#| label: fig-weather\nIMPORT MODULE summaries.*; FROM wet_days |> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n",
     )
     .unwrap();
     (directory, root)
@@ -138,15 +138,15 @@ fn a_chart_of_widgets_renders_at_its_natural_size() {
     };
     write(
         "controls",
-        "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\n\nFROM vega_datasets.cars\n|> AGGREGATE vconcat(\n    \
+        "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> AGGREGATE vconcat(\n    \
          range_slider(&f, Horsepower, id => 'power'),\n    \
          checkboxes(&f, Origin, id => 'origins'),\n   ) AS controls\n",
     );
-    let plot = "FROM vega_datasets.cars\n|> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart\n";
+    let plot = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart\n";
     write("plain", plot);
     write(
         "attached",
-        "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\n\nFROM vega_datasets.cars\n|> WHERE f\n|> AGGREGATE mark_symbol(\n    \
+        "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets;\nFROM vega_datasets.cars\n|> WHERE f\n|> AGGREGATE mark_symbol(\n    \
          x => Horsepower,\n    \
          y => Miles_per_Gallon,\n    \
          controls => [slider(&f, Cylinders, domain => [3, 8], comparison => 'at_least')],\n   ) AS chart\n",
@@ -198,7 +198,7 @@ DECLARE cyl INT64 DEFAULT 4;
 DECLARE heavy BOOL DEFAULT {heavy};
 IMPORT MODULE avenger.controls.*;
 
-FROM vega_datasets.cars
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 |> AGGREGATE hconcat(
     vconcat(
         slider(&bins, domain => [5, 50], step => 5, readout => '%d'),
@@ -379,12 +379,12 @@ fn a_result_without_charts_renders_as_a_table_of_text_lines() {
     let (_directory, root) = project();
     std::fs::write(
         root.join("charts/rows.av.sql"),
-        "FROM vega_datasets.cars\n|> AGGREGATE COUNT(*) AS cars GROUP BY Origin\n|> ORDER BY Origin\n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> AGGREGATE COUNT(*) AS cars GROUP BY Origin\n|> ORDER BY Origin\n",
     )
     .unwrap();
     std::fs::write(
         root.join("charts/none.av.sql"),
-        "FROM vega_datasets.cars |> WHERE FALSE |> SELECT Name, Origin\n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE FALSE |> SELECT Name, Origin\n",
     )
     .unwrap();
     let (status, _, stderr) = avenger(&root, &["render", "charts/rows.av.sql", "-o", "rows.svg"]);
@@ -418,19 +418,65 @@ fn a_result_without_charts_renders_as_a_table_of_text_lines() {
 }
 
 #[test]
+fn broken_imports_do_not_hide_other_diagnostics_or_stop_the_batch() {
+    let (_directory, root) = project();
+    std::fs::write(root.join("styles/broken.css"), "mark { fill: ; }\n").unwrap();
+    let valid = std::fs::read_to_string(root.join("charts/by-origin.av.sql")).unwrap();
+    let imports = "IMPORT STYLESHEET 'missing.css'; IMPORT STYLESHEET 'broken.css'; IMPORT STYLESHEET 'broken.css';";
+    std::fs::write(root.join("charts/a.av.sql"), format!("{imports}\n{valid}")).unwrap();
+    std::fs::write(root.join("charts/b.av.sql"), "FROM one_row |> SELECT nope").unwrap();
+    let (status, stdout, stderr) = avenger(&root, &["check", "--json"]);
+    assert_eq!(status, 1, "{stderr}");
+    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let diagnostics = value["diagnostics"].as_array().unwrap();
+    for (path, message) in [
+        ("charts/a.av.sql", "missing.css"),
+        ("charts/b.av.sql", "nope"),
+        ("styles/broken.css", ""),
+    ] {
+        let hits: Vec<_> = diagnostics
+            .iter()
+            .filter(|d| d["path"] == path && d["message"].as_str().unwrap().contains(message))
+            .collect();
+        assert!(!hits.is_empty(), "{stdout}");
+        assert_eq!(
+            hits.iter().filter(|d| **d == hits[0]).count(),
+            1,
+            "{stdout}"
+        );
+        assert!(hits[0]["range"].is_object(), "{stdout}");
+    }
+    let (status, reports, stderr) =
+        avenger(&root, &["render", "--all", "-o", "all", "--format", "svg"]);
+    assert_eq!(status, 1, "{stderr}");
+    assert!(reports.contains("missing.css"), "{reports}");
+    assert_eq!(reports.matches("charts/a.av.sql:").count(), 1, "{reports}");
+    assert!(
+        root.join("all/charts-by-origin.av.sql.svg").is_file(),
+        "{stderr}"
+    );
+    assert!(!root.join("all/charts-a.av.sql.svg").exists());
+}
+
+#[test]
 fn a_cell_renders_by_its_number_or_its_label_and_all_renders_each_chart() {
     let (_directory, root) = project();
     for cell in [
-        "reports/overview.qmd#1",
-        "reports/overview.qmd#fig-weather",
-        "reports/overview.qmd",
+        "reports/overview.av.qmd#1",
+        "reports/overview.av.qmd#fig-weather",
+        "reports/overview.av.qmd",
     ] {
         let (status, _, stderr) = avenger(&root, &["render", cell, "-o", "cell.svg"]);
         assert_eq!(status, 0, "{cell}: {stderr}");
     }
     let (status, _, stderr) = avenger(
         &root,
-        &["render", "reports/overview.qmd#fig-none", "-o", "cell.svg"],
+        &[
+            "render",
+            "reports/overview.av.qmd#fig-none",
+            "-o",
+            "cell.svg",
+        ],
     );
     assert_eq!(status, 2);
     assert!(
@@ -449,12 +495,12 @@ fn a_cell_renders_by_its_number_or_its_label_and_all_renders_each_chart() {
             "all/charts-by-origin.av.sql.svg",
             "all/charts-origins.av.sql.svg",
             "all/charts-weather-warm-days.av.sql.svg",
-            "all/reports-linked.qmd-1.svg",
-            "all/reports-linked.qmd-2.svg",
-            "all/reports-linked.qmd-3.svg",
-            "all/reports-linked.qmd-4.svg",
-            "all/reports-linked.qmd-5.svg",
-            "all/reports-overview.qmd-1.svg",
+            "all/reports-linked-cars.av.qmd-1.svg",
+            "all/reports-linked-cars.av.qmd-2.svg",
+            "all/reports-linked-cars.av.qmd-3.svg",
+            "all/reports-linked-cars.av.qmd-4.svg",
+            "all/reports-linked-cars.av.qmd-5.svg",
+            "all/reports-overview.av.qmd-1.svg",
         ]
     );
 }
@@ -465,7 +511,7 @@ fn errors_stop_a_render() {
     // The script's errors, as `check` reports them.
     std::fs::write(
         root.join("charts/bad.av.sql"),
-        "FROM vega_datasets.cars\n|> SELECT nope\n",
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> SELECT nope\n",
     )
     .unwrap();
     let (status, stdout, _) = avenger(&root, &["render", "charts/bad.av.sql", "-o", "bad.svg"]);
@@ -505,7 +551,7 @@ fn a_statement_at_a_line_renders_its_rows_as_a_table() {
     let (_directory, root) = project();
     std::fs::write(
         root.join("charts/steps.av.sql"),
-        "CREATE TEMP TABLE origins AS (\n  FROM vega_datasets.cars\n  |> AGGREGATE COUNT(*) AS cars GROUP BY Origin\n);\nFROM origins |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n",
+        "IMPORT MODULE vega_datasets; CREATE TABLE origins AS (\n  FROM vega_datasets.cars\n  |> AGGREGATE COUNT(*) AS cars GROUP BY Origin\n);\nFROM origins |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n",
     )
     .unwrap();
     let (status, _, stderr) = avenger(
@@ -520,4 +566,174 @@ fn a_statement_at_a_line_renders_its_rows_as_a_table() {
     assert_eq!(status, 0);
     let chart = std::fs::read_to_string(root.join("chart.svg")).unwrap();
     assert!(!chart.contains(">254<"));
+}
+
+#[test]
+fn a_project_with_data_root_dot_reads_its_own_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(root.join("avenger.toml"), "[data]\nroot='.'").unwrap();
+    std::fs::write(root.join("sales.csv"), "region,total\neast,3\nwest,5\n").unwrap();
+    let script = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'csv', uris = ['sales.csv']);\nFROM sales |> AGGREGATE mark_bar(x => region, y => SUM(total)) AS chart;\n";
+    std::fs::write(root.join("sales.av.sql"), script).unwrap();
+    // The URI is relative to the directory of the script, whatever the working directory is.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let file = root.join("sales.av.sql");
+    let out = elsewhere.path().join("sales.svg");
+    let (status, stdout, stderr) = avenger(
+        elsewhere.path(),
+        &["render", file.to_str().unwrap(), "-o", "sales.svg"],
+    );
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let svg = std::fs::read_to_string(&out).unwrap();
+    assert!(svg.starts_with("<svg") && svg.contains("east"), "{svg}");
+
+    // A cell of a project document reads them too.
+    let document = format!("# Sales\n\n```{{avenger-sql}}\n{script}```\n");
+    std::fs::write(root.join("report.av.qmd"), document).unwrap();
+    let (status, stdout, stderr) = avenger(root, &["render", "report.av.qmd#1", "-o", "cell.svg"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let svg = std::fs::read_to_string(root.join("cell.svg")).unwrap();
+    assert!(svg.contains("west"), "{svg}");
+}
+
+/// A chart script of one image mark whose image is `image`.
+fn image_chart(image: &str) -> String {
+    format!("FROM UNNEST([STRUCT(1 AS x, 1 AS y)]) |> AGGREGATE mark_image(x => x, y => y, image => '{image}', width => 40, height => 40) AS chart\n")
+}
+
+#[test]
+fn a_jpeg_draws_from_the_configured_image_root() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(
+        root.join("avenger.toml"),
+        "[project]\nname = 'shop'\n[data]\nroot = 'raw'\n[images]\nroot = 'assets/photos'\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("assets/photos")).unwrap();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([255, 0, 0]))
+        .save(root.join("assets/photos/logo.jpg"))
+        .unwrap();
+    std::fs::write(root.join("logo.av.sql"), image_chart("logo.jpg")).unwrap();
+    let (status, _, stderr) = avenger(root, &["render", "logo.av.sql", "-o", "logo.svg"]);
+    assert!(status == 0 && stderr.is_empty(), "{stderr}");
+    let svg = std::fs::read_to_string(root.join("logo.svg")).unwrap();
+    assert!(svg.contains("href=\"data:image/png;base64,"));
+}
+
+#[test]
+fn an_image_mark_draws_from_the_image_root() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("images/logos")).unwrap();
+    std::fs::create_dir_all(root.join("charts")).unwrap();
+    std::fs::write(root.join("avenger.toml"), "[project]\nname = \"shop\"\n").unwrap();
+    let red = image::Rgba([255, 0, 0, 255]);
+    let logo = image::RgbaImage::from_pixel(8, 8, red);
+    logo.save(root.join("images/logos/red.png")).unwrap();
+    std::fs::write(
+        root.join("charts/logo.av.sql"),
+        image_chart("logos/red.png"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("charts/none.av.sql"),
+        image_chart("logos/none.png"),
+    )
+    .unwrap();
+    let picture = r#"href="data:image/png;base64,"#;
+
+    // The SVG holds the picture of the file. The program's caches are under a directory of the
+    // test, and the disk cache of images keeps no file of the project.
+    let home = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_avenger"))
+        .args(["render", "charts/logo.av.sql", "-o", "logo.svg"])
+        .current_dir(&root)
+        .env("HOME", home.path())
+        .env("XDG_CACHE_HOME", home.path())
+        .env("LOCALAPPDATA", home.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success() && stderr.is_empty(), "{stderr}");
+    let svg = std::fs::read_to_string(root.join("logo.svg")).unwrap();
+    assert!(svg.contains(picture), "{svg}");
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+
+    let file = root.join("images/logos/red.png");
+    let url = lsp_types::Url::from_file_path(&file).unwrap();
+    for path in [
+        url.as_str(),
+        file.to_str().unwrap(),
+        "../images/logos/red.png",
+    ] {
+        std::fs::write(root.join("charts/file.av.sql"), image_chart(path)).unwrap();
+        let (status, _, stderr) =
+            avenger(&root, &["render", "charts/file.av.sql", "-o", "file.svg"]);
+        assert!(status == 0 && stderr.contains("image root"), "{stderr}");
+        assert!(!std::fs::read_to_string(root.join("file.svg"))
+            .unwrap()
+            .contains(picture));
+    }
+
+    // A file that does not exist is a warning with its path in the project, and its mark draws
+    // without a picture.
+    let (status, _, stderr) = avenger(&root, &["render", "charts/none.av.sql", "-o", "none.svg"]);
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(
+        stderr,
+        "warning: the image 'logos/none.png' does not draw: no file 'images/logos/none.png' in the project\n"
+    );
+    let svg = std::fs::read_to_string(root.join("none.svg")).unwrap();
+    assert!(!svg.contains(picture), "{svg}");
+
+    // The PNG shows the pixels of the file.
+    let (status, _, stderr) = avenger(&root, &["render", "charts/logo.av.sql", "-o", "logo.png"]);
+    if status != 0 && stderr.contains("without a GPU") {
+        eprintln!("no wgpu adapter, so no PNG: {stderr}");
+        return;
+    }
+    assert!(status == 0 && stderr.is_empty(), "{stderr}");
+    let drawn = image::open(root.join("logo.png")).unwrap().to_rgba8();
+    assert!(drawn.pixels().any(|pixel| *pixel == red));
+}
+
+#[test]
+fn failed_http_images_warn_once_across_charts_without_failing_render() {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/gone.png", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = std::io::BufReader::new(&stream);
+        let mut line = String::new();
+        while request.read_line(&mut line).unwrap() > 0 {
+            if line == "\r\n" {
+                break;
+            }
+            line.clear();
+        }
+        stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("charts")).unwrap();
+    std::fs::write(root.join("avenger.toml"), "[project]\nname = 'shop'\n").unwrap();
+    let chart = format!(
+        "FROM UNNEST([STRUCT(1 AS x, 1 AS y)]) |> AGGREGATE
+        mark_image(x => x, y => y, image => '{url}') AS chart,
+        mark_image(x => x, y => y, image => '{url}') AS other"
+    );
+    std::fs::write(root.join("charts/broken.av.sql"), chart).unwrap();
+    let (status, _, stderr) = avenger(
+        root,
+        &["render", "charts/broken.av.sql", "-o", "broken.svg"],
+    );
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(stderr.matches("warning: the image").count(), 1, "{stderr}");
+    assert!(stderr.contains(&url) && stderr.contains("404"), "{stderr}");
+    server.join().unwrap();
 }

@@ -2,14 +2,27 @@
 
 The pipe subset of GoogleSQL, with trailing commas allowed in every comma-separated list, and functions that build avenger charts. This is a short guide for writing avenger-sql. The crate READMEs and `library::reference` hold the details.
 
+## Project files
+
+A file belongs to the nearest `avenger.toml` in its directory or an ancestor. An empty manifest selects the defaults. A nested project owns its own files. The low-level parser and analysis APIs also accept SQL text directly.
+
+| File under the project root | Default interpretation |
+| --- | --- |
+| `modules/shop/sales.av.sql` | A module beginning with `MODULE shop.sales;`. The path comparison ignores case. |
+| `report.av.sql` or `data/report.av.sql` | A script, like every visible `.av.sql` file outside the modules root. |
+| `reports/sales.av.qmd` | A document whose Avenger SQL cells form one script. |
+
+The [manifest](../avenger-sql-project/README.md#the-manifest) sets the modules, styles and data roots. A relative URI starts at the data root. The examples below use a host module named `fixture` for sample datasets.
+
 ## Scripts
 
 A script is statements separated by `;`. The value of a script is the rows of its last query. A run of a query runs the query with what it reads: an error of a statement that the query reads stops it, and an error of a statement that it does not read does not. `avenger check` reports every error of a script.
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE min_mass INT64 DEFAULT 3000;
 
-CREATE TEMP FUNCTION kg(g FLOAT64) AS (g / 1000);
+CREATE FUNCTION kg(g FLOAT64) AS (g / 1000);
 
 FROM penguins
 |> WHERE body_mass_g >= min_mass
@@ -19,54 +32,65 @@ FROM penguins
 - `DECLARE name [type] [DEFAULT value]` declares variables, before any other statement. `SET name = value` and `SET (a, b) = (...)` assign them, except a variable that a widget sets, which starts from its `DEFAULT` and takes no `SET`. A `DEFAULT` is computed once, when the script opens, and a `SET` is computed again when a value that it reads changes, so a `DEFAULT` that reads the events, `avenger.previous`, a variable with a `SET` on a schedule, or a table on a schedule is an error, which `DECLARE picked STRING; SET picked = (...)` avoids. A variable stands in the options of the transforms, as in `bin(x, step => width)`, also when its value is the result of a query, since the plan binds it before the query runs. A run of a query evaluates the `DECLARE` and each `SET` before the query of the variables that the query reads, and no other variable, so a `SET` after the query does not apply to it.
 - `SET name = value OPTIONS (every = 1000)` runs the `SET` on a schedule while a window of `avenger view` or a page keeps the script open: every 1000 milliseconds, first when the first period ends, or at each frame with `every = 'frame'`. What reads the variable is computed again when its value changed. The value reads what the value of any `SET` reads, and the variable itself, so `SET n = n + 1 OPTIONS (every = 1000)` counts the seconds from the `DEFAULT` of `n`, and `SET now = CURRENT_TIMESTAMP() OPTIONS (every = 'frame')` is a clock. The statement is the one `SET` of its variable and stands above every read of it. "Statements on a schedule" below describes the options `enabled` and `immediate`, a period from an expression, and a run that happens once.
 - `DECLARE name SELECTION [OPTIONS (resolution = 'global' | 'union' | 'intersect')]` declares a selection, which the select tools of charts and the widgets write and which starts empty. `'intersect'`, the default, selects a row that the clause of every writer selects, so the brushes of several charts and the widgets of a panel narrow the rows together. `'union'` selects a row that the clause of some writer selects, and `'global'` holds one clause, which a new gesture in any chart replaces. A selection's name is a `BOOL` of each row wherever the row's columns are in scope, as `WHERE brush` or `COUNTIF(brush)`, and an empty selection selects every row. `selected(brush, empty => 'none', exclude => 'scatter')` is the same test with options: `empty => 'none'` selects no row while the selection is empty, and `exclude` takes the id of a mark or of a widget, or an array of ids, whose clauses the test skips. A selection is not a value: it takes no `DEFAULT`, `SET` can't assign it, and it can't stand where a constant goes, be compared, or be computed with. A run binds the state of each selection that its query reads, natively and in a Quarto page, where a query that filters by a selection runs again in the browser, unless it calls a function that the page lacks.
-- `TEMP` keeps a definition in its file: the statements after it in the file read it, and no other file sees it, as GoogleSQL keeps a temporary object in its script. A chart script shares no table or function, so each of its tables and functions takes `TEMP`, and one without it is an error. "Data scripts" and the modules below share the others.
-- `CREATE TEMP TABLE t AS (query)`, or `CREATE TEMP TABLE t (columns)`, names a table for the statements after it.
-- `CREATE TEMP TABLE t (columns) OPTIONS (every = 1000) AS (query)` runs the statement on a schedule, as a `SET` with `every` does, with the same options, and the table holds the rows of its latest run between the runs. "Tables on a schedule" below describes it.
-- `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO} TEMP TABLE` name a table of files for the statements after it, as in a data script below.
-- `CREATE TEMP [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE`, or `TABLE<...>`. A table function's body is a query. A parameter of an aggregate function with `NOT AGGREGATE` takes one value for the call: a literal, a variable, a query parameter, or a cast or a negation of one, and any other argument is an error that names the parameter and the function. A parameter with `DEFAULT` and a literal of its type, as `p FLOAT64 DEFAULT 0.5 NOT AGGREGATE`, can be left out of a call, by position at the end or past a named argument, as in `f(1, z => 10)`. A parameter without a default can't follow one with a default, and a table parameter takes no default.
+- Every definition in a chart script is local to that script. Give it one name without a schema prefix. Omit `TEMP` and `TEMPORARY`. Only modules declare `PUBLIC` and `PRIVATE` objects.
+- `CREATE TABLE t AS (query)` holds one result for all readers. A live chart refreshes the table when an input changes. Two readers of a random value see the same draw. `CREATE TABLE t (columns)` starts empty. A declared column list also lets the analyzer resolve a chart that its own data depends on through event fields.
+- `CREATE VIEW v AS (query)` expands the query at each read. The optimizer can push a filter into a view. A materialized table holds all its rows outside the evictable query cache and stops that pushdown. Each table or view needs a distinct name. A view takes neither a column list nor a timer.
+- `CREATE TABLE t (columns) OPTIONS (every = 1000) AS (query)` runs the statement on a schedule, as a `SET` with `every` does, with the same options, and the table holds the rows of its latest run between the runs. "Tables on a schedule" below describes it.
+- `CREATE EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO}` name a table of files for the statements that follow. An import may precede a `DECLARE` so its default can read an imported table.
+- `CREATE [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE`, or `TABLE<...>`. A table function's body is a query. A parameter of an aggregate function with `NOT AGGREGATE` takes one value for the call: a literal, a variable, a query parameter, or a cast or a negation of one, and any other argument is an error that names the parameter and the function. A parameter with `DEFAULT` and a literal of its type, as `p FLOAT64 DEFAULT 0.5 NOT AGGREGATE`, can be left out of a call, by position at the end or past a named argument, as in `f(1, z => 10)`. A parameter without a default can't follow one with a default, and a table parameter takes no default.
 - A parameter takes `OPTIONS (description = '...', values = [...])` last, after its `DEFAULT` and `NOT AGGREGATE`, beyond GoogleSQL. `description` describes it in the editor's hover and signature help. `values` lists the values that it takes, as `offset STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'normalize', 'center'])`, which the editor completes at the argument of a script's function or of a prelude function: a literal outside them is an error at the argument, as `` `offset` takes one of 'zero', 'normalize', 'center' ``, and the query checks any other argument, such as a variable or a column, when it runs, where `NULL` fails. The values are of the parameter's type, without `NULL` or a repeat, and a default is one of them.
 - An argument of a call of a SQL function gives a title to each mark channel of the function's body that shows it, beyond GoogleSQL: the title that the argument takes as a mark's channel, so a column gives its name and another value its text. An argument can be a channel function, as `y => y(body_mass_g, title => 'Body mass (g)', scale => scale(zero => FALSE))`: its parameter takes the function's value, and its `title`, `scale`, `axis`, and `legend` reach the channels that show the value. A channel shows the value of a parameter, of a column of the body whose value shows it, of a parenthesized value, and of the first argument of a call that keeps its scale (`MIN`, `MAX`, `ANY_VALUE`, `AVG`, `PERCENTILE_CONT`, `PERCENTILE_DISC`, `FIRST_VALUE`, `LAST_VALUE`, `LAG`, and `LEAD`, with or without a `WHERE` modifier). A call of another SQL function passes the value on with its title and options. An option that the body's mark sets on the channel wins, and a channel whose value is a call that a mark titles by its first argument, as `bin(v)`, takes the title alone. In an argument, `datum(...)`, `value(...)`, `band_position`, `band_level`, and `selection_field` are errors, and so are an option that a channel that shows the value does not take, as `axis` on `color`, and options that no channel takes. A `NULL` argument, and a parameter that a call leaves out with a `NULL` default, leave unset each mark channel that shows the value, as a `NULL` in a mark's own channel does, so the stylesheet styles it, and a `NULL` argument takes no options. A function of the script hides a channel function of its name in an argument.
-- `CREATE TEMP FUNCTION f(params) OVER w AS (...)` defines a window function, beyond GoogleSQL, and "Window functions" below describes it.
-- `CREATE TEMP COMPONENT` and `CREATE TEMP TOOL` define a component (a standalone view or a control in `controls => [...]`) or a tool (a plot overlay in `tools => [...]`), beyond GoogleSQL, with state that they keep, which "Components" below describes.
-- `IMPORT MODULE path [AS alias]` imports the public functions, components, and constants of a module that the catalog holds, which the scope reads as `alias.name`, and the alias is the last name of the path when the import has none. `IMPORT MODULE path.name [AS alias]` imports one public function, component, or constant of the module, which the scope reads by its name or its alias alone. `IMPORT MODULE path.*`, beyond GoogleSQL, imports all of the public functions, components, and constants of the module by their names alone, and takes no alias. A module starts with `MODULE path;` and holds `CREATE PUBLIC` or `CREATE PRIVATE` functions, components, and constants, and its imports. `PRIVATE` keeps an item in its module, as `TEMP` keeps a script's definition in its file, so a module takes no `TEMP`.
+- `CREATE FUNCTION f(params) OVER w AS (...)` defines a window function, beyond GoogleSQL, and "Window functions" below describes it.
+- `CREATE COMPONENT` and `CREATE TOOL` define a component (a standalone view or a control in `controls => [...]`) or a tool (a plot overlay in `tools => [...]`), beyond GoogleSQL, with state that they keep, which "Components" below describes.
+- `IMPORT MODULE path [AS alias]` imports the public functions, components, and constants of a module that the catalog holds, which the scope reads as `alias.name`, and the alias is the last name of the path when the import has none. `IMPORT MODULE path.name [AS alias]` imports one public function, component, or constant of the module, which the scope reads by its name or its alias alone. `IMPORT MODULE path.*`, beyond GoogleSQL, imports all of the public functions, components, and constants of the module by their names alone, and takes no alias. A module starts with `MODULE path;` and holds `CREATE PUBLIC` or `CREATE PRIVATE` functions, components, and constants, and its imports. The path of the statement is the path that an import finds the module by, without regard to case: in a project, the path of its file under the modules root, so that `modules/shop/sales.av.sql` starts with `MODULE shop.sales;`. An import of a module whose statement names another path is an error. `PRIVATE` keeps an item in its module, so a module takes no `TEMP`.
 - A module's `IMPORT PUBLIC MODULE path.name` or `IMPORT PUBLIC MODULE path.*`, beyond GoogleSQL, also gives the names that it binds to the module's importers, as the module's public items. A public import of a whole module is an error.
 - A script and a module's function read the functions and constants of their own scope by their names alone, the private ones of a module included, and those of the scope's imports by the names that the imports bind. A name of the scope's own hides an import of all items, and an import of one item hides one of all items. A name that two imports of all items bind is an error where the scope reads it, unless both reach the same item, and an import of one item with the name of a function or a constant of the scope is an error. They read nothing else of another module: not the imports of an imported module, apart from its public imports, not its private items, and not the functions, variables, tables, or columns of the script that calls a module's function. A module's statements hold in any order, so a function calls a function or reads a constant that comes later in its module, and an `IMPORT` can follow the functions that read it. A function or a constant that reaches itself again through its calls and reads is an error. The aliases of the imports of one scope differ, a module's constants have names that differ from each other and from those aliases, and a module defines each function once. A `MODULE` statement and a module's `CREATE FUNCTION` take `OPTIONS (allowed_references = 'builtin')`, which is this scope, and no other value.
 - Query parameters are `@name`.
 - `OPTIONS (description = '...')` describes a definition, and an editor shows the description on its names: after the name of `MODULE`, a function's `RETURNS` or body, a parameter, a `DECLARE`'s type, as `DECLARE k INT64 OPTIONS (description = 'The least mass') DEFAULT 1`, and the value of `CREATE CONSTANT`. A `DECLARE` other than a selection's and a `CREATE CONSTANT` take `OPTIONS` beyond GoogleSQL. `description` is their one option, and a selection's other option is `resolution`.
 - A function's `OPTIONS (examples = [(query, result), ...])`, beyond GoogleSQL, gives examples of its calls, which `avenger docs` shows for a function of the prelude: each a query, and the rows that it returns as text, a line of the column names and a line of each row with its cells separated by ` | `.
 
-## Data scripts
+## Tables and views in modules
 
-A project's data scripts register the tables that its scripts read, with GoogleSQL's DDL. A data script holds no query, `DECLARE`, or `SET`.
+A module declares each schema, table and view as `PUBLIC` or `PRIVATE`. An importer sees only public definitions. Each parent schema must exist in the same module. A public item needs public parents. A definition can use a private helper or one declared later. A cycle is an error.
+
+`modules/shop.av.sql` can contain the following definitions.
 
 ```sql
-CREATE SCHEMA vega_datasets OPTIONS (description = 'The datasets of the Vega examples');
-
-CREATE EXTERNAL TABLE vega_datasets.cars
-OPTIONS (format = 'JSON', uris = ['data/files/vega_datasets/cars.json']);
-
-LOAD DATA OVERWRITE sales
-FROM FILES (format = 'CSV', uris = ['data/files/sales/*.csv']);
-
-CREATE TEMP VIEW recent AS (FROM sales |> WHERE month > 6);
-
-CREATE TABLE totals AS (FROM recent |> AGGREGATE sum(amount) AS total GROUP BY region);
+MODULE shop;
+CREATE PUBLIC SCHEMA monthly;
+CREATE PRIVATE EXTERNAL TABLE sales
+OPTIONS (format = 'CSV', uris = ['sales/*.csv']);
+CREATE PUBLIC TABLE monthly.totals AS (
+  FROM sales |> AGGREGATE SUM(amount) AS total GROUP BY region
+);
+CREATE PUBLIC VIEW recent AS (FROM sales |> WHERE month > 6);
 ```
 
-- Declared tables read their files or run their query at each query: `CREATE EXTERNAL TABLE` and `CREATE VIEW`. Loaded tables read them once, into memory: `LOAD DATA` and `CREATE TABLE ... AS`.
+A script can write `IMPORT MODULE shop; FROM shop.monthly.totals`. It can also import `shop.monthly AS m` and read `m.totals`, import `shop.monthly.totals AS t` and read `t`, or import `shop.monthly.*` and read `totals`. Only one interpretation of a path can match. A local definition takes priority over an import. An explicit item takes priority over a wildcard.
+
+A module can re-export a public table, view or schema. For example, `IMPORT PUBLIC MODULE shop.monthly AS sales;` gives callers access to `sales.totals` through the importing module. A public wildcard import forwards all public items in that scope. The original module still owns the table and its rows.
+
+A view expands in its module's scope when a query reads it. The first successful scan of a query table stores all rows in memory for the loaded project. Concurrent readers share that scan. A reload starts a new generation. A module table cannot use a schedule, variable, selection or event stream. Use a private external table and a public query table to share a snapshot of a file. `LOAD DATA` belongs in a script.
+
+## Stylesheets
+
+`IMPORT STYLESHEET 'brand.css';` adds a sheet from the styles root. `IMPORT STYLESHEET 'std:base.css';` adds a standard sheet. The default comes first. Imports follow in statement order, including repeated imports. Command-line overrides follow the imports. Mark options take precedence. An `@import` inside CSS resolves relative to its containing file.
+
+The statement takes a string literal in a script or a Quarto cell. All cells of one document share the cascade, so an import in the last cell can style the first chart. A module or component cannot import a stylesheet.
+
+## File tables
+
 - `LOAD DATA INTO t` creates `t`, or appends to a `t` that an earlier `LOAD DATA` or `CREATE TABLE ... AS` of the script creates. `LOAD DATA OVERWRITE t` creates `t`, which no earlier statement of the script defines.
 - The options of files, in an external table's `OPTIONS (...)` and in `FROM FILES (...)`: `format` (`CSV`, `NEWLINE_DELIMITED_JSON` or `JSON`, `PARQUET`, `AVRO`, `ARROW`) and `uris` are required. CSV files take `skip_leading_rows` (0 or 1), `field_delimiter`, `quote`, `null_marker`, and `allow_quoted_newlines`, CSV and JSON files take `compression` (`GZIP`, `BZIP2`, `XZ`, `ZSTD`), and `hive_partition_uri_prefix`, the path of a directory, goes with `WITH PARTITION COLUMNS`. Without a list, `WITH PARTITION COLUMNS` reads the keys of the paths after the prefix, as `year=2025/month=01/`, each of the type that all its values have, as BigQuery detects them: `INT64`, else `DATE`, as `2025-01-31`, else `TIMESTAMP`, as `2025-01-31 16:00:00+00`, else `STRING`, so `month=01` is the `INT64` 1. `description` is an option of the table, in the `OPTIONS (...)` of `LOAD DATA`, a view, a table, or a schema. Other options of BigQuery's are errors.
 - A column of a column list or of `WITH PARTITION COLUMNS (...)` takes `OPTIONS (description = '...')`, as `(region STRING OPTIONS (description = 'The sales region'))`, and `ALTER TABLE t ALTER COLUMN c SET OPTIONS (description = '...'), ...` describes the columns of a table without a column list. `ALTER VIEW v ALTER COLUMN c SET OPTIONS (...), ...` describes the columns of a view, such as a column that the view's query computes. Each goes after the statement that defines its table or view in the same script and before the first statement that reads it, and `description = NULL` removes a description. Neither takes another action, and `ALTER TABLE` of a view and `ALTER VIEW` of a table are errors. A query keeps the description of a column that it reads, through a rename, a join, a key of `GROUP BY`, a pipe `WITH`, a column list, and a view, and a set operation and a pipe `IF` keep a description that every input gives. A computed column, an aggregate, `|> SET` of the column, and a recursive query have none.
 - A column's `OPTIONS` also take the options of a chart, beyond BigQuery: `title`, a string, and `scale`, `axis`, and `legend`, each a value that the option of a channel function takes, as `(amount FLOAT64 OPTIONS (title = 'Amount', scale = 'log', axis = axis(grid => FALSE)))`. Each value is a constant, so a variable or a query parameter in one is an error. `ALTER COLUMN ... SET OPTIONS` sets them as it sets a description, and `NULL` removes one. A query keeps them as a SQL function's body keeps the record of an argument: through reads, renames, joins, keys of `GROUP BY`, views, a column list, whose own options win, the calls that keep their scale, and a set operation or a pipe `IF` whose inputs agree on them. A mark channel that shows the column takes each option that its channel function takes, as its own, and skips the rest, as `axis` on `color`. The mark's own options win, and so do the options of an argument of a SQL function. Their style fields rank as a mark's own do: above a project's stylesheet, and below its `!important` rules. A column of a table with a schedule takes only a description.
-- A URI is a path or a `file:` URL with one `*` at most, and a URL of another scheme is an error. A path separates its names with `/` or `\`, and `?` and `#` are characters of its names, while a `file:` URL follows the syntax of URLs, so a `?` or a `#` in it starts its query or its fragment. The loader reads a relative path from the project root, and decides whether it reads an absolute path, a path above the root, or a `file:` URL. The `*` matches any text in the name of a file in the directory before it, so no `/` or `\` follows it, and `[` and `?` are characters of the name. A URI that ends with `/` or `\` reads the files of its directory with the format's extension, as `.csv` or `.csv.gz`. Neither reads the files of a subdirectory. A URI that names a directory without a `/` or `\` at its end is an error, as is a URI that matches no file. A table without a column list takes the schema of its files: the first rows of the first CSV or JSON file that is not empty name and type its columns, the first row of a CSV file names them, and a JSON file whose first character is `[` is an array of objects. `null_marker` other than `''` is an error, since DataFusion's CSV reader reads only an empty field as null.
-- A schema, and a table or a view without `TEMP`, are the project's, which every script reads and `INFORMATION_SCHEMA` lists. `TEMP` keeps a table or a view in its data script, as a step that other files don't see. A data script shares no function, so its functions take `TEMP`, and a module shares functions, with `CREATE PUBLIC FUNCTION`.
-- `CREATE SCHEMA s` creates a schema, a dataset in BigQuery, and `s.t` names a table in it. A statement reads only the tables and schemas of the statements before it, of other data scripts, and of the host.
+- A URI is a path or a `file:` URL with one `*` at most, and a URL of another scheme is an error. A path separates its names with `/` or `\`, and `?` and `#` are characters of its names, while a `file:` URL follows the syntax of URLs, so a `?` or a `#` in it starts its query or its fragment. The loader reads a relative path from the project's data root, `data` by default, wherever the file that writes the URI is, and decides whether it reads an absolute path, a path above that root, or a `file:` URL. The `*` matches any text in the name of a file in the directory before it, so no `/` or `\` follows it, and `[` and `?` are characters of the name. A URI that ends with `/` or `\` reads the files of its directory with the format's extension, as `.csv` or `.csv.gz`. Neither reads the files of a subdirectory. A URI that names a directory without a `/` or `\` at its end is an error, as is a URI that matches no file. A table without a column list takes the schema of its files: the first rows of the first CSV or JSON file that is not empty name and type its columns, the first row of a CSV file names them, and a JSON file whose first character is `[` is an array of objects. `null_marker` other than `''` is an error, since DataFusion's CSV reader reads only an empty field as null.
 
-A chart script holds its own tables of files: `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO} TEMP TABLE`, with the options and the URIs of a data script's. `TEMP` in a chart means what it means in a data script: only the chart's later statements read the table, and no other script sees it. A chart's `CREATE TEMP TABLE ... AS` is a view, whose query runs where a statement reads it, so a chart loads rows once with `LOAD DATA`. These statements without `TEMP`, which would share the table, `CREATE VIEW`, and `CREATE SCHEMA` are errors in a chart, whose help names a data script. Its URIs are relative to the root of its project, so a project runs such a chart.
+A script can read files directly with `CREATE EXTERNAL TABLE` and `LOAD DATA INTO` or `LOAD DATA OVERWRITE`. These definitions belong to the script. File paths start at the project data root.
 
 ```sql
-CREATE TEMP EXTERNAL TABLE orders
-OPTIONS (format = 'CSV', uris = ['data/files/orders/*.csv']);
+CREATE EXTERNAL TABLE orders
+OPTIONS (format = 'CSV', uris = ['orders/*.csv']);
 
 FROM orders
 |> AGGREGATE mark_bar(x => region, y => SUM(amount)) AS chart
@@ -74,19 +98,19 @@ FROM orders
 
 ## Paths and `INFORMATION_SCHEMA`
 
-- A table's path is `t`, a table of the default schema `public`, or `s.t`. A path of three names starts with the project's catalog, the `name` of `[project]` in `avenger.toml`, matched without regard to case, as `` `my-project`.vega_datasets.cars `` in any script. A path of three names with another first name is an error, and a definition takes no catalog.
-- `INFORMATION_SCHEMA` holds [BigQuery's views](https://cloud.google.com/bigquery/docs/information-schema-intro) of the project's definitions: `SCHEMATA`, `SCHEMATA_OPTIONS`, `TABLES`, `TABLE_OPTIONS`, `COLUMNS`, `COLUMN_FIELD_PATHS`, `VIEWS`, `ROUTINES`, `ROUTINE_OPTIONS`, and `PARAMETERS`, and avenger's own `MODULES`, `MODULE_OPTIONS`, `CONSTANTS`, and `CONSTANT_OPTIONS`. Only a query of the command line of `avenger query` reads them, as `avenger query "FROM INFORMATION_SCHEMA.COLUMNS |> WHERE table_name = 'cars'"`. A chart script, a data script, a module, a cell, and `avenger query -f` reject them with an error whose help names `avenger query`, so a chart depends only on its data. A data script defines nothing in the schema `INFORMATION_SCHEMA`. `avenger tables` and `avenger schema` are queries of `TABLES` and `COLUMNS`, and print their `avenger query` commands.
-- `INFORMATION_SCHEMA.TABLES` holds every definition, and `s.INFORMATION_SCHEMA.TABLES` those of the schema or the module `s`. Either takes the project's catalog first. A module of a path of several names, as `charts.helpers`, is read with a filter of `module_name`.
-- The rows are the schemas, the tables, and the views of the data scripts without `TEMP`, and the modules with their `PUBLIC` functions and constants, whose schema is the module's path. A table without a schema is in `public`. A flag is a `STRING` of `YES` or `NO`, a type is its GoogleSQL name, `option_value` is the text of a GoogleSQL literal, as `"The sales region"` with its quotes, and `ddl`, `view_definition`, and `routine_definition` are the text that the script writes. `TABLES` ends with avenger's `table_file`, and `MODULES` has `module_file`: the paths of their files from the root. `PARAMETERS` gives a function's result the position 0. A definition with an error that leaves its columns unknown has its row in `TABLES` and no rows in `COLUMNS`.
+- Only ad hoc `avenger query` SQL can read a full path such as `shop.monthly.totals` without an import. A project name labels the project. It adds no prefix to a table name.
+- `avenger tables` lists public relations. `avenger schema shop.monthly.totals` lists their columns. `FROM INFORMATION_SCHEMA.TABLES` lists all public tables and views and `FROM shop.INFORMATION_SCHEMA.TABLES` selects one module. The catalog column holds the module path. The schema column holds the schema within that module, or an empty string for a top-level item.
+- `INFORMATION_SCHEMA` is available to command-line query text. Scripts and `query -f` use imports.
 - The tables leave out BigQuery's columns of times, storage, locations, clones, snapshots, replicas, change history, collation, rounding, embeddings, identities, defaults, clustering, governance, policies, and security, and the columns that BigQuery always gives `NULL`: `schema_owner`, `default_collation_name`, `check_option`, `parameter_mode`, `parameter_default`, and `is_aggregate`. `is_deterministic`, `security_type`, and `connection` of `ROUTINES` are left out too. Views of what avenger lacks, such as `MATERIALIZED_VIEWS`, `PARTITIONS`, constraints, privileges, and jobs, do not exist.
 
 ## Quarto documents
 
-The `{avenger-sql}` cells of a Quarto document (`.qmd`), in order, are one chart script. A cell reads what the cells before it define: temporary tables and functions, imports, variables, and tables of files. Each cell can start with `DECLARE`s, as a block of GoogleSQL can, and no statement spans two cells.
+The `{avenger-sql}` cells of a Quarto document (`.av.qmd`), in order, are one chart script. A cell reads what the cells before it define: temporary tables and functions, imports, variables, and tables of files. Each cell can start with `DECLARE`s, as a block of GoogleSQL can, and no statement spans two cells.
 
 ````markdown
 ```{avenger-sql}
-CREATE TEMP TABLE heavy AS (FROM penguins |> WHERE body_mass_g >= 4500)
+IMPORT MODULE fixture.*;
+CREATE TABLE heavy AS (FROM penguins |> WHERE body_mass_g >= 4500)
 ```
 
 ```{avenger-sql}
@@ -100,13 +124,14 @@ FROM heavy
 
 - A cell's value is its last query, and a cell without a query, such as the first above, has none. A cell's value runs as a part of the document's script: its query with what the query reads, in its own cell and in the cells before it. An error of a statement that it reads stops it, and so does an error of another statement of its cell, and text before it that is no statement. An error of a statement of another cell that it does not read does not stop it.
 - A cell's leading `#|` lines are its options, a YAML block: avenger reads `label`, `eval`, `fig-width`, `fig-height`, `fig-format`, `fig-dpi`, and `out-width`. A cell with `eval: false` is not part of the script. A chart takes the width of its page, a cell or a document narrows it with `out-width`, and a document with `static: true` in its block `avenger` shows images at their natural sizes.
-- A target names a cell's value as `report.qmd#NUMBER` or `report.qmd#LABEL`, and a statement as `report.qmd:LINE`.
+- A target names a cell's value as `report.av.qmd#NUMBER` or `report.av.qmd#LABEL`, and a statement as `report.av.qmd:LINE`.
 
 ## Queries
 
 A query starts with `FROM` and continues with pipe operators. `SELECT ... FROM` and a standard `WITH` are errors that suggest the pipe form. The built-in table `one_row` has one row and no columns, for a query that needs a row and no data, as in `FROM one_row |> AGGREGATE slider(&bins, domain => [2, 40]) AS controls`. A table of the same name takes its place.
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM orders AS o JOIN customers AS c USING (customer_id)
 |> WHERE o.total > 0
 |> EXTEND o.total * 0.2 AS tax
@@ -128,7 +153,8 @@ FROM orders AS o JOIN customers AS c USING (customer_id)
 A function whose parameters an `OVER` clause follows is a window function, beyond GoogleSQL. The clause names the window of each call, and the body's window calls read that window.
 
 ```sql
-CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
+IMPORT MODULE fixture.*;
+CREATE FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
 AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
 
 FROM penguins
@@ -152,11 +178,12 @@ FROM penguins
 
 Some functions of the library are written in avenger-sql, as modules of the standard library, at paths that start with `avenger`, such as `avenger.stack`, which defines `stack`. An import of a path that starts with `avenger` reads only the standard library, and a project's module can't take such a path. `IMPORT MODULE avenger.stack` gives `stack.stack(...)`, as an import of a project's module does.
 
-`avenger.prelude` is the standard module whose names every script, Quarto document, data script, and module reads without an import, as an implicit `IMPORT MODULE avenger.prelude.*` below the scope's own names and imports and above the rest of the library. It binds them by public imports of other standard modules, such as `IMPORT PUBLIC MODULE avenger.stack.*`, so `stack` needs no import. An error of a standard function's body is reported at the call with the function's name, as `In stack: ...`. A function that the prelude binds has its entry in the reference, as other functions of the library do, and INFORMATION_SCHEMA lists the standard modules, with the routines of each in the module that defines it and no module file.
+`avenger.prelude` is the standard module whose names every script, Quarto document and module reads without an import, as an implicit `IMPORT MODULE avenger.prelude.*` below the scope's own names and imports and above the rest of the library. It binds them by public imports of other standard modules, such as `IMPORT PUBLIC MODULE avenger.stack.*`, so `stack` needs no import. An error of a standard function's body is reported at the call with the function's name, as `In stack: ...`. A function that the prelude binds has its entry in the reference, as other functions of the library do, and INFORMATION_SCHEMA lists the standard modules, with the routines of each in the module that defines it and no module file.
 
 `avenger.distribution` holds the marks of distributions, which a script reaches with an import, since the prelude does not bind them. `mark_boxplot(x, y, color => NULL, extent => 1.5, ...)` is an aggregate that draws a box plot of `y` for each value of `x`: a box from the first quartile to the third, a rule across the box at the median, whiskers to the most extreme values inside the fences, and a symbol at each value outside them. The fences stand `extent` times the interquartile range beyond the quartiles. Its body reads `GROUP ROWS`, so the box plot composes as a chart in `layer`, and in a facet of the charts of groups. Its parts have the roles `whiskers`, `box`, `median`, and `outliers` in a `layer` of the role `boxplot`, so an event on an outlier has the `mark_role` `boxplot.outliers` and the `mark_type` `mark_symbol`. The base stylesheet draws the median white, as `mark[roles~=boxplot][role=median] { stroke: white; }`, so a project's stylesheet recolors it. Its axes take the titles of its arguments, and a channel function in `y` sets the title and the scale of the `y` of every part. `color` colors every part, with one legend, and the base stylesheet keeps the median white. It takes one value for each `x`, and another color is an error when the query runs, so a nested `x`, as `x => STRUCT(species AS species, sex AS sex), color => sex`, puts the boxes of one species side by side. The options `box_fill`, `box_stroke`, `box_stroke_width`, `median_stroke`, `median_stroke_width`, `whiskers_stroke`, `whiskers_stroke_width`, `outliers_shape`, `outliers_size`, and `outliers_fill` each set a channel of one part, named by its role and its channel as a stylesheet addresses it. Each takes one value for the call, which wins over the stylesheet and `color`, and an option that a call leaves out leaves the stylesheet in charge. `avenger docs avenger.distribution` lists the module's functions.
 
 ```sql
+IMPORT MODULE fixture.*;
 IMPORT MODULE avenger.distribution.*;
 FROM penguins
 |> WHERE body_mass_g IS NOT NULL
@@ -176,6 +203,7 @@ FROM penguins
   - `playback(&v, col, step => NULL, domain => NULL, every => 250, loop => TRUE, title => NULL, readout => TRUE, width => NULL, max_width => NULL)` is a component for `controls => [...]` (or standalone) that draws play/pause, previous/next step buttons, and a draggable timeline scrubber that animates a numeric variable on a schedule. Space toggles playback, Left/Right/Up/Down step by `step`, PageUp/PageDown jump by ten steps, Home/End jump to the bounds, and Escape cancels a drag. When `loop` is `FALSE`, playback pauses at the end and Play restarts from the start. `plot[role=playback]` caps at `max-width: 480` centered by default, configurable via CSS (`max-width`, `align`) or `max_width` / `width`. `avenger docs avenger.controls` lists the module's controls.
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE max_mass FLOAT64 DEFAULT 5000.0;
 DECLARE cx FLOAT64;
 DECLARE cy FLOAT64;
@@ -197,6 +225,7 @@ FROM penguins
 Every comma-separated list takes a comma after its last item, whether GoogleSQL takes one or not: call arguments, `IN (...)`, arrays, struct fields and values, column lists, `GROUP BY`, `PARTITION BY`, `ORDER BY`, `OPTIONS`, parameters, and the lists of every pipe operator.
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> WHERE species IN (
     'Adelie',
@@ -220,16 +249,19 @@ There are two exceptions:
 A mark is an aggregate function, so `|> AGGREGATE` builds a chart of the rows, or one chart for each group with `GROUP BY`. A mark, a widget, or a composition returns a `CHART`, the bytes of the chart in a column that holds charts. Each channel is a named argument that reads each row, or aggregates them.
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> AGGREGATE count(*) AS n GROUP BY species
 |> AGGREGATE mark_bar(x => species, y => n) AS chart
 ```
 
 - A mark's name is `mark_` and its kind, as Altair's methods are: `mark_bar`, `mark_line`, `mark_area`, `mark_symbol`, `mark_rule`, `mark_rect`, `mark_text`, `mark_trail`, `mark_path`, and `mark_image`, their `mark_polar_` forms, such as `mark_polar_bar`, and the `mark_geo_` marks of maps, such as `mark_geo_shape`. So `mark_` completes every mark, and `mark_polar_` the marks of polar plots.
+- In `mark_image`, `image => 'logos/a.png'` reads `images/logos/a.png` by default. The `[images] root` setting in `avenger.toml` selects a directory inside the project, independent of `[data] root`. Native charts and Quarto use the same relative paths. Local files must be PNG, JPG, JPEG or SVG images. Absolute paths, `file:` URLs, paths that escape the image root, hidden files, generated Quarto resources, symbolic links and files in child projects are excluded. HTTP(S) and `data:` URLs keep their own meaning. Interactive Quarto pages publish all eligible files in the image root, including images a query first selects after an interaction. A failed image leaves its mark without a picture. Native renderers warn once per source and native windows follow local changes and clear the warning on recovery.
 - A bare value of the rows goes through the channel's scale, and a bare constant goes through the scale on a position, as `y => 0` does, and is drawn as it is on another channel, as `fill => 'red'` is. `datum(...)` makes a constant go through the scale, as in `color => datum('Adelie')`, and `value(...)` draws a constant or a column as it is, as in `fill => value(css_color)`. A mark draws one instance for each row of its group, also when its channels read no column, so `FROM one_row |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(0.5))` draws one rectangle.
 - A channel with a scale takes its channel function, named after the channel, which keeps the kind of its value and takes the options of the channel's encoding by name: `scale`, `axis`, `title`, `band_position`, `band_level`, and `selection_field` on `x`, `y`, `theta`, and `radius`, none on `x2`, `y2`, `theta2`, and `radius2`, which follow the first position, and `scale`, `legend`, `title`, and `selection_field` on the other channels, such as `color` and `size`. So `fill => fill('red')` draws red, as `fill => 'red'` does. The value of a channel function can be `datum(...)` or `value(...)`:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> AGGREGATE mark_symbol(
     x => x(body_mass_g, axis => axis(grid => FALSE)),
@@ -242,6 +274,7 @@ FROM penguins
 - The `format` patterns of a chart, on labels, a text mark, or a tooltip field, are GoogleSQL's: a number pattern is a `FORMAT` specifier, such as `%'.2f`, and a date pattern holds the format elements of `FORMAT_DATE`, such as `%Y-%m`. A pattern with a `'` takes a double-quoted string:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> AGGREGATE mark_symbol(
     x => x(body_mass_g, axis => axis(labels => "%'.0f g")),
@@ -263,6 +296,7 @@ FROM penguins
 A composition aggregate composes the charts of the rows of a group, one chart for each row:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart GROUP BY island
 |> AGGREGATE facet_column(chart, island) AS chart
@@ -278,6 +312,7 @@ FROM penguins
 A widget is an aggregate function in `avenger.controls` that returns a `CHART`, as a mark is: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox` (imported via `IMPORT MODULE avenger.controls;` or `IMPORT MODULE avenger.controls.slider;` / `IMPORT MODULE avenger.controls.*;`). It acts as a built-in component with an `INOUT` target, which the call marks with `&`: the widget of a variable starts from the variable's `DEFAULT` and writes it. Its first argument is its target, a selection or a variable that the script declares, and its second is its column, an expression of the rows. A widget of a selection writes a clause of its selection over its column, as a select tool of a mark does, so a query that filters by the selection and a channel that restyles by it follow the widget. A widget of a variable sets the variable, so a query that reads the variable follows the widget.
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE f SELECTION;
 IMPORT MODULE avenger.controls.*;
 
@@ -306,6 +341,7 @@ FROM penguins
 - A widget alone, or a widget of `hconcat` or `vconcat`, draws in a cell of its own, so a `vconcat` of widgets is a panel. Passing widgets in `controls => [...]` on a mark or a `layer` places them in the guide area of that plot, with the plot's legends, on the side of each widget's `orient`. Widgets are not positional arguments of `layer(...)`, and a `layer` with only `controls` and no marks is an error, since no plot holds them. A facet or a concat of the charts of a mark or `layer` with `controls => [...]`, as `|> AGGREGATE mark_symbol(..., controls => [range_slider(&f, body_mass_g)]) AS chart GROUP BY island |> AGGREGATE facet_wrap(chart, island)`, draws one widget for its plots, whose domain fits the rows of every group and whose clause tests the rows of them all. A widget in a cell of its own stands once: a concat of the charts of groups that each hold such a cell is an error, so write the widget once, beside the concat.
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE f SELECTION;
 IMPORT MODULE avenger.controls.slider;
 
@@ -319,6 +355,7 @@ FROM penguins
 ```
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE bins INT64 DEFAULT 20;
 DECLARE least FLOAT64 DEFAULT 3000;
 IMPORT MODULE avenger.controls.slider;
@@ -336,13 +373,13 @@ FROM penguins
 
 ## Components
 
-A component is a view with the state that it keeps, behind one call. `CREATE TEMP COMPONENT` defines it with parameters and a body between `BEGIN` and `END`. The body holds `DECLARE` statements, then `SET` and `CREATE TEMP TABLE` statements, then one query, its view, whose one column is the chart that a call returns. Each call is an instance: the statements of the body run for it alone, with variables and tables of its own, and the call draws its view.
+A component is a view with the state that it keeps, behind one call. `CREATE COMPONENT` defines it with parameters and a body between `BEGIN` and `END`. The body holds `DECLARE` statements, then `SET` and `CREATE TABLE` statements, then one query, its view, whose one column is the chart that a call returns. Each call is an instance: the statements of the body run for it alone, with variables and tables of its own, and the call draws its view.
 
 ```sql
 DECLARE apples INT64;
 DECLARE pears INT64;
 
-CREATE TEMP COMPONENT counter(
+CREATE COMPONENT counter(
     OUT n_clicks INT64,
     label STRING NOT AGGREGATE,
     color STRING DEFAULT 'steelblue' NOT AGGREGATE,
@@ -398,10 +435,11 @@ FROM UNNEST([STRUCT('Apples' AS fruit, IFNULL(apples, 0) AS n), ('Pears', IFNULL
 A component with a row parameter and a selection target, called twice, puts a brush on two histograms, which narrows the rows of a scatter plot:
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE picked SELECTION;
 IMPORT MODULE avenger.tools.select;
 
-CREATE TEMP COMPONENT brush_histogram(
+CREATE COMPONENT brush_histogram(
     INOUT sel SELECTION,
     v FLOAT64,
     maxbins INT64 DEFAULT 20 NOT AGGREGATE,
@@ -429,13 +467,14 @@ FROM penguins
 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, color => species) AS chart
 ```
 
-`CREATE TEMP TOOL` defines a tool, whose view draws over the plot of its host. A tool is called only in `tools => [...]` on a mark or a `layer` (alongside built-in plot tools such as `navigate()`, `tooltip()`, and `select(...)`), and the marks of its view stand on the host plot's scales and fit none of them: they add nothing to a domain, a default title, a default zero, or the edges of bins. So a tool adds a decoration or an editor to a chart, and the chart keeps its scales:
+`CREATE TOOL` defines a tool, whose view draws over the plot of its host. A tool is called only in `tools => [...]` on a mark or a `layer` (alongside built-in plot tools such as `navigate()`, `tooltip()`, and `select(...)`), and the marks of its view stand on the host plot's scales and fit none of them: they add nothing to a domain, a default title, a default zero, or the edges of bins. So a tool adds a decoration or an editor to a chart, and the chart keeps its scales:
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE clicks INT64;
 DECLARE mean_mass FLOAT64 DEFAULT (FROM penguins |> AGGREGATE AVG(body_mass_g));
 
-CREATE TEMP TOOL mean_rule(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
+CREATE TOOL mean_rule(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
 BEGIN
     SET n_clicks = (
         FROM avenger.events
@@ -464,12 +503,13 @@ FROM penguins
 
 - A channel of the view that the host does not encode, such as a `color`, takes a scale and a legend of its own. `inverted.<id>` in the body gives the pointer through the host's scales, also in a drag that starts off every mark.
 
-A component (`CREATE TEMP COMPONENT`) draws in a cell of its own (standalone or in `hconcat`/`vconcat`). Passing its call in `controls => [...]` on a mark or a `layer` draws the view in the guide area of the plot instead, as a widget in `controls => [...]` draws, on the side of the call's `orient`, or of `OPTIONS (orient = ...)`, or at the bottom. A component is not a positional argument of `layer(...)`. The guide spans the plot's length, and its thickness is the `height` of its view, or the `width` on the left and the right:
+A component (`CREATE COMPONENT`) draws in a cell of its own (standalone or in `hconcat`/`vconcat`). Passing its call in `controls => [...]` on a mark or a `layer` draws the view in the guide area of the plot instead, as a widget in `controls => [...]` draws, on the side of the call's `orient`, or of `OPTIONS (orient = ...)`, or at the bottom. A component is not a positional argument of `layer(...)`. The guide spans the plot's length, and its thickness is the `height` of its view, or the `width` on the left and the right:
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE least FLOAT64 DEFAULT 4000;
 
-CREATE TEMP COMPONENT mass_slider(INOUT v FLOAT64, col FLOAT64)
+CREATE COMPONENT mass_slider(INOUT v FLOAT64, col FLOAT64)
 OPTIONS (orient = 'bottom')
 BEGIN
     SET v = IFNULL((
@@ -527,7 +567,7 @@ The view of a component calls other components, whose instances are private part
 DECLARE low FLOAT64;
 DECLARE high FLOAT64;
 
-CREATE TEMP COMPONENT knob(OUT v FLOAT64, active BOOL NOT AGGREGATE)
+CREATE COMPONENT knob(OUT v FLOAT64, active BOOL NOT AGGREGATE)
 OPTIONS (focusable = TRUE)
 BEGIN
     SET v = IFNULL((
@@ -539,7 +579,7 @@ BEGIN
     |> AGGREGATE mark_symbol(x => value(0.5), y => value(0.5), size => 300, id => 'thumb') AS chart;
 END;
 
-CREATE TEMP COMPONENT span(OUT lo FLOAT64, OUT hi FLOAT64)
+CREATE COMPONENT span(OUT lo FLOAT64, OUT hi FLOAT64)
 OPTIONS (focusable = TRUE)
 BEGIN
     FROM one_row
@@ -589,6 +629,7 @@ The options of a chart follow the parts of its stylesheets. A part with text of 
 A value always wraps in its constructor: where `foo => v` is valid, `foo => foo(v)` is valid too and means the same, so named arguments can follow the value, as in `title => title('Mass', font_size => 14)`. A constructor takes its shorthand at position 0, and every other argument by name. A shorthand can be valid at position 0 when it is not valid alone: `pin(1000, position => 'low')` is a pin, and `pin => 1000` is an error, since a pin needs its position.
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> AGGREGATE mark_symbol(
     x => x(bill_length_mm, axis => title('Bill length (mm)')),
@@ -602,6 +643,7 @@ FROM penguins
 Every example follows the style of [STYLE.md](STYLE.md), which avenger-sql-syntax's formatter writes. A call that fits in 100 columns stays on one line. A call that doesn't fit breaks after its `(`, with one argument on each line, 4 spaces deeper than the line on which the call starts, followed by a comma, and its `)` on its own line at that line's depth. A pipe operator's line has the depth of its keyword, column 3 after `|> `, and the arguments of a call that it opens are 4 spaces deeper than its `|>`, so the arguments of a mark in `|> AGGREGATE` start at column 4, and its `)` lines up with `AGGREGATE`. A comma after the last argument keeps a call broken.
 
 ```sql
+IMPORT MODULE fixture.*;
 IMPORT MODULE avenger.tools.*;
 
 FROM penguins
@@ -638,6 +680,7 @@ FROM penguins
 `MATCH_RECOGNIZE` finds runs of rows that match a pattern, with GoogleSQL's syntax and one row for each match:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM prices
 |> MATCH_RECOGNIZE(
     PARTITION BY symbol
@@ -653,6 +696,7 @@ FROM prices
 `|> RECURSIVE UNION {ALL | DISTINCT}` runs a term on the rows of its input, and again on the rows of its last run, until a run gives no row. The term is a subpipeline, whose operators run on the rows of the last run, or a query in parentheses that reads them by the alias, as `(FROM reached |> ...) AS reached`. The rows after the operator have the names and the types of the input. With `DISTINCT`, a row that the result holds already is left out, and doesn't run again. The open cells that steps from the cell (0, 0) reach:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM cells
 |> WHERE x = 0 AND y = 0 AND open
 |> SELECT x, y
@@ -664,7 +708,7 @@ FROM cells
 
 - `WITH DEPTH [AS name] [MAX n | BETWEEN lo AND hi]` adds a column, `depth` without a name, of the number of the run of each row, 0 for the rows of the input. The term doesn't see it, and `DISTINCT` doesn't compare it. `MAX n` stops after the run `n`, and `BETWEEN lo AND hi` also leaves out the rows of the runs before `lo`, which still run. A bound is an integer, a query parameter, or a declared variable, so a slider can set it.
 - The term reads the rows of the last run once, and not in an expression subquery. An operator over them doesn't aggregate, sort, limit, or sample them, or call a window function or a table function on them. They aren't on the side of an outer join that the join fills with `NULL`s, in a set operation with `DISTINCT`, or on the right of `EXCEPT`. `BY NAME` and `STRICT CORRESPONDING` match the columns of the term to those of the input by name.
-- `|> WITH RECURSIVE name AS (query)` lets each query of the clause read each name of the clause. A query that reads its own name is recursive: its last operator is `|> UNION {ALL | DISTINCT} (term)` with one argument, the term, which reads the name, and the operators before it don't. `WITH DEPTH` follows the query, as in `name AS (query) WITH DEPTH MAX 10`. `CREATE RECURSIVE VIEW` in a data script takes the same form, and its query reads the view's name.
+- `|> WITH RECURSIVE name AS (query)` lets each query of the clause read each name of the clause. A query that reads its own name is recursive: its last operator is `|> UNION {ALL | DISTINCT} (term)` with one argument, the term, which reads the name, and the operators before it don't. `WITH DEPTH` follows the query, as in `name AS (query) WITH DEPTH MAX 10`.
 - A recursion runs at most 500 runs after its input, and a row of one more run is an error. A recursion doesn't read a column of the query around it.
 
 ## Choices of a pipeline
@@ -672,6 +716,7 @@ FROM cells
 `|> IF condition THEN (subpipeline) [ELSEIF condition THEN (subpipeline) ...] ELSE (subpipeline)` runs the rows of its input through a branch. `ELSE` is required, and `ELSE ()` passes the rows through. The branches give the same names of columns in the same order, and each column takes the common type of its branches, as in a set operation. A branch reads the range variables of the input, and the rows after the operator have none, so `|> AS name` names them. A variable, which a checkbox can set, switches a chart between the rows and their means:
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE detail BOOL DEFAULT FALSE;
 FROM penguins
 |> IF detail THEN (|> SELECT species, body_mass_g)
@@ -689,6 +734,7 @@ FROM penguins
 `FROM GROUP ROWS [[AS] alias]` reads the rows of the group of a pipe `AGGREGATE`, as GoogleSQL's short form does. It is the `FROM` of a scalar, `EXISTS`, or `ARRAY` subquery in an item of the `AGGREGATE`, and the subquery runs once for each group, with any operators. The penguins of each species, with the islands of its heavy ones:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> AGGREGATE
   COUNT(*) AS n,
@@ -706,7 +752,8 @@ FROM penguins
 - For a group without rows, as the one group of an `AGGREGATE` without `GROUP BY` over no rows, a scalar subquery gives `NULL`, `EXISTS` gives `FALSE`, `ARRAY` gives `NULL`, and `COUNT(*)` in a subquery gives `0`. A scalar subquery of more than one row is an error.
 - In the body of a SQL aggregate function, `GROUP ROWS` is the rows of the call, with a column for each aggregate parameter. A `NOT AGGREGATE` parameter is a constant of the call. A call takes no `OVER`, and the call is not in a mark's channel. After an operator of the subquery drops the column of a parameter, its name is an error.
   ```sql
-  CREATE TEMP AGGREGATE FUNCTION heavy_count(mass FLOAT64, least FLOAT64 NOT AGGREGATE)
+IMPORT MODULE fixture.*;
+  CREATE AGGREGATE FUNCTION heavy_count(mass FLOAT64, least FLOAT64 NOT AGGREGATE)
   AS ((FROM GROUP ROWS |> WHERE mass > least |> AGGREGATE COUNT(*)));
 
   FROM penguins |> AGGREGATE heavy_count(body_mass_g, 4500) AS heavy GROUP BY species
@@ -718,6 +765,7 @@ FROM penguins
 The built-in table `avenger.events` holds the events of the pointer and of the keyboard on the charts of a script, one row for each event, in their order. A query reduces the events to what a chart needs, such as the latest click, and the chart follows the reader in a window of `avenger view` and in a page:
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE picked STRING;
 
 SET picked = (
@@ -736,8 +784,8 @@ FROM penguins
 - A row has `seq`, the place of its event from 1, `ts`, its time, and `type`: `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, `double_click`, `focus`, `blur`, or `set`, the row of a variable below. It has the `button` of a press, a release, or a click, the `key` of a key event, the modifier keys `shift`, `alt`, `ctrl`, and `meta`, and whether a tool of the chart `consumed` the input. `px` and `py` are the position of the pointer in the pixels of its chart, `mark_id` is the `id` of the mark under the pointer, `mark_type` the mark function that drew it, as `mark_symbol`, and `mark_role` the roles from the root of the chart down to the mark, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role. `instance` is the index of the instance there. `focused` is the `id` of the focusable component instance or of the widget that has the keyboard focus before the event, or after the move in a `focus` or a `blur` row, or `NULL`.
 - A mark with an `id` has a field of its name in three struct columns. `keys.bars` holds the `keys` of the mark `bars`, with the names and the types of their columns, in the rows of an event on an instance of the mark. `inverted.bars` holds the position of the pointer through the scales of the mark, as `inverted.bars.x`, in the rows of an event in a plot that draws the mark, on an instance or not. `domain.bars` holds the domains of the scales of its positions, as arrays, in the same rows and in key rows while its instance has the keyboard focus, and a navigation changes them from the row after its input. A facet with an `id` has a field in the struct column `facet`, as `facet.panels.island`, which holds the key of the panel of the event.
 - A statement has the fields of the marks and of the facets that it names, which are those of the other statements of the script, above the read or below it. So a read of the events of a mark stands in another statement than the mark.
-- A chart follows the events of its own mark through a name with a declared type, as `picked` above: the read stands above the statement of the mark, which reads the variable. The declaration is the type of a `DECLARE`, or the column list of a temporary table, as `CREATE TEMP TABLE picked (species STRING) AS ...`. Without it, the read has an error that names the declaration to add. A statement of a mark that does not read the result of the read needs no declaration.
-- A script reads the events in the query of a `SET` of a variable, in the query of a `CREATE TEMP TABLE`, and in the query of a chart. The table has no row before the first event, so a scalar subquery of it gives `NULL`, and a `SET` gives the first state of its variable with `IFNULL` or with an aggregate that has a value over no row, such as `COUNT`. A run that happens once reads no event, so an image of `avenger render` shows a chart before any event.
+- A chart follows the events of its own mark through a name with a declared type, as `picked` above: the read stands above the statement of the mark, which reads the variable. The declaration is the type of a `DECLARE`, or the column list of a temporary table, as `CREATE TABLE picked (species STRING) AS ...`. Without it, the read has an error that names the declaration to add. A statement of a mark that does not read the result of the read needs no declaration.
+- A script reads the events in the query of a `SET` of a variable, in the query of a `CREATE TABLE`, and in the query of a chart. The table has no row before the first event, so a scalar subquery of it gives `NULL`, and a `SET` gives the first state of its variable with `IFNULL` or with an aggregate that has a value over no row, such as `COUNT`. A run that happens once reads no event, so an image of `avenger render` shows a chart before any event.
 - A query of the events runs incrementally when it reduces them with an aggregate, with `DISTINCT`, with an `ORDER BY ... LIMIT` whose last key is `seq` and whose count is a literal or a variable that no widget, event, or schedule changes, or with a `MATCH_RECOGNIZE` ordered by `seq`, over steps that read one event at a time, such as `WHERE` and `SELECT`. Each frame of events then costs the query its new events. A join of the result with a table, or a filter of it, runs after the reduction. An `ORDER BY ... LIMIT` directly over the matches of a `MATCH_RECOGNIZE` keeps only the matches of its limit, as `ORDER BY last_seq DESC |> LIMIT 1` keeps the latest match. A pattern whose last variable is optional matches a gesture in progress, so the measures of a drag follow the pointer.
 - A query that does not reduce the events so, such as one with a window function or a join over the events themselves, reads every event again at each frame. It gives the same rows, and `avenger check` gives it a warning at the operator that causes it, with a help that tells what to write in its place.
 - A query that runs incrementally can still have a cost that grows, and `avenger check` gives each such cost a warning too. A pointer move can start a match of a `MATCH_RECOGNIZE` whose first variable does not test `type`, as `a AS mark_id = 'track'`, so a match stays for each move. A match that can end in a repetition of a variable with the condition `TRUE` has no row that closes it. An aggregate with `seq` as a group key keeps a group for each event. A reduction that reads a variable which a statement over the events or on a schedule sets builds again from every event at each new value. A lower bound of `seq` or of a timestamp of the events is the form without that cost, as `|> WHERE ts >= since` or `|> WHERE seq > n - 10` before the reduction: a new value builds the reduction from the events at and after it. The comparison is `>=`, `>`, or `=`, at the top level of the `WHERE`, between the column itself and a value of variables and literals, and the reduction reads the variable at no other place. Such a bound by a variable that a statement with `every = 'frame'` sets, or by a variable that a `SET` gives such a value, still builds the reduction at each frame, which has its own warning. An `ORDER BY ... LIMIT` over the matches of a `MATCH_RECOGNIZE` keeps every match, and not only the matches of its limit, when the query reads the matches at several places under orders or limits that differ, when its count is no literal, or when the stages or order before the `LIMIT` read a selection or a subquery. A temporary table that holds the order and the limit gives them to each statement that reads it, so its reads are equal.
@@ -761,7 +809,7 @@ FROM avenger.events
 
 ## Statements on a schedule
 
-A `SET` and a `CREATE TEMP TABLE` with `OPTIONS (every = ...)` run on a schedule. The options `every`, `enabled`, and `immediate` make the schedule a timer: one that repeats while a condition holds, starts again when the condition turns true, and takes a new period at each run.
+A `SET` and a `CREATE TABLE` with `OPTIONS (every = ...)` run on a schedule. The options `every`, `enabled`, and `immediate` make the schedule a timer: one that repeats while a condition holds, starts again when the condition turns true, and takes a new period at each run.
 
 ```sql
 DECLARE fast BOOL DEFAULT FALSE;
@@ -791,7 +839,8 @@ FROM one_row
 A temporary table with `OPTIONS (every = ...)` holds rows that change with time, such as the state of a simulation or the points that a reader placed. Its statement runs at each tick where its period ends, and the rows of each run are the rows of the table until the next one. The query reads `avenger.previous.balls`, the rows that the table held when the tick began, so each run steps the rows of the run before it:
 
 ```sql
-CREATE TEMP TABLE balls (x FLOAT64, y FLOAT64) OPTIONS (every = 'frame') AS (
+IMPORT MODULE fixture.*;
+CREATE TABLE balls (x FLOAT64, y FLOAT64) OPTIONS (every = 'frame') AS (
   FROM avenger.previous.balls
   |> SELECT x, y + 2 AS y
   |> WHERE y < 400

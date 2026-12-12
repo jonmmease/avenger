@@ -1,6 +1,7 @@
 //! Statistics in the channels of mark calls: each lifted query gives the same charts, with the
 //! same column names, as the staged query that a user could type for it.
 
+use common::mounted;
 mod common;
 
 use avenger_chart::Chart;
@@ -24,19 +25,19 @@ async fn same(lifted: &str, staged: &str) {
     let found = charts(lifted).await;
     assert!(!found.is_empty(), "{lifted}");
     assert_eq!(found, charts(staged).await, "{lifted}");
-    let printed = avenger_sql::lift(&session(), lifted).await.unwrap().text;
+    let printed = mounted::lift(&session(), lifted).await.unwrap().text;
     assert_eq!(
         found,
         charts(&printed).await,
         "{lifted}\nprinted as\n{printed}"
     );
-    let again = avenger_sql::lift(&session(), &printed).await.unwrap().text;
+    let again = mounted::lift(&session(), &printed).await.unwrap().text;
     assert_eq!(again, printed, "the printout of {lifted} lifts again");
 }
 
 /// The message of the error of `query`.
 async fn error(query: &str) -> String {
-    match avenger_sql::sql(&session(), query).await {
+    match mounted::sql(&session(), query).await {
         Ok(frame) => match frame.collect().await {
             Ok(_) => panic!("no error: {query}"),
             Err(error) => error.to_string(),
@@ -167,7 +168,7 @@ async fn items_beside_a_lifted_chart_join_on_the_groups() {
         "{PENGUINS} |> AGGREGATE COUNT(*) AS n, mark_bar(x => species, y => COUNT(*)) AS chart \
          GROUP BY island |> ORDER BY island"
     );
-    let batches = avenger_sql::sql(&session(), &query)
+    let batches = mounted::sql(&session(), &query)
         .await
         .unwrap()
         .collect()
@@ -302,8 +303,8 @@ async fn the_where_modifier_selects_the_rows_of_a_mark_before_its_channels() {
         "{PENGUINS} |> AGGREGATE mark_bar(x => sex, y => COUNT(*) WHERE species = 'Gentoo') AS chart \
          GROUP BY island"
     );
-    let printed = avenger_sql::lift(&session(), &grouped).await.unwrap().text;
-    assert_eq!(printed, grouped);
+    let printed = mounted::lift(&session(), &grouped).await.unwrap().text;
+    assert_eq!(printed, mounted::script(&grouped));
     // The condition of one call selects the rows of that call, and not those of another call of
     // the item or of another item, in the plan and in the printout.
     let layered = format!(
@@ -326,7 +327,7 @@ async fn the_where_modifier_selects_the_rows_of_a_mark_before_its_channels() {
         found[0].tables(),
         [males[0].tables(), all[0].tables()].concat()
     );
-    let batches = avenger_sql::sql(&session(), &format!("{layered} |> SELECT n"))
+    let batches = mounted::sql(&session(), &format!("{layered} |> SELECT n"))
         .await
         .unwrap()
         .collect()
@@ -793,7 +794,7 @@ async fn a_window_beside_an_aggregate_runs_on_the_aggregated_rows() {
         ),
     )
     .await;
-    let printed = avenger_sql::lift(&session(), &lifted).await.unwrap().text;
+    let printed = mounted::lift(&session(), &lifted).await.unwrap().text;
     assert_eq!(charts(&lifted).await, charts(&printed).await, "{printed}");
     // A window call of a window function's body that reads no argument runs beside the
     // aggregate of the argument, over the window of the call or a window of the mark call.
@@ -802,13 +803,13 @@ async fn a_window_beside_an_aggregate_runs_on_the_aggregated_rows() {
             .map(|batch| batch.columns().to_vec())
             .collect()
     };
-    let ranked = "CREATE TEMP FUNCTION ranked(v INT64) OVER w AS (RANK() OVER w * 1000 + v);";
+    let ranked = "CREATE FUNCTION ranked(v INT64) OVER w AS (RANK() OVER w * 1000 + v);";
     for window in ["OVER (PARTITION BY island ORDER BY species)", "OVER series"] {
         let called = format!(
             "{ranked} {PENGUINS} |> AGGREGATE mark_line(x => species, \
              y => ranked(COUNT(*)) {window}, color => island) AS chart"
         );
-        let printed = avenger_sql::lift(&session(), &called).await.unwrap().text;
+        let printed = mounted::lift(&session(), &called).await.unwrap().text;
         let found = charts(&called).await;
         assert_eq!(rows(&found), rows(&charts(&printed).await), "{printed}");
         assert_eq!(rows(&found), rows(&charts(&lifted).await), "{window}");
@@ -828,14 +829,14 @@ async fn a_window_beside_an_aggregate_runs_on_the_aggregated_rows() {
 /// stages print its call.
 #[tokio::test]
 async fn a_window_function_in_a_channel_takes_its_own_window() {
-    let change = "CREATE TEMP FUNCTION change(v INT64) OVER w AS (v - LAG(v) OVER w);";
+    let change = "CREATE FUNCTION change(v INT64) OVER w AS (v - LAG(v) OVER w);";
     let window = "OVER (PARTITION BY island ORDER BY species)";
     let lifted = format!(
         "{change} {PENGUINS} |> AGGREGATE mark_line(x => species, \
          y => change(COUNT(*)) {window}, color => island) AS chart"
     );
     let called = charts(&lifted).await;
-    let printed = avenger_sql::lift(&session(), &lifted).await.unwrap().text;
+    let printed = mounted::lift(&session(), &lifted).await.unwrap().text;
     assert_eq!(called, charts(&printed).await, "{printed}");
     let written = charts(&format!(
         "{PENGUINS} |> AGGREGATE mark_line(x => species, \
@@ -859,7 +860,7 @@ async fn a_window_function_in_a_channel_takes_its_own_window() {
 async fn a_window_function_over_a_window_of_a_mark_call_reads_one_window() {
     // The running sum reads the order of its rows only through its RANGE frame, which a window
     // of a mark call without the default order would end at the last row of its partition.
-    let step = "CREATE TEMP FUNCTION step(v INT64) OVER w AS (\
+    let step = "CREATE FUNCTION step(v INT64) OVER w AS (\
                 SUM(v) OVER (w RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - LAG(v, 1, 0) OVER w);";
     let rows = |found: &[Chart]| -> Vec<_> {
         (found.iter().flat_map(|chart| chart.tables()))
@@ -888,7 +889,7 @@ async fn a_window_function_over_a_window_of_a_mark_call_reads_one_window() {
              y => step(COUNT(*)) OVER {named}, color => island) AS chart"
         );
         let called = charts(&lifted).await;
-        let printed = avenger_sql::lift(&session(), &lifted).await.unwrap().text;
+        let printed = mounted::lift(&session(), &lifted).await.unwrap().text;
         assert!(
             printed.contains(&format!("step(`COUNT(*)`) {printed_window}")),
             "{printed}"
@@ -911,7 +912,7 @@ async fn a_window_function_over_a_window_of_a_mark_call_reads_one_window() {
 /// argument titles it.
 #[tokio::test]
 async fn a_window_function_takes_its_mark_window_without_over() {
-    let layers = "CREATE TEMP FUNCTION layers(v FLOAT64) OVER w \
+    let layers = "CREATE FUNCTION layers(v FLOAT64) OVER w \
                   OPTIONS (mark_window = 'position', mark_title = 'v') AS (\
                   STRUCT(SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - v AS start, \
                   SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS `end`));";
@@ -953,7 +954,7 @@ async fn a_window_function_takes_its_mark_window_without_over() {
                 .collect()
         };
         assert_eq!(fields(&found), fields(&stacked), "{mark}");
-        let printed = avenger_sql::lift(&session(), &called).await.unwrap().text;
+        let printed = mounted::lift(&session(), &called).await.unwrap().text;
         assert!(
             printed.contains(
                 "layers(`COUNT(*)`) OVER (PARTITION BY `species` ORDER BY `island` DESC NULLS FIRST)"
@@ -968,9 +969,9 @@ async fn a_window_function_takes_its_mark_window_without_over() {
 /// parameter, positional or named, and a call of a function without one by its text.
 #[tokio::test]
 async fn a_function_titles_its_call_by_its_mark_title() {
-    let functions = "CREATE TEMP FUNCTION twice(x FLOAT64, factor FLOAT64) AS (x * factor) \
+    let functions = "CREATE FUNCTION twice(x FLOAT64, factor FLOAT64) AS (x * factor) \
                      OPTIONS (mark_title = 'x'); \
-                     CREATE TEMP FUNCTION thrice(x FLOAT64) AS (x * 3);";
+                     CREATE FUNCTION thrice(x FLOAT64) AS (x * 3);";
     let fields = |found: &[Chart]| -> Vec<String> {
         (found.iter().flat_map(|chart| chart.tables()))
             .flat_map(|batch| {
@@ -1035,7 +1036,13 @@ async fn printouts(cases: &[(&str, String)]) {
     std::fs::create_dir_all(&output).unwrap();
     let mut differ = Vec::new();
     for (name, query) in cases {
-        let printed = avenger_sql::lift(&session(), query).await.unwrap().text + "\n";
+        let lifted = mounted::lift(&session(), query).await.unwrap();
+        let printed = lifted
+            .text
+            .strip_prefix("IMPORT MODULE fixture.*;\n")
+            .unwrap()
+            .to_owned()
+            + "\n";
         let baseline = manifest.join(format!("tests/baselines/liftings/{name}.sql"));
         if std::fs::read_to_string(&baseline).unwrap_or_default() != printed {
             std::fs::write(output.join(format!("{name}.sql")), &printed).unwrap();
@@ -1112,10 +1119,10 @@ const LONG_BRANCH: &str =
 async fn the_printout_of_a_long_call_plans_its_charts() {
     // The printout breaks the long calls, with trailing commas, and plans the same charts.
     for query in [LONG_CALL, LONG_IMPUTE, LONG_BRANCH] {
-        let printed = avenger_sql::lift(&session(), query).await.unwrap().text;
+        let printed = mounted::lift(&session(), query).await.unwrap().text;
         assert!(printed.contains("(\n    "), "{printed}");
         assert_eq!(charts(query).await, charts(&printed).await, "{printed}");
-        let again = avenger_sql::lift(&session(), &printed).await.unwrap().text;
+        let again = mounted::lift(&session(), &printed).await.unwrap().text;
         assert_eq!(again, printed);
     }
 }
@@ -1128,14 +1135,14 @@ async fn an_unaliased_item_and_a_key_expression_print_as_written() {
         "{PENGUINS} |> AGGREGATE mark_rect(x => island, y => CAST(body_mass_g > 4000 AS STRING), \
          color => COUNT(*))"
     );
-    let printed = avenger_sql::lift(&session(), &query).await.unwrap().text;
+    let printed = mounted::lift(&session(), &query).await.unwrap().text;
     assert!(!printed.contains("``"), "{printed}");
     assert!(
         printed
             .contains("CAST(body_mass_g > 4000 AS STRING) AS `CAST(body_mass_g > 4000 AS STRING)`"),
         "{printed}"
     );
-    let rows = avenger_sql::sql(&session(), &printed)
+    let rows = mounted::sql(&session(), &printed)
         .await
         .unwrap()
         .collect()
@@ -1149,16 +1156,16 @@ async fn a_printout_keeps_the_rest_of_the_script() {
     let script = "-- The counts of the species.\nDECLARE n INT64 DEFAULT 1;\n\n\
                   FROM penguins\n  -- Only the weighed penguins.\n  |> WHERE body_mass_g IS NOT NULL\n  \
                   |> AGGREGATE mark_bar(x => species, y => COUNT(*)) AS chart\n";
-    let lifted = avenger_sql::lift(&session(), script).await.unwrap();
-    let before = "-- The counts of the species.\nDECLARE n INT64 DEFAULT 1;\n\nFROM penguins\n  \
+    let lifted = mounted::lift(&session(), script).await.unwrap();
+    let before = "IMPORT MODULE fixture.*;\n-- The counts of the species.\nDECLARE n INT64 DEFAULT 1;\n\nFROM penguins\n  \
                   -- Only the weighed penguins.\n  |> WHERE body_mass_g IS NOT NULL\n  ";
     assert!(lifted.text.starts_with(before), "{}", lifted.text);
     assert!(lifted.text.ends_with(" AS `chart`\n"), "{}", lifted.text);
     assert_eq!(lifted.generated.len(), 1);
     // A query with nothing to lift comes back as written.
     let flat = "FROM penguins |> AGGREGATE COUNT(*) AS n GROUP BY species";
-    let lifted = avenger_sql::lift(&session(), flat).await.unwrap();
-    assert_eq!(lifted.text, flat);
+    let lifted = mounted::lift(&session(), flat).await.unwrap();
+    assert_eq!(lifted.text, mounted::script(flat));
     assert!(lifted.generated.is_empty());
 }
 
@@ -1170,7 +1177,7 @@ async fn a_mark_windows_call_checks_a_variable_of_its_values() {
     let script = |value: &str| {
         format!(
             "DECLARE start STRING DEFAULT '{value}';
-             CREATE TEMP FUNCTION layers(v FLOAT64, start STRING NOT AGGREGATE OPTIONS (values = ['zero', 'one'])) OVER w \
+             CREATE FUNCTION layers(v FLOAT64, start STRING NOT AGGREGATE OPTIONS (values = ['zero', 'one'])) OVER w \
              OPTIONS (mark_window = 'position', mark_title = 'v') AS (\
              STRUCT(SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - v + IF(start = 'one', 1, 0) AS start, \
              SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) + IF(start = 'one', 1, 0) AS `end`));
@@ -1193,7 +1200,7 @@ async fn a_mark_windows_call_checks_a_variable_of_its_values() {
     ))
     .await;
     assert_eq!(tables(&found), tables(&stacked));
-    let printed = avenger_sql::lift(&session(), &called).await.unwrap().text;
+    let printed = mounted::lift(&session(), &called).await.unwrap().text;
     assert_eq!(tables(&found), tables(&charts(&printed).await), "{printed}");
     let message = error(&script("two")).await;
     assert!(
@@ -1205,7 +1212,7 @@ async fn a_mark_windows_call_checks_a_variable_of_its_values() {
 #[tokio::test]
 async fn a_lifted_call_of_a_column_with_options_plans_the_charts_of_its_stages() {
     // The column of the stage keeps the record of the call, so the printout writes no title.
-    let table = "CREATE TEMP TABLE p (species STRING, mass FLOAT64 OPTIONS (title = 'Body mass', \
+    let table = "CREATE TABLE p (species STRING, mass FLOAT64 OPTIONS (title = 'Body mass', \
                  scale = scale(zero => FALSE))) AS (FROM penguins |> WHERE body_mass_g IS NOT NULL \
                  |> SELECT species, body_mass_g);";
     same(

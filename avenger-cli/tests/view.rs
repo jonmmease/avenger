@@ -27,13 +27,44 @@ fn project() -> (tempfile::TempDir, PathBuf) {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-sql-project/tests/projects/vega");
     let directory = tempfile::tempdir().unwrap();
     walk(&fixture, directory.path());
+    std::fs::write(
+        directory.path().join("charts/steps-summaries.av.sql"),
+        r#"IMPORT MODULE vega_datasets;
+CREATE TABLE heavy AS (
+    FROM vega_datasets.cars
+    |> WHERE Weight_in_lbs > 3000
+);
+
+CREATE TABLE heavy_by_origin AS (
+    FROM heavy
+    |> AGGREGATE COUNT(*) AS cars GROUP BY Origin
+);
+
+CREATE VIEW wet_days AS (
+    FROM vega_datasets.seattle_weather
+    |> WHERE precipitation > 0
+);
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        directory.path().join("charts/datasets.av.sql"),
+        r#"IMPORT MODULE vega_datasets;
+
+
+
+
+
+CREATE TABLE seattle_weather AS FROM vega_datasets.seattle_weather;"#,
+    )
+    .unwrap();
     let root = directory.path().canonicalize().unwrap();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    std::fs::write(root.join("reports/overview.qmd"), REPORT).unwrap();
+    std::fs::write(root.join("reports/overview.av.qmd"), REPORT).unwrap();
     (directory, root)
 }
 
-const REPORT: &str = "# Report\n\n```{avenger-sql}\n#| label: fig-weather\nFROM wet_days |> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n";
+const REPORT: &str = "# Report\n\n```{avenger-sql}\n#| label: fig-weather\nIMPORT MODULE summaries.*; FROM wet_days |> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n";
 
 /// The kinds of `outcomes`, in order.
 fn kinds(outcomes: &[Outcome]) -> Vec<&'static str> {
@@ -45,6 +76,7 @@ fn kinds(outcomes: &[Outcome]) -> Vec<&'static str> {
             Outcome::Sections(_) => "sections",
             Outcome::Failed(_) => "failed",
             Outcome::Restyled(_) => "restyled",
+            Outcome::StyleFailed(_) => "style error",
         })
         .collect()
 }
@@ -53,6 +85,31 @@ fn kinds(outcomes: &[Outcome]) -> Vec<&'static str> {
 async fn edit(session: &mut Session, root: &Path, path: &str, text: &str) -> Vec<Outcome> {
     std::fs::write(root.join(path), text).unwrap();
     session.changed(&[root.join(path)]).await
+}
+
+#[tokio::test]
+async fn the_window_follows_the_nearest_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let child = root.join("child");
+    std::fs::create_dir(&child).unwrap();
+    let chart = child.join("chart.av.sql");
+    std::fs::write(&chart, "FROM UNNEST([1]) AS x |> SELECT x").unwrap();
+    let target = chart.to_str().unwrap();
+    assert!(Session::open(target)
+        .await
+        .err()
+        .unwrap()
+        .contains("avenger.toml"));
+    std::fs::write(root.join("avenger.toml"), "").unwrap();
+    let (mut session, _) = Session::open(target).await.unwrap();
+    assert_eq!(session.watched_directory(), root);
+    edit(&mut session, &child, "avenger.toml", "").await;
+    assert_eq!(session.watched_directory(), child);
+    let manifest = child.join("avenger.toml");
+    std::fs::remove_file(&manifest).unwrap();
+    session.changed(&[manifest]).await;
+    assert_eq!(session.watched_directory(), root);
 }
 
 #[tokio::test]
@@ -66,30 +123,35 @@ async fn the_chart_runs_again_when_its_text_or_what_it_reads_changes() {
     assert_eq!(result.shape(), Shape::Chart);
 
     // Its own text.
-    let text = "FROM heavy_by_origin\n|> JOIN vega_datasets.regions USING (Origin)\n|> AGGREGATE mark_bar(x => region, y => cars) AS chart\n";
+    let text = "IMPORT MODULE vega_datasets; IMPORT MODULE summaries.*; FROM heavy_by_origin\n|> JOIN vega_datasets.regions USING (Origin)\n|> AGGREGATE mark_bar(x => region, y => cars) AS chart\n";
     let outcomes = edit(&mut session, &root, "charts/origins.av.sql", text).await;
     assert_eq!(kinds(&outcomes), ["ran"]);
-    // A data script that defines a table that it reads.
-    let summaries = std::fs::read_to_string(root.join("data/summaries.av.sql")).unwrap();
+    // A module that defines a table the chart reads.
+    let summaries = std::fs::read_to_string(root.join("modules/summaries.av.sql")).unwrap();
     let heavier = summaries.replace("Weight_in_lbs > 3000", "Weight_in_lbs > 4000");
-    let outcomes = edit(&mut session, &root, "data/summaries.av.sql", &heavier).await;
+    let outcomes = edit(&mut session, &root, "modules/summaries.av.sql", &heavier).await;
     assert_eq!(kinds(&outcomes), ["ran"]);
-    // A data file that a data script that it reads reads.
+    // The window must also follow a file through a module view.
+    let with_view = format!("{heavier}\nCREATE PUBLIC VIEW areas AS FROM vega_datasets.regions;");
+    edit(&mut session, &root, "modules/summaries.av.sql", &with_view).await;
+    let through_view = text.replace("vega_datasets.regions", "areas");
+    let outcomes = edit(&mut session, &root, "charts/origins.av.sql", &through_view).await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
     let outcomes = edit(
         &mut session,
         &root,
-        "data/files/regions.csv",
+        "data/regions.csv",
         "Origin,region\nUSA,Americas\n",
     )
     .await;
     assert_eq!(kinds(&outcomes), ["ran"]);
     // Without the join, the chart reads no table of that file, so its change does nothing.
-    let text = "FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n";
+    let text = "IMPORT MODULE summaries.*; FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n";
     edit(&mut session, &root, "charts/origins.av.sql", text).await;
     let outcomes = edit(
         &mut session,
         &root,
-        "data/files/regions.csv",
+        "data/regions.csv",
         "Origin,region\nUSA,North America\n",
     )
     .await;
@@ -98,6 +160,47 @@ async fn the_chart_runs_again_when_its_text_or_what_it_reads_changes() {
     let manifest = std::fs::read_to_string(root.join("avenger.toml")).unwrap();
     let outcomes = edit(&mut session, &root, "avenger.toml", &manifest).await;
     assert_eq!(kinds(&outcomes), ["restyled", "ran"]);
+}
+
+#[tokio::test]
+async fn changing_an_import_alone_restyles_without_running_queries() {
+    let (_directory, root) = project();
+    let path = "charts/origins.av.sql";
+    let chart = root.join(path);
+    let sql = std::fs::read_to_string(&chart).unwrap();
+    let (mut session, _) = Session::open(chart.to_str().unwrap()).await.unwrap();
+    let imported = format!("IMPORT STYLESHEET 'later.css';\n{sql}");
+    assert_eq!(
+        kinds(&edit(&mut session, &root, path, &imported).await),
+        ["style error"]
+    );
+    assert_eq!(
+        kinds(
+            &edit(
+                &mut session,
+                &root,
+                "styles/later.css",
+                "mark { opacity: 0.5; }"
+            )
+            .await
+        ),
+        ["restyled"]
+    );
+    let sheet = root.join("styles/later.css");
+    std::fs::remove_file(&sheet).unwrap();
+    assert_eq!(kinds(&session.changed(&[sheet]).await), ["style error"]);
+    for name in ["std:reset.css", "std:base.css"] {
+        let changed = format!(
+            "{};\nIMPORT STYLESHEET '{name}';",
+            sql.trim_end().trim_end_matches(';')
+        );
+        let outcomes = edit(&mut session, &root, path, &changed).await;
+        assert_eq!(kinds(&outcomes), ["restyled"]);
+    }
+    assert_eq!(
+        kinds(&edit(&mut session, &root, path, &sql).await),
+        ["restyled"]
+    );
 }
 
 #[tokio::test]
@@ -130,7 +233,7 @@ async fn a_run_that_fails_gives_its_errors() {
     let (_directory, root) = project();
     let chart = root.join("charts/origins.av.sql");
     let (mut session, _) = Session::open(chart.to_str().unwrap()).await.unwrap();
-    let text = "FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => nope) AS chart\n";
+    let text = "IMPORT MODULE summaries.*; FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => nope) AS chart\n";
     let outcomes = edit(&mut session, &root, "charts/origins.av.sql", text).await;
     let [Outcome::Failed(errors)] = outcomes.as_slice() else {
         panic!("a failure: {:?}", kinds(&outcomes));
@@ -140,11 +243,11 @@ async fn a_run_that_fails_gives_its_errors() {
         "{errors:?}"
     );
     // A data script that the chart reads, whose change breaks the chart.
-    let fixed = "FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n";
+    let fixed = "IMPORT MODULE summaries.*; FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n";
     edit(&mut session, &root, "charts/origins.av.sql", fixed).await;
-    let summaries = std::fs::read_to_string(root.join("data/summaries.av.sql")).unwrap();
+    let summaries = std::fs::read_to_string(root.join("modules/summaries.av.sql")).unwrap();
     let renamed = summaries.replace("AS cars", "AS n");
-    let outcomes = edit(&mut session, &root, "data/summaries.av.sql", &renamed).await;
+    let outcomes = edit(&mut session, &root, "modules/summaries.av.sql", &renamed).await;
     assert_eq!(kinds(&outcomes), ["failed"]);
 }
 
@@ -153,7 +256,7 @@ async fn a_cell_keeps_its_label_as_its_document_changes() {
     let (_directory, root) = project();
     let cell = format!(
         "{}#fig-weather",
-        root.join("reports/overview.qmd").display()
+        root.join("reports/overview.av.qmd").display()
     );
     let (mut session, first) = Session::open(&cell).await.unwrap();
     assert_eq!(kinds(&[first]), ["ran"]);
@@ -162,7 +265,7 @@ async fn a_cell_keeps_its_label_as_its_document_changes() {
         "# Report\n\n",
         "# Report\n\n```{avenger-sql}\nFROM wet_days |> SELECT date\n```\n\n",
     );
-    let outcomes = edit(&mut session, &root, "reports/overview.qmd", &moved).await;
+    let outcomes = edit(&mut session, &root, "reports/overview.av.qmd", &moved).await;
     let [Outcome::Ran(result)] = outcomes.as_slice() else {
         panic!("a run: {:?}", kinds(&outcomes));
     };
@@ -172,7 +275,7 @@ async fn a_cell_keeps_its_label_as_its_document_changes() {
 #[tokio::test]
 async fn a_statement_at_a_line_runs_again_when_its_script_changes() {
     let (_directory, root) = project();
-    let script = "FROM vega_datasets.cars |> LIMIT 2;\n\nFROM vega_datasets.cars |> AGGREGATE COUNT(*) AS cars\n";
+    let script = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> LIMIT 2;\n\nFROM vega_datasets.cars |> AGGREGATE COUNT(*) AS cars\n";
     std::fs::write(root.join("charts/steps.av.sql"), script).unwrap();
     let target = format!("{}:1", root.join("charts/steps.av.sql").display());
     let (mut session, first) = Session::open(&target).await.unwrap();
@@ -183,19 +286,25 @@ async fn a_statement_at_a_line_runs_again_when_its_script_changes() {
 }
 
 #[tokio::test]
-async fn a_data_script_s_statement_shows_its_table_again_when_the_script_changes() {
+async fn a_script_s_statement_shows_its_table_again_when_the_script_changes() {
     let (_directory, root) = project();
-    let target = format!("{}:7", root.join("data/summaries.av.sql").display());
+    let target = format!("{}:7", root.join("charts/steps-summaries.av.sql").display());
     let (mut session, first) = Session::open(&target).await.unwrap();
     assert_eq!(count(&first).await, 2);
-    let summaries = std::fs::read_to_string(root.join("data/summaries.av.sql")).unwrap();
+    let summaries = std::fs::read_to_string(root.join("charts/steps-summaries.av.sql")).unwrap();
     let lighter = summaries.replace("Weight_in_lbs > 3000", "Weight_in_lbs > 0");
-    let outcomes = edit(&mut session, &root, "data/summaries.av.sql", &lighter).await;
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "charts/steps-summaries.av.sql",
+        &lighter,
+    )
+    .await;
     assert_eq!(ran(&outcomes).await, 3);
 }
 
 /// A chart script of an earlier query, a temporary table, and its last query.
-const STEPS: &str = "FROM vega_datasets.cars |> LIMIT 2;\n\nCREATE TEMP TABLE heavy AS (FROM vega_datasets.cars |> WHERE Weight_in_lbs > 4500);\n\nFROM heavy |> AGGREGATE COUNT(*) AS cars\n";
+const STEPS: &str = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> LIMIT 2;\n\nCREATE TABLE heavy AS (FROM vega_datasets.cars |> WHERE Weight_in_lbs > 4500);\n\nFROM heavy |> AGGREGATE COUNT(*) AS cars\n";
 
 /// The session of the statement at `line` of `charts/steps.av.sql`, with `STEPS`, and the rows
 /// of its first run.
@@ -273,25 +382,25 @@ async fn a_key_that_finds_no_statement_keeps_the_result_and_says_so() {
 #[tokio::test]
 async fn a_cell_at_a_line_keeps_its_label_and_its_title_names_it() {
     let (_directory, root) = project();
-    let target = format!("{}:5", root.join("reports/overview.qmd").display());
+    let target = format!("{}:5", root.join("reports/overview.av.qmd").display());
     let (mut session, first) = Session::open(&target).await.unwrap();
     assert_eq!(kinds(&[first]), ["ran"]);
     assert_eq!(
         session.title(),
-        "reports/overview.qmd:5 · cell fig-weather · result"
+        "reports/overview.av.qmd:5 · cell fig-weather · result"
     );
     let moved = REPORT.replace(
         "# Report\n\n",
         "# Report\n\n```{avenger-sql}\nFROM wet_days |> SELECT date\n```\n\n",
     );
-    let outcomes = edit(&mut session, &root, "reports/overview.qmd", &moved).await;
+    let outcomes = edit(&mut session, &root, "reports/overview.av.qmd", &moved).await;
     let [Outcome::Ran(result)] = outcomes.as_slice() else {
         panic!("a run: {:?}", kinds(&outcomes));
     };
     assert_eq!(result.shape(), Shape::Chart);
     assert_eq!(
         session.title(),
-        "reports/overview.qmd:9 · cell fig-weather · result"
+        "reports/overview.av.qmd:9 · cell fig-weather · result"
     );
     // A target without a line names its file, and its cell.
     let chart = root.join("charts/origins.av.sql");
@@ -302,13 +411,22 @@ async fn a_cell_at_a_line_keeps_its_label_and_its_title_names_it() {
 #[tokio::test]
 async fn a_step_of_a_data_script_builds_its_table_again_when_the_script_changes() {
     let (_directory, root) = project();
-    let target = format!("{}:2", root.join("data/summaries.av.sql").display());
+    let target = format!("{}:2", root.join("charts/steps-summaries.av.sql").display());
     let (mut session, first) = Session::open(&target).await.unwrap();
-    assert_eq!(session.title(), "data/summaries.av.sql:2 · table heavy");
+    assert_eq!(
+        session.title(),
+        "charts/steps-summaries.av.sql:2 · table heavy"
+    );
     let heavy = count(&first).await;
-    let summaries = std::fs::read_to_string(root.join("data/summaries.av.sql")).unwrap();
+    let summaries = std::fs::read_to_string(root.join("charts/steps-summaries.av.sql")).unwrap();
     let lighter = summaries.replace("Weight_in_lbs > 3000", "Weight_in_lbs > 0");
-    let outcomes = edit(&mut session, &root, "data/summaries.av.sql", &lighter).await;
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "charts/steps-summaries.av.sql",
+        &lighter,
+    )
+    .await;
     assert!(ran(&outcomes).await > heavy);
 }
 
@@ -335,9 +453,9 @@ async fn a_brush_runs_the_chart_again_when_its_query_reads_the_selection() {
     use std::sync::Arc;
     let (_directory, root) = project();
     let text = "DECLARE brush SELECTION;\nDECLARE picks SELECTION;\n\
-                FROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n";
+                IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n";
     std::fs::write(root.join("charts/linked.av.sql"), text).unwrap();
-    let usa = "FROM vega_datasets.cars |> WHERE Origin = 'USA' |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n";
+    let usa = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE Origin = 'USA' |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n";
     std::fs::write(root.join("charts/usa.av.sql"), usa).unwrap();
     let chart = root.join("charts/linked.av.sql");
     let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
@@ -398,7 +516,7 @@ async fn a_focus_prepares_the_runs_of_a_brush_and_changes_no_rows() {
     use std::sync::Arc;
     let (_directory, root) = project();
     let text = "DECLARE brush SELECTION;\n\
-                FROM vega_datasets.cars |> WHERE brush \
+                IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE brush \
                 |> AGGREGATE mark_bar(x => Cylinders, y => COUNT(*)) AS chart\n";
     std::fs::write(root.join("charts/linked.av.sql"), text).unwrap();
     let chart = root.join("charts/linked.av.sql");
@@ -465,7 +583,7 @@ async fn a_brush_runs_the_last_query_and_an_edit_analyzes_the_chart_again() {
     use std::sync::Arc;
     let (_directory, root) = project();
     let text = "DECLARE brush SELECTION;\n\
-                FROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n";
+                IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n";
     std::fs::write(root.join("charts/linked.av.sql"), text).unwrap();
     let chart = root.join("charts/linked.av.sql");
     let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
@@ -473,7 +591,7 @@ async fn a_brush_runs_the_last_query_and_an_edit_analyzes_the_chart_again() {
     // The chart's file changes without a notice of the watcher, so the session's last query is
     // the one that runs for the brush, and it does not read the file again.
     let narrower = "DECLARE brush SELECTION;\n\
-                    FROM vega_datasets.cars |> WHERE brush AND Origin = 'Japan' |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n";
+                    IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE brush AND Origin = 'Japan' |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n";
     std::fs::write(&chart, narrower).unwrap();
     let values = Arc::new(arrow::array::StringArray::from(vec!["USA", "Japan"]));
     let clauses = vec![Clause::new("bars").condition(Condition::values("Origin", None, values))];
@@ -497,7 +615,7 @@ async fn a_widget_of_a_layer_filters_the_rows_of_its_plot_and_keeps_its_value() 
     let (_directory, root) = project();
     let text = "DECLARE f SELECTION;
 IMPORT MODULE avenger.controls.*;
-FROM vega_datasets.cars
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 |> WHERE f
 |> AGGREGATE layer(
     mark_symbol(x => Horsepower, y => Miles_per_Gallon),
@@ -599,7 +717,7 @@ async fn a_read_that_excludes_a_widget_skips_the_clause_of_its_gesture() {
     for (name, placement) in placements {
         for (read, follows) in [("selected(f, exclude => 'power')", false), ("f", true)] {
             let text = format!(
-                "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nFROM vega_datasets.cars\n|> WHERE {read}\n|> AGGREGATE \
+                "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> WHERE {read}\n|> AGGREGATE \
                  {placement} AS chart\n"
             );
             let path = root.join(format!("charts/{name}.av.sql"));
@@ -697,7 +815,7 @@ async fn a_widget_in_a_query_of_its_own_sets_the_variable_of_the_chart_of_the_sc
     let (_directory, root) = project();
     let text = "DECLARE bins INT64 DEFAULT 20;
 IMPORT MODULE avenger.controls.*;
-FROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls;
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls;
 FROM vega_datasets.cars
 |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart
 ";
@@ -767,7 +885,7 @@ async fn a_widget_beside_its_chart_runs_the_chart_again_and_keeps_its_value() {
     let (_directory, root) = project();
     let text = "DECLARE bins INT64 DEFAULT 20;
 IMPORT MODULE avenger.controls.*;
-FROM vega_datasets.cars
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 |> AGGREGATE hconcat(
     slider(&bins, domain => [5, 50], step => 5, id => 'bins'),
     mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)),
@@ -817,7 +935,7 @@ async fn a_set_that_reads_the_variable_of_a_widget_follows_the_widget() {
 DECLARE shown INT64;
 IMPORT MODULE avenger.controls.*;
 SET shown = top * 2;
-FROM vega_datasets.cars |> AGGREGATE slider(&top, domain => [5, 50], step => 5) AS controls;
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&top, domain => [5, 50], step => 5) AS controls;
 FROM vega_datasets.cars |> ORDER BY Name |> LIMIT shown |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
 ";
     let path = root.join("charts/top.av.sql");
@@ -860,7 +978,7 @@ async fn a_brush_and_a_widget_keep_the_state_of_each_other() {
     let text = "DECLARE brush SELECTION;
 DECLARE min_hp INT64 DEFAULT 0;
 IMPORT MODULE avenger.controls.*;
-FROM vega_datasets.cars |> AGGREGATE slider(&min_hp, Horsepower) AS controls;
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&min_hp, Horsepower) AS controls;
 FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart
 ";
     let path = root.join("charts/both.av.sql");
@@ -874,7 +992,7 @@ FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mar
         "Origin = 'Japan' AND Horsepower >= 100",
     ] {
         let reference = root.join("charts/reference.av.sql");
-        let text = format!("FROM vega_datasets.cars |> WHERE {filter} |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n");
+        let text = format!("IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE {filter} |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n");
         std::fs::write(&reference, text).unwrap();
         let (_, outcome) = Session::open_single(reference.to_str().unwrap())
             .await
@@ -932,7 +1050,7 @@ FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mar
 async fn the_value_of_each_kind_of_widget_runs_the_chart() {
     use avenger_chart_eval::WidgetValue;
     let (_directory, root) = project();
-    let rows_of = "FROM vega_datasets.cars";
+    let rows_of = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars";
     let text = format!(
         "DECLARE power STRUCT<low INT64, high INT64> DEFAULT (0, 300);
 DECLARE origins ARRAY<STRING> DEFAULT ['Europe', 'Japan', 'USA'];
@@ -946,7 +1064,7 @@ IMPORT MODULE avenger.controls.*;
     radio(&cyl, Cylinders, clear_label => 'All', id => 'cyl'),
     checkbox(&heavy, id => 'heavy'),
    ) AS controls;
-{rows_of}
+FROM vega_datasets.cars
 |> WHERE Horsepower BETWEEN power.low AND power.high
 |> WHERE Origin IN UNNEST(origins)
 |> WHERE cyl IS NULL OR Cylinders = cyl
@@ -1036,7 +1154,7 @@ async fn a_value_of_another_type_than_its_variable_leaves_the_session() {
     let (_directory, root) = project();
     let text = "DECLARE least INT64 DEFAULT 3;
 IMPORT MODULE avenger.controls.*;
-FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [3, 8], step => 1) AS controls;
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [3, 8], step => 1) AS controls;
 FROM vega_datasets.cars |> WHERE Cylinders >= least |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
 ";
     let path = root.join("charts/least.av.sql");
@@ -1068,7 +1186,7 @@ async fn a_table_without_charts_follows_no_change() {
     use std::sync::Arc;
     let (_directory, root) = project();
     let text = "DECLARE brush SELECTION;\n\
-                FROM vega_datasets.cars |> WHERE brush |> SELECT Name, Origin\n";
+                IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE brush |> SELECT Name, Origin\n";
     std::fs::write(root.join("charts/table.av.sql"), text).unwrap();
     let chart = root.join("charts/table.av.sql");
     let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
@@ -1088,11 +1206,11 @@ async fn a_table_without_charts_follows_no_change() {
 async fn a_gesture_after_a_change_of_a_data_file_reads_the_new_rows() {
     use avenger_chart_eval::WidgetValue;
     let (_directory, root) = project();
-    let pairs = root.join("data/files/pairs.csv");
+    let pairs = root.join("data/pairs.csv");
     std::fs::write(&pairs, "k,v\na,1\nb,2\nc,3\n").unwrap();
     let text = "DECLARE least INT64 DEFAULT 0;
 IMPORT MODULE avenger.controls.*;
-CREATE TEMP EXTERNAL TABLE pairs OPTIONS (format = 'CSV', uris = ['data/files/pairs.csv']);
+CREATE EXTERNAL TABLE pairs OPTIONS (format = 'CSV', uris = ['pairs.csv']);
 FROM pairs
 |> WHERE v >= least
 |> AGGREGATE hconcat(
@@ -1123,7 +1241,7 @@ async fn a_widget_draws_a_null_first_value_and_sets_the_variable_at_its_first_ge
     use arrow::array::Array;
     use avenger_chart_eval::WidgetValue;
     let (_directory, root) = project();
-    let text = "DECLARE least INT64 DEFAULT (
+    let text = "IMPORT MODULE vega_datasets; DECLARE least INT64 DEFAULT (
     FROM vega_datasets.cars |> WHERE FALSE |> AGGREGATE MAX(Cylinders)
 );
 IMPORT MODULE avenger.controls.*;
@@ -1220,7 +1338,7 @@ async fn a_click_runs_the_chart_through_a_value_and_through_a_temporary_table() 
             format!(
                 "DECLARE picked STRING;\n\
                  SET picked = ({CLICKED} |> SELECT keys.bars.Origin);\n\
-                 FROM vega_datasets.cars |> WHERE picked IS NULL OR Origin = picked\n\
+                 IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE picked IS NULL OR Origin = picked\n\
                  |> {BARS}\n"
             ),
             1,
@@ -1228,9 +1346,9 @@ async fn a_click_runs_the_chart_through_a_value_and_through_a_temporary_table() 
         // A temporary table drops the cars of the origin of the click.
         (
             format!(
-                "CREATE TEMP TABLE picked (Origin STRING) AS \
+                "CREATE TABLE picked (Origin STRING) AS \
                  ({CLICKED} |> SELECT keys.bars.Origin AS Origin);\n\
-                 FROM vega_datasets.cars |> WHERE Origin NOT IN (FROM picked |> SELECT Origin)\n\
+                 IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE Origin NOT IN (FROM picked |> SELECT Origin)\n\
                  |> {BARS}\n"
             ),
             2,
@@ -1278,7 +1396,7 @@ async fn a_table_with_a_schedule_keeps_its_rows_through_an_edit() {
     use avenger_query_graph::chart_graph::NextTick;
     let script = |column: &str| {
         format!(
-            "CREATE TEMP TABLE steps (n {column}) OPTIONS (every = 'frame') AS (\n\
+            "CREATE TABLE steps (n {column}) OPTIONS (every = 'frame') AS (\n\
                  FROM avenger.previous.steps |> SELECT n + 1 AS n\n\
                  |> UNION ALL (FROM one_row |> SELECT CAST(0 AS {column}) AS n)\n\
              );\n\
@@ -1334,7 +1452,7 @@ async fn a_table_with_a_schedule_keeps_its_rows_through_an_edit() {
 async fn a_statement_stays_enabled_through_an_edit() {
     let text = "DECLARE beat INT64 DEFAULT 0;\n\
                 SET beat = beat + 1 OPTIONS (every = 'frame');\n\
-                CREATE TEMP TABLE steps (n INT64)\n\
+                CREATE TABLE steps (n INT64)\n\
                 OPTIONS (every = 1000, immediate = TRUE, enabled = beat >= 2) AS (\n\
                     FROM avenger.previous.steps |> SELECT n + 1 AS n\n\
                     |> UNION ALL (FROM one_row |> SELECT 0 AS n)\n\
@@ -1401,7 +1519,7 @@ DECLARE least INT64 DEFAULT 100;
 DECLARE picked SELECTION;
 IMPORT MODULE avenger.tools.*;
 IMPORT MODULE avenger.controls.*;
-FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [0, 200]) AS controls
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [0, 200]) AS controls
 ```
 
 ## Charts
@@ -1519,8 +1637,11 @@ fn set(name: &str, value: i64) -> avenger_chart_app::ChartChange {
 #[tokio::test]
 async fn a_cell_runs_with_the_cells_that_change_it_and_that_it_changes_under_their_headings() {
     let (_directory, root) = project();
-    std::fs::write(root.join("reports/linked.qmd"), LINKED).unwrap();
-    let document = root.join("reports/linked.qmd").display().to_string();
+    std::fs::write(root.join("reports/linked-cars.av.qmd"), LINKED).unwrap();
+    let document = root
+        .join("reports/linked-cars.av.qmd")
+        .display()
+        .to_string();
     let linked = "# Cars\n## Controls\n[power] The least power of a car\n## Charts\n### Scatter\n\
                   [scatter]\n### Counts\n[counts]\n## Rows\n[rows]\n";
     // The slider, and the chart whose brush the others read, change every cell of the chain,
@@ -1577,7 +1698,7 @@ async fn a_cell_runs_with_the_cells_that_change_it_and_that_it_changes_under_the
     );
     assert_eq!(column.opened, None);
     assert_eq!(column.sections.len(), 5);
-    assert_eq!(session.title(), "reports/linked.qmd");
+    assert_eq!(session.title(), "reports/linked-cars.av.qmd");
 }
 
 #[tokio::test]
@@ -1585,8 +1706,11 @@ async fn a_focus_prepares_the_runs_of_a_column() {
     use avenger_selection::{Clause, Condition, Focus, FocusDimension};
     use std::sync::Arc;
     let (_directory, root) = project();
-    std::fs::write(root.join("reports/linked.qmd"), LINKED).unwrap();
-    let document = root.join("reports/linked.qmd").display().to_string();
+    std::fs::write(root.join("reports/linked-cars.av.qmd"), LINKED).unwrap();
+    let document = root
+        .join("reports/linked-cars.av.qmd")
+        .display()
+        .to_string();
     let target = format!("{document}#scatter");
     let (mut plain, _) = Session::open(&target).await.unwrap();
     let (mut focused, _) = Session::open(&target).await.unwrap();
@@ -1624,8 +1748,11 @@ async fn a_focus_prepares_the_runs_of_a_column() {
 #[tokio::test]
 async fn a_gesture_runs_the_sections_that_read_what_it_changed() {
     let (_directory, root) = project();
-    std::fs::write(root.join("reports/linked.qmd"), LINKED).unwrap();
-    let document = root.join("reports/linked.qmd").display().to_string();
+    std::fs::write(root.join("reports/linked-cars.av.qmd"), LINKED).unwrap();
+    let document = root
+        .join("reports/linked-cars.av.qmd")
+        .display()
+        .to_string();
     let (mut session, first) = Session::open(&format!("{document}#scatter")).await.unwrap();
     let first = column_of(first);
     let all = section_rows(&first.sections, "rows").await;
@@ -1656,7 +1783,7 @@ async fn a_gesture_runs_the_sections_that_read_what_it_changed() {
     let outcomes = edit(
         &mut session,
         &root,
-        "reports/linked.qmd",
+        "reports/linked-cars.av.qmd",
         &format!("{LINKED}\n"),
     )
     .await;
@@ -1670,8 +1797,11 @@ async fn a_gesture_runs_the_sections_that_read_what_it_changed() {
 #[tokio::test]
 async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
     let (_directory, root) = project();
-    std::fs::write(root.join("reports/linked.qmd"), LINKED).unwrap();
-    let document = root.join("reports/linked.qmd").display().to_string();
+    std::fs::write(root.join("reports/linked-cars.av.qmd"), LINKED).unwrap();
+    let document = root
+        .join("reports/linked-cars.av.qmd")
+        .display()
+        .to_string();
     let (mut session, first) = Session::open(&format!("{document}#counts")).await.unwrap();
     assert_eq!(kinds(&[first]), ["column"]);
     // The cell reads its selection no longer, so it shares nothing and runs alone.
@@ -1680,10 +1810,10 @@ async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
         "|> AGGREGATE mark_bar(x => Origin",
     );
     assert_ne!(alone, LINKED);
-    let outcomes = edit(&mut session, &root, "reports/linked.qmd", &alone).await;
+    let outcomes = edit(&mut session, &root, "reports/linked-cars.av.qmd", &alone).await;
     assert_eq!(kinds(&outcomes), ["ran"]);
     // The edit back brings its column back.
-    let outcomes = edit(&mut session, &root, "reports/linked.qmd", LINKED).await;
+    let outcomes = edit(&mut session, &root, "reports/linked-cars.av.qmd", LINKED).await;
     assert_eq!(kinds(&outcomes), ["column"]);
     // An error in another cell of the column gives its errors as its section, in its place,
     // and the other sections run.
@@ -1691,7 +1821,7 @@ async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
         "|> WHERE Horsepower >= least",
         "|> WHERE Horsepowr >= least",
     );
-    let outcomes = edit(&mut session, &root, "reports/linked.qmd", &broken).await;
+    let outcomes = edit(&mut session, &root, "reports/linked-cars.av.qmd", &broken).await;
     let [Outcome::Column(column)] = outcomes.as_slice() else {
         panic!("a column: {:?}", kinds(&outcomes));
     };
@@ -1708,7 +1838,7 @@ async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
         "|> WHERE picked |> AGGREGATE mark_bar",
         "|> WHERE pickd |> AGGREGATE mark_bar",
     );
-    let outcomes = edit(&mut session, &root, "reports/linked.qmd", &broken).await;
+    let outcomes = edit(&mut session, &root, "reports/linked-cars.av.qmd", &broken).await;
     let [Outcome::Column(column)] = outcomes.as_slice() else {
         panic!("a column: {:?}", kinds(&outcomes));
     };
@@ -1722,7 +1852,7 @@ async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
 const QUERIES: &str = "\
 DECLARE least INT64 DEFAULT 100;
 IMPORT MODULE avenger.controls.*;
-FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [0, 200]) AS controls;
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [0, 200]) AS controls;
 
 FROM vega_datasets.cars
 |> WHERE Horsepower >= least
@@ -1764,7 +1894,7 @@ async fn a_query_of_a_script_runs_with_the_queries_that_change_it_and_that_it_ch
     assert!(section_rows(&sections, "query 2").await < scattered);
     // A script of one query runs as one result.
     let one =
-        "FROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n";
+        "IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n";
     let outcomes = edit(&mut session, &root, "charts/queries.av.sql", one).await;
     assert_eq!(kinds(&outcomes), ["ran"]);
 }
@@ -1786,8 +1916,11 @@ async fn a_line_of_a_cell_s_value_runs_its_column_and_another_line_runs_alone() 
         "#| label: counts\nFROM vega_datasets.cars |> WHERE picked |> LIMIT 5;\n",
     );
     assert_ne!(text, LINKED);
-    std::fs::write(root.join("reports/linked.qmd"), &text).unwrap();
-    let document = root.join("reports/linked.qmd").display().to_string();
+    std::fs::write(root.join("reports/linked-cars.av.qmd"), &text).unwrap();
+    let document = root
+        .join("reports/linked-cars.av.qmd")
+        .display()
+        .to_string();
     let value = "FROM vega_datasets.cars |> WHERE picked |> AGGREGATE mark_bar";
     let (mut session, first) = Session::open(&format!("{document}:{}", line_of(&text, value)))
         .await
@@ -1800,7 +1933,7 @@ async fn a_line_of_a_cell_s_value_runs_its_column_and_another_line_runs_alone() 
     );
     // Lines before the cell move its line, and the target follows its statement.
     let moved = text.replace("# Cars\n", "# Cars\n\nA paragraph.\n\nAnother.\n");
-    let outcomes = edit(&mut session, &root, "reports/linked.qmd", &moved).await;
+    let outcomes = edit(&mut session, &root, "reports/linked-cars.av.qmd", &moved).await;
     let [Outcome::Column(column)] = outcomes.as_slice() else {
         panic!("a column: {:?}", kinds(&outcomes));
     };
@@ -1847,13 +1980,13 @@ async fn measure_the_moves_of_a_brush_in_a_window() {
             ("third", column(17, 61)),
         ])
         .unwrap();
-        let file = root.join("data/files/readings.parquet");
+        let file = root.join("data/readings.parquet");
         (SessionContext::new().read_batch(batch).unwrap())
             .write_parquet(file.to_str().unwrap(), DataFrameWriteOptions::new(), None)
             .await
             .unwrap();
         let data = "LOAD DATA OVERWRITE readings\n\
-                    FROM FILES (format = 'PARQUET', uris = ['data/files/readings.parquet']);\n";
+                    FROM FILES (format = 'PARQUET', uris = ['readings.parquet']);\n";
         std::fs::write(root.join("data/readings.av.sql"), data).unwrap();
         let histogram = |column: &str| {
             format!(
@@ -1925,7 +2058,7 @@ DECLARE n INT64 DEFAULT 0;
 DECLARE every_origin BOOL;
 SET n = n + 1 OPTIONS (every = 1000);
 SET every_origin = n > 2;
-FROM vega_datasets.cars |> WHERE every_origin OR Origin = 'Japan'
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE every_origin OR Origin = 'Japan'
 |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart
 ";
 
@@ -1989,7 +2122,7 @@ DECLARE wider BOOL;
 SET n = n + 1 OPTIONS (every = 'frame');
 SET wide = n > 1;
 SET wider = n > 2;
-FROM vega_datasets.cars |> WHERE wide OR Origin = 'Japan'
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE wide OR Origin = 'Japan'
 |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart;
 
 FROM vega_datasets.cars |> WHERE wider OR Origin = 'USA'
@@ -2026,7 +2159,7 @@ FROM vega_datasets.cars |> WHERE wider OR Origin = 'USA'
 async fn the_charts_of_a_column_read_one_table_with_a_schedule() {
     use avenger_query_graph::chart_graph::NextTick;
     let text = "\
-CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (
+CREATE TABLE steps (n INT64) OPTIONS (every = 'frame') AS (
     FROM avenger.previous.steps |> SELECT n + 1 AS n
     |> UNION ALL (FROM one_row |> SELECT 0 AS n)
 );

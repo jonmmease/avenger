@@ -8,7 +8,7 @@ use avenger_common::time::Instant;
 use avenger_eventstream::window::{
     ElementState, MouseButton, WindowCursorMoved, WindowEvent, WindowMouseInput,
 };
-use avenger_scenegraph::{marks::mark::SceneMark, scene_graph::SceneGraph};
+use avenger_scenegraph::marks::mark::SceneMark;
 
 use super::*;
 
@@ -68,10 +68,11 @@ fn text_in(marks: &[SceneMark], origin: [f32; 2], text: &str) -> Option<[f32; 2]
     })
 }
 
-/// The position of the text `text` in the scene of the widgets, the app's highest.
+/// The position of the text `text` in the scene of the widgets.
 fn text_at(app: &App, text: &str) -> Option<[f32; 2]> {
-    let scenes = app.scenes();
-    let scene: &SceneGraph = &scenes[scenes.len() - 1];
+    let scene = app
+        .scene(avenger_chart_app::WIDGET_SCENE)
+        .expect("widget scene");
     text_in(&scene.marks, scene.origin, text)
 }
 
@@ -119,7 +120,10 @@ async fn the_sliders_share_a_row_above_the_plot_until_the_window_narrows() {
 async fn a_click_on_a_genre_fades_its_movies_and_reports_its_clause() {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let mut app = app(SIZE, heard.clone()).await;
-    let before = opacities(&app.scenes()[0].marks, "movies");
+    let before = opacities(
+        &app.scene(avenger_chart_app::CHART_SCENE).unwrap().marks,
+        "movies",
+    );
     assert!(before.iter().all(|opacity| *opacity > 0.5), "{before:?}");
 
     let at = text_at(&app, "Drama").expect("the label of Drama");
@@ -139,7 +143,10 @@ async fn a_click_on_a_genre_fades_its_movies_and_reports_its_clause() {
         app.update(&event, Instant::now()).await;
     }
     // The dramas fade, and the movies of the other genres stay.
-    let after = opacities(&app.scenes()[0].marks, "movies");
+    let after = opacities(
+        &app.scene(avenger_chart_app::CHART_SCENE).unwrap().marks,
+        "movies",
+    );
     assert!(after.iter().any(|opacity| *opacity < 0.1), "{after:?}");
     assert!(after.iter().any(|opacity| *opacity > 0.5), "{after:?}");
     let heard = heard.lock().unwrap();

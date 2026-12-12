@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <title>Sailboat tracing sheet</title>
+  <rect width="800" height="600" fill="#eff8fa"/>
+  <circle cx="170" cy="150" r="66" fill="#f8dd88"/>
+  <path fill="#aed9e4" d="M0 450H800V600H0Z"/>
+  <path fill="#35546c" d="M394 70H406V425H394Z"/>
+  <path fill="#297a85" d="M378 90V390H144Z"/>
+  <path fill="#70bac3" d="M422 152L622 390H422Z"/>
+  <path fill="#b84b64" d="M106 410H694L600 496H200Z"/>
+  <path fill="none" stroke="#eff8fa" stroke-width="8" d="M76 518H300M408 552H666M608 518H752"/>
+</svg>

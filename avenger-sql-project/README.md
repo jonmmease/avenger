@@ -1,6 +1,6 @@
 # avenger-sql-project
 
-Projects of avenger-sql: a directory whose root holds the manifest `avenger.toml`, with data scripts that register the project's tables, chart scripts whose last queries hold charts, modules that `IMPORT MODULE` reads, stylesheets that style every chart, and Quarto documents whose `{avenger-sql}` cells are chart scripts. The crate reads the manifest, gives each file of the project its role, loads the entry stylesheet, loads the data scripts into a DataFusion session, runs the chart scripts against it, and reloads the data scripts and the modules that change. A tool that keeps a project live keeps its loader and its language analysis in step, watches its files, and adds data files to it with the same code. It owns the I/O of a project, through an object store, so that a project reads the same from a directory on disk and from files that a web build embeds.
+A project starts at the nearest `avenger.toml`. It can live on disk or in an embedded file source. The loader resolves imports, discovers file schemas, runs chart scripts and tracks changes.
 
 ```rust
 use avenger_sql_project::{FileSource, LoadedProject, ProjectFiles};
@@ -12,22 +12,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "sales",
         [
             ("avenger.toml", "[project]\nname = \"sales\"\n"),
-            ("data/sources.av.sql", "LOAD DATA INTO sales FROM FILES (format = 'CSV', uris = ['data/files/sales.csv']);"),
-            ("data/files/sales.csv", "region,revenue\neast,10\n"),
-            ("charts/revenue.av.sql", "FROM sales |> AGGREGATE mark_bar(x => region, y => revenue) AS chart"),
+            ("modules/sources.av.sql", "MODULE sources; CREATE PUBLIC EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);"),
+            ("data/sales.csv", "region,revenue\neast,10\n"),
+            ("charts/revenue.av.sql", "IMPORT MODULE sources; FROM sources.sales |> AGGREGATE mark_bar(x => region, y => revenue) AS chart"),
             ("styles/main.css", "@import 'std:base.css';"),
         ],
     )
     .await?;
     let project = ProjectFiles::open(source).await?;
-    assert_eq!(project.data_scripts(), ["data/sources.av.sql"]);
+    assert_eq!(project.modules()[0].path, "modules/sources.av.sql");
     assert_eq!(project.chart_scripts(), ["charts/revenue.av.sql"]);
 
     let style = project.load_stylesheet().await?;
     assert!(style.sheet.is_some() && style.diagnostics.is_empty());
 
     let loaded = LoadedProject::load(project, SessionContext::new()).await?;
-    assert!(loaded.scripts().all(|script| script.loaded().is_some()));
     let chart = loaded.files().source().read_text("charts/revenue.av.sql").await?;
     let rows = loaded.run_chart("charts/revenue.av.sql", &chart).await?;
     let rows = rows.collect().await?;
@@ -38,15 +37,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## The layout
 
-The layout of a project, which is also the default of a manifest without paths:
+A project using the default roots might have this layout. The `charts/` and `reports/` folders are conventions. A chart script or document can also sit beside `avenger.toml`.
 
 ```text
 sales/
   avenger.toml
-  data/                 data scripts
-    sources.av.sql
-    files/              the data that the data scripts read, by convention only
-      sales.csv
+  data/                 table files
+    sales.csv
+  images/               public image files
+    logos/acme.png
   charts/               chart scripts, in folders of any depth
     revenue.av.sql
     regions/
@@ -55,16 +54,33 @@ sales/
     main.css            the entry stylesheet, which imports the others
     brand.css
   modules/              modules that IMPORT MODULE reads
-    stats.av.sqlm
-  reports/              Quarto documents, anywhere outside the data
-    overview.qmd
+    sources.av.sql
+    stats.av.sql
+  reports/              Quarto documents, anywhere
+    overview.av.qmd
 ```
 
-`data/files/` is a convention, not a role: a data script can read any file of the project. The default `exclude` of the data scripts leaves it out, so a `.av.sql` file among the data is not a data script, and a plain `.sql` file, such as a dump, is never a script.
+Modules, chart scripts and document cells resolve relative table paths from `data/`. Set `root` in `[data]` to choose another directory or `root = "."` to use the project directory. A disk project can also read absolute table paths and paths such as `../shared/sales.csv`. A project of embedded files can read only files in its store. A plain `.sql` file, such as a dump, is never a script.
+
+Image marks use a separate image root. With this layout, `image => 'logos/acme.png'` reads `sales/images/logos/acme.png` from any script or cell. Set `root = "assets/photos"` in `[images]` to read `sales/assets/photos/logos/acme.png` with the same SQL. The directory must be inside the project. The project root itself (`.`) is invalid.
+
+**Treat the image root as public.** Interactive Quarto pages [publish all eligible images](../avenger-cli/quarto2/README.md#page-images) so a brush or widget can select a different file. Native charts and Quarto accept the same local paths. They exclude absolute paths, `file:` URLs, paths outside the image root, hidden files, symbolic links, nested projects and generated Quarto resources. HTTP(S) and `data:` URLs are independent of the image root.
+
+## Migrating an existing project
+
+1. Put an empty `avenger.toml` at the common root of the files that should share a catalog. Keep an existing `[project] name` if queries use it as a qualifier. A nested manifest starts a separate project.
+2. Remove `[charts]`, `data.scripts` and `data.exclude`. Move shared definitions to a module. Declare its exported tables `PUBLIC` and its helpers `PRIVATE`. Import them from scripts and documents. Replace a shared `LOAD DATA OVERWRITE` with a private external table and a public query table. Drop `TEMP` from local script definitions.
+3. Rename `modules/shop/sales.av.sqlm` to `modules/shop/sales.av.sql` and start it with `MODULE shop.sales;`. Update any references to the filename. The SQL import is still `IMPORT MODULE shop.sales;`.
+4. Rename Avenger reports from `.qmd` to `.av.qmd` and update links, cell targets and render commands. Ordinary Quarto documents stay outside Avenger.
+5. Rewrite `uris = ['data/files/sales.csv']` as `uris = ['files/sales.csv']` for the default data root. To retain project-relative table paths set `root = "."` in `[data]`.
+6. Move public images to `images/` or point `[images]` at their existing directory. For example, set `root = "data/images"` to keep `data/images/logos/acme.png` in place. Use `image => 'logos/acme.png'` in either layout.
+7. For the default entry at `styles/main.css`, remove the old `stylesheet = "styles/main.css"` setting. For a custom entry at `styles/report.css` use `stylesheet = "report.css"` in `[style]`. An explicit entry must exist. CSS `@import` still resolves from the importing file.
+
+Run `avenger check` at the project root. It checks the file schemas needed for chart analysis. Use `avenger check --run` to exercise the chart queries too.
 
 ## The manifest
 
-`Manifest::parse` reads `avenger.toml`. Every section but `[project]` and every field but `name` is optional, with these defaults, which `Manifest::new` also gives:
+Every project needs an `avenger.toml` at its root. An empty file is valid. On disk the catalog defaults to the directory name. In an embedded project and in `Manifest::parse` it defaults to `project`. An explicit `[project] name` overrides the default. The following example names the catalog `sales` and shows the defaults for the remaining fields.
 
 ```toml
 [project]
@@ -73,69 +89,68 @@ name = "sales"
 format = 1
 
 [data]
-# The data scripts, as patterns relative to the root.
-scripts = ["data/**/*.av.sql"]
-# The patterns that no data script matches.
-exclude = ["data/files/**"]
+# The data root for relative table paths. "." is the project's root.
+root = "data"
 
-[charts]
-scripts = ["charts/**/*.av.sql"]
+[images]
+# Relative to the project. Interactive pages publish eligible images in this directory.
+root = "images"
 
 [style]
-# The entry stylesheet, whose @import rules load the project's other stylesheets in cascade order.
-stylesheet = "styles/main.css"
+# The styles root, the directory of the entry stylesheet.
+root = "styles"
+# The entry stylesheet, a path under the styles root, whose @import rules load the project's other stylesheets in cascade order.
+stylesheet = "main.css"
 
 [modules]
-# The directory where IMPORT MODULE a.b finds a/b.av.sqlm.
+# The directory whose .av.sql files are modules, where IMPORT MODULE a.b finds a/b.av.sql.
 root = "modules"
 ```
 
-`Manifest::smallest` writes the text of the smallest manifest of a name, the `[project]` section with the name alone, as an editor writes it for a new project.
+`Manifest::smallest` writes a manifest with just the supplied project name.
 
-An unknown section or key, a value of the wrong type, an empty `name`, a `format` other than 1, an invalid pattern, and a path or a pattern that is not relative to the root are a `ManifestError`, with the range of the key or the value in the text and its line. A path or a pattern is relative to the root when it does not start with `/` and has no `..` name and no `\`, and it reads without its `.` names and its empty names, so `./charts//*.av.sql` is `charts/*.av.sql`, and a pattern that names no file, such as `""`, is an error. A pattern is a glob of paths relative to the root, in which `*` and `?` match within a name and `**` as a whole name matches any number of directories, none included, so `data/**/*.av.sql` matches `data/sources.av.sql`. A pattern matches with case, so `charts/*.av.sql` does not match `Charts/a.av.sql`, and `*`, `?`, and `**` match no name that starts with `.`. A `Pattern` keeps the range of its string and its line, so an editor places an error of a pattern at the pattern, and so does `StyleSection` for the entry stylesheet that the manifest names.
+The parser rejects unknown keys, including `scripts` and `exclude` in `[data]`.
 
 ## The file source
 
-A `FileSource` is an object store and the URL of the project's root in it. `FileSource::directory` reads a directory on disk at its `file:` URL through a `LocalFileSystem` whose keys are absolute paths, and is not in a web build. `FileSource::embedded` holds files in an `InMemory` store at `memory://{name}/`, on every target, and `FileSource::new` takes any store and URL. The key of a file is the path of the root's URL and the file's path, as DataFusion reads it from the file's URL, so `register` puts the store in a `SessionContext` at the scheme and the host of the root's URL, and `avenger_sql::data::file_table` resolves the URIs of data scripts against `base`. `read`, `read_text`, and `list` read a file and list the files under a directory, by paths relative to the root with `/` between their names, which follow the manifest's rules of paths. A listing leaves out hidden files and directories, whose names start with `.`, such as `.git` and `.DS_Store`, and does not descend into a hidden directory, so a project inside a git checkout never walks `.git`. A `Listing` holds the paths of the files and the directories that it skipped: a directory under the listed one that the store fails to list, such as one that can't be read, is a `Skipped` with its path and the store's error, and the listing goes on without its files, while a failure to list the listed directory itself is the error. A `LocalFileSystem` leaves out a file whose name ends with `#` and digits, such as `data#1`, and a link that leads nowhere, and a name that a store's path can't hold, such as macOS's `Icon\r` with its carriage return, fails the listing of its directory. In a source of a directory on disk, a directory whose canonical path the listing already reads is skipped, with the error that it links to a folder that the listing already reads, so a link to a directory above it, such as `charts/up` to `..`, or to a directory of the project at another path, adds no files, and the listing reads each directory once, at its shortest path. A link to a directory outside the project is followed.
+A `FileSource` pairs an object store with a project root URL. `FileSource::directory` uses a local filesystem with absolute keys on native targets. `FileSource::embedded` uses an in-memory store at `memory://{name}/` on every target. `FileSource::new` accepts a store and its root URL. `base` returns the root URL and `register` makes the store available to DataFusion at that scheme and host.
+
+| API | What it resolves |
+| --- | --- |
+| `FileSource::read`, `read_text` and `list` | Paths relative to the project root, using `/` between names. |
+| `ProjectFiles::data_url` | The directory URL used as the base for table paths. |
+| `ProjectFiles::data_paths` | Names under the data root, relative to it, for URI completion. |
+| `ProjectFiles::data_file_url` and `read_data` | The URL and bytes of a data file. Resolving its name works before the file exists. |
+
+The project loader checks the store before asking DataFusion to read table files. A table in a disk project can use an absolute path or a `file:` URL. An embedded project can use `../shared/sales.csv` from `data/` if the embedded store holds `shared/sales.csv`. It cannot read above the store or switch to the native session's disk store. A literal `#` in a filename stays literal in a path. In a file URL, write `%23`.
+
+A listing leaves out hidden files and directories, whose names start with `.`, such as `.git` and `.DS_Store`, and does not descend into a hidden directory, so a project inside a git checkout never walks `.git`. A directory below the root that holds an `avenger.toml` is the root of a project of its own: the listing leaves out the directory and what is under it, so a copy of a project inside a project gives the outer project no scripts, modules, or stylesheets. A `Listing` holds the paths of the files and the directories that it skipped: a directory under the listed one that the store fails to list, such as one that can't be read, is a `Skipped` with its path and the store's error, and the listing goes on without its files, while a failure to list the listed directory itself is the error. A `LocalFileSystem` leaves out a file whose name ends with `#` and digits, such as `data#1`, and a link that leads nowhere, and a name that a store's path can't hold, such as macOS's `Icon\r` with its carriage return, fails the listing of its directory. In a source of a directory on disk, a directory whose canonical path the listing already reads is skipped, with the error that it links to a folder that the listing already reads, so a link to a directory above it, such as `charts/up` to `..`, or to a directory of the project at another path, adds no files, and the listing reads each directory once, at its shortest path. A link to a directory outside the project is followed.
 
 ## Roles
 
-`ProjectFiles::open` reads the manifest at the root of a source, lists the project's files, and gives each its role by `Manifest::role`, and `skipped` gives the directories that the listing skipped, for a host to show. A hidden file, one with a name on its path that starts with `.`, has no role. Scripts and modules have names that end with `SCRIPT_SUFFIX`, `.av.sql`, and `MODULE_SUFFIX`, `.av.sqlm`, which keep `.sql` for tools that read SQL and tell an editor avenger-sql from other SQL by the name alone, so a plain `.sql` or `.sqlm` file has no role. A `.av.sql` file that a pattern of `[data]` matches, and no pattern of its `exclude`, is a data script, and a `.av.sql` file that a pattern of `[charts]` matches is a chart script. A file that both match is a `RoleConflict`, which names a pattern of each, with its line in `avenger.toml` or as a default, and a project with one does not open. A `.av.sqlm` file under the modules root is a module, whose module path comes from its path: `modules/a/b.av.sqlm` is `a.b`. A module path ignores case, as `IMPORT MODULE` does, so two modules whose paths differ only in case, such as `modules/Geo.av.sqlm` and `modules/geo.av.sqlm`, are a `ModuleConflict`, and a project with one does not open. A `.css` file is a stylesheet, unless a pattern of `exclude` of `[data]` matches it, as `data/files/report.css`, which is data, and by the same rule a `.qmd` file, `DOCUMENT_SUFFIX`, is a document. A file of no role, such as a data file, is in `files` alone. Each list is in the order of the paths.
+A visible `.av.sql` file under the modules root is a module. Its declaration matches its relative path. Every other visible `.av.sql` file is a script. A nested project keeps its own files.
 
 On disk, `find_root` finds the root of the project of any path under it, the nearest directory from the path up that holds `avenger.toml`, and `ProjectFiles::find` opens that project. A path that does not exist yet, such as that of a file to make, starts from its nearest directory that exists.
 
 ## The entry stylesheet
 
-`ProjectFiles::load_stylesheet` loads the entry stylesheet, the file at the path of `stylesheet` of `[style]`, with `avenger_style::Sheet::load`, and its imports through the file source. An import is a path relative to the stylesheet that holds it, of a stylesheet of the project, or a standard stylesheet such as `std:vegalite.css`. An import that does not load, that leaves the project, or that imports itself through other stylesheets is a diagnostic at the span of its URL. The source id of each stylesheet is the position of its file in `ProjectFiles::stylesheets`, and `ProjectStylesheet::path` gives the file of a diagnostic. The load reads the entry stylesheet and the stylesheets that it reaches through its imports, and no other. A project without a file at the default path of the entry stylesheet, `styles/main.css`, has no stylesheet of its own, and an entry stylesheet that the manifest names and the project lacks is a `ManifestError` at its value, the error of `load_stylesheet`. `unreached` lists the stylesheets that the entry stylesheet does not reach, which apply to no chart and which the load does not read, for an editor to warn about.
+`ProjectFiles::load_stylesheet` loads the entry stylesheet, the file at the path of `stylesheet` of `[style]` under its `root`, the styles root, as `StyleSection::entry` joins them, with `avenger_style::Sheet::load`, and its imports through the file source. An import is a path relative to the stylesheet that holds it, of a stylesheet of the project, or a standard stylesheet such as `std:vegalite.css`. An import that does not load, that leaves the project, or that imports itself through other stylesheets is a diagnostic at the span of its URL. The source id of each stylesheet is the position of its file in `ProjectFiles::stylesheets`, and `ProjectStylesheet::path` gives the file of a diagnostic. The load reads the entry stylesheet and the stylesheets that it reaches through its imports, and no other. A project without a file at the default path of the entry stylesheet, `styles/main.css`, has no stylesheet of its own, and an entry stylesheet that the manifest names and the project lacks is a `ManifestError` at its value, the error of `load_stylesheet`. A manifest that writes `root` alone names no entry stylesheet, so a project without `main.css` under that root has no stylesheet of its own too. `unreached` lists the stylesheets that the entry stylesheet does not reach, which apply to no chart and which the load does not read, for an editor to warn about.
+
+For a script, call `load_script_styles` with its SQL text. It loads the default sheet followed by each `IMPORT STYLESHEET` in source order. Pass the joined cells for a document. See [Stylesheets](../avenger-sql/SPEC.md#stylesheets).
 
 ## Loading
 
-`LoadedProject::load` loads a project into a `SessionContext`: a new session, or a session of the host whose tables the scripts read as they read the project's. It registers avenger-sql's `avenger_sql::register` and the store of the file source in the session, reads the texts of the data scripts and the modules, and loads the data scripts in the order of their `avenger_sql::project::Graph`, each after the scripts whose tables, views, and schemas it reads. For each data script, the loader builds the table of each file read of `file_reads` with `file_table`, analyzes the script with `analyze_data` and a `ProjectCatalog` of the session's tables, the definitions of the scripts that it reads, the tables of its files, and the modules that it imports, directly or through other modules, and registers its tables with `lower`. A table of a script replaces a table of the session of the same name without regard to case, such as a table of the host, and when the script's table leaves the session, at a reload, the host's table comes back. A path of one name is a table of the session's default schema, so `orders` and `public.orders` are one table when the default schema is `public`. A `TEMP` table registers nothing.
-
-`scripts` gives the `ScriptLoad` of each data script, in the order of the load, with its `ScriptStatus` and its diagnostics, each a `ProjectDiagnostic` at a range of the script's text:
-
-- `Loaded`: the script's analysis and what it registered.
-- `Failed`: the parse, the analysis, or the lowering of the script has errors, such as a URI that matches no file, which is an error at the URIs of its statement, or a query that fails to run, which is an error at its statement. A script that fails registers nothing. A name that two data scripts define, an error of the graph at the name in each, fails both, so that neither replaces the other's table.
-- `NotLoaded`: the script reads a name of a script that did not load, and does not run. Its error is at its first read of a name of each such script, and names the script and the scripts upstream that failed.
-- `Blocked`: the script is in a cycle of scripts that read each other's names, and has the graph's error at its read of the next script, or it reads a script of a cycle, and has an error at that read.
-
-The scripts that do not depend on a failed script load as usual. `graph` gives the errors of the graph, which are also the diagnostics of the scripts at their places. A load fails as a whole, with a `ProjectError`, only when the session's query planner can't be replaced or a file of the project can't be read.
-
-The `files` of a `ScriptLoad` hold the table of each set of files that the script read, or the error of reading it, and `file_tables` gives those of every script, and then those of the charts' own tables of files in their last runs, which an editor's analysis of the scripts takes, so that it reads the schemas of the files that the load read. A script that did not run read no files.
+`LoadedProject::load` reads module definitions and discovers external schemas. The first query that scans a module table materializes its rows. Concurrent scans share the result. Views keep their defining scope and expand at each read. `load_with_mounts` also exposes host providers under module names. Scripts import them explicitly.
 
 ## Running a chart
 
-`LoadedProject::run_chart` runs a chart script's text against the session: it analyzes the chart with a catalog of the session's tables that it reads, its own tables of files, and the project's modules that it imports, and gives the `ChartQuery` of its last query, with the values of the variables that the query reads. A chart's own tables of files, its `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE` statements, read URIs relative to the project's root, and `avenger_sql::data::ScriptTables` builds their tables, which the chart's plans read and no session registers, so no other chart and no data script sees them. The project keeps a chart's tables by the chart's path, which `run_chart` takes with the text: a run whose statements of files are those of the last run reuses them, so a run that changes only the query reads no files again, and a `LOAD DATA` reads its files once. The rows of a chart's `LOAD DATA` stay in memory while the project is open, as those of a data script do. A statement of files whose table fails to build is an error at the statement, an `avenger_sql::ScriptError`. A read of files that fails, such as of a file that does not exist yet, is not kept, so the next run reads the files again. `reload_all` drops every chart's tables. When the run fails and the chart reads a table of a data script that did not load, or a table in the schema of one, the error is `ChartError::Unloaded`, with an `UnloadedRead` at each such read that names the data script and why it did not load, and the error of the run, which can hold other errors of the chart: its message is the error of each read, and then the run's. A chart can read a table of its own of the same name, such as a `TEMP` table, so the loader looks for these reads only when the run fails, and a read of a name of a pipe `WITH` reads the `WITH` query, and is not such a read. A `ChartQuery` gives the query's `DataFrame`, unrun, which a host reads to take the schema, explain the query, limit its rows, or stream them, and `collect`, which runs the query through the project's store of results, an avenger-query-graph `ResultStore` that the project keeps while it is open. The first collect compiles the query into a graph, with the values of the variables as its parameters, and a clone of the query with other clauses, as `with_clauses` gives, runs the same graph. A run reuses each result of a subplan that an earlier run of the project's charts computed and that reads the same tables and the same values, and a new value of a variable reruns the operators that read it over the kept results below them. The store keeps up to 512 MiB of results, and none larger than 64 MiB. Before it reuses a result that reads a table of files, a run lists the table's files, so a changed file gives the rows that a run of the frame reads, without a reload. A Hive layout's table, which a run can't list, and a `LOAD DATA`'s rows change when a reload registers their tables again, with new providers. A run through the store computes and holds whole results, so a host that reads rows a page at a time, such as a table of many rows, reads the frame. `ChartQuery::chart_graph` gives the live graph of the query's chart, and `ChartQuery::chart_graph_of` the graph of the queries of one document's charts, as avenger-query-graph's `chart_graph` module describes: the graph bakes in avenger-sql's `baked_session` and encodes as a file, from which a page runs the charts' plans for the clauses of a reader's selections and the values of a reader's widgets without a server. The graph names each variable by its name. A variable that a widget of one of the queries sets is a variable of the graph, whose value a run takes, the value of a `SET` or a `DEFAULT` that reads such a variable is a value of the graph, which a run computes again, and every other variable is a constant of the plans that read it. `ChartQuery::reads` names the selections that the query reads, and `ChartQuery::with_clauses` gives the query the clauses that a reader's brushes wrote, as the states of the script's selections, which its frame and its collect bind, so a host runs the query again when one of the selections that it reads changes. A host follows the widgets of a chart through the chart's graph: a run of the graph takes the values that a reader's widgets set, by the names of their variables, and each takes the place of the `DEFAULT` of its variable, so the `SET`s and the `DEFAULT`s that read the variable are computed from it. A value of a variable that no widget of the script sets is no value of the run, and neither is a value of another type than its variable. A run of a live graph lists the files of each table of files before it reuses a kept result, so a host that keeps the graph, as a window of `avenger view` does, shows the rows of a file that changed. `ChartQuery::variable_reads` names the variables that the rows of the query depend on. `ChartQuery::shared_names` gives what a query does with the names that the queries of its file share: the names that it writes, the selections that its tools and its widgets write and the variables that its widgets set, and the names that it reads, the selections that its query filters by or its marks restyle by and the variables that its rows depend on. A query changes another when it writes a name that the other reads. `connected_queries` takes these names of each query of a file, as the cells of a document or the queries of a chart script, and gives the queries that a host shows with one of them: the query, the queries that change it, through any chain, and the queries that it changes. So a chart shows with its controls and with what it controls, and not with a chart that only follows the same controls. `LoadedProject::run_chart_with` runs a chart with overrides, which give a variable a value in place of its `DECLARE` and of each of its `SET`s, as a debugger sets a variable. `LoadedProject::run_part` runs a part of a chart script's text: one query, chosen by the range of its statement, with what it reads, as the value of one cell of a Quarto document runs. The project analyzes a text once, and the runs of its parts share the analysis, so a mark or a widget has one generated id in every part, and the checks over the whole script reach each part. A part fails only for the errors that belong to it, as `avenger_sql::AnalyzedScript::errors` lists them: an error of a statement that it does not read does not stop it, and the part of a cell's value also fails for an error of another statement of its cell. A part evaluates the variables that its query reads and no other, and it builds the tables of files that its plans read and no other, so a table of files that fails to build fails the parts that read it, and two parts that read one table build it once. `run_chart` runs the part of the last query of a text. `LoadedProject::part_text` gives the ranges of the text of a part, so a host tells the errors of its own analysis that belong to the part. `LoadedProject::step` gives the `DataFrame` of a data script's table after one of its statements, by an offset in the script's text: a step of the script, such as a temporary table, or a table that a later statement makes again, which the session doesn't hold as the statement left it. The script's statements through that one build their tables again with `avenger_sql::data::ScriptTables`, and register nothing, so the session keeps the script's final tables. `LoadedProject::lift` gives the lifted form of a chart script at its path, with the project's modules and its own tables of files, as `run_chart` analyzes it, and the text of its statements of files as written.
+`LoadedProject::run_chart` plans the last query and returns a `ChartQuery`. Use `run_part` for a single query. Each script keeps its own file tables. A script cannot read another script’s local definitions.
 
 A project holds the log of the events of its charts, which `load` registers in the session as `avenger.events` with `avenger_sql::register_events`, and `LoadedProject::events` gives it. The live graph of a chart that reads the events, in a query or in the value of a variable, follows the log through `ChartGraph::push`, and a `ChartQuery::collect` reads the rows of the log at its run. `LoadedProject::set_events` has the project read the log of another project in place of its own, and `Loader::events` and `Loader::set_events` do the same for a live project, so a tool that opens a project again keeps the events of its charts.
 
 ## Reloading
 
-`LoadedProject::reload` loads a data script or a module again with a new text. The scripts that reload are the script, or the scripts that import the module, directly or through other modules, and the scripts downstream of them, in the graph before the change and after it, and the scripts that define a name that one of them also defines. What they registered before leaves the session, including the tables and the schemas that a script no longer defines, and the scripts load again in the order of the new graph. A reload returns a `TableChange` for each table that a reloaded script registered before or after, as `Registered`, `Replaced`, or `Removed`, so that a host runs again the charts that read them, which `avenger_sql::catalog::references` of a chart gives. A table that a script registers again is `Replaced`, since its rows and its files are those of the reload.
-
-`reload_all` opens the project again from its file source, with its manifest, its files, and the texts of its data scripts and modules, and loads every data script again in the same session. The tables of the host stay, as a reload gives back those that the scripts' tables replaced.
-
-`scripts_reading` gives the scripts that read a file or a directory, by its path relative to the root, as a `FileReaders`: the data scripts whose last loads read it, in load order, and the chart scripts whose own tables of files read it in their last runs. A script reads a file when a URI names the file, or a directory or a pattern that holds it, as `avenger_sql::data::file_urls` resolves the URIs and the listing of a table matches its files, and it reads a directory that holds such a file, directory, or pattern, or a directory under the prefix of a Hive layout, since a file watcher reports a moved or removed directory as one change. The match reads the URIs and not the store, so a removed file matches as it did, and a new file matches a directory or a pattern. It compares the spellings of paths, so a URI that names a file with other cases of its letters, or through a symbolic link, does not match the file's path. `reload_files` loads the scripts that read the files or directories at a list of paths again, after they change on disk, with the scripts downstream of them, each once, and returns a `FilesReload`: the changes of the tables as a reload does, and the charts whose own tables read them. Each such chart drops the tables of files that its last run read and built, so a host runs it again, and its next run builds them.
+`reload` replaces a module text. `reload_all` reopens the source and checks the mounts again. `scripts_reading` checks file paths and patterns. `reload_files` drops affected plans. A fresh generation of module providers prevents an older scan from replacing the new result.
 
 A `LoadedProject` is `Send` and `Sync`, and the futures of `load`, `reload`, `reload_all`, `reload_files`, `run_chart`, `step`, and `lift` are not `Send`: they hold the syntax trees of scripts, which are not `Send`, across their awaits, and `lower` takes a catalog as a `&dyn` reference that is not `Sync`. A host awaits them on one thread, as a web build does.
 
@@ -149,18 +164,22 @@ The `charts` module holds what the charts of a project share wherever they draw:
 
 ## Keeping a project live
 
-A tool that keeps a project live, such as a command-line program, a language server, or an editor, keeps two parts in step while the project's files change. A `Loader` holds the `LoadedProject` behind an async lock, so that a chart run reads it while no load writes it, and each of its loads, reloads, and file reloads returns a `LoadState`: the status, the loader's errors, and the tables of each data script, with the text that loaded, and the table of each set of files that the scripts read. An `Analysis` holds avenger-sql-language's `Project` of the data scripts, the chart scripts, the modules, and the cells of the documents, and `Analysis::qmd` gives a document with the text whose cells it holds, which `Analysis::set_document` replaces, adds, or removes. `Analysis::apply` takes a `LoadState`: the tables of the files, when they changed, which the analysis reads for the schemas of the statements of files, and the loader's errors of each data script whose text in the analysis is the text that loaded, since an edit since the load moves their ranges. The loader's futures are not `Send`, so a tool runs them on one thread and sends each `LoadState` to the analysis, which never waits for the loader.
+An editor keeps a `Loader` and an `Analysis` for each open project. A `LoadState` supplies the file providers and errors for analysis.
 
-`charts_to_run` gives the chart scripts that run again after a load that changed tables: those that read a changed table, with a path of one name in the session's default schema, those that import a module, whose functions can read tables that the chart's text doesn't name, and those whose own tables of files read files that changed, as `FilesReload::charts` gives them. A tool passes the texts of its charts, so that a chart with unsaved edits counts with its edits.
+1. Open the files with `Analysis::new`. The analysis includes scripts, modules and documents. Use `Analysis::qmd` for document text and `set_document` to replace, add or remove a document.
+2. For each `Analysis::chart_input(path)` that returns SQL, pass it to `Loader::read_chart_files` to read the schemas of the chart's own files without running its queries. Document cells share one SQL input.
+3. Pass the resulting `LoadState` to `Analysis::apply` to update the known file schemas.
+
+`charts_to_run` includes file readers and importers affected by a module change.
 
 On a desktop, `watch::Watch` watches a project's root with `notify`. It calls a tool's wake function when a file under the root is created, changes, or is removed, and `Watch::changed` gives the paths of a burst of changes once no change came for `watch::QUIET`, or the time until the burst would end. A file that the tool wrote itself, as `Watch::own` names it, is not a change for a moment. `watch::watched` tells what a changed path is to the project: a file of its own, a script, a module, a stylesheet, or a document, which a tool reads again, or another file under the root, such as a data file, which a tool passes to `Loader::reload_files`. The manifest, a hidden path, and a file that two roles match are neither.
 
 ## Adding data files
 
-The `add` module writes the statement that registers a data file as a table: `CREATE EXTERNAL TABLE` in a data script, at its end, or `CREATE TEMP EXTERNAL TABLE` in a chart script, before its query and after its other statements of files, in the style of the formatter. `DataFile::of` takes the format and the compression of a file from its extensions, without regard to case, as `.csv` or `.json.gz`, and `table_name` makes the table's name from the rest of the file's name: in lowercase, with `_` for each character that is not an ASCII letter, a digit, or `_`, without the backticks that a reserved word or a leading digit would need, and with a number when the project has a table of the name, as `table_names` gives them from the graph of the data scripts.
+`add::adding` accepts a destination module. By default the helper writes `MODULE data;` in `data.av.sql` under the modules root. It chooses a free name and adds a `CREATE PUBLIC EXTERNAL TABLE` with a URI relative to the data root.
 
-An add is three steps, so that a tool can copy large files in the background. `add::adding` chooses the script, a given data script or chart script, else the first data script by path, else a new `data/tables.av.sql`, and finds each file: a file under the root keeps its path, and `Adding::copy` copies a file outside the root into `data/files/`, under a name that no file there has. `Copied::add` then writes the statements into the script's text and returns it with the names of the tables, the copies, and the errors of the files that it did not add, such as a file of no format that a data script reads. The tool saves the text, or keeps it in an editor's buffer.
+The helper separates planning, copying files and writing statements so a host can copy files in the background.
 
 ## INFORMATION_SCHEMA
 
-The `information_schema` module builds the fourteen tables of `INFORMATION_SCHEMA` that a query of the command line of `avenger query` reads: `information_schema::tables` takes the `Analysis` and the `LoadState` of a loaded project, its name, and the session's default schema, and gives each table as an in-memory table at the path `INFORMATION_SCHEMA.NAME`. The rows describe the definitions that the project's scripts share: the schemas, the tables, and the views of the data scripts without `TEMP`, with their options, and the modules with their `PUBLIC` functions and constants. The columns of a table that loaded come from the schema that the loader registered, and the types of a module's functions and constants from the analysis of the module's file. With the tables come the schemas of their rows, which a path such as `shop.INFORMATION_SCHEMA.TABLES` names, and any other schema there is an error. A host passes them to `Project::set_information_schema` of its analysis and to `Loader::set_information_schema`, and only for that query: every other script reads no `INFORMATION_SCHEMA`.
+`information_schema::tables` builds metadata from the public module definitions. See [query paths](../avenger-sql/SPEC.md#paths-and-information_schema).

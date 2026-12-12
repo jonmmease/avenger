@@ -220,7 +220,7 @@ async fn a_chart_of_a_subquery_over_group_rows_is_a_chart() {
     assert_eq!(wrap.children.len(), 3);
     // The chart of an aggregate function whose body is a subquery over its rows, in `layer` and in
     // `vconcat`.
-    const BARS: &str = "CREATE TEMP AGGREGATE FUNCTION bars(k ANY TYPE) AS ((\
+    const BARS: &str = "CREATE AGGREGATE FUNCTION bars(k ANY TYPE) AS ((\
         FROM GROUP ROWS |> AGGREGATE mark_bar(x => k, y => COUNT(*))));";
     let charts = pass::charts(&format!(
         "{BARS} {PENGUINS} |> AGGREGATE layer(bars(species), mark_rule(y => AVG(body_mass_g))) AS chart"
@@ -345,7 +345,7 @@ fn an_in_subquery_over_group_rows_has_a_help() {
 
 /// A SQL aggregate function whose body counts the distinct names of the rows of its call whose
 /// amount is above a constant.
-const BIG: &str = "CREATE TEMP AGGREGATE FUNCTION big(name STRING, amount INT64, \
+const BIG: &str = "CREATE AGGREGATE FUNCTION big(name STRING, amount INT64, \
                    threshold INT64 NOT AGGREGATE) AS (\
                    (FROM GROUP ROWS |> WHERE amount > threshold |> AGGREGATE COUNT(DISTINCT name)));";
 
@@ -368,7 +368,7 @@ async fn an_aggregate_function_reads_the_rows_of_its_call() {
         ),
         // A parameter of any type takes the type of its argument.
         (
-            "CREATE TEMP AGGREGATE FUNCTION least_of(v ANY TYPE) AS (\
+            "CREATE AGGREGATE FUNCTION least_of(v ANY TYPE) AS (\
              (FROM GROUP ROWS |> ORDER BY v |> SELECT v |> LIMIT 1)); \
              FROM sales |> AGGREGATE least_of(m) AS l, least_of(isl) AS i GROUP BY sp"
                 .to_string(),
@@ -376,7 +376,7 @@ async fn an_aggregate_function_reads_the_rows_of_its_call() {
         ),
         // An alias of the rows of the call.
         (
-            "CREATE TEMP AGGREGATE FUNCTION total(v INT64) AS (\
+            "CREATE AGGREGATE FUNCTION total(v INT64) AS (\
              (FROM GROUP ROWS AS r |> AGGREGATE SUM(r.v))); \
              FROM sales |> AGGREGATE total(m) AS t GROUP BY sp"
                 .to_string(),
@@ -384,7 +384,7 @@ async fn an_aggregate_function_reads_the_rows_of_its_call() {
         ),
         // A bin without an extent, whose extent is of the rows of each group.
         (
-            "CREATE TEMP AGGREGATE FUNCTION spans(v INT64) AS (\
+            "CREATE AGGREGATE FUNCTION spans(v INT64) AS (\
              (FROM GROUP ROWS |> EXTEND bin(v, maxbins => 2) OVER () AS b \
               |> AGGREGATE CAST(MIN(b.start) AS INT64))); \
              FROM sales |> AGGREGATE spans(m) AS low, MIN(m) AS least GROUP BY sp"
@@ -401,7 +401,7 @@ fn the_errors_of_group_rows_in_an_aggregate_function() {
     for (text, message, at) in [
         // The check of the body at its definition: an operator drops the column of a parameter.
         (
-            "CREATE TEMP AGGREGATE FUNCTION f(name STRING, amount INT64) AS (\
+            "CREATE AGGREGATE FUNCTION f(name STRING, amount INT64) AS (\
              (FROM GROUP ROWS |> SELECT name |> WHERE amount > 0 |> AGGREGATE COUNT(*)));"
                 .to_string(),
             "Unrecognized name: amount",
@@ -409,7 +409,7 @@ fn the_errors_of_group_rows_in_an_aggregate_function() {
         ),
         // The rows of the call hold no column of the caller.
         (
-            "CREATE TEMP AGGREGATE FUNCTION f(amount INT64) AS (\
+            "CREATE AGGREGATE FUNCTION f(amount INT64) AS (\
              (FROM GROUP ROWS |> SELECT sp |> LIMIT 1));"
                 .to_string(),
             "Unrecognized name: sp",
@@ -429,7 +429,7 @@ fn the_errors_of_group_rows_in_an_aggregate_function() {
         ),
         // A scalar function's body has no rows of a group.
         (
-            "CREATE TEMP FUNCTION f(amount INT64) AS ((FROM GROUP ROWS |> AGGREGATE COUNT(*)));"
+            "CREATE FUNCTION f(amount INT64) AS ((FROM GROUP ROWS |> AGGREGATE COUNT(*)));"
                 .to_string(),
             "GROUP ROWS is not allowed in the function's body",
             "GROUP ROWS",
@@ -454,7 +454,7 @@ fn the_help_of_a_dropped_parameter_names_the_operator() {
         ),
     ] {
         let text = format!(
-            "CREATE TEMP AGGREGATE FUNCTION f(name STRING, amount INT64) AS ((FROM GROUP ROWS {text}));"
+            "CREATE AGGREGATE FUNCTION f(name STRING, amount INT64) AS ((FROM GROUP ROWS {text}));"
         );
         let analysis = pass::analysis(&text);
         let help = analysis.diagnostics[0].help.as_deref().unwrap_or_default();

@@ -165,7 +165,7 @@ fn a_recursive_with_and_a_recursive_view_have_their_keyword() {
     assert_eq!(depths, [true, false]);
     for (text, recursive) in [
         (
-            "CREATE TEMP RECURSIVE VIEW v AS FROM t |> UNION ALL (FROM v)",
+            "CREATE RECURSIVE VIEW v AS FROM t |> UNION ALL (FROM v)",
             true,
         ),
         ("CREATE VIEW v AS FROM t", false),
@@ -212,9 +212,9 @@ fn operators_read_their_tokens() {
 
 #[test]
 fn statements_read_their_modifiers() {
-    use ast::{CreateStmt, FunctionKind, Scope};
+    use ast::{CreateStmt, FunctionKind};
     let parse = avenger_sql_syntax::parse(
-        "CREATE TEMP AGGREGATE FUNCTION f(x INT64 NOT AGGREGATE, y FLOAT64) RETURNS FLOAT64 AS (SUM(y) * x)",
+        "CREATE AGGREGATE FUNCTION f(x INT64 NOT AGGREGATE, y FLOAT64) RETURNS FLOAT64 AS (SUM(y) * x)",
     );
     assert!(parse.ok());
     let Some(ast::Stmt::CreateFunctionStmt(function)) =
@@ -223,7 +223,7 @@ fn statements_read_their_modifiers() {
         panic!("not a CREATE FUNCTION");
     };
     assert_eq!(function.function_kind(), FunctionKind::Aggregate);
-    assert_eq!(function.scope_kind(), Some(Scope::Temp));
+    assert_eq!(function.scope_kind(), None);
     assert!(!function.or_replace());
     let parameters: Vec<_> = function
         .param_list()
@@ -235,7 +235,7 @@ fn statements_read_their_modifiers() {
     assert!(parameters[0].options().is_none());
     // A parameter's options follow its type, `DEFAULT`, and `NOT AGGREGATE`.
     let parse = avenger_sql_syntax::parse(
-        "CREATE TEMP AGGREGATE FUNCTION f(x FLOAT64, start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'center'])) AS (SUM(x))",
+        "CREATE AGGREGATE FUNCTION f(x FLOAT64, start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'center'])) AS (SUM(x))",
     );
     assert!(parse.ok());
     let Some(ast::Stmt::CreateFunctionStmt(function)) =

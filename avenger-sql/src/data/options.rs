@@ -1,5 +1,5 @@
 //! The options of files: the table of the options that `CREATE EXTERNAL TABLE ... OPTIONS (...)`
-//! and `LOAD DATA ... FROM FILES (...)` take, the options of BigQuery that a data script rejects,
+//! and `LOAD DATA ... FROM FILES (...)` take, the options of BigQuery that a module rejects,
 //! and the reading of a statement's options into [`Files`].
 
 use crate::library::{
@@ -95,7 +95,7 @@ const DESCRIBED: &[OptionPlace] = &[
     OptionPlace::Component,
 ];
 
-/// An option of files or of a table, in a data script.
+/// An option of files or of a table, in a module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileOption {
     /// The name, as BigQuery names it. Names match without regard to case.
@@ -115,7 +115,7 @@ pub struct FileOption {
     pub values: &'static [&'static str],
 }
 
-/// The options of files and of tables that a data script takes, whose names and types are
+/// The options of files and of tables that a module takes, whose names and types are
 /// BigQuery's, and the options of a selection.
 pub const FILE_OPTIONS: &[FileOption] = &[
     FileOption {
@@ -140,7 +140,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         required: true,
         places: &[OptionPlace::Files],
         formats: &Format::ALL,
-        meaning: "The files, each a path or a `file:` URL with one `*` at most, which a loader reads from the project root when it is relative. A `*` matches the names of the files of one directory, and a URI that ends with `/` or `\\` reads the files of its directory with the format's extension. A `file:` URL follows the syntax of URLs, so `?` and `#` start its query and its fragment, while in a path they are characters of a name.",
+        meaning: "The files, each a path or a `file:` URL with one `*` at most, which a loader reads from the data root of its project when it is relative. A `*` matches the names of the files of one directory, and a URI that ends with `/` or `\\` reads the files of its directory with the format's extension. A `file:` URL follows the syntax of URLs, so `?` and `#` start its query and its fragment, while in a path they are characters of a name.",
         values: &[],
     },
     FileOption {
@@ -307,7 +307,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
     },
 ];
 
-/// A literal value of an option, in the table of the options that a data script rejects.
+/// A literal value of an option, in the table of the options that a module rejects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptionValue {
     /// A string, in upper case, which matches without regard to case.
@@ -348,9 +348,9 @@ pub struct UnsupportedOption {
     /// The places of the lists that take it. An option of the files or of a table is one of each
     /// list, and another option is one of the lists of its places only.
     pub places: &'static [OptionPlace],
-    /// Why a data script doesn't take it.
+    /// Why a module doesn't take it.
     pub reason: &'static str,
-    /// The values that a data script accepts anyway, because they are what it does without the
+    /// The values that a module accepts anyway, because they are what it does without the
     /// option.
     pub accepts: &'static [OptionValue],
 }
@@ -359,7 +359,7 @@ const fn unsupported(name: &'static str, reason: &'static str) -> UnsupportedOpt
     accepting(name, reason, &[])
 }
 
-/// An unsupported option of files that takes the values `accepts`, which are what a data script
+/// An unsupported option of files that takes the values `accepts`, which are what a module
 /// does without it.
 const fn accepting(
     name: &'static str,
@@ -387,7 +387,7 @@ const fn table_unsupported(name: &'static str, reason: &'static str) -> Unsuppor
 const TIME_FORMATS: &str =
     "its format elements differ from the formats that DataFusion's CSV and JSON readers take";
 
-/// The options of BigQuery's external tables, loads, and tables that a data script rejects, and
+/// The options of BigQuery's external tables, loads, and tables that a module rejects, and
 /// the options of GoogleSQL's modules and functions that a script rejects.
 pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
     accepting(
@@ -404,7 +404,7 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
     },
     unsupported(
         "bigtable_options",
-        "a data script reads files, not Bigtable",
+        "Avenger reads files, not Bigtable",
     ),
     unsupported(
         "column_name_character_map",
@@ -441,7 +441,7 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
         "DataFusion's readers read every column of a file",
         &[OptionValue::Bool(false)],
     ),
-    unsupported("json_extension", "a data script reads no GeoJSON files"),
+    unsupported("json_extension", "Avenger reads no GeoJSON files"),
     accepting(
         "max_bad_records",
         "DataFusion's readers stop at a bad record",
@@ -449,21 +449,21 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
     ),
     unsupported(
         "max_staleness",
-        "a data script caches no metadata of its files",
+        "Avenger caches no metadata of its files",
     ),
     unsupported(
         "metadata_cache_mode",
-        "a data script caches no metadata of its files",
+        "Avenger caches no metadata of its files",
     ),
     unsupported("null_markers", "a table takes one null_marker"),
-    unsupported("object_metadata", "a data script makes no object tables"),
+    unsupported("object_metadata", "Avenger makes no object tables"),
     unsupported(
         "preserve_ascii_control_characters",
         "DataFusion's CSV reader keeps the characters of its fields",
     ),
     unsupported(
         "projection_fields",
-        "a data script reads no Datastore exports",
+        "Avenger reads no Datastore exports",
     ),
     unsupported(
         "reference_file_schema_uri",
@@ -474,7 +474,7 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
         "a query can read every partition of a table",
         &[OptionValue::Bool(false)],
     ),
-    unsupported("sheet_range", "a data script reads no Google Sheets"),
+    unsupported("sheet_range", "Avenger reads no Google Sheets"),
     unsupported(
         "source_column_match",
         "a column list names the columns of a file by their position",
@@ -492,12 +492,12 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
         "a project loads its tables again from their files",
     ),
     table_unsupported("friendly_name", "a table's name is the one that it has"),
-    table_unsupported("labels", "a data script keeps no labels of tables"),
-    table_unsupported("tags", "a data script keeps no tags of tables"),
-    table_unsupported("kms_key_name", "a data script encrypts no tables"),
+    table_unsupported("labels", "Avenger keeps no labels of tables"),
+    table_unsupported("tags", "Avenger keeps no tags of tables"),
+    table_unsupported("kms_key_name", "Avenger does not encrypt tables"),
     table_unsupported(
         "partition_expiration_days",
-        "a data script's tables have no partitions that expire",
+        "Avenger tables have no expiring partitions",
     ),
     UnsupportedOption {
         name: "require_partition_filter",
@@ -569,7 +569,7 @@ pub(crate) fn declares_selection(declare: &ast::DeclareStmt) -> bool {
 }
 
 /// The format that the option `format` of the list of options `list` names, and the range of its
-/// value, when the value is a string literal of a format of a data script, whether this build
+/// value, when the value is a string literal of a format of a module, whether this build
 /// reads the format or not. A list that sets `format` twice names the format of the first.
 pub fn option_format(list: &SyntaxNode) -> Option<(Format, TextRange)> {
     let entry = (list.children().filter_map(ast::OptionEntry::cast)).find(|entry| {
@@ -589,9 +589,9 @@ pub fn option_format(list: &SyntaxNode) -> Option<(Format, TextRange)> {
 /// What a URI of `uris` names, as its text alone tells it, on any machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UriKind {
-    /// A path relative to the project's root, under the root.
+    /// A path relative to the project's data root, under that root.
     Relative,
-    /// A path relative to the project's root whose `..` names go above the root.
+    /// A path relative to the project's data root whose `..` names go above that root.
     AboveRoot,
     /// An absolute path of Unix, as `/data/sales.csv`, or of Windows, as `C:/data/sales.csv` or
     /// `\data\sales.csv`.
@@ -1067,7 +1067,7 @@ pub fn options_description(options: &ast::Options) -> Option<String> {
 /// The options that the list `list` sets, an `OPTIONS (...)` or a `FROM FILES (...)`, in its
 /// order, as BigQuery's tables of options give them: the name of each option, the GoogleSQL
 /// name of its type, and its value as the text of a GoogleSQL literal, as `"Monthly sales"`,
-/// `["a.csv", "b.csv"]`, `1`, or `TRUE`. An option that is no option of a data script, a value
+/// `["a.csv", "b.csv"]`, `1`, or `TRUE`. An option that is no option of a module, a value
 /// that is no literal of an option's type, and a `NULL`, which sets nothing, have no entry.
 pub fn option_literals(list: &SyntaxNode) -> Vec<(String, String, String)> {
     let quote = |text: &str| {
@@ -1343,7 +1343,7 @@ pub(crate) fn file_options(
             if !reader.set.contains(&"uris") {
                 reader.error(
                     statement.at,
-                    "The files take uris, as in uris = ['data/files/sales.csv']",
+                    "The files take uris, as in uris = ['sales.csv']",
                 );
             }
             Vec::new()
@@ -1528,8 +1528,8 @@ fn fields(columns: &[ColumnDef]) -> Fields {
 
 /// Checks a URI of `uris`: it holds one `*` at most, which no `/` or `\` follows, since it
 /// matches the names of the files of one directory, and it is not a URL of a scheme other than
-/// `file:`. A loader resolves a relative path against the project root, and decides whether it
-/// reads an absolute path, a path above the root, or a `file:` URL.
+/// `file:`. A loader resolves a relative path against the data root of its project, and decides
+/// whether it reads an absolute path, a path above that root, or a `file:` URL.
 fn check_uri(reader: &mut Reader, uri: &str, range: TextRange) {
     if uri.matches('*').count() > 1 {
         reader.error(range, "A URI holds one * at most");
@@ -1542,7 +1542,7 @@ fn check_uri(reader: &mut Reader, uri: &str, range: TextRange) {
     if uri_kind(uri) == UriKind::Url {
         reader.error(
             range,
-            "A data script reads local files, so a URI is a path or a file: URL, and not a URL of another scheme",
+            "Avenger reads local files, so a URI is a path or a file: URL, and not a URL of another scheme",
         );
     }
 }

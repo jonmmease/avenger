@@ -1,10 +1,7 @@
-//! The chart of a window, without the window: its project, loaded as `render` loads it, its runs,
-//! and what each change of the project's files does to it. A change of the chart's own text runs
-//! it again, and a change of a data script whose statement the window shows loads the script
-//! again first. A change of a data script or a module loads it again, and runs the chart again when
-//! a table that it reads changed or it imports a module. A change of a data file loads the data
-//! scripts that read it, and runs the chart again on the same terms. A change of a stylesheet
-//! restyles the chart without running it, and a change of the manifest opens the project again.
+//! The chart, its loaded project and its response to file changes.
+//! Edits to the chart rerun it. Changes to modules and data files reload
+//! affected dependencies. Stylesheet edits restyle the last result without
+//! running SQL. Manifest changes reopen the project.
 //! A change of another chart does nothing.
 //!
 //! A window follows its brushes and its widgets through the live graph of its chart, as a page
@@ -60,7 +57,7 @@ use avenger_sql_project::{
     charts_to_run, connected_queries,
     qmd::{OutlineItem, Qmd},
     watch::{watched, Watched},
-    ChartQuery, ProjectStylesheet, Role, MANIFEST,
+    ChartQuery, ProjectFiles, ProjectStylesheet, Role, MANIFEST,
 };
 
 use avenger_chart::results::is_chart_field;
@@ -99,6 +96,8 @@ pub enum Outcome {
     Failed(Vec<String>),
     /// The project's stylesheets changed, with their new load.
     Restyled(ProjectStylesheet),
+    /// A stylesheet edit failed. Keep the last good cascade and SQL result.
+    StyleFailed(String),
 }
 
 /// The units of a file as a column: its outline, the headings of a document that lead to its
@@ -134,7 +133,7 @@ pub struct Session {
     /// run takes the values of the variables that the widgets of its script set, and no others.
     variables: BTreeMap<String, ScalarValue>,
     /// The live graph of the chart of the last run, with the schema of the chart's query, of a
-    /// result without rows, or `None` for a table without charts, for a data script's step, for
+    /// result without rows, or `None` for a table without charts, for
     /// a column, and after a run that failed.
     live: Option<(Live, SchemaRef)>,
     /// Whether the target names a file alone, whose every unit the window shows.
@@ -208,8 +207,28 @@ struct Tabled {
     variable_reads: BTreeSet<String>,
 }
 
+/// Compare statements after moving an import. The target still updates its
+/// source locations, but there is no new query to run for a style-only edit.
+fn style_edit(parsed: &avenger_sql_syntax::Parse) -> Option<(Vec<String>, Vec<String>)> {
+    use avenger_sql_syntax::ast::{AstNode, Stmt};
+    if !parsed.ok() {
+        return None;
+    }
+    let sheets = avenger_sql::analysis::stylesheet_imports(&parsed.syntax())
+        .into_iter()
+        .map(|(url, _)| url)
+        .collect();
+    let sql = parsed
+        .script()?
+        .stmts()
+        .filter(|s| !matches!(s, Stmt::ImportStylesheetStmt(_)))
+        .map(|s| s.syntax().text().to_string().trim().to_owned())
+        .collect();
+    Some((sheets, sql))
+}
+
 impl Session {
-    /// Opens the project of `chart`, a chart script, `doc.qmd#NAME`, or the statement at a line
+    /// Opens the project of `chart`, a chart script, `doc.av.qmd#NAME`, or the statement at a line
     /// of either as `FILE:LINE`, and runs the chart. A chart whose project does not open fails,
     /// and a chart with errors opens with them.
     ///
@@ -538,9 +557,6 @@ impl Session {
                 self.target.aim_again(aimed);
                 match planned {
                     Ok(Planned::Query(query)) => *query,
-                    Ok(Planned::Step(frame)) => {
-                        return Section::Rows(Arc::new(FrameRows { frame }))
-                    }
                     Err(failure) => return Section::Failed(failed(failure)),
                 }
             }
@@ -553,15 +569,9 @@ impl Session {
         }
     }
 
-    /// The directory that the window watches: the project's root, or the directory of a loose
-    /// file.
+    /// The project directory watched by this window.
     pub fn watched_directory(&self) -> PathBuf {
-        match &self.target.root {
-            Some(root) => root.clone(),
-            None => {
-                (self.target.file.parent()).map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-            }
-        }
+        self.target.root.clone()
     }
 
     /// The chart's target: its project, its text, and its file.
@@ -571,6 +581,11 @@ impl Session {
 
     pub(crate) fn target_mut(&mut self) -> &mut Target {
         &mut self.target
+    }
+
+    /// The files of the project.
+    pub fn files(&self) -> &ProjectFiles {
+        &self.target.files
     }
 
     /// The stylesheet of the project, as it loaded.
@@ -650,10 +665,6 @@ impl Session {
     async fn run_one(&mut self, planned: Result<Planned, Failure>) -> Outcome {
         let query = match planned {
             Ok(Planned::Query(query)) => query,
-            Ok(planned) => {
-                self.column = None;
-                return outcome(&self.target, planned).await;
-            }
             Err(failure) => return Outcome::Failed(failed(failure)),
         };
         let schema = query.schema();
@@ -719,9 +730,6 @@ impl Session {
                         true => charts.push((place, *query)),
                         false => tables.push((place, *query)),
                     }
-                }
-                Ok(Planned::Step(frame)) => {
-                    sections[place] = Some(Section::Rows(Arc::new(FrameRows { frame })));
                 }
                 Err(failure) => sections[place] = Some(Section::Failed(failed(failure))),
             }
@@ -846,55 +854,55 @@ impl Session {
     /// What the changes of the files at `paths`, canonical paths on disk, do to the chart, in
     /// order: none, a restyle, a run, or both.
     pub async fn changed(&mut self, paths: &[PathBuf]) -> Vec<Outcome> {
-        let Some(root) = self.target.root.clone() else {
-            // A loose file is a project of one file, which opens again when it changes.
-            return match paths.contains(&self.target.file) {
-                true => self.reopen().await,
-                false => Vec::new(),
-            };
-        };
-        if paths.iter().any(|path| *path == root.join(MANIFEST)) {
+        let root = self.target.root.clone();
+        if paths
+            .iter()
+            .any(|path| path.starts_with(&root) && path.ends_with(MANIFEST))
+        {
             return self.reopen().await;
         }
         let (mut run, mut restyle) = (false, false);
+        let mut relist_styles = false;
         let mut data = Vec::new();
         let mut changes = Vec::new();
         let mut reading = Vec::new();
         for path in paths {
-            if *path == self.target.file && self.target.data {
-                // A data script's statement shows its table after the script loads again.
-                let Ok(text) = std::fs::read_to_string(path) else {
-                    return self.reopen().await;
-                };
-                let target = &mut self.target;
-                match target.loader.reload(&target.script, text.clone()).await {
-                    Ok((tables, state)) => {
-                        let project = target.analysis.project_mut();
-                        project.set_texts([(target.script.clone(), text.clone())]);
-                        target.analysis.apply(&state);
-                        changes.extend(tables);
-                    }
-                    Err(_) => return self.reopen().await,
-                }
-                match self.own_text_changed(path) {
-                    Ok(()) => run = true,
-                    Err(error) => return vec![Outcome::Failed(vec![error])],
-                }
-                continue;
-            }
             if *path == self.target.file {
-                match self.own_text_changed(path) {
-                    Ok(()) => run = true,
-                    Err(error) => return vec![Outcome::Failed(vec![error])],
+                let before = self
+                    .target
+                    .analysis
+                    .project()
+                    .document(&self.target.script)
+                    .and_then(|doc| style_edit(doc.parse()));
+                if let Err(error) = self.own_text_changed(path) {
+                    return vec![Outcome::Failed(vec![error])];
                 }
+                let after = self
+                    .target
+                    .analysis
+                    .project()
+                    .document(&self.target.script)
+                    .and_then(|doc| style_edit(doc.parse()));
+                restyle |= self.target.stylesheet.script_entry.is_some()
+                    || before
+                        .iter()
+                        .chain(&after)
+                        .any(|(imports, _)| !imports.is_empty());
+                let only_styles = self.target.document.is_none()
+                    && before.zip(after).is_some_and(
+                        |((old_styles, old_sql), (new_styles, new_sql))| {
+                            old_styles != new_styles && old_sql == new_sql
+                        },
+                    );
+                run |= !only_styles;
                 continue;
             }
             match watched(&root, &self.target.files, path) {
                 Some(Watched::Project(relative)) => {
                     match self.target.files.manifest().role(&relative) {
-                        Ok(Some(Role::DataScript | Role::Module(_))) => {
+                        Some(Role::Module(_)) => {
                             let Ok(text) = std::fs::read_to_string(path) else {
-                                // A data script or a module that went away changes the
+                                // A module that went away changes the
                                 // project's files.
                                 return self.reopen().await;
                             };
@@ -905,12 +913,16 @@ impl Session {
                                     target.analysis.apply(&state);
                                     changes.extend(tables);
                                 }
-                                // A new data script, which the loader lacks, changes the
+                                // A new module, which the loader lacks, changes the
                                 // project's files.
                                 Err(_) => return self.reopen().await,
                             }
                         }
-                        Ok(Some(Role::Stylesheet)) => restyle = true,
+                        Some(Role::Stylesheet) => {
+                            restyle = true;
+                            relist_styles |= self.target.files.stylesheets().contains(&relative)
+                                != path.is_file();
+                        }
                         _ => {}
                     }
                 }
@@ -921,28 +933,47 @@ impl Session {
         if !data.is_empty() {
             if let Some((reload, state)) = self.target.loader.reload_files(&data).await {
                 self.target.analysis.apply(&state);
-                changes.extend(reload.tables);
                 reading.extend(reload.charts);
             }
         }
+        if relist_styles {
+            // Reload the listing once per burst. Reopening the session would
+            // needlessly redraw samples and reset the running graph.
+            match ProjectFiles::open(self.target.files.source().clone()).await {
+                Ok(files) => {
+                    self.target
+                        .analysis
+                        .project_mut()
+                        .set_styles(&files.manifest().style.root, files.stylesheets());
+                    self.target.files = files;
+                }
+                Err(error) => return vec![Outcome::StyleFailed(error.to_string())],
+            }
+        }
         let target = &self.target;
-        // A data script's statement runs again when a load changes a table, since a step builds
-        // its table from the script and its files, which a chart's reads don't show.
-        run |= target.data && !changes.is_empty();
         if !changes.is_empty() || !reading.is_empty() {
-            let schema = target.loader.default_schema().await;
             let chart = [(target.path.as_str(), target.text.as_str())];
-            let catalog = &target.files.manifest().project.name;
-            run |= !charts_to_run(chart, &changes, &reading, &schema, catalog).is_empty();
+            run |= !charts_to_run(chart, &changes, &reading).is_empty();
         }
         let mut outcomes = Vec::new();
         if restyle {
-            match target.files.load_stylesheet().await {
+            let styles = match target.analysis.project().document(&target.script) {
+                Some(doc) => {
+                    let imports = avenger_sql::analysis::stylesheet_imports(&doc.root());
+                    target
+                        .files
+                        .check_styles(imports)
+                        .await
+                        .and_then(avenger_sql_project::CheckedStyles::for_render)
+                }
+                None => target.files.load_script_styles(&target.text).await,
+            };
+            match styles {
                 Ok(stylesheet) => {
                     self.target.stylesheet = stylesheet.clone();
                     outcomes.push(Outcome::Restyled(stylesheet));
                 }
-                Err(error) => outcomes.push(Outcome::Failed(vec![error.to_string()])),
+                Err(error) => outcomes.push(Outcome::StyleFailed(error.to_string())),
             }
         }
         if run {

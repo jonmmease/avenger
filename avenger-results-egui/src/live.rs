@@ -106,7 +106,9 @@ pub struct LiveChart {
     dirty: bool,
     /// Whether an image of the scenes was loading when the texture drew them. The app redraws
     /// when it arrives.
-    loading: bool,
+    draw: gpu::Draw,
+    diagnostics: crate::charts::ImageDiagnostics,
+    _images: Arc<avenger_image::ImageCache>,
     /// Whether the app's waker asked for a refresh.
     refresh: Arc<AtomicBool>,
     id: egui::Id,
@@ -152,8 +154,9 @@ impl LiveChart {
         // The first build draws at the reader's preferences.
         updates.set_preferences(preferences);
         let kept = Arc::new(Mutex::new(Kept::default()));
+        let cache = images.live_cache();
         let app = ChartApp::new(chart, cascade, engine)
-            .images(images.live())
+            .images((*cache).clone())
             .size(dimensions.size)
             .free_height(place == Place::Column)
             .updates(&updates);
@@ -206,7 +209,9 @@ impl LiveChart {
             kept,
             _focus: focus,
             dirty: true,
-            loading: false,
+            draw: gpu::Draw::default(),
+            diagnostics: images.diagnostics.clone(),
+            _images: cache,
             refresh,
             id,
             hovered: false,
@@ -255,7 +260,10 @@ impl LiveChart {
     /// Whether the chart waits for work: a refresh, a redraw, an image that loads, or an update of
     /// its chart.
     pub fn busy(&self) -> bool {
-        self.dirty || self.loading || self.refresh.load(Ordering::SeqCst) || self.updates.pending()
+        self.dirty
+            || self.draw.loading
+            || self.refresh.load(Ordering::SeqCst)
+            || self.updates.pending()
     }
 
     /// The state of the chart: its selections, widgets, scales' domains, and modes, as text.
@@ -388,11 +396,12 @@ impl LiveChart {
         if self.dirty {
             let app = &self.app;
             let scenes = app.scenes().iter().map(|scene| scene.as_ref());
-            self.loading = self
+            self.draw = self
                 .painter
                 .draw(state, &self.texture, scenes, app.text_engine());
             self.dirty = false;
         }
+        self.diagnostics.show(&self.draw.failures);
         ui.painter().image(
             self.texture.id,
             rect,

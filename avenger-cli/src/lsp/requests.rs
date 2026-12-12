@@ -30,53 +30,19 @@ use super::convert::{self, Encoding, Place};
 use super::{lsp_diagnostic, relative, ProjectState, Server};
 use avenger_sql_project::qmd::Cell;
 
-/// A file of the analysis that a request reads: a script, a module, or the script of a
-/// document's cells, of a project by its path in the analysis, or a file that is analyzed alone.
-enum Target<'a> {
-    Project {
-        root: &'a Path,
-        path: String,
-        state: &'a ProjectState,
-    },
-    Loose(&'a Document),
+struct Target<'a> {
+    root: &'a Path,
+    path: String,
+    state: &'a ProjectState,
 }
 
 impl Target<'_> {
     fn document(&self) -> &Document {
-        match self {
-            Target::Project { path, state, .. } => {
-                (state.analysis.project().document(path)).expect("a file of the project")
-            }
-            Target::Loose(document) => document,
-        }
-    }
-
-    /// The hover at `offset`: of a project's file, with the members of its modules.
-    fn hover(&self, offset: Offset) -> Option<avenger_sql_language::Hover> {
-        match self {
-            Target::Project { path, state, .. } => state.analysis.project().hover(path, offset),
-            Target::Loose(document) => document.hover(offset),
-        }
-    }
-
-    /// The completions at `offset`: of a project's file, with the members of its modules.
-    fn completions(&self, offset: Offset) -> avenger_sql_language::Completions {
-        match self {
-            Target::Project { path, state, .. } => {
-                state.analysis.project().completions(path, offset)
-            }
-            Target::Loose(document) => document.completions(offset),
-        }
-    }
-
-    /// The signature help at `offset`: of a project's file, with the members of its modules.
-    fn signature_help(&self, offset: Offset) -> Option<avenger_sql_language::SignatureHelp> {
-        match self {
-            Target::Project { path, state, .. } => {
-                state.analysis.project().signature_help(path, offset)
-            }
-            Target::Loose(document) => document.signature_help(offset),
-        }
+        self.state
+            .analysis
+            .project()
+            .document(&self.path)
+            .expect("a file of the project")
     }
 }
 
@@ -140,17 +106,8 @@ impl Server {
             return Vec::new();
         };
         let encoding = self.encoding;
-        if let Some(document) = self.loose.get(&path) {
-            let place = Place::new(document.text(), None, encoding);
-            let target = Target::Loose(document);
-            return vec![Part { target, place }];
-        }
-        if let Some(document) = self.loose_documents.get(&path) {
-            let place = Place::new(&document.qmd.text, Some(&document.qmd), encoding);
-            let target = Target::Loose(&document.script);
-            return vec![Part { target, place }];
-        }
-        let Some((root, state)) = (self.projects.iter()).find(|(root, _)| path.starts_with(root))
+        let Some((root, state)) = avenger_sql_project::find_root(&path)
+            .and_then(|root| self.projects.get_key_value(&root))
         else {
             return Vec::new();
         };
@@ -159,14 +116,14 @@ impl Server {
         };
         if let Some(document) = state.analysis.qmd(&path) {
             let place = Place::new(&document.text, Some(document), encoding);
-            let target = Target::Project { root, path, state };
+            let target = Target { root, path, state };
             return vec![Part { target, place }];
         }
         let Some(document) = state.analysis.project().document(&path) else {
             return Vec::new();
         };
         let place = Place::new(document.text(), None, encoding);
-        let target = Target::Project { root, path, state };
+        let target = Target { root, path, state };
         vec![Part { target, place }]
     }
 
@@ -214,10 +171,16 @@ impl Server {
         let Some((part, offset)) = self.at(&params.text_document_position_params) else {
             return answer(Value::Null);
         };
-        let hover = part.target.hover(offset).map(|hover| Hover {
-            contents: HoverContents::Markup(markdown(hover.markdown)),
-            range: Some(part.place.range(hover.range)),
-        });
+        let hover = part
+            .target
+            .state
+            .analysis
+            .project()
+            .hover(&part.target.path, offset)
+            .map(|hover| Hover {
+                contents: HoverContents::Markup(markdown(hover.markdown)),
+                range: Some(part.place.range(hover.range)),
+            });
         answer(hover)
     }
 
@@ -226,7 +189,12 @@ impl Server {
         let Some((part, offset)) = self.at(&params.text_document_position) else {
             return answer(Value::Null);
         };
-        let completions = part.target.completions(offset);
+        let completions = part
+            .target
+            .state
+            .analysis
+            .project()
+            .completions(&part.target.path, offset);
         let place = &part.place;
         let (insert, replace) = (
             place.range(completions.range),
@@ -300,7 +268,13 @@ impl Server {
         let Some((part, offset)) = self.at(&params.text_document_position_params) else {
             return answer(Value::Null);
         };
-        let Some(help) = part.target.signature_help(offset) else {
+        let Some(help) = part
+            .target
+            .state
+            .analysis
+            .project()
+            .signature_help(&part.target.path, offset)
+        else {
             return answer(Value::Null);
         };
         let units = |text: &str| match self.encoding {
@@ -341,16 +315,12 @@ impl Server {
         let Some((part, offset)) = self.at(position) else {
             return answer(Value::Null);
         };
-        let location = match &part.target {
-            Target::Project { root, path, state } => {
-                (state.analysis.project().definition(path, offset))
-                    .and_then(|link| self.location(root, state, &link.path, link.target))
-            }
-            Target::Loose(document) => (document.definition(offset)).map(|link| {
-                let uri = position.text_document.uri.clone();
-                Location::new(uri, part.place.range(link.target))
-            }),
-        };
+        let Target { root, path, state } = &part.target;
+        let location = state
+            .analysis
+            .project()
+            .definition(path, offset)
+            .and_then(|link| self.location(root, state, &link.path, link.target));
         answer(location.map(GotoDefinitionResponse::Scalar))
     }
 
@@ -361,23 +331,15 @@ impl Server {
             return answer(Value::Null);
         };
         let declarations = params.context.include_declaration;
-        let locations: Vec<Location> = match &part.target {
-            Target::Project { root, path, state } => (state
-                .analysis
-                .project()
-                .references(path, offset)
-                .into_iter())
-            .filter(|reference| declarations || !reference.definition)
-            .filter_map(|reference| self.location(root, state, &reference.path, reference.range))
-            .collect(),
-            Target::Loose(document) => (document.references(offset).into_iter())
-                .filter(|reference| declarations || !reference.definition)
-                .map(|reference| {
-                    let uri = position.text_document.uri.clone();
-                    Location::new(uri, part.place.range(reference.range))
-                })
-                .collect(),
-        };
+        let Target { root, path, state } = &part.target;
+        let locations: Vec<Location> = (state
+            .analysis
+            .project()
+            .references(path, offset)
+            .into_iter())
+        .filter(|reference| declarations || !reference.definition)
+        .filter_map(|reference| self.location(root, state, &reference.path, reference.range))
+        .collect();
         answer(locations)
     }
 
@@ -386,12 +348,12 @@ impl Server {
         let Some((part, offset)) = self.at(&params) else {
             return answer(Value::Null);
         };
-        let range = match &part.target {
-            Target::Project { path, state, .. } => {
-                state.analysis.project().prepare_rename(path, offset)
-            }
-            Target::Loose(document) => document.prepare_rename(offset),
-        };
+        let range = part
+            .target
+            .state
+            .analysis
+            .project()
+            .prepare_rename(&part.target.path, offset);
         match range {
             Ok(range) => answer(PrepareRenameResponse::Range(part.place.range(range))),
             Err(message) => Err((ErrorCode::RequestFailed, message)),
@@ -406,24 +368,15 @@ impl Server {
         };
         let name = &params.new_name;
         let mut changes: HashMap<Url, Vec<lsp_types::TextEdit>> = HashMap::new();
-        match &part.target {
-            Target::Project { root, path, state } => {
-                let edits = (state.analysis.project().rename(path, offset, name))
-                    .map_err(|message| (ErrorCode::RequestFailed, message))?;
-                for (path, edits) in edits {
-                    let Some((uri, place)) = self.place_of(root, state, &path) else {
-                        continue;
-                    };
-                    // The cells of a document add their edits to the document's.
-                    (changes.entry(uri).or_default()).extend(edits_at(&place, &edits));
-                }
-            }
-            Target::Loose(document) => {
-                let edits = (document.rename(offset, name))
-                    .map_err(|message| (ErrorCode::RequestFailed, message))?;
-                let uri = position.text_document.uri.clone();
-                changes.insert(uri, edits_at(&part.place, &edits));
-            }
+        let Target { root, path, state } = &part.target;
+        let edits = (state.analysis.project().rename(path, offset, name))
+            .map_err(|message| (ErrorCode::RequestFailed, message))?;
+        for (path, edits) in edits {
+            let Some((uri, place)) = self.place_of(root, state, &path) else {
+                continue;
+            };
+            // The cells of a document add their edits to the document's.
+            (changes.entry(uri).or_default()).extend(edits_at(&place, &edits));
         }
         answer(WorkspaceEdit {
             changes: Some(changes),
@@ -623,14 +576,38 @@ impl Server {
         let params: CodeActionParams = params(value)?;
         let uri = &params.text_document.uri;
         let mut actions = Vec::new();
+        if let Some(path) = super::file_path(uri).filter(|p| self.missing.contains(p)) {
+            let manifest = path.with_file_name(avenger_sql_project::MANIFEST);
+            if let Ok(uri) = Url::from_file_path(&manifest) {
+                use lsp_types::{CreateFile, DocumentChangeOperation, DocumentChanges, ResourceOp};
+                let create = CreateFile {
+                    uri,
+                    options: None,
+                    annotation_id: None,
+                };
+                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title: format!("Create {}", manifest.display()),
+                    kind: Some(CodeActionKind::QUICKFIX),
+                    edit: Some(WorkspaceEdit {
+                        document_changes: Some(DocumentChanges::Operations(vec![
+                            DocumentChangeOperation::Op(ResourceOp::Create(create)),
+                        ])),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }));
+            }
+        }
         for part in self.parts(uri) {
             let Some(range) = part.place.text_range(params.range) else {
                 continue;
             };
-            let diagnostics = match &part.target {
-                Target::Project { path, state, .. } => state.analysis.project().diagnostics(path),
-                Target::Loose(document) => document.diagnostics(),
-            };
+            let diagnostics = part
+                .target
+                .state
+                .analysis
+                .project()
+                .diagnostics(&part.target.path);
             for diagnostic in &diagnostics {
                 let meets = diagnostic.range.start() <= range.end()
                     && range.start() <= diagnostic.range.end();

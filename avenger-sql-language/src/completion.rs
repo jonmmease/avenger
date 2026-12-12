@@ -36,7 +36,7 @@ use crate::{
 pub struct Completions {
     /// The text that an item replaces when an editor inserts it at the cursor: the part of the
     /// name before the cursor, without the opening backtick of a quoted name, or the string
-    /// literal that holds the cursor, or in a URI of a data script, the text inside its quotes
+    /// literal that holds the cursor, or in a file URI, the text inside its quotes
     /// before the cursor.
     pub range: TextRange,
     /// The text that an item replaces when an editor replaces the whole name at the cursor: the
@@ -91,7 +91,7 @@ pub enum CompletionKind {
     Type,
     /// A named window of a `WINDOW` clause.
     Window,
-    /// An option of a statement of a data script, as `format = ` in `OPTIONS (...)`.
+    /// A statement option, such as `format = ` in `OPTIONS (...)`.
     Option,
     /// A file of the project, in a URI.
     File,
@@ -116,27 +116,26 @@ const STATEMENTS: &[&str] = &[
     "FROM",
     "DECLARE",
     "SET",
-    "CREATE TEMP TABLE",
-    "CREATE TEMP FUNCTION",
-    "CREATE TEMP COMPONENT",
-    "CREATE TEMP TOOL",
-    "CREATE TEMP EXTERNAL TABLE",
-    "IMPORT MODULE",
-];
-
-/// The keywords that start a statement of a data script, beside `LOAD DATA`, which the grammar
-/// gives.
-const DATA_STATEMENTS: &[&str] = &[
-    "CREATE EXTERNAL TABLE",
     "CREATE VIEW",
     "CREATE TABLE",
-    "CREATE SCHEMA",
-    "CREATE TEMP FUNCTION",
+    "CREATE FUNCTION",
+    "CREATE COMPONENT",
+    "CREATE TOOL",
+    "CREATE EXTERNAL TABLE",
     "IMPORT MODULE",
+    "IMPORT STYLESHEET",
 ];
 
 /// The keywords that start a statement of a module after its `MODULE` statement.
 const MODULE_STATEMENTS: &[&str] = &[
+    "CREATE PUBLIC EXTERNAL TABLE",
+    "CREATE PUBLIC TABLE",
+    "CREATE PUBLIC VIEW",
+    "CREATE PUBLIC SCHEMA",
+    "CREATE PRIVATE EXTERNAL TABLE",
+    "CREATE PRIVATE TABLE",
+    "CREATE PRIVATE VIEW",
+    "CREATE PRIVATE SCHEMA",
     "CREATE PUBLIC FUNCTION",
     "CREATE PRIVATE FUNCTION",
     "CREATE PUBLIC COMPONENT",
@@ -213,7 +212,7 @@ impl Document {
         let mut items = Items(Vec::new(), HashSet::new());
 
         // In a string literal, the values of the set that its parameter takes, if any, and in
-        // the options of a statement of files or of a data script's statement, the values of the
+        // the options of a statement of files or of a module's statement, the values of the
         // option or the paths of a URI.
         if let Some(string) = (root.token_at_offset(offset).left_biased()).filter(|token| {
             token.kind() == SyntaxKind::STRING && token.text_range().start() < offset
@@ -299,7 +298,7 @@ impl Document {
             }
         }
 
-        // In the options of a statement of files or of a data script's statement, the names of
+        // In the options of a statement of files or of a module's statement, the names of
         // the options that it takes, and in the value of an option, the values that the option
         // takes, if any.
         if let Some(before) = before.as_ref() {
@@ -406,7 +405,22 @@ impl Document {
                 // A name of a column, which no expression can take the place of, as in a list of
                 // the columns of `UNPIVOT`.
                 Expected::Name(NameRole::Column) => names = true,
-                Expected::Name(NameRole::Table) => tables = true,
+                // CREATE defines a name. Existing tables and table functions
+                // are useful at a read, not at the declaration.
+                Expected::Name(NameRole::Table) => {
+                    tables = !before
+                        .as_ref()
+                        .and_then(SyntaxToken::parent)
+                        .is_some_and(|n| {
+                            matches!(
+                                n.kind(),
+                                SyntaxKind::CREATE_TABLE_STMT
+                                    | SyntaxKind::CREATE_EXTERNAL_TABLE_STMT
+                                    | SyntaxKind::CREATE_VIEW_STMT
+                                    | SyntaxKind::CREATE_FUNCTION_STMT
+                            )
+                        });
+                }
                 Expected::Name(NameRole::Function(FunctionRole::Table)) => table_functions = true,
                 Expected::Name(NameRole::Variable) => self.variables(&root, start, &mut items),
                 Expected::Name(NameRole::Parameter) => {
@@ -430,7 +444,6 @@ impl Document {
                         .all(|stmt| matches!(stmt, ast::Stmt::DeclareStmt(_)));
                     let keywords = match self.role {
                         Role::Script => STATEMENTS,
-                        Role::Data => DATA_STATEMENTS,
                         Role::Module => MODULE_STATEMENTS,
                     };
                     for keyword in keywords {
@@ -1091,6 +1104,15 @@ impl Document {
             }
         }
         match kind {
+            // A script view takes no options. A scheduled table needs
+            // declared columns for reads of its previous rows.
+            SyntaxKind::OPTIONS_KW if self.role == Role::Script => {
+                match before.parent_ancestors().find_map(ast::Stmt::cast) {
+                    Some(ast::Stmt::CreateViewStmt(_)) => false,
+                    Some(ast::Stmt::CreateTableStmt(table)) => table.column_list().is_some(),
+                    _ => true,
+                }
+            }
             // `GROUP` after `FROM` starts `GROUP ROWS`. A source after a comma or a join can't
             // be `GROUP ROWS`, so a `GROUP` there fits no source and no `GROUP BY`.
             SyntaxKind::GROUP_KW if before.kind() == SyntaxKind::FROM_KW => group_rows_fit(before),
@@ -1761,7 +1783,7 @@ fn escape_string(path: &str, quote: char) -> String {
     text
 }
 
-/// The values that `option` of a data script's statement takes, as string literals, and `TRUE`
+/// The values that `option` accepts, as string literals, and `TRUE`
 /// and `FALSE` for a `BOOL` outside of a string, `in_string`.
 fn push_option_values(option: &FileOption, in_string: bool, items: &mut Items) {
     for value in data::values(option) {
@@ -1860,7 +1882,7 @@ fn temporary_functions(
         .collect()
 }
 
-/// The `CREATE TEMP COMPONENT` and `CREATE TEMP TOOL` statements of the script before `start`.
+/// The `CREATE COMPONENT` and `CREATE TOOL` statements of the script before `start`.
 fn temporary_components(
     text: &str,
     root: &SyntaxNode,

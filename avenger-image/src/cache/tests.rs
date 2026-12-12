@@ -504,3 +504,101 @@ fn only_images_that_a_view_asks_for_run_the_callback() {
     std::thread::sleep(Duration::from_millis(20));
     assert_eq!(changes.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn browser_image_paths_are_local_to_the_view() {
+    let a = Some("https://example.org/report/a/");
+    let b = Some("https://example.org/report/b/");
+    let path = "logos/café #1%?.png";
+    assert_eq!(browser_source(None, path).unwrap(), path);
+    assert_eq!(
+        browser_source(a, path).unwrap(),
+        "https://example.org/report/a/logos/caf%C3%A9%20%231%25%3F.png"
+    );
+    assert_eq!(
+        browser_source(b, path).unwrap(),
+        "https://example.org/report/b/logos/caf%C3%A9%20%231%25%3F.png"
+    );
+    assert_eq!(
+        browser_source(a, r"./other/../late\b.svg").unwrap(),
+        "https://example.org/report/a/late/b.svg"
+    );
+    for url in [
+        "data:image/png;base64,aA==",
+        "https://tiles.example/7/1/2.png?key=x",
+        "http://example.org/a.jpg#b",
+    ] {
+        assert_eq!(browser_source(a, url).unwrap(), url);
+    }
+    for path in [
+        "/logo.png",
+        "//host/logo.png",
+        r"C:\logo.png",
+        "file:///logo.png",
+        "../logo.png",
+        r"logos\..\..\logo.png",
+        ".hidden/a.png",
+        "_avenger/a.svg",
+        "cache_files/a.jpg",
+        "logo.txt",
+    ] {
+        assert!(browser_source(a, path).is_err(), "{path}");
+        assert_eq!(browser_source(None, path).unwrap(), path);
+    }
+    assert_eq!(
+        browser_source(a, "%2e%2e/logo.PNG").unwrap(),
+        "https://example.org/report/a/%252e%252e/logo.PNG"
+    );
+}
+
+#[test]
+fn a_change_during_a_fetch_discards_the_old_result_and_keeps_the_lease() {
+    let fetcher = Arc::new(GateFetcher::default());
+    let cache = cache(&fetcher, 0, 1);
+    let changes = count_changes(&cache);
+    let lease = cache.retain(&["a"]);
+    cache.image("a");
+    wait_until(|| !fetcher.fetched().is_empty());
+    cache.invalidate("a");
+    cache.invalidate("a");
+    fetcher.open();
+    wait_until(|| changes.load(Ordering::SeqCst) == 1);
+    assert_eq!(fetcher.fetched(), ["a", "a"]);
+    assert!(is_ready(&cache, "a"));
+    drop(lease);
+    assert!(!is_ready(&cache, "a"));
+}
+
+#[test]
+fn invalidation_forgets_pixels_and_failures_without_touching_other_images() {
+    let fetcher = Arc::new(GateFetcher::default());
+    let cache = cache(&fetcher, 1024, 1);
+    fetcher.open();
+    let wait = || cache.wait(&["a", "other"], Duration::from_secs(5)).unwrap();
+    drop(wait());
+    lock(&fetcher.statuses).insert("a".into(), 404);
+    cache.invalidate("a");
+    assert!(!is_ready(&cache, "a"));
+    let _lease = wait();
+    assert!(cache.failure("a").unwrap().contains("404"));
+    lock(&fetcher.statuses).clear();
+    cache.invalidate("a");
+    drop(wait());
+    assert!(cache.failure("a").is_none());
+    assert!(is_ready(&cache, "a"));
+    assert_eq!(fetcher.fetched(), ["a", "other", "a", "a"]);
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn svg_file_names_and_urls_distinguish_literal_hashes_from_fragments() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#;
+    for source in [
+        "logo #1.svg",
+        "logo #2.SvG",
+        "file:///logo%20%231.svg#part",
+        "https://example.org/logo.svg?v=1",
+    ] {
+        assert!(RgbaImage::decode(source, svg).is_ok(), "{source}");
+    }
+}

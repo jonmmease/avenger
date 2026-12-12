@@ -4,9 +4,7 @@
 
 use std::path::PathBuf;
 
-use avenger_sql_syntax::{
-    parse, parse_data, parse_module, Diagnostic, Parse, Role, SyntaxKind, SyntaxNode,
-};
+use avenger_sql_syntax::{parse, parse_module, Diagnostic, Parse, Role, SyntaxKind, SyntaxNode};
 
 /// `shape`: the kinds of the children and the tokens that `sql.ungram` gives each node kind.
 mod grammar {
@@ -50,7 +48,6 @@ pub fn parse_as(text: &str, role: Role) -> Parse {
     match role {
         Role::Script => parse(text),
         Role::Module => parse_module(text),
-        Role::Data => parse_data(text),
     }
 }
 
@@ -65,9 +62,15 @@ pub fn accepts_module(text: &str) -> SyntaxNode {
     checked(text, parse_module(text))
 }
 
-/// Parses `text` as a data script, and checks it as [`accepts`] does.
+/// Checks the DDL grammar before validation by file role.
 pub fn accepts_data(text: &str) -> SyntaxNode {
-    checked(text, parse_data(text))
+    // The DDL corpus exercises the grammar independently of file-role validation.
+    let root = parse(text).syntax();
+    assert!(
+        !root.descendants().any(|n| n.kind() == SyntaxKind::ERROR),
+        "{text}"
+    );
+    root
 }
 
 fn checked(text: &str, parse: Parse) -> SyntaxNode {
@@ -116,9 +119,9 @@ pub fn rejects_module(text: &str, message: &str, at: &str) {
     assert_eq!(range, at, "{text}: {found}");
 }
 
-/// Checks that the first diagnostic of the data script `text` holds `message` and covers `at`.
+/// Checks that the first diagnostic of the DDL statement `text` holds `message` and covers `at`.
 pub fn rejects_data(text: &str, message: &str, at: &str) {
-    let (found, range) = first_error(text, parse_data(text));
+    let (found, range) = first_error(text, parse(text));
     assert!(found.contains(message), "{text}: {found}");
     assert_eq!(range, at, "{text}: {found}");
 }
@@ -239,35 +242,35 @@ SET hi = (FROM t |> AGGREGATE MAX(v));
 SET (lo, label) = (1, 'y');
 SET lo = lo + 1 OPTIONS (every = 1000);
 SET (lo, hi) = (hi, (FROM t |> AGGREGATE MIN(v))) OPTIONS (every = 'frame');
-CREATE TEMP TABLE big AS (FROM t |> WHERE v > hi);
-CREATE TEMPORARY TABLE IF NOT EXISTS shaped (a INT64 NOT NULL, b ARRAY<STRING>)
+CREATE TABLE big AS (FROM t |> WHERE v > hi);
+CREATE TABLE IF NOT EXISTS shaped (a INT64 NOT NULL, b ARRAY<STRING>)
     OPTIONS (description = 'shaped');
 -- Scales a value.
-CREATE TEMP FUNCTION scaled(x FLOAT64, k ANY TYPE) RETURNS FLOAT64 AS (x * k)
+CREATE FUNCTION scaled(x FLOAT64, k ANY TYPE) RETURNS FLOAT64 AS (x * k)
     OPTIONS (description = 'scales');
-CREATE TEMP AGGREGATE FUNCTION mean_over(x FLOAT64, d FLOAT64 NOT AGGREGATE) AS (AVG(x) / d);
+CREATE AGGREGATE FUNCTION mean_over(x FLOAT64, d FLOAT64 NOT AGGREGATE) AS (AVG(x) / d);
 -- Options of parameters, beyond GoogleSQL, follow the type, DEFAULT, and NOT AGGREGATE.
-CREATE TEMP AGGREGATE FUNCTION started_sum(
+CREATE AGGREGATE FUNCTION started_sum(
     x FLOAT64,
     start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'center']),
 ) AS (SUM(x));
 -- A window function, beyond GoogleSQL, whose parser rejects the OVER after the parameters.
-CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
+CREATE FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
     AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
-CREATE TEMP FUNCTION pct_change(v FLOAT64, periods INT64 NOT AGGREGATE) OVER w
+CREATE FUNCTION pct_change(v FLOAT64, periods INT64 NOT AGGREGATE) OVER w
     AS ((v - LAG(v, periods) OVER w) / LAG(v, periods) OVER w) OPTIONS (description = 'change');
-CREATE TEMP TABLE FUNCTION recent(input TABLE<day DATE, v INT64>, n INT64)
+CREATE TABLE FUNCTION recent(input TABLE<day DATE, v INT64>, n INT64)
     RETURNS TABLE<day DATE, v INT64>
     AS FROM input |> ORDER BY day DESC |> LIMIT n;
 CREATE TABLE FUNCTION any_rows(input ANY TABLE) AS (FROM input);
 -- A component, beyond GoogleSQL: a body of statements that ends with its view.
-CREATE TEMP COMPONENT counter(OUT clicks INT64, INOUT brush SELECTION, IN color STRING DEFAULT 'red')
+CREATE COMPONENT counter(OUT clicks INT64, INOUT brush SELECTION, IN color STRING DEFAULT 'red')
     OPTIONS (description = 'counts clicks')
 BEGIN
     DECLARE step INT64 DEFAULT 1;
     SET clicks = clicks + step;
-    CREATE TEMP TABLE shown AS (FROM t |> WHERE v > hi);
-    CREATE TEMP FUNCTION label(n INT64) AS (CAST(n AS STRING));
+    CREATE TABLE shown AS (FROM t |> WHERE v > hi);
+    CREATE FUNCTION label(n INT64) AS (CAST(n AS STRING));
     FROM shown |> AGGREGATE mark_text(text => label(COUNT(*)), color => color);
 END;
 FROM recent(TABLE big, 10) |> EXTEND scaled(v, 2) AS w;
@@ -283,24 +286,24 @@ CREATE PUBLIC FUNCTION scaled(x FLOAT64, k ANY TYPE) AS (math.round(x * k / base
 CREATE PUBLIC FUNCTION change(v FLOAT64) OVER w AS (v - LAG(v) OVER w);
 CREATE PUBLIC COMPONENT toggle(INOUT shown BOOL) BEGIN FROM one_row |> SELECT shown; END;";
 
-/// A data script that holds every statement and clause of a data script.
+/// The DDL grammar corpus, including unsupported statement forms for recovery.
 pub const DATA: &str = "
 IMPORT MODULE charts.text AS text;
 CREATE TEMP FUNCTION cleaned(s STRING) AS (TRIM(s));
 CREATE SCHEMA IF NOT EXISTS finance OPTIONS (description = 'the books');
 CREATE OR REPLACE SCHEMA staging;
 CREATE EXTERNAL TABLE finance.orders
-    OPTIONS (format = 'CSV', uris = ['data/files/orders/*.csv'], skip_leading_rows = 1);
+    OPTIONS (format = 'CSV', uris = ['orders/*.csv'], skip_leading_rows = 1);
 CREATE TEMP EXTERNAL TABLE IF NOT EXISTS raw_events (id INT64 NOT NULL, kind STRING)
     WITH PARTITION COLUMNS (year INT64, month STRING)
-    OPTIONS (format = 'PARQUET', uris = ['data/files/events/']);
+    OPTIONS (format = 'PARQUET', uris = ['events/']);
 CREATE OR REPLACE TEMPORARY EXTERNAL TABLE logs
     WITH PARTITION COLUMNS
-    OPTIONS (format = 'JSON', uris = ['data/files/logs/*.json'],);
-LOAD DATA OVERWRITE sales FROM FILES (format = 'CSV', uris = ['data/files/sales.csv']);
+    OPTIONS (format = 'JSON', uris = ['logs/*.json'],);
+LOAD DATA OVERWRITE sales FROM FILES (format = 'CSV', uris = ['sales.csv']);
 LOAD DATA INTO TEMP TABLE staging.rates (day DATE, rate FLOAT64)
     OPTIONS (description = 'daily rates')
-    FROM FILES (format = 'CSV', uris = ['data/files/rates.csv'], skip_leading_rows = 1,)
+    FROM FILES (format = 'CSV', uris = ['rates.csv'], skip_leading_rows = 1,)
     WITH PARTITION COLUMNS (region STRING);
 LOAD DATA INTO TEMPORARY TABLE more FROM FILES (format = 'ARROW', uris = ['a.arrow'])
     WITH PARTITION COLUMNS;
@@ -314,7 +317,7 @@ CREATE TABLE events AS (FROM raw_events |> WHERE kind IS NOT NULL |> EXTEND clea
 CREATE OR REPLACE TEMP TABLE totals (n INT64) OPTIONS (description = 'counts')
     AS FROM events |> AGGREGATE COUNT(*) AS n;
 LOAD DATA OVERWRITE carriers (code STRING NOT NULL OPTIONS (description = 'the code'), name STRING)
-    FROM FILES (format = 'CSV', uris = ['data/files/carriers.csv']);
+    FROM FILES (format = 'CSV', uris = ['carriers.csv']);
 ALTER TABLE sales ALTER COLUMN amount SET OPTIONS (description = 'the amount, in dollars');
 ALTER TABLE finance.orders ALTER COLUMN day SET OPTIONS (description = 'the day'),
     ALTER COLUMN total SET OPTIONS ();
@@ -425,13 +428,13 @@ pub const QUERIES: &[&str] = &[
     "",
     "-- nothing",
     "FROM t; IMPORT MODULE m",
-    "CREATE TEMP FUNCTION f(x INT64) OPTIONS (description = 'f') AS (x + 1)",
-    "CREATE TEMP FUNCTION f(x INT64) AS (x + 1) OPTIONS (hash = 1, proto = 2)",
-    "CREATE TEMP TABLE FUNCTION g(n INT64) AS (FROM t) |> LIMIT n",
-    "CREATE TEMP TABLE `function` (x INT64)",
+    "CREATE FUNCTION f(x INT64) OPTIONS (description = 'f') AS (x + 1)",
+    "CREATE FUNCTION f(x INT64) AS (x + 1) OPTIONS (hash = 1, proto = 2)",
+    "CREATE TABLE FUNCTION g(n INT64) AS (FROM t) |> LIMIT n",
+    "CREATE TABLE `function` (x INT64)",
     "FROM t |> SELECT DISTINCT AS STRUCT a, b + 1 |> SELECT AS VALUE v",
     "FROM t |> SELECT f(x).*, (s).* EXCEPT (a) |> AGGREGATE ANY_VALUE(s).* REPLACE (1 AS b), COUNT(*) AS n",
-    "CREATE TEMP TABLE my-proj.ds.t AS FROM u",
+    "CREATE TABLE t AS FROM u",
     "DECLARE k DEFAULT 2; IMPORT MODULE charts.scales AS s; IMPORT MODULE geo OPTIONS (a = 1); IMPORT MODULE module.`all`; FROM t |> EXTEND s.scaled(v, k) AS w; IMPORT MODULE late",
     // Near misses of the triggers of GoogleSQL's syntax outside the subset, which parse.
     "FROM t |> SELECT IF(a, 1, 2) AS v, a * b AS p, CASE WHEN a THEN 1 END AS c",
@@ -439,7 +442,7 @@ pub const QUERIES: &[&str] = &[
     "FROM t |> PIVOT (SUM(x) FOR k IN ('a', 'b'))",
     "FROM t |> EXTEND begin + 1 AS x, `table` AS y",
     "FROM t |> WHERE x IN (FROM u |> SELECT x) AND EXISTS (FROM u)",
-    "DECLARE x INT64 DEFAULT 1; SET x = 2; CREATE TEMP TABLE u AS (FROM t)",
+    "DECLARE x INT64 DEFAULT 1; SET x = 2; CREATE TABLE u AS (FROM t)",
     "FROM t |> CALL f(TABLE u, 1) AS r",
     // MATCH_RECOGNIZE, as a pipe operator and after a source, with each clause and pattern form.
     "FROM t |> MATCH_RECOGNIZE (ORDER BY x MEASURES COUNT(*) AS n PATTERN (a b+) DEFINE a AS TRUE, b AS x < PREV(x)) AS m",
@@ -508,9 +511,9 @@ pub const TRAILING_COMMAS: &[&str] = &[
     // A sort key named `measures`, and a measure that calls `pattern`, aren't the clauses.
     "FROM t |> MATCH_RECOGNIZE (ORDER BY x, measures MEASURES pattern(x) AS p, COUNT(*) AS n PATTERN (a) DEFINE a AS TRUE)",
     "SET (a, b,) = (1, 2)",
-    "CREATE TEMP FUNCTION f(a INT64, b INT64,) AS (a)",
-    "CREATE TEMP TABLE FUNCTION f(t TABLE<a INT64, b STRING,>) AS (FROM t)",
-    "CREATE TEMP TABLE t (a INT64,) OPTIONS (a = 1,)",
+    "CREATE FUNCTION f(a INT64, b INT64,) AS (a)",
+    "CREATE TABLE FUNCTION f(t TABLE<a INT64, b STRING,>) AS (FROM t)",
+    "CREATE TABLE t (a INT64,) OPTIONS (a = 1,)",
 ];
 
 /// Scripts that GoogleSQL rejects: the text, a part of the first diagnostic's message, and the
@@ -543,24 +546,19 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
     ),
     ("IF x THEN FROM t; END IF", "have no IF statement", "IF"),
     (
-        "CREATE TEMP FUNCTION f(x STRING) RETURNS STRING LANGUAGE js AS 'x'",
+        "CREATE FUNCTION f(x STRING) RETURNS STRING LANGUAGE js AS 'x'",
         "take no LANGUAGE",
         "LANGUAGE",
     ),
     (
-        "CREATE TEMP TABLE t (a INT64) PARTITION BY a",
+        "CREATE TABLE t (a INT64) PARTITION BY a",
         "take no PARTITION BY",
         "PARTITION BY",
     ),
     (
-        "CREATE TEMP TABLE t (a INT64 DEFAULT 1)",
+        "CREATE TABLE t (a INT64 DEFAULT 1)",
         "takes a name, a type, NOT NULL and OPTIONS",
         "DEFAULT",
-    ),
-    (
-        "CREATE VIEW v AS FROM t",
-        "a VIEW belongs to a data script",
-        "VIEW",
     ),
     (
         "MODULE m; FROM t",
@@ -663,9 +661,9 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
     ("FROM t |> LOG", "has no pipe LOG", "LOG"),
     ("FROM f(*)", "takes no `*` argument", "*"),
     (
-        "IMPORT MODULE 'm.sqlm'",
+        "IMPORT MODULE 'm.av.sql'",
         "names its module by a path",
-        "'m.sqlm'",
+        "'m.av.sql'",
     ),
     ("IMPORT MODULE m INTO n", "with AS, not INTO", "INTO"),
     // A `(` that the text ends inside.
@@ -715,7 +713,7 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
     ),
     // `TABLE FUNCTION` is a table function.
     (
-        "CREATE TEMP TABLE function (x INT64)",
+        "CREATE TABLE function (x INT64)",
         "expected a name",
         "(",
     ), // `.*` follows only the whole expression of a select or aggregate item.
@@ -743,7 +741,7 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
         "scripts have no INSERT statement",
         "INSERT",
     ),
-    ("CREATE TEMP TABLE u LIKE t", "tables take no LIKE", "LIKE"),
+    ("CREATE TABLE u LIKE t", "tables take no LIKE", "LIKE"),
     ("TABLE t", "a query of a table is `FROM t`", "TABLE"),
     ("|> WHERE true", "no subpipelines on their own", "|>"),
     ("FROM t @{hint=1} |> WHERE true", "no hints", "@{hint=1}"),
@@ -793,42 +791,42 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
         "TRANSACTION",
     ),
     (
-        "CREATE TEMP FUNCTION f(INT64) AS (1)",
+        "CREATE FUNCTION f(INT64) AS (1)",
         "a parameter of avenger-sql has a name",
         "INT64",
     ),
     (
-        "CREATE TEMP FUNCTION f(x INT64) RETURNS INT64",
+        "CREATE FUNCTION f(x INT64) RETURNS INT64",
         "functions have bodies",
         "INT64",
     ),
     (
-        "CREATE TEMP FUNCTION f(x FUNCTION<INT64 -> INT64>) AS (1)",
+        "CREATE FUNCTION f(x FUNCTION<INT64 -> INT64>) AS (1)",
         "no function types",
         "FUNCTION",
     ),
     (
-        "CREATE TEMP FUNCTION f(x a.b) AS (1)",
+        "CREATE FUNCTION f(x a.b) AS (1)",
         "no protocol buffer or enum types",
         "a",
     ),
     (
-        "CREATE TEMP FUNCTION f(x INT64) DETERMINISTIC AS (1)",
+        "CREATE FUNCTION f(x INT64) DETERMINISTIC AS (1)",
         "take no attributes",
         "DETERMINISTIC",
     ),
     (
-        "CREATE TEMP FUNCTION f(x INT64 AS T) AS (1)",
+        "CREATE FUNCTION f(x INT64 AS T) AS (1)",
         "no type aliases",
         "AS",
     ),
     (
-        "CREATE TEMP TABLE u OPTIONS (a += 1) AS FROM t",
+        "CREATE TABLE u OPTIONS (a += 1) AS FROM t",
         "set each option with `=`",
         "+",
     ),
     (
-        "CREATE TEMP TABLE u OPTIONS (a = 1)",
+        "CREATE TABLE u OPTIONS (a = 1)",
         "takes columns, AS and a query",
         "OPTIONS (a = 1)",
     ),
@@ -850,7 +848,7 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
     // avenger-sql's own error: a value in parentheses takes no trailing comma.
     ("FROM t |> SELECT (x,) AS a", "takes no trailing comma", ","),
     (
-        "CREATE TEMP TABLE t (a INT64, CONSTRAINT c CHECK (a > 0))",
+        "CREATE TABLE t (a INT64, CONSTRAINT c CHECK (a > 0))",
         "take no constraints, such as PRIMARY KEY",
         "CONSTRAINT",
     ),
@@ -937,6 +935,46 @@ pub const REJECTED_MODULES: &[(&str, &str, &str)] = &[
         "one MODULE statement, its first",
         "MODULE",
     ),
+    (
+        "MODULE examples; CREATE PUBLIC SCHEMA s DEFAULT COLLATE 'und:ci'",
+        "schemas take no DEFAULT COLLATE",
+        "DEFAULT COLLATE",
+    ),
+    (
+        "MODULE examples; CREATE PUBLIC RECURSIVE VIEW v AS (FROM t) WITH DEPTH",
+        "expected `;` or the end of the module",
+        "WITH",
+    ),
+    (
+        "MODULE examples; ALTER TABLE t ADD COLUMN x INT64",
+        "ALTER TABLE takes only ALTER COLUMN ... SET OPTIONS",
+        "ADD",
+    ),
+    (
+        "MODULE examples; ALTER TABLE IF EXISTS t ALTER COLUMN x SET OPTIONS ()",
+        "ALTER TABLE takes no IF EXISTS",
+        "IF EXISTS",
+    ),
+    (
+        "MODULE examples; ALTER TABLE t ALTER COLUMN IF EXISTS x SET OPTIONS ()",
+        "ALTER COLUMN takes no IF EXISTS",
+        "IF EXISTS",
+    ),
+    (
+        "MODULE examples; ALTER TABLE t ALTER COLUMN x SET DATA TYPE INT64",
+        "ALTER COLUMN takes only SET OPTIONS",
+        "SET",
+    ),
+    (
+        "MODULE examples; ALTER VIEW v SET OPTIONS (description = 'v')",
+        "ALTER VIEW takes only ALTER COLUMN ... SET OPTIONS",
+        "SET",
+    ),
+    (
+        "MODULE examples; ALTER VIEW IF EXISTS v ALTER COLUMN x SET OPTIONS ()",
+        "ALTER VIEW takes no IF EXISTS",
+        "IF EXISTS",
+    ),
 ];
 
 /// Data scripts that GoogleSQL rejects or that hold GoogleSQL's syntax outside the subset, as
@@ -992,11 +1030,10 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
         "create no EXTERNAL SCHEMA",
         "EXTERNAL",
     ),
-    ("CREATE TEMP SCHEMA s", "a SCHEMA takes no TEMP", "SCHEMA"),
     (
-        "CREATE SCHEMA s DEFAULT COLLATE 'und:ci'",
-        "schemas take no DEFAULT COLLATE",
-        "DEFAULT COLLATE",
+        "CREATE TEMP SCHEMA s",
+        "a SCHEMA belongs to a module",
+        "SCHEMA",
     ),
     ("CREATE VIEW v (a, b) AS FROM t", "so no column list", "("),
     (
@@ -1019,11 +1056,6 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
         "CREATE RECURSIVE TABLE v AS FROM t",
         "expected `VIEW`",
         "TABLE",
-    ),
-    (
-        "CREATE RECURSIVE VIEW v AS (FROM t) WITH DEPTH",
-        "expected `;` or the end of the script",
-        "WITH",
     ),
     (
         "LOAD DATA t FROM FILES (format = 'CSV')",
@@ -1081,93 +1113,63 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
         "expected `PARTITION COLUMNS` or `CONNECTION`",
         "conn",
     ),
-    (
-        "ALTER TABLE t ADD COLUMN x INT64",
-        "ALTER TABLE takes only ALTER COLUMN ... SET OPTIONS",
-        "ADD",
-    ),
-    (
-        "ALTER TABLE IF EXISTS t ALTER COLUMN x SET OPTIONS ()",
-        "ALTER TABLE takes no IF EXISTS",
-        "IF EXISTS",
-    ),
-    (
-        "ALTER TABLE t ALTER COLUMN IF EXISTS x SET OPTIONS ()",
-        "ALTER COLUMN takes no IF EXISTS",
-        "IF EXISTS",
-    ),
-    (
-        "ALTER TABLE t ALTER COLUMN x SET DATA TYPE INT64",
-        "ALTER COLUMN takes only SET OPTIONS",
-        "SET",
-    ),
-    (
-        "ALTER VIEW v SET OPTIONS (description = 'v')",
-        "ALTER VIEW takes only ALTER COLUMN ... SET OPTIONS",
-        "SET",
-    ),
-    (
-        "ALTER VIEW IF EXISTS v ALTER COLUMN x SET OPTIONS ()",
-        "ALTER VIEW takes no IF EXISTS",
-        "IF EXISTS",
-    ),
 ];
 
 /// Scripts that the validation pass rejects, with the message and the text of the first
 /// diagnostic: the checks that GoogleSQL makes after its parser.
 pub const VALIDATED: &[(&str, &str, &str)] = &[
     (
-        "CREATE COMPONENT c() BEGIN FROM t; END",
-        "a chart script shares no component, so its components are TEMP",
-        "COMPONENT",
+        "CREATE TEMP COMPONENT c() BEGIN FROM t; END",
+        "without TEMP",
+        "TEMP",
     ),
     (
-        "CREATE TEMP COMPONENT c() BEGIN SET x = 1; DECLARE k INT64; FROM t; END",
+        "CREATE COMPONENT c() BEGIN SET x = 1; DECLARE k INT64; FROM t; END",
         "a DECLARE comes before the other statements of a component's body",
         "DECLARE k INT64",
     ),
     (
-        "CREATE TEMP COMPONENT c() BEGIN FROM t; FROM u; END",
+        "CREATE COMPONENT c() BEGIN FROM t; FROM u; END",
         "a component's body has one query, its last statement, which is its view",
         "FROM t",
     ),
     (
-        "CREATE TEMP COMPONENT c() BEGIN SET x = 1; END",
+        "CREATE COMPONENT c() BEGIN SET x = 1; END",
         "a component's body ends with a query, its view",
         "BEGIN SET x = 1; END",
     ),
     (
-        "CREATE TEMP COMPONENT c() BEGIN END",
+        "CREATE COMPONENT c() BEGIN END",
         "a component's body ends with a query, its view",
         "BEGIN END",
     ),
     (
-        "CREATE TEMP COMPONENT c() BEGIN IMPORT MODULE m; FROM t; END",
+        "CREATE COMPONENT c() BEGIN IMPORT MODULE m; FROM t; END",
         "a component's body holds no such statement",
         "IMPORT MODULE m",
     ),
     (
-        "CREATE TEMP COMPONENT c(OUT n INT64 DEFAULT 0) BEGIN FROM t; END",
+        "CREATE COMPONENT c(OUT n INT64 DEFAULT 0) BEGIN FROM t; END",
         "a target takes no DEFAULT",
         "DEFAULT 0",
     ),
     (
-        "CREATE TEMP COMPONENT c(INOUT n INT64 NOT AGGREGATE) BEGIN FROM t; END",
+        "CREATE COMPONENT c(INOUT n INT64 NOT AGGREGATE) BEGIN FROM t; END",
         "NOT AGGREGATE belongs to a parameter that a call gives a value, not to a target",
         "NOT AGGREGATE",
     ),
     (
-        "CREATE TEMP COMPONENT c(OUT b SELECTION) BEGIN FROM t; END",
+        "CREATE COMPONENT c(OUT b SELECTION) BEGIN FROM t; END",
         "a selection target is INOUT",
         "OUT b SELECTION",
     ),
     (
-        "CREATE TEMP COMPONENT c(t TABLE<a INT64>) BEGIN FROM t; END",
+        "CREATE COMPONENT c(t TABLE<a INT64>) BEGIN FROM t; END",
         "a table parameter belongs to a TABLE FUNCTION",
         "TABLE<a INT64>",
     ),
     (
-        "CREATE TEMP FUNCTION f(OUT n INT64) AS (1)",
+        "CREATE FUNCTION f(OUT n INT64) AS (1)",
         "a mode belongs to a parameter of a component",
         "OUT",
     ),
@@ -1204,37 +1206,37 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "DECLARE x INT64",
     ),
     (
-        "CREATE TEMP FUNCTION f(t TABLE<a INT64>) AS (1)",
+        "CREATE FUNCTION f(t TABLE<a INT64>) AS (1)",
         "belongs to a TABLE FUNCTION",
         "TABLE<a INT64>",
     ),
     (
-        "CREATE TEMP FUNCTION f(x INT64 NOT AGGREGATE) AS (x)",
+        "CREATE FUNCTION f(x INT64 NOT AGGREGATE) AS (x)",
         "belongs to a parameter of an AGGREGATE FUNCTION or of a window function",
         "NOT AGGREGATE",
     ),
     (
-        "CREATE TEMP TABLE FUNCTION f(x INT64 NOT AGGREGATE) AS (FROM t)",
+        "CREATE TABLE FUNCTION f(x INT64 NOT AGGREGATE) AS (FROM t)",
         "belongs to a parameter of an AGGREGATE FUNCTION or of a window function",
         "NOT AGGREGATE",
     ),
     (
-        "CREATE TEMP FUNCTION f(x INT64 DEFAULT 1, y INT64) AS (x + y)",
+        "CREATE FUNCTION f(x INT64 DEFAULT 1, y INT64) AS (x + y)",
         "Function parameter with a default value cannot be followed by non-default parameters",
         "y INT64",
     ),
     (
-        "CREATE TEMP TABLE FUNCTION f(t ANY TABLE DEFAULT 1) AS (FROM t)",
+        "CREATE TABLE FUNCTION f(t ANY TABLE DEFAULT 1) AS (FROM t)",
         "a table parameter takes no DEFAULT",
         "DEFAULT",
     ),
     (
-        "CREATE TEMP AGGREGATE FUNCTION f(x INT64) OVER w AS (SUM(x))",
+        "CREATE AGGREGATE FUNCTION f(x INT64) OVER w AS (SUM(x))",
         "an AGGREGATE FUNCTION takes no OVER",
         "OVER w",
     ),
     (
-        "CREATE TEMP TABLE FUNCTION f(x INT64) OVER w AS (FROM t)",
+        "CREATE TABLE FUNCTION f(x INT64) OVER w AS (FROM t)",
         "a TABLE FUNCTION takes no OVER",
         "OVER w",
     ),
@@ -1249,7 +1251,7 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "PUBLIC",
     ),
     (
-        "CREATE TEMP CONSTANT c = 1",
+        "CREATE CONSTANT c = 1",
         "a CONSTANT belongs to a module",
         "CONSTANT",
     ),
@@ -1270,12 +1272,12 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "STRICT",
     ),
     (
-        "IMPORT MODULE m; DECLARE x INT64",
+        "FROM one_row; DECLARE x INT64",
         "a DECLARE comes before",
         "DECLARE x INT64",
     ),
     (
-        "CREATE OR REPLACE TEMP FUNCTION IF NOT EXISTS f() AS (1)",
+        "CREATE OR REPLACE FUNCTION IF NOT EXISTS f() AS (1)",
         "don't go together",
         "IF NOT EXISTS",
     ),
@@ -1312,35 +1314,16 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "LEFT",
     ),
     (
-        "CREATE TEMP TABLE t OPTIONS (a = 1)",
+        "CREATE TABLE t OPTIONS (a = 1)",
         "takes columns, AS and a query, or both",
         "OPTIONS (a = 1)",
     ),
-    // The statements of data scripts, and a table that the charts read.
+    ("CREATE SCHEMA s", "a SCHEMA belongs to a module", "SCHEMA"),
+    ("CREATE TEMP TABLE t AS FROM u", "without TEMP", "TEMP"),
     (
-        "CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv'])",
-        "a chart script shares no table, so an EXTERNAL TABLE in it is TEMP",
-        "EXTERNAL TABLE",
-    ),
-    (
-        "CREATE OR REPLACE TEMP VIEW v AS FROM t",
-        "a VIEW belongs to a data script",
-        "VIEW",
-    ),
-    (
-        "CREATE SCHEMA s",
-        "a SCHEMA belongs to a data script",
-        "SCHEMA",
-    ),
-    (
-        "LOAD DATA INTO t FROM FILES (format = 'CSV', uris = ['t.csv'])",
-        "a chart script shares no table, so its LOAD DATA loads a TEMP TABLE",
-        "t",
-    ),
-    (
-        "CREATE TABLE t AS FROM u",
-        "a chart script shares no table, so its tables are TEMP",
-        "TABLE",
+        "CREATE OR REPLACE VIEW v AS FROM t",
+        "A script creates a view with CREATE VIEW",
+        "CREATE OR REPLACE VIEW v AS FROM t",
     ),
     // As in GoogleSQL, a recursive set operation is a UNION.
     (
@@ -1365,64 +1348,13 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
     ),
     (
         "ALTER TABLE t ALTER COLUMN x SET OPTIONS (description = 'x')",
-        "ALTER TABLE belongs to a data script",
+        "ALTER TABLE belongs to a module",
         "ALTER TABLE",
     ),
     (
         "ALTER VIEW v ALTER COLUMN x SET OPTIONS (description = 'x')",
-        "ALTER VIEW belongs to a data script",
+        "ALTER VIEW belongs to a module",
         "ALTER VIEW",
-    ),
-];
-
-/// Data scripts that the validation pass rejects, as [`VALIDATED`]: the statements of scripts,
-/// and the rules of a data script's statements.
-pub const VALIDATED_DATA: &[(&str, &str, &str)] = &[
-    (
-        "CREATE TEMP COMPONENT c() BEGIN FROM t; END",
-        "a data script draws no chart, so it defines no component",
-        "COMPONENT",
-    ),
-    (
-        "FROM t |> WHERE x > 1",
-        "a data script runs no queries",
-        "FROM t |> WHERE x > 1",
-    ),
-    (
-        "DECLARE x INT64",
-        "a data script declares no variables",
-        "DECLARE",
-    ),
-    ("SET x = 1", "a data script sets no variables", "SET"),
-    (
-        "CREATE TABLE t (a INT64)",
-        "a table of a data script takes AS and a query",
-        "",
-    ),
-    (
-        "CREATE TEMP TABLE t OPTIONS (description = 'x')",
-        "a table of a data script takes AS and a query",
-        "OPTIONS (description = 'x')",
-    ),
-    (
-        "CREATE AGGREGATE FUNCTION f(x INT64) AS (SUM(x))",
-        "a data script shares no function, so its functions are TEMP",
-        "AGGREGATE FUNCTION",
-    ),
-    (
-        "CREATE PUBLIC VIEW v AS FROM t",
-        "belong to the CREATE statements of a module",
-        "PUBLIC",
-    ),
-    (
-        "CREATE OR REPLACE EXTERNAL TABLE IF NOT EXISTS t OPTIONS ()",
-        "don't go together",
-        "IF NOT EXISTS",
-    ),
-    (
-        "CREATE TEMP CONSTANT c = 1",
-        "a CONSTANT belongs to a module",
-        "CONSTANT",
     ),
 ];
 
@@ -1449,8 +1381,8 @@ pub const VALIDATED_MODULES: &[(&str, &str, &str)] = &[
         "OR REPLACE",
     ),
     (
-        "MODULE m; CREATE PUBLIC TABLE t AS FROM u",
-        "not tables",
+        "MODULE m; CREATE TABLE t AS FROM u",
+        "is PUBLIC or PRIVATE",
         "TABLE",
     ),
     (
@@ -1464,13 +1396,13 @@ pub const VALIDATED_MODULES: &[(&str, &str, &str)] = &[
         "a.f",
     ),
     (
-        "MODULE m; CREATE PUBLIC VIEW v AS FROM t",
-        "a VIEW belongs to a data script",
+        "MODULE m; CREATE VIEW v AS FROM t",
+        "is PUBLIC or PRIVATE",
         "VIEW",
     ),
     (
         "MODULE m; LOAD DATA OVERWRITE t FROM FILES (format = 'CSV')",
-        "LOAD DATA belongs to a data script",
+        "LOAD DATA belongs to a script",
         "LOAD DATA",
     ),
 ];

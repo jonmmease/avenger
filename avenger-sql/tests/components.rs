@@ -9,7 +9,7 @@ use avenger_sql::analysis::StatementPlan;
 use datafusion::arrow::util::pretty::pretty_format_batches;
 
 /// A button that counts its clicks into its target, and shows the count.
-const CLICK_COUNTER: &str = "CREATE TEMP COMPONENT click_counter(
+const CLICK_COUNTER: &str = "CREATE COMPONENT click_counter(
     OUT n_clicks INT64,
     color STRING DEFAULT 'steelblue' NOT AGGREGATE,
 )
@@ -181,42 +181,42 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "0",
         ),
         (
-            "DECLARE shown BOOL;\nCREATE TEMP COMPONENT toggle(INOUT state BOOL) BEGIN FROM one_row |> AGGREGATE mark_text(text => CAST(state AS STRING)) AS chart; END;\nFROM one_row |> SELECT toggle() AS chart".to_string(),
+            "DECLARE shown BOOL;\nCREATE COMPONENT toggle(INOUT state BOOL) BEGIN FROM one_row |> AGGREGATE mark_text(text => CAST(state AS STRING)) AS chart; END;\nFROM one_row |> SELECT toggle() AS chart".to_string(),
             "Component toggle reads and writes its target `state`, so the call gives a variable of it, as `&state`",
             "toggle()",
         ),
         (
-            "DECLARE shown INT64 DEFAULT 1;\nCREATE TEMP COMPONENT peek() BEGIN FROM one_row |> AGGREGATE mark_text(text => CAST(shown AS STRING)) AS chart; END;\nFROM one_row |> SELECT peek() AS chart".to_string(),
+            "DECLARE shown INT64 DEFAULT 1;\nCREATE COMPONENT peek() BEGIN FROM one_row |> AGGREGATE mark_text(text => CAST(shown AS STRING)) AS chart; END;\nFROM one_row |> SELECT peek() AS chart".to_string(),
             "In peek: Unrecognized name: shown",
             "peek()",
         ),
         (
-            "FROM one_row |> SELECT later() AS chart;\nCREATE TEMP COMPONENT later() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "Component later is created below this call, or its definition has an error: a call follows the CREATE TEMP COMPONENT (or CREATE TEMP TOOL) of its definition",
+            "FROM one_row |> SELECT later() AS chart;\nCREATE COMPONENT later() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "Component later is created below this call, or its definition has an error: a call follows the CREATE COMPONENT (or CREATE TOOL) of its definition",
             "later()",
         ),
         (
-            "CREATE TEMP COMPONENT picked(brush SELECTION) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "CREATE COMPONENT picked(brush SELECTION) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
             "a selection target is INOUT, since the caller's selection holds its clauses",
             "brush SELECTION",
         ),
         (
-            "DECLARE n INT64;\nCREATE TEMP COMPONENT picked(INOUT brush SELECTION) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT picked(&n) AS chart".to_string(),
+            "DECLARE n INT64;\nCREATE COMPONENT picked(INOUT brush SELECTION) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT picked(&n) AS chart".to_string(),
             "the target `brush` of component picked is a selection, as `&name` after `DECLARE name SELECTION`",
             "n",
         ),
         (
-            "CREATE TEMP COMPONENT picked() BEGIN DECLARE own SELECTION; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT picked() AS chart".to_string(),
+            "CREATE COMPONENT picked() BEGIN DECLARE own SELECTION; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT picked() AS chart".to_string(),
             "In picked: a component's body declares no SELECTION: its tools and widgets write a selection of the caller, through a target",
             "picked()",
         ),
         (
-            "CREATE TEMP FUNCTION f(brush SELECTION) AS (1)".to_string(),
+            "CREATE FUNCTION f(brush SELECTION) AS (1)".to_string(),
             "`SELECTION` is not a type of avenger-sql",
             "SELECTION",
         ),
         (
-            "CREATE TEMP COMPONENT words() BEGIN FROM one_row |> SELECT 'x' AS label; END;\nFROM one_row |> SELECT words() AS chart".to_string(),
+            "CREATE COMPONENT words() BEGIN FROM one_row |> SELECT 'x' AS label; END;\nFROM one_row |> SELECT words() AS chart".to_string(),
             "The view of component words gives one column of a chart, its last query's",
             "words()",
         ),
@@ -256,27 +256,27 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "dots",
         ),
         (
-            "CREATE TEMP COMPONENT tabled() BEGIN CREATE TEMP TABLE t OPTIONS (every = INTERVAL 1 SECOND) AS (FROM UNNEST([1]) AS x); FROM t |> AGGREGATE mark_bar(x => x, y => x) AS chart; END".to_string(),
+            "CREATE COMPONENT tabled() BEGIN CREATE TABLE t OPTIONS (every = INTERVAL 1 SECOND) AS (FROM UNNEST([1]) AS x); FROM t |> AGGREGATE mark_bar(x => x, y => x) AS chart; END".to_string(),
             "avenger-sql takes no temporary table with a schedule in the body of a component yet",
-            "CREATE TEMP TABLE t OPTIONS (every = INTERVAL 1 SECOND) AS (FROM UNNEST([1]) AS x)",
+            "CREATE TABLE t OPTIONS (every = INTERVAL 1 SECOND) AS (FROM UNNEST([1]) AS x)",
         ),
         (
-            "CREATE TEMP COMPONENT c() OPTIONS (placement = 'guide') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "CREATE COMPONENT c() OPTIONS (placement = 'guide') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
             "a component takes no `placement` option",
             "placement = 'guide'",
         ),
         (
-            "CREATE TEMP COMPONENT c() OPTIONS (placement = 'plot') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "CREATE COMPONENT c() OPTIONS (placement = 'plot') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
             "a component takes no `placement` option",
             "placement = 'plot'",
         ),
         (
-            "CREATE TEMP TOOL t() OPTIONS (orient = 'top') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "CREATE TOOL t() OPTIONS (orient = 'top') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
             "a tool draws over the plot, so it takes no `orient`",
             "orient = 'top'",
         ),
         (
-            "CREATE TEMP TOOL t() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT t() AS chart".to_string(),
+            "CREATE TOOL t() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT t() AS chart".to_string(),
             "Tool t draws over a plot, so a call goes in `tools => [...]` of a mark or a `layer`",
             "t()",
         ),
@@ -291,9 +291,9 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "click_counter(&clicks)",
         ),
         (
-            "CREATE TEMP COMPONENT doubled() BEGIN CREATE TEMP FUNCTION twice(v INT64) AS (v * 2); FROM one_row |> AGGREGATE mark_text(text => CAST(twice(2) AS STRING)) AS chart; END".to_string(),
+            "CREATE COMPONENT doubled() BEGIN CREATE FUNCTION twice(v INT64) AS (v * 2); FROM one_row |> AGGREGATE mark_text(text => CAST(twice(2) AS STRING)) AS chart; END".to_string(),
             "avenger-sql takes no temporary function in the body of a component yet",
-            "CREATE TEMP FUNCTION twice(v INT64) AS (v * 2)",
+            "CREATE FUNCTION twice(v INT64) AS (v * 2)",
         ),
         (
             format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&clicks, color => 'red', id => 'one') AS chart;\nFROM one_row |> SELECT click_counter(&clicks, color => 'blue', id => 'one') AS chart"),
@@ -301,7 +301,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "click_counter(&clicks, color => 'blue', id => 'one')",
         ),
         (
-            "CREATE TEMP TOOL t() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> AGGREGATE mark_text(text => 'a', tools => [t()], tools => [navigate()]) AS chart".to_string(),
+            "CREATE TOOL t() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> AGGREGATE mark_text(text => 'a', tools => [t()], tools => [navigate()]) AS chart".to_string(),
             "Duplicate named argument: tools",
             "tools => [navigate()]",
         ),
@@ -413,7 +413,7 @@ async fn calls_of_one_id_show_one_instance() {
 fn a_widget_of_a_view_writes_the_target_of_its_instance() {
     let text = "DECLARE bins INT64 DEFAULT 20;
 IMPORT MODULE avenger.controls.*;
-CREATE TEMP COMPONENT bins_slider(INOUT n INT64) BEGIN
+CREATE COMPONENT bins_slider(INOUT n INT64) BEGIN
     FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5) AS chart;
 END;
 FROM one_row |> SELECT bins_slider(&bins) AS chart";
@@ -430,10 +430,10 @@ FROM one_row |> SELECT bins_slider(&bins) AS chart";
     // A widget of the view of a part of an instance writes the target of the instance.
     let text = "DECLARE bins INT64 DEFAULT 20;
 IMPORT MODULE avenger.controls.*;
-CREATE TEMP COMPONENT bins_slider(INOUT n INT64) BEGIN
+CREATE COMPONENT bins_slider(INOUT n INT64) BEGIN
     FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5) AS chart;
 END;
-CREATE TEMP COMPONENT panel(INOUT n INT64) BEGIN
+CREATE COMPONENT panel(INOUT n INT64) BEGIN
     FROM one_row |> SELECT bins_slider(&n, id => 'a') AS chart;
 END;
 FROM one_row |> SELECT panel(&bins) AS chart";
@@ -446,7 +446,7 @@ FROM one_row |> SELECT panel(&bins) AS chart";
 }
 
 /// A component whose body reads the key of the latest click on the marks of its view.
-const PICKER: &str = "CREATE TEMP COMPONENT picker(OUT picked STRING) BEGIN
+const PICKER: &str = "CREATE COMPONENT picker(OUT picked STRING) BEGIN
     SET picked = (
         FROM avenger.events
         |> WHERE type = 'click' AND mark_id = 'dots'
@@ -479,7 +479,7 @@ async fn a_body_reads_the_fields_of_the_marks_of_its_view_by_their_own_ids() {
 async fn a_body_reads_the_values_of_the_rows_of_its_variables_by_their_own_names() {
     let text = "DECLARE a INT64;
 DECLARE b INT64;
-CREATE TEMP COMPONENT timer(OUT last INT64) BEGIN
+CREATE COMPONENT timer(OUT last INT64) BEGIN
     DECLARE t INT64 DEFAULT 0;
     SET t = t + 1 OPTIONS (every = 1000, events = TRUE);
     SET last = (
@@ -511,7 +511,7 @@ async fn the_widgets_of_two_instances_have_ids_of_their_own() {
     let text = "DECLARE x INT64 DEFAULT 20;
 DECLARE y INT64 DEFAULT 20;
 IMPORT MODULE avenger.controls.*;
-CREATE TEMP COMPONENT bins_slider(INOUT n INT64) BEGIN
+CREATE COMPONENT bins_slider(INOUT n INT64) BEGIN
     FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5, id => 'knob') AS chart;
 END;
 FROM one_row |> SELECT vconcat(bins_slider(&x, id => 'one'), bins_slider(&y, id => 'two')) AS chart";
@@ -534,7 +534,7 @@ FROM one_row |> SELECT vconcat(bins_slider(&x, id => 'one'), bins_slider(&y, id 
 
 /// A strip of the values of a column of the rows of the call, whose clicks count into its
 /// target, and which shows the count.
-const STRIP: &str = "CREATE TEMP COMPONENT strip(
+const STRIP: &str = "CREATE COMPONENT strip(
     OUT n_clicks INT64,
     v FLOAT64,
     color STRING DEFAULT 'steelblue' NOT AGGREGATE,
@@ -601,27 +601,27 @@ fn the_errors_of_the_row_parameters_of_components() {
             "species",
         ),
         (
-            "CREATE TEMP COMPONENT c(v FLOAT64) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "CREATE COMPONENT c(v FLOAT64) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
             "Component c takes the row parameter `v`, so its view reads the rows of the call, as `FROM GROUP ROWS`",
             "FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart",
         ),
         (
-            "CREATE TEMP COMPONENT c() BEGIN FROM GROUP ROWS |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "CREATE COMPONENT c() BEGIN FROM GROUP ROWS |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
             "Component c takes no row parameter, so its view has no rows of the call to read",
             "GROUP ROWS",
         ),
         (
-            "CREATE TEMP COMPONENT c(v FLOAT64 DEFAULT 1) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END".to_string(),
+            "CREATE COMPONENT c(v FLOAT64 DEFAULT 1) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END".to_string(),
             "`v` is a row parameter of the component, a column of the rows of the call, so it takes no DEFAULT",
             "1",
         ),
         (
-            "DECLARE a FLOAT64;\nCREATE TEMP COMPONENT c(OUT m FLOAT64, v FLOAT64) BEGIN SET m = (FROM one_row |> SELECT v); FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END;\nFROM penguins |> AGGREGATE c(&a, body_mass_g) AS chart".to_string(),
+            "DECLARE a FLOAT64;\nCREATE COMPONENT c(OUT m FLOAT64, v FLOAT64) BEGIN SET m = (FROM one_row |> SELECT v); FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END;\nFROM penguins |> AGGREGATE c(&a, body_mass_g) AS chart".to_string(),
             "In c: `v` is a row parameter of component c, a column of the rows of the call, which only the view reads, through GROUP ROWS",
             "c(&a, body_mass_g)",
         ),
         (
-            "CREATE TEMP COMPONENT c(v FLOAT64) BEGIN DECLARE x INT64 DEFAULT (FROM GROUP ROWS |> AGGREGATE COUNT(*)); FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END".to_string(),
+            "CREATE COMPONENT c(v FLOAT64) BEGIN DECLARE x INT64 DEFAULT (FROM GROUP ROWS |> AGGREGATE COUNT(*)); FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END".to_string(),
             "only the view of component c, the last query of its body, reads GROUP ROWS",
             "GROUP ROWS",
         ),
@@ -638,7 +638,7 @@ fn the_errors_of_the_row_parameters_of_components() {
 #[tokio::test]
 async fn a_body_reads_the_keys_of_a_mark_of_a_view_over_the_rows_of_its_call() {
     let text = "DECLARE a STRING;
-CREATE TEMP COMPONENT picker(OUT picked STRING, k STRING) BEGIN
+CREATE COMPONENT picker(OUT picked STRING, k STRING) BEGIN
     SET picked = (
         FROM avenger.events
         |> WHERE type = 'click' AND mark_id = 'dots'
@@ -666,8 +666,8 @@ FROM penguins |> AGGREGATE picker(&a, species, id => 'one') AS chart";
 
 #[tokio::test]
 async fn the_tables_of_a_body_belong_to_its_instance() {
-    let tagged = "CREATE TEMP COMPONENT tagged(tag STRING NOT AGGREGATE) BEGIN
-    CREATE TEMP TABLE words AS (FROM UNNEST([tag, CONCAT(tag, '!')]) AS word);
+    let tagged = "CREATE COMPONENT tagged(tag STRING NOT AGGREGATE) BEGIN
+    CREATE TABLE words AS (FROM UNNEST([tag, CONCAT(tag, '!')]) AS word);
     FROM words |> AGGREGATE mark_text(x => word, text => word, id => 'words') AS chart;
 END;";
     let text = format!(
@@ -696,7 +696,7 @@ END;";
 }
 
 /// A rule at a value of the call, over the plot of its host, whose clicks count into its target.
-const MARKER: &str = "CREATE TEMP TOOL marker(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
+const MARKER: &str = "CREATE TOOL marker(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
 BEGIN
     SET n_clicks = (
         FROM avenger.events
@@ -803,7 +803,7 @@ async fn a_plot_tool_draws_on_the_scales_of_its_host_and_fits_none_of_them() {
 #[tokio::test]
 async fn component_in_controls_draws_as_guide_and_allows_axis_false() {
     let text = "DECLARE n INT64;
-CREATE TEMP COMPONENT pill(OUT clicks INT64)
+CREATE COMPONENT pill(OUT clicks INT64)
 OPTIONS (orient = 'top')
 BEGIN
     SET clicks = (
@@ -832,9 +832,9 @@ fn component_body_private_table_and_script_out_default_isolation() {
     // 1) A body's private temp table name is kept separate from `Bindings::names` so it never
     //    collides with a body variable or leaks into `avenger.events.variable`.
     let table_and_var = "DECLARE out_v INT64;
-CREATE TEMP COMPONENT c(OUT res INT64) BEGIN
+CREATE COMPONENT c(OUT res INT64) BEGIN
     DECLARE scratch INT64 DEFAULT 5;
-    CREATE TEMP TABLE scratch AS (FROM UNNEST([10, 20]) AS n);
+    CREATE TABLE scratch AS (FROM UNNEST([10, 20]) AS n);
     SET res = (FROM scratch |> AGGREGATE SUM(n)) + scratch;
     FROM one_row |> AGGREGATE mark_text(text => CAST(res AS STRING)) AS chart;
 END;
@@ -849,11 +849,11 @@ FROM one_row |> SELECT c(&out_v) AS chart";
     // 2) An OUT script variable with the same name as a private variable with a DEFAULT inside
     //    an earlier component instance's body is not rejected as having a script-level DEFAULT.
     let same_name = "DECLARE v INT64;
-CREATE TEMP COMPONENT first_c() BEGIN
+CREATE COMPONENT first_c() BEGIN
     DECLARE v INT64 DEFAULT 1;
     FROM one_row |> AGGREGATE mark_text(text => CAST(v AS STRING)) AS chart;
 END;
-CREATE TEMP COMPONENT second_c(OUT out_v INT64) BEGIN
+CREATE COMPONENT second_c(OUT out_v INT64) BEGIN
     SET out_v = 2;
     FROM one_row |> AGGREGATE mark_text(text => CAST(out_v AS STRING)) AS chart;
 END;
@@ -870,7 +870,7 @@ FROM one_row |> SELECT vconcat(first_c(), second_c(&v)) AS chart";
 fn self_filter_warning_stays_in_pipeline_and_handles_quoted_target() {
     // Backtick-quoted target triggers warning in the same pipeline.
     let warned = "DECLARE `cut` FLOAT64 DEFAULT 0;
-CREATE TEMP COMPONENT range_ctl(val FLOAT64, INOUT bound FLOAT64) BEGIN
+CREATE COMPONENT range_ctl(val FLOAT64, INOUT bound FLOAT64) BEGIN
     FROM GROUP ROWS |> AGGREGATE mark_bar(x => val, y => COUNT(*)) AS chart;
 END;
 FROM penguins
@@ -887,7 +887,7 @@ FROM penguins
     // A WHERE in an earlier UNION ALL branch does not falsely warn on a component call in another
     // branch.
     let unioned = "DECLARE cut FLOAT64 DEFAULT 0;
-CREATE TEMP COMPONENT range_ctl(val FLOAT64, INOUT bound FLOAT64) BEGIN
+CREATE COMPONENT range_ctl(val FLOAT64, INOUT bound FLOAT64) BEGIN
     FROM GROUP ROWS |> AGGREGATE mark_bar(x => val, y => COUNT(*)) AS chart;
 END;
 FROM penguins
@@ -947,7 +947,7 @@ fn lift_preserves_sql_tools_on_lifted_marks() {
 }
 
 /// A histogram whose brush writes the selection of its caller through the column of its call.
-const BRUSH_HISTOGRAM: &str = "CREATE TEMP COMPONENT brush_histogram(
+const BRUSH_HISTOGRAM: &str = "CREATE COMPONENT brush_histogram(
     INOUT sel SELECTION,
     v FLOAT64,
     maxbins INT64 DEFAULT 20 NOT AGGREGATE,
@@ -1076,7 +1076,7 @@ async fn anonymous_marks_and_column_options_and_widgets_in_components_propagate_
     //    their own selection field instead of deduplicating against the first instance.
     let anon = "DECLARE f SELECTION;
 IMPORT MODULE avenger.tools.*;
-CREATE TEMP COMPONENT anon_hist(INOUT sel SELECTION, v FLOAT64) BEGIN
+CREATE COMPONENT anon_hist(INOUT sel SELECTION, v FLOAT64) BEGIN
     FROM GROUP ROWS
     |> AGGREGATE mark_bar(
         x => bin(v), y => COUNT(*),
@@ -1105,11 +1105,11 @@ FROM penguins |> WHERE selected(f, exclude => 'mass') |> AGGREGATE COUNT(*) AS n
     // 2) A column with OPTIONS (...) passed to a component retains its `selection_field`.
     let with_opts = "DECLARE f SELECTION;
 IMPORT MODULE avenger.tools.*;
-CREATE TEMP TABLE p (body_mass_g FLOAT64 OPTIONS (title = 'Mass (g)')) AS (
+CREATE TABLE p (body_mass_g FLOAT64 OPTIONS (title = 'Mass (g)')) AS (
     FROM penguins
     |> SELECT body_mass_g
 );
-CREATE TEMP COMPONENT hist(INOUT sel SELECTION, v FLOAT64) BEGIN
+CREATE COMPONENT hist(INOUT sel SELECTION, v FLOAT64) BEGIN
     FROM GROUP ROWS
     |> AGGREGATE mark_bar(
         x => bin(v), y => COUNT(*),
@@ -1132,7 +1132,7 @@ FROM p |> WHERE f |> AGGREGATE COUNT(*) AS n";
     // 3) A widget over a row parameter inside a component propagates `selection_field`.
     let with_widget = "DECLARE f SELECTION;
 IMPORT MODULE avenger.controls.*;
-CREATE TEMP COMPONENT range_ctl(INOUT sel SELECTION, v FLOAT64) BEGIN
+CREATE COMPONENT range_ctl(INOUT sel SELECTION, v FLOAT64) BEGIN
     FROM GROUP ROWS |> AGGREGATE range_slider(&sel, v) AS chart;
 END;
 FROM penguins |> AGGREGATE range_ctl(&f, body_mass_g, id => 'm') AS controls;
@@ -1152,7 +1152,7 @@ FROM penguins |> WHERE f |> AGGREGATE COUNT(*) AS n";
     //    write that poisons the script's reads of that selection.
     let invalid_outer = "DECLARE outer_sel SELECTION;
 IMPORT MODULE avenger.tools.*;
-CREATE TEMP COMPONENT bad(v FLOAT64) BEGIN
+CREATE COMPONENT bad(v FLOAT64) BEGIN
     FROM GROUP ROWS
     |> AGGREGATE mark_bar(
         x => bin(v), y => COUNT(*),
@@ -1170,7 +1170,7 @@ FROM one_row |> WHERE outer_sel |> AGGREGATE COUNT(*) AS n";
 }
 
 /// A component that picks a value of the rows of its call into its target, whatever the type.
-const ANY_PICKER: &str = "CREATE TEMP COMPONENT picker(OUT picked ANY TYPE, k ANY TYPE) BEGIN
+const ANY_PICKER: &str = "CREATE COMPONENT picker(OUT picked ANY TYPE, k ANY TYPE) BEGIN
     SET picked = (
         FROM avenger.events
         |> WHERE type = 'click' AND mark_id = 'dots'
@@ -1199,7 +1199,7 @@ async fn a_parameter_of_any_type_takes_the_type_of_the_argument_or_the_target_of
     // A SET of a target of ANY TYPE coerces its value to the type of the caller's variable, as a
     // SET of the script does.
     let widened = "DECLARE f FLOAT64;
-CREATE TEMP COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
+CREATE COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
 FROM one_row |> SELECT setter(&f) AS chart";
     let analysis = pass::analysis(widened);
     assert!(
@@ -1210,7 +1210,7 @@ FROM one_row |> SELECT setter(&f) AS chart";
     // INOUT ANY TYPE reads and writes caller variables of different types across instances.
     let inout = "DECLARE n INT64 DEFAULT 1;
 DECLARE s STRING DEFAULT 'hi';
-CREATE TEMP COMPONENT echo(INOUT v ANY TYPE) BEGIN
+CREATE COMPONENT echo(INOUT v ANY TYPE) BEGIN
     SET v = v;
     FROM UNNEST([CAST(v AS STRING)]) AS word |> AGGREGATE mark_text(x => word, text => word, id => 'label') AS chart;
 END;
@@ -1226,7 +1226,7 @@ FROM one_row |> SELECT vconcat(echo(&n, id => 'num'), echo(&s, id => 'str')) AS 
         assert!(texts.contains(value), "{value}: {texts}");
     }
     // A NOT AGGREGATE parameter of ANY TYPE keeps the type of its argument, or of its DEFAULT.
-    let shown = "CREATE TEMP COMPONENT shown(t ANY TYPE DEFAULT 1 NOT AGGREGATE) BEGIN
+    let shown = "CREATE COMPONENT shown(t ANY TYPE DEFAULT 1 NOT AGGREGATE) BEGIN
     FROM UNNEST([CAST(t AS STRING)]) AS word |> AGGREGATE mark_text(x => word, text => word, id => 'label') AS chart;
 END;
 FROM one_row |> SELECT vconcat(shown(id => 'a'), shown(2.5, id => 'b'), shown('x', id => 'c')) AS chart";
@@ -1239,7 +1239,7 @@ FROM one_row |> SELECT vconcat(shown(id => 'a'), shown(2.5, id => 'b'), shown('x
 #[test]
 fn a_set_of_a_target_that_does_not_coerce_names_the_variable_of_the_call() {
     let text = "DECLARE n INT64;
-CREATE TEMP COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2.5; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
+CREATE COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2.5; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
 FROM one_row |> SELECT setter(&n) AS chart";
     let analysis = pass::analysis(text);
     let helps: Vec<Option<&str>> = (analysis.diagnostics.iter())
@@ -1254,7 +1254,7 @@ FROM one_row |> SELECT setter(&n) AS chart";
     // Even if the caller's variable happens to be named `{id}.{param}`, `writes_caller` still
     // identifies it as a caller target via `component_targets`.
     let colliding = "DECLARE `one.v` INT64;
-CREATE TEMP COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2.5; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
+CREATE COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2.5; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
 FROM one_row |> SELECT setter(&`one.v`, id => 'one') AS chart";
     let analysis = pass::analysis(colliding);
     let helps: Vec<Option<&str>> = (analysis.diagnostics.iter())
@@ -1272,22 +1272,22 @@ FROM one_row |> SELECT setter(&`one.v`, id => 'one') AS chart";
 fn the_errors_of_the_parameters_of_any_type_stand_at_the_call_whose_types_give_them() {
     let cases: Vec<(String, &str, &str)> = vec![
         (
-            "DECLARE n INT64;\nCREATE TEMP COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2.5; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT setter(&n) AS chart".to_string(),
+            "DECLARE n INT64;\nCREATE COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2.5; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT setter(&n) AS chart".to_string(),
             "In setter: Expected type INT64; found FLOAT64",
             "setter(&n)",
         ),
         (
-            "CREATE TEMP COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT setter() AS chart".to_string(),
+            "CREATE COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT setter() AS chart".to_string(),
             "Component setter writes its target `v` of ANY TYPE, which takes the type of the caller's variable, so the call gives a variable of it, as `&v`",
             "setter()",
         ),
         (
-            "CREATE TEMP COMPONENT doubled(t ANY TYPE NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_text(text => CAST(t * 2 AS STRING)) AS chart; END;\nFROM one_row |> SELECT vconcat(doubled(2, id => 'a'), doubled('b', id => 'b')) AS chart".to_string(),
+            "CREATE COMPONENT doubled(t ANY TYPE NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_text(text => CAST(t * 2 AS STRING)) AS chart; END;\nFROM one_row |> SELECT vconcat(doubled(2, id => 'a'), doubled('b', id => 'b')) AS chart".to_string(),
             "In doubled: No matching signature for operator * for argument types: STRING, INT64",
             "doubled('b', id => 'b')",
         ),
         (
-            "CREATE TEMP COMPONENT strip(v ANY TYPE) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v * 2, y => value(0.5), id => 'dots') AS chart; END;\nFROM penguins |> AGGREGATE vconcat(strip(body_mass_g), strip(species)) AS chart".to_string(),
+            "CREATE COMPONENT strip(v ANY TYPE) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v * 2, y => value(0.5), id => 'dots') AS chart; END;\nFROM penguins |> AGGREGATE vconcat(strip(body_mass_g), strip(species)) AS chart".to_string(),
             "In strip: No matching signature for operator * for argument types: STRING, INT64",
             "strip(species)",
         ),
@@ -1371,12 +1371,12 @@ fn a_body_of_a_component_of_a_module_reads_the_names_of_its_module_and_none_of_t
         ),
         (
             module("FROM words |> AGGREGATE mark_text(text => word) AS chart;"),
-            "IMPORT MODULE probes;\nCREATE TEMP TABLE words AS (FROM UNNEST(['a']) AS word);\nFROM one_row |> SELECT probes.probe() AS chart",
+            "IMPORT MODULE probes;\nCREATE TABLE words AS (FROM UNNEST(['a']) AS word);\nFROM one_row |> SELECT probes.probe() AS chart",
             "In probe: Table not found: words",
         ),
         (
             module("FROM one_row |> AGGREGATE mark_text(text => shout('a')) AS chart;"),
-            "IMPORT MODULE probes;\nCREATE TEMP FUNCTION shout(s STRING) AS (UPPER(s));\nFROM one_row |> SELECT probes.probe() AS chart",
+            "IMPORT MODULE probes;\nCREATE FUNCTION shout(s STRING) AS (UPPER(s));\nFROM one_row |> SELECT probes.probe() AS chart",
             "In probe: Function not found: shout",
         ),
         (
@@ -1428,7 +1428,7 @@ async fn the_arguments_of_the_row_parameters_of_a_component_of_a_module_read_the
 ) {
     let catalog = pass::catalog().with_module(&["strips"], STRIPS);
     let text = "IMPORT MODULE strips;
-CREATE TEMP FUNCTION twice(x FLOAT64) AS (x * 2);
+CREATE FUNCTION twice(x FLOAT64) AS (x * 2);
 FROM penguins |> AGGREGATE strips.strip(twice(body_mass_g), id => 'mass') AS chart";
     let batches = pass::run_in(&pass::session(), &catalog, text)
         .await
@@ -1599,7 +1599,7 @@ CREATE PUBLIC COMPONENT f() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x
     );
 
     let non_colliding_script = "IMPORT MODULE widgets;
-CREATE TEMP FUNCTION counter() AS (1);
+CREATE FUNCTION counter() AS (1);
 FROM one_row |> SELECT widgets.counter() AS chart";
     let a4 = pass::analysis_in(&widgets_catalog(), non_colliding_script);
     assert!(
@@ -1611,7 +1611,7 @@ FROM one_row |> SELECT widgets.counter() AS chart";
 
 fn key_counter(options: &str) -> String {
     format!(
-        "CREATE TEMP COMPONENT key_counter(OUT presses INT64) {options}
+        "CREATE COMPONENT key_counter(OUT presses INT64) {options}
 BEGIN
   SET presses = (FROM avenger.events |> WHERE type = 'key_press' |> AGGREGATE COUNT(*));
   FROM one_row |> AGGREGATE mark_text(text => 'keys', id => 'label') AS chart;
@@ -1663,9 +1663,9 @@ fn a_body_reads_the_keys_only_of_a_component_that_takes_the_keyboard_focus() {
     // A non-focusable component whose body queries a non-event table with `type = 'focus'`
     // does not trigger the keyboard-event error.
     let non_event = "\
-CREATE TEMP COMPONENT filter_by_type()
+CREATE COMPONENT filter_by_type()
 BEGIN
-  CREATE TEMP TABLE items AS (FROM UNNEST(['focus', 'other']) AS type);
+  CREATE TABLE items AS (FROM UNNEST(['focus', 'other']) AS type);
   FROM items |> WHERE type = 'focus' |> AGGREGATE mark_text(text => type) AS chart;
 END;
 FROM one_row |> SELECT filter_by_type() AS chart";
@@ -1709,7 +1709,7 @@ async fn focus_and_blur_rows_expose_instance_mark_id_inside_component_body() {
     use avenger_chart::events::{types, Event};
     let text = "\
 DECLARE seen STRING;
-CREATE TEMP COMPONENT watcher(OUT last_focus_mark STRING)
+CREATE COMPONENT watcher(OUT last_focus_mark STRING)
 OPTIONS (focusable = TRUE)
 BEGIN
   SET last_focus_mark = (
@@ -1746,7 +1746,7 @@ FROM one_row |> SELECT watcher(&seen, id => 'my_watch') AS chart";
 }
 
 /// A knob that writes `k` into its target and shows it.
-const KNOB: &str = "CREATE TEMP COMPONENT knob(OUT v INT64, k INT64 NOT AGGREGATE)
+const KNOB: &str = "CREATE COMPONENT knob(OUT v INT64, k INT64 NOT AGGREGATE)
 BEGIN
     SET v = k;
     FROM one_row
@@ -1756,7 +1756,7 @@ END;";
 
 /// A panel whose view holds two knobs of `KNOB`, the first writing the panel's target and the
 /// second a variable of its own.
-const PANEL: &str = "CREATE TEMP COMPONENT panel(OUT total INT64)
+const PANEL: &str = "CREATE COMPONENT panel(OUT total INT64)
 BEGIN
     FROM one_row
     |> SELECT hconcat(knob(&total, 5, id => 'a'), knob(k => 7, id => 'b')) AS chart;
@@ -1764,7 +1764,7 @@ END;";
 
 fn label_component(name: &str) -> String {
     format!(
-        "CREATE TEMP COMPONENT {name}(s STRING NOT AGGREGATE) BEGIN \
+        "CREATE COMPONENT {name}(s STRING NOT AGGREGATE) BEGIN \
          FROM one_row |> AGGREGATE mark_text(text => s, id => 'label') AS chart; END;"
     )
 }
@@ -1819,35 +1819,35 @@ async fn the_calls_of_the_view_of_a_component_are_private_parts_of_its_instance(
 
 #[test]
 fn the_errors_of_the_calls_of_components_in_the_view_of_a_component() {
-    let knob = "CREATE TEMP COMPONENT knob(k INT64 NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_text(text => CAST(k AS STRING), id => 'thumb') AS chart; END;";
+    let knob = "CREATE COMPONENT knob(k INT64 NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_text(text => CAST(k AS STRING), id => 'thumb') AS chart; END;";
     let cases: Vec<(String, &str, &str)> = vec![
         (
-            "CREATE TEMP COMPONENT loop_c() BEGIN FROM one_row |> SELECT loop_c(id => 'i') AS chart; END".to_string(),
+            "CREATE COMPONENT loop_c() BEGIN FROM one_row |> SELECT loop_c(id => 'i') AS chart; END".to_string(),
             "Component loop_c calls itself, as loop_c calls loop_c",
             "loop_c(id => 'i')",
         ),
         (
-            "CREATE TEMP COMPONENT a_c() BEGIN FROM one_row |> SELECT b_c() AS chart; END;\nCREATE TEMP COMPONENT b_c() BEGIN FROM one_row |> SELECT a_c() AS chart; END".to_string(),
+            "CREATE COMPONENT a_c() BEGIN FROM one_row |> SELECT b_c() AS chart; END;\nCREATE COMPONENT b_c() BEGIN FROM one_row |> SELECT a_c() AS chart; END".to_string(),
             "Component b_c calls itself, as b_c calls a_c calls b_c",
             "a_c()",
         ),
         (
-            format!("{knob}\nCREATE TEMP COMPONENT c() BEGIN CREATE TEMP TABLE t AS (FROM one_row |> SELECT knob(1) AS chart); FROM t |> SELECT chart; END"),
+            format!("{knob}\nCREATE COMPONENT c() BEGIN CREATE TABLE t AS (FROM one_row |> SELECT knob(1) AS chart); FROM t |> SELECT chart; END"),
             "the view of component c, the last query of its body, calls components, and its other statements call none",
             "knob(1)",
         ),
         (
-            format!("{knob}\nCREATE TEMP COMPONENT c() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x', id => 'a', controls => [knob(1, id => 'a')]) AS chart; END;\nFROM one_row |> SELECT c(id => 'one') AS chart"),
+            format!("{knob}\nCREATE COMPONENT c() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x', id => 'a', controls => [knob(1, id => 'a')]) AS chart; END;\nFROM one_row |> SELECT c(id => 'one') AS chart"),
             "In c: the id `a` names a mark of the view of component c and this instance of component knob, which its events would not tell apart",
             "c(id => 'one')",
         ),
         (
-            "CREATE TEMP COMPONENT keys() OPTIONS (focusable = TRUE) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'k') AS chart; END;\nCREATE TEMP COMPONENT c() BEGIN FROM one_row |> SELECT keys() AS chart; END;\nFROM one_row |> SELECT c(id => 'one') AS chart".to_string(),
+            "CREATE COMPONENT keys() OPTIONS (focusable = TRUE) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'k') AS chart; END;\nCREATE COMPONENT c() BEGIN FROM one_row |> SELECT keys() AS chart; END;\nFROM one_row |> SELECT c(id => 'one') AS chart".to_string(),
             "In c: Component keys takes the keyboard focus, and reads the keys while component c has it, which takes no focus",
             "c(id => 'one')",
         ),
         (
-            format!("{knob}\nCREATE TEMP COMPONENT c() BEGIN FROM one_row |> SELECT knob(1, size => 2) AS chart; END;\nFROM one_row |> SELECT c(id => 'x') AS chart"),
+            format!("{knob}\nCREATE COMPONENT c() BEGIN FROM one_row |> SELECT knob(1, size => 2) AS chart; END;\nFROM one_row |> SELECT c(id => 'x') AS chart"),
             "In c: Component knob has no parameter `size`",
             "c(id => 'x')",
         ),
@@ -1863,7 +1863,7 @@ fn the_errors_of_the_calls_of_components_in_the_view_of_a_component() {
         assert_eq!(found, [(message.to_string(), at.to_string())], "{text}");
     }
     // An error of a part of two instances stands once at the call of each.
-    let text = format!("{knob}\nCREATE TEMP COMPONENT c() BEGIN FROM one_row |> SELECT knob(1, size => 2) AS chart; END;\nFROM one_row |> SELECT vconcat(c(id => 'x'), c(id => 'y')) AS chart");
+    let text = format!("{knob}\nCREATE COMPONENT c() BEGIN FROM one_row |> SELECT knob(1, size => 2) AS chart; END;\nFROM one_row |> SELECT vconcat(c(id => 'x'), c(id => 'y')) AS chart");
     let analysis = pass::analysis(&text);
     assert_eq!(analysis.diagnostics.len(), 2, "{:?}", analysis.diagnostics);
 }
@@ -1950,10 +1950,10 @@ async fn a_view_over_the_rows_of_its_call_calls_parts_with_columns_and_values_of
     let text = format!(
         "{KNOB}
 {PANEL}
-CREATE TEMP COMPONENT ends(v FLOAT64) BEGIN
+CREATE COMPONENT ends(v FLOAT64) BEGIN
     FROM GROUP ROWS |> AGGREGATE mark_text(text => FORMAT('%.0f to %.0f', MIN(v), MAX(v)), id => 'label') AS chart;
 END;
-CREATE TEMP COMPONENT strip(v FLOAT64) BEGIN
+CREATE COMPONENT strip(v FLOAT64) BEGIN
     FROM GROUP ROWS |> AGGREGATE vconcat(ends(v, id => 'e'), knob(k => 4, id => 'k')) AS chart;
 END;
 FROM penguins |> WHERE body_mass_g IS NOT NULL |> AGGREGATE strip(body_mass_g, id => 's') AS chart"
@@ -1966,8 +1966,8 @@ FROM penguins |> WHERE body_mass_g IS NOT NULL |> AGGREGATE strip(body_mass_g, i
 
 #[test]
 fn a_guide_part_of_a_guide_is_an_error() {
-    let text = "CREATE TEMP COMPONENT tick() BEGIN FROM one_row |> AGGREGATE mark_rule(x => value(0.5), id => 'r') AS chart; END;
-CREATE TEMP COMPONENT ruler() BEGIN FROM one_row |> AGGREGATE mark_rule(x => value(0.2), id => 'base', controls => [tick(id => 't')]) AS chart; END;
+    let text = "CREATE COMPONENT tick() BEGIN FROM one_row |> AGGREGATE mark_rule(x => value(0.5), id => 'r') AS chart; END;
+CREATE COMPONENT ruler() BEGIN FROM one_row |> AGGREGATE mark_rule(x => value(0.2), id => 'base', controls => [tick(id => 't')]) AS chart; END;
 FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, controls => [ruler(id => 'g')]) AS chart";
     let analysis = pass::analysis(text);
     let messages: Vec<&str> = (analysis.diagnostics.iter())
@@ -2034,7 +2034,7 @@ fn a_call_whose_id_names_an_instance_of_another_component_reports_the_clash() {
 fn brushed_pair(filter: &str, script_filter: &str) -> String {
     format!(
         "DECLARE f SELECTION;\nIMPORT MODULE avenger.tools.*;\n{BRUSH_HISTOGRAM}\n\
-         CREATE TEMP COMPONENT pair(INOUT sel SELECTION) BEGIN\n\
+         CREATE COMPONENT pair(INOUT sel SELECTION) BEGIN\n\
              FROM penguins |> WHERE {filter} |> AGGREGATE vconcat(brush_histogram(&sel, body_mass_g, id => 'a'), brush_histogram(&sel, body_mass_g)) AS chart;\n\
          END;\n\
          FROM one_row |> SELECT pair(&f, id => 'p') AS controls;\n\
@@ -2066,7 +2066,7 @@ fn query_plan(text: &str, index: usize) -> String {
 async fn exclude_of_an_instance_skips_the_clauses_of_the_marks_of_its_private_parts() {
     let text = format!(
         "DECLARE f SELECTION;\nIMPORT MODULE avenger.tools.*;\n{BRUSH_HISTOGRAM}\n\
-         CREATE TEMP COMPONENT pair(INOUT sel SELECTION) BEGIN\n\
+         CREATE COMPONENT pair(INOUT sel SELECTION) BEGIN\n\
              FROM penguins |> AGGREGATE vconcat(brush_histogram(&sel, body_mass_g, id => 'a'), brush_histogram(&sel, body_mass_g)) AS chart;\n\
          END;\n\
          FROM one_row |> SELECT pair(&f, id => 'p') AS chart"
@@ -2140,12 +2140,12 @@ fn a_warning_of_a_read_of_the_events_in_a_body_of_a_module_stands_at_the_call() 
     assert_eq!(warnings[0].1, "windowed.counter(&n, id => 'c')");
     let cases = [
         (
-            format!("DECLARE n INT64;\nCREATE TEMP COMPONENT counter(OUT n INT64) BEGIN{WINDOWED_BODY}END;\nFROM one_row |> SELECT counter(&n, id => 'c') AS chart"),
+            format!("DECLARE n INT64;\nCREATE COMPONENT counter(OUT n INT64) BEGIN{WINDOWED_BODY}END;\nFROM one_row |> SELECT counter(&n, id => 'c') AS chart"),
             "In counter: ",
             "counter(&n, id => 'c')",
         ),
         (
-            "CREATE TEMP FUNCTION seen() AS ((FROM avenger.events |> EXTEND COUNT(*) OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS seen |> AGGREGATE MAX(seen)));\nFROM one_row |> SELECT seen() AS n".to_string(),
+            "CREATE FUNCTION seen() AS ((FROM avenger.events |> EXTEND COUNT(*) OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS seen |> AGGREGATE MAX(seen)));\nFROM one_row |> SELECT seen() AS n".to_string(),
             "In seen: ",
             "seen()",
         ),
@@ -2190,7 +2190,7 @@ fn a_read_of_the_new_events_in_a_view_of_a_module_is_an_error_at_the_call() {
 fn two_writers_of_one_target_in_the_view_of_a_component_are_an_error() {
     let twin = |view: &str, body: &str| {
         format!(
-            "DECLARE t INT64;\n{KNOB}\nCREATE TEMP COMPONENT twin(OUT total INT64) BEGIN {body}FROM one_row |> SELECT {view} AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
+            "DECLARE t INT64;\n{KNOB}\nCREATE COMPONENT twin(OUT total INT64) BEGIN {body}FROM one_row |> SELECT {view} AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
         )
     };
     let cases = [
@@ -2203,7 +2203,7 @@ fn two_writers_of_one_target_in_the_view_of_a_component_are_an_error() {
             "In twin: the instance `a` writes `total`, which the body of component twin sets too, and one writer sets a variable: give the instance a variable of its own",
         ),
         (
-            "DECLARE t INT64 DEFAULT 0;\nIMPORT MODULE avenger.controls.*;\nCREATE TEMP COMPONENT nudge(INOUT v INT64) BEGIN SET v = 5; FROM one_row |> SELECT v |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(v AS STRING), id => 'thumb') AS chart; END;\nCREATE TEMP COMPONENT twin(INOUT total INT64) BEGIN FROM one_row |> AGGREGATE hconcat(nudge(&total, id => 'a'), slider(&total, domain => [0, 10], id => 's')) AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart".to_string(),
+            "DECLARE t INT64 DEFAULT 0;\nIMPORT MODULE avenger.controls.*;\nCREATE COMPONENT nudge(INOUT v INT64) BEGIN SET v = 5; FROM one_row |> SELECT v |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(v AS STRING), id => 'thumb') AS chart; END;\nCREATE COMPONENT twin(INOUT total INT64) BEGIN FROM one_row |> AGGREGATE hconcat(nudge(&total, id => 'a'), slider(&total, domain => [0, 10], id => 's')) AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart".to_string(),
             "In twin: the widget `s` sets `total`, and the instance `a` writes it, and one writer sets a variable: give the instance a variable of its own",
         ),
     ];
@@ -2231,7 +2231,7 @@ fn two_writers_of_one_target_in_the_view_of_a_component_are_an_error() {
 #[test]
 fn a_default_of_a_variable_that_a_parent_passes_to_an_out_target_of_a_part_is_an_error() {
     let text = format!(
-        "DECLARE t INT64 DEFAULT 0;\n{KNOB}\nCREATE TEMP COMPONENT twin(INOUT total INT64) BEGIN FROM one_row |> SELECT knob(&total, 5, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
+        "DECLARE t INT64 DEFAULT 0;\n{KNOB}\nCREATE COMPONENT twin(INOUT total INT64) BEGIN FROM one_row |> SELECT knob(&total, 5, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
     );
     let analysis = pass::analysis(&text);
     let found: Vec<(String, Option<String>, String)> = (analysis.diagnostics.iter())
@@ -2255,7 +2255,7 @@ fn a_default_of_a_variable_that_a_parent_passes_to_an_out_target_of_a_part_is_an
     // A parent-local variable with a DEFAULT passed to an OUT target of a part must report the
     // local name `local_v` without leaking the mangled `p.local_v`.
     let text = format!(
-        "{KNOB}\nCREATE TEMP COMPONENT twin() BEGIN DECLARE local_v INT64 DEFAULT 0; FROM one_row |> SELECT knob(&local_v, 5, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(id => 'p') AS chart"
+        "{KNOB}\nCREATE COMPONENT twin() BEGIN DECLARE local_v INT64 DEFAULT 0; FROM one_row |> SELECT knob(&local_v, 5, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(id => 'p') AS chart"
     );
     let analysis = pass::analysis(&text);
     assert_eq!(analysis.diagnostics.len(), 1, "{:?}", analysis.diagnostics);
@@ -2273,7 +2273,7 @@ fn a_default_of_a_variable_that_a_parent_passes_to_an_out_target_of_a_part_is_an
     );
     // A target of another type is named as the view of the parent names it.
     let text = format!(
-        "DECLARE t STRING;\n{KNOB}\nCREATE TEMP COMPONENT twin(OUT total ANY TYPE) BEGIN FROM one_row |> SELECT knob(&total, 5, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
+        "DECLARE t STRING;\n{KNOB}\nCREATE COMPONENT twin(OUT total ANY TYPE) BEGIN FROM one_row |> SELECT knob(&total, 5, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
     );
     let messages: Vec<String> = analysis_messages(&text);
     assert_eq!(
@@ -2292,8 +2292,8 @@ fn analysis_messages(text: &str) -> Vec<String> {
 
 #[test]
 fn component_cycle_ignores_functions_with_the_same_name() {
-    let text = "CREATE TEMP FUNCTION helper(n INT64) AS (n + 1);
-CREATE TEMP COMPONENT outer_c() BEGIN
+    let text = "CREATE FUNCTION helper(n INT64) AS (n + 1);
+CREATE COMPONENT outer_c() BEGIN
     FROM one_row |> AGGREGATE mark_text(text => CAST(helper(1) AS STRING), id => 't') AS chart;
 END;
 FROM one_row |> SELECT outer_c(id => 'o') AS chart";
@@ -2370,13 +2370,13 @@ FROM UNNEST([0.0, 10.0]) AS step_val
 #[tokio::test]
 async fn create_tool_emits_tool_scope_and_create_component_emits_component_scope() {
     use avenger_chart::proto::ScopeKind;
-    let text = "CREATE TEMP TOOL mean_rule(spot FLOAT64 NOT AGGREGATE)
+    let text = "CREATE TOOL mean_rule(spot FLOAT64 NOT AGGREGATE)
 OPTIONS (focusable = TRUE)
 BEGIN
     FROM one_row
     |> AGGREGATE mark_rule(x => spot, id => 'rule') AS chart;
 END;
-CREATE TEMP COMPONENT badge()
+CREATE COMPONENT badge()
 BEGIN
     FROM one_row
     |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => 'ok', id => 'label') AS chart;

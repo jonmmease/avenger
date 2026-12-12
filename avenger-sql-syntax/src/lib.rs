@@ -2,13 +2,11 @@
 //! tree with typed nodes.
 //!
 //! A script is statements separated by `;`: pipe queries, `IMPORT MODULE`, `DECLARE` and `SET`
-//! of variables, `CREATE TEMP TABLE`, and `CREATE FUNCTION` of scalar, aggregate and table
+//! of variables, `CREATE TABLE`, and `CREATE FUNCTION` of scalar, aggregate and table
 //! functions. A query is a `FROM` clause, or a query in parentheses, and pipe operators, and
-//! every nested query has the same form. [`parse_module`] reads a module, a `.av.sqlm` file of
-//! GoogleSQL, whose public functions, table functions and constants a script imports with
-//! `IMPORT MODULE`. [`parse_data`] reads a data script, which registers the tables of a project
-//! with GoogleSQL's `CREATE EXTERNAL TABLE`, `LOAD DATA`, `CREATE VIEW`, `CREATE TABLE ... AS`
-//! and `CREATE SCHEMA`, and the scripts of [`parse`] read those tables. Within the subset, the
+//! every nested query has the same form. [`parse_module`] reads a module of GoogleSQL, a text
+//! that starts with a `MODULE` statement. Scripts import its public functions, constants,
+//! tables and views with `IMPORT MODULE`. Within the subset, the
 //! crate accepts what GoogleSQL accepts, rejects what it rejects, and reports its first error
 //! where GoogleSQL does.
 //!
@@ -17,6 +15,12 @@
 //! and `INTERVAL` that `(` follows are calls, unless a date part follows the parentheses of
 //! `INTERVAL`, as in the literal `INTERVAL (x) DAY`. GoogleSQL rejects these, and every text
 //! that GoogleSQL accepts reads as it does there.
+//!
+//! The project host selects the parser by role. Scripts and modules share the
+//! `.av.sql` suffix. A module under `modules/shop/sales.av.sql` declares
+//! `MODULE shop.sales;`. Avenger cells in `.av.qmd` documents use script syntax.
+//! The host resolves table paths from the data root and local image paths
+//! from the image root. Parsing a string requires no project.
 //!
 //! # The tree
 //!
@@ -104,20 +108,15 @@ pub use rowan::{TextRange, TextSize as Offset};
 pub use syntax_kind::{SqlLanguage, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 /// The role of a text in a project, which sets the statements that it holds: a chart script
-/// reads tables and runs queries, a module defines the functions and constants that scripts
-/// import, and a data script registers the tables that the scripts read. The parser reads the
+/// reads tables and runs queries. A module defines objects for import. The parser reads the
 /// statements of every role in every text, and the validation pass reports a statement that the
 /// role of its text doesn't hold, with help that names its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
-    /// A chart script, which [`parse`] reads: pipe queries, `IMPORT MODULE`, `DECLARE`, `SET`,
-    /// `CREATE TEMP TABLE`, `CREATE TEMP FUNCTION`, and its own tables of files, `CREATE TEMP
-    /// EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`.
+    /// A script of queries, imports and local definitions, read by [`parse`].
     Script,
-    /// A module, a `.av.sqlm` file, which [`parse_module`] reads.
+    /// A module, a text that starts with a `MODULE` statement, which [`parse_module`] reads.
     Module,
-    /// A data script, which [`parse_data`] reads.
-    Data,
 }
 
 /// The result of a parse: the syntax tree and the diagnostics of the text.
@@ -179,32 +178,12 @@ pub fn parse_cells(source: &str, cells: &[TextSize]) -> Parse {
     Parse::with_cells(green, diagnostics, Role::Script, cells)
 }
 
-/// The tree of a module, the text of a `.av.sqlm` file.
+/// The tree of a module, a text that starts with a `MODULE` statement.
 pub fn parse_module(source: &str) -> Parse {
     parse_role(source, Role::Module)
 }
 
-/// The tree of a data script, whose statements register the tables of a project: `CREATE
-/// EXTERNAL TABLE`, `LOAD DATA`, `CREATE VIEW`, `CREATE TABLE ... AS` and `CREATE SCHEMA`, with
-/// `CREATE TEMP FUNCTION` and `IMPORT MODULE` for its own statements. Its root is a
-/// [`SyntaxKind::SCRIPT`] node, as a script's is, and [`Parse::script`] gives it.
-///
-/// ```
-/// use avenger_sql_syntax::{parse, parse_data};
-///
-/// let text = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv'])";
-/// assert!(parse_data(text).ok());
-/// // A script reads the tables of the data scripts, and its own tables of files are TEMP.
-/// assert!(!parse(text).ok());
-/// assert!(parse(&text.replace("CREATE", "CREATE TEMP")).ok());
-/// // A data script registers tables, and runs no queries.
-/// assert!(!parse_data("FROM sales").ok());
-/// ```
-pub fn parse_data(source: &str) -> Parse {
-    parse_role(source, Role::Data)
-}
-
-/// The tree of a text of `role`, as [`parse`], [`parse_module`] or [`parse_data`] reads it.
+/// The tree of a text of `role`, as [`parse`], or [`parse_module`] reads it.
 pub(crate) fn parse_role(source: &str, role: Role) -> Parse {
     let (green, diagnostics, _) = parser::parse(source, role, None);
     Parse::new(green, diagnostics, role)
@@ -212,9 +191,7 @@ pub(crate) fn parse_role(source: &str, role: Role) -> Parse {
 
 /// What the grammar accepts at `offset` of a text of `role`: the forms that a completion can offer
 /// there. When a word ends at `offset`, as when a user is typing it, the forms are those that can
-/// take the word's place. A text offers the statements that its role holds, so that `CREATE` in
-/// a data script offers `EXTERNAL TABLE`, `VIEW` and `SCHEMA`, and a chart script offers only
-/// `EXTERNAL TABLE`, after `CREATE TEMP`.
+/// take the word's place. Suggestions respect the file role.
 pub fn expected_at(source: &str, offset: TextSize, role: Role) -> Vec<Expected> {
     let offset = usize::from(offset).min(source.len());
     let start = source[..offset]
@@ -308,10 +285,10 @@ pub const DATE_PARTS: &[&str] = &[
 pub enum NameRole {
     /// A column, or the first name of a path in an expression.
     Column,
-    /// A table, a pipe `WITH` name, a temporary table, or a table or a view of a data script.
+    /// A table, a pipe `WITH` name, a local table or view, or an imported relation.
     Table,
     /// A schema, which groups tables under its name, as `finance` in `finance.orders`, and which
-    /// a data script's `CREATE SCHEMA` defines.
+    /// a module's `CREATE SCHEMA` defines.
     Schema,
     /// A function, by what a call of it computes.
     Function(FunctionRole),

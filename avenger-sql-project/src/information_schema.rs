@@ -1,8 +1,5 @@
-//! The tables of `INFORMATION_SCHEMA`, in the shape of BigQuery's views of the same names, with
-//! four tables of avenger's own for modules and constants: the schemas, the tables, and the
-//! views of a project's data scripts, and the modules of the project with their public functions
-//! and constants. `avenger query` gives them to a query of its command line, and no other script
-//! sees them.
+//! `INFORMATION_SCHEMA` exposes public module definitions to command-line
+//! queries. Chart scripts do not have access to these tables.
 //!
 //! Each table keeps the columns of BigQuery's view that avenger has a fact for, in BigQuery's
 //! order, with flags as the strings `YES` and `NO`, types as the text of their GoogleSQL names,
@@ -13,7 +10,7 @@ use std::sync::Arc;
 
 use avenger_sql::{
     analysis::{Member, MemberKind},
-    catalog::{same_path, InformationSchema, Table},
+    catalog::{InformationSchema, Table},
     data::{option_literals, partition_keys, Definition, DefinitionKind, Files, Partitions},
     types::{arrow_type, googlesql_name},
 };
@@ -35,35 +32,9 @@ use crate::{Analysis, LoadState};
 /// The schema of the tables, which a path names before the name of a table.
 pub const SCHEMA: &str = "INFORMATION_SCHEMA";
 
-/// The tables of `INFORMATION_SCHEMA` of the project of `analysis`, whose name is `name`, with
-/// a table of one name in the schema `default_schema`, and the tables of the files of `state`,
-/// which give the keys of a Hive layout. Each table has the path `INFORMATION_SCHEMA.NAME`.
-pub fn tables(
-    analysis: &Analysis,
-    state: &LoadState,
-    name: &str,
-    default_schema: &str,
-) -> InformationSchema {
+/// Public definitions of the project's modules, exposed under `INFORMATION_SCHEMA`.
+pub fn tables(analysis: &Analysis, state: &LoadState, name: &str) -> InformationSchema {
     let mut rows = Rows::new(name);
-    let data: Vec<String> = (analysis.project().files())
-        .filter(|path| matches!(analysis.project().role(path), Some(FileRole::Data)))
-        .map(str::to_string)
-        .collect();
-    for path in &data {
-        let Some(document) = analysis.project().document(path) else {
-            continue;
-        };
-        let Some(script) = document.data_analysis() else {
-            continue;
-        };
-        let root = document.root();
-        for definition in script.exported() {
-            let Some(statement) = statement(&root, definition.range) else {
-                continue;
-            };
-            rows.definition(path, definition, &statement, state, default_schema);
-        }
-    }
     let modules: Vec<(String, Vec<String>)> = (analysis.project().files())
         .filter_map(|path| match analysis.project().role(path) {
             Some(FileRole::Module { names }) => Some((path.to_string(), names.clone())),
@@ -74,16 +45,26 @@ pub fn tables(
         let Some(document) = analysis.project().document(path) else {
             continue;
         };
-        let Some(members) = document.module_analysis().map(|module| &module.members) else {
+        let Some(module) = document.module_analysis() else {
             continue;
         };
-        rows.module(members, Some(path), names, document.root());
+        rows.catalog = names.join(".");
+        let root = document.root();
+        for (public, definition) in &module.relations {
+            if *public {
+                if let Some(stmt) = statement(&root, definition.range) {
+                    rows.definition(path, definition, &stmt, state, "");
+                }
+            }
+        }
+        rows.module(&module.members, Some(path), names, root);
     }
     for module in avenger_sql::library::standard::MODULES {
         let analysis = module.analysis();
         let root = avenger_sql_syntax::parse_module(module.text).syntax();
         rows.module(&analysis.members, None, &module.names(), root);
     }
+    rows.catalog = name.to_string();
     rows.finish()
 }
 
@@ -322,19 +303,10 @@ impl Rows {
                     "data_type",
                 ],
             ),
-            modules: TableRows::new(
-                "MODULES",
-                &["module_catalog", "module_name", "module_file", "ddl"],
-            ),
+            modules: TableRows::new("MODULES", &["module_name", "module_file", "ddl"]),
             module_options: TableRows::new(
                 "MODULE_OPTIONS",
-                &[
-                    "module_catalog",
-                    "module_name",
-                    "option_name",
-                    "option_type",
-                    "option_value",
-                ],
+                &["module_name", "option_name", "option_type", "option_value"],
             ),
             constants: TableRows::new(
                 "CONSTANTS",
@@ -366,7 +338,7 @@ impl Rows {
         self.catalog.as_str().into()
     }
 
-    /// Adds the rows of `definition`, a definition of the data script at `path` whose statement
+    /// Adds the rows of `definition`, a definition of the module at `path` whose statement
     /// is `statement`.
     fn definition(
         &mut self,
@@ -391,10 +363,10 @@ impl Rows {
         }
         let (schema, table) = match definition.names.as_slice() {
             [table] => (default_schema.to_string(), table.clone()),
-            [schema, table] => (schema.clone(), table.clone()),
+            [schema @ .., table] => (schema.join("."), table.clone()),
             _ => return,
         };
-        if !self.implicit_schemas.contains(&schema) {
+        if !default_schema.is_empty() && !self.implicit_schemas.contains(&schema) {
             self.implicit_schemas.push(schema.clone());
         }
         let key = || -> Vec<Value> {
@@ -425,14 +397,7 @@ impl Rows {
             row.extend([query.into(), "YES".into()]);
             self.views.push(row);
         }
-        // The schema that the loader registered, whose types are the session's, or the
-        // analysis's of a table that did not load.
-        let loaded = (state.scripts.iter())
-            .filter(|script| script.path == path)
-            .flat_map(|script| &script.tables)
-            .find(|loaded| same_path(&loaded.names, &definition.names))
-            .map(|loaded| &loaded.schema);
-        let Some(schema) = loaded.or(definition.schema.as_ref()) else {
+        let Some(schema) = definition.schema.as_ref() else {
             return;
         };
         let partitions = partition_columns(definition, state);
@@ -489,17 +454,13 @@ impl Rows {
         let ddl = module
             .module_stmt()
             .map(|stmt| stmt.syntax().text().to_string());
-        self.modules.push(vec![
-            self.catalog(),
-            schema(),
-            path.map(str::to_string).into(),
-            ddl.into(),
-        ]);
+        self.modules
+            .push(vec![schema(), path.map(str::to_string).into(), ddl.into()]);
         let options = (module.module_stmt().and_then(|stmt| stmt.options()))
             .map(|options| option_literals(options.syntax()))
             .unwrap_or_default();
         for (name, ty, value) in options {
-            let row = vec![self.catalog(), schema()];
+            let row = vec![schema()];
             self.module_options
                 .push(row.into_iter().chain(option_row(name, ty, value)).collect());
         }
@@ -522,13 +483,8 @@ impl Rows {
             return;
         };
         let module_name = names.join(".");
-        let key = || -> Vec<Value> {
-            vec![
-                self.catalog.as_str().into(),
-                module_name.as_str().into(),
-                name.as_str().into(),
-            ]
-        };
+        let key =
+            || -> Vec<Value> { vec![module_name.as_str().into(), "".into(), name.as_str().into()] };
         let kind = create.function_kind();
         let params: Vec<(Option<String>, String)> = (create.param_list().into_iter())
             .flat_map(|list| list.parameters().collect::<Vec<_>>())
@@ -603,13 +559,8 @@ impl Rows {
             return;
         };
         let module_name = names.join(".");
-        let key = || -> Vec<Value> {
-            vec![
-                self.catalog.as_str().into(),
-                module_name.as_str().into(),
-                name.as_str().into(),
-            ]
-        };
+        let key =
+            || -> Vec<Value> { vec![module_name.as_str().into(), "".into(), name.as_str().into()] };
         let data_type = member_type(members, MemberKind::Constant, &name);
         let definition = create.expr().map(|expr| expr.syntax().text().to_string());
         let mut row = key();
@@ -632,7 +583,7 @@ impl Rows {
     }
 
     /// The tables of the rows, with a row of `SCHEMATA` without a `ddl` for each schema that
-    /// holds a table and that no data script creates.
+    /// holds a table and that no module creates.
     fn finish(mut self) -> InformationSchema {
         let created: Vec<String> = (self.schemata.rows.iter())
             .filter_map(|row| match &row[1] {
@@ -649,6 +600,15 @@ impl Rows {
                 self.schemata.push(row);
             }
         }
+        let schemas: Vec<String> = self
+            .modules
+            .rows
+            .iter()
+            .filter_map(|row| match row.first() {
+                Some(Value::Text(Some(name))) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
         let tables = [
             self.schemata,
             self.schemata_options,
@@ -665,17 +625,6 @@ impl Rows {
             self.constants,
             self.constant_options,
         ];
-        let mut schemas: Vec<String> = Vec::new();
-        for row in tables.iter().flat_map(|table| &table.rows) {
-            if let Some(Value::Text(Some(schema))) = row.get(1) {
-                if !schemas
-                    .iter()
-                    .any(|known| known.eq_ignore_ascii_case(schema))
-                {
-                    schemas.push(schema.clone());
-                }
-            }
-        }
         InformationSchema {
             tables: tables.into_iter().map(TableRows::table).collect(),
             schemas,

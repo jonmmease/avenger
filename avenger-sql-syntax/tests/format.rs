@@ -91,33 +91,18 @@ fn the_corpora_keep_their_tokens_and_comments_and_format_to_themselves() {
         check(text, Role::Script);
     }
     check(common::MODULE, Role::Module);
-    check(common::DATA, Role::Data);
+    check(common::DATA, Role::Script);
     for (_, role, text) in SNAPSHOTS {
         check(text, *role);
     }
 }
 
 #[test]
-fn the_data_corpus_is_formatted_as_a_data_script() {
-    // A data script that parses as one, so that no statement stays as written.
-    assert!(common::parse_as(common::DATA, Role::Data).ok());
-    // As a chart script, a statement of a data script has an error and stays as written.
-    let text = "create  external table t options (format = 'CSV', uris = ['t.csv'])";
-    assert_eq!(format(text, Role::Script), text);
-    assert_eq!(
-        format(text, Role::Data),
-        "CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv'])"
-    );
-    // A chart script's own tables of files format as a data script's do.
+fn a_script_formats_file_statements() {
     for text in [
-        "create  temp external table t options (format = 'CSV', uris = ['t.csv'])",
-        "load data  overwrite temp table t from files (format = 'CSV', uris = ['t.csv'])",
+        "create  external table t options (format = 'CSV', uris = ['t.csv'])",
+        "load data  overwrite t from files (format = 'CSV', uris = ['t.csv'])",
     ] {
-        assert_eq!(
-            format(text, Role::Script),
-            format(text, Role::Data),
-            "{text}"
-        );
         assert_ne!(format(text, Role::Script), text, "{text}");
     }
 }
@@ -207,13 +192,13 @@ set hi = hi + 1 options(every=1000);
 SET (lo, hi) = (hi, (FROM t |> AGGREGATE MIN(x))) OPTIONS (every = 'frame');
 set falls = falls + 1 options(every=1000, enabled=falling and not paused);
 SET falls = falls + 1 OPTIONS (every = GREATEST(50, 1000 - 50 * level), enabled = falling AND NOT paused AND level < 20, immediate = TRUE, events = TRUE);
-CREATE TEMP TABLE steps (n INT64, at_time_ms INT64) OPTIONS (every = GREATEST(50, 1000 - 50 * level), enabled = falling AND NOT paused, immediate = TRUE) AS (FROM avenger.previous.steps |> SELECT n + 1 AS n, at_time_ms);
-CREATE TEMP FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
-create temp function change(v float64, n int64 not aggregate) over w as (v - lag(v, n) over w);
-CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64 OPTIONS (description = 'Each value as a percent of the first value of its series') AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
-CREATE TEMP TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
-create temp function shifted(x float64, amount float64 default 0 options(description='The shift')) as (x + amount);
-CREATE TEMP AGGREGATE FUNCTION spread(x FLOAT64, start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'center', 'normalize'], description = 'How the stacks start')) AS (SUM(x));
+CREATE TABLE steps (n INT64, at_time_ms INT64) OPTIONS (every = GREATEST(50, 1000 - 50 * level), enabled = falling AND NOT paused, immediate = TRUE) AS (FROM avenger.previous.steps |> SELECT n + 1 AS n, at_time_ms);
+CREATE FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
+create function change(v float64, n int64 not aggregate) over w as (v - lag(v, n) over w);
+CREATE FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64 OPTIONS (description = 'Each value as a percent of the first value of its series') AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
+CREATE TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
+create function shifted(x float64, amount float64 default 0 options(description='The shift')) as (x + amount);
+CREATE AGGREGATE FUNCTION spread(x FLOAT64, start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'center', 'normalize'], description = 'How the stacks start')) AS (SUM(x));
 FROM evens(2) AS e |> JOIN (FROM u |> WHERE b > 0) AS u ON e.x = u.x |> CALL impute(x, [g], y, value => 0)
 |> UNION ALL (FROM v), (FROM w |> WHERE c);
 FROM numbers |> RECURSIVE UNION ALL WITH DEPTH AS level MAX 10 (|> WHERE n < 100 |> SELECT n * 2 AS n) |> ORDER BY level;
@@ -224,44 +209,40 @@ from t |> recursive union distinct (|> select mod(n + 1, 5) as n) |> recursive u
 FROM employees |> WHERE manager_id IS NULL |> RECURSIVE UNION ALL BY NAME WITH DEPTH BETWEEN 1 AND @levels (FROM employees AS e |> JOIN boss ON e.manager_id = boss.id |> SELECT e.*) AS boss;
 FROM t |> WITH RECURSIVE reach AS (FROM edges |> UNION DISTINCT (FROM reach |> JOIN edges USING (id))) WITH DEPTH AS hops |> JOIN reach USING (id);
 from t |> aggregate layer(mark_symbol(x => a, tools => [select(selection => & brush)]), slider( & least, a)) as chart;
-create temp component counter(out clicks int64, in color string default 'red') options(description='counts clicks') begin declare step int64 default 1; set clicks = clicks + step; from t |> aggregate mark_text(text => cast(count(*) as string), color => color); end;
-CREATE TEMP COMPONENT empty() BEGIN END;
+create component counter(out clicks int64, in color string default 'red') options(description='counts clicks') begin declare step int64 default 1; set clicks = clicks + step; from t |> aggregate mark_text(text => cast(count(*) as string), color => color); end;
+CREATE COMPONENT empty() BEGIN END;
 FROM t |> WHERE (;
 FROM t   |>   LIMIT 3",
     ),
     (
         "format-data",
-        Role::Data,
-        "create schema if not exists vega_datasets options (description = 'The datasets of the Vega examples');
-create external table vega_datasets.cars options (format = 'JSON', uris = ['data/files/vega_datasets/cars.json']);
-CREATE EXTERNAL TABLE trips OPTIONS (format = 'PARQUET', uris = ['data/files/trips/*.parquet']);
-CREATE TEMP EXTERNAL TABLE IF NOT EXISTS raw_events (id INT64 NOT NULL, kind STRING, observed_at TIMESTAMP, payload STRING)
+        Role::Script,
+        "create external table cars options (format = 'JSON', uris = ['vega_datasets/cars.json']);
+CREATE EXTERNAL TABLE trips OPTIONS (format = 'PARQUET', uris = ['trips/*.parquet']);
+CREATE EXTERNAL TABLE IF NOT EXISTS raw_events (id INT64 NOT NULL, kind STRING, observed_at TIMESTAMP, payload STRING)
     WITH PARTITION COLUMNS (year INT64, month STRING)
-    OPTIONS (format = 'PARQUET', uris = ['data/files/events/2024/', 'data/files/events/2025/', 'data/files/events/2026/', 'data/files/events/2027/']);
+    OPTIONS (format = 'PARQUET', uris = ['partitions/events/2024/', 'partitions/events/2025/', 'partitions/events/2026/', 'partitions/events/2027/']);
 CREATE EXTERNAL TABLE logs -- every log
 WITH PARTITION COLUMNS OPTIONS (format = 'JSON', uris = ['logs/*.json'],);
 
 -- Rates, loaded once.
-LOAD DATA INTO TEMP TABLE staging.rates (day DATE, rate FLOAT64)
+LOAD DATA INTO rates (day DATE, rate FLOAT64)
     -- the table's own options
     OPTIONS (description = 'daily rates')
-    FROM FILES (format = 'CSV', uris = ['data/files/rates.csv'], skip_leading_rows = 1)
+    FROM FILES (format = 'CSV', uris = ['rates.csv'], skip_leading_rows = 1)
     WITH PARTITION COLUMNS (region STRING);
-load data overwrite sales from files (format = 'CSV', uris = ['data/files/sales.csv']);
-CREATE VIEW finance.recent OPTIONS (description = 'the orders of the last week') AS (FROM finance.orders |> WHERE day > DATE '2025-01-01');
-CREATE TEMP VIEW kinds AS FROM raw_events |> AGGREGATE COUNT(*) GROUP BY kind;
-create recursive view reach as from edges |> union all (from reach |> join edges using (id));
+load data overwrite sales from files (format = 'CSV', uris = ['sales.csv']);
+CREATE VIEW recent AS (FROM finance.orders |> WHERE day > DATE '2025-01-01');
+CREATE VIEW kinds AS FROM raw_events |> AGGREGATE COUNT(*) GROUP BY kind;
+create view reach as from edges |> join more using (id);
 CREATE TABLE events
 -- Only the events with a kind.
 AS (FROM raw_events |> WHERE kind IS NOT NULL);
-CREATE OR REPLACE TABLE totals (n INT64) OPTIONS (description = 'counts') AS (FROM events |> AGGREGATE COUNT(*) AS n);
+CREATE TABLE totals (n INT64) AS (FROM events |> AGGREGATE COUNT(*) AS n);
 CREATE EXTERNAL TABLE broken OPTIONS (format = 'CSV', uris = ['a.csv']) WITH PARTITION   COLUMNS;
 CREATE TABLE carriers (code STRING options (description = 'The two-letter IATA code'), name STRING) OPTIONS (description = 'The names of the carriers') AS (FROM raw_carriers);
 CREATE TABLE codes (code STRING OPTIONS (description = 'A code'), n INT64) AS (FROM raw_codes);
-alter table vega_datasets.cars alter column horsepower set options (description = 'The power of the engine');
-ALTER TABLE flights ALTER COLUMN delay SET OPTIONS (description = 'The delay at arrival, in minutes, negative when early'), ALTER COLUMN carrier SET OPTIONS (description = 'The code of the carrier');
-alter view recent alter column day set options (title = 'Day'), alter column total set options (description = 'The total of the day, in dollars, of every order');
-CREATE TEMP FUNCTION cleaned(s STRING) AS (TRIM(s))",
+CREATE FUNCTION cleaned(s STRING) AS (TRIM(s))",
     ),
 ];
 

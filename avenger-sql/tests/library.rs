@@ -830,7 +830,7 @@ fn a_prelude_modules_private_functions_stay_its_own() {
 
 #[tokio::test]
 async fn a_function_of_a_script_or_a_module_hides_a_prelude_function_of_its_name() {
-    let script = "CREATE TEMP FUNCTION stack(v FLOAT64) OVER w AS (STRUCT(v AS start, v AS `end`));
+    let script = "CREATE FUNCTION stack(v FLOAT64) OVER w AS (STRUCT(v AS start, v AS `end`));
 FROM UNNEST([2.0]) AS x |> EXTEND stack(x) OVER () AS s |> SELECT s.start";
     assert!(
         pass::errors(script).is_empty(),
@@ -857,10 +857,10 @@ async fn a_prelude_body_reads_its_own_functions_and_not_a_scripts() {
                  |> EXTEND stack(v, offset => 'center') OVER (ORDER BY s) AS a, stack(v) OVER (ORDER BY s) AS b \
                  |> SELECT s, a.start, a.end, b.start, b.end";
     let script = format!(
-        "CREATE TEMP FUNCTION magnitude(v FLOAT64) AS (100.0);
-CREATE TEMP FUNCTION running_sum(x FLOAT64) OVER w AS (SUM(x) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) * 0);
-CREATE TEMP FUNCTION zero_end(v FLOAT64) OVER w AS (SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) * 0);
-CREATE TEMP FUNCTION abs(v FLOAT64) AS (v * 100);
+        "CREATE FUNCTION magnitude(v FLOAT64) AS (100.0);
+CREATE FUNCTION running_sum(x FLOAT64) OVER w AS (SUM(x) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) * 0);
+CREATE FUNCTION zero_end(v FLOAT64) OVER w AS (SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) * 0);
+CREATE FUNCTION abs(v FLOAT64) AS (v * 100);
 {query}"
     );
     assert!(

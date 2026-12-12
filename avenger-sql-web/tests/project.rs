@@ -13,7 +13,7 @@ use datafusion::arrow::{
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
 const CHART: &str = "charts/revenue.av.sql";
-const BARS: &str = "FROM sales |> AGGREGATE mark_bar(x => region, y => SUM(revenue)) AS chart";
+const BARS: &str = "IMPORT MODULE sources.*; FROM sales |> AGGREGATE mark_bar(x => region, y => SUM(revenue)) AS chart";
 
 /// A Parquet file of the revenues of the regions `north` and `south`.
 fn parquet() -> Vec<u8> {
@@ -40,13 +40,16 @@ fn files() -> Vec<(String, Vec<u8>)> {
     [
         ("avenger.toml", b"[project]\nname = \"sales\"\n".to_vec()),
         (
-            "data/sources.av.sql",
-            b"CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);\n\
-              CREATE EXTERNAL TABLE more OPTIONS (format = 'PARQUET', uris = ['data/files/more.parquet']);\n"
+            "modules/sources.av.sql",
+            b"MODULE sources; CREATE PUBLIC EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
+              CREATE PUBLIC EXTERNAL TABLE more OPTIONS (format = 'PARQUET', uris = ['more.parquet']);\n"
                 .to_vec(),
         ),
-        ("data/files/sales.csv", b"region,revenue\neast,10\nwest,20\neast,5\n".to_vec()),
-        ("data/files/more.parquet", parquet()),
+        (
+            "data/sales.csv",
+            b"region,revenue\neast,10\nwest,20\neast,5\n".to_vec(),
+        ),
+        ("data/more.parquet", parquet()),
         (CHART, BARS.as_bytes().to_vec()),
     ]
     .into_iter()
@@ -55,6 +58,45 @@ fn files() -> Vec<(String, Vec<u8>)> {
 }
 
 async fn a_project_builds_its_charts_and_answers_an_editor() {
+    let chart = ("root.av.sql".to_string(), b"SELECT 1".to_vec());
+    assert!(SqlProject::open("store", vec![chart.clone()])
+        .await
+        .is_err());
+    let empty = SqlProject::open("store", vec![("avenger.toml".into(), vec![]), chart])
+        .await
+        .unwrap();
+    assert_eq!(empty.chart_scripts(), ["root.av.sql"]);
+
+    // The editor checks chart-local files without requiring a chart run.
+    let script = "CREATE EXTERNAL TABLE local_sales OPTIONS (format = 'CSV', uris = ['a.csv']);\nFROM local_sales |> SELECT amount";
+    let local = SqlProject::open(
+        "local",
+        vec![
+            ("avenger.toml".into(), vec![]),
+            ("data/a.csv".into(), b"price\n3\n".to_vec()),
+            (CHART.into(), script.as_bytes().to_vec()),
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(local
+        .diagnostics(CHART)
+        .iter()
+        .any(|d| d.message.contains("amount")));
+    local
+        .set_text(CHART, script.replace("a.csv", "missing.csv"))
+        .await
+        .unwrap();
+    assert!(local
+        .diagnostics(CHART)
+        .iter()
+        .any(|d| d.message.contains("missing.csv")));
+    local
+        .set_text(CHART, script.replace("amount", "price"))
+        .await
+        .unwrap();
+    assert!(local.diagnostics(CHART).is_empty());
+
     let project = SqlProject::open("sales", files()).await.unwrap();
     assert_eq!(project.chart_scripts(), [CHART]);
     assert!(project.diagnostics(CHART).is_empty());
@@ -68,18 +110,17 @@ async fn a_project_builds_its_charts_and_answers_an_editor() {
     assert_ne!(other, first);
 
     // A data script that changes loads again, and the chart reads its new table.
-    let sources =
-        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);\n\
-                   CREATE VIEW more AS (FROM sales |> WHERE region = 'east');\n";
+    let sources = "MODULE sources; CREATE PUBLIC EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
+                   CREATE PUBLIC VIEW more AS (FROM sales |> WHERE region = 'east');\n";
     project
-        .set_text("data/sources.av.sql", sources.into())
+        .set_text("modules/sources.av.sql", sources.into())
         .await
         .unwrap();
     let east = project.charts(CHART).await.unwrap();
     assert_ne!(east, other);
 
     // The editor's requests.
-    let typed = "FROM sales |> WHERE ";
+    let typed = "IMPORT MODULE sources.*; FROM sales |> WHERE ";
     project.set_text(CHART, typed.into()).await.unwrap();
     let completions = project.completions(CHART, typed.len() as u32).unwrap();
     assert!(completions.items.iter().any(|item| item.label == "revenue"));
@@ -97,13 +138,13 @@ async fn a_project_builds_its_charts_and_answers_an_editor() {
     // A table goes to the data script that defines it, whose name the chart also uses.
     let at = BARS.find("sales").unwrap() as u32 + 1;
     let definition = project.definition(CHART, at).unwrap();
-    assert_eq!(definition.path, "data/sources.av.sql");
+    assert_eq!(definition.path, "modules/sources.av.sql");
     let references = project.references(CHART, at);
     assert!(references.iter().any(|found| found.path == CHART));
     assert!(references.iter().any(|found| found.definition));
 
     // An alias renames at its definition and its use, and a one-line pipe formats onto lines.
-    let aliased = "FROM sales |> SELECT region AS r, revenue \
+    let aliased = "IMPORT MODULE sources.*; FROM sales |> SELECT region AS r, revenue \
                    |> AGGREGATE mark_bar(x => r, y => SUM(revenue)) AS chart";
     project.set_text(CHART, aliased.into()).await.unwrap();
     let at = aliased.find("AS r").unwrap() as u32 + 3;

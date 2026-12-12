@@ -506,3 +506,23 @@ mod session {
         assert_eq!(session.next_tick(), Some(8000.0));
     }
 }
+
+/// The fixed input travels as rows. Two dependent tables follow the same
+/// widget through a change and back without a timer.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn a_page_recomputes_held_tables_in_order() {
+    let bytes = include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/held.graph");
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(bytes, &session.state()).unwrap();
+    assert_eq!(graph.next_tick(), None);
+    for bins in [4_i64, 8, 4] {
+        let variables = BTreeMap::from([("bins".to_string(), ScalarValue::from(bins))]);
+        let rows = graph.run(&BTreeMap::new(), &variables, None).await.unwrap();
+        assert_eq!(
+            ScalarValue::try_from_array(rows[0][0].column(0), 0).unwrap(),
+            ScalarValue::from((10 + bins) * 2)
+        );
+    }
+    assert!(graph.fallbacks().is_empty());
+}

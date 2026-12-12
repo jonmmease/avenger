@@ -1,6 +1,5 @@
-//! What a graph holds between the ticks of the statements on a schedule of its document, as
-//! tables that its plans scan: the rows of a temporary table with a schedule, now and as the
-//! latest tick began, and the events since the last tick of a statement.
+//! The tables that a document graph holds across runs. Timers also have
+//! a previous result and can read events since the last tick.
 
 use std::{
     collections::BTreeMap,
@@ -30,10 +29,8 @@ async fn rows(table: &MemTable) -> Vec<RecordBatch> {
     table.batches[0].read().await.clone()
 }
 
-/// The rows of a temporary table with a schedule, which a graph holds between the ticks of its
-/// statement: the rows of now, which the plain name of the table reads, and the rows that the
-/// table held when the latest tick began. The plans of a graph scan the two tables, and the
-/// graph gives them their rows. Clones share the rows.
+/// The current rows of one script table. Timers also keep the rows from
+/// the start of the latest tick. Clones share both providers.
 #[derive(Clone)]
 pub struct TableRows {
     schema: SchemaRef,
@@ -51,8 +48,12 @@ impl fmt::Debug for TableRows {
 impl TableRows {
     /// The rows of a table of the columns `schema`, which has no row.
     pub fn new(schema: SchemaRef) -> Result<Self> {
+        Self::with_rows(schema, Vec::new())
+    }
+
+    pub(crate) fn with_rows(schema: SchemaRef, batches: Vec<RecordBatch>) -> Result<Self> {
         Ok(Self {
-            now: empty(&schema)?,
+            now: Arc::new(MemTable::try_new(schema.clone(), vec![batches])?),
             previous: empty(&schema)?,
             schema,
         })

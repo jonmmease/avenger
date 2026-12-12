@@ -34,15 +34,15 @@ async fn lines(text: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn an_omitted_argument_takes_its_default() {
-    let text = "CREATE TEMP FUNCTION f(x INT64, y INT64 DEFAULT 2) AS (x + y);
-CREATE TEMP FUNCTION g(x INT64, y INT64 DEFAULT 2, z INT64 DEFAULT 3) AS (x + y * z);
+    let text = "CREATE FUNCTION f(x INT64, y INT64 DEFAULT 2) AS (x + y);
+CREATE FUNCTION g(x INT64, y INT64 DEFAULT 2, z INT64 DEFAULT 3) AS (x + y * z);
 FROM one |> SELECT f(1) AS a, f(1, 5) AS b, f(1, y => 7) AS c, g(1, z => 10) AS d";
     assert_eq!(lines(text).await, ["a b c d", "3 6 8 21"]);
 }
 
 #[tokio::test]
 async fn a_default_is_a_literal_in_the_type_of_its_parameter() {
-    let text = "CREATE TEMP FUNCTION f(
+    let text = "CREATE FUNCTION f(
     x FLOAT64 DEFAULT 1,
     d DATE DEFAULT '2020-01-02',
     a ARRAY<INT64> DEFAULT [1, 2],
@@ -63,13 +63,13 @@ FROM one |> SELECT f() AS v, f(t => 'a') AS w";
 
 #[tokio::test]
 async fn aggregate_window_and_table_functions_take_defaults() {
-    let text = "CREATE TEMP AGGREGATE FUNCTION quantile(x FLOAT64, p FLOAT64 DEFAULT 0.5 NOT AGGREGATE) AS (PERCENTILE_CONT(x, p));
+    let text = "CREATE AGGREGATE FUNCTION quantile(x FLOAT64, p FLOAT64 DEFAULT 0.5 NOT AGGREGATE) AS (PERCENTILE_CONT(x, p));
 FROM UNNEST([1, 2, 3, 40]) AS x |> AGGREGATE quantile(x) AS median, quantile(x, 0.25) AS lower_quartile";
     assert_eq!(lines(text).await, ["median lower_quartile", "2.5 1.75"]);
-    let text = "CREATE TEMP FUNCTION scaled_total(x INT64, k FLOAT64 DEFAULT 2) OVER w AS (SUM(x * k) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
+    let text = "CREATE FUNCTION scaled_total(x INT64, k FLOAT64 DEFAULT 2) OVER w AS (SUM(x * k) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
 FROM UNNEST([1, 2]) AS x |> EXTEND scaled_total(x) OVER () AS s |> ORDER BY x";
     assert_eq!(lines(text).await, ["x s", "1 6.0", "2 6.0"]);
-    let text = "CREATE TEMP TABLE FUNCTION upto(n INT64 DEFAULT 2) AS (FROM UNNEST(GENERATE_ARRAY(1, n)) AS v);
+    let text = "CREATE TABLE FUNCTION upto(n INT64 DEFAULT 2) AS (FROM UNNEST(GENERATE_ARRAY(1, n)) AS v);
 FROM upto() |> AGGREGATE COUNT(*) AS two |> CROSS JOIN (FROM upto(3) |> AGGREGATE COUNT(*) AS three)";
     assert_eq!(lines(text).await, ["two three", "2 3"]);
     let text = "IMPORT MODULE stats;
@@ -81,9 +81,9 @@ FROM UNNEST([1, 2, 3, 40]) AS x |> AGGREGATE stats.quantile(x) AS median";
 fn errors_follow_googlesql() {
     #[rustfmt::skip]
     let cases = [
-        ("CREATE TEMP FUNCTION f(x INT64 DEFAULT 1 + 1) AS (x)", "Function parameter default value must be a literal", "1 + 1"),
-        ("CREATE TEMP FUNCTION f(x INT64 DEFAULT DATE '2020-01-01') AS (x)", "Default argument value does not match the argument type. Got: DATE, expected: INT64", "DATE '2020-01-01'"),
-        ("CREATE TEMP FUNCTION f(x INT64, y INT64 DEFAULT 2) AS (x + y); FROM one |> SELECT f() AS v", "No matching signature for function f: the argument x is missing", "f()"),
+        ("CREATE FUNCTION f(x INT64 DEFAULT 1 + 1) AS (x)", "Function parameter default value must be a literal", "1 + 1"),
+        ("CREATE FUNCTION f(x INT64 DEFAULT DATE '2020-01-01') AS (x)", "Default argument value does not match the argument type. Got: DATE, expected: INT64", "DATE '2020-01-01'"),
+        ("CREATE FUNCTION f(x INT64, y INT64 DEFAULT 2) AS (x + y); FROM one |> SELECT f() AS v", "No matching signature for function f: the argument x is missing", "f()"),
     ];
     for (text, message, at) in cases {
         let errors = pass::errors(text);

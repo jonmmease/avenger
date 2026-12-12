@@ -15,19 +15,15 @@ mod style;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod watch;
 
-pub use live::{charts_to_run, Analysis, LoadState, Loader, ScriptState, Status, Table};
-pub use load::{
-    Change, ChartError, FileReaders, FilesReload, LoadedProject, LoadedScript, Part,
-    ProjectDiagnostic, ScriptLoad, ScriptStatus, TableChange, UnloadedRead,
-};
+pub use live::{charts_to_run, Analysis, LoadState, Loader};
+pub use load::{Change, ChartError, FileReaders, FilesReload, LoadedProject, Part, TableChange};
 pub use manifest::{
-    ChartsSection, DataSection, Manifest, ManifestError, ModulesSection, Pattern, ProjectSection,
-    Role, RoleConflict, StyleSection, DOCUMENT_SUFFIX, FORMAT, MANIFEST, MODULE_SUFFIX,
-    SCRIPT_SUFFIX,
+    DataSection, ImagesSection, Manifest, ManifestError, ModulesSection, ProjectSection, Role,
+    StyleSection, DOCUMENT_SUFFIX, FORMAT, MANIFEST, SCRIPT_SUFFIX,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::find_root;
 pub use project::{ModuleConflict, ModuleFile, ProjectError, ProjectFiles};
 pub use query::{connected_queries, ChartQuery, SharedName, SharedNames};
 pub use source::{FileSource, Listing, Skipped, SourceError};
-pub use style::ProjectStylesheet;
+pub use style::{CheckedStyles, ProjectStylesheet};

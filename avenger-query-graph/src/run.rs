@@ -136,6 +136,42 @@ pub(crate) fn versions(graph: &GraphInner) -> HashMap<usize, u64> {
         .collect()
 }
 
+/// A held result survives eviction. Even a volatile node keeps its rows until
+/// a parameter, selection or scanned provider changes.
+pub(crate) async fn table_key(graph: &QueryGraph, inputs: &Inputs) -> Result<Vec<NodeKey>> {
+    let inner = &graph.inner;
+    let sources: BTreeSet<_> = inner
+        .direct
+        .nodes
+        .iter()
+        .flat_map(|n| n.sources.iter().map(|(_, p)| address(p)))
+        .collect();
+    let sources: Vec<_> = sources.into_iter().collect();
+    sources::check(&inner.store, &sources).await?;
+    let versions = {
+        let state = inner.store.state();
+        sources
+            .iter()
+            .filter_map(|id| state.sources.get(id).map(|source| (*id, source.version)))
+            .collect()
+    };
+    table_key_at(inner, inputs, &versions)
+}
+
+/// Baking already knows the source versions for its initial, local providers.
+pub(crate) fn table_key_at(
+    inner: &GraphInner,
+    inputs: &Inputs,
+    versions: &HashMap<usize, u64>,
+) -> Result<Vec<NodeKey>> {
+    inner
+        .direct
+        .nodes
+        .iter()
+        .map(|n| node_key(inner, n, inputs, versions))
+        .collect()
+}
+
 /// The key of `node` for `inputs`.
 pub(crate) fn node_key(
     graph: &GraphInner,

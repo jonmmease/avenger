@@ -18,28 +18,27 @@ const FILES: &[(&str, &str)] = &[
         "avenger.toml",
         "[project]\nname = \"info-test\"\nformat = 1\n",
     ),
-    ("data/files/sales.csv", "region,amount\nnorth,1\nsouth,2\n"),
-    ("data/files/readings/year=2025/a.csv", "value\n1\n"),
-    ("data/files/parts/year=2024/p.csv", "part\nbolt\n"),
+    ("data/sales.csv", "region,amount\nnorth,1\nsouth,2\n"),
+    ("data/readings/year=2025/a.csv", "value\n1\n"),
+    ("data/parts/year=2024/p.csv", "part\nbolt\n"),
     (
-        "data/shop.av.sql",
-        "CREATE SCHEMA shop OPTIONS (description = 'The shop');
-CREATE EXTERNAL TABLE shop.sales
-OPTIONS (format = 'CSV', uris = ['data/files/sales.csv'], description = 'Monthly \"sales\"');
-CREATE VIEW shop.big AS (FROM shop.sales |> WHERE amount > 1);
-CREATE EXTERNAL TABLE readings WITH PARTITION COLUMNS
-OPTIONS (format = 'CSV', uris = ['data/files/readings/'], hive_partition_uri_prefix = 'data/files/readings/');
-LOAD DATA OVERWRITE parts (part STRING NOT NULL OPTIONS (description = 'The part'))
-FROM FILES (format = 'CSV', uris = ['data/files/parts/'], hive_partition_uri_prefix = 'data/files/parts/', skip_leading_rows = 1)
-WITH PARTITION COLUMNS (year INT64);
-CREATE TABLE nested AS (
+        "modules/store.av.sql",
+        "MODULE store; CREATE PUBLIC SCHEMA shop OPTIONS (description = 'The shop');
+CREATE PUBLIC EXTERNAL TABLE shop.sales
+OPTIONS (format = 'CSV', uris = ['sales.csv'], description = 'Monthly \"sales\"');
+CREATE PUBLIC VIEW shop.big AS (FROM shop.sales |> WHERE amount > 1);
+CREATE PUBLIC EXTERNAL TABLE readings WITH PARTITION COLUMNS
+OPTIONS (format = 'CSV', uris = ['readings/'], hive_partition_uri_prefix = 'readings/');
+CREATE PUBLIC EXTERNAL TABLE parts (part STRING NOT NULL OPTIONS (description = 'The part'))
+WITH PARTITION COLUMNS (year INT64) OPTIONS (format = 'CSV', uris = ['parts/'], hive_partition_uri_prefix = 'parts/', skip_leading_rows = 1);
+CREATE PUBLIC TABLE nested AS (
   FROM shop.sales
   |> SELECT STRUCT(region AS name, STRUCT(amount AS value) AS amounts) AS detail
 );
-CREATE TEMP TABLE hidden AS (FROM shop.sales)",
+CREATE PRIVATE TABLE hidden AS (FROM shop.sales)",
     ),
     (
-        "modules/util.av.sqlm",
+        "modules/util.av.sql",
         "MODULE util OPTIONS (description = 'Helpers');
 CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles', examples = [('twice(2)', '4')]);
 CREATE PUBLIC FUNCTION add_any(x ANY TYPE, y ANY TYPE) AS (x + y);
@@ -61,10 +60,9 @@ async fn tables(root: &Path) -> InformationSchema {
     }
     let files = ProjectFiles::find(root).await.unwrap();
     let mut analysis = Analysis::new(&files).await.unwrap();
-    let (loader, state) = Loader::load(files, SessionContext::new()).await.unwrap();
+    let (_, state) = Loader::load(files, SessionContext::new()).await.unwrap();
     analysis.apply(&state);
-    let schema = loader.default_schema().await;
-    information_schema::tables(&analysis, &state, "info-test", &schema)
+    information_schema::tables(&analysis, &state, "info-test")
 }
 
 /// The rows of the table `name` of `tables`, each value as text, and `NULL` as `-`.
@@ -108,7 +106,7 @@ async fn table(tables: &[Table], name: &str, columns: &[usize]) -> Vec<String> {
 /// The rows of [`table`] of the module `util`.
 async fn util(tables: &[Table], name: &str, columns: &[usize]) -> Vec<String> {
     let rows = rows(tables, name).await.into_iter();
-    (rows.filter(|row| row[1] == "util"))
+    (rows.filter(|row| row[0] == "util"))
         .map(|row| {
             let values: Vec<&str> = columns.iter().map(|&index| row[index].as_str()).collect();
             values.join(" | ")
@@ -117,22 +115,20 @@ async fn util(tables: &[Table], name: &str, columns: &[usize]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_tables_hold_the_definitions_of_the_data_scripts() {
+async fn the_tables_hold_public_relations_in_their_module() {
     let root = tempfile::tempdir().unwrap();
     let InformationSchema { tables, schemas } = tables(root.path()).await;
-    // The schemas of the rows, which a path of a schema's INFORMATION_SCHEMA names: the
-    // schemas of SCHEMATA and the modules, with the standard modules.
+    // INFORMATION_SCHEMA accepts a module qualifier only.
     assert_eq!(
         schemas,
         [
-            "shop",
-            "public",
+            "store",
             "util",
+            "avenger.prelude",
             "avenger.stack",
             "avenger.distribution",
-            "avenger.prelude",
             "avenger.tools",
-            "avenger.controls",
+            "avenger.controls"
         ]
     );
     let names: Vec<String> = tables.iter().map(|table| table.names.join(".")).collect();
@@ -159,45 +155,42 @@ async fn the_tables_hold_the_definitions_of_the_data_scripts() {
     // The schema that holds a table without a `CREATE SCHEMA` has no `ddl`.
     assert_eq!(
         table(&tables, "SCHEMATA", &[0, 1, 2]).await,
-        [
-            "info-test | shop | CREATE SCHEMA shop OPTIONS (description = 'The shop')",
-            "info-test | public | -",
-        ]
+        ["store | shop | CREATE PUBLIC SCHEMA shop OPTIONS (description = 'The shop')",]
     );
     assert_eq!(
         table(&tables, "SCHEMATA_OPTIONS", &[1, 2, 3, 4]).await,
         [r#"shop | description | STRING | "The shop""#]
     );
-    // No row of a temporary table.
+    // No row of a private table.
     assert_eq!(
         table(&tables, "TABLES", &[0, 1, 2, 3, 4, 6]).await,
         [
-            "info-test | shop | sales | EXTERNAL | NO | data/shop.av.sql",
-            "info-test | shop | big | VIEW | NO | data/shop.av.sql",
-            "info-test | public | readings | EXTERNAL | NO | data/shop.av.sql",
-            "info-test | public | parts | BASE TABLE | NO | data/shop.av.sql",
-            "info-test | public | nested | BASE TABLE | NO | data/shop.av.sql",
+            "store | shop | sales | EXTERNAL | NO | modules/store.av.sql",
+            "store | shop | big | VIEW | NO | modules/store.av.sql",
+            "store |  | readings | EXTERNAL | NO | modules/store.av.sql",
+            "store |  | parts | EXTERNAL | NO | modules/store.av.sql",
+            "store |  | nested | BASE TABLE | NO | modules/store.av.sql",
         ]
     );
     let ddl = &rows(&tables, "TABLES").await[1][5];
     assert_eq!(
         ddl,
-        "CREATE VIEW shop.big AS (FROM shop.sales |> WHERE amount > 1)"
+        "CREATE PUBLIC VIEW shop.big AS (FROM shop.sales |> WHERE amount > 1)"
     );
     // The options of the files of a `LOAD DATA`, and literals with their quotes.
     assert_eq!(
         table(&tables, "TABLE_OPTIONS", &[1, 2, 3, 4, 5]).await,
         [
             r#"shop | sales | format | STRING | "CSV""#,
-            r#"shop | sales | uris | ARRAY<STRING> | ["data/files/sales.csv"]"#,
+            r#"shop | sales | uris | ARRAY<STRING> | ["sales.csv"]"#,
             r#"shop | sales | description | STRING | "Monthly \"sales\"""#,
-            r#"public | readings | format | STRING | "CSV""#,
-            r#"public | readings | uris | ARRAY<STRING> | ["data/files/readings/"]"#,
-            r#"public | readings | hive_partition_uri_prefix | STRING | "data/files/readings/""#,
-            r#"public | parts | format | STRING | "CSV""#,
-            r#"public | parts | uris | ARRAY<STRING> | ["data/files/parts/"]"#,
-            r#"public | parts | hive_partition_uri_prefix | STRING | "data/files/parts/""#,
-            "public | parts | skip_leading_rows | INT64 | 1",
+            r#" | readings | format | STRING | "CSV""#,
+            r#" | readings | uris | ARRAY<STRING> | ["readings/"]"#,
+            r#" | readings | hive_partition_uri_prefix | STRING | "readings/""#,
+            r#" | parts | format | STRING | "CSV""#,
+            r#" | parts | uris | ARRAY<STRING> | ["parts/"]"#,
+            r#" | parts | hive_partition_uri_prefix | STRING | "parts/""#,
+            " | parts | skip_leading_rows | INT64 | 1",
         ]
     );
     // The partition columns of a list and of a Hive layout's keys.
@@ -238,11 +231,11 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
     let root = tempfile::tempdir().unwrap();
     let tables = tables(root.path()).await.tables;
     assert_eq!(
-        util(&tables, "MODULES", &[0, 1, 2, 3]).await,
-        ["info-test | util | modules/util.av.sqlm | MODULE util OPTIONS (description = 'Helpers')"]
+        util(&tables, "MODULES", &[0, 1, 2]).await,
+        ["util | modules/util.av.sql | MODULE util OPTIONS (description = 'Helpers')"]
     );
     assert_eq!(
-        util(&tables, "MODULE_OPTIONS", &[1, 2, 3, 4]).await,
+        util(&tables, "MODULE_OPTIONS", &[0, 1, 2, 3]).await,
         [r#"util | description | STRING | "Helpers""#]
     );
     // The type of a function with parameters of types, as the analysis infers it, also of a window
@@ -250,11 +243,11 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
     assert_eq!(
         util(&tables, "ROUTINES", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).await,
         [
-            "info-test | util | twice | info-test | util | twice | FUNCTION | INT64 | SQL | x * 2 | -",
-            "info-test | util | add_any | info-test | util | add_any | FUNCTION | - | SQL | x + y | -",
-            "info-test | util | total | info-test | util | total | AGGREGATE FUNCTION | FLOAT64 | SQL | SUM(x) | -",
-            "info-test | util | change | info-test | util | change | WINDOW FUNCTION | FLOAT64 | SQL | v - LAG(v, n) OVER w | -",
-            "info-test | util | above | info-test | util | above | TABLE FUNCTION | - | SQL | FROM t |> WHERE amount > n | -",
+            "util |  | twice | util |  | twice | FUNCTION | INT64 | SQL | x * 2 | -",
+            "util |  | add_any | util |  | add_any | FUNCTION | - | SQL | x + y | -",
+            "util |  | total | util |  | total | AGGREGATE FUNCTION | FLOAT64 | SQL | SUM(x) | -",
+            "util |  | change | util |  | change | WINDOW FUNCTION | FLOAT64 | SQL | v - LAG(v, n) OVER w | -",
+            "util |  | above | util |  | above | TABLE FUNCTION | - | SQL | FROM t |> WHERE amount > n | -",
         ]
     );
     assert_eq!(
@@ -291,7 +284,7 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
     // No row of a private constant.
     assert_eq!(
         util(&tables, "CONSTANTS", &[0, 1, 2, 3, 4, 5]).await,
-        ["info-test | util | ten | INT64 | 10 | CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'Ten')"]
+        ["util |  | ten | INT64 | 10 | CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'Ten')"]
     );
     assert_eq!(
         util(&tables, "CONSTANT_OPTIONS", &[2, 3, 4, 5]).await,
@@ -310,23 +303,23 @@ async fn the_tables_hold_the_public_definitions_of_the_standard_modules() {
     };
     // A standard module has no file.
     assert_eq!(
-        standard(table(&tables, "MODULES", &[0, 1, 2]).await),
+        standard(table(&tables, "MODULES", &[0, 1]).await),
         [
-            "info-test | avenger.prelude | -",
-            "info-test | avenger.stack | -",
-            "info-test | avenger.distribution | -",
-            "info-test | avenger.tools | -",
-            "info-test | avenger.controls | -",
+            "avenger.prelude | -",
+            "avenger.stack | -",
+            "avenger.distribution | -",
+            "avenger.tools | -",
+            "avenger.controls | -",
         ]
     );
     // A routine has its rows in the module that defines it, and not in the prelude that imports it.
     assert_eq!(
-        standard(table(&tables, "ROUTINES", &[1, 2, 6, 7]).await),
+        standard(table(&tables, "ROUTINES", &[0, 2, 6, 7]).await),
         [
             "avenger.stack | stack | WINDOW FUNCTION | STRUCT<start FLOAT64, end FLOAT64>",
             "avenger.distribution | mark_boxplot | AGGREGATE FUNCTION | -"
         ]
     );
-    let parameters = standard(table(&tables, "PARAMETERS", &[1, 2, 3, 5]).await);
+    let parameters = standard(table(&tables, "PARAMETERS", &[0, 2, 3, 5]).await);
     assert_eq!(parameters[1], "avenger.stack | stack | 1 | value");
 }

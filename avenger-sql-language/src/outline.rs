@@ -27,12 +27,11 @@ pub struct Symbol {
 pub enum SymbolKind {
     /// A variable of a `DECLARE`.
     Variable,
-    /// A table: a temporary table of a chart script, or a table of a data script, which an
-    /// external table, a `LOAD DATA`, or a `CREATE TABLE ... AS` defines.
+    /// A table defined in a script or module.
     Table,
-    /// A view of a data script.
+    /// A view defined in a script or module.
     View,
-    /// A schema of a data script.
+    /// A schema of a module.
     Schema,
     /// A temporary function.
     Function,
@@ -58,23 +57,17 @@ pub struct FoldingRange {
 const QUERY_NAME: usize = 60;
 
 impl Document {
-    /// The outline of the script: its variables, temporary tables and functions, imports, and
-    /// queries, and under a query, its pipe operators, and under a pipe `WITH`, its names. In a
-    /// data script, the tables, views, and schemas that its statements define, each with its
-    /// statement, as `TEMP EXTERNAL TABLE` or `LOAD DATA INTO`, and under a view or a table of a
-    /// query, the query's pipe operators. A chart script's own tables of files are tables of the
-    /// outline too, before its query.
+    /// Lists the declarations, imports and queries in source order.
+    /// Query symbols include their pipe operators and pipe `WITH` names.
     pub fn symbols(&self) -> Vec<Symbol> {
         let mut symbols = Vec::new();
-        for stmt in statements(&self.root()) {
+        for stmt in self.root().children().filter_map(ast::Stmt::cast) {
             let range = stmt.syntax().text_range();
-            // The statements of data scripts, which another text holds only with an error, apart
-            // from a chart script's own tables of files, as its analysis reads them.
+            // Offer symbols for definitions allowed in this role.
             let data = matches!(
                 stmt,
                 ast::Stmt::CreateExternalTableStmt(_)
                     | ast::Stmt::LoadDataStmt(_)
-                    | ast::Stmt::CreateViewStmt(_)
                     | ast::Stmt::CreateSchemaStmt(_)
             );
             if data && !crate::data::reads_statement(self.role, stmt.syntax()) {
@@ -99,8 +92,7 @@ impl Document {
                     let Some(path) = create.name_path() else {
                         continue;
                     };
-                    // A chart script's tables are temporary, and a data script's tell.
-                    let detail = (self.role == Role::Data).then(|| created("TABLE", &create));
+                    let detail = (self.role == Role::Module).then(|| created("TABLE", &create));
                     symbols.push(Symbol {
                         name: path_name(&path),
                         kind: SymbolKind::Table,
@@ -202,6 +194,21 @@ impl Document {
                         name_range: path.syntax().text_range(),
                         children: Vec::new(),
                     });
+                }
+                ast::Stmt::ImportStylesheetStmt(import) => {
+                    let Some(literal) = import.literal() else {
+                        continue;
+                    };
+                    if let Some(name) = literal.string_value() {
+                        symbols.push(Symbol {
+                            name,
+                            kind: SymbolKind::Module,
+                            detail: Some("STYLESHEET".into()),
+                            range,
+                            name_range: literal.syntax().text_range(),
+                            children: vec![],
+                        });
+                    }
                 }
                 ast::Stmt::ImportStmt(import) => {
                     let Some(path) = import.path() else {

@@ -11,6 +11,11 @@ pub enum AvengerImageError {
     #[error("HTTP status {status} for {url}")]
     HttpStatus { url: String, status: u16 },
 
+    /// A failure of a fetcher that reads from another place than a server, such as a file that
+    /// its source lacks, as the fetcher words it.
+    #[error("{0}")]
+    Fetcher(String),
+
     #[error("SVG image support is not enabled: {0}")]
     SvgSupportDisabled(String),
 

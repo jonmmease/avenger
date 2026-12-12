@@ -117,6 +117,20 @@ fn oracle(env: &Env, prefix: &str, insert: &str, item: Item) -> Option<String> {
                     (EXPRESSIONS.iter()).map(|after| judge(env, prefix, insert, after, true)),
                 );
             }
+            // A table schedule needs a value and a query. An empty
+            // OPTIONS list alone cannot establish that the keyword fits.
+            if insert == "OPTIONS"
+                && judge(
+                    env,
+                    prefix,
+                    insert,
+                    " (every = 16) AS (FROM one_row |> SELECT 1 AS x)",
+                    true,
+                )
+                .is_none()
+            {
+                return None;
+            }
             let tries = [
                 ("", false),
                 (" (", false),

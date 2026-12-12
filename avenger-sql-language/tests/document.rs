@@ -56,7 +56,7 @@ fn highlights_take_the_roles_that_the_analysis_resolved() {
 #[test]
 fn the_outline_holds_the_statements_and_the_operators_of_each_query() {
     let text = "DECLARE lo INT64;
-CREATE TEMP FUNCTION twice(v INT64) AS (v * 2);
+CREATE FUNCTION twice(v INT64) AS (v * 2);
 FROM penguins
 |> WITH heavy AS (FROM penguins |> WHERE body_mass_g > 4000)
 |> WHERE body_mass_g > lo

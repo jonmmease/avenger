@@ -1,32 +1,26 @@
 //! Add file: the `CREATE EXTERNAL TABLE` statement of a data file, which a tool writes into a data
-//! script of a project, or the `CREATE TEMP EXTERNAL TABLE` statement that it writes into a chart
+//! script of a project, or the `CREATE EXTERNAL TABLE` statement that it writes into a chart
 //! script, as a table of the chart alone. The format of a file comes from its extension, its
-//! table name from the rest of its name, and the statement goes at the end of a data script, or
+//! table name from the rest of its name, and the statement goes at the end of a module, or
 //! before a chart's query, in the style of avenger-sql's formatter.
 //!
 //! An add is three steps, so that a tool can copy large files in the background: [`adding`]
 //! chooses the script and finds each file, [`Adding::copy`] copies a file from outside the
-//! project's root into [`FILES`], and [`Copied::add`] writes the statements into the script's
-//! text, which the tool saves.
+//! project's data root into it, and [`Copied::add`] writes the statements into the script's
+//! text, which the tool saves. The URI of a statement is the path of its file under the data
+//! root.
 
 use std::collections::BTreeSet;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
-use avenger_sql::{
-    data::{file_option, Compression, Format},
-    project::Graph,
-};
+use avenger_sql::data::{file_option, Compression, Format};
 use avenger_sql_syntax::{ast, ast::AstNode, Role, SyntaxKind};
 
 use crate::project::ProjectFiles;
 
-/// The directory of the project's data files, by convention, which a file from outside the
-/// project's root is copied into.
-pub const FILES: &str = "data/files";
-
-/// The data script that takes the statements of a project without one.
-pub const NEW_SCRIPT: &str = "data/tables.av.sql";
+/// The default module path for new data definitions.
+pub const NEW_SCRIPT: &str = "modules/data.av.sql";
 
 /// A data file by its name: the name before its extensions, its extensions, and the format and
 /// the compression that they give.
@@ -94,7 +88,7 @@ impl<'a> DataFile<'a> {
     }
 }
 
-/// The error of a file without the extensions of a format that a data script reads.
+/// The error of a file without the extensions of a format that Avenger reads.
 fn unknown(name: &str) -> String {
     let formats: Vec<String> = (Format::ALL.into_iter())
         .filter(|format| format.available())
@@ -109,7 +103,7 @@ fn unknown(name: &str) -> String {
         .map(|compression| format!(".{}", compression.extension()))
         .collect();
     let mut message = format!(
-        "{name} has no format that a data script reads: the extensions are {}",
+        "{name} has no format that Avenger reads: the extensions are {}",
         list(&formats, "and")
     );
     if !compressions.is_empty() {
@@ -162,21 +156,15 @@ pub fn table_name(stem: &str, taken: &BTreeSet<String>) -> String {
         .expect("a free name")
 }
 
-/// The statement of a script of `role` that reads the file `file` at `uri`, relative to the
-/// project's root, as the table `name`, in the style of avenger-sql's formatter: `CREATE
-/// EXTERNAL TABLE` in a data script, and `CREATE TEMP EXTERNAL TABLE` in a chart script, whose
-/// tables of files are its own, with the options `format`, `uris`, and `compression` for a
-/// compressed file.
+/// An external table over a URI relative to the data root. Module tables are
+/// public. Script tables stay local.
 pub fn statement(name: &str, file: &DataFile<'_>, uri: &str, role: Role) -> String {
     let compression = (file.compression)
         .map(|compression| format!(", compression = '{}'", compression.name()))
         .unwrap_or_default();
-    let temp = match role {
-        Role::Script => "TEMP ",
-        Role::Data | Role::Module => "",
-    };
+    let scope = if role == Role::Module { "PUBLIC " } else { "" };
     let text = format!(
-        "CREATE {temp}EXTERNAL TABLE {name} OPTIONS (format = '{}', uris = [{}]{compression});",
+        "CREATE {scope}EXTERNAL TABLE {name} OPTIONS (format = '{}', uris = [{}]{compression});",
         file.format.name(),
         string_literal(uri)
     );
@@ -188,23 +176,21 @@ pub fn string_literal(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-/// The script that takes the statements: `given`, such as the file that an editor's active tab
-/// shows, when it is a data script of `data_scripts` or a chart script of `chart_scripts`, else
-/// the first of `data_scripts` by path, else [`NEW_SCRIPT`].
+/// Add to the active module or script, falling back to [`NEW_SCRIPT`].
 pub fn script<'a>(
     given: Option<&'a str>,
-    data_scripts: &'a [String],
+    modules: &'a [String],
     chart_scripts: &[String],
 ) -> &'a str {
-    let script = |path: &str| (data_scripts.iter().chain(chart_scripts)).any(|p| p == path);
+    let script = |path: &str| (modules.iter().chain(chart_scripts)).any(|p| p == path);
     match given {
         Some(given) if script(given) => given,
-        _ => (data_scripts.iter().min()).map_or(NEW_SCRIPT, String::as_str),
+        _ => NEW_SCRIPT,
     }
 }
 
 /// `text`, a chart script, with `statements` before its query, after a blank line: after its
-/// last statement of files, `CREATE TEMP EXTERNAL TABLE` or `LOAD DATA`, and the comment at the
+/// last statement of files, `CREATE EXTERNAL TABLE` or `LOAD DATA`, and the comment at the
 /// end of its line, or without one, before its first statement after its `DECLARE`s, after the
 /// comments before that statement. A chart without such a statement takes them at its end.
 pub fn insert(text: &str, statements: &[String]) -> String {
@@ -292,26 +278,14 @@ pub fn append(text: &str, statements: &[String]) -> String {
     }
 }
 
-/// The names of the tables, views, and schemas of one name that the data scripts of `graph`
-/// define, in lowercase, which the table of an added file does not take.
-pub fn table_names(graph: &Graph) -> BTreeSet<String> {
-    (graph.paths())
-        .filter_map(|path| graph.names(path))
-        .flat_map(|names| &names.definitions)
-        .filter_map(|name| match name.names.as_slice() {
-            [name] => Some(name.to_ascii_lowercase()),
-            _ => None,
-        })
-        .collect()
-}
-
 /// The data files of an add before their copies: the script that takes their statements, and
-/// each file by its name, with its URI under the project's root, or its path outside the root,
-/// which [`Adding::copy`] copies into the project.
+/// each file by its name, with its URI under the project's data root, or its path outside that
+/// root, which [`Adding::copy`] copies into it.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct Adding {
     root: PathBuf,
+    data: crate::manifest::DataSection,
     script: String,
     files: Vec<(String, AddedFile)>,
     errors: Vec<String>,
@@ -321,9 +295,9 @@ pub struct Adding {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 enum AddedFile {
-    /// A file under the root, by its URI relative to the root.
+    /// A file under the data root, by its URI relative to that root.
     Under(String),
-    /// A file outside the root, by its path on disk.
+    /// A file outside the data root, by its path on disk.
     Outside(PathBuf),
 }
 
@@ -354,13 +328,13 @@ pub struct Added {
 }
 
 /// The add of the data files at `paths` to the project `files`, whose root on disk is `root`, a
-/// canonical path. A file under the root keeps its path, and [`Adding::copy`] copies a file
-/// outside it into [`FILES`] under a name that no file there has. The statements go into the
-/// script of [`script`], with `given` first. A file of no format that a data script reads, or
-/// with `*` in its path under the root, is not added, with its error in [`Added::errors`].
+/// canonical path. A file under the project's data root keeps its path, and [`Adding::copy`]
+/// copies a file outside it, in the project or not, into the data root under a name that no
+/// file there has. The statements go into the script of [`script`], with `given` first. A file
+/// of no format that Avenger reads, or with `*` in its path under the data root, is not
+/// added, with its error in [`Added::errors`].
 ///
-/// The add fails when it adds no file, and when the project has no data script and its manifest
-/// gives [`NEW_SCRIPT`] no role of a data script.
+/// Returns an error if no file can be added.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adding(
     root: &Path,
@@ -368,16 +342,28 @@ pub fn adding(
     given: Option<&str>,
     paths: &[PathBuf],
 ) -> Result<Adding, String> {
-    let (data, charts) = (files.data_scripts(), files.chart_scripts());
-    let script = script(given, data, charts).to_string();
-    let new = !data.contains(&script) && !charts.contains(&script);
-    let role = files.manifest().role(&script);
-    if new && !matches!(role, Ok(Some(crate::manifest::Role::DataScript))) {
+    let modules = files
+        .modules()
+        .iter()
+        .map(|m| m.path.clone())
+        .collect::<Vec<_>>();
+    let active = script(given, &modules, files.chart_scripts());
+    let script = if active == NEW_SCRIPT && !modules.iter().any(|p| p == active) {
+        format!("{}/data.av.sql", files.manifest().modules.root)
+    } else {
+        active.to_string()
+    };
+    if !files.chart_scripts().contains(&script)
+        && !matches!(
+            files.manifest().role(&script),
+            Some(crate::manifest::Role::Module(_))
+        )
+    {
         return Err(format!(
-            "The project has no data script, and its manifest gives {script} no role of a data \
-             script: make a data script to add files to"
+            "Cannot add a table to {script} outside the modules root"
         ));
     }
+    let data = &files.manifest().data;
     let (mut added, mut errors) = (Vec::new(), Vec::new());
     for path in paths {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -389,7 +375,8 @@ pub fn adding(
             continue;
         }
         let under = (std::fs::canonicalize(path).ok())
-            .and_then(|canonical| crate::path::under_root(root, &canonical));
+            .and_then(|canonical| crate::path::under_root(root, &canonical))
+            .and_then(|path| data.under_root(&path).map(str::to_string));
         let file = match under {
             Some(uri) if uri.contains('*') => {
                 errors.push(format!(
@@ -407,6 +394,7 @@ pub fn adding(
     }
     Ok(Adding {
         root: root.to_path_buf(),
+        data: data.clone(),
         script,
         files: added,
         errors,
@@ -420,12 +408,13 @@ impl Adding {
         &self.script
     }
 
-    /// Copies each file from outside the project's root into [`FILES`], under a name that no
+    /// Copies each file from outside the project's data root into it, under a name that no
     /// file there has. The copies are I/O, which a tool can make in the background. A file that
     /// does not copy is not added, with its error.
     pub fn copy(self) -> Copied {
         let Adding {
             root,
+            data,
             script,
             files,
             mut errors,
@@ -435,11 +424,11 @@ impl Adding {
             let uri = match file {
                 AddedFile::Under(uri) => uri,
                 AddedFile::Outside(path) => {
-                    let data = DataFile::of(&name).expect("a data file of an add");
-                    match copy(&root, &path, &data) {
-                        Ok(uri) => {
-                            copied.push(uri.clone());
-                            uri
+                    let file = DataFile::of(&name).expect("a data file of an add");
+                    match copy(&root.join(&data.root), &path, &file) {
+                        Ok(name) => {
+                            copied.push(data.from_root(&name));
+                            name
                         }
                         Err(error) => {
                             errors.push(error);
@@ -466,7 +455,7 @@ impl Copied {
     }
 
     /// The statement of each copied file in the text of the script of the project `files`: at
-    /// the end of a data script, or in a chart script, before its query, after its other
+    /// the end of a module, or in a chart script, before its query, after its other
     /// statements of files, as [`insert`] places them. `text` is the script's text, or `None`
     /// for [`NEW_SCRIPT`], which the project lacks. Each table takes a name that `taken`, the
     /// names of the project's tables as [`table_names`] gives them, does not hold, nor in a
@@ -484,7 +473,7 @@ impl Copied {
             errors,
         } = self;
         let chart = files.chart_scripts().contains(&script);
-        let new = !chart && !files.data_scripts().contains(&script);
+        let new = !chart && !files.modules().iter().any(|m| m.path == script);
         let text = text.unwrap_or_default();
         let mut taken = taken.clone();
         let role = match chart {
@@ -492,7 +481,24 @@ impl Copied {
                 taken.extend(chart_tables(text));
                 Role::Script
             }
-            false => Role::Data,
+            false => {
+                use avenger_sql_syntax::ast::{CreateStmt, Stmt};
+                if let Some(module) = avenger_sql_syntax::parse_module(text).module() {
+                    for stmt in module.stmts() {
+                        let path = match stmt {
+                            Stmt::CreateTableStmt(s) => s.name_path(),
+                            Stmt::CreateExternalTableStmt(s) => s.name_path(),
+                            Stmt::CreateViewStmt(s) => s.name_path(),
+                            Stmt::CreateSchemaStmt(s) => s.name_path(),
+                            _ => None,
+                        };
+                        if let Some(names) = path.and_then(|p| p.names()) {
+                            taken.insert(names.join(".").to_lowercase());
+                        }
+                    }
+                }
+                Role::Module
+            }
         };
         let (mut statements, mut tables) = (Vec::new(), Vec::new());
         for (name, uri) in &added {
@@ -506,7 +512,7 @@ impl Copied {
             return Err(no_file(&errors));
         }
         let text = match (new, chart) {
-            (true, _) => append("", &statements),
+            (true, _) => append("MODULE data;", &statements),
             (false, true) => insert(text, &statements),
             (false, false) => append(text, &statements),
         };
@@ -521,14 +527,13 @@ impl Copied {
     }
 }
 
-/// Copies the data file `file` at `path` into [`FILES`] under `root`, under a name that no file
-/// there has, and returns its URI.
+/// Copies the data file `file` at `path` into `directory`, the project's data root, under a
+/// name that no file there has, and returns the name, which is the file's URI.
 #[cfg(not(target_arch = "wasm32"))]
-fn copy(root: &Path, path: &Path, file: &DataFile<'_>) -> Result<String, String> {
-    let directory = root.join(FILES);
+fn copy(directory: &Path, path: &Path, file: &DataFile<'_>) -> Result<String, String> {
     let cannot = |error: std::io::Error| format!("cannot copy {}: {error}", path.display());
     let mut from = std::fs::File::open(path).map_err(cannot)?;
-    std::fs::create_dir_all(&directory).map_err(cannot)?;
+    std::fs::create_dir_all(directory).map_err(cannot)?;
     loop {
         let name = file.free_name(|name| directory.join(name).exists());
         let target = directory.join(&name);
@@ -542,7 +547,7 @@ fn copy(root: &Path, path: &Path, file: &DataFile<'_>) -> Result<String, String>
             let _ = std::fs::remove_file(&target);
             return Err(cannot(error));
         }
-        return Ok(format!("{FILES}/{name}"));
+        return Ok(name);
     }
 }
 

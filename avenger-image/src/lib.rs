@@ -25,6 +25,51 @@ pub use fetcher::{default_image_fetcher, FetchResponse, ImageFetcher, Validators
 pub use resolver::{ImageLease, ImageResolver, ImageState};
 use serde::{Deserialize, Serialize};
 
+/// HTTP(S) and inline images bypass a project's image directory.
+pub fn is_image_url(value: &str) -> bool {
+    value.split_once(':').is_some_and(|(scheme, _)| {
+        ["data", "http", "https"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s))
+    })
+}
+
+/// Resolve a literal filename within a project's image root. Native loads,
+/// publication and browser requests all use the same relative path.
+pub fn project_image_path(value: &str) -> Result<String, AvengerImageError> {
+    let invalid = || {
+        AvengerImageError::Fetcher(
+            "use a relative PNG, JPG, JPEG or SVG path inside the project's image root".into(),
+        )
+    };
+    if value.starts_with(['/', '\\']) || value.contains([':', '\0']) {
+        return Err(invalid());
+    }
+    let mut parts = Vec::new();
+    for part in value.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                parts.pop().ok_or_else(invalid)?;
+            }
+            // Never expose hidden files or generated Quarto resources.
+            "_avenger" | "_output" | "_site" | "_book" | "_extensions" | "_quarto" => {
+                return Err(invalid())
+            }
+            _ if part.starts_with('.') || part.ends_with("_files") => return Err(invalid()),
+            _ => parts.push(part),
+        }
+    }
+    let (_, ext) = value.rsplit_once('.').ok_or_else(invalid)?;
+    if !["png", "jpg", "jpeg", "svg"]
+        .iter()
+        .any(|s| ext.eq_ignore_ascii_case(s))
+    {
+        return Err(invalid());
+    }
+    Ok(parts.join("/"))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub struct RgbaImage {
     pub width: u32,
@@ -109,8 +154,22 @@ impl RgbaImage {
     /// Decode an image fetched from `url`: an SVG image when the URL's path ends in `.svg`, which
     /// rasterizes at twice its size, or else a format that the `image` crate reads.
     pub fn decode(url: &str, bytes: &[u8]) -> Result<Self, AvengerImageError> {
-        let path = url.split(['?', '#']).next().unwrap_or(url);
-        if path.ends_with(".svg") {
+        // A literal filesystem name can contain a hash or question mark. Only
+        // strip a query or fragment from a URL.
+        let path = match url.split_once(':') {
+            Some((scheme, _))
+                if ["http", "https", "file"]
+                    .iter()
+                    .any(|s| scheme.eq_ignore_ascii_case(s)) =>
+            {
+                url.split(['?', '#']).next().unwrap_or(url)
+            }
+            _ => url,
+        };
+        if path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
+        {
             cfg_if::cfg_if! {
                 if #[cfg(feature = "svg")] {
                     let svg_str = std::str::from_utf8(bytes).map_err(|error| {

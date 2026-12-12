@@ -1,6 +1,6 @@
 //! `avenger lsp` in process, over `lsp-server`'s connection in memory, on copies of
 //! avenger-sql-project's fixture project: the capabilities, diagnostics that an edit publishes in
-//! another file, the requests, positions in UTF-16, loose scripts, a saved data script, a data
+//! another file, the requests, positions in UTF-16, missing manifests, a saved data script, a data
 //! file that changes on disk, under the server's watch and the client's, and the program over its
 //! standard input and output, and the cells of Quarto documents. The ignored test `lsp_latency`
 //! times edits in a generated project.
@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
 use lsp_types::{
     notification::{
-        DidChangeTextDocument, DidChangeWatchedFiles, DidOpenTextDocument, DidSaveTextDocument,
-        Exit, Initialized, Notification as _, PublishDiagnostics,
+        DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, DidOpenTextDocument,
+        DidSaveTextDocument, Exit, Initialized, Notification as _, PublishDiagnostics,
     },
     request::{
         CodeActionRequest, Completion, DocumentSymbolRequest, FoldingRangeRequest, Formatting,
@@ -25,7 +25,7 @@ use lsp_types::{
 };
 use serde_json::{json, Value};
 
-const SUMMARIES: &str = "data/summaries.av.sql";
+const SUMMARIES: &str = "modules/summaries.av.sql";
 const ORIGINS: &str = "charts/origins.av.sql";
 
 /// A copy of the fixture project in a temporary directory, by its canonical root.
@@ -304,7 +304,10 @@ fn the_requests_answer_across_the_files_of_a_project() {
     let labels: Vec<&str> = (completions["items"].as_array().unwrap().iter())
         .filter_map(|item| item["label"].as_str())
         .collect();
-    assert!(labels.contains(&"wet_days"), "{labels:?}");
+    assert!(
+        labels.contains(&"heavy_by_origin") && !labels.contains(&"wet_days"),
+        "{labels:?}"
+    );
 
     let document = json!({"textDocument": {"uri": origins}});
     let symbols = client.request::<DocumentSymbolRequest>(document.clone());
@@ -344,6 +347,7 @@ fn the_requests_answer_across_the_files_of_a_project() {
 #[test]
 fn edits_take_positions_in_utf_16_code_units() {
     let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("avenger.toml"), "").unwrap();
     let path = directory
         .path()
         .canonicalize()
@@ -380,34 +384,244 @@ fn edits_take_positions_in_utf_16_code_units() {
 }
 
 #[test]
-fn a_loose_script_is_analyzed_alone() {
+fn a_project_with_data_root_dot_reads_its_own_files() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory
-        .path()
-        .canonicalize()
-        .unwrap()
-        .join("alone.av.sql");
-    std::fs::write(&path, "FROM sales |> SELECT x\n").unwrap();
-    let mut client = Client::start(ClientCapabilities::default());
-    let alone = Url::from_file_path(&path).unwrap();
-    client.open(&alone, "FROM sales |> SELECT x\n");
-    client.until("the loose script's errors", |c| {
-        !c.messages(&alone).is_empty()
+    let root = directory.path().canonicalize().unwrap();
+    std::fs::write(root.join("avenger.toml"), "[data]\nroot='.'").unwrap();
+    std::fs::write(root.join("sales.csv"), "region,total\neast,3\nwest,5\n").unwrap();
+    let text = |uri: &str, column: &str| {
+        format!(
+            "CREATE EXTERNAL TABLE sales OPTIONS (format = 'csv', uris = ['{uri}']);\n\
+             FROM sales |> SELECT region, {column}\n"
+        )
+    };
+    let capabilities: ClientCapabilities = serde_json::from_value(json!({
+        "workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}
+    }))
+    .unwrap();
+    let mut client = Client::start(capabilities);
+    // The script is not on disk: the server analyzes the client's text of it, with the columns
+    // of the file that its URI names in its directory.
+    let sales = Url::from_file_path(root.join("sales.av.sql")).unwrap();
+    client.open(&sales, &text("sales.csv", "nope"));
+    client.until("the load of the script's files", |c| {
+        c.diagnostics.contains_key(&sales)
     });
-    assert!(client.messages(&alone)[0].contains("Table not found: sales"));
+    assert_eq!(client.messages(&sales), ["Unrecognized name: nope"]);
+    let completions = client.request::<Completion>(json!({
+        "textDocument": {"uri": sales},
+        "position": position(1, 29)
+    }));
+    let labels: Vec<&str> = (completions["items"].as_array().unwrap().iter())
+        .map(|item| item["label"].as_str().unwrap())
+        .collect();
+    assert!(labels.contains(&"total"), "{labels:?}");
+    client.notify::<DidChangeTextDocument>(json!({
+        "textDocument": {"uri": sales, "version": 2},
+        "contentChanges": [{"text": text("sales.csv", "total")}]
+    }));
+    client.until("the edit", |c| c.messages(&sales).is_empty());
 
-    // The quick fix of a diagnostic is a code action.
-    let fix = Url::from_file_path(directory.path().canonicalize().unwrap().join("fix.av.sql"));
-    let fix = fix.unwrap();
-    client.open(&fix, "FROM penguins |> SELECT 5abc\n");
-    client.until("the fix's error", |c| !c.messages(&fix).is_empty());
+    // A changed file of the directory reads again.
+    let file = root.join("sales.csv");
+    std::fs::write(&file, "region,amount\neast,3\n").unwrap();
+    client.notify::<DidChangeWatchedFiles>(json!({
+        "changes": [{"uri": Url::from_file_path(&file).unwrap(), "type": 2}]
+    }));
+    client.until("the file's new columns", |c| {
+        c.messages(&sales) == ["Unrecognized name: total"]
+    });
+    // A save reads the files of the saved text.
+    std::fs::write(root.join("amounts.csv"), "region,total\neast,3\n").unwrap();
+    let saved = text("amounts.csv", "total");
+    client.notify::<DidChangeTextDocument>(json!({
+        "textDocument": {"uri": sales, "version": 3},
+        "contentChanges": [{"text": saved}]
+    }));
+    std::fs::write(root.join("sales.av.sql"), &saved).unwrap();
+    client.notify::<DidSaveTextDocument>(json!({"textDocument": {"uri": sales}}));
+    client.until("the saved script's files", |c| {
+        c.messages(&sales).is_empty()
+    });
+    client.notify::<DidChangeTextDocument>(json!({
+        "textDocument": {"uri": sales, "version": 4},
+        "contentChanges": [{"text": text("amounts.csv", "nope")}]
+    }));
+    client.until("a column that the saved script's file lacks", |c| {
+        c.messages(&sales) == ["Unrecognized name: nope"]
+    });
+
+    // The cells of a project document read the files of its directory too.
+    let report = Url::from_file_path(root.join("report.av.qmd")).unwrap();
+    let cells = format!(
+        "# Sales\n\n```{{avenger-sql}}\n{}```\n",
+        text("amounts.csv", "nope")
+    );
+    client.open(&report, &cells);
+    client.until("the load of the document's files", |c| {
+        c.diagnostics.contains_key(&report)
+    });
+    assert_eq!(client.messages(&report), ["Unrecognized name: nope"]);
+    let diagnostic = &client.diagnostics[&report][0];
+    assert_eq!(diagnostic.range.start, Position::new(4, 29));
+}
+
+#[test]
+fn a_missing_manifest_has_a_create_file_fix_and_reactivates_on_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("chart.av.sql");
+    std::fs::write(&path, "FROM stored\n").unwrap();
+    let chart = Url::from_file_path(&path).unwrap();
+    let manifest = root.join("avenger.toml");
+    let mut client = Client::start(ClientCapabilities::default());
+    client.open(&chart, "FROM unsaved\n");
+    client.until("missing project", |c| c.diagnostics.contains_key(&chart));
+    assert_eq!(client.messages(&chart).len(), 1);
+    assert!(client.messages(&chart)[0].contains("avenger.toml"));
     let actions = client.request::<CodeActionRequest>(json!({
-        "textDocument": {"uri": fix},
-        "range": {"start": position(0, 26), "end": position(0, 26)},
+        "textDocument":{"uri": chart},
+        "range":{"start":position(0,0),"end":position(0,0)},
+        "context":{"diagnostics":[]}
+    }));
+    let create = &actions[0]["edit"]["documentChanges"][0];
+    assert_eq!(create["kind"], "create");
+    assert_eq!(
+        create["uri"],
+        Url::from_file_path(&manifest).unwrap().as_str()
+    );
+    let hover = client
+        .request::<HoverRequest>(json!({"textDocument":{"uri":chart},"position":position(0,6)}));
+    assert!(hover.is_null());
+    std::fs::write(&manifest, "").unwrap();
+    client.notify::<DidSaveTextDocument>(json!({"textDocument":{"uri":chart}}));
+    client.until("project activation using unsaved text", |c| {
+        c.messages(&chart)
+            .iter()
+            .any(|m| m.contains("Table not found: unsaved"))
+    });
+    std::fs::remove_file(manifest).unwrap();
+    client.until("project removed", |c| {
+        c.messages(&chart)
+            .iter()
+            .any(|m| m.contains("avenger.toml"))
+    });
+}
+
+#[test]
+fn a_child_manifest_moves_an_open_buffer_out_of_its_parent_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let child = root.join("child");
+    std::fs::create_dir(&child).unwrap();
+    std::fs::create_dir(root.join("data")).unwrap();
+    std::fs::write(root.join("avenger.toml"), "").unwrap();
+    std::fs::write(
+        root.join("data/view.av.sql"),
+        "CREATE VIEW items AS FROM UNNEST([1]) AS x |> SELECT x;",
+    )
+    .unwrap();
+    let path = child.join("chart.av.sql");
+    std::fs::write(&path, "FROM stored").unwrap();
+    let chart = Url::from_file_path(&path).unwrap();
+    let manifest = child.join("avenger.toml");
+    let mut client = Client::start(ClientCapabilities::default());
+    client.open(&chart, "FROM items |> SELECT unsaved\n");
+    let parent = |c: &Client| c.messages(&chart).iter().any(|m| m.contains("unsaved"));
+    client.until("parent schema", parent);
+    std::fs::write(&manifest, "").unwrap();
+    client.until("child without the parent's view", |c| {
+        c.messages(&chart)
+            .iter()
+            .any(|m| m.contains("Table not found: items"))
+    });
+    std::fs::remove_file(manifest).unwrap();
+    client.until("parent schema again", parent);
+}
+
+#[test]
+fn a_draft_module_survives_a_relist_and_leaves_on_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("modules")).unwrap();
+    std::fs::create_dir(root.join("child")).unwrap();
+    std::fs::write(root.join("avenger.toml"), "").unwrap();
+    let chart = uri(&root, "chart.av.sql");
+    let module = uri(&root, "modules/draft.av.sql");
+    let capabilities = serde_json::from_value(json!({
+        "workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}
+    }))
+    .unwrap();
+    let mut client = Client::start(capabilities);
+    client.open(&module, "MODULE draft;\nCREATE PUBLIC CONSTANT ten = 10;");
+    client.open(&chart, "IMPORT MODULE draft;\nFROM UNNEST([draft.ten])");
+    client.until("the draft supplies its constant", |c| {
+        c.diagnostics.contains_key(&chart) && c.messages(&chart).is_empty()
+    });
+    let child = root.join("child/avenger.toml");
+    std::fs::write(&child, "").unwrap();
+    client.diagnostics.remove(&chart);
+    client.notify::<DidChangeWatchedFiles>(
+        json!({"changes":[{"uri":Url::from_file_path(child).unwrap(),"type":1}]}),
+    );
+    client.until("the relisted project", |c| {
+        c.diagnostics.contains_key(&chart)
+    });
+    assert!(
+        client.messages(&chart).is_empty(),
+        "{:?}",
+        client.messages(&chart)
+    );
+    client.notify::<DidCloseTextDocument>(json!({"textDocument":{"uri": module}}));
+    client.until("the discarded module leaves the project", |c| {
+        !c.messages(&chart).is_empty()
+    });
+}
+
+#[test]
+fn only_avenger_documents_with_cells_need_a_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut client = Client::start(ClientCapabilities::default());
+    let ordinary = Url::from_file_path(root.join("other.qmd")).unwrap();
+    let prose = Url::from_file_path(root.join("prose.av.qmd")).unwrap();
+    let chart = Url::from_file_path(root.join("chart.av.qmd")).unwrap();
+    let cell = "```{avenger-sql}\nFROM sales\n```";
+    client.open(&ordinary, cell);
+    client.open(&prose, "# Prose");
+    client.open(&chart, cell);
+    client.until("document needs a project", |c| {
+        c.diagnostics.contains_key(&chart)
+    });
+    assert!(client.messages(&ordinary).is_empty() && client.messages(&prose).is_empty());
+    assert!(client.messages(&chart)[0].contains("avenger.toml"));
+}
+
+#[test]
+fn a_module_that_names_another_path_has_a_fix() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let module = uri(&root, "modules/weather.av.sql");
+    client.open(
+        &module,
+        "MODULE climate;\nCREATE PUBLIC FUNCTION warm(t FLOAT64) AS (t > 20);\n",
+    );
+    client.until("the module's error", |c| {
+        (c.messages(&module).iter()).any(|m| m.contains("its MODULE statement names climate"))
+    });
+    let actions = client.request::<CodeActionRequest>(json!({
+        "textDocument": {"uri": module},
+        "range": {"start": position(0, 8), "end": position(0, 8)},
         "context": {"diagnostics": []}
     }));
-    let edit = &actions[0]["edit"]["changes"][fix.as_str()][0];
-    assert_eq!(edit["newText"], "`5abc`", "{actions}");
+    assert_eq!(actions[0]["title"], "Name the module weather", "{actions}");
+    let edit = &actions[0]["edit"]["changes"][module.as_str()][0];
+    assert_eq!(edit["newText"], "weather", "{actions}");
+    assert_eq!(
+        edit["range"],
+        json!({"start": position(0, 7), "end": position(0, 14)}),
+        "{actions}"
+    );
 }
 
 #[test]
@@ -423,11 +637,7 @@ fn a_changed_data_file_loads_its_scripts_again() {
     });
 
     // Without the column, the chart that reads it has an error after the load.
-    std::fs::write(
-        root.join("data/files/regions.csv"),
-        "Origin,area\nUSA,Americas\n",
-    )
-    .unwrap();
+    std::fs::write(root.join("data/regions.csv"), "Origin,area\nUSA,Americas\n").unwrap();
     client.until("the chart's error after the load", |c| {
         c.messages(&origins)
             .iter()
@@ -438,14 +648,13 @@ fn a_changed_data_file_loads_its_scripts_again() {
 #[test]
 fn a_saved_data_script_loads_again() {
     let (_directory, root) = project();
-    std::fs::write(
-        root.join("data/files/areas.csv"),
-        "Origin,area\nUSA,Americas\n",
-    )
-    .unwrap();
+    std::fs::write(root.join("data/areas.csv"), "Origin,area\nUSA,Americas\n").unwrap();
     let mut client = Client::start(ClientCapabilities::default());
-    let (regions, origins) = (uri(&root, "data/regions.av.sql"), uri(&root, ORIGINS));
-    let text = std::fs::read_to_string(root.join("data/regions.av.sql")).unwrap();
+    let (regions, origins) = (
+        uri(&root, "modules/vega_datasets.av.sql"),
+        uri(&root, ORIGINS),
+    );
+    let text = std::fs::read_to_string(root.join("modules/vega_datasets.av.sql")).unwrap();
     client.open(&regions, &text);
     client.until("the load", |c| c.diagnostics.contains_key(&origins));
     assert_eq!(client.messages(&origins), Vec::<String>::new());
@@ -457,11 +666,9 @@ fn a_saved_data_script_loads_again() {
         "contentChanges": [{"text": edited}]
     }));
     client.until("the unread table", |c| {
-        c.messages(&origins)
-            .iter()
-            .any(|m| m.contains("has not read them"))
+        c.messages(&origins).iter().any(|m| m.contains("no schema"))
     });
-    std::fs::write(root.join("data/regions.av.sql"), &edited).unwrap();
+    std::fs::write(root.join("modules/vega_datasets.av.sql"), &edited).unwrap();
     client.notify::<DidSaveTextDocument>(json!({"textDocument": {"uri": regions}}));
     client.until("the chart's error after the load", |c| {
         c.messages(&origins)
@@ -484,7 +691,7 @@ fn the_client_watches_the_files_when_it_offers_to() {
     client.until("the load", |c| c.diagnostics.contains_key(&origins));
     assert_eq!(client.requests, [RegisterCapability::METHOD]);
 
-    let file = root.join("data/files/regions.csv");
+    let file = root.join("data/regions.csv");
     std::fs::write(&file, "Origin,area\nUSA,Americas\n").unwrap();
     client.notify::<DidChangeWatchedFiles>(json!({
         "changes": [{"uri": Url::from_file_path(&file).unwrap(), "type": 2}]
@@ -536,15 +743,53 @@ fn the_program_serves_standard_input_and_output() {
 
 /// A document of the fixture project: a cell, prose, and a cell in an indented fence with an
 /// error.
-const REPORT: &str = "# Report\n\n```{avenger-sql}\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n1. Weather\n\n    ```{avenger-sql}\n    FROM wet_days |>   SELECT nope\n    ```\n";
+const REPORT: &str = "# Report\n\n```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n\n1. Weather\n\n    ```{avenger-sql}\n    FROM wet_days |>   SELECT nope\n    ```\n";
+
+#[test]
+fn a_missing_import_follows_the_options_of_the_indented_cell() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let report = uri(&root, "imports.av.qmd");
+    let text = "```{avenger-sql}\nFROM one_row\n```\n\n1. Sales\n\n    ```{avenger-sql}\n    #| label: sales\n    #| echo: false\n    FROM heavy_by_origin\n    ```\n";
+    std::fs::write(root.join("imports.av.qmd"), text).unwrap();
+    client.open(&report, text);
+    client.until("missing import", |c| {
+        c.messages(&report)
+            .iter()
+            .any(|m| m.contains("Table not found: heavy_by_origin"))
+    });
+    let actions = client.request::<CodeActionRequest>(json!({
+        "textDocument": {"uri": report},
+        "range": {"start": position(9, 10), "end": position(9, 10)},
+        "context": {"diagnostics": []}
+    }));
+    let edit = &actions[0]["edit"]["changes"][report.as_str()][0];
+    assert_eq!(
+        edit["range"],
+        json!({"start":position(9,4),"end":position(9,4)}),
+        "{actions}"
+    );
+    let mut fixed = text.to_owned();
+    fixed.insert_str(
+        text.find("FROM heavy").unwrap(),
+        edit["newText"].as_str().unwrap(),
+    );
+    assert!(
+        fixed.contains("    IMPORT MODULE summaries.heavy_by_origin;\n    FROM heavy_by_origin"),
+        "{fixed}"
+    );
+    let document = avenger_sql_project::qmd::Qmd::parse(fixed);
+    assert_eq!(document.cells[1].options.label.as_deref(), Some("sales"));
+    assert!(document.cells[1].option_errors.is_empty());
+}
 
 #[test]
 fn the_cells_of_a_document_answer_at_their_places_in_it() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    std::fs::write(root.join("reports/overview.qmd"), REPORT).unwrap();
+    std::fs::write(root.join("reports/overview.av.qmd"), REPORT).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
-    let report = uri(&root, "reports/overview.qmd");
+    let report = uri(&root, "reports/overview.av.qmd");
     client.open(&report, REPORT);
     client.until("the document's diagnostics", |c| {
         c.diagnostics.contains_key(&report)
@@ -556,14 +801,14 @@ fn the_cells_of_a_document_answer_at_their_places_in_it() {
 
     // Requests inside a cell answer, and in the prose, nothing.
     let at = |line, character| json!({"textDocument": {"uri": report}, "position": position(line, character)});
-    let definition = client.request::<GotoDefinition>(at(3, 7));
+    let definition = client.request::<GotoDefinition>(at(3, 34));
     assert_eq!(
         definition["uri"],
         json!(uri(&root, SUMMARIES)),
         "{definition}"
     );
-    let hover = client.request::<HoverRequest>(at(3, 7));
-    assert_eq!(hover["range"]["start"], position(3, 5), "{hover}");
+    let hover = client.request::<HoverRequest>(at(3, 34));
+    assert_eq!(hover["range"]["start"], position(3, 32), "{hover}");
     assert_eq!(client.request::<HoverRequest>(at(0, 3)), Value::Null);
     assert_eq!(client.request::<HoverRequest>(at(5, 1)), Value::Null);
     let hover = client.request::<HoverRequest>(at(10, 10));
@@ -577,9 +822,14 @@ fn the_cells_of_a_document_answer_at_their_places_in_it() {
     let mut formatting = document;
     formatting["options"] = json!({"tabSize": 2, "insertSpaces": true});
     let edits = client.request::<Formatting>(formatting);
-    assert_eq!(edits.as_array().unwrap().len(), 1, "{edits}");
-    assert_eq!(edits[0]["range"]["start"], position(10, 0), "{edits}");
-    assert_eq!(edits[0]["range"]["end"], position(11, 0), "{edits}");
+    assert_eq!(edits.as_array().unwrap().len(), 2, "{edits:?}");
+    assert!(edits[0]["newText"]
+        .as_str()
+        .unwrap()
+        .starts_with("IMPORT MODULE summaries.*;\nFROM "));
+    let edits = &edits.as_array().unwrap()[1..];
+    assert_eq!(edits[0]["range"]["start"], position(10, 0), "{edits:?}");
+    assert_eq!(edits[0]["range"]["end"], position(11, 0), "{edits:?}");
     assert_eq!(
         edits[0]["newText"],
         "    FROM wet_days\n    |> SELECT nope\n"
@@ -590,10 +840,10 @@ fn the_cells_of_a_document_answer_at_their_places_in_it() {
 fn an_option_of_a_cell_with_the_wrong_type_is_a_diagnostic_at_its_value() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let text = "# Report\n\n```{avenger-sql}\n#| fig-format: pdf\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n";
-    std::fs::write(root.join("reports/overview.qmd"), text).unwrap();
+    let text = "# Report\n\n```{avenger-sql}\n#| fig-format: pdf\nIMPORT MODULE summaries.*; FROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars) AS chart\n```\n";
+    std::fs::write(root.join("reports/overview.av.qmd"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
-    let report = uri(&root, "reports/overview.qmd");
+    let report = uri(&root, "reports/overview.av.qmd");
     client.open(&report, text);
     client.until("the document's diagnostics", |c| {
         c.diagnostics.contains_key(&report)
@@ -613,10 +863,10 @@ fn a_cell_reaches_the_definitions_of_earlier_cells() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     // Lines 2 and 6 hold the temporary table and its read, in two indented cells.
-    let text = "1. One\n\n   ```{avenger-sql}\n   CREATE TEMP TABLE t AS (FROM UNNEST([1]) AS a)\n   ```\n\n   ```{avenger-sql}\n   DECLARE n INT64 DEFAULT 1;\n   FROM t |> LIMIT n\n   ```\n";
-    std::fs::write(root.join("reports/overview.qmd"), text).unwrap();
+    let text = "1. One\n\n   ```{avenger-sql}\n   CREATE TABLE t AS (FROM UNNEST([1]) AS a)\n   ```\n\n   ```{avenger-sql}\n   DECLARE n INT64 DEFAULT 1;\n   FROM t |> LIMIT n\n   ```\n";
+    std::fs::write(root.join("reports/overview.av.qmd"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
-    let report = uri(&root, "reports/overview.qmd");
+    let report = uri(&root, "reports/overview.av.qmd");
     client.open(&report, text);
     client.until("the document's diagnostics", |c| {
         c.diagnostics.contains_key(&report)
@@ -628,7 +878,7 @@ fn a_cell_reaches_the_definitions_of_earlier_cells() {
     assert_eq!(definition["uri"], json!(report), "{definition}");
     assert_eq!(
         definition["range"]["start"],
-        position(3, 21),
+        position(3, 16),
         "{definition}"
     );
     // A rename edits both cells, at their places in the document.
@@ -639,17 +889,17 @@ fn a_cell_reaches_the_definitions_of_earlier_cells() {
         .map(|edit| edit["range"]["start"].clone())
         .collect();
     starts.sort_by_key(|start| start["line"].as_u64());
-    assert_eq!(starts, [position(3, 21), position(8, 8)], "{edit}");
+    assert_eq!(starts, [position(3, 16), position(8, 8)], "{edit}");
 }
 
 #[test]
 fn a_rename_reaches_the_cells_of_a_closed_document() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let text = "```{avenger-sql}\nFROM heavy_by_origin |> SELECT cars\n```\n\n  ```{avenger-sql}\n  FROM heavy_by_origin |> SELECT Origin\n  ```\n";
-    std::fs::write(root.join("reports/overview.qmd"), text).unwrap();
+    let text = "```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin |> SELECT cars\n```\n\n  ```{avenger-sql}\n  FROM heavy_by_origin |> SELECT Origin\n  ```\n";
+    std::fs::write(root.join("reports/overview.av.qmd"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
-    let (summaries, report) = (uri(&root, SUMMARIES), uri(&root, "reports/overview.qmd"));
+    let (summaries, report) = (uri(&root, SUMMARIES), uri(&root, "reports/overview.av.qmd"));
     let source = std::fs::read_to_string(root.join(SUMMARIES)).unwrap();
     client.open(&summaries, &source);
     client.until("the document's diagnostics", |c| {
@@ -674,7 +924,7 @@ fn a_rename_reaches_the_cells_of_a_closed_document() {
     }));
     let edits = edit["changes"][report.as_str()].as_array().unwrap();
     let starts: Vec<&Value> = edits.iter().map(|edit| &edit["range"]["start"]).collect();
-    assert_eq!(starts, [&position(1, 5), &position(5, 7)], "{edit}");
+    assert_eq!(starts, [&position(1, 32), &position(5, 7)], "{edit}");
     assert!(
         edit["changes"][uri(&root, ORIGINS).as_str()].is_array(),
         "{edit}"
@@ -682,7 +932,7 @@ fn a_rename_reaches_the_cells_of_a_closed_document() {
 
     // A change of the document on disk publishes its diagnostics.
     let broken = text.replace("SELECT cars", "SELECT carz");
-    std::fs::write(root.join("reports/overview.qmd"), broken).unwrap();
+    std::fs::write(root.join("reports/overview.av.qmd"), broken).unwrap();
     client.until("the document's error", |c| {
         c.messages(&report)
             .iter()
@@ -693,7 +943,12 @@ fn a_rename_reaches_the_cells_of_a_closed_document() {
 #[test]
 fn an_edit_in_an_indented_cell_takes_utf_16_positions() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().canonicalize().unwrap().join("alone.qmd");
+    std::fs::write(directory.path().join("avenger.toml"), "").unwrap();
+    let path = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("alone.av.qmd");
     let text =
         "Prose \u{1F600}.\n\n    ```{avenger-sql}\n    /* \u{1F600} */ FROM sales\n    ```\n";
     std::fs::write(&path, text).unwrap();
@@ -824,10 +1079,10 @@ fn touches(tokens: &[(u32, u32, u32, u32)], line: u32, (start, end): (u32, u32))
 fn the_typst_markup_of_a_title_takes_no_tokens_and_keeps_its_errors() {
     let (_directory, root) = project();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let text = "1. Weights\n\n    ```{avenger-sql}\n    FROM heavy_by_origin\n    |> AGGREGATE mark_bar(x => Origin, y => cars, orient => 'vertical', title => '\u{e9} #emph[Cars] $x')\n    ```\n\n```{avenger-sql}\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars, title => title('*Plain*', syntax => 'plain'))\n```\n";
-    std::fs::write(root.join("reports/overview.qmd"), text).unwrap();
+    let text = "1. Weights\n\n    ```{avenger-sql}\n    IMPORT MODULE summaries.*; FROM heavy_by_origin\n    |> AGGREGATE mark_bar(x => Origin, y => cars, orient => 'vertical', title => '\u{e9} #emph[Cars] $x')\n    ```\n\n```{avenger-sql}\nFROM heavy_by_origin\n|> AGGREGATE mark_bar(x => Origin, y => cars, title => title('*Plain*', syntax => 'plain'))\n```\n";
+    std::fs::write(root.join("reports/overview.av.qmd"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
-    let report = uri(&root, "reports/overview.qmd");
+    let report = uri(&root, "reports/overview.av.qmd");
     client.open(&report, text);
     client.until("the document's diagnostics", |c| {
         c.diagnostics.contains_key(&report)
@@ -862,7 +1117,7 @@ fn the_typst_markup_of_a_title_takes_no_tokens_and_keeps_its_errors() {
 #[test]
 fn the_values_of_typed_literals_take_no_tokens() {
     let (_directory, root) = project();
-    let text = "FROM heavy_by_origin\n|> EXTEND DATE '2024-01-03' AS d, TIMESTAMP '2024-01-03 12:30:00+05:30' AS t, NUMERIC '1.25' AS n, JSON '{}' AS j, 'plain' AS p\n";
+    let text = "IMPORT MODULE summaries.*; FROM heavy_by_origin\n|> EXTEND DATE '2024-01-03' AS d, TIMESTAMP '2024-01-03 12:30:00+05:30' AS t, NUMERIC '1.25' AS n, JSON '{}' AS j, 'plain' AS p\n";
     std::fs::write(root.join("charts/typed.av.sql"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let chart = uri(&root, "charts/typed.av.sql");
@@ -899,7 +1154,7 @@ fn the_values_of_typed_literals_take_no_tokens() {
 #[test]
 fn format_patterns_take_no_tokens() {
     let (_directory, root) = project();
-    let text = "FROM wet_days\n|> AGGREGATE mark_bar(x => x(date, axis => axis(labels => labels(format => \"%'.2f\"))), y => precipitation) AS chart, ANY_VALUE(FORMAT_DATE('%Y-%m', date)) AS month, ANY_VALUE(CONCAT('plain', weather)) AS w\n";
+    let text = "IMPORT MODULE summaries.*; FROM wet_days\n|> AGGREGATE mark_bar(x => x(date, axis => axis(labels => labels(format => \"%'.2f\"))), y => precipitation) AS chart, ANY_VALUE(FORMAT_DATE('%Y-%m', date)) AS month, ANY_VALUE(CONCAT('plain', weather)) AS w\n";
     std::fs::write(root.join("charts/formats.av.sql"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let chart = uri(&root, "charts/formats.av.sql");
@@ -927,7 +1182,7 @@ fn format_patterns_take_no_tokens() {
 #[test]
 fn regex_patterns_take_no_tokens() {
     let (_directory, root) = project();
-    let text = "FROM wet_days\n|> EXTEND REGEXP_REPLACE(weather, r'(\\w)+', 'x') AS r, REGEXP_CONTAINS(weather, '^s') AS s\n";
+    let text = "IMPORT MODULE summaries.*; FROM wet_days\n|> EXTEND REGEXP_REPLACE(weather, r'(\\w)+', 'x') AS r, REGEXP_CONTAINS(weather, '^s') AS s\n";
     std::fs::write(root.join("charts/regexes.av.sql"), text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let chart = uri(&root, "charts/regexes.av.sql");
@@ -956,9 +1211,9 @@ fn regex_patterns_take_no_tokens() {
 #[test]
 fn a_module_s_member_answers_by_its_qualified_name() {
     let (_directory, root) = project();
-    let chart = "IMPORT MODULE weather;\nFROM vega_datasets.seattle_weather\n|> WHERE weather.warm(temp_max)\n";
+    let chart = "IMPORT MODULE weather;\nIMPORT MODULE vega_datasets; FROM vega_datasets.seattle_weather\n|> WHERE weather.warm(temp_max)\n";
     std::fs::write(root.join("charts/warm.av.sql"), chart).unwrap();
-    let typing = "IMPORT MODULE weather;\nFROM vega_datasets.seattle_weather\n|> WHERE weather.\n";
+    let typing = "IMPORT MODULE weather;\nIMPORT MODULE vega_datasets; FROM vega_datasets.seattle_weather\n|> WHERE weather.\n";
     std::fs::write(root.join("charts/typing.av.sql"), typing).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let warm = uri(&root, "charts/warm.av.sql");
@@ -966,7 +1221,7 @@ fn a_module_s_member_answers_by_its_qualified_name() {
     client.until("the load", |c| {
         c.diagnostics.contains_key(&warm) && c.messages(&warm).is_empty()
     });
-    let module = uri(&root, "modules/weather.av.sqlm");
+    let module = uri(&root, "modules/weather.av.sql");
     let member = "|> WHERE weather.".len() as u32;
     let at = json!({"textDocument": {"uri": warm}, "position": position(2, member + 1)});
 
@@ -1014,6 +1269,7 @@ fn a_module_s_member_answers_by_its_qualified_name() {
 #[test]
 fn return_and_a_first_token_indent_their_lines() {
     let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("avenger.toml"), "").unwrap();
     let path = directory
         .path()
         .canonicalize()
@@ -1045,7 +1301,12 @@ fn return_and_a_first_token_indent_their_lines() {
 #[test]
 fn a_new_line_of_an_indented_cell_takes_the_fence_s_indent() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().canonicalize().unwrap().join("alone.qmd");
+    std::fs::write(directory.path().join("avenger.toml"), "").unwrap();
+    let path = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("alone.av.qmd");
     let text = "- An item\n\n  ```{avenger-sql}\n  FROM sales\n  |> AGGREGATE\n    \n  ```\n";
     std::fs::write(&path, text).unwrap();
     let mut client = Client::start(ClientCapabilities::default());
@@ -1062,7 +1323,11 @@ fn a_new_line_of_an_indented_cell_takes_the_fence_s_indent() {
     );
     // The space after `GROUP` at the items' depth deletes a space at the start of the line, to
     // the depth of the fence's indent and the operator's keyword.
-    let path = directory.path().canonicalize().unwrap().join("group.qmd");
+    let path = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("group.av.qmd");
     let text = "- An item\n\n  ```{avenger-sql}\n  FROM sales\n  |> AGGREGATE\n      n,\n      GROUP \n  ```\n";
     std::fs::write(&path, text).unwrap();
     let group = Url::from_file_path(&path).unwrap();
@@ -1081,6 +1346,7 @@ fn a_new_line_of_an_indented_cell_takes_the_fence_s_indent() {
 #[test]
 fn a_pipe_operator_completes_with_its_pipe_and_filter_text() {
     let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("avenger.toml"), "").unwrap();
     let path = directory
         .path()
         .canonicalize()
@@ -1100,4 +1366,23 @@ fn a_pipe_operator_completes_with_its_pipe_and_filter_text() {
         .unwrap_or_else(|| panic!("{completions}"));
     assert_eq!(item["filterText"], "WHERE");
     assert_eq!(item["textEdit"]["newText"], "|> WHERE ");
+}
+
+#[test]
+fn an_import_cycle_is_reported_on_the_script() {
+    let (_directory, root) = project();
+    std::fs::write(root.join("styles/loop.css"), "@import 'loop.css';").unwrap();
+    let mut client = Client::start(ClientCapabilities::default());
+    let chart = uri(&root, ORIGINS);
+    client.open(&chart, "IMPORT STYLESHEET './loop.css'; FROM one_row");
+    client.until("the import diagnostic", |c| {
+        c.diagnostics.contains_key(&chart)
+    });
+    let messages = client.messages(&chart);
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("loop.css") && !m.contains("not found")),
+        "{messages:?}"
+    );
 }

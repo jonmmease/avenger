@@ -311,8 +311,7 @@ fn the_model_resolves_the_columns_of_an_unpivot() {
 
 #[test]
 fn a_temporary_function_is_defined_by_the_name_of_its_create() {
-    let text =
-        "CREATE TEMP FUNCTION twice(v INT64) AS (v * 2);\nFROM one_row |> SELECT twice(x) AS y";
+    let text = "CREATE FUNCTION twice(v INT64) AS (v * 2);\nFROM one_row |> SELECT twice(x) AS y";
     let analysis = pass::analysis_in(&catalog(), text);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -477,7 +476,7 @@ fn a_place_takes_the_functions_that_the_pass_accepts_there() {
 
 #[test]
 fn a_function_body_is_a_scope_of_its_parameters() {
-    let text = "CREATE TEMP FUNCTION f(a INT64) AS (a + 1);\nFROM one_row |> SELECT f(x) AS v";
+    let text = "CREATE FUNCTION f(a INT64) AS (a + 1);\nFROM one_row |> SELECT f(x) AS v";
     let analysis = analysis_of(text);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -535,7 +534,7 @@ fn a_pivot_and_an_unpivot_read_the_columns_of_their_input() {
 
 #[test]
 fn a_scope_holds_the_queries_in_scope() {
-    let text = "CREATE TEMP TABLE big AS FROM one_row;\nFROM one_row |> WITH w AS (FROM one_row) |> WHERE x IN (FROM w)";
+    let text = "CREATE TABLE big AS FROM one_row;\nFROM one_row |> WITH w AS (FROM one_row) |> WHERE x IN (FROM w)";
     let analysis = analysis_of(text);
     let offset = text.rfind("w)").unwrap() as u32;
     let scope = analysis.model.operator_at(offset.into()).unwrap();
@@ -553,7 +552,8 @@ fn a_scope_holds_the_queries_in_scope() {
 
 #[test]
 fn a_table_function_body_is_a_scope_of_its_value_parameters() {
-    let text = "CREATE TEMP TABLE FUNCTION tf(n INT64, src ANY TABLE) AS (FROM src |> LIMIT n);\nFROM one_row";
+    let text =
+        "CREATE TABLE FUNCTION tf(n INT64, src ANY TABLE) AS (FROM src |> LIMIT n);\nFROM one_row";
     let analysis = analysis_of(text);
     let offset = text.find("LIMIT").unwrap() as u32;
     let scope = (analysis.model.operators.iter())
@@ -703,32 +703,32 @@ fn a_column_keeps_the_description_of_the_column_of_a_table_that_it_carries() {
         // A column list of a temporary table keeps the description at its place, which its own
         // replaces.
         (
-            "CREATE TEMP TABLE c (y INT64, z STRING) AS (FROM t |> SELECT x, s);
+            "CREATE TABLE c (y INT64, z STRING) AS (FROM t |> SELECT x, s);
 FROM c |> WHERE y > 1",
             "y",
             x_of_t.clone(),
         ),
         (
-            "CREATE TEMP TABLE c (y INT64, z STRING OPTIONS (description = 'The z')) AS (FROM t |> SELECT x, s);
+            "CREATE TABLE c (y INT64, z STRING OPTIONS (description = 'The z')) AS (FROM t |> SELECT x, s);
 FROM c |> WHERE z = 'a'",
             "z",
             Some("The z".to_string()),
         ),
         (
-            "CREATE TEMP TABLE c (y INT64 OPTIONS (description = 'The y'));
+            "CREATE TABLE c (y INT64 OPTIONS (description = 'The y'));
 FROM c |> WHERE y > 1",
             "y",
             Some("The y".to_string()),
         ),
         // A table with a schedule, read below its statement and as the rows of its tick before.
         (
-            "CREATE TEMP TABLE c (y INT64 OPTIONS (description = 'The y')) OPTIONS (every = 'frame') AS (FROM avenger.previous.c);
+            "CREATE TABLE c (y INT64 OPTIONS (description = 'The y')) OPTIONS (every = 'frame') AS (FROM avenger.previous.c);
 FROM c |> WHERE y > 1",
             "y",
             Some("The y".to_string()),
         ),
         (
-            "CREATE TEMP TABLE c (y INT64 OPTIONS (description = 'The y')) OPTIONS (every = 'frame') AS (FROM avenger.previous.c |> WHERE y > 1);
+            "CREATE TABLE c (y INT64 OPTIONS (description = 'The y')) OPTIONS (every = 'frame') AS (FROM avenger.previous.c |> WHERE y > 1);
 FROM c",
             "y",
             Some("The y".to_string()),
@@ -774,7 +774,7 @@ fn a_function_a_constant_and_a_module_of_an_import_keep_their_descriptions() {
 fn a_variable_a_selection_and_a_temporary_function_keep_their_descriptions() {
     let text = "DECLARE k INT64 OPTIONS (description = 'The least x') DEFAULT 1;
 DECLARE b SELECTION OPTIONS (description = 'The brushed rows');
-CREATE TEMP FUNCTION f(v INT64) OPTIONS (description = 'One more') AS (v + 1);
+CREATE FUNCTION f(v INT64) OPTIONS (description = 'One more') AS (v + 1);
 FROM t |> WHERE b AND x >= k |> SELECT f(x) AS y";
     let description = |name: &str| match last_use(text, name) {
         Definition::Variable { description, .. }

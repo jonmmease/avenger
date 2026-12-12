@@ -105,6 +105,8 @@ let graphless = false;
  * - `wasm`: the URL of the library's WebAssembly module, `.wasm`, or `.wasm.gz` as gzip.
  * - `fonts`: the URLs of the font files, the faces that `avenger-fonts` bundles first, in their
  *   order, then the page's own; a URL that ends in `.gz` is gzip.
+ * - `imageBaseUrl`: directory URL for relative image paths. The `image-base-url` attribute
+ *   overrides it for one element.
  * - `styles`: the project's stylesheets, `{ entry, files }`, or none.
  * - `colorSchemes`: `["light"]`, `["dark"]`, or `["light", "dark"]`. With one scheme, a chart
  *   draws in it on its background. With two, it draws on a transparent canvas and follows the
@@ -752,6 +754,7 @@ class AvengerChart extends HTMLElement {
     let view;
     try {
       view = await library.ChartView.create(canvas, bytes, {
+        imageBaseUrl: this.getAttribute("image-base-url") ?? config.imageBaseUrl,
         styles: config.styles ?? undefined,
         colorScheme: transparent ? pageScheme() : schemes[0],
         transparent,

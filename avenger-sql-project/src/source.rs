@@ -12,13 +12,13 @@ use datafusion::{
 };
 use url::Url;
 
-use crate::path::relative;
+use crate::{manifest::MANIFEST, path::relative};
 
 /// The files of a project: an object store and the URL of the project's root in it, such as
 /// `file:///home/me/sales/` for a directory or `memory://sales/` for embedded files.
 ///
 /// A path of a file is relative to the root, with `/` between its names, as
-/// `data/files/sales.csv`, and reads without its `.` names and its empty names. The key of the
+/// `data/sales.csv`, and reads without its `.` names and its empty names. The key of the
 /// file in the store is the path of the root's URL and the file's path, as DataFusion reads it
 /// from the file's URL, so a session in which
 /// [`register`](FileSource::register) puts the store reads the file at the root's URL joined with
@@ -39,6 +39,8 @@ pub struct FileSource {
 /// The files under a directory of a file source, as [`FileSource::list`] gives them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
+    /// Other project roots encountered while walking this directory.
+    pub nested: Vec<String>,
     /// The paths of the files, in their order.
     pub paths: Vec<String>,
     /// The directories under the listed directory that do not list, in the order of their
@@ -72,6 +74,12 @@ pub enum SourceError {
     NotFound(String),
     #[error("the file '{0}' is not UTF-8 text")]
     NotText(String),
+    /// A URL of another store than the source's: its scheme or its host is not the root's.
+    #[error("'{0}' is not in the store of the project's files")]
+    Outside(String),
+    /// A URI that names no file to read, with the reason.
+    #[error("{0}")]
+    Uri(String),
     #[error(transparent)]
     Store(datafusion::object_store::Error),
 }
@@ -138,10 +146,23 @@ impl FileSource {
         &self.store
     }
 
-    /// The URL of the project's root, which ends with `/`, against which
-    /// `avenger_sql::data::file_table` resolves the URIs of data scripts.
+    /// The URL of the project's root, which ends with `/`.
     pub fn base(&self) -> &Url {
         &self.base
+    }
+
+    /// The default catalog name for a manifest with no explicit name.
+    pub(crate) fn default_name(&self) -> &str {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(name) = self
+            .disk
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+        {
+            return name;
+        }
+        "project"
     }
 
     /// The URL of the file at `path`.
@@ -172,6 +193,38 @@ impl FileSource {
         result.bytes().await.map_err(not_found)
     }
 
+    /// The session may have other object stores, including a native disk
+    /// store. Project files must use the store of this source.
+    pub(crate) fn check_store(&self, url: &Url) -> Result<(), SourceError> {
+        let base = &self.base;
+        if url.scheme() != base.scheme() || url.host() != base.host() || url.port() != base.port() {
+            return Err(SourceError::Outside(url.to_string()));
+        }
+        Ok(())
+    }
+
+    /// The bytes of the file at the URL `url` in the store of the source: a file under the
+    /// root, or another file that the store holds, as the store of a directory on disk holds
+    /// the files of its machine, and a store of embedded files holds no other. A URL of another
+    /// scheme or host than the root's is not in the store. A file that does not exist is named
+    /// by its path from the root when it is under the root, and by its path on disk or its URL
+    /// otherwise, where it is no file of the project.
+    pub async fn read_url(&self, url: &Url) -> Result<Bytes, SourceError> {
+        self.check_store(url)?;
+        let key =
+            Path::from_url_path(url.path()).map_err(|_| SourceError::Outside(url.to_string()))?;
+        let missing = || match key.prefix_match(&self.root) {
+            Some(_) => SourceError::NotFound(self.path_of(&key)),
+            None => SourceError::Uri(format!("no file '{}'", disk_path(url))),
+        };
+        let not_found = |error| match error {
+            datafusion::object_store::Error::NotFound { .. } => missing(),
+            error => SourceError::Store(error),
+        };
+        let result = self.store.get(&key).await.map_err(not_found)?;
+        result.bytes().await.map_err(not_found)
+    }
+
     /// The text of the file at `path`.
     pub async fn read_text(&self, path: &str) -> Result<String, SourceError> {
         let bytes = self.read(path).await?;
@@ -181,6 +234,8 @@ impl FileSource {
     /// The files under the directory `directory`, and under its directories in turn. The empty
     /// path is the root. A hidden file or directory, whose name starts with `.`, such as `.git`
     /// or `.DS_Store`, is not listed, and the listing does not descend into a hidden directory.
+    /// A directory below the root that holds a manifest is the root of a project of its own,
+    /// whose files are that project's: the listing leaves out the directory and what is under it.
     /// A directory under `directory` that the store fails to list is skipped, with its error,
     /// and a failure to list `directory` itself is the error. In a directory on disk, a
     /// directory whose canonical path the listing already reads, such as a link to a directory
@@ -190,7 +245,18 @@ impl FileSource {
         let start = match relative(directory).as_deref() {
             None => return Err(SourceError::Path(directory.into())),
             Some("") => self.root.clone(),
-            Some(directory) => self.key(directory)?,
+            Some(directory) => {
+                // A listing below a child manifest must agree with a walk from the root.
+                for (i, _) in directory.match_indices('/') {
+                    let manifest = self.key(&format!("{}/{MANIFEST}", &directory[..i]))?;
+                    match self.store.head(&manifest).await {
+                        Ok(_) => return Ok(Listing::default()),
+                        Err(datafusion::object_store::Error::NotFound { .. }) => {}
+                        Err(error) => return Err(SourceError::Store(error)),
+                    }
+                }
+                self.key(directory)?
+            }
         };
         let visible = |key: &Path| !key.filename().is_some_and(|name| name.starts_with('.'));
         let mut listing = Listing::default();
@@ -213,6 +279,12 @@ impl FileSource {
                 }
                 Err(error) => return Err(SourceError::Store(error)),
             };
+            let project =
+                (level.objects.iter()).any(|meta| meta.location.filename() == Some(MANIFEST));
+            if project && prefix != self.root {
+                listing.nested.push(self.path_of(&prefix));
+                continue;
+            }
             for directory in level.common_prefixes.into_iter().filter(visible) {
                 let canonical = self.canonical(&directory);
                 if canonical.is_none_or(|canonical| read.insert(canonical)) {
@@ -271,6 +343,16 @@ impl FileSource {
         };
         Path::parse(key).map_err(|_| SourceError::Path(path.into()))
     }
+}
+
+/// The path on disk of a `file:` URL, where the machine has paths of files, and the URL itself
+/// otherwise.
+fn disk_path(url: &Url) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let (true, Ok(path)) = (url.scheme() == "file", url.to_file_path()) {
+        return path.display().to_string();
+    }
+    url.to_string()
 }
 
 /// The path `path` of a file or a directory, relative to the root, as [`relative`] reads it,

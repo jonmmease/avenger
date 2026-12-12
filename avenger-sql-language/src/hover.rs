@@ -29,7 +29,7 @@ pub(crate) const STRINGS: usize = 3;
 
 impl Document {
     /// Markdown on what is at `offset`: a name that the analysis resolved, a string that a
-    /// parameter takes as one value of a set, or in a data script, an option, a schema, or a
+    /// parameter takes as one value of a set, or in a module, an option, a schema, or a
     /// name that a statement defines.
     pub fn hover(&self, offset: Offset) -> Option<Hover> {
         let offset = self.clamp(offset);
@@ -68,7 +68,7 @@ impl Document {
             // A read of a table that this script defines, which the analysis leaves unresolved
             // while the table has no schema, as a chart's own table before its files are read.
             let table = self.table_at(offset)?;
-            let markdown = crate::data::table_hover(self.definitions(), table.own?);
+            let markdown = crate::data::table_hover(self.definitions(), table.own?, self.role);
             return Some(Hover {
                 range: table.range,
                 markdown,
@@ -341,7 +341,9 @@ impl Document {
             }
             None => {
                 let path = node_at(root, definition, SyntaxKind::PATH)?;
-                ast::CreateTableStmt::cast(path.parent()?)?.query()?
+                ast::CreateTableStmt::cast(path.parent()?)
+                    .and_then(|c| c.query())
+                    .or_else(|| ast::CreateViewStmt::cast(path.parent()?)?.query())?
             }
         };
         let last = match query.pipe_operators().last() {

@@ -88,7 +88,7 @@ async fn rows(ctx: &SessionContext, text: &str) -> String {
 #[tokio::test]
 async fn a_chart_reads_its_external_table_without_registering_it() {
     let ctx = session().await;
-    let text = "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
+    let text = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
 FROM sales |> AGGREGATE SUM(amount) AS total GROUP BY region |> ORDER BY region";
     let expected = "\
 +--------+-------+
@@ -106,8 +106,8 @@ FROM sales |> AGGREGATE SUM(amount) AS total GROUP BY region |> ORDER BY region"
 async fn a_chart_loads_its_files_into_memory_and_appends() {
     let ctx = session().await;
     let text = "DECLARE least FLOAT64 DEFAULT 8;
-LOAD DATA OVERWRITE TEMP TABLE sales FROM FILES (format = 'CSV', uris = ['sales.csv']);
-LOAD DATA INTO TEMP TABLE sales FROM FILES (format = 'CSV', uris = ['more/']);
+LOAD DATA OVERWRITE sales FROM FILES (format = 'CSV', uris = ['sales.csv']);
+LOAD DATA INTO sales FROM FILES (format = 'CSV', uris = ['more/']);
 SET least = (FROM sales |> AGGREGATE MIN(amount) + 1);
 FROM sales |> WHERE amount > least |> AGGREGATE COUNT(*) AS n";
     let expected = "\
@@ -124,7 +124,7 @@ FROM sales |> WHERE amount > least |> AGGREGATE COUNT(*) AS n";
 async fn a_failing_load_is_the_error_of_its_definition() {
     let ctx = session().await;
     // The files have three columns, and the column list two, so their rows fail to load.
-    let text = "LOAD DATA OVERWRITE TEMP TABLE sales (region STRING, amount INT64)
+    let text = "LOAD DATA OVERWRITE sales (region STRING, amount INT64)
 FROM FILES (format = 'CSV', uris = ['sales.csv'], skip_leading_rows = 1);
 FROM sales";
     let (analysis, catalog) = analyze_chart(&ctx, text).await;
@@ -138,8 +138,8 @@ FROM sales";
 #[tokio::test]
 async fn a_chart_with_tables_of_files_runs_only_in_a_project() {
     let ctx = session().await;
-    let text = "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
-LOAD DATA OVERWRITE TEMP TABLE more FROM FILES (format = 'CSV', uris = ['more/']);
+    let text = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
+LOAD DATA OVERWRITE more FROM FILES (format = 'CSV', uris = ['more/']);
 FROM sales";
     let error = avenger_sql::sql(&ctx, text).await.unwrap_err();
     let DataFusionError::External(error) = error else {
@@ -149,23 +149,23 @@ FROM sales";
     let at: Vec<&str> = (error.diagnostics.iter())
         .map(|diagnostic| &text[diagnostic.range][..9])
         .collect();
-    assert_eq!(at, ["CREATE TE", "LOAD DATA"]);
+    assert_eq!(at, ["CREATE EX", "LOAD DATA"]);
     assert!(error.diagnostics[0].message.contains("project"));
     let lifted = avenger_sql::lift(&ctx, text).await.unwrap_err();
     assert!(lifted.to_string().contains("project"), "{lifted}");
 }
 
 #[tokio::test]
-async fn a_table_of_files_without_temp_is_an_error_of_the_parse() {
+async fn a_table_of_files_with_temp_is_an_error_of_the_parse() {
     let ctx = session().await;
-    let text = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
+    let text = "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
 FROM sales";
     let error = avenger_sql::sql(&ctx, text).await.unwrap_err();
     let DataFusionError::External(error) = error else {
         panic!("{error}");
     };
     let error = error.downcast_ref::<ScriptError>().unwrap();
-    // The parse's error names a data script, and the chart has no error that a project runs it.
+    // Reject TEMP before looking for a project.
     assert!(!error.diagnostics.is_empty());
     for diagnostic in &error.diagnostics {
         assert!(

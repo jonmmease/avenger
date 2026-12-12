@@ -6,6 +6,7 @@ A brush on the horsepower of the first scatter selects cars in every chart of th
 
 ```{avenger-sql}
 DECLARE brush SELECTION;
+IMPORT MODULE vega_datasets;
 IMPORT MODULE avenger.tools.*;
 FROM vega_datasets.cars
 |> AGGREGATE mark_symbol(

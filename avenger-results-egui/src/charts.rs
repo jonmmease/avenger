@@ -3,8 +3,9 @@
 //! its cell gives it. The label engine, the preferences of a color scheme, and the cascade come
 //! from avenger-sql-project's `charts` module, so a window and an image agree.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use avenger_chart::Chart;
 use avenger_chart_eval::{ChartEvaluator, EvalError, Registry};
@@ -13,6 +14,18 @@ use avenger_scenegraph::scene_graph::SceneGraph;
 use avenger_style::{Cascade, ColorScheme, HostInputs, Preferences, Sheet};
 use avenger_typst_label::LabelEngine;
 use eframe::egui;
+
+/// Collect the failures of textures shown in this frame, including reused textures.
+#[derive(Clone, Default)]
+pub(crate) struct ImageDiagnostics(Arc<Mutex<BTreeMap<String, Arc<str>>>>);
+
+impl ImageDiagnostics {
+    pub(crate) fn show(&self, failures: &[(String, Arc<str>)]) {
+        if !failures.is_empty() {
+            self.0.lock().unwrap().extend(failures.iter().cloned());
+        }
+    }
+}
 
 /// How the charts load their images, such as the tiles of a map, by the options that their host
 /// gives: its own User-Agent, as tile servers' usage policies ask, and its own disk cache. The
@@ -24,7 +37,10 @@ use eframe::egui;
 pub struct Images {
     options: ImageCacheOptions,
     statics: ImageCache,
+    live: Mutex<Vec<Weak<ImageCache>>>,
+    pub(crate) diagnostics: ImageDiagnostics,
     arrivals: Arc<AtomicU64>,
+    invalidations: AtomicU64,
 }
 
 impl Images {
@@ -43,13 +59,57 @@ impl Images {
         Self {
             options,
             statics,
+            live: Mutex::default(),
+            diagnostics: ImageDiagnostics::default(),
             arrivals,
+            invalidations: AtomicU64::new(0),
         }
     }
 
     /// A cache for a live chart.
     pub fn live(&self) -> ImageCache {
         ImageCache::with_options(self.options.clone())
+    }
+
+    /// Track the cache for the lifetime of its chart, without keeping old apps alive.
+    pub(crate) fn live_cache(&self) -> Arc<ImageCache> {
+        let cache = Arc::new(self.live());
+        let mut live = self.live.lock().unwrap();
+        live.retain(|cache| cache.strong_count() > 0);
+        live.push(Arc::downgrade(&cache));
+        cache
+    }
+
+    /// The static cache and each live chart's cache, for a host watching image sources.
+    pub fn caches(&self) -> Vec<ImageCache> {
+        let mut caches = vec![self.statics.clone()];
+        caches.extend(
+            self.live
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .map(|cache| (*cache).clone()),
+        );
+        caches
+    }
+
+    /// Refresh local images in every chart. Finished cell textures only need
+    /// to draw again on a source change, not on each arrival of an unrelated tile.
+    pub fn invalidate(&self, url: &str) {
+        self.invalidations.fetch_add(1, Ordering::SeqCst);
+        for cache in self.caches() {
+            cache.invalidate(url);
+        }
+    }
+
+    pub(crate) fn invalidations(&self) -> u64 {
+        self.invalidations.load(Ordering::SeqCst)
+    }
+
+    /// Failed image marks shown since the previous call, once per URL.
+    pub fn take_image_failures(&self) -> BTreeMap<String, Arc<str>> {
+        std::mem::take(&mut self.diagnostics.0.lock().unwrap())
     }
 
     /// The cache of the static charts.
@@ -140,5 +200,25 @@ impl StaticChart {
             ..HostInputs::sized(size[0], size[1])
         };
         Ok(self.evaluator.evaluate(&host)?.scene)
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_tracks_live_caches_and_only_current_failures() {
+        let images = Images::new(&egui::Context::default(), ImageCacheOptions::default());
+        let live = images.live_cache();
+        assert_eq!(images.caches().len(), 2);
+        let failure = [("a.png".to_owned(), Arc::<str>::from("missing"))];
+        images.diagnostics.show(&failure);
+        images.diagnostics.show(&failure);
+        assert_eq!(images.take_image_failures(), BTreeMap::from(failure));
+        images.diagnostics.show(&[]);
+        assert!(images.take_image_failures().is_empty());
+        drop(live);
+        assert_eq!(images.caches().len(), 1);
     }
 }

@@ -66,7 +66,7 @@ impl Piece {
 
     /// Whether the piece is text with an error that could define or set any name: text that
     /// is no statement, or a statement other than a query whose text gives no name that it
-    /// defines, such as `SET = 3` or `CREATE TEMP TABLE AS (...)`, with a plan or without.
+    /// defines, such as `SET = 3` or `CREATE TABLE AS (...)`, with a plan or without.
     fn stray(&self) -> bool {
         let unnamed = !self.query && self.defines.is_empty();
         !self.errors.is_empty() && (!self.statement || unnamed)

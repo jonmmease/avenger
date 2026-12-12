@@ -9,7 +9,7 @@ use avenger_common::time::Instant;
 use avenger_eventstream::window::{
     ElementState, MouseButton, WindowCursorMoved, WindowEvent, WindowMouseInput,
 };
-use avenger_scenegraph::{marks::mark::SceneMark, scene_graph::SceneGraph};
+use avenger_scenegraph::marks::mark::SceneMark;
 use avenger_selection::Condition;
 
 use super::*;
@@ -72,11 +72,12 @@ fn text_in(marks: &[SceneMark], origin: [f32; 2], text: &str) -> Option<[f32; 2]
     })
 }
 
-/// Clicks the label `text` of the mode widget, in the app's highest scene.
+/// Clicks the label `text` of the mode widget, in the widget scene.
 async fn click_mode(app: &mut App, text: &str) {
     let at = {
-        let scenes = app.scenes();
-        let scene: &SceneGraph = &scenes[scenes.len() - 1];
+        let scene = app
+            .scene(avenger_chart_app::WIDGET_SCENE)
+            .expect("widget scene");
         text_in(&scene.marks, scene.origin, text).unwrap_or_else(|| panic!("the label {text}"))
     };
     send(

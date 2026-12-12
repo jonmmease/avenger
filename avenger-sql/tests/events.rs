@@ -460,7 +460,7 @@ fn a_front_reads_a_changing_variable_as_a_lower_bound_without_a_warning() {
     for source in ["frame_clock", "avenger.previous.frame_clock"] {
         let from_table = format!(
             "DECLARE start TIMESTAMP;\n\
-             CREATE TEMP TABLE frame_clock (ts TIMESTAMP) OPTIONS (every = 'frame') AS \
+             CREATE TABLE frame_clock (ts TIMESTAMP) OPTIONS (every = 'frame') AS \
              (FROM UNNEST([1]) |> SELECT current_timestamp() AS ts);\n\
              SET start = (FROM {source} |> SELECT ts);\n\
              FROM avenger.events |> WHERE ts >= start |> AGGREGATE COUNT(*) AS n"
@@ -469,6 +469,14 @@ fn a_front_reads_a_changing_variable_as_a_lower_bound_without_a_warning() {
         assert_eq!(found.len(), 1, "{source}: {found:?}");
         assert_eq!(found[0].0, "front-builds-each-frame", "{source}");
     }
+    let through_table = format!(
+        "DECLARE start TIMESTAMP;\n{moment}CREATE TABLE sample AS (FROM one_row |> SELECT moment AS ts);\n\
+         SET start = (FROM sample |> SELECT ts);\n\
+         FROM avenger.events |> WHERE ts >= start |> AGGREGATE COUNT(*) AS n"
+    );
+    let found = event_warnings(&through_table);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "front-builds-each-frame");
     // Two lower-bound variables pluralize as `reads ... as bounds`.
     let two_bounds = "\
         DECLARE lo INT64 DEFAULT 1;\n\
@@ -524,10 +532,10 @@ fn each_read_of_the_events_has_its_outcome() {
         event_lines(&format!("{presses} |> ORDER BY began DESC |> LIMIT 1")),
         ["1:6: fast: MATCH_RECOGNIZE front, the rest keeps the latest match"]
     );
-    // A temporary table gives its order and its limit to each read of it, so the reads of
+    // A table holds the latest match for both readers, so the reads of
     // the latest match are equal, and another reduction of the events stands beside them.
     let latest = format!(
-        "CREATE TEMP TABLE press AS ({presses} |> ORDER BY began DESC |> LIMIT 1);\n\
+        "CREATE TABLE press AS ({presses} |> ORDER BY began DESC |> LIMIT 1);\n\
          FROM press |> CROSS JOIN (FROM press |> SELECT began AS other)\n\
          |> CROSS JOIN (FROM avenger.events |> AGGREGATE COUNT(*) AS n);\n\
          FROM press |> SELECT began"
@@ -536,28 +544,33 @@ fn each_read_of_the_events_has_its_outcome() {
     assert_eq!(
         event_lines(&latest),
         [
-            "1:34: fast: MATCH_RECOGNIZE front, the rest keeps the latest match",
+            "1:29: fast: MATCH_RECOGNIZE front, the rest keeps the latest match",
             "3:21: fast: AGGREGATE front"
         ]
     );
-    // A table of every match that two reads limit to counts that differ gives each read its own
+    // A view of every match that two reads limit to counts that differ gives each read its own
     // `Latest` consumer, so the front keeps only the latest matches with no warning.
     let differ = format!(
-        "CREATE TEMP TABLE press AS ({presses});\n\
+        "CREATE VIEW press AS ({presses});\n\
          FROM press |> ORDER BY began DESC |> LIMIT 1\n\
          |> CROSS JOIN (FROM press |> ORDER BY began DESC |> LIMIT 2 |> SELECT began AS other)"
     );
     assert_eq!(event_warnings(&differ), []);
     assert_eq!(
         event_lines(&differ),
-        ["1:34: fast: MATCH_RECOGNIZE front, the rest keeps the latest match"]
+        ["1:28: fast: MATCH_RECOGNIZE front, the rest keeps the latest match"]
+    );
+    let materialized = differ.replace("CREATE VIEW", "CREATE TABLE");
+    assert_eq!(
+        event_lines(&materialized),
+        ["1:29: fast: MATCH_RECOGNIZE front, keeps every match"]
     );
     // An ineligible non-literal LIMIT alongside an eligible LIMIT still emits `latest-missed` and
     // keeps every match.
     let non_literal = format!(
         "DECLARE k INT64 DEFAULT 2;\n\
          SET k = (FROM avenger.events |> AGGREGATE COUNT(*));\n\
-         CREATE TEMP TABLE press AS ({presses});\n\
+         CREATE VIEW press AS ({presses});\n\
          FROM press |> ORDER BY began DESC |> LIMIT 1\n\
          |> CROSS JOIN (FROM press |> ORDER BY began DESC |> LIMIT k |> SELECT began AS other)"
     );
@@ -566,7 +579,7 @@ fn each_read_of_the_events_has_its_outcome() {
     assert_eq!(found[0].0, "latest-missed");
     assert_eq!(
         event_lines(&non_literal)[1],
-        "3:34: grows: MATCH_RECOGNIZE front, keeps every match, an ORDER BY ... LIMIT reads them all"
+        "3:28: grows: MATCH_RECOGNIZE front, keeps every match, an ORDER BY ... LIMIT reads them all"
     );
 
     // Changing parameter read inside `Latest` stages appears in `EventRead::variables` and emits
@@ -618,21 +631,24 @@ fn each_read_of_the_events_has_its_outcome() {
         ["1:6: batch: window at 2:39", "2:21: batch: window at 2:39"]
     );
 
-    // A temporary table is part of each statement that reads it: its read has the worst
-    // outcome of those statements.
-    let table = "CREATE TEMP TABLE counts AS (FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY type);\n\
+    // A join above a materialized table cannot change its streaming front.
+    let table =
+        "CREATE TABLE counts AS (FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY type);\n\
                  FROM counts |> WHERE n > 1;\n";
-    assert_eq!(event_lines(table), ["1:35: fast: AGGREGATE front by type"]);
+    assert_eq!(event_lines(table), ["1:30: fast: AGGREGATE front by type"]);
     let read_twice =
         format!("{table}FROM counts |> CROSS JOIN (FROM avenger.events |> SELECT seq)");
     assert_eq!(
         event_lines(&read_twice),
-        ["1:35: batch: join at 3:16", "3:33: batch: join at 3:16"]
+        [
+            "1:30: fast: AGGREGATE front by type",
+            "3:33: batch: join at 3:16"
+        ]
     );
     assert_eq!(event_warnings(&read_twice).len(), 1);
 
     // A read in a body stands at its call, with the prefix of the call.
-    let body = "CREATE TEMP FUNCTION counted() AS ((FROM avenger.events |> AGGREGATE COUNT(*)));\n\
+    let body = "CREATE FUNCTION counted() AS ((FROM avenger.events |> AGGREGATE COUNT(*)));\n\
                 FROM one_row |> SELECT counted() AS n";
     assert_eq!(
         event_lines(body),
@@ -681,9 +697,10 @@ fn each_read_of_the_events_has_its_outcome() {
         ]
     );
 
-    // Merging a `Grows` plan and a `Batch` plan on the same temp table does not leak hazards into
+    // Merging a `Grows` plan and a `Batch` plan on the same view does not leak hazards into
     // the `Batch` read's causes.
-    let mixed_temp = "CREATE TEMP TABLE by_seq AS (FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY seq);\n\
+    let mixed_temp =
+        "CREATE VIEW by_seq AS (FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY seq);\n\
         FROM by_seq |> WHERE n > 0;\n\
         FROM by_seq |> CROSS JOIN (FROM avenger.events |> SELECT seq AS s)";
     let analysis = pass::analysis(mixed_temp);
@@ -1241,7 +1258,7 @@ fn a_struct_column_without_a_mark_has_the_help_of_its_rule() {
     assert_eq!(message, format!("Unrecognized name: keys{help}"));
     // A temporary table has the columns of its own statement.
     let (at, message) = error(&format!(
-        "{MARKS}CREATE TEMP TABLE clicks AS (FROM avenger.events |> WHERE type = 'click');
+        "{MARKS}CREATE TABLE clicks AS (FROM avenger.events |> WHERE type = 'click');
          FROM clicks |> SELECT keys.bars.species"
     ));
     assert_eq!(at, "keys");
@@ -1274,7 +1291,7 @@ async fn a_chart_reads_a_typed_variable_whose_set_names_the_mark_of_the_chart() 
     let script = format!(
         "DECLARE picked STRING;
          SET picked = ({PICKED});
-         CREATE TEMP TABLE chart AS ({});
+         CREATE TABLE chart AS ({});
          FROM one |> SELECT picked",
         bars("picked IS NULL OR species = picked")
     );
@@ -1322,13 +1339,13 @@ fn a_chart_reads_a_table_with_columns_whose_query_names_the_mark_of_the_chart() 
     // The read is behind two tables without columns, and the table that the chart reads
     // declares its columns.
     let script = format!(
-        "CREATE TEMP TABLE clicks AS (
+        "CREATE TABLE clicks AS (
            FROM avenger.events
            |> WHERE type = 'click'
            |> SELECT seq, keys.bars.species AS species
          );
-         CREATE TEMP TABLE latest AS (FROM clicks |> ORDER BY seq DESC |> LIMIT 1);
-         CREATE TEMP TABLE picked (species STRING) AS (FROM latest |> SELECT species);
+         CREATE TABLE latest AS (FROM clicks |> ORDER BY seq DESC |> LIMIT 1);
+         CREATE TABLE picked (species STRING) AS (FROM latest |> SELECT species);
          {}",
         bars("species IN (FROM picked |> SELECT species)")
     );
@@ -1336,7 +1353,7 @@ fn a_chart_reads_a_table_with_columns_whose_query_names_the_mark_of_the_chart() 
     // The statement of the mark does not read the result of the read, so no table declares its
     // columns.
     let script = format!(
-        "CREATE TEMP TABLE clicks AS (
+        "CREATE TABLE clicks AS (
            FROM avenger.events |> WHERE type = 'click' |> SELECT keys.bars.species AS species
          );
          {};
@@ -1357,7 +1374,7 @@ FROM penguins
 |> AGGREGATE mark_symbol(
      x => bill_length_mm, y => bill_depth_mm, id => 'dots', keys => ['body_mass_g']
    ) AS chart;
-CREATE TEMP TABLE picked (mass FLOAT64) AS (
+CREATE TABLE picked (mass FLOAT64) AS (
   FROM avenger.events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.dots.body_mass_g
 );
 FROM penguins
@@ -1397,19 +1414,19 @@ fn a_cycle_with_no_declaration_has_the_declaration_to_add() {
     );
     // A way of tables without columns from the statement of the mark back to the read.
     let errors = pass::errors(&format!(
-        "CREATE TEMP TABLE clicks AS (
+        "CREATE TABLE clicks AS (
            FROM avenger.events
            |> WHERE type = 'click'
            |> SELECT seq, keys.bars.species AS species
          );
-         CREATE TEMP TABLE latest AS (FROM clicks |> ORDER BY seq DESC |> LIMIT 1);
+         CREATE TABLE latest AS (FROM clicks |> ORDER BY seq DESC |> LIMIT 1);
          {}",
         bars("species IN (FROM latest |> SELECT species)")
     ));
     assert_eq!(errors[0].1, "bars", "{errors:?}");
     assert_eq!(
         errors[0].0,
-        "The statement of the mark `bars` reads the table `latest`, and the columns of `latest` take their types from this read of the events of the mark: declare the columns of `latest`, as `CREATE TEMP TABLE latest (column TYPE, ...) AS ...`"
+        "The statement of the mark `bars` reads the table `latest`, and the columns of `latest` take their types from this read of the events of the mark: declare the columns of `latest`, as `CREATE TABLE latest (column TYPE, ...) AS ...`"
     );
     // A statement that reads the events of its own mark.
     let (at, message) = error(&bars(&format!("species = ({PICKED})")));
@@ -1472,7 +1489,7 @@ fn a_read_holds_the_key_of_each_facet_that_its_statement_names() {
     );
     // A wrap, whose key is of another type, over the charts of a temporary table.
     let found = columns(
-        "CREATE TEMP TABLE charts AS (
+        "CREATE TABLE charts AS (
            FROM penguins
            |> EXTEND body_mass_g > 4000 AS heavy
            |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart
@@ -1484,7 +1501,7 @@ fn a_read_holds_the_key_of_each_facet_that_its_statement_names() {
     assert_eq!(found, ["weights {heavy: Boolean}"]);
     // A facet below the read.
     let found = columns(&format!(
-        "CREATE TEMP TABLE panels AS (FROM avenger.events |> SELECT facet.by_island.island);
+        "CREATE TABLE panels AS (FROM avenger.events |> SELECT facet.by_island.island);
          {PANELS};
          FROM panels"
     ));

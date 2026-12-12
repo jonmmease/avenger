@@ -72,7 +72,7 @@ const IGNORED: &[(&str, &[&str], Option<&str>)] = &[
 ];
 
 /// The document of `--example`.
-const EXAMPLE: &str = "---\ntitle: Avenger and Quarto\n---\n\n```{avenger-sql}\nIMPORT MODULE avenger.tools.*;\n\nCREATE TEMP TABLE cars AS (\n  FROM UNNEST([STRUCT('Europe' AS origin, 3 AS count), STRUCT('Japan', 5), STRUCT('USA', 8)])\n)\n```\n\n```{avenger-sql}\n#| label: fig-cars\n#| fig-cap: Cars by origin\nFROM cars |> AGGREGATE mark_bar(x => origin, y => count, tools => [tooltip()]) AS chart\n```\n\nThe cars by origin are in @fig-cars.\n";
+const EXAMPLE: &str = "---\ntitle: Avenger and Quarto\n---\n\n```{avenger-sql}\nIMPORT MODULE avenger.tools.*;\n\nCREATE TABLE cars AS (\n  FROM UNNEST([STRUCT('Europe' AS origin, 3 AS count), STRUCT('Japan', 5), STRUCT('USA', 8)])\n)\n```\n\n```{avenger-sql}\n#| label: fig-cars\n#| fig-cap: Cars by origin\nFROM cars |> AGGREGATE mark_bar(x => origin, y => count, tools => [tooltip()]) AS chart\n```\n\nThe cars by origin are in @fig-cars.\n";
 
 /// The options of a run.
 pub struct Options {
@@ -194,6 +194,14 @@ pub fn run(options: &Options) -> Result<Status, String> {
     }
 
     // The project's files.
+    if avenger_sql_project::find_root(&dir).is_none() {
+        let manifest = dir.join(avenger_sql_project::MANIFEST);
+        if !options.dry_run {
+            std::fs::File::create_new(&manifest)
+                .map_err(|e| format!("{}: {e}", manifest.display()))?;
+        }
+        println!("{}", done(options.dry_run, "avenger.toml: created"));
+    }
     let quarto_yml = dir.join("_quarto.yml");
     match std::fs::read_to_string(&quarto_yml) {
         Err(_) => {

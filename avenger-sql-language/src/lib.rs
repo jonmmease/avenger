@@ -3,10 +3,9 @@
 //! signature help, and formatting.
 //!
 //! A [`Document`] parses and analyzes the text of a file once, in the mode of its [`Role`]: a
-//! chart script, a data script, or a module. Each of its requests reads that parse and analysis.
-//! A [`Project`] holds a document for each file of a project, the dependency graph of its data
-//! scripts, and the catalog of their tables, and answers the requests that cross files:
-//! diagnostics, go to definition, references, and rename.
+//! chart script or a module. Each request reuses that parse and analysis.
+//! A [`Project`] tracks documents, imports and table schemas across files for
+//! diagnostics, go to definition, references and rename.
 //! The requests mirror those of the Language Server Protocol, without the protocol: positions
 //! and ranges are byte offsets of the text, [`Offset`] and [`TextRange`], and a host converts
 //! them to its own units, such as the UTF-16 positions of the protocol or the character indices
@@ -53,7 +52,7 @@ use std::sync::Arc;
 use avenger_sql::{
     analysis::{Analysis, Model, ModuleAnalysis, Options},
     catalog::Catalog,
-    data::{DataAnalysis, Definition},
+    data::Definition,
     library::Library,
 };
 use avenger_sql_syntax::{
@@ -87,16 +86,15 @@ pub struct Document {
     catalog: Arc<dyn Catalog + Send + Sync>,
     library: Arc<Library>,
     options: Options,
-    /// The paths of the project's files, relative to its root, which completion offers in a URI.
+    /// The paths of the files under the project's data root, relative to it, which completion
+    /// offers in a URI.
     paths: Arc<[String]>,
 }
 
 /// The analysis of a text by its role.
 enum Analyzed {
-    /// A chart script's analysis, which is much larger than the others.
     Script(Box<Analysis>),
-    Data(DataAnalysis),
-    Module(ModuleAnalysis),
+    Module(Box<ModuleAnalysis>),
 }
 
 // A `Document` crosses threads. It keeps the green tree of its parse, and each request makes the
@@ -148,12 +146,9 @@ pub enum Source {
     Syntax,
     /// The analysis, which resolves names and types and plans the queries.
     Analysis,
-    /// A [`Project`], from its files together: the names that two data scripts define, the
-    /// cycles of data scripts, the reads of the tables of data scripts that would not load, and
-    /// the URIs outside the project's root.
+    /// Project checks include module names, stylesheet paths and data locations.
     Project,
-    /// The host's loader of the project, which reads files and runs the data scripts: the errors
-    /// that the host passes to [`Project::set_loader_diagnostics`].
+    /// File loading errors from [`Project::set_loader_diagnostics`].
     Loader,
     /// Typst's parser of the strings of Typst markup, such as a title, whose errors fail the
     /// chart's render.
@@ -294,9 +289,9 @@ impl Document {
 
     /// Parses and analyzes `text`, a file of the role `role`, whose tables come from `catalog`
     /// and whose functions come from `library`. A chart script analyzes with
-    /// [`avenger_sql::analyze`], a data script with [`avenger_sql::analyze_data`], and a module
+    /// [`avenger_sql::analyze`], and a module
     /// with [`avenger_sql::analyze_module`], whose catalog gives the modules that it imports. The
-    /// catalog of a chart script and a data script gives the tables of their files, as
+    /// catalog of a script or module gives the tables of their files, as
     /// [`Catalog::files`].
     pub fn new(
         text: impl Into<String>,
@@ -339,16 +334,6 @@ impl Document {
                     avenger_sql::analyze(&parse.syntax(), catalog.as_ref(), &library, &options);
                 (parse, Analyzed::Script(Box::new(analysis)))
             }
-            Role::Data => {
-                let parse = avenger_sql_syntax::parse_data(&text);
-                let analysis = avenger_sql::analyze_data(
-                    &parse.syntax(),
-                    catalog.as_ref(),
-                    &library,
-                    &options,
-                );
-                (parse, Analyzed::Data(analysis))
-            }
             Role::Module => {
                 let parse = avenger_sql_syntax::parse_module(&text);
                 let analysis = avenger_sql::analyze_module(
@@ -357,7 +342,7 @@ impl Document {
                     &library,
                     &options,
                 );
-                (parse, Analyzed::Module(analysis))
+                (parse, Analyzed::Module(Box::new(analysis)))
             }
         };
         Self {
@@ -373,10 +358,10 @@ impl Document {
         }
     }
 
-    /// The document with `paths`, the paths of the files of its project relative to the
-    /// project's root, separated by `/`, as `data/files/sales.csv`. Completion in a URI of a data
-    /// script offers them, and the directories that hold them. The host lists the files, since a
-    /// document reads none.
+    /// The document with `paths`, the paths of the files under the data root of its project,
+    /// relative to that root and separated by `/`, as `sales.csv` or `regions/west.csv`.
+    /// Completion in a URI offers them, and the directories that hold them. The host lists the
+    /// files, since a document reads none.
     pub fn with_paths(mut self, paths: Arc<[String]>) -> Self {
         self.paths = paths;
         self
@@ -401,16 +386,7 @@ impl Document {
     pub fn analysis(&self) -> Option<&Analysis> {
         match &self.analysis {
             Analyzed::Script(analysis) => Some(analysis.as_ref()),
-            Analyzed::Data(_) | Analyzed::Module(_) => None,
-        }
-    }
-
-    /// The analysis of a data script: the tables, views, and schemas that it defines, the reads
-    /// that leave it, and its model. `None` for a text of another role.
-    pub fn data_analysis(&self) -> Option<&DataAnalysis> {
-        match &self.analysis {
-            Analyzed::Data(analysis) => Some(analysis),
-            Analyzed::Script(_) | Analyzed::Module(_) => None,
+            Analyzed::Module(_) => None,
         }
     }
 
@@ -419,17 +395,14 @@ impl Document {
     pub fn module_analysis(&self) -> Option<&ModuleAnalysis> {
         match &self.analysis {
             Analyzed::Module(analysis) => Some(analysis),
-            Analyzed::Script(_) | Analyzed::Data(_) => None,
+            Analyzed::Script(_) => None,
         }
     }
 
-    /// The statements of the text that define a table, a view, or a schema, or load files into a
-    /// table, in the order of the text: a data script's, and a chart script's own tables of
-    /// files. A module has none.
+    /// The file definitions of a script. Module relations carry visibility separately.
     pub(crate) fn definitions(&self) -> &[Definition] {
         match &self.analysis {
             Analyzed::Script(analysis) => &analysis.file_tables,
-            Analyzed::Data(analysis) => &analysis.definitions,
             Analyzed::Module(_) => &[],
         }
     }
@@ -446,7 +419,6 @@ impl Document {
     fn model(&self) -> &Model {
         match &self.analysis {
             Analyzed::Script(analysis) => &analysis.model,
-            Analyzed::Data(analysis) => &analysis.model,
             Analyzed::Module(analysis) => &analysis.model,
         }
     }
@@ -455,7 +427,6 @@ impl Document {
     fn analysis_diagnostics(&self) -> &[avenger_sql::analysis::Diagnostic] {
         match &self.analysis {
             Analyzed::Script(analysis) => &analysis.diagnostics,
-            Analyzed::Data(analysis) => &analysis.diagnostics,
             Analyzed::Module(analysis) => &analysis.diagnostics,
         }
     }
@@ -467,13 +438,8 @@ impl Document {
     ///
     /// An error of the analysis that comes from a schema that the catalog doesn't know is left
     /// out too, so that a table without a schema has its error once, where its schema fails. A
-    /// read of files whose table the catalog doesn't give, as [`Catalog::files`], in a data
-    /// script or a chart script, has no error at its URIs, and a statement that reads a table
-    /// whose schema is unknown has no errors of the analysis: a table of this script whose
-    /// statement has an error, or a table that the catalog defines, as
-    /// [`Catalog::definition`], and holds no table of, such as a table of a project's data
-    /// script with an error. A [`Project`] gives a document such a catalog, and reports each
-    /// read of such a table with an error that names the data script that defines it.
+    /// read of files without a schema may have a loader diagnostic. Skip the
+    /// derivative errors in statements that depend on the missing schema.
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         let root = self.root();
         let syntax = self.parse.diagnostics();
@@ -493,13 +459,11 @@ impl Document {
             })
             .map(|(_, range)| *range)
             .collect();
-        let unread: Vec<TextRange> = match self.role {
-            Role::Data | Role::Script => (avenger_sql::data::file_reads(&root).into_iter())
-                .filter(|read| self.catalog.files(&read.files).is_none())
-                .map(|read| read.uris)
-                .collect(),
-            Role::Module => Vec::new(),
-        };
+        let unread: Vec<TextRange> = avenger_sql::data::file_reads(&root)
+            .into_iter()
+            .filter(|read| self.catalog.files(&read.files).is_none())
+            .map(|read| read.uris)
+            .collect();
         let mut diagnostics: Vec<Diagnostic> = (syntax.iter())
             .map(|diagnostic| Diagnostic {
                 range: diagnostic.range,
@@ -601,6 +565,11 @@ impl Document {
         let mut ranges = highlight(&self.root());
         self.model().refine_highlights(&mut ranges);
         self.split_markup(ranges)
+    }
+
+    /// The current syntax tree and its parser diagnostics.
+    pub fn parse(&self) -> &Parse {
+        &self.parse
     }
 
     /// The root of the syntax tree, made for each request.

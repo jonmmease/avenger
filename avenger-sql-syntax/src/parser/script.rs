@@ -1,6 +1,6 @@
 //! Scripts and modules: statements separated by `;`. A script's statement is a pipe query,
-//! `IMPORT MODULE`, `DECLARE`, `SET`, `CREATE TEMP TABLE`, or `CREATE FUNCTION` of a scalar,
-//! aggregate or table function. A module, a `.av.sqlm` file, starts with `MODULE name` and holds
+//! `IMPORT MODULE`, `DECLARE`, `SET`, `CREATE TABLE`, or `CREATE FUNCTION` of a scalar,
+//! aggregate or table function. A module starts with `MODULE name` and holds
 //! `IMPORT MODULE` and `CREATE PUBLIC` or `CREATE PRIVATE` statements of functions, table
 //! functions and constants, following GoogleSQL's modules. A data script registers the tables of
 //! a project with `CREATE EXTERNAL TABLE`, `LOAD DATA`, `CREATE VIEW`, `CREATE TABLE ... AS` and
@@ -59,14 +59,14 @@ enum Object {
 
 /// The help of a statement that a script doesn't hold.
 const SCRIPT_HOLDS: &str =
-    "a script holds pipe queries, IMPORT MODULE, DECLARE, SET, CREATE TEMP TABLE, CREATE TEMP FUNCTION, CREATE TEMP EXTERNAL TABLE and LOAD DATA ... TEMP TABLE";
+    "a script holds pipe queries, IMPORT MODULE, DECLARE, SET, CREATE TABLE, CREATE FUNCTION, CREATE VIEW, CREATE EXTERNAL TABLE, IMPORT STYLESHEET and LOAD DATA";
 
 /// The help of a procedural statement of GoogleSQL in the body of a component or a tool: the form
 /// that takes its place in a body that runs again as events arrive.
 fn component_statement_help(word: &str, tool: bool) -> &'static str {
     match word {
         "IF" | "CASE" => {
-            "a SET or a CREATE TEMP TABLE of the body runs while the condition of its `OPTIONS (enabled = ...)` holds"
+            "a SET or a CREATE TABLE of the body runs while the condition of its `OPTIONS (enabled = ...)` holds"
         }
         "LOOP" | "REPEAT" | "WHILE" | "FOR" | "BREAK" | "LEAVE" | "CONTINUE" | "ITERATE" => {
             "a body runs again as events arrive, and a SET with `OPTIONS (every = ...)` steps its state at each period"
@@ -75,14 +75,10 @@ fn component_statement_help(word: &str, tool: bool) -> &'static str {
     }
 }
 
-/// The help of a statement that a data script doesn't hold.
-const DATA_SCRIPT_HOLDS: &str =
-    "a data script holds CREATE EXTERNAL TABLE, LOAD DATA, CREATE VIEW, CREATE TABLE ... AS, CREATE SCHEMA, ALTER TABLE, ALTER VIEW, CREATE TEMP FUNCTION and IMPORT MODULE";
-
 /// The help of GoogleSQL's actions of an `ALTER TABLE` or an `ALTER VIEW` that a data script
 /// doesn't take.
 const ALTER_FORM: &str =
-    "a data script describes the column of a table with `ALTER TABLE t ALTER COLUMN x SET OPTIONS (description = '...')`, and of a view with `ALTER VIEW`, and changes the table or the view in its definition";
+    "a module describes the column of a table with `ALTER TABLE t ALTER COLUMN x SET OPTIONS (description = '...')`, and of a view with `ALTER VIEW`, and changes the table or the view in its definition";
 
 /// The help of `IF EXISTS` in an `ALTER TABLE` or an `ALTER VIEW`.
 const ALTER_EXISTS: &str =
@@ -90,7 +86,7 @@ const ALTER_EXISTS: &str =
 
 /// An example of the options of a table's files, for the help of a missing `OPTIONS` or `FROM
 /// FILES`.
-const FILE_OPTIONS: &str = "(format = 'CSV', uris = ['data/files/sales.csv'])";
+const FILE_OPTIONS: &str = "(format = 'CSV', uris = ['sales.csv'])";
 
 impl Parser<'_> {
     /// A script, which, as in GoogleSQL, can hold no statements.
@@ -124,7 +120,6 @@ impl Parser<'_> {
     /// The help of a statement that the text's role doesn't hold.
     fn holds(&self) -> &'static str {
         match self.role {
-            Role::Data => DATA_SCRIPT_HOLDS,
             Role::Script | Role::Module => SCRIPT_HOLDS,
         }
     }
@@ -134,7 +129,7 @@ impl Parser<'_> {
     fn statements(&mut self) {
         let place = match self.role {
             Role::Module => "module",
-            Role::Script | Role::Data => "script",
+            Role::Script => "script",
         };
         loop {
             self.record(Expected::Statement);
@@ -193,7 +188,11 @@ impl Parser<'_> {
         if self.at_data_keywords(LOAD_DATA, true) {
             return Some(self.load_data());
         }
-        if in_module && !self.at_keyword("IMPORT") && !self.at_keyword("CREATE") {
+        if in_module
+            && !self.at_keyword("ALTER")
+            && !self.at_keyword("IMPORT")
+            && !self.at_keyword("CREATE")
+        {
             let range = self.range();
             self.error(
                 DiagnosticCode::InvalidStatement,
@@ -207,6 +206,23 @@ impl Parser<'_> {
             return None;
         }
         if self.at_keyword("IMPORT") {
+            if self.keyword_at(1, "STYLESHEET") {
+                let marker = self.start();
+                let start = self.range();
+                self.bump_keyword();
+                self.bump_keyword();
+                if self.role != Role::Script {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        start,
+                        "Only scripts can import stylesheets",
+                    );
+                }
+                let literal = self.start();
+                self.expect(STRING, "a stylesheet path in quotes");
+                literal.complete(self, LITERAL);
+                return Some(marker.complete(self, IMPORT_STYLESHEET_STMT));
+            }
             return Some(self.import());
         }
         if self.at_keyword("DECLARE") {
@@ -445,12 +461,12 @@ impl Parser<'_> {
         let marker = self.start();
         self.bump_keyword();
         self.eat_keywords(&["OR", "REPLACE"]);
-        // A script creates temporary objects and a module public or private ones, as the
+        // A script creates local objects and a module public or private ones, as the
         // validation pass checks, so the parser expects the scopes of the text that it reads.
         let in_module = self.role == Role::Module;
         let scopes: [(&str, bool); 4] = [
-            ("TEMP", !in_module),
-            ("TEMPORARY", !in_module),
+            ("TEMP", false),
+            ("TEMPORARY", false),
             ("PUBLIC", in_module),
             ("PRIVATE", in_module),
         ];
@@ -462,8 +478,8 @@ impl Parser<'_> {
         if let Some(scope) = scope {
             self.eat_keyword(scope);
         }
-        // A chart script's own table of files is `TEMP`.
-        let temp = matches!(scope, Some("TEMP" | "TEMPORARY"));
+        // Chart scripts can define their own external tables.
+        let temp = self.role == Role::Script;
         let object = if self.eat_keywords(&["AGGREGATE", "FUNCTION"]) {
             Some(Object::Function(FunctionKind::Aggregate))
         } else if self.at_keywords(&["TABLE", "FUNCTION"]) {
@@ -488,7 +504,7 @@ impl Parser<'_> {
         {
             Some(Object::ExternalTable)
         } else if self.eat_data_keywords(&["RECURSIVE", "VIEW"], false)
-            || self.eat_data_keywords(&["VIEW"], false)
+            || self.eat_data_keywords(&["VIEW"], true)
         {
             Some(Object::View)
         } else if self.keyword_at(0, "RECURSIVE") {
@@ -499,17 +515,7 @@ impl Parser<'_> {
         } else if (scope.is_none() && self.at_data_keywords(&["SCHEMA"], false))
             || self.keyword_at(0, "SCHEMA")
         {
-            // As in GoogleSQL, a schema takes no scope, an error at its keyword.
-            let range = self.range();
             self.bump_keyword();
-            if let Some(scope) = scope {
-                self.error(
-                    DiagnosticCode::InvalidStatement,
-                    range,
-                    format!("a SCHEMA takes no {scope}"),
-                )
-                .help("a schema groups the tables of a project, which every script reads");
-            }
             Some(Object::Schema)
         } else if self.current() == WORD {
             // An object of GoogleSQL's that avenger-sql doesn't create, such as a materialized
@@ -558,7 +564,6 @@ impl Parser<'_> {
             return marker.complete(self, ERROR);
         } else {
             let data = match self.role {
-                Role::Data => ", `EXTERNAL TABLE`, `VIEW`, `SCHEMA`",
                 Role::Script if temp => ", `EXTERNAL TABLE`",
                 Role::Script | Role::Module => "",
             };
@@ -641,9 +646,8 @@ impl Parser<'_> {
     /// holds.
     fn at_data_keywords(&self, keywords: &'static [&'static str], in_chart: bool) -> bool {
         let expected = match self.role {
-            Role::Data => true,
             Role::Script => in_chart,
-            Role::Module => false,
+            Role::Module => keywords != LOAD_DATA,
         };
         match (expected, keywords) {
             (true, [keyword]) => self.at_keyword(keyword),
@@ -814,7 +818,9 @@ impl Parser<'_> {
             return marker.complete(self, LOAD_DATA_STMT);
         }
         // `TEMP` is a scope only before `TABLE`, and otherwise a table's name.
-        if self.at_keywords(&["TEMP", "TABLE"]) || self.at_keywords(&["TEMPORARY", "TABLE"]) {
+        if (self.keyword_at(0, "TEMP") || self.keyword_at(0, "TEMPORARY"))
+            && self.keyword_at(1, "TABLE")
+        {
             self.bump_keyword();
             self.bump_keyword();
         }

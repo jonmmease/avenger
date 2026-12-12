@@ -4,7 +4,7 @@
 use std::fmt;
 
 use avenger_sql_syntax::{
-    ast::{self, AstNode, CreateStmt, Scope},
+    ast::{self, AstNode},
     line_column, SyntaxNode,
 };
 
@@ -58,26 +58,35 @@ impl fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
-/// The rows of the last query of the script `text`, as a DataFrame of `ctx`: the tables that the
-/// script names come from `ctx`, and each variable that the query reads evaluates first and
-/// binds its value. A script with an error returns a [`ScriptError`] of every diagnostic, as
-/// [`DataFusionError::External`].
+/// Run a self-contained script and return its last query as a DataFrame.
+/// The session supplies execution settings and the event log. Use [`sql_with_mounts`]
+/// to make host tables available through explicit imports.
 pub async fn sql(ctx: &SessionContext, text: &str) -> Result<DataFrame> {
     sql_with_modules(ctx, text, &|_| None).await
 }
 
-/// The rows of the last query of the script `text`, as [`sql`] plans them, with the modules that
-/// `modules` gives for its `IMPORT MODULE`s: the text of the module at a path, or `None` for a
-/// path without one. A script with its own tables of files, `CREATE TEMP EXTERNAL TABLE` and
-/// `LOAD DATA ... TEMP TABLE`, is an error at each, since a project runs it, as
-/// [`crate::data::ScriptTables`] builds the tables of its files.
+/// Run a script with SQL module sources supplied by `modules`.
+/// File tables and `LOAD DATA` require a project loader.
 pub async fn sql_with_modules(
     ctx: &SessionContext,
     text: &str,
     modules: &dyn Fn(&[String]) -> Option<String>,
 ) -> Result<DataFrame> {
+    sql_with_sources(ctx, text, modules, &[]).await
+}
+
+/// Run a script with both SQL module sources and explicit host mounts.
+pub async fn sql_with_sources(
+    ctx: &SessionContext,
+    text: &str,
+    modules: &dyn Fn(&[String]) -> Option<String>,
+    mounts: &[crate::catalog::ModuleMount],
+) -> Result<DataFrame> {
+    crate::catalog::ModuleMount::validate(mounts, modules)?;
     let root = script_tree(text)?;
-    let catalog = script_catalog(ctx, &root, modules).await?;
+    let catalog = script_catalog(ctx, &root, modules)
+        .await?
+        .with_mounts(mounts.to_vec());
     session_analysis(text, &root, &catalog)?
         .dataframe(ctx)
         .await
@@ -108,7 +117,7 @@ fn script_tree(text: &str) -> Result<SyntaxNode> {
 }
 
 /// The script `text` as the script that its lifted calls plan, as [`Analysis::lift`] prints it,
-/// with the tables of `ctx`. A script with an error returns a [`ScriptError`] of every diagnostic.
+/// with the same visibility as [`sql`]. Use [`lift_with_mounts`] for host tables.
 ///
 /// [`Analysis::lift`]: crate::analysis::Analysis::lift
 pub async fn lift(ctx: &SessionContext, text: &str) -> Result<Lifted> {
@@ -128,8 +137,7 @@ pub async fn lift_with_modules(
     Ok(analysis.lift(text).expect("a script without errors lifts"))
 }
 
-/// The catalog of the script whose tree is `root`: the tables of `ctx` that it and the modules
-/// of its imports name, and those modules, which `modules` gives.
+/// Load the event log and explicitly imported SQL modules.
 async fn script_catalog(
     ctx: &SessionContext,
     root: &SyntaxNode,
@@ -137,7 +145,11 @@ async fn script_catalog(
 ) -> Result<SessionCatalog> {
     let references = references(root);
     let imported = imported_modules(&references, modules);
-    let references = references.with_module_tables(&imported);
+    let mut references = crate::catalog::References::default();
+    references.tables.push(crate::catalog::Reference {
+        names: vec!["avenger".into(), "events".into()],
+        range: root.text_range(),
+    });
     Ok((SessionCatalog::load(ctx, &references).await?).with_modules(imported))
 }
 
@@ -169,20 +181,35 @@ fn session_analysis(text: &str, root: &SyntaxNode, catalog: &dyn Catalog) -> Res
     }
 }
 
-/// The errors of the script whose tree is `root` at its own tables of files: one at each `CREATE
-/// TEMP EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`, since a project runs such a chart. These
-/// statements without `TEMP` are errors of the parse.
+/// Report `CREATE EXTERNAL TABLE` and `LOAD DATA` outside a project.
 fn outside_project(root: &SyntaxNode) -> Vec<Diagnostic> {
     (root.children())
         .filter(|node| {
-            let external = ast::CreateExternalTableStmt::cast(node.clone())
-                .is_some_and(|create| create.scope_kind() == Some(Scope::Temp));
-            external
-                || ast::LoadDataStmt::cast(node.clone()).is_some_and(|load| load.scope().is_some())
+            ast::CreateExternalTableStmt::cast(node.clone()).is_some() || ast::LoadDataStmt::cast(node.clone()).is_some()
         })
         .map(|node| Diagnostic::new(
             node.text_range(),
             "A chart's own table of files reads URIs relative to the root of a project, so a project runs the chart, as avenger-sql-project's loader does",
         ))
         .collect()
+}
+
+/// Execute a script with access only to imported host tables and built-ins.
+pub async fn sql_with_mounts(
+    ctx: &SessionContext,
+    text: &str,
+    mounts: &[crate::catalog::ModuleMount],
+) -> Result<DataFrame> {
+    sql_with_sources(ctx, text, &|_| None, mounts).await
+}
+/// Lift the same script without exposing the session's other registrations.
+pub fn lift_with_mounts(text: &str, mounts: &[crate::catalog::ModuleMount]) -> Result<Lifted> {
+    Ok(mounted_analysis(text, mounts)?
+        .lift(text)
+        .expect("a script without errors lifts"))
+}
+fn mounted_analysis(text: &str, mounts: &[crate::catalog::ModuleMount]) -> Result<Analysis> {
+    crate::catalog::ModuleMount::validate(mounts, &|_| None)?;
+    let root = script_tree(text)?;
+    session_analysis(text, &root, &SessionCatalog::imports_only(mounts.to_vec()))
 }

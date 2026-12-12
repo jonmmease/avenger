@@ -53,70 +53,6 @@ pub struct References {
     pub modules: Vec<Reference>,
 }
 
-impl References {
-    /// The references, with each path of a table in the project's catalog `catalog` as
-    /// [`in_catalog`] gives it.
-    pub fn in_catalog(mut self, catalog: Option<&str>) -> References {
-        for table in &mut self.tables {
-            table.names = in_catalog(&table.names, catalog).to_vec();
-        }
-        self
-    }
-
-    /// The references, with the tables that the texts of `modules`, the modules of the script's
-    /// imports as [`imported_modules`] finds them, and any standard library modules that the
-    /// script or its modules import, name: a function, component, or tool of a module reads them
-    /// in the script's session, as a component reads `avenger.events`. The range of such a
-    /// reference is in the text of its module.
-    pub fn with_module_tables(mut self, modules: &[(Vec<String>, String)]) -> References {
-        let mut seen: Vec<Vec<String>> = Vec::new();
-        let mut pending: Vec<Vec<String>> = (self.modules.iter())
-            .filter(|reference| crate::library::standard::is_standard(&reference.names))
-            .map(|reference| reference.names.clone())
-            .collect();
-        for (_, text) in modules {
-            let parse = avenger_sql_syntax::parse_module(text);
-            let refs = references(&parse.syntax());
-            self.tables.extend(refs.tables);
-            pending.extend(
-                refs.modules
-                    .into_iter()
-                    .filter(|reference| crate::library::standard::is_standard(&reference.names))
-                    .map(|reference| reference.names),
-            );
-        }
-        while let Some(names) = pending.pop() {
-            if seen.iter().any(|path| same_path(path, &names)) {
-                continue;
-            }
-            let Some(text) = crate::library::standard::text(&names) else {
-                continue;
-            };
-            seen.push(names);
-            let parse = avenger_sql_syntax::parse_module(&text);
-            let refs = references(&parse.syntax());
-            self.tables.extend(refs.tables);
-            pending.extend(
-                refs.modules
-                    .into_iter()
-                    .filter(|reference| crate::library::standard::is_standard(&reference.names))
-                    .map(|reference| reference.names),
-            );
-        }
-        self
-    }
-}
-
-/// The path `names` of a table without the project's catalog `catalog`: a path of three names
-/// whose first name is `catalog`, without regard to case, is the path of its other two names.
-/// Any other path, and any path without a catalog, is itself.
-pub fn in_catalog<'a>(names: &'a [String], catalog: Option<&str>) -> &'a [String] {
-    match (names, catalog) {
-        ([first, rest @ ..], Some(catalog)) if rest.len() == 2 && same_name(first, catalog) => rest,
-        _ => names,
-    }
-}
-
 /// The tables and modules that the tree `root` names. When `root` is a script, a read of a table
 /// that an earlier statement defines reads that statement's table, and is not a reference.
 pub fn references(root: &SyntaxNode) -> References {
@@ -243,17 +179,22 @@ pub fn column_options<'c>(columns: &'c [ColumnOptions], name: &str) -> Option<&'
     (columns.iter()).find(|column| column.name.eq_ignore_ascii_case(name))
 }
 
-/// Where the pass looks up the tables of a script. The catalog of a data script's analysis holds
-/// the tables outside the script: those of the host and of the other data scripts of its
-/// project.
+/// Tables, module sources and host mounts available during analysis.
 pub trait Catalog {
+    fn mounts(&self) -> &[ModuleMount] {
+        &[]
+    }
+    /// Cache for this generation of the host's module definitions.
+    fn module_tables(&self) -> crate::data::ModuleTables {
+        Default::default()
+    }
     /// The table at the path `names`, matched without regard to case.
     fn table(&self, names: &[String]) -> Option<Table>;
 
     /// The tables of the catalog, which an editor offers where a script names a table.
     fn tables(&self) -> Vec<Table>;
 
-    /// The text of the module at the path `names` of an `IMPORT MODULE`, a `.av.sqlm` file.
+    /// The text of the module at the path `names` of an `IMPORT MODULE`.
     fn module(&self, _names: &[String]) -> Option<String> {
         None
     }
@@ -283,14 +224,11 @@ pub trait Catalog {
         None
     }
 
-    /// The name of the project's catalog, which a path of three names takes as its first name,
-    /// or `None` when the catalog is not a project's.
-    fn catalog_name(&self) -> Option<String> {
-        None
+    /// Only the ad hoc query catalog accepts a full path without an import.
+    fn allows_qualified_reads(&self) -> bool {
+        false
     }
 
-    /// The tables of the schema [`INFORMATION_SCHEMA`], which only a query of the command line
-    /// of `avenger query` reads. Every other catalog has none.
     fn information_schema(&self) -> InformationSchema {
         InformationSchema::default()
     }
@@ -345,12 +283,12 @@ fn import_candidates(import: &ast::ImportStmt) -> Vec<Reference> {
         return Vec::new();
     };
     let range = path.range();
-    let prefix = (import.star().is_none() && names.len() > 1).then(|| Reference {
-        names: names[..names.len() - 1].to_vec(),
-        range,
-    });
-    std::iter::once(Reference { names, range })
-        .chain(prefix)
+    (1..=names.len())
+        .rev()
+        .map(|len| Reference {
+            names: names[..len].to_vec(),
+            range,
+        })
         .collect()
 }
 
@@ -426,6 +364,15 @@ fn exports_of(
         return Vec::new();
     };
     let parse = avenger_sql_syntax::parse_module(&text);
+    parsed_exports(names, &parse, modules, reading)
+}
+
+pub(crate) fn parsed_exports(
+    names: &[String],
+    parse: &avenger_sql_syntax::Parse,
+    modules: &dyn Fn(&[String]) -> Option<String>,
+    reading: &mut Vec<Vec<String>>,
+) -> Vec<Export> {
     let Some(module) = ast::Module::cast(parse.syntax()) else {
         return Vec::new();
     };
@@ -444,7 +391,13 @@ fn exports_of(
     }
     for stmt in module.stmts() {
         let create = |path: Option<ast::Path>, scope: Option<ast::Scope>| {
-            let name = path?.names().filter(|names| names.len() == 1)?.pop()?;
+            // This API lists one name per binding. Nested relations are
+            // resolved by their path, never as a single dotted identifier.
+            let segments = path?.names()?;
+            let [name] = segments.as_slice() else {
+                return None;
+            };
+            let name = name.clone();
             (scope == Some(ast::Scope::Public)).then(|| Export {
                 name: name.clone(),
                 item: ModuleItem {
@@ -454,6 +407,12 @@ fn exports_of(
             })
         };
         match stmt {
+            ast::Stmt::CreateTableStmt(t) => own.extend(create(t.name_path(), t.scope_kind())),
+            ast::Stmt::CreateExternalTableStmt(t) => {
+                own.extend(create(t.name_path(), t.scope_kind()))
+            }
+            ast::Stmt::CreateViewStmt(t) => own.extend(create(t.name_path(), t.scope_kind())),
+            ast::Stmt::CreateSchemaStmt(t) => own.extend(create(t.name_path(), t.scope_kind())),
             ast::Stmt::CreateFunctionStmt(create_stmt) => {
                 own.extend(create(create_stmt.name_path(), create_stmt.scope_kind()))
             }
@@ -513,12 +472,25 @@ pub fn imported_modules(
 /// A catalog of the tables that a script names, loaded from a DataFusion session.
 #[derive(Clone, Debug)]
 pub struct SessionCatalog {
+    mounts: Vec<ModuleMount>,
     tables: Vec<Table>,
     modules: Vec<(Vec<String>, String)>,
     default_schema: String,
 }
 
 impl SessionCatalog {
+    pub fn with_mounts(mut self, mounts: Vec<ModuleMount>) -> Self {
+        self.mounts = mounts;
+        self
+    }
+    pub fn imports_only(mounts: Vec<ModuleMount>) -> Self {
+        Self {
+            mounts,
+            tables: vec![],
+            modules: vec![],
+            default_schema: String::new(),
+        }
+    }
     /// The tables of `ctx` that `references` names. A path that names no table of `ctx` has no
     /// table in the catalog.
     pub async fn load(ctx: &SessionContext, references: &References) -> Result<Self> {
@@ -527,6 +499,7 @@ impl SessionCatalog {
         let default_catalog = options.catalog.default_catalog.clone();
         let default_schema = options.catalog.default_schema.clone();
         let mut catalog = SessionCatalog {
+            mounts: vec![],
             tables: Vec::new(),
             modules: Vec::new(),
             default_schema: default_schema.clone(),
@@ -587,6 +560,9 @@ pub fn find(names: Vec<String>, name: &str) -> Option<String> {
 }
 
 impl Catalog for SessionCatalog {
+    fn mounts(&self) -> &[ModuleMount] {
+        &self.mounts
+    }
     fn table(&self, names: &[String]) -> Option<Table> {
         lookup(&self.tables, names)
     }
@@ -597,6 +573,9 @@ impl Catalog for SessionCatalog {
     }
 
     fn module(&self, names: &[String]) -> Option<String> {
+        if let Some(m) = self.mounts.iter().find(|m| same_path(&m.names, names)) {
+            return Some(m.declaration());
+        }
         (self.modules.iter())
             .find(|(path, _)| same_path(path, names))
             .map(|(_, text)| text.clone())
@@ -724,5 +703,116 @@ impl Catalog for MemoryCatalog {
         (self.definitions.iter())
             .find(|(path, _)| same_path(path, names))
             .map(|(_, definition)| definition.clone())
+    }
+}
+
+/// Tables a host exposes through a single SQL module. Item paths are
+/// relative to the mount. Their proper prefixes are public schemas.
+#[derive(Clone, Debug)]
+pub struct ModuleMount {
+    names: Vec<String>,
+    tables: Vec<Table>,
+}
+impl ModuleMount {
+    /// Expose one batch without registering any session tables. Each name
+    /// is a single SQL identifier, including any dots it contains.
+    pub fn from_batch(
+        module: &str,
+        name: &str,
+        batch: datafusion::arrow::record_batch::RecordBatch,
+    ) -> Result<Self> {
+        let table = datafusion::datasource::MemTable::try_new(batch.schema(), vec![vec![batch]])?;
+        Self::new(
+            vec![module.into()],
+            vec![Table {
+                names: vec![name.into()],
+                provider: Arc::new(table),
+            }],
+        )
+    }
+
+    /// Mount providers with explicit module and item path segments.
+    pub fn new(names: Vec<String>, tables: Vec<Table>) -> datafusion::common::Result<Self> {
+        let invalid = |p: &[String]| {
+            p.is_empty()
+                || p.iter()
+                    .any(|s| s.is_empty() || s.contains(['`', '\\', '\n', '\r']))
+        };
+        if invalid(&names) || crate::library::standard::is_standard(&names) {
+            return datafusion::common::plan_err!("Invalid or reserved module {}", names.join("."));
+        }
+        for (i, t) in tables.iter().enumerate() {
+            if invalid(&t.names)
+                || tables[..i].iter().any(|s| {
+                    let n = t.names.len().min(s.names.len());
+                    same_path(&s.names[..n], &t.names[..n])
+                })
+            {
+                return datafusion::common::plan_err!(
+                    "Invalid or conflicting mounted path {}",
+                    t.names.join(".")
+                );
+            }
+        }
+        Ok(Self { names, tables })
+    }
+
+    /// Snapshot the providers registered in a DataFusion schema.
+    pub async fn from_schema(
+        ctx: &SessionContext,
+        names: Vec<String>,
+        schema: &str,
+    ) -> datafusion::common::Result<Self> {
+        let default = ctx
+            .state()
+            .config()
+            .options()
+            .catalog
+            .default_catalog
+            .clone();
+        let Some(source) = ctx.catalog(&default).and_then(|c| c.schema(schema)) else {
+            return datafusion::common::plan_err!("No session schema {schema}");
+        };
+        let mut tables = Vec::new();
+        for name in source.table_names() {
+            if let Some(provider) = source.table(&name).await? {
+                tables.push(Table {
+                    names: vec![name],
+                    provider,
+                })
+            }
+        }
+        Self::new(names, tables)
+    }
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+    pub fn tables(&self) -> &[Table] {
+        &self.tables
+    }
+
+    pub fn validate(
+        mounts: &[Self],
+        module: &dyn Fn(&[String]) -> Option<String>,
+    ) -> datafusion::common::Result<()> {
+        for (i, m) in mounts.iter().enumerate() {
+            if mounts[..i]
+                .iter()
+                .any(|other| same_path(&m.names, &other.names))
+                || module(&m.names).is_some()
+            {
+                return datafusion::common::plan_err!("Conflicting module {}", m.names.join("."));
+            }
+        }
+        Ok(())
+    }
+    fn declaration(&self) -> String {
+        let path = self
+            .names
+            .iter()
+            .map(|n| format!("`{n}`"))
+            .collect::<Vec<_>>()
+            .join(".");
+        format!("MODULE {path};")
     }
 }

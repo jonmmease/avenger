@@ -59,18 +59,18 @@ impl Results {
             .join("../avenger-sql-project/tests/projects/vega");
         let (results, sheet) = runtime.block_on(async {
             let files = ProjectFiles::find(&root).await.map_err(|e| e.to_string())?;
-            let sheet = files
-                .load_stylesheet()
-                .await
-                .map_err(|e| e.to_string())?
-                .sheet;
             let source = files.source().clone();
-            let (loader, _) =
-                (Loader::load(files, SessionContext::new()).await).map_err(|e| e.to_string())?;
+            let (loader, _) = (Loader::load(files.clone(), SessionContext::new()).await)
+                .map_err(|e| e.to_string())?;
             let origins = source
                 .read_text("charts/origins.av.sql")
                 .await
                 .map_err(|e| e.to_string())?;
+            let sheet = files
+                .load_script_styles(&origins)
+                .await
+                .map_err(|e| e.to_string())?
+                .sheet;
             let mut results = Vec::new();
             for (path, text) in [
                 ("charts/origins.av.sql", origins.as_str()),

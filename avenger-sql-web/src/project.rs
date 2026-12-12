@@ -22,6 +22,8 @@ pub struct SqlProject {
     loader: Loader,
     analysis: RefCell<Analysis>,
     charts: Vec<String>,
+
+    modules: Vec<String>,
 }
 
 /// A range of a file's text, in UTF-16 code units.
@@ -267,24 +269,42 @@ impl SqlProject {
             .await
             .map_err(|error| error.to_string())?;
         let charts = files.chart_scripts().to_vec();
+
+        let modules = (files.modules().iter())
+            .map(|module| module.path.clone())
+            .collect();
         let mut analysis = Analysis::new(&files)
             .await
             .map_err(|error| error.to_string())?;
         let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
-        let (loader, state) = Loader::load(files, ctx)
+        let (loader, mut state) = Loader::load(files, ctx)
             .await
             .map_err(|error| error.to_string())?;
+        for path in analysis.project().files() {
+            if let Some(text) = analysis.chart_input(path) {
+                state = loader
+                    .read_chart_files(path, text)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+        }
         analysis.apply(&state);
         Ok(SqlProject {
             loader,
             analysis: RefCell::new(analysis),
             charts,
+
+            modules,
         })
     }
 
     /// The paths of the project's chart scripts.
     pub fn chart_scripts(&self) -> &[String] {
         &self.charts
+    }
+
+    pub fn modules(&self) -> &[String] {
+        &self.modules
     }
 
     /// The text of the file at `path`, as the editor's last change left it.
@@ -315,10 +335,24 @@ impl SqlProject {
             return Err(format!("the project has no script {path}"));
         };
         (self.analysis.borrow_mut().project_mut()).set_texts([(path, text.clone())]);
-        if matches!(role, FileRole::Data | FileRole::Module { .. }) {
+        if matches!(role, FileRole::Module { .. }) {
             let (_, state) =
                 (self.loader.reload(path, text).await).map_err(|error| error.to_string())?;
             self.analysis.borrow_mut().apply(&state);
+        } else {
+            // Release the editor borrow before the asynchronous metadata read.
+            let input = self.analysis.borrow().chart_input(path).map(str::to_owned);
+            if let Some(input) = input {
+                let state = self
+                    .loader
+                    .read_chart_files(path, &input)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let mut analysis = self.analysis.borrow_mut();
+                if analysis.chart_input(path) == Some(input.as_str()) {
+                    analysis.apply(&state);
+                }
+            }
         }
         Ok(())
     }

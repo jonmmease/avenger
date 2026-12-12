@@ -327,6 +327,12 @@ pub(super) fn shapes(statements: &[ast::Stmt]) -> Vec<Shape> {
                 ast::Stmt::DeclareStmt(declare) if declare.ty().is_none() => (declare.names())
                     .filter_map(|name| name.text().map(Untyped::Variable))
                     .collect(),
+                ast::Stmt::CreateViewStmt(create) => create
+                    .name_path()
+                    .and_then(|p| p.names())
+                    .map(|names| Untyped::Table(names.join(".")))
+                    .into_iter()
+                    .collect(),
                 ast::Stmt::CreateTableStmt(create) if create.column_list().is_none() => (create
                     .name_path())
                 .and_then(|path| path.names())
@@ -931,7 +937,7 @@ impl Pass<'_> {
             Some(Untyped::Table(name)) => format!(
                 "The statement of the {noun} `{id}` reads the table `{name}`, and the columns \
                  of `{name}` take their types from this read of the events of the {noun}: \
-                 declare the columns of `{name}`, as `CREATE TEMP TABLE {name} (column TYPE, \
+                 declare the columns of `{name}`, as `CREATE TABLE {name} (column TYPE, \
                  ...) AS ...`"
             ),
             None => format!(

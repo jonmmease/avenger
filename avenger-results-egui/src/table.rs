@@ -84,9 +84,10 @@ pub struct Env<'a> {
 struct Cell {
     /// The texture of the cell and the size that it drew at.
     texture: Option<(Texture, Pixels)>,
-    /// The count of the images' arrivals when an image of the texture was still loading, so
-    /// that the texture draws again after the next arrival.
-    loading: Option<u64>,
+    /// Revisit a texture on arrivals and invalidations, even after a successful draw.
+    arrivals: Option<u64>,
+    invalidations: Option<u64>,
+    draw: crate::gpu::Draw,
     scenes: VecDeque<(Pixels, Arc<SceneGraph>)>,
     error: Option<String>,
 }
@@ -159,7 +160,7 @@ impl Cells {
 
     /// Whether an evaluation runs in the background, or a cell waits for an image.
     pub fn busy(&self) -> bool {
-        !self.in_flight.is_empty() || self.cells.values().any(|cell| cell.loading.is_some())
+        !self.in_flight.is_empty() || self.cells.values().any(|cell| cell.draw.loading)
     }
 
     /// Keeps the scene of a finished evaluation, when it belongs to the current result and
@@ -232,10 +233,12 @@ impl Cells {
         ];
         let cell = self.cells.entry(key).or_default();
         let mut drawn = cell.texture.as_ref().map(|(_, drawn)| *drawn);
-        // A texture that drew before its images arrived draws again after an arrival.
         if cell
-            .loading
+            .arrivals
             .is_some_and(|count| count != env.images.arrivals())
+            || cell
+                .invalidations
+                .is_some_and(|count| count != env.images.invalidations())
         {
             drawn = None;
         }
@@ -287,12 +290,17 @@ impl Cells {
                     .get_or_insert_with(|| Painter::new(env.state, Some(env.images.statics())));
                 // The count before the draw, so that an image that arrives during it draws again.
                 let arrivals = env.images.arrivals();
-                let loading = painter.draw(env.state, &texture, [scene.as_ref()], env.engine);
-                cell.loading = loading.then_some(arrivals);
+                let invalidations = env.images.invalidations();
+                cell.draw = painter.draw(env.state, &texture, [scene.as_ref()], env.engine);
+                cell.arrivals =
+                    (cell.draw.loading || !cell.draw.failures.is_empty()).then_some(arrivals);
+                cell.invalidations =
+                    (!scene.external_image_mark_urls().is_empty()).then_some(invalidations);
                 cell.texture = Some((texture, pixels));
             }
         }
         if let Some((texture, _)) = &cell.texture {
+            env.images.diagnostics.show(&cell.draw.failures);
             // A texture at another size stretches to the cell until the new one draws.
             ui.painter()
                 .image(texture.id, rect, texture.uv(), egui::Color32::WHITE);
