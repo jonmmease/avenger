@@ -3969,10 +3969,16 @@ impl Pass<'_> {
         let at = parent
             .and_then(|parent| parent.import)
             .unwrap_or(path_range);
-        let id = names.join(".").to_ascii_lowercase();
-        if let Some(start) = self.importing.iter().position(|module| *module == id) {
-            let mut cycle = self.importing[start..].to_vec();
-            cycle.push(id);
+        if let Some(start) = self
+            .importing
+            .iter()
+            .position(|module| same_path(module, &names))
+        {
+            let cycle: Vec<_> = self.importing[start..]
+                .iter()
+                .chain(std::iter::once(&names))
+                .map(|path| path.join(".").to_ascii_lowercase())
+                .collect();
             self.error(
                 at,
                 format!(
@@ -4017,7 +4023,7 @@ impl Pass<'_> {
             import: Some(at),
         };
         let prefix = format!("In module {}: ", names.join("."));
-        self.importing.push(id);
+        self.importing.push(names.clone());
         let description = self.inlined(&prefix, at, |pass| {
             pass.in_module(|pass| pass.module_body(&module, &context))
         });

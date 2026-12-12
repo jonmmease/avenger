@@ -103,8 +103,7 @@ fn analyze(
     };
     // A module that imports this one, by the path of its `MODULE` statement, imports itself.
     let path = (module.module_stmt().and_then(|stmt| stmt.path())).and_then(|path| path.names());
-    pass.importing
-        .extend(path.map(|names| names.join(".").to_ascii_lowercase()));
+    pass.importing.extend(path);
     pass.in_module(|pass| pass.module_body(&module, &context));
     let functions = (pass.functions.iter())
         .filter(|function| function.module.as_deref() == Some(key))

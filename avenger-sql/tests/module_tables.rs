@@ -113,6 +113,10 @@ async fn public_imports_keep_the_defining_relations_and_path_segments() {
     let catalog = pass::catalog()
         .with_module(&["shop", "east"], LIB)
         .with_module(
+            &["shop.east"],
+            "MODULE `shop.east`; IMPORT PUBLIC MODULE shop.east.sales.latest;",
+        )
+        .with_module(
             &["reports"],
             "MODULE reports;
             IMPORT PUBLIC MODULE shop.east.sales AS monthly;
@@ -124,6 +128,7 @@ async fn public_imports_keep_the_defining_relations_and_path_segments() {
             "MODULE all_reports; IMPORT PUBLIC MODULE reports.*;",
         );
     for (sql, rows) in [
+        ("IMPORT MODULE `shop.east` AS s; FROM s.latest", 2),
         (
             "IMPORT MODULE all_reports; FROM all_reports.monthly.latest",
             2,

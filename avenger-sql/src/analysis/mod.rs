@@ -2074,9 +2074,9 @@ pub(crate) struct Pass<'a> {
     /// The keys of the imports of the modules whose bodies the pass plans, innermost last. A
     /// body reads the names of the last one, or of the script when there is none.
     module_context: Vec<String>,
-    /// The paths of the modules whose imports the pass plans, outermost first, in lower case: a
+    /// The paths of the modules whose imports the pass plans, outermost first: a
     /// module that imports one of them imports itself.
-    importing: Vec<String>,
+    importing: Vec<Vec<String>>,
     /// The depth of the calls of temporary functions that the pass inlines.
     call_depth: usize,
     /// While the pass plans the body of a window function, the window of its call, which the
