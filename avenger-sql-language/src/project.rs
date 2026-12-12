@@ -449,6 +449,8 @@ impl Project {
             else {
                 continue;
             };
+            let path =
+                |items: &[String]| items.iter().map(|s| quote(s)).collect::<Vec<_>>().join(".");
             let mut choices = BTreeSet::new();
             for other in self.files.values() {
                 let FileRole::Module { names } = &other.role else {
@@ -470,9 +472,6 @@ impl Project {
                     {
                         continue;
                     }
-                    let path = |items: &[String]| {
-                        items.iter().map(|s| quote(s)).collect::<Vec<_>>().join(".")
-                    };
                     let imported = path(&full[..full.len() - t.names.len() + 1]);
                     let replacement = if t.names.len() > def.names.len() + 1 {
                         Some(path(&full[names.len() - 1..]))
@@ -488,6 +487,36 @@ impl Project {
                         },
                         replacement,
                     ));
+                }
+            }
+            if choices.is_empty() {
+                // Public imports can rename a table or an entire schema. For
+                // a qualified read, check the proposed import with the planner
+                // instead of duplicating its rules for aliases and visibility.
+                for split in 1..t.names.len() {
+                    let names = &t.names[..split];
+                    let Some((_, module)) = self.module_file(names) else {
+                        continue;
+                    };
+                    if matches!(&file.role, FileRole::Module { names: own } if same_path(own, names))
+                        || !module
+                            .root()
+                            .descendants()
+                            .filter_map(ast::ImportStmt::cast)
+                            .any(|import| import.public_kw().is_some())
+                    {
+                        continue;
+                    }
+                    let imported = path(names);
+                    let read = path(&t.names[split - 1..]);
+                    let sql = format!("IMPORT MODULE {imported}; FROM {read}");
+                    let probe = self.document_of(&sql, &FileRole::Chart, self.catalog.clone());
+                    if probe
+                        .analysis()
+                        .is_some_and(|a| a.plan.is_some() && a.diagnostics.is_empty())
+                    {
+                        choices.insert((path(&t.names), imported, (split > 1).then_some(read)));
+                    }
                 }
             }
             if choices.is_empty() {

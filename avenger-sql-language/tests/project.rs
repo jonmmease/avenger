@@ -101,6 +101,26 @@ fn missing_import_offers_a_unique_export_and_never_a_private_table() {
 }
 
 #[test]
+fn a_missing_import_can_reach_a_renamed_public_table() {
+    let mut p = modules();
+    let path = "other.av.sql";
+    p.set_texts([(
+        "modules/report.av.sql",
+        "MODULE report; IMPORT PUBLIC MODULE src.totals AS counts;",
+    )]);
+    for hidden in ["FROM report.raw", "FROM report.totals"] {
+        p.set_texts([(path, hidden)]);
+        assert!(p.diagnostics(path)[0].fixes.is_empty());
+    }
+    let query = "FROM report.counts";
+    p.set_texts([(path, query)]);
+    let fixes = fixed(query, &p.diagnostics(path)[0]);
+    assert_eq!(fixes.len(), 1);
+    p.set_texts([(path, fixes[0].1.as_str())]);
+    assert_eq!(p.diagnostics(path), []);
+}
+
+#[test]
 fn an_imported_table_links_and_renames_across_files() {
     let p = modules();
     let pos = Offset::from(36);
