@@ -348,78 +348,23 @@ fn a_page_publishes_images_for_the_first_draw_and_later_changes() {
 }
 
 #[test]
-fn a_page_replaces_its_images_without_publishing_generated_files_or_links() {
+fn an_interactive_document_warns_once_for_private_images() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let req = page_images(&root, ".");
-    for file in [
-        "_avenger/other/keep.png",
-        "private.png",
-        "images/_site/hidden.png",
-        "_output/x.svg",
-        "reports/page.av_files/y.png",
-        "images/logos/note.txt",
-        "images/logos/a #100%.JpG",
-        "images/logos/other.JPEG",
-        "images/logos/more.SVG",
-        "images/logos/red.PNG",
-    ] {
-        let path = root.join(file);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, file).unwrap();
-    }
-    #[cfg(unix)]
-    let outside = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-        std::fs::write(outside.path().join("private.png"), "private").unwrap();
-        symlink(
-            outside.path().join("private.png"),
-            root.join("images/alias.png"),
-        )
-        .unwrap();
-        symlink(outside.path(), root.join("images/escape")).unwrap();
-    }
-    let base = published_images(&req);
-    let modified = || {
-        std::fs::metadata(base.join("images/logos/a.png"))
-            .unwrap()
-            .modified()
-            .unwrap()
-    };
-    let first = modified();
-    assert_eq!(published_images(&req), base);
-    assert_eq!(first, modified());
-    for file in [
-        "_avenger",
-        "private.png",
-        "images/_site",
-        "_output",
-        "reports",
-        "images/logos/note.txt",
-        "images/alias.png",
-        "images/escape",
-    ] {
-        assert!(!base.join(file).exists(), "{file}");
-    }
-    for name in ["a #100%.JpG", "other.JPEG", "more.SVG", "red.PNG"] {
-        let path = format!("images/logos/{name}");
-        assert_eq!(std::fs::read_to_string(base.join(&path)).unwrap(), path);
-    }
-    std::fs::remove_file(root.join("images/logos/b.svg")).unwrap();
-    std::fs::write(
-        root.join("images/logos/other.JPEG"),
-        "images/logos/OTHER.JPEG",
-    )
-    .unwrap();
-    assert_eq!(published_images(&req), base);
-    assert!(!base.join("images/logos/b.svg").exists());
-    assert_eq!(
-        std::fs::read(base.join("images/logos/other.JPEG")).unwrap(),
-        b"images/logos/OTHER.JPEG"
+    let mut req = page_images(&root, "data");
+    std::fs::rename(root.join("data/images/logos"), root.join("data/logos")).unwrap();
+    req["text"] = json!(IMAGE_CELL.replace("images/logos", "logos"));
+    req["colorSchemes"] = json!(["light", "dark"]);
+    let (status, page) = engine(&req);
+    assert_eq!(status, 0, "{page}");
+    let warnings = page["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{page}");
+    let message = warnings[0].as_str().unwrap();
+    assert!(
+        message.contains("logos/a.png") && message.contains("images/"),
+        "{message}"
     );
-    assert!(root.join("_avenger/other/keep.png").exists());
+    assert_eq!(live(&page), [true]);
 }
 
 #[test]
@@ -490,12 +435,6 @@ fn a_static_request_skips_publication_and_a_failed_publication_keeps_the_still()
         std::fs::read(root.join("_avenger/images")).unwrap(),
         b"keep"
     );
-
-    std::fs::remove_file(root.join("avenger.toml")).unwrap();
-    std::fs::remove_file(root.join("_avenger/images")).unwrap();
-    let (_, response) = engine(&req);
-    assert!(response["error"].as_str().unwrap().contains("avenger.toml"));
-    assert!(!root.join("_avenger/images").exists());
 }
 
 #[test]

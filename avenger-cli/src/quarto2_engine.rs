@@ -328,9 +328,17 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
     // images.
     let header = match (!acting.is_empty(), project_dir) {
         (true, Some(dir)) => match quarto2_runtime::write(&dir).and_then(|folder| {
-            crate::quarto2_images::publish(&dir, &project).map(|images| (folder, images))
+            crate::quarto2_images::publish(&dir, &project, &mut warnings)
+                .map(|images| (folder, images))
         }) {
             Ok((folder, images)) => {
+                if let Some(url) = renderer
+                    .local_images()
+                    .filter(|url| !crate::quarto2_images::published(images.as_deref(), url))
+                    .min()
+                {
+                    warnings.push(format!("The page cannot display local image '{url}'. Put public images under images/ in the data root and use a path such as 'images/acme.png'."));
+                }
                 let library = graph(&dir, &mut acting, &mut warnings).await;
                 // A chart that acts in the page has its element in place of its images.
                 for element in acting {

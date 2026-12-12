@@ -249,6 +249,14 @@ impl Renderer {
             .or_insert_with(|| crate::images::warning(url, reason));
     }
 
+    /// Local images loaded while drawing the document, excluding reported failures.
+    pub(crate) fn local_images(&self) -> impl Iterator<Item = String> + '_ {
+        self.images
+            .urls()
+            .into_iter()
+            .filter(|url| ProjectImages::reads(url) && self.images.failure(url).is_none())
+    }
+
     /// The image mark warnings since the last call, once per URL.
     pub(crate) fn warnings(&self) -> Vec<String> {
         std::mem::take(&mut *self.warnings.lock().unwrap_or_else(PoisonError::into_inner))

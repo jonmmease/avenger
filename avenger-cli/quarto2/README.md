@@ -1,6 +1,6 @@
 # The avenger engine of Quarto 2
 
-Use `.av.qmd` for documents with Avenger cells. `avenger quarto2-init` creates an empty `avenger.toml` when the destination has no project. The engine leaves ordinary `.qmd` documents unchanged.
+Use `.av.qmd` for documents with Avenger cells. An HTML render of `report.av.qmd` writes `report.av.html`. `avenger quarto2-init` creates an empty `avenger.toml` when the destination has no project. The engine leaves ordinary `.qmd` documents unchanged.
 
 The engine extension runs the `{avenger-sql}` cells of a Quarto 2 document through `avenger quarto2-engine`, which draws their charts. q2's core writes the cells and their figures from the engine's notebook record of the outputs, so captions, labels, cross-references, and the options that show or hide a cell's code and outputs work as they do for a Python cell. The `avenger` binary embeds the extension, and `avenger quarto2-init` installs it in a project.
 
@@ -12,6 +12,8 @@ The engine extension runs the `{avenger-sql}` cells of a Quarto 2 document throu
 - `tests/e2e.mjs`: renders of the documents of `tests/fixtures/` in a temporary project that takes the extension by `q2 add` of this folder, with `avenger` from `AVENGER` or `PATH`.
 
 ## Page images
+
+Use `image => 'images/acme.png'` for `data/images/acme.png` with the default data root. The engine warns when the first draw uses a local file that the page cannot load. It cannot check paths first selected later in the browser.
 
 An image mark can select its filename from rows that change after a brush or widget edit. For each interactive page the engine copies all listed `.png`, `.jpg`, `.jpeg` and `.svg` files in `images/` under the Avenger data root, regardless of extension case. Paths stay relative to that root. The header gives `imageBaseUrl` relative to the document, so `images/logos/a.png` works in a nested report as well as at the top level. Write literal file names, including spaces, `#` and `%`.
 

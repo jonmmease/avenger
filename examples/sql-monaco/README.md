@@ -1,6 +1,6 @@
 # sql-monaco
 
-Monaco edits the Vega project in memory. avenger-sql-web supplies diagnostics, completion, hover, navigation, references, rename and formatting. A module edit refreshes the preview.
+Monaco edits the Vega project in memory. avenger-sql-web supplies diagnostics, completion, hover, navigation, references, rename and formatting. A module edit refreshes the preview. This preview uses `styles/main.css` as its fixed entry point and ignores `IMPORT STYLESHEET` in SQL.
 
 ## Run
 
