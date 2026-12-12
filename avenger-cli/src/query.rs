@@ -253,7 +253,7 @@ pub(crate) async fn run_target(
 pub(crate) async fn definitions_target(mut opened: Opened, text: String) -> Result<Target, String> {
     let stylesheet = opened
         .files
-        .load_stylesheet()
+        .load_script_styles(&text)
         .await
         .map_err(|e| e.to_string())?;
     let name = opened.files.manifest().project.name.clone();

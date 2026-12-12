@@ -1328,3 +1328,22 @@ fn a_pipe_operator_completes_with_its_pipe_and_filter_text() {
     assert_eq!(item["filterText"], "WHERE");
     assert_eq!(item["textEdit"]["newText"], "|> WHERE ");
 }
+
+#[test]
+fn an_import_cycle_is_reported_on_the_script() {
+    let (_directory, root) = project();
+    std::fs::write(root.join("styles/loop.css"), "@import 'loop.css';").unwrap();
+    let mut client = Client::start(ClientCapabilities::default());
+    let chart = uri(&root, ORIGINS);
+    client.open(&chart, "IMPORT STYLESHEET './loop.css'; FROM one_row");
+    client.until("the import diagnostic", |c| {
+        c.diagnostics.contains_key(&chart)
+    });
+    let messages = client.messages(&chart);
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("loop.css") && !m.contains("not found")),
+        "{messages:?}"
+    );
+}

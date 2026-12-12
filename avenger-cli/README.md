@@ -67,7 +67,7 @@ Without `--events`, a run that has a warning of the events prints one more line 
 
 `avenger fmt [PATH ...]` formats the selected scripts and modules in the style of `avenger-sql/STYLE.md`, by the role of each file, and the cells of the selected documents as chart scripts, with the rest of each document as it is, and prints the files that it changed. A statement with a syntax error stays as written. With `--check`, it changes no file, prints the files that formatting would change, and fails when there is one.
 
-`avenger lsp` serves the Language Server Protocol over standard input and output. It opens the project of each script, module or document. Edits update the analysis of dependent files. Table definitions, references and rename follow imports.
+`avenger lsp` serves the Language Server Protocol over standard input and output. It opens the project of each script, module or document. Edits update the analysis of dependent files. Table definitions, references and rename follow imports. The server also completes stylesheet paths and follows them to local files.
 
 `avenger docs NAME` prints the reference of avenger-sql as Markdown, from the library that hover and completion read. A name is a function, such as `date_trunc`, or a constructor by the name that a call writes, such as `pin`, with the places that take it and its unique name, such as `domain_pin`. A name of several constructors, such as `title`, prints each, and a unique name, such as `log_scale`, prints its own. A dotted path walks the parameters: `mark_bar.x.scale` is the `scale` parameter of the channel `x(...)`, and each next name is a parameter of the parameter's own constructor, or else a constructor that the parameter takes. `style:NAME` prints a property of the style language, with its values, its initial value, whether it inherits, and the elements that accept it, or a shorthand, or an element, with its parts and its properties. A syntax form, such as `docs "LOAD DATA"`, prints the section of `avenger-sql/SPEC.md` that holds it. `--brief` prints the forms only, and `--examples` the examples only. A name of no entry prints the entries that match it, and fails when nothing does, and so does a path that does not walk.
 
@@ -132,3 +132,7 @@ No command prompts.
 ### Migrating local definitions
 
 Remove `TEMP` or `TEMPORARY` from script definitions. In a load, replace `LOAD DATA INTO TEMP TABLE t` with `LOAD DATA INTO t`. A query table holds one result for its readers. Choose `CREATE VIEW` for a query that should expand at each use. The editor offers both fixes for an untyped query table without a schedule. Use `check --events` to inspect the reads of the event log at each definition.
+
+## Styles for a script
+
+Write `IMPORT STYLESHEET 'brand.css';` in a script or cell. Paths start at the styles root. CSS files resolve their own `@import` paths relative to the importing file. The project default comes first, then the script imports in order, then command-line overrides. Explicit mark options have priority. All cells in a document share the imports.

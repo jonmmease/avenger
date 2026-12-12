@@ -1455,6 +1455,7 @@ version = "0.1.0"
 dependencies = [
  "avenger-sql",
  "avenger-sql-syntax",
+ "avenger-style",
  "datafusion",
  "typst-syntax",
 ]

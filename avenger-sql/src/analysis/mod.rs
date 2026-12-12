@@ -150,6 +150,8 @@ pub enum DiagnosticCode {
 /// is `None` when the last query has an error or the script has no query.
 #[derive(Clone, Debug)]
 pub struct Analysis {
+    /// Stylesheet imports in cascade order, including repeated imports.
+    pub stylesheets: Vec<(String, TextRange)>,
     pub statements: Vec<Statement>,
     pub plan: Option<LogicalPlan>,
     pub model: Model,
@@ -1693,6 +1695,7 @@ pub fn analyze(
     let event_outcomes = pass.check_event_queries(&statements, &widget_variables);
     let event_variables = pass.row_variables();
     Analysis {
+        stylesheets: stylesheet_imports(root),
         statements,
         plan,
         model: pass.model,
@@ -2263,6 +2266,7 @@ impl Pass<'_> {
                 self.create_function(create, None);
                 vec![StatementPlan::Definition]
             }
+            ast::Stmt::ImportStylesheetStmt(_) => vec![StatementPlan::Definition],
             ast::Stmt::ImportStmt(import) => {
                 self.import(import, None);
                 vec![StatementPlan::Definition]
@@ -2475,4 +2479,15 @@ impl Pass<'_> {
     fn use_name(&mut self, range: TextRange, definition: Definition) {
         self.model.names.push(NameUse { range, definition });
     }
+}
+
+/// Script styles apply to the whole document, including charts before an import.
+pub fn stylesheet_imports(root: &SyntaxNode) -> Vec<(String, TextRange)> {
+    root.children()
+        .filter_map(ast::ImportStylesheetStmt::cast)
+        .filter_map(|s| {
+            let literal = s.literal()?;
+            Some((literal.string_value()?, literal.syntax().text_range()))
+        })
+        .collect()
 }

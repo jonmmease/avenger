@@ -75,6 +75,7 @@ Module =
 Stmt =
   Query
 | ImportStmt
+| ImportStylesheetStmt
 | DeclareStmt
 | SetStmt
 | CreateTableStmt
@@ -91,6 +92,10 @@ Stmt =
 /// `MODULE path [OPTIONS (...)]`
 ModuleStmt =
   'module' Path Options?
+
+/// `IMPORT STYLESHEET 'path'`
+ImportStylesheetStmt =
+  'import' 'stylesheet' Literal
 
 // Beyond GoogleSQL, `PUBLIC` passes the names that an import binds on to the importers of its
 // module, and `.*` binds each public item of the module by its own name: the validation pass

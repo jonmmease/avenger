@@ -668,7 +668,8 @@ impl Server {
             if changed.is_empty() {
                 continue;
             }
-            if changed.iter().any(|path| path.ends_with(MANIFEST)) {
+            if changed.iter().any(|path| path.ends_with(MANIFEST) ||
+ matches!(watched(&root, &self.projects[&root].files, path),Some(Watched::Project(relative)) if matches!(self.projects[&root].files.manifest().role(&relative), Ok(Some(ManifestRole::Stylesheet))))) {
                 self.reopen(&root);
                 continue;
             }
@@ -874,15 +875,38 @@ impl Server {
     fn diagnostics(&self, state: &ProjectState, path: &str) -> Vec<lsp_types::Diagnostic> {
         let project = state.analysis.project();
         let mut diagnostics = Vec::new();
+        let mut reports = project.diagnostics(path);
+        // The language service can resolve names without I/O. Check transitive
+        // CSS imports against the same file source that renders this document.
+        if let Some(doc) = project.document(path) {
+            for (_, range) in avenger_sql::analysis::stylesheet_imports(&doc.root()) {
+                if reports.iter().any(|d| d.range == range) {
+                    continue;
+                }
+                let import = format!("IMPORT STYLESHEET {}", &doc.text()[range]);
+                if let Err(error) = self
+                    .runtime
+                    .block_on(state.files.load_script_styles(&import))
+                {
+                    reports.push(Diagnostic {
+                        range,
+                        message: error.to_string(),
+                        help: None,
+                        source: avenger_sql_language::Source::Project,
+                        severity: avenger_sql_language::Severity::Error,
+                        code: None,
+                        fixes: vec![],
+                    });
+                }
+            }
+        }
         if let Some(document) = state.analysis.qmd(path) {
             let place = Place::new(&document.text, Some(document), self.encoding);
             diagnostics.extend(option_diagnostics(&place, document));
-            diagnostics
-                .extend((project.diagnostics(path).iter()).map(|d| lsp_diagnostic(&place, d)));
+            diagnostics.extend(reports.iter().map(|d| lsp_diagnostic(&place, d)));
         } else if let Some(document) = project.document(path) {
             let place = Place::new(document.text(), None, self.encoding);
-            diagnostics
-                .extend((project.diagnostics(path).iter()).map(|d| lsp_diagnostic(&place, d)));
+            diagnostics.extend(reports.iter().map(|d| lsp_diagnostic(&place, d)));
         }
         diagnostics
     }

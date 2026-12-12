@@ -622,6 +622,56 @@ impl Project {
                 items: Vec::new(),
             };
         };
+        for import in document
+            .root()
+            .children()
+            .filter_map(ast::ImportStylesheetStmt::cast)
+        {
+            let Some(literal) = import.literal() else {
+                continue;
+            };
+            let span = literal.syntax().text_range();
+            if !span.contains_inclusive(offset) {
+                continue;
+            }
+            let text = &document.text()[span];
+            let Some(quote) = text.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+                continue;
+            };
+            let start = span.start() + Offset::from(1);
+            let end = if text.len() > 1 && text.ends_with(quote) {
+                span.end() - Offset::from(1)
+            } else {
+                span.end()
+            };
+            if offset < start || offset > end {
+                continue;
+            }
+            let typed = &document.text()[TextRange::new(start, offset)];
+            let items = self
+                .styles
+                .keys()
+                .map(String::as_str)
+                .chain(["std:base.css", "std:reset.css", "std:vegalite.css"])
+                .filter(|name| name.starts_with(typed))
+                .map(|name| CompletionItem {
+                    label: name.into(),
+                    insert: name
+                        .replace('\\', "\\\\")
+                        .replace(quote, &format!("\\{quote}")),
+                    kind: CompletionKind::File,
+                    filter: None,
+                    sort: name.into(),
+                    documentation: None,
+                    detail: None,
+                })
+                .collect();
+            return Completions {
+                range: TextRange::new(start, offset),
+                replace: TextRange::new(start, end),
+                items,
+            };
+        }
         let mut completions = document.completions(offset);
         let root = document.root();
         let Some(dot) = token_before(&root, completions.range.start())

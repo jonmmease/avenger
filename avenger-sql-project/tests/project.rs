@@ -1039,3 +1039,74 @@ async fn links_to_directories() {
     let source = source(&[("charts/a.av.sql", "")]).await;
     assert!(source.list("").await.unwrap().skipped.is_empty());
 }
+
+#[tokio::test]
+async fn script_imports_keep_their_positions_and_isolate_documents() {
+    let files = project(&[
+        ("avenger.toml", ""),
+        ("styles/main.css", "mark { fill: teal; }"),
+        ("styles/extra.css", "@import 'sub/color.css';"),
+        ("styles/sub/color.css", "mark { fill: blue; }"),
+        ("styles/other.css", "mark { fill: green; }"),
+        ("styles/cycle.css", "@import 'cycle.css';"),
+        ("outside.css", ""),
+    ])
+    .await
+    .unwrap();
+    let imported=files.load_script_styles("FROM one_row; IMPORT STYLESHEET 'extra.css'; IMPORT STYLESHEET 'std:reset.css'; IMPORT STYLESHEET 'extra.css'").await.unwrap();
+    assert_eq!(imported.sheet.unwrap().imports().len(), 4);
+    let (_, css) = imported.script_entry.unwrap();
+    assert!(css.starts_with("@import \"styles/main.css\";"));
+    assert_eq!(css.matches("extra.css").count(), 2);
+    assert!(imported.unreached.contains(&"styles/other.css".to_string()));
+    assert!(!imported
+        .unreached
+        .contains(&"styles/sub/color.css".to_string()));
+    for name in [
+        "missing.css",
+        "cycle.css",
+        "../outside.css",
+        "std:missing.css",
+    ] {
+        assert!(
+            files
+                .load_script_styles(&format!("IMPORT STYLESHEET '{name}'"))
+                .await
+                .is_err(),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn style_imports_resolve_relative_to_the_root_across_documents() {
+    let files = project(&[
+        ("avenger.toml", ""),
+        ("styles/main.css", ""),
+        ("styles/shared.css", ""),
+        ("styles/print.css", "@import 'shared.css';"),
+        ("styles/report.css", ""),
+        ("styles/spare.css", ""),
+        ("a.av.sql", "IMPORT STYLESHEET './print.css'; FROM one_row"),
+        (
+            "report.av.qmd",
+            "```{avenger-sql}\nIMPORT STYLESHEET 'report.css';\nFROM one_row\n```\n",
+        ),
+    ])
+    .await
+    .unwrap();
+    let analysis = avenger_sql_project::Analysis::new(&files).await.unwrap();
+    let project = analysis.project();
+    assert_eq!(project.diagnostics("a.av.sql"), []);
+    let link = project.definition("a.av.sql", 24u32.into()).unwrap();
+    assert_eq!(link.path, "styles/print.css");
+    assert_eq!(
+        files.unreached_stylesheets(&analysis).await.unwrap(),
+        ["styles/spare.css"]
+    );
+    let one = files
+        .load_script_styles(project.document("a.av.sql").unwrap().text())
+        .await
+        .unwrap();
+    assert!(one.unreached.contains(&"styles/report.css".into()));
+}

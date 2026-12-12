@@ -248,13 +248,19 @@ pub(crate) fn styles(
     stylesheet: &avenger_sql_project::ProjectStylesheet,
 ) -> Option<Value> {
     stylesheet.sheet.as_ref()?;
-    let files: serde_json::Map<String, Value> = (stylesheet.sources.iter())
+    let mut files: serde_json::Map<String, Value> = (stylesheet.sources.iter())
         .filter(|path| !stylesheet.unreached.contains(path))
         .filter_map(|path| {
             let text = std::fs::read_to_string(root.join(path)).ok()?;
             Some((path.clone(), Value::String(text)))
         })
         .collect();
+    let entry = if let Some((path, css)) = &stylesheet.script_entry {
+        files.insert(path.clone(), Value::String(css.clone()));
+        path.as_str()
+    } else {
+        entry
+    };
     Some(json!({ "entry": entry, "files": files }))
 }
 

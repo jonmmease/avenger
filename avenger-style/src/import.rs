@@ -35,6 +35,18 @@ pub fn resolve_import(url: &str, importer: &str) -> Result<String, String> {
     }
 }
 
+/// Resolve a script import under the styles root. The project loader and editor
+/// use the same path for lookup, including `./` and nested directories.
+pub fn stylesheet_path(url: &str) -> Result<String, String> {
+    if url.starts_with("std:") {
+        return match url {
+            "std:base.css" | "std:reset.css" | "std:vegalite.css" => Ok(url.to_owned()),
+            _ => Err("unknown standard stylesheet".into()),
+        };
+    }
+    resolve_import(url, "entry.css")
+}
+
 #[cfg(test)]
 mod tests {
     use super::resolve_import;

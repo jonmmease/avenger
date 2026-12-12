@@ -59,7 +59,7 @@ enum Object {
 
 /// The help of a statement that a script doesn't hold.
 const SCRIPT_HOLDS: &str =
-    "a script holds pipe queries, IMPORT MODULE, DECLARE, SET, CREATE TABLE, CREATE FUNCTION, CREATE VIEW, CREATE EXTERNAL TABLE and LOAD DATA";
+    "a script holds pipe queries, IMPORT MODULE, DECLARE, SET, CREATE TABLE, CREATE FUNCTION, CREATE VIEW, CREATE EXTERNAL TABLE, IMPORT STYLESHEET and LOAD DATA";
 
 /// The help of a procedural statement of GoogleSQL in the body of a component or a tool: the form
 /// that takes its place in a body that runs again as events arrive.
@@ -206,6 +206,23 @@ impl Parser<'_> {
             return None;
         }
         if self.at_keyword("IMPORT") {
+            if self.keyword_at(1, "STYLESHEET") {
+                let marker = self.start();
+                let start = self.range();
+                self.bump_keyword();
+                self.bump_keyword();
+                if self.role != Role::Script {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        start,
+                        "Only scripts can import stylesheets",
+                    );
+                }
+                let literal = self.start();
+                self.expect(STRING, "a stylesheet path in quotes");
+                literal.complete(self, LITERAL);
+                return Some(marker.complete(self, IMPORT_STYLESHEET_STMT));
+            }
             return Some(self.import());
         }
         if self.at_keyword("DECLARE") {

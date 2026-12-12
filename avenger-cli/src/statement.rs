@@ -204,7 +204,12 @@ pub(crate) fn at_line(
         .iter()
         .enumerate()
         .filter(|(_, at)| at.first <= line && line <= at.last)
-        .min_by_key(|(_, at)| matches!(at.stmt, ast::Stmt::ImportStmt(_)))
+        .min_by_key(|(_, at)| {
+            matches!(
+                at.stmt,
+                ast::Stmt::ImportStmt(_) | ast::Stmt::ImportStylesheetStmt(_)
+            )
+        })
     else {
         let before = (statements.iter()).rev().find(|at| at.last < line);
         let after = (statements.iter()).find(|at| at.first > line);
