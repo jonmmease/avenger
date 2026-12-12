@@ -4023,7 +4023,7 @@ impl Pass<'_> {
             import: Some(at),
         };
         let prefix = format!("In module {}: ", names.join("."));
-        self.importing.push(names.clone());
+        self.importing.push(names);
         let description = self.inlined(&prefix, at, |pass| {
             pass.in_module(|pass| pass.module_body(&module, &context))
         });

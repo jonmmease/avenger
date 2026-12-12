@@ -1,5 +1,5 @@
 //! `avenger check`: the errors and warnings of the selected files. A project loads as an editor
-//! loads it, so the data scripts run and their tables have their schemas, and each file has the
+//! loads it, so the loader supplies file schemas, and each file has the
 //! diagnostics of its analysis, the project's, and the loader's. With `--events`, each read of
 //! `avenger.events` of a chart script or a cell has a line that tells how it runs frame by frame
 //! of events. A stylesheet has the errors of

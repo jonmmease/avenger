@@ -5,6 +5,7 @@
 //! name `avenger.chart`:
 //!
 //! ```sql
+//! IMPORT MODULE fixture.*;
 //! FROM penguins
 //! |> AGGREGATE count(*) AS n GROUP BY species
 //! |> AGGREGATE mark_bar(x => species, y => n) AS chart

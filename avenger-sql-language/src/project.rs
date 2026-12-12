@@ -22,7 +22,7 @@ use crate::{
     quote, Code, Diagnostic, Document, Offset, Reference, Role, Severity, Source,
 };
 
-/// The role of a file of a project, as its host finds it: a data script, a chart script, or a
+/// The role of a file of a project, as its host finds it: a chart script, a document, or a
 /// module with the path that `IMPORT MODULE` names it by, which the host takes from the file's
 /// path under the project's modules root, as `["a", "b"]` for `a/b.av.sql`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,7 +101,7 @@ struct Change {
     /// The new texts of files, with their roles.
     texts: BTreeMap<String, (FileRole, String)>,
     removed: BTreeSet<String>,
-    /// Whether every data script analyzes again, after a change of the tables of files.
+    /// Whether every module analyzes again, after a change of the tables of files.
     all_data: bool,
 }
 
@@ -147,7 +147,7 @@ impl Project {
         self
     }
 
-    /// The project with `tables`, the table of each set of files that its data scripts read, or
+    /// The project with `tables`, the table of each set of files that its modules read, or
     /// the error of reading it, which the host's loader reads.
     pub fn with_file_tables(
         mut self,
@@ -257,7 +257,7 @@ impl Project {
         }
     }
 
-    /// Sets the tables of the files that the data scripts and the chart scripts' own tables of
+    /// Sets the tables of the files that the modules and the chart scripts' own tables of
     /// files read, as [`Project::with_file_tables`] takes them, and returns the files that the
     /// change reaches, as [`Project::set_texts`] gives them.
     pub fn set_file_tables(
@@ -623,9 +623,7 @@ impl Project {
 
     /// The uses of the definition of the name at `offset` in the file at `path`, and the names
     /// that define it, by the files in the order of their paths and in each in the order of its
-    /// text. A table's are its reads in every script and the names of the statements that create
-    /// or load it, of a `TEMP` table in its data script alone, and another name's are those of
-    /// [`Document::references`].
+    /// text. A script-local table has references only in the file that defines it.
     pub fn references(&self, path: &str, offset: Offset) -> Vec<ProjectReference> {
         let Some(document) = self.document(path) else {
             return Vec::new();
@@ -654,9 +652,7 @@ impl Project {
         }
     }
 
-    /// The names of the table `table`, which a name of the file at `path` names, by file: in
-    /// the file alone for a `TEMP` table, and otherwise in each file, as a table of a data
-    /// script that defines it, or a table of the catalog in the other files.
+    /// Find definitions and reads, restricting a local table to its own file.
     fn table_references<'a>(
         &'a self,
         path: &'a str,
@@ -683,14 +679,14 @@ impl Project {
     }
 
     /// Whether the table `table`, which a name of a file names, is a table of the host, which no
-    /// data script defines.
+    /// module defines.
     fn host_table(&self, table: &TableName) -> bool {
         table.own.is_none()
             && !(self.files.values()).any(|file| defines(&file.document, &table.names, false))
     }
 
     /// The range of the name at `offset` in the file at `path` when a rename can change it: the
-    /// last name of a table's path, of a table that a data script defines, or a name that
+    /// last name of a table's path, of a table that a module defines, or a name that
     /// [`Document::prepare_rename`] renames. Otherwise the reason that it can't.
     pub fn prepare_rename(&self, path: &str, offset: Offset) -> Result<TextRange, String> {
         let document = self
@@ -718,10 +714,7 @@ impl Project {
     }
 
     /// The edits that rename the definition at `offset` in the file at `path` and each use of it
-    /// to `name`, by the files that they edit: for a table that a data script defines, the last
-    /// name of its path in the statements that create or load it and in each read of it, in
-    /// every script, or in its data script alone for a `TEMP` table, and for another name, the
-    /// edits of [`Document::rename`]. A rename of a table to the name of another table, a rename
+    /// to `name`, grouped by file. A rename to an existing table name, a rename
     /// that adds an error to a file of the project, such as a rename of a column that a chart
     /// reads, and a rename that changes the table that a read reads, are errors.
     pub fn rename(
@@ -801,9 +794,8 @@ impl Project {
         let mut renamed = table.names.clone();
         *renamed.last_mut().expect("a path of names") = name.to_string();
         let references = self.table_references(path, table);
-        // A TEMP table's name is taken in its script. Another's is taken by a table of any data
-        // script, and by a TEMP table of a script that reads the table, whose reads it would
-        // read.
+        // A local name can conflict only in its own script. Also check for
+        // shadowing in the files that read a shared table.
         let taken = match temp_table(document, table) {
             true => defines(document, &renamed, true),
             false => (self.files.iter()).any(|(path, file)| {
@@ -891,7 +883,6 @@ impl Project {
         // The texts of the modules before the change, by module path.
         let modules_before =
             module_texts((self.files.values()).map(|file| (&file.role, file.document.text())));
-        // The tables of the data scripts before the change, by path.
         let mut reached: BTreeSet<String> = removed.clone();
         for path in &removed {
             self.files.remove(path);
@@ -957,8 +948,7 @@ impl Project {
         document.with_paths(self.paths.clone())
     }
 }
-/// Whether the script of `document` defines the table `names`: without `TEMP`, or also with it
-/// when `temp`. A chart script's own tables of files are `TEMP`.
+/// Whether this file defines `names`, including local definitions when `temp` is true.
 fn defines(document: &Document, names: &[String], temp: bool) -> bool {
     (document.definitions().iter()).any(|definition| {
         (temp || !definition.temp)
@@ -967,8 +957,7 @@ fn defines(document: &Document, names: &[String], temp: bool) -> bool {
     })
 }
 
-/// Whether `table`, which a name of `document` names, is a `TEMP` table of its script: a data
-/// script's, or a chart script's own table of files.
+/// Whether this file defines `table` locally.
 fn temp_table(document: &Document, table: &TableName) -> bool {
     table
         .own
@@ -1002,7 +991,7 @@ fn imports(
     (imported.iter()).any(|(names, _)| (modules.iter()).any(|module| same_path(module, names)))
 }
 
-/// The URIs of the statements of the data script `document` that read files, each at the range
+/// The URIs of the statements of the module `document` that read files, each at the range
 /// of its string.
 fn uris(document: &Document) -> Vec<(TextRange, String)> {
     let root = document.root();

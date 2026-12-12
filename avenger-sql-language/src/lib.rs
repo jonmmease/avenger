@@ -3,10 +3,9 @@
 //! signature help, and formatting.
 //!
 //! A [`Document`] parses and analyzes the text of a file once, in the mode of its [`Role`]: a
-//! chart script, a data script, or a module. Each of its requests reads that parse and analysis.
-//! A [`Project`] holds a document for each file of a project, the dependency graph of its data
-//! scripts, and the catalog of their tables, and answers the requests that cross files:
-//! diagnostics, go to definition, references, and rename.
+//! chart script or a module. Each request reuses that parse and analysis.
+//! A [`Project`] tracks documents, imports and table schemas across files for
+//! diagnostics, go to definition, references and rename.
 //! The requests mirror those of the Language Server Protocol, without the protocol: positions
 //! and ranges are byte offsets of the text, [`Offset`] and [`TextRange`], and a host converts
 //! them to its own units, such as the UTF-16 positions of the protocol or the character indices
@@ -147,12 +146,9 @@ pub enum Source {
     Syntax,
     /// The analysis, which resolves names and types and plans the queries.
     Analysis,
-    /// A [`Project`], from its files together: the names that two data scripts define, the
-    /// cycles of data scripts, the reads of the tables of data scripts that would not load, and
-    /// the URIs outside the project's data root.
+    /// Project checks include module names, stylesheet paths and data locations.
     Project,
-    /// The host's loader of the project, which reads files and runs the data scripts: the errors
-    /// that the host passes to [`Project::set_loader_diagnostics`].
+    /// File loading errors from [`Project::set_loader_diagnostics`].
     Loader,
     /// Typst's parser of the strings of Typst markup, such as a title, whose errors fail the
     /// chart's render.
@@ -442,13 +438,8 @@ impl Document {
     ///
     /// An error of the analysis that comes from a schema that the catalog doesn't know is left
     /// out too, so that a table without a schema has its error once, where its schema fails. A
-    /// read of files whose table the catalog doesn't give, as [`Catalog::files`], in a data
-    /// script or a chart script, has no error at its URIs, and a statement that reads a table
-    /// whose schema is unknown has no errors of the analysis: a table of this script whose
-    /// statement has an error, or a table that the catalog defines, as
-    /// [`Catalog::definition`], and holds no table of, such as a table of a project's data
-    /// script with an error. A [`Project`] gives a document such a catalog, and reports each
-    /// read of such a table with an error that names the data script that defines it.
+    /// read of files without a schema may have a loader diagnostic. Skip the
+    /// derivative errors in statements that depend on the missing schema.
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         let root = self.root();
         let syntax = self.parse.diagnostics();

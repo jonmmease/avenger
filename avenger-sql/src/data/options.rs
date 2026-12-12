@@ -1,5 +1,5 @@
 //! The options of files: the table of the options that `CREATE EXTERNAL TABLE ... OPTIONS (...)`
-//! and `LOAD DATA ... FROM FILES (...)` take, the options of BigQuery that a data script rejects,
+//! and `LOAD DATA ... FROM FILES (...)` take, the options of BigQuery that a module rejects,
 //! and the reading of a statement's options into [`Files`].
 
 use crate::library::{
@@ -95,7 +95,7 @@ const DESCRIBED: &[OptionPlace] = &[
     OptionPlace::Component,
 ];
 
-/// An option of files or of a table, in a data script.
+/// An option of files or of a table, in a module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileOption {
     /// The name, as BigQuery names it. Names match without regard to case.
@@ -115,7 +115,7 @@ pub struct FileOption {
     pub values: &'static [&'static str],
 }
 
-/// The options of files and of tables that a data script takes, whose names and types are
+/// The options of files and of tables that a module takes, whose names and types are
 /// BigQuery's, and the options of a selection.
 pub const FILE_OPTIONS: &[FileOption] = &[
     FileOption {
@@ -307,7 +307,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
     },
 ];
 
-/// A literal value of an option, in the table of the options that a data script rejects.
+/// A literal value of an option, in the table of the options that a module rejects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptionValue {
     /// A string, in upper case, which matches without regard to case.
@@ -348,9 +348,9 @@ pub struct UnsupportedOption {
     /// The places of the lists that take it. An option of the files or of a table is one of each
     /// list, and another option is one of the lists of its places only.
     pub places: &'static [OptionPlace],
-    /// Why a data script doesn't take it.
+    /// Why a module doesn't take it.
     pub reason: &'static str,
-    /// The values that a data script accepts anyway, because they are what it does without the
+    /// The values that a module accepts anyway, because they are what it does without the
     /// option.
     pub accepts: &'static [OptionValue],
 }
@@ -359,7 +359,7 @@ const fn unsupported(name: &'static str, reason: &'static str) -> UnsupportedOpt
     accepting(name, reason, &[])
 }
 
-/// An unsupported option of files that takes the values `accepts`, which are what a data script
+/// An unsupported option of files that takes the values `accepts`, which are what a module
 /// does without it.
 const fn accepting(
     name: &'static str,
@@ -387,7 +387,7 @@ const fn table_unsupported(name: &'static str, reason: &'static str) -> Unsuppor
 const TIME_FORMATS: &str =
     "its format elements differ from the formats that DataFusion's CSV and JSON readers take";
 
-/// The options of BigQuery's external tables, loads, and tables that a data script rejects, and
+/// The options of BigQuery's external tables, loads, and tables that a module rejects, and
 /// the options of GoogleSQL's modules and functions that a script rejects.
 pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
     accepting(
@@ -494,10 +494,10 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
     table_unsupported("friendly_name", "a table's name is the one that it has"),
     table_unsupported("labels", "Avenger keeps no labels of tables"),
     table_unsupported("tags", "Avenger keeps no tags of tables"),
-    table_unsupported("kms_key_name", "a data script encrypts no tables"),
+    table_unsupported("kms_key_name", "Avenger does not encrypt tables"),
     table_unsupported(
         "partition_expiration_days",
-        "a data script's tables have no partitions that expire",
+        "Avenger tables have no expiring partitions",
     ),
     UnsupportedOption {
         name: "require_partition_filter",
@@ -569,7 +569,7 @@ pub(crate) fn declares_selection(declare: &ast::DeclareStmt) -> bool {
 }
 
 /// The format that the option `format` of the list of options `list` names, and the range of its
-/// value, when the value is a string literal of a format of a data script, whether this build
+/// value, when the value is a string literal of a format of a module, whether this build
 /// reads the format or not. A list that sets `format` twice names the format of the first.
 pub fn option_format(list: &SyntaxNode) -> Option<(Format, TextRange)> {
     let entry = (list.children().filter_map(ast::OptionEntry::cast)).find(|entry| {
@@ -1067,7 +1067,7 @@ pub fn options_description(options: &ast::Options) -> Option<String> {
 /// The options that the list `list` sets, an `OPTIONS (...)` or a `FROM FILES (...)`, in its
 /// order, as BigQuery's tables of options give them: the name of each option, the GoogleSQL
 /// name of its type, and its value as the text of a GoogleSQL literal, as `"Monthly sales"`,
-/// `["a.csv", "b.csv"]`, `1`, or `TRUE`. An option that is no option of a data script, a value
+/// `["a.csv", "b.csv"]`, `1`, or `TRUE`. An option that is no option of a module, a value
 /// that is no literal of an option's type, and a `NULL`, which sets nothing, have no entry.
 pub fn option_literals(list: &SyntaxNode) -> Vec<(String, String, String)> {
     let quote = |text: &str| {
