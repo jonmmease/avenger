@@ -86,17 +86,11 @@ async fn a_failed_set_fails_a_query_that_reads_its_variable() {
     assert_eq!(rows(text, "FROM u").await, Ok(2));
 }
 
-#[tokio::test]
-async fn a_failed_second_definition_fails_a_query_that_reads_the_first() {
-    let text = "CREATE TEMP TABLE a AS (FROM t);\n\
-                CREATE OR REPLACE TEMP TABLE a AS (FROM nope);\nFROM a";
-    let errors = errors(text, "FROM a");
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("nope"), "{errors:?}");
-    // A second definition without an error replaces a failed first, which no query reads.
-    let text = "CREATE TEMP TABLE a AS (FROM nope);\n\
-                CREATE OR REPLACE TEMP TABLE a AS (FROM t);\nFROM a";
-    assert_eq!(rows(text, "FROM a").await, Ok(3));
+#[test]
+fn duplicate_relations_fail_the_query_that_reads_them() {
+    let text = "CREATE TEMP TABLE a AS (FROM t);\nCREATE VIEW a AS (FROM t);\nFROM a";
+    let diagnostics = errors(text, "FROM a");
+    assert_eq!(diagnostics, ["Table a already exists"]);
 }
 
 #[test]
@@ -330,4 +324,15 @@ async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads(
         assert_eq!(names(&query.read_selections), read, "{starts} reads");
         assert_eq!(names(&query.set_variables), set, "{starts} sets");
     }
+}
+
+#[tokio::test]
+async fn a_table_ignores_assignments_between_its_definition_and_its_reader() {
+    let text = "DECLARE n INT64 DEFAULT 1;
+CREATE TEMP TABLE saved AS (FROM t |> LIMIT n);
+SET n = (FROM t |> AGGREGATE MAX(CAST(s AS INT64)));
+FROM saved;
+FROM u |> LIMIT n";
+    assert_eq!(rows(text, "FROM saved").await, Ok(1));
+    assert!(rows(text, "FROM u").await.is_err());
 }

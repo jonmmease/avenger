@@ -900,7 +900,7 @@ async fn aliased_multi_read_of_match_recognize_shares_latest_and_matches_batch()
     let ctx = context();
     let log = log();
     let query = "\
-        CREATE TEMP TABLE drags AS ( \
+        CREATE VIEW drags AS ( \
             FROM events \
             |> MATCH_RECOGNIZE(ORDER BY seq MEASURES min(seq) AS first, max(seq) AS last \
                  PATTERN (down move+ up?) \
@@ -1308,7 +1308,7 @@ async fn multi_consumer_latest_mixed_and_intervening_projections_match_batch() {
     // 1. Multiple distinct `Latest` consumers on the same `MATCH_RECOGNIZE` front (different
     //    filters, orders, and limits/offsets), with no full-history reader.
     let multi_latest = format!(
-        "CREATE TEMP TABLE drags AS ({drag});\n\
+        "CREATE VIEW drags AS ({drag});\n\
          FROM drags AS a |> ORDER BY a.last DESC |> LIMIT 1 |> SELECT a.first AS latest_first, a.last AS latest_last\n\
          |> CROSS JOIN (FROM drags AS b |> WHERE b.steps > 2 |> ORDER BY b.first ASC |> LIMIT 2 OFFSET 1 |> AGGREGATE COUNT(*) AS long_count, MIN(b.first) AS long_first)"
     );
@@ -1326,7 +1326,7 @@ async fn multi_consumer_latest_mixed_and_intervening_projections_match_batch() {
 
     // 2. Mixed `Latest` + full-history aggregate on the same `MATCH_RECOGNIZE` front.
     let mixed_query = format!(
-        "CREATE TEMP TABLE drags AS ({drag});\n\
+        "CREATE VIEW drags AS ({drag});\n\
          FROM drags AS a |> ORDER BY a.last DESC |> LIMIT 1 |> SELECT a.last AS latest_last\n\
          |> CROSS JOIN (FROM drags AS b |> AGGREGATE COUNT(*) AS total_drags, SUM(b.steps) AS total_steps)"
     );

@@ -69,3 +69,22 @@ async fn a_checked_in_file_follows_its_variable() {
     assert_ne!(chart(&first[1]), BINS_8);
     assert_eq!(chart(&moved[0]), chart(&first[0]));
 }
+
+#[test]
+fn a_held_table_cannot_claim_a_timer_or_another_tables_name() {
+    use avenger_query_graph::proto::ChartGraphFile;
+    use prost::Message;
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let bytes = include_bytes!("baselines/chart_graph/held.graph");
+    let file = ChartGraphFile::from_bytes(bytes).unwrap();
+    assert_eq!(file.scheduled.len(), 2);
+    assert!(file.scheduled.iter().all(|t| t.on_change));
+    for (index, mut file) in [file.clone(), file].into_iter().enumerate() {
+        if index == 0 {
+            file.scheduled[0].millis = Some(1000);
+        } else {
+            file.scheduled[1].name = file.scheduled[0].name.clone();
+        }
+        assert!(ChartGraph::decode(&file.encode_to_vec(), &session.state()).is_err());
+    }
+}

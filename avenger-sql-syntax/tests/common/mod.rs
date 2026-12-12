@@ -558,11 +558,6 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
         "DEFAULT",
     ),
     (
-        "CREATE VIEW v AS FROM t",
-        "a VIEW belongs to a data script",
-        "VIEW",
-    ),
-    (
         "MODULE m; FROM t",
         "starts a module, not a script",
         "MODULE",
@@ -1324,8 +1319,8 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
     ),
     (
         "CREATE OR REPLACE TEMP VIEW v AS FROM t",
-        "a VIEW belongs to a data script",
-        "VIEW",
+        "A script creates a view with CREATE VIEW",
+        "CREATE OR REPLACE TEMP VIEW v AS FROM t",
     ),
     (
         "CREATE SCHEMA s",

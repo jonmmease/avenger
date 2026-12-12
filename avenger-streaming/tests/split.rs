@@ -588,11 +588,11 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
     assert!(split.fronts[0].latest.is_empty());
     assert!(split.fronts[0].reads_all);
 
-    // Structurally identical `ORDER BY ... LIMIT` reads of a raw matches temp table under
+    // Structurally identical `ORDER BY ... LIMIT` reads of a raw matches view under
     // different `SubqueryAlias` names share one `Latest`, while semantically different reads each
     // get their own `Latest` without retaining full history.
     let aliased_same = format!(
-        "CREATE TEMP TABLE drags AS ({brush});\n\
+        "CREATE VIEW drags AS ({brush});\n\
          FROM drags AS a |> WHERE a.x0 > 0 |> ORDER BY a.last_seq DESC |> LIMIT 1 |> SELECT a.x0 AS ax\n\
          |> CROSS JOIN (FROM drags AS b |> WHERE b.x0 > 0 |> ORDER BY b.last_seq DESC |> LIMIT 1 |> SELECT b.x0 AS bx)"
     );
@@ -602,7 +602,7 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
     assert!(!split.fronts[0].reads_all);
 
     let aliased_diff = format!(
-        "CREATE TEMP TABLE drags AS ({brush});\n\
+        "CREATE VIEW drags AS ({brush});\n\
          FROM drags AS a |> WHERE a.x0 > 0 |> ORDER BY a.last_seq DESC |> LIMIT 1 |> SELECT a.x0 AS ax\n\
          |> CROSS JOIN (FROM drags AS b |> WHERE b.x1 > 0 |> ORDER BY b.last_seq DESC |> LIMIT 1 |> SELECT b.x0 AS bx)"
     );
@@ -613,8 +613,8 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
 
     // Multi-front multi-latest slot names stay collision-free (`limited`, `limited_0_1`, `limited_1`, `limited_1_1`).
     let multi_front = format!(
-        "CREATE TEMP TABLE d0 AS ({brush});\n\
-         CREATE TEMP TABLE d1 AS ({brush} |> WHERE x0 IS NOT NULL);\n\
+        "CREATE VIEW d0 AS ({brush});\n\
+         CREATE VIEW d1 AS ({brush} |> WHERE x0 IS NOT NULL);\n\
          FROM d0 AS a0 |> ORDER BY a0.last_seq DESC |> LIMIT 1 |> SELECT a0.x0 AS a0x\n\
          |> CROSS JOIN (FROM d0 AS b0 |> ORDER BY b0.last_seq ASC |> LIMIT 1 |> SELECT b0.x0 AS b0x)\n\
          |> CROSS JOIN (FROM d1 AS a1 |> ORDER BY a1.last_seq DESC |> LIMIT 1 |> SELECT a1.x0 AS a1x)\n\
