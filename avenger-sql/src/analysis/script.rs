@@ -404,6 +404,8 @@ pub(crate) struct InModule {
 /// An `IMPORT MODULE` of a script or of a module.
 #[derive(Clone, Debug)]
 pub(crate) struct ScopeImport {
+    /// Prefix for a wildcard import of a schema.
+    pub schema: Vec<String>,
     /// The path of the import of the module that imports, or `None` for the script.
     pub scope: Option<String>,
     pub binds: Binds,
@@ -426,7 +428,7 @@ pub(crate) enum Binds {
     Module(String),
     /// The function or the constant, or both, that the module gives its importers as `item`,
     /// under the name `name`, in lower case.
-    Item { name: String, item: String },
+    Item { name: String, item: Vec<String> },
     /// Each name that the module gives its importers, by its own name.
     All,
     /// Each name that `avenger.prelude` gives, by the implicit import of every scope but a
@@ -2531,12 +2533,17 @@ impl Pass<'_> {
             })
             .collect();
         let imports: Vec<&ScopeImport> = (self.imports.iter())
-            .filter(|import| import.scope.as_deref() == scope && (!outside || import.public))
+            .filter(|import| {
+                import.schema.is_empty()
+                    && import.scope.as_deref() == scope
+                    && (!outside || import.public)
+            })
             .collect();
         for import in &imports {
             let Binds::Item { name, item } = &import.binds else {
                 continue;
             };
+            let [item] = item.as_slice() else { continue };
             let given = self.bound_names(items, Some(&import.key), true);
             bound.extend(
                 (given.into_iter())
@@ -2602,7 +2609,8 @@ impl Pass<'_> {
                     && match &import.binds {
                         Binds::All => exists(Some(&import.key), name),
                         Binds::Item { name: bound, item } => {
-                            bound.eq_ignore_ascii_case(name) && exists(Some(&import.key), item)
+                            bound.eq_ignore_ascii_case(name)
+                                && matches!(item.as_slice(),[one] if exists(Some(&import.key),one))
                         }
                         Binds::Module(_) | Binds::Prelude => false,
                     }
@@ -3669,15 +3677,63 @@ impl Pass<'_> {
         let scope = parent.map(|parent| parent.path.clone());
         let public = import.public_kw().is_some();
         let alias = import_alias(import, &names).to_ascii_lowercase();
-        let target = match import.star() {
-            Some(_) => match self.module_text(&names) {
-                Some(text) => Target::All(text),
-                None => Target::Missing(None),
-            },
-            None => self.import_target(&names),
+        let wildcard = import.star().is_some();
+        let mut split = names.len();
+        let mut target = if wildcard {
+            self.module_text(&names)
+                .map_or(Target::Missing(None), Target::All)
+        } else {
+            self.import_target(&names)
         };
+        if matches!(target, Target::Item(_)) {
+            split -= 1;
+        }
+        for len in (1..names.len()).rev() {
+            if !wildcard && len + 1 == names.len() {
+                continue;
+            }
+            let prefix = &names[..len];
+            let Some(text) = self.module_text(prefix) else {
+                continue;
+            };
+            let item = &names[len..];
+            if !self.has_mounted_item(prefix, item, wildcard) {
+                match super::relations::relation_visibility(&text, item, wildcard) {
+                    Some(true) => {}
+                    Some(false) => {
+                        if matches!(target, Target::Missing(_)) {
+                            target = Target::Missing(Some(format!(
+                                "`{}` is private to the module `{}`",
+                                item.join("."),
+                                prefix.join(".")
+                            )));
+                        }
+                        continue;
+                    }
+                    None => continue,
+                }
+            }
+            if !matches!(target, Target::Missing(_)) {
+                self.error(
+                    path_range,
+                    format!(
+                        "Ambiguous import {} through modules {} and {}",
+                        names.join("."),
+                        prefix.join("."),
+                        names[..split].join(".")
+                    ),
+                );
+                return;
+            }
+            split = len;
+            target = if wildcard {
+                Target::All(text)
+            } else {
+                Target::Item(text)
+            };
+        }
         let (binds, module, text) = match target {
-            Target::All(text) => (Binds::All, names.clone(), text),
+            Target::All(text) => (Binds::All, names[..split].to_vec(), text),
             Target::Module(text) => {
                 if public {
                     self.report(
@@ -3696,8 +3752,8 @@ impl Pass<'_> {
                 (Binds::Module(alias), names.clone(), text)
             }
             Target::Item(text) => {
-                let item = names.last().cloned().unwrap_or_default();
-                let module = names[..names.len() - 1].to_vec();
+                let item = names[split..].to_vec();
+                let module = names[..split].to_vec();
                 (Binds::Item { name: alias, item }, module, text)
             }
             Target::Both => {
@@ -3724,6 +3780,11 @@ impl Pass<'_> {
             }
         };
         let scope_import = ScopeImport {
+            schema: if wildcard {
+                names[split..].to_vec()
+            } else {
+                vec![]
+            },
             scope,
             binds,
             key: String::new(),
@@ -3737,7 +3798,8 @@ impl Pass<'_> {
             if let Some(first) = first {
                 let help = match &first.binds {
                     Binds::Item { item, .. } => format!(
-                        "`{alias}` already names the item {item} of the module {}",
+                        "`{alias}` already names the item {} of the module {}",
+                        item.join("."),
                         first.module()
                     ),
                     _ => format!(
@@ -3780,7 +3842,7 @@ impl Pass<'_> {
         };
         // The module's path, and the item's name, which reads the function, or the constant.
         let refs: Vec<ast::NameRef> = path.name_refs().collect();
-        let [.., before, last] = refs.as_slice() else {
+        let Some(before) = refs.get(module.len().saturating_sub(1)) else {
             return;
         };
         let first = refs[0].syntax().text_range().start();
@@ -3791,23 +3853,27 @@ impl Pass<'_> {
                 description,
             },
         );
+        let [item] = item.as_slice() else {
+            return;
+        };
+        let Some(last) = refs.last() else { return };
         let at = last.syntax().text_range();
-        if let Some(function) = self.given(&self.functions, &key, &item) {
+        if let Some(function) = self.given(&self.functions, &key, item) {
             let definition = self.function_definition(&function);
             self.use_name(at, definition);
             return;
         }
-        if let Some(constant) = self.given(&self.constants, &key, &item) {
-            let definition = self.constant_definition(&constant, std::slice::from_ref(&item));
+        if let Some(constant) = self.given(&self.constants, &key, item) {
+            let definition = self.constant_definition(&constant, std::slice::from_ref(item));
             self.use_name(at, definition);
             return;
         }
-        if let Some(component) = self.given(&self.components, &key, &item) {
+        if let Some(component) = self.given(&self.components, &key, item) {
             let definition = self.component_definition(&component);
             self.use_name(at, definition);
             return;
         }
-        if let Some(builtin) = self.given(standard::BUILTINS, &key, &item) {
+        if let Some(builtin) = self.given(standard::BUILTINS, &key, item) {
             let definition = self.builtin_definition(&builtin);
             self.use_name(at, definition);
         }
@@ -3832,20 +3898,25 @@ impl Pass<'_> {
         let prefix_text = (!prefix.is_empty())
             .then(|| self.module_text(prefix))
             .flatten();
-        let item = prefix_text.is_some()
-            && (crate::catalog::module_exports(prefix, &modules).iter())
-                .any(|export| export.name.eq_ignore_ascii_case(last));
+        let item = self.has_mounted_item(prefix, std::slice::from_ref(last), false)
+            || prefix_text.is_some()
+                && (crate::catalog::module_exports(prefix, &modules).iter())
+                    .any(|export| export.name.eq_ignore_ascii_case(last));
         match (module, prefix_text) {
             (Some(_), Some(_)) if item => Target::Both,
             (Some(text), _) => Target::Module(text),
             (None, Some(text)) if item => Target::Item(text),
             (None, Some(text)) => {
                 let prefix = prefix.join(".");
-                let help = match private_item(&text, last) {
+                let help = match private_item(&text, last)
+                    || super::relations::relation_visibility(
+                        &text,
+                        std::slice::from_ref(last),
+                        false,
+                    ) == Some(false)
+                {
                     true => format!("`{last}` is private to the module `{prefix}`"),
-                    false => format!(
-                        "the module `{prefix}` gives its importers no function, component, or constant `{last}`"
-                    ),
+                    false => format!("the module `{prefix}` exports no item named `{last}`"),
                 };
                 Target::Missing(Some(help))
             }
@@ -3996,6 +4067,7 @@ impl Pass<'_> {
             return;
         };
         let import = ScopeImport {
+            schema: Vec::new(),
             scope: parent.map(|parent| parent.path.clone()),
             binds: Binds::Prelude,
             key: String::new(),
@@ -4086,9 +4158,15 @@ impl Pass<'_> {
                     constants.push((name, index));
                 }
                 ast::Stmt::CreateFunctionStmt(_) | ast::Stmt::CreateComponentStmt(_) => {}
+                ast::Stmt::CreateTableStmt(_)
+                | ast::Stmt::CreateViewStmt(_)
+                | ast::Stmt::CreateSchemaStmt(_)
+                | ast::Stmt::CreateExternalTableStmt(_)
+                | ast::Stmt::AlterTableStmt(_)
+                | ast::Stmt::AlterViewStmt(_) => {}
                 other => self.error(
                     other.syntax().text_range(),
-                    "A module holds functions, components, constants and imports",
+                    "A module holds declarations, column options and imports",
                 ),
             }
         }
@@ -4164,6 +4242,11 @@ impl Pass<'_> {
                 decl,
                 state: State::Waiting,
             });
+        }
+        let first_relation = self.relations.len();
+        self.declare_relations(key, &stmts);
+        for index in first_relation..self.relations.len() {
+            self.plan_relation(index);
         }
         // A standard module's bodies plan at their first reads.
         for index in (first..self.pending.len()).filter(|_| !standard) {

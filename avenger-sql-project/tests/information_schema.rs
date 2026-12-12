@@ -108,7 +108,7 @@ async fn table(tables: &[Table], name: &str, columns: &[usize]) -> Vec<String> {
 /// The rows of [`table`] of the module `util`.
 async fn util(tables: &[Table], name: &str, columns: &[usize]) -> Vec<String> {
     let rows = rows(tables, name).await.into_iter();
-    (rows.filter(|row| row[1] == "util"))
+    (rows.filter(|row| row[0] == "util"))
         .map(|row| {
             let values: Vec<&str> = columns.iter().map(|&index| row[index].as_str()).collect();
             values.join(" | ")
@@ -120,19 +120,16 @@ async fn util(tables: &[Table], name: &str, columns: &[usize]) -> Vec<String> {
 async fn the_tables_hold_the_definitions_of_the_data_scripts() {
     let root = tempfile::tempdir().unwrap();
     let InformationSchema { tables, schemas } = tables(root.path()).await;
-    // The schemas of the rows, which a path of a schema's INFORMATION_SCHEMA names: the
-    // schemas of SCHEMATA and the modules, with the standard modules.
+    // INFORMATION_SCHEMA accepts a module qualifier only.
     assert_eq!(
         schemas,
         [
-            "shop",
-            "public",
             "util",
+            "avenger.prelude",
             "avenger.stack",
             "avenger.distribution",
-            "avenger.prelude",
             "avenger.tools",
-            "avenger.controls",
+            "avenger.controls"
         ]
     );
     let names: Vec<String> = tables.iter().map(|table| table.names.join(".")).collect();
@@ -238,11 +235,11 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
     let root = tempfile::tempdir().unwrap();
     let tables = tables(root.path()).await.tables;
     assert_eq!(
-        util(&tables, "MODULES", &[0, 1, 2, 3]).await,
-        ["info-test | util | modules/util.av.sql | MODULE util OPTIONS (description = 'Helpers')"]
+        util(&tables, "MODULES", &[0, 1, 2]).await,
+        ["util | modules/util.av.sql | MODULE util OPTIONS (description = 'Helpers')"]
     );
     assert_eq!(
-        util(&tables, "MODULE_OPTIONS", &[1, 2, 3, 4]).await,
+        util(&tables, "MODULE_OPTIONS", &[0, 1, 2, 3]).await,
         [r#"util | description | STRING | "Helpers""#]
     );
     // The type of a function with parameters of types, as the analysis infers it, also of a window
@@ -250,11 +247,11 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
     assert_eq!(
         util(&tables, "ROUTINES", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).await,
         [
-            "info-test | util | twice | info-test | util | twice | FUNCTION | INT64 | SQL | x * 2 | -",
-            "info-test | util | add_any | info-test | util | add_any | FUNCTION | - | SQL | x + y | -",
-            "info-test | util | total | info-test | util | total | AGGREGATE FUNCTION | FLOAT64 | SQL | SUM(x) | -",
-            "info-test | util | change | info-test | util | change | WINDOW FUNCTION | FLOAT64 | SQL | v - LAG(v, n) OVER w | -",
-            "info-test | util | above | info-test | util | above | TABLE FUNCTION | - | SQL | FROM t |> WHERE amount > n | -",
+            "util |  | twice | util |  | twice | FUNCTION | INT64 | SQL | x * 2 | -",
+            "util |  | add_any | util |  | add_any | FUNCTION | - | SQL | x + y | -",
+            "util |  | total | util |  | total | AGGREGATE FUNCTION | FLOAT64 | SQL | SUM(x) | -",
+            "util |  | change | util |  | change | WINDOW FUNCTION | FLOAT64 | SQL | v - LAG(v, n) OVER w | -",
+            "util |  | above | util |  | above | TABLE FUNCTION | - | SQL | FROM t |> WHERE amount > n | -",
         ]
     );
     assert_eq!(
@@ -291,7 +288,7 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
     // No row of a private constant.
     assert_eq!(
         util(&tables, "CONSTANTS", &[0, 1, 2, 3, 4, 5]).await,
-        ["info-test | util | ten | INT64 | 10 | CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'Ten')"]
+        ["util |  | ten | INT64 | 10 | CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'Ten')"]
     );
     assert_eq!(
         util(&tables, "CONSTANT_OPTIONS", &[2, 3, 4, 5]).await,
@@ -310,23 +307,23 @@ async fn the_tables_hold_the_public_definitions_of_the_standard_modules() {
     };
     // A standard module has no file.
     assert_eq!(
-        standard(table(&tables, "MODULES", &[0, 1, 2]).await),
+        standard(table(&tables, "MODULES", &[0, 1]).await),
         [
-            "info-test | avenger.prelude | -",
-            "info-test | avenger.stack | -",
-            "info-test | avenger.distribution | -",
-            "info-test | avenger.tools | -",
-            "info-test | avenger.controls | -",
+            "avenger.prelude | -",
+            "avenger.stack | -",
+            "avenger.distribution | -",
+            "avenger.tools | -",
+            "avenger.controls | -",
         ]
     );
     // A routine has its rows in the module that defines it, and not in the prelude that imports it.
     assert_eq!(
-        standard(table(&tables, "ROUTINES", &[1, 2, 6, 7]).await),
+        standard(table(&tables, "ROUTINES", &[0, 2, 6, 7]).await),
         [
             "avenger.stack | stack | WINDOW FUNCTION | STRUCT<start FLOAT64, end FLOAT64>",
             "avenger.distribution | mark_boxplot | AGGREGATE FUNCTION | -"
         ]
     );
-    let parameters = standard(table(&tables, "PARAMETERS", &[1, 2, 3, 5]).await);
+    let parameters = standard(table(&tables, "PARAMETERS", &[0, 2, 3, 5]).await);
     assert_eq!(parameters[1], "avenger.stack | stack | 1 | value");
 }

@@ -1293,12 +1293,8 @@ fn information_schema_is_a_table_of_a_catalog_of_avenger_query_only() {
         .unwrap()
         .contains("avenger query \"FROM INFORMATION_SCHEMA.TABLES\""));
 
-    // With the tables, the path of a schema filters the rows by their second column, without
-    // regard to case, and the project's catalog can come first.
-    let rows = [
-        ("my-finance", "finance", "orders"),
-        ("my-finance", "public", "notes"),
-    ];
+    // The first column identifies the module, without regard to case.
+    let rows = [("finance", "", "orders"), ("public", "", "notes")];
     let catalog = named_catalog().with_information_schema(InformationSchema {
         tables: vec![information_tables(&rows)],
         schemas: vec!["finance".into(), "public".into(), "geo".into()],
@@ -1307,7 +1303,7 @@ fn information_schema_is_a_table_of_a_catalog_of_avenger_query_only() {
     assert!(!all.contains("Filter"), "{all}");
     for path in [
         "FINANCE.information_schema.tables",
-        "`my-finance`.finance.INFORMATION_SCHEMA.TABLES",
+        "finance.INFORMATION_SCHEMA.TABLES",
     ] {
         let plan = chart_plan(&format!("FROM {path}"), &catalog);
         assert!(plan.contains("Filter: lower("), "{plan}");
@@ -1332,10 +1328,10 @@ fn information_schema_is_a_table_of_a_catalog_of_avenger_query_only() {
         assert!(plan.contains("Filter: lower("), "{plan}");
     }
     for (path, message) in [
-        ("nope.INFORMATION_SCHEMA.TABLES", "Schema not found: nope"),
+        ("nope.INFORMATION_SCHEMA.TABLES", "Module not found: nope"),
         (
             "financ.INFORMATION_SCHEMA.TABLES",
-            "Schema not found: financ. Did you mean finance?",
+            "Module not found: financ. Did you mean finance?",
         ),
     ] {
         let analysis = analyze_chart(

@@ -25,8 +25,10 @@
 //! [`Catalog::files`]: crate::catalog::Catalog::files
 
 mod lowering;
+mod materialized;
 mod options;
 mod table;
+pub use materialized::ModuleTables;
 
 use std::{fmt, sync::Arc};
 

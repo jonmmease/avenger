@@ -868,3 +868,23 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
         slider_sig.signatures
     );
 }
+
+#[test]
+fn a_nested_module_view_has_a_definition_and_hover_through_an_alias() {
+    let mut p = project();
+    let module = "modules/items.av.sql";
+    p.add(module,FileRole::Module{names:vec!["items".into()]},"MODULE items; CREATE PUBLIC SCHEMA catalog; CREATE PUBLIC VIEW catalog.listing AS FROM UNNEST([1]) AS x |> SELECT x;");
+    p.add(
+        TYPING,
+        FileRole::Chart,
+        "IMPORT MODULE items AS i; FROM i.catalog.listing",
+    );
+    let offset = at(&p, TYPING, "listing", 0, 1);
+    let link = p.definition(TYPING, offset).unwrap();
+    assert_eq!(link.path, module);
+    assert!(p
+        .hover(TYPING, offset)
+        .unwrap()
+        .markdown
+        .contains("listing"));
+}

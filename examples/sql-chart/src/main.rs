@@ -5,7 +5,7 @@
 //! the `bar` mark function:
 //!
 //! ```sql
-//! FROM movies
+//! IMPORT MODULE cinema.movies; FROM movies
 //! |> WHERE genre IS NOT NULL
 //! |> AGGREGATE count(*) AS n GROUP BY genre
 //! |> AGGREGATE mark_bar(x => n, y => genre ORDER BY n DESC) AS chart
@@ -32,7 +32,7 @@ use avenger_winit_wgpu::WinitWgpuAvengerApp;
 use datafusion::{datasource::MemTable, prelude::SessionContext};
 
 /// The query that builds the chart.
-const QUERY: &str = "FROM movies
+const QUERY: &str = "IMPORT MODULE cinema.movies; FROM movies
 |> WHERE genre IS NOT NULL
 |> AGGREGATE count(*) AS n GROUP BY genre
 |> AGGREGATE mark_bar(x => n, y => genre ORDER BY n DESC) AS chart";
@@ -64,7 +64,13 @@ async fn chart() -> datafusion::error::Result<Chart> {
     let movies = movies();
     let table = MemTable::try_new(movies.schema(), vec![vec![movies]])?;
     ctx.register_table("movies", Arc::new(table))?;
-    let batches = avenger_sql::sql(&ctx, QUERY).await?.collect().await?;
+    let cinema =
+        avenger_sql::catalog::ModuleMount::from_schema(&ctx, vec!["cinema".into()], "public")
+            .await?;
+    let batches = avenger_sql::sql_with_mounts(&ctx, QUERY, &[cinema])
+        .await?
+        .collect()
+        .await?;
     let column = batches[0].column_by_name("chart").expect("a chart column");
     let mut charts = charts_from_arrow(column, Decode::Auto).expect("a column of charts");
     Ok(charts.remove(0).expect("a chart"))

@@ -43,6 +43,7 @@ pub(crate) enum Statement {
     Function(ast::CreateFunctionStmt),
     Component(ast::CreateComponentStmt),
     Constant(ast::CreateConstantStmt),
+    Relation(SyntaxNode, &'static str, Option<ast::Options>),
 }
 
 /// A statement of a module that a qualified name can reach, or that only its module reads: its
@@ -126,16 +127,37 @@ fn module_members(root: &SyntaxNode) -> Vec<Member> {
     };
     let member = |path: Option<ast::Path>, statement: Statement, scope: Option<Scope>| {
         let path = path?;
-        let mut names = path.names()?;
-        (names.len() == 1).then(|| Member {
-            name: names.pop().expect("a name"),
-            range: trimmed(path.syntax()),
+        let names = path.names()?;
+        let last = path.name_refs().last()?;
+        Some(Member {
+            name: names.join("."),
+            range: trimmed(last.syntax()),
             statement,
             public: scope == Some(Scope::Public),
         })
     };
     (module.stmts())
         .filter_map(|stmt| match stmt {
+            ast::Stmt::CreateTableStmt(create) => member(
+                create.name_path(),
+                Statement::Relation(create.syntax().clone(), "TABLE", create.options()),
+                create.scope_kind(),
+            ),
+            ast::Stmt::CreateViewStmt(create) => member(
+                create.name_path(),
+                Statement::Relation(create.syntax().clone(), "VIEW", create.options()),
+                create.scope_kind(),
+            ),
+            ast::Stmt::CreateExternalTableStmt(create) => member(
+                create.name_path(),
+                Statement::Relation(create.syntax().clone(), "EXTERNAL TABLE", create.options()),
+                create.scope_kind(),
+            ),
+            ast::Stmt::CreateSchemaStmt(create) => member(
+                create.name_path(),
+                Statement::Relation(create.syntax().clone(), "SCHEMA", create.options()),
+                create.scope_kind(),
+            ),
             ast::Stmt::CreateFunctionStmt(create) => member(
                 create.name_path(),
                 Statement::Function(create.clone()),
@@ -200,6 +222,7 @@ fn local_uses(document: &Document, member: &Member) -> Vec<TextRange> {
         ],
         Statement::Component(_) => &[SyntaxKind::CALL_EXPR],
         Statement::Constant(_) => &[SyntaxKind::PATH_EXPR],
+        Statement::Relation(..) => &[SyntaxKind::TABLE_SOURCE],
     };
     (document.root().descendants())
         .filter_map(ast::Path::cast)
@@ -263,7 +286,7 @@ impl Project {
         match self.exported_member(item)?.statement {
             Statement::Function(create) => Some(Header::from(&create)),
             Statement::Component(create) => Some(Header::from(&create)),
-            Statement::Constant(_) => None,
+            Statement::Constant(_) | Statement::Relation(..) => None,
         }
     }
 
@@ -307,6 +330,39 @@ impl Project {
             .filter_map(|path| {
                 let parent = path.syntax().parent()?.kind();
                 let refs: Vec<ast::NameRef> = path.name_refs().collect();
+                if parent == SyntaxKind::TABLE_SOURCE {
+                    let last = refs.last()?;
+                    let range = path.syntax().text_range();
+                    let Definition::Table { names } = &model.name_at(range.start())?.definition
+                    else {
+                        return None;
+                    };
+                    let reaches = (1..names.len()).rev().find_map(|len| {
+                        let item = ModuleItem {
+                            module: names[..len].to_vec(),
+                            name: names[len..].join("."),
+                        };
+                        self.exported_member(&item)
+                            .filter(|member| matches!(member.statement, Statement::Relation(..)))
+                            .map(|_| item)
+                    })?;
+                    let qualifier = if refs.len() > 1 {
+                        let first = refs.first()?;
+                        let alias = first.text()?;
+                        imports
+                            .iter()
+                            .find(|(name, _)| name.eq_ignore_ascii_case(&alias))
+                            .map(|(_, import)| (first.syntax().text_range(), import.clone()))
+                    } else {
+                        None
+                    };
+                    return Some(Qualified {
+                        qualifier,
+                        member: last.syntax().text_range(),
+                        name: last.text()?,
+                        reaches,
+                    });
+                }
                 if parent == SyntaxKind::IMPORT_STMT {
                     let last = refs.last()?;
                     let member = last.syntax().text_range();
@@ -314,7 +370,20 @@ impl Project {
                         qualifier: None,
                         member,
                         name: last.text()?,
-                        reaches: item_at(member)?,
+                        reaches: item_at(member).or_else(|| {
+                            let names = path.names()?;
+                            (1..names.len()).rev().find_map(|len| {
+                                let item = ModuleItem {
+                                    module: names[..len].to_vec(),
+                                    name: names[len..].join("."),
+                                };
+                                self.exported_member(&item)
+                                    .filter(|member| {
+                                        matches!(member.statement, Statement::Relation(..))
+                                    })
+                                    .map(|_| item)
+                            })
+                        })?,
                     });
                 }
                 if !matches!(
@@ -471,6 +540,11 @@ impl Project {
             ),
             // A constant's path as the name writes it, with the type of its value, and not the
             // value, which can be long.
+            Statement::Relation(node, what, options) => (
+                format!("{what} {}", member.name),
+                node.clone(),
+                options.clone(),
+            ),
             Statement::Constant(create) => {
                 let ty = match document
                     .model()
@@ -490,6 +564,7 @@ impl Project {
             Statement::Component(create) if create.is_tool() => "A tool",
             Statement::Component(_) => "A component",
             Statement::Constant(_) => "A constant",
+            Statement::Relation(..) => "A module relation",
         };
         let mut markdown = format!("```googlesql\n{header}\n```");
         describe(
@@ -643,7 +718,12 @@ impl Project {
                 kind,
                 detail: Some(function.summary.clone()),
                 documentation: Some(avenger_sql::library::entry(function)),
-                insert: quote(&export.name),
+                insert: export
+                    .name
+                    .split('.')
+                    .map(quote)
+                    .collect::<Vec<_>>()
+                    .join("."),
                 sort: member_sort(kind, &export.name),
             });
         }
@@ -659,6 +739,11 @@ impl Project {
                 component_detail(&export.name, create),
                 create.options(),
             ),
+            Statement::Relation(_, what, options) => (
+                CompletionKind::Table,
+                format!("{what} {}", member.name),
+                options.clone(),
+            ),
             Statement::Constant(constant) => (
                 CompletionKind::Constant,
                 format!("CONSTANT {}", member.name),
@@ -671,7 +756,12 @@ impl Project {
             kind,
             detail: Some(detail),
             documentation: options.as_ref().and_then(options_description),
-            insert: quote(&export.name),
+            insert: export
+                .name
+                .split('.')
+                .map(quote)
+                .collect::<Vec<_>>()
+                .join("."),
             sort: member_sort(kind, &export.name),
         })
     }
@@ -933,6 +1023,7 @@ impl Project {
                 Statement::Component(create) if create.is_tool() => "tool",
                 Statement::Component(_) => "component",
                 Statement::Constant(_) => "constant",
+                Statement::Relation(..) => "relation",
             };
             return Err(format!(
                 "The module `{}` has a {kind} `{}` already",
