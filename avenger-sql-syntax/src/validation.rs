@@ -217,7 +217,25 @@ impl Validator {
             }
             CREATE_VIEW_STMT => {
                 let statement = cast::<ast::CreateViewStmt>(node);
-                self.data_statement(&statement, &[VIEW_KW], "a VIEW");
+                if self.in_chart() {
+                    self.create(&statement, &[VIEW_KW]);
+                    if statement.scope_kind() == Some(Scope::Temp) {
+                        self.error(
+                            DiagnosticCode::InvalidStatement,
+                            statement.range(),
+                            "A script creates a view with CREATE VIEW",
+                        );
+                    }
+                    if let Some(options) = statement.options() {
+                        self.error(
+                            DiagnosticCode::InvalidStatement,
+                            options.syntax().text_range(),
+                            "A script view reads its query on demand and takes no options",
+                        );
+                    }
+                } else {
+                    self.data_statement(&statement, &[VIEW_KW], "a VIEW");
+                }
             }
             CREATE_SCHEMA_STMT => {
                 let statement = cast::<ast::CreateSchemaStmt>(node);
@@ -596,7 +614,7 @@ impl Validator {
                 ast::Stmt::Query(_) | ast::Stmt::SetStmt(_) => {}
                 // Non-TEMP CREATE TABLE and PUBLIC/PRIVATE CREATE FUNCTION already receive their
                 // specific scope diagnostic from `permanent_table` / `create`.
-                ast::Stmt::CreateTableStmt(_) => {}
+                ast::Stmt::CreateTableStmt(_) | ast::Stmt::CreateViewStmt(_) => {}
                 ast::Stmt::CreateFunctionStmt(function) if function.scope_kind().is_some() => {}
                 _ => {
                     self.error(

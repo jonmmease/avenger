@@ -1,11 +1,7 @@
-//! What a host holds between the ticks of a script's statements with a schedule, as the plans
-//! of the analysis read it: the rows of a temporary table with a schedule, now and as the
-//! latest tick began, and the events since the last tick of a statement.
-//!
-//! A plan of the analysis scans a stand-in for each. A run that happens once replaces the rows
-//! of a table with those that the first tick gives it, as [`super::PlannedQuery::run_plan`] does,
-//! and a host that keeps the script open replaces each stand-in with a table of its own, which
-//! it steps at the ticks of the statement, by [`replace_held`].
+//! Plans scan stand-ins for materialized tables and events. A one-shot
+//! query substitutes the initial rows. A live graph replaces each stand-in
+//! with a provider that it updates on input changes or timer ticks.
+//! Only timed tables expose previous rows.
 
 use std::sync::Arc;
 
@@ -31,7 +27,7 @@ pub const PREVIOUS: [&str; 2] = ["avenger", "previous"];
 /// schedule that reads it, with the columns of [`super::EVENTS`].
 pub const NEW_EVENTS: [&str; 2] = ["avenger", "new_events"];
 
-/// Which rows of a temporary table with a schedule a read takes.
+/// Which rows of a materialized table a read takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tick {
     /// The rows that the table holds, which its plain name reads.
@@ -40,7 +36,7 @@ pub enum Tick {
     Previous,
 }
 
-/// The stand-in of the rows of a temporary table with a schedule in the plans of an analysis:
+/// The stand-in of the rows of a materialized table in the plans of an analysis:
 /// the name of the table, which rows the read takes, and the columns of the table.
 ///
 /// A scan of the rows of the tick before gives no row, as before the first tick. A scan of the
@@ -93,7 +89,7 @@ impl TableProvider for ScheduledRows {
                 Ok(Arc::new(EmptyExec::new(schema)))
             }
             Tick::Now => plan_err!(
-                "{} is a table with a schedule, whose statement runs before a query reads it",
+                "the query needs the rows of `{}` before it can run",
                 self.name
             ),
         }
@@ -189,7 +185,7 @@ pub fn replace_held(
     Ok(replaced.data)
 }
 
-/// The tables with a schedule whose rows `plan` scans, in its subqueries too, each with the
+/// The materialized tables whose rows `plan` scans, in its subqueries too, each with the
 /// rows that the read takes, in order and once each.
 pub fn scheduled_reads(plan: &LogicalPlan) -> Vec<(String, Tick)> {
     let mut reads = std::collections::BTreeSet::new();

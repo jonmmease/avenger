@@ -469,6 +469,14 @@ fn a_front_reads_a_changing_variable_as_a_lower_bound_without_a_warning() {
         assert_eq!(found.len(), 1, "{source}: {found:?}");
         assert_eq!(found[0].0, "front-builds-each-frame", "{source}");
     }
+    let through_table = format!(
+        "DECLARE start TIMESTAMP;\n{moment}CREATE TEMP TABLE sample AS (FROM one_row |> SELECT moment AS ts);\n\
+         SET start = (FROM sample |> SELECT ts);\n\
+         FROM avenger.events |> WHERE ts >= start |> AGGREGATE COUNT(*) AS n"
+    );
+    let found = event_warnings(&through_table);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "front-builds-each-frame");
     // Two lower-bound variables pluralize as `reads ... as bounds`.
     let two_bounds = "\
         DECLARE lo INT64 DEFAULT 1;\n\
@@ -524,7 +532,7 @@ fn each_read_of_the_events_has_its_outcome() {
         event_lines(&format!("{presses} |> ORDER BY began DESC |> LIMIT 1")),
         ["1:6: fast: MATCH_RECOGNIZE front, the rest keeps the latest match"]
     );
-    // A temporary table gives its order and its limit to each read of it, so the reads of
+    // A table holds the latest match for both readers, so the reads of
     // the latest match are equal, and another reduction of the events stands beside them.
     let latest = format!(
         "CREATE TEMP TABLE press AS ({presses} |> ORDER BY began DESC |> LIMIT 1);\n\
@@ -540,24 +548,29 @@ fn each_read_of_the_events_has_its_outcome() {
             "3:21: fast: AGGREGATE front"
         ]
     );
-    // A table of every match that two reads limit to counts that differ gives each read its own
+    // A view of every match that two reads limit to counts that differ gives each read its own
     // `Latest` consumer, so the front keeps only the latest matches with no warning.
     let differ = format!(
-        "CREATE TEMP TABLE press AS ({presses});\n\
+        "CREATE VIEW press AS ({presses});\n\
          FROM press |> ORDER BY began DESC |> LIMIT 1\n\
          |> CROSS JOIN (FROM press |> ORDER BY began DESC |> LIMIT 2 |> SELECT began AS other)"
     );
     assert_eq!(event_warnings(&differ), []);
     assert_eq!(
         event_lines(&differ),
-        ["1:34: fast: MATCH_RECOGNIZE front, the rest keeps the latest match"]
+        ["1:28: fast: MATCH_RECOGNIZE front, the rest keeps the latest match"]
+    );
+    let materialized = differ.replace("CREATE VIEW", "CREATE TEMP TABLE");
+    assert_eq!(
+        event_lines(&materialized),
+        ["1:34: fast: MATCH_RECOGNIZE front, keeps every match"]
     );
     // An ineligible non-literal LIMIT alongside an eligible LIMIT still emits `latest-missed` and
     // keeps every match.
     let non_literal = format!(
         "DECLARE k INT64 DEFAULT 2;\n\
          SET k = (FROM avenger.events |> AGGREGATE COUNT(*));\n\
-         CREATE TEMP TABLE press AS ({presses});\n\
+         CREATE VIEW press AS ({presses});\n\
          FROM press |> ORDER BY began DESC |> LIMIT 1\n\
          |> CROSS JOIN (FROM press |> ORDER BY began DESC |> LIMIT k |> SELECT began AS other)"
     );
@@ -566,7 +579,7 @@ fn each_read_of_the_events_has_its_outcome() {
     assert_eq!(found[0].0, "latest-missed");
     assert_eq!(
         event_lines(&non_literal)[1],
-        "3:34: grows: MATCH_RECOGNIZE front, keeps every match, an ORDER BY ... LIMIT reads them all"
+        "3:28: grows: MATCH_RECOGNIZE front, keeps every match, an ORDER BY ... LIMIT reads them all"
     );
 
     // Changing parameter read inside `Latest` stages appears in `EventRead::variables` and emits
@@ -618,8 +631,7 @@ fn each_read_of_the_events_has_its_outcome() {
         ["1:6: batch: window at 2:39", "2:21: batch: window at 2:39"]
     );
 
-    // A temporary table is part of each statement that reads it: its read has the worst
-    // outcome of those statements.
+    // A join above a materialized table cannot change its streaming front.
     let table = "CREATE TEMP TABLE counts AS (FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY type);\n\
                  FROM counts |> WHERE n > 1;\n";
     assert_eq!(event_lines(table), ["1:35: fast: AGGREGATE front by type"]);
@@ -627,7 +639,10 @@ fn each_read_of_the_events_has_its_outcome() {
         format!("{table}FROM counts |> CROSS JOIN (FROM avenger.events |> SELECT seq)");
     assert_eq!(
         event_lines(&read_twice),
-        ["1:35: batch: join at 3:16", "3:33: batch: join at 3:16"]
+        [
+            "1:35: fast: AGGREGATE front by type",
+            "3:33: batch: join at 3:16"
+        ]
     );
     assert_eq!(event_warnings(&read_twice).len(), 1);
 
@@ -681,9 +696,10 @@ fn each_read_of_the_events_has_its_outcome() {
         ]
     );
 
-    // Merging a `Grows` plan and a `Batch` plan on the same temp table does not leak hazards into
+    // Merging a `Grows` plan and a `Batch` plan on the same view does not leak hazards into
     // the `Batch` read's causes.
-    let mixed_temp = "CREATE TEMP TABLE by_seq AS (FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY seq);\n\
+    let mixed_temp =
+        "CREATE VIEW by_seq AS (FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY seq);\n\
         FROM by_seq |> WHERE n > 0;\n\
         FROM by_seq |> CROSS JOIN (FROM avenger.events |> SELECT seq AS s)";
     let analysis = pass::analysis(mixed_temp);

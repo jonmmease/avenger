@@ -1222,7 +1222,9 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
         DECLARE picked STRING;\n\
         SET picked = (FROM avenger.events |> WHERE type = 'click' AND mark_id = 'bars' \
                       |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.Origin);\n\
-        FROM vega_datasets.cars |> WHERE picked IS NULL OR Origin = picked \
+        CREATE TEMP TABLE all_cars AS (FROM vega_datasets.cars |> SELECT Origin);\n\
+        CREATE TEMP TABLE chosen AS (FROM all_cars |> WHERE picked IS NULL OR Origin = picked);\n\
+        FROM chosen \
         |> AGGREGATE mark_bar(x => Origin, y => COUNT(*), id => 'bars', keys => ['Origin']) AS chart\n\
         ```\n\n\
         ```{avenger-sql}\n\

@@ -6,8 +6,8 @@
 //! widget whose target is a variable sets it after its `DEFAULT`, so no `SET` assigns it, and a
 //! host that follows the widget runs the graph of the script's charts with the widget's value
 //! in place of the `DEFAULT`. A
-//! temporary table is a view: a read of it plans its query in place, under a qualifier of its
-//! own. A temporary function is inlined: a call plans its body with each parameter bound to its
+//! table holds the result of its query for all readers. Each read of a view expands
+//! the query under its own qualifier. A temporary function is inlined: a call plans its body with each parameter bound to its
 //! argument, `ANY TYPE` taking the argument's type; an aggregate function's body computes its
 //! aggregates in the caller's `AGGREGATE`, and a `NOT AGGREGATE` parameter takes a constant; a
 //! table function's body is a query whose table parameters are the tables of its arguments.
@@ -91,6 +91,8 @@ pub struct WidgetVariable {
 /// When a statement with a schedule runs again: the `every` of its `OPTIONS`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Every {
+    /// Evaluate a table on demand when an input changes. No timer is armed.
+    OnChange,
     /// After each period of this many milliseconds, a literal.
     Millis(u64),
     /// Once for each frame that the host draws.
@@ -110,7 +112,7 @@ impl Every {
     /// a statement whose `OPTIONS` hold `immediate = TRUE`. Another statement first runs
     /// one period after the first tick.
     pub fn runs_first(&self, immediate: bool) -> bool {
-        immediate || matches!(self, Every::Frame)
+        immediate || matches!(self, Every::Frame | Every::OnChange)
     }
 }
 
@@ -1471,9 +1473,56 @@ impl Pass<'_> {
         )))
     }
 
-    /// A `CREATE TEMP TABLE`: the table of its query, or an empty table of its columns, which
-    /// the statements after it read as a view, or, with `OPTIONS (every = ...)`, a table with
-    /// a schedule, whose plan the statement has.
+    fn duplicate_relation(&mut self, name: &str, at: TextRange, names: &[String]) -> bool {
+        if let Some(table) = self
+            .temp_tables
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(name))
+        {
+            let first = table.definition;
+            self.report(at, format!("Table {name} already exists"))
+                .help(format!(
+                "The first definition starts at byte {}. Give each table or view a distinct name.",
+                u32::from(first.start())
+            ));
+            true
+        } else if self.data_tables.iter().any(|t| same_path(&t.names, names)) {
+            self.error(at, format!("Table {name} already exists"));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn create_view(&mut self, view: &ast::CreateViewStmt) -> StatementPlan {
+        if view.or_replace() || view.if_not_exists() {
+            self.error(
+                view.syntax().text_range(),
+                "A script defines each view once, without OR REPLACE or IF NOT EXISTS",
+            );
+            return StatementPlan::Definition;
+        }
+        if let (Some(path), Some(query)) = (view.name_path(), view.query()) {
+            if let Some(names) = path.names() {
+                let name = self.created_table(names.join("."));
+                let definition = path.syntax().text_range();
+                if !self.duplicate_relation(&name, definition, &names) {
+                    let rows = self.query(&query);
+                    if rows.plan.is_some() {
+                        self.temp_tables.push(WithName {
+                            name,
+                            definition,
+                            rows,
+                            recursion: None,
+                        });
+                    }
+                }
+            }
+        }
+        StatementPlan::Definition
+    }
+
+    /// Bind later reads to a typed stand-in for the result at this statement.
     pub(super) fn create_table(&mut self, create: &ast::CreateTableStmt) -> StatementPlan {
         let range = create.syntax().text_range();
         let Some(path) = create.name_path() else {
@@ -1489,26 +1538,21 @@ impl Pass<'_> {
             return StatementPlan::Definition;
         }
         let name = self.created_table(names.join("."));
-        let existing =
-            (self.temp_tables.iter()).position(|table| table.name.eq_ignore_ascii_case(&name));
-        // A table of files of the script has its name too.
-        let file_table = (self.data_tables.iter()).any(|table| same_path(&table.names, &names));
+        if self.duplicate_relation(&name, path_range, &names) {
+            return StatementPlan::Definition;
+        }
         if let Some(options) = create.options() {
             let scheduled = names_every(options.syntax());
             let schedule = self.schedule(options.syntax(), None);
             if scheduled {
-                if existing.is_some() || file_table {
-                    self.error(path_range, format!("Table {name} already exists"));
-                    return StatementPlan::Definition;
-                }
                 return self.scheduled_table(create, name, path_range, schedule);
             }
         }
-        if existing.is_some() && create.if_not_exists() {
-            return StatementPlan::Definition;
-        }
-        if (existing.is_some() && !create.or_replace()) || file_table {
-            self.error(path_range, format!("Table {name} already exists"));
+        if create.or_replace() || create.if_not_exists() {
+            self.error(
+                range,
+                "A script defines each table once, without OR REPLACE or IF NOT EXISTS",
+            );
             return StatementPlan::Definition;
         }
         let scheduled = &self.scheduled;
@@ -1542,19 +1586,57 @@ impl Pass<'_> {
                 return StatementPlan::Definition;
             }
         };
-        if rows.plan.is_none() {
-            return StatementPlan::Definition;
+        let value_table = rows.value_var().is_some();
+        let columns = rows.columns.clone();
+        let plan = match super::rows::finish(&mut self.qualifiers, rows) {
+            Ok(Some(plan)) => plan,
+            Ok(None) => return StatementPlan::Definition,
+            Err(error) => {
+                self.datafusion_error(range, error);
+                return StatementPlan::Definition;
+            }
+        };
+        let schema = Arc::new(plan.schema().as_arrow().clone());
+        let provider = Arc::new(super::ScheduledRows::new(
+            name.clone(),
+            super::Tick::Now,
+            schema.clone(),
+        ));
+        let mut scan = self.scan_rows(provider, &[], name.clone(), path_range, path_range);
+        for (target, source) in scan.columns.iter_mut().zip(columns) {
+            target.name = source.name;
+            target.record = source.record;
+            target.description = source.description;
+            target.definition = source.definition;
         }
-        if let Some(existing) = existing {
-            self.temp_tables.remove(existing);
+        if value_table {
+            // Materialization stores the struct once. Recreate its hidden
+            // fields so a later query can still select them by name.
+            let (mut projected, fields) = self.with_value_fields(scan, range);
+            projected.vars = vec![super::rows::RangeVar {
+                name: name.clone(),
+                definition: Some(path_range),
+                columns: fields,
+                value: Some(projected.columns[0].column.clone()),
+            }];
+            scan = projected;
+        } else if let Some(var) = scan.vars.first_mut() {
+            var.columns = scan.columns.clone();
         }
         self.temp_tables.push(WithName {
-            name,
+            name: name.clone(),
             definition: path_range,
-            rows,
+            rows: scan,
             recursion: None,
         });
-        StatementPlan::Definition
+        StatementPlan::Table {
+            name,
+            schema,
+            plan,
+            every: Every::OnChange,
+            immediate: false,
+            enabled: None,
+        }
     }
 
     /// The temporary table `name` with a schedule, of the statement `create`, whose schedule
@@ -1740,6 +1822,12 @@ impl Pass<'_> {
                         }),
                         None => self.waiting_variables.push(text),
                     }
+                }
+            }
+            ast::Stmt::CreateViewStmt(create) => {
+                if let Some(names) = create.name_path().and_then(|p| p.names()) {
+                    let name = self.created_table(names.join("."));
+                    self.waiting_tables.push(name);
                 }
             }
             ast::Stmt::CreateTableStmt(create) => {

@@ -260,7 +260,54 @@ async fn a_read_of_a_mark_below_it_has_the_batch_result_after_every_frame() {
             .or(analysis.plan.as_ref())
             .expect("a plan")
             .clone();
-        let graph = charts(&ctx, &store(), &log, vec![plan.clone()]);
+        // The batch reference expands each producer as a view. The live graph
+        // instead evaluates each materialized table in statement order.
+        use avenger_query_graph::chart_graph::{ChartTable, Period, TableRows};
+        use avenger_sql::analysis::{replace_held, Held};
+        use datafusion::{catalog::TableProvider, datasource::ViewTable};
+        use std::collections::BTreeMap;
+        type Providers = BTreeMap<String, Arc<dyn TableProvider>>;
+        fn bind(plan: &LogicalPlan, tables: &Providers) -> LogicalPlan {
+            replace_held(plan, |held| match held {
+                Held::Rows(read) => tables.get(read.name()).cloned(),
+                Held::NewEvents(_) => None,
+            })
+            .unwrap()
+        }
+        let (mut batch, mut live) = (Providers::new(), Providers::new());
+        let mut tables = Vec::new();
+        for (statement, stmt) in analysis.statements.iter().enumerate() {
+            let StatementPlan::Table {
+                name, plan, schema, ..
+            } = &stmt.plan
+            else {
+                continue;
+            };
+            // The chart supplies mark metadata. Only its inputs feed the last query.
+            if name == "chart" {
+                continue;
+            }
+            let rows = TableRows::new(schema.clone()).unwrap();
+            let reference = bind(plan, &batch);
+            batch.insert(name.clone(), Arc::new(ViewTable::new(reference, None)));
+            let producer = bind(plan, &live);
+            live.insert(name.clone(), rows.now());
+            tables.push(ChartTable {
+                name: name.clone(),
+                plan: producer,
+                rows,
+                statement,
+                period: Period::OnChange,
+                values: 0,
+                enabled: None,
+                immediate: false,
+                new_events: None,
+            });
+        }
+        let graph = charts(&ctx, &store(), &log, vec![bind(&plan, &live)])
+            .with_tables(tables)
+            .unwrap();
+        let plan = bind(&plan, &batch);
         assert_eq!(graph.batch_plans(), [], "{script}");
         let mut previous = batch_rows(&plan, None).await;
         for frame in frames(240, 23) {

@@ -202,10 +202,27 @@ impl ChartQuery {
         mut self,
         clauses: impl IntoIterator<Item = (&'c String, &'c Vec<avenger_selection::Clause>)>,
     ) -> Result<Self> {
+        let mut changed = std::collections::BTreeSet::new();
         for (name, clauses) in clauses {
             if let Some(state) = self.query.selections.get_mut(name) {
-                state.clauses = clauses.clone();
+                if !state
+                    .clauses
+                    .iter()
+                    .map(|c| c.fingerprint())
+                    .eq(clauses.iter().map(|c| c.fingerprint()))
+                {
+                    changed.insert(name.clone());
+                    state.clauses = clauses.clone();
+                }
             }
+        }
+        if !changed.is_empty()
+            && self
+                .query
+                .refresh_selection_tables(&self.ctx, &changed)
+                .await?
+        {
+            self.graph = Arc::new(OnceLock::new());
         }
         self.frame = self.query.dataframe(&self.ctx).await?;
         Ok(self)
@@ -356,12 +373,15 @@ impl ChartQuery {
             .map(|variable| (variable.name.as_str(), &variable.data_type))
             .collect();
         let state = first.ctx.state();
-        // The rows that the graph holds of each table with a schedule, by the table's name.
+        // Each query holds only its reachable tables. Merge the slices by
+        // expanded statement position so linked outputs share a single producer.
         let mut rows: Vec<(&str, TableRows)> = Vec::new();
-        for table in first
-            .query
-            .schedules
-            .iter()
+        let mut schedules = std::collections::BTreeMap::new();
+        for schedule in queries.iter().flat_map(|q| &q.query.schedules) {
+            schedules.entry(schedule.position).or_insert(schedule);
+        }
+        for table in schedules
+            .values()
             .filter_map(|schedule| schedule.table.as_ref())
         {
             rows.push((&table.name, TableRows::new(table.schema.clone())?));
@@ -510,10 +530,9 @@ impl ChartQuery {
             }
             Ok((bound, computed))
         };
-        // The statements on a schedule, which every query of the script holds, in the order of
-        // the script: the graph holds the value of each one, and runs it at its ticks, whether
-        // a chart reads its variable or not. The values that a statement reads stand before it.
-        for (position, schedule) in first.query.schedules.iter().enumerate() {
+        // Insert each producer after its input values. Timers run even when
+        // a chart does not currently read their results.
+        for (position, schedule) in schedules.values().enumerate() {
             // A statement reads the variables of widgets as the plans that read them do.
             let (mut bound, computed) = walk(&schedule.variables, &|_| true, &mut variables)?;
             // The statements of a variable before the statement.
@@ -535,6 +554,7 @@ impl ChartQuery {
             let period = match &schedule.every {
                 Every::Millis(millis) => Period::Millis(*millis),
                 Every::Frame => Period::Frame,
+                Every::OnChange => Period::OnChange,
                 Every::Plan(plan) => {
                     let plan = bake_plan(plan.clone(), &bound, &state)?;
                     read.extend(variable_placeholders(&plan));

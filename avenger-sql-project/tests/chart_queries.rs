@@ -5843,3 +5843,258 @@ FROM UNNEST([10.0, 30.0]) AS col_yr
     );
     assert_eq!(graph_once.fallbacks(), Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn input_changes_replace_rows_in_statement_order_without_a_timer() {
+    let (_root, project) = one_partition().await;
+    let query = project
+        .run_chart(
+            CHART,
+            "DECLARE bins INT64 DEFAULT 4;
+        CREATE TEMP TABLE fixed AS (FROM host |> AGGREGATE SUM(v) AS total);
+        CREATE TEMP TABLE a AS (FROM fixed |> SELECT total+bins AS n);
+        CREATE TEMP TABLE b AS (FROM a |> SELECT n*2 AS x);
+        FROM b",
+        )
+        .await
+        .unwrap();
+    let widget = project.run_chart(CHART, FOLLOWING[0]).await.unwrap();
+    let queries = [query, widget];
+    let encoded = encode(&queries).await;
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-query-graph/tests/output");
+    std::fs::create_dir_all(&output).unwrap();
+    std::fs::write(output.join("held.graph"), &encoded.bytes).unwrap();
+    let file = avenger_query_graph::proto::ChartGraphFile::from_bytes(&encoded.bytes).unwrap();
+    assert_eq!(
+        file.scheduled
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert!(file
+        .scheduled
+        .iter()
+        .all(|s| s.on_change && s.plan.is_some()));
+    for graph in three_graphs(&queries).await {
+        assert_eq!(graph.next_tick(), None);
+        assert!(graph.variable_reads().contains("bins"));
+        let mut first = None;
+        for n in [4i64, 8, 4] {
+            let overrides = std::collections::BTreeMap::from([(
+                "bins".to_string(),
+                ScalarValue::Int64(Some(n)),
+            )]);
+            let batches = graph
+                .run(&Default::default(), &overrides, None)
+                .await
+                .unwrap();
+            let x = ScalarValue::try_from_array(batches[0][0].column(0), 0).unwrap();
+            let ScalarValue::Int64(Some(x)) = x else {
+                panic!("{x:?}")
+            };
+            assert_eq!(x, *first.get_or_insert(x) + (n - 4) * 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_volatile_table_keeps_its_rows_for_all_readers_and_repeated_runs() {
+    let (_root, project) = one_partition().await;
+    let text = "CREATE TEMP TABLE r AS (FROM one_row |> SELECT RAND() AS n);
+                FROM r AS a JOIN r AS b ON a.n = b.n |> SELECT a.n AS n";
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let encoded = encode(std::slice::from_ref(&query)).await;
+    let file = avenger_query_graph::proto::ChartGraphFile::from_bytes(&encoded.bytes).unwrap();
+    assert!(file.tables.is_empty() && file.scheduled.is_empty());
+    assert_eq!(encoded.plans, 0);
+    let graphs = three_graphs(&[query]).await;
+    for graph in &graphs {
+        let first = first_rows(graph).await;
+        assert!(first.contains("0."), "{first}");
+        assert_eq!(first, first_rows(graph).await);
+    }
+    assert_eq!(first_rows(&graphs[1]).await, first_rows(&graphs[2]).await);
+}
+
+#[tokio::test]
+async fn a_selection_read_only_in_a_table_invalidates_its_readers() {
+    check_selection_change(
+        "CREATE TEMP TABLE counted AS (FROM selected_rows |> AGGREGATE COUNT(*) AS n);",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_selection_change_reaches_an_assignment_between_two_tables() {
+    check_selection_change(
+        "SET total = (FROM selected_rows |> AGGREGATE COUNT(*));
+        CREATE TEMP TABLE counted AS (FROM one_row |> SELECT total AS n);",
+    )
+    .await;
+}
+
+async fn check_selection_change(definition: &str) {
+    let (_root, project) = one_partition().await;
+    let query = project
+        .run_chart(
+            CHART,
+            &format!(
+                "DECLARE brush SELECTION;
+        DECLARE total INT64;
+        CREATE TEMP TABLE selected_rows AS (FROM host |> WHERE brush);
+        {definition}
+        FROM counted"
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(query.reads().contains("brush"));
+    let graphs = three_graphs(std::slice::from_ref(&query)).await;
+    let mut selected = query.clone();
+    for (low, high, n) in [(1, 1, 1), (1, 3, 3), (1, 1, 1)] {
+        let clauses = std::collections::BTreeMap::from([("brush".to_string(), brushed(low, high))]);
+        selected = selected.with_clauses(&clauses).await.unwrap();
+        let expected = table("n", &[&n.to_string()]);
+        assert_eq!(
+            pretty_format_batches(&selected.collect().await.unwrap())
+                .unwrap()
+                .to_string(),
+            expected
+        );
+        for graph in &graphs {
+            assert!(graph.reads().contains("brush"));
+            let batches = graph
+                .run(&clauses, &Default::default(), None)
+                .await
+                .unwrap();
+            assert_eq!(
+                pretty_format_batches(&batches[0]).unwrap().to_string(),
+                expected
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_table_above_a_timer_reads_its_previous_rows_after_baking() {
+    let (_root, project) = one_partition().await;
+    let text = "CREATE TEMP TABLE prior_rows AS (
+                    FROM avenger.previous.steps |> AGGREGATE COUNT(*) AS total
+                );
+                CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 1000) AS (
+                    FROM one_row |> SELECT 3 AS n
+                );
+                FROM prior_rows";
+    let query = project.run_chart(CHART, text).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        tick(&graph, 0).await;
+        tick(&graph, 1000).await;
+        assert_eq!(first_rows(&graph).await, table("total", &["0"]));
+        tick(&graph, 2000).await;
+        assert_eq!(first_rows(&graph).await, table("total", &["1"]));
+        assert!(graph.fallbacks().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn linked_outputs_share_one_volatile_result_at_its_statement() {
+    let (_root, project) = one_partition().await;
+    let text = "DECLARE x INT64 DEFAULT 0;
+                SET x = 7;
+                CREATE TEMP TABLE saved AS (FROM one_row |> SELECT x AS was, RAND() AS sample);
+                SET x = 13;";
+    let mut queries = Vec::new();
+    for query in [
+        "FROM one_row |> SELECT x AS later",
+        "FROM saved",
+        "FROM saved |> SELECT sample",
+    ] {
+        queries.push(
+            project
+                .run_chart(CHART, &format!("{text} {query}"))
+                .await
+                .unwrap(),
+        );
+    }
+    for graph in three_graphs(&queries).await {
+        let mut last = None;
+        for at in [0, 1000] {
+            tick(&graph, at).await;
+            let rows = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
+                .unwrap();
+            let scalar = |output: usize, column: usize| {
+                ScalarValue::try_from_array(rows[output][0].column(column), 0).unwrap()
+            };
+            assert_eq!(scalar(0, 0), ScalarValue::Int64(Some(13)));
+            assert_eq!(scalar(1, 0), ScalarValue::Int64(Some(7)));
+            assert_eq!(scalar(1, 1), scalar(2, 0));
+            assert_eq!(scalar(1, 1), *last.get_or_insert_with(|| scalar(1, 1)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_table_run_does_not_install_the_failed_inputs() {
+    let (_root, project) = one_partition().await;
+    let text = "DECLARE bins INT64 DEFAULT 4;
+              CREATE TEMP TABLE results AS (FROM one_row |> SELECT DIV(12, bins) AS value);
+              FROM results";
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let widget = project.run_chart(CHART, FOLLOWING[0]).await.unwrap();
+    for graph in three_graphs(&[query, widget]).await {
+        for bins in [4, 0, 0, 3, 4] {
+            let values = std::collections::BTreeMap::from([(
+                "bins".to_string(),
+                ScalarValue::Int64(Some(bins)),
+            )]);
+            let rows = graph.run(&Default::default(), &values, None).await;
+            if bins == 0 {
+                assert!(rows.is_err());
+            } else {
+                let rows = rows.unwrap();
+                assert_eq!(
+                    ScalarValue::try_from_array(rows[0][0].column(0), 0).unwrap(),
+                    ScalarValue::Int64(Some(12 / bins))
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_file_change_refreshes_only_tables_that_read_the_changed_rows() {
+    let (root, project, _) = project().await;
+    let text="CREATE TEMP TABLE local_regions AS (FROM regions |> SELECT region);
+              CREATE TEMP TABLE sample AS (FROM local_regions |> AGGREGATE COUNT(*) AS count_regions |> EXTEND RAND() AS draw);
+              FROM sample";
+    let graph = project
+        .run_chart(CHART, text)
+        .await
+        .unwrap()
+        .chart_graph()
+        .unwrap();
+    let original = first_rows(&graph).await;
+    assert_eq!(original, first_rows(&graph).await);
+    write(
+        root.path(),
+        "data/regions.csv",
+        "region,name\neast,Eastern\nwest,West\n",
+    );
+    assert_eq!(original, first_rows(&graph).await);
+    write(
+        root.path(),
+        "data/regions.csv",
+        "region,name\neast,Eastern\nwest,West\nnorth,North\n",
+    );
+    let rows = graph
+        .run(&Default::default(), &Default::default(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        ScalarValue::try_from_array(rows[0][0].column(0), 0).unwrap(),
+        ScalarValue::from(3_i64)
+    );
+}
