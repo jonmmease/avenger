@@ -22,7 +22,7 @@ pub struct SqlProject {
     loader: Loader,
     analysis: RefCell<Analysis>,
     charts: Vec<String>,
-    data: Vec<String>,
+
     modules: Vec<String>,
 }
 
@@ -269,7 +269,7 @@ impl SqlProject {
             .await
             .map_err(|error| error.to_string())?;
         let charts = files.chart_scripts().to_vec();
-        let data = files.data_scripts().to_vec();
+
         let modules = (files.modules().iter())
             .map(|module| module.path.clone())
             .collect();
@@ -293,7 +293,7 @@ impl SqlProject {
             loader,
             analysis: RefCell::new(analysis),
             charts,
-            data,
+
             modules,
         })
     }
@@ -303,12 +303,6 @@ impl SqlProject {
         &self.charts
     }
 
-    /// The paths of the project's data scripts.
-    pub fn data_scripts(&self) -> &[String] {
-        &self.data
-    }
-
-    /// The paths of the project's modules, the `.av.sql` files under its modules root.
     pub fn modules(&self) -> &[String] {
         &self.modules
     }
@@ -341,7 +335,7 @@ impl SqlProject {
             return Err(format!("the project has no script {path}"));
         };
         (self.analysis.borrow_mut().project_mut()).set_texts([(path, text.clone())]);
-        if matches!(role, FileRole::Data | FileRole::Module { .. }) {
+        if matches!(role, FileRole::Module { .. }) {
             let (_, state) =
                 (self.loader.reload(path, text).await).map_err(|error| error.to_string())?;
             self.analysis.borrow_mut().apply(&state);

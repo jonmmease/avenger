@@ -8,6 +8,7 @@ catalog. Drag a map to pan it, and hold Ctrl or Cmd and scroll over it to zoom.
 ## Earthquakes on an equal-area projection
 
 ```{avenger-sql}
+IMPORT MODULE geo;
 IMPORT MODULE avenger.tools.*;
 
 FROM geo.earthquakes

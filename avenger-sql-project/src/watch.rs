@@ -143,8 +143,7 @@ pub fn watched(root: &Path, files: &ProjectFiles, path: &Path) -> Option<Watched
         return None;
     }
     match files.manifest().role(&relative) {
-        Ok(None) => Some(Watched::Data(relative)),
-        Ok(Some(_)) => Some(Watched::Project(relative)),
-        Err(_) => None,
+        None => Some(Watched::Data(relative)),
+        Some(_) => Some(Watched::Project(relative)),
     }
 }

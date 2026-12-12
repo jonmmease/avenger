@@ -1,4 +1,5 @@
 -- The precipitation of the warm days.
+IMPORT MODULE vega_datasets;
 IMPORT MODULE weather;
 
 FROM vega_datasets.seattle_weather

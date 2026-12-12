@@ -5,7 +5,7 @@ An avenger-sql project whose charts are maps: earthquakes as symbols on a projec
 ## Files
 
 - `avenger.toml`: the project's manifest.
-- `data/geo.av.sql`: the tables `geo.earthquakes` and `geo.countries`, from the Arrow files of `data/geo/`. Git LFS stores those files, so run `git lfs pull` when they are pointer files.
+- `modules/geo.av.sql`: the tables `geo.earthquakes` and `geo.countries`, from the Arrow files of `data/geo/`. Git LFS stores those files, so run `git lfs pull` when they are pointer files.
 - `charts/earthquakes.av.sql`: one map as a chart script.
 - `reports/maps.av.qmd`: a document of four maps.
 - `styles/main.css`: the project's stylesheet, which imports the base stylesheet.

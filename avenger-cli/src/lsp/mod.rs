@@ -212,7 +212,6 @@ enum Located {
 fn script_role(role: ManifestRole) -> Option<FileRole> {
     match role {
         ManifestRole::Module(names) => Some(FileRole::Module { names }),
-        ManifestRole::DataScript => Some(FileRole::Data),
         ManifestRole::ChartScript => Some(FileRole::Chart),
         ManifestRole::Document | ManifestRole::Stylesheet => None,
     }
@@ -393,11 +392,11 @@ impl Server {
         }
         let state = &self.projects[&root];
         match state.files.manifest().role(&relative) {
-            Ok(Some(ManifestRole::Document)) => Located::Document {
+            Some(ManifestRole::Document) => Located::Document {
                 root,
                 path: relative,
             },
-            Ok(Some(role)) => match script_role(role) {
+            Some(role) => match script_role(role) {
                 Some(role) => Located::Project {
                     root,
                     path: relative,
@@ -438,10 +437,10 @@ impl Server {
                 continue;
             };
             match files.manifest().role(&path) {
-                Ok(Some(ManifestRole::Document)) => {
+                Some(ManifestRole::Document) => {
                     drop(analysis.set_document(&path, Some(file.text.clone())))
                 }
-                Ok(Some(role)) => {
+                Some(role) => {
                     if let Some(role) = script_role(role) {
                         if analysis.project().document(&path).is_some() {
                             texts.push((path, file.text.clone()));
@@ -621,7 +620,7 @@ impl Server {
             self.read_chart(&root, &path);
             let state = &self.projects[&root];
             let role = state.analysis.project().role(&path).cloned();
-            if matches!(role, Some(FileRole::Data | FileRole::Module { .. })) {
+            if matches!(role, Some(FileRole::Module { .. })) {
                 let project = state.id;
                 self.loader.send(Load::Script {
                     project,
@@ -659,7 +658,7 @@ impl Server {
         }
     }
 
-    /// Follows the files at `paths` that changed on disk: a data file loads the data scripts
+    /// Follows the files at `paths` that changed on disk: a data file reloads the tables
     /// that read it again, a script or a module that the client has not open analyzes its text
     /// on disk, and a changed manifest opens its project again.
     fn files_changed(&mut self, paths: Vec<PathBuf>) {
@@ -691,7 +690,7 @@ impl Server {
                         let role = state.files.manifest().role(&relative);
                         // A document, new, changed, or removed, registers nothing, so the
                         // project need not open again.
-                        if let Ok(Some(ManifestRole::Document)) = role {
+                        if let Some(ManifestRole::Document) = role {
                             let text = std::fs::read_to_string(path).ok();
                             let reached = self.set_document(&root, &relative, text);
                             self.read_chart(&root, &relative);
@@ -700,11 +699,7 @@ impl Server {
                         }
                         let script = matches!(
                             role,
-                            Ok(Some(
-                                ManifestRole::DataScript
-                                    | ManifestRole::ChartScript
-                                    | ManifestRole::Module(_)
-                            ))
+                            Some(ManifestRole::ChartScript | ManifestRole::Module(_))
                         );
                         if !script {
                             continue;
@@ -718,7 +713,7 @@ impl Server {
                                 let role = project.role(&relative).cloned();
                                 self.read_chart(&root, &relative);
                                 self.publish(&root, &reached);
-                                if matches!(role, Some(FileRole::Data | FileRole::Module { .. })) {
+                                if matches!(role, Some(FileRole::Module { .. })) {
                                     self.loader.send(Load::Script {
                                         project: id,
                                         path: relative,

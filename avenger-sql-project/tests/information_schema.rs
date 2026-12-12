@@ -22,21 +22,20 @@ const FILES: &[(&str, &str)] = &[
     ("data/readings/year=2025/a.csv", "value\n1\n"),
     ("data/parts/year=2024/p.csv", "part\nbolt\n"),
     (
-        "data/shop.av.sql",
-        "CREATE SCHEMA shop OPTIONS (description = 'The shop');
-CREATE EXTERNAL TABLE shop.sales
+        "modules/store.av.sql",
+        "MODULE store; CREATE PUBLIC SCHEMA shop OPTIONS (description = 'The shop');
+CREATE PUBLIC EXTERNAL TABLE shop.sales
 OPTIONS (format = 'CSV', uris = ['sales.csv'], description = 'Monthly \"sales\"');
-CREATE VIEW shop.big AS (FROM shop.sales |> WHERE amount > 1);
-CREATE EXTERNAL TABLE readings WITH PARTITION COLUMNS
+CREATE PUBLIC VIEW shop.big AS (FROM shop.sales |> WHERE amount > 1);
+CREATE PUBLIC EXTERNAL TABLE readings WITH PARTITION COLUMNS
 OPTIONS (format = 'CSV', uris = ['readings/'], hive_partition_uri_prefix = 'readings/');
-LOAD DATA OVERWRITE parts (part STRING NOT NULL OPTIONS (description = 'The part'))
-FROM FILES (format = 'CSV', uris = ['parts/'], hive_partition_uri_prefix = 'parts/', skip_leading_rows = 1)
-WITH PARTITION COLUMNS (year INT64);
-CREATE TABLE nested AS (
+CREATE PUBLIC EXTERNAL TABLE parts (part STRING NOT NULL OPTIONS (description = 'The part'))
+WITH PARTITION COLUMNS (year INT64) OPTIONS (format = 'CSV', uris = ['parts/'], hive_partition_uri_prefix = 'parts/', skip_leading_rows = 1);
+CREATE PUBLIC TABLE nested AS (
   FROM shop.sales
   |> SELECT STRUCT(region AS name, STRUCT(amount AS value) AS amounts) AS detail
 );
-CREATE TEMP TABLE hidden AS (FROM shop.sales)",
+CREATE PRIVATE TABLE hidden AS (FROM shop.sales)",
     ),
     (
         "modules/util.av.sql",
@@ -117,13 +116,14 @@ async fn util(tables: &[Table], name: &str, columns: &[usize]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_tables_hold_the_definitions_of_the_data_scripts() {
+async fn the_tables_hold_public_relations_in_their_module() {
     let root = tempfile::tempdir().unwrap();
     let InformationSchema { tables, schemas } = tables(root.path()).await;
     // INFORMATION_SCHEMA accepts a module qualifier only.
     assert_eq!(
         schemas,
         [
+            "store",
             "util",
             "avenger.prelude",
             "avenger.stack",
@@ -156,30 +156,27 @@ async fn the_tables_hold_the_definitions_of_the_data_scripts() {
     // The schema that holds a table without a `CREATE SCHEMA` has no `ddl`.
     assert_eq!(
         table(&tables, "SCHEMATA", &[0, 1, 2]).await,
-        [
-            "info-test | shop | CREATE SCHEMA shop OPTIONS (description = 'The shop')",
-            "info-test | public | -",
-        ]
+        ["store | shop | CREATE PUBLIC SCHEMA shop OPTIONS (description = 'The shop')",]
     );
     assert_eq!(
         table(&tables, "SCHEMATA_OPTIONS", &[1, 2, 3, 4]).await,
         [r#"shop | description | STRING | "The shop""#]
     );
-    // No row of a temporary table.
+    // No row of a private table.
     assert_eq!(
         table(&tables, "TABLES", &[0, 1, 2, 3, 4, 6]).await,
         [
-            "info-test | shop | sales | EXTERNAL | NO | data/shop.av.sql",
-            "info-test | shop | big | VIEW | NO | data/shop.av.sql",
-            "info-test | public | readings | EXTERNAL | NO | data/shop.av.sql",
-            "info-test | public | parts | BASE TABLE | NO | data/shop.av.sql",
-            "info-test | public | nested | BASE TABLE | NO | data/shop.av.sql",
+            "store | shop | sales | EXTERNAL | NO | modules/store.av.sql",
+            "store | shop | big | VIEW | NO | modules/store.av.sql",
+            "store |  | readings | EXTERNAL | NO | modules/store.av.sql",
+            "store |  | parts | EXTERNAL | NO | modules/store.av.sql",
+            "store |  | nested | BASE TABLE | NO | modules/store.av.sql",
         ]
     );
     let ddl = &rows(&tables, "TABLES").await[1][5];
     assert_eq!(
         ddl,
-        "CREATE VIEW shop.big AS (FROM shop.sales |> WHERE amount > 1)"
+        "CREATE PUBLIC VIEW shop.big AS (FROM shop.sales |> WHERE amount > 1)"
     );
     // The options of the files of a `LOAD DATA`, and literals with their quotes.
     assert_eq!(
@@ -188,13 +185,13 @@ async fn the_tables_hold_the_definitions_of_the_data_scripts() {
             r#"shop | sales | format | STRING | "CSV""#,
             r#"shop | sales | uris | ARRAY<STRING> | ["sales.csv"]"#,
             r#"shop | sales | description | STRING | "Monthly \"sales\"""#,
-            r#"public | readings | format | STRING | "CSV""#,
-            r#"public | readings | uris | ARRAY<STRING> | ["readings/"]"#,
-            r#"public | readings | hive_partition_uri_prefix | STRING | "readings/""#,
-            r#"public | parts | format | STRING | "CSV""#,
-            r#"public | parts | uris | ARRAY<STRING> | ["parts/"]"#,
-            r#"public | parts | hive_partition_uri_prefix | STRING | "parts/""#,
-            "public | parts | skip_leading_rows | INT64 | 1",
+            r#" | readings | format | STRING | "CSV""#,
+            r#" | readings | uris | ARRAY<STRING> | ["readings/"]"#,
+            r#" | readings | hive_partition_uri_prefix | STRING | "readings/""#,
+            r#" | parts | format | STRING | "CSV""#,
+            r#" | parts | uris | ARRAY<STRING> | ["parts/"]"#,
+            r#" | parts | hive_partition_uri_prefix | STRING | "parts/""#,
+            " | parts | skip_leading_rows | INT64 | 1",
         ]
     );
     // The partition columns of a list and of a Hive layout's keys.

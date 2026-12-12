@@ -56,13 +56,13 @@ pub async fn select(paths: &[PathBuf]) -> Result<Vec<ProjectSelection>, String> 
                             || path
                                 .strip_prefix(&directory)
                                 .is_some_and(|rest| rest.starts_with('/'));
-                        if let (true, Ok(Some(role))) = (under, files.manifest().role(path)) {
+                        if let (true, Some(role)) = (under, files.manifest().role(path)) {
                             selected.insert(path.clone(), role);
                         }
                     }
                 }
                 Target::File(path) => match files.manifest().role(&path) {
-                    Ok(Some(role)) => {
+                    Some(role) => {
                         selected.insert(path, role);
                     }
                     _ => {

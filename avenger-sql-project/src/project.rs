@@ -8,7 +8,7 @@ use bytes::Bytes;
 use url::Url;
 
 use crate::{
-    manifest::{Manifest, ManifestError, Role, RoleConflict, MANIFEST},
+    manifest::{Manifest, ManifestError, Role, MANIFEST},
     source::{FileSource, Listing, Skipped, SourceError},
 };
 
@@ -20,7 +20,6 @@ pub struct ProjectFiles {
     source: FileSource,
     files: Vec<String>,
     nested: Vec<String>,
-    data_scripts: Vec<String>,
     chart_scripts: Vec<String>,
     modules: Vec<ModuleFile>,
     stylesheets: Vec<String>,
@@ -68,9 +67,6 @@ pub enum ProjectError {
     Manifest(#[from] ManifestError),
     #[error(transparent)]
     Source(#[from] SourceError),
-    /// The files that have two roles, in the order of their paths.
-    #[error("{}", (.0.iter()).map(ToString::to_string).collect::<Vec<_>>().join("\n"))]
-    Roles(Vec<RoleConflict>),
     /// The modules whose module paths are those of earlier modules or of the standard library,
     /// in the order of their paths.
     #[error("{}", (.0.iter()).map(ToString::to_string).collect::<Vec<_>>().join("\n"))]
@@ -79,16 +75,15 @@ pub enum ProjectError {
     /// can't replace.
     #[error(transparent)]
     Session(datafusion::common::DataFusionError),
-    /// A path to reload that is neither a data script nor a module of the project.
-    #[error("'{0}' is neither a data script nor a module of the project")]
+    /// A path to reload that is not a module of the project.
+    #[error("'{0}' is not a module of the project")]
     NotScript(String),
 }
 
 impl ProjectFiles {
     /// The files of `listing` of the project of `manifest` and `source`, paths relative to its
-    /// root, by the roles that the manifest gives them. The error is [`ProjectError::Roles`],
-    /// the files that have two roles, or [`ProjectError::Modules`], the modules of one module
-    /// path or of the standard library's paths.
+    /// root, by the roles that the manifest gives them. Returns [`ProjectError::Modules`]
+    /// for duplicate module names or names reserved for the standard library.
     pub fn new(
         manifest: Manifest,
         source: FileSource,
@@ -105,7 +100,6 @@ impl ProjectFiles {
             manifest,
             source,
             files: Vec::new(),
-            data_scripts: Vec::new(),
             chart_scripts: Vec::new(),
             modules: Vec::new(),
             stylesheets: Vec::new(),
@@ -113,25 +107,19 @@ impl ProjectFiles {
             skipped,
             nested,
         };
-        let mut conflicts = Vec::new();
         for path in &files {
             match project.manifest.role(path) {
-                Ok(Some(Role::DataScript)) => project.data_scripts.push(path.clone()),
-                Ok(Some(Role::ChartScript)) => project.chart_scripts.push(path.clone()),
-                Ok(Some(Role::Module(names))) => project.modules.push(ModuleFile {
+                Some(Role::ChartScript) => project.chart_scripts.push(path.clone()),
+                Some(Role::Module(names)) => project.modules.push(ModuleFile {
                     path: path.clone(),
                     names,
                 }),
-                Ok(Some(Role::Stylesheet)) => project.stylesheets.push(path.clone()),
-                Ok(Some(Role::Document)) => project.documents.push(path.clone()),
-                Ok(None) => {}
-                Err(conflict) => conflicts.push(conflict),
+                Some(Role::Stylesheet) => project.stylesheets.push(path.clone()),
+                Some(Role::Document) => project.documents.push(path.clone()),
+                None => {}
             }
         }
         project.files = files;
-        if !conflicts.is_empty() {
-            return Err(ProjectError::Roles(conflicts));
-        }
         let mut conflicts = Vec::new();
         for (index, module) in project.modules.iter().enumerate() {
             let earlier = &project.modules[..index];
@@ -242,10 +230,6 @@ impl ProjectFiles {
     /// data files.
     pub fn files(&self) -> &[String] {
         &self.files
-    }
-
-    pub fn data_scripts(&self) -> &[String] {
-        &self.data_scripts
     }
 
     pub fn chart_scripts(&self) -> &[String] {

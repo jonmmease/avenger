@@ -557,7 +557,6 @@ async fn images(
     let planned = plan_target(target).await?;
     let query = match &planned {
         Planned::Query(query) => Some((**query).clone()),
-        Planned::Step(_) => None,
     };
     let result = collect_target(target, planned).await?;
     let mut images = Vec::with_capacity(schemes.len());

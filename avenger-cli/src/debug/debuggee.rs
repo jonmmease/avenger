@@ -18,7 +18,7 @@ use datafusion::{
 use futures::StreamExt;
 
 use super::stops::{Place, Stops};
-use crate::render::{plan_text, step_text, text_variables, Failure, Planned, Target};
+use crate::render::{plan_text, text_variables, Failure, Planned, Target};
 use crate::statement::Shows;
 use crate::view::{canonical, lines, outcome, Outcome, Session};
 
@@ -186,23 +186,9 @@ impl Debuggee {
         plan_text(self.session.target_mut(), text, &self.overrides).await
     }
 
-    /// Plans the stop at `index`. A chart script's stop runs its text as a chart script. A data
-    /// script's stage runs its statement with the query cut before the operator, through the
-    /// loader's step, and its result is its table, from the project's session or from a step.
     async fn plan_stop(&mut self, index: usize) -> Result<Planned, Failure> {
-        if !self.target().data {
-            let text = self.stops.text(index, &self.text);
-            return self.plan(&text).await;
-        }
-        let at = self.stops.staged(index).clone();
-        match (self.stops.get(index).place, &at.statement.shows) {
-            (Place::Stage(stage), _) => {
-                let text = at.data_stage_text(&self.text, &at.operators[stage]);
-                step_text(self.target(), &text, at.statement.start).await
-            }
-            (Place::Result, Shows::Loaded(path)) => self.plan(&format!("FROM {path}\n")).await,
-            (Place::Result, _) => step_text(self.target(), &self.text, at.statement.start).await,
-        }
+        let text = self.stops.text(index, &self.text);
+        self.plan(&text).await
     }
 
     /// Runs the stop at `index`: plans its text and gives what the window shows, and its rows,
@@ -223,15 +209,10 @@ impl Debuggee {
                 return (Outcome::Failed(errors), ran);
             }
         };
-        // A data script's statements read no variables.
-        let variables = match self.target().data {
-            true => Ok(Vec::new()),
-            false => {
-                let text = self.stops.text(index, &self.text);
-                let variables = text_variables(self.target(), &text, &self.overrides).await;
-                variables.map_err(failed)
-            }
-        };
+        let text = self.stops.text(index, &self.text);
+        let variables = text_variables(self.target(), &text, &self.overrides)
+            .await
+            .map_err(failed);
         let rows = Ok(Rows::new(planned.frame().clone()));
         (
             outcome(self.target(), planned).await,
@@ -284,15 +265,7 @@ impl Debuggee {
         let from = (expression.get(..4)).is_some_and(|word| word.eq_ignore_ascii_case("FROM"));
         let at = self.stops.staged(index).clone();
         let place = self.stops.get(index).place;
-        // A data script's console runs queries of the project's tables, as a chart script does.
-        let text = if self.target().data {
-            if !from {
-                return Err(
-                    "in a data script, the console runs queries that start with FROM".into(),
-                );
-            }
-            expression.to_string()
-        } else if expression.starts_with("|>") {
+        let text = if expression.starts_with("|>") {
             let rows = match (place, &at.statement.shows) {
                 (Place::Stage(stage), _) => at.stage_text(&self.text, &at.operators[stage]),
                 (Place::Result, Shows::Table(path)) => {

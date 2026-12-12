@@ -17,6 +17,7 @@ it leads to in its key, so the place of the document is the key of the latest cl
 DECLARE here STRING DEFAULT '';
 
 -- One row for each place of each level: its path, the path of its parent, and its total.
+IMPORT MODULE tables.*;
 CREATE TABLE places AS (
     FROM sales
     |> AGGREGATE sum(amount) AS amount

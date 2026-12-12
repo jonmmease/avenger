@@ -26,6 +26,37 @@ fn project() -> (tempfile::TempDir, PathBuf) {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-sql-project/tests/projects/vega");
     let directory = tempfile::tempdir().unwrap();
     walk(&fixture, directory.path());
+    std::fs::write(
+        directory.path().join("charts/steps-summaries.av.sql"),
+        r#"IMPORT MODULE vega_datasets;
+CREATE TABLE heavy AS (
+    FROM vega_datasets.cars
+    |> WHERE Weight_in_lbs > 3000
+);
+
+CREATE TABLE heavy_by_origin AS (
+    FROM heavy
+    |> AGGREGATE COUNT(*) AS cars GROUP BY Origin
+);
+
+CREATE VIEW wet_days AS (
+    FROM vega_datasets.seattle_weather
+    |> WHERE precipitation > 0
+);
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        directory.path().join("charts/datasets.av.sql"),
+        r#"IMPORT MODULE vega_datasets;
+
+
+
+
+
+CREATE TABLE seattle_weather AS FROM vega_datasets.seattle_weather;"#,
+    )
+    .unwrap();
     let root = directory.path().canonicalize().unwrap();
     std::fs::write(root.join("charts/heavy.av.sql"), HEAVY).unwrap();
     std::fs::write(root.join("charts/broken.av.sql"), BROKEN).unwrap();
@@ -39,7 +70,7 @@ fn project() -> (tempfile::TempDir, PathBuf) {
 const BROKEN: &str = "\
 DECLARE min_weight INT64 DEFAULT 3000;
 SET min_weight = 4000;
-CREATE TABLE heavy AS (
+IMPORT MODULE vega_datasets; CREATE TABLE heavy AS (
     FROM vega_datasets.cars
     |> WHERE Weight_in_lbs > min_weight
     |> SELECT Origin, nope
@@ -50,11 +81,11 @@ FROM heavy
 ";
 
 /// A document whose labeled cell starts at its fourth line.
-const REPORT: &str = "# Report\n\n```{avenger-sql}\n#| label: fig-weather\nFROM wet_days\n|> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n";
+const REPORT: &str = "# Report\n\n```{avenger-sql}\n#| label: fig-weather\nIMPORT MODULE summaries.*; FROM wet_days\n|> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n";
 
 const HEAVY: &str = "\
 DECLARE min_weight INT64 DEFAULT 3000;
-FROM vega_datasets.cars
+IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 |> WHERE Weight_in_lbs > min_weight
 |> AGGREGATE count(*) AS cars GROUP BY Origin
 |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart
@@ -446,7 +477,7 @@ fn layers_at_result(client: &mut Client) -> Vec<(String, String)> {
 #[test]
 fn the_layers_of_a_chart_of_several_plots_name_their_plots_and_draw_their_own_rows() {
     let (_directory, root) = project();
-    let text = "FROM vega_datasets.cars
+    let text = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 |> WHERE Horsepower IS NOT NULL
 |> AGGREGATE hconcat(
     layer(
@@ -476,7 +507,7 @@ fn the_layers_of_a_chart_of_several_plots_name_their_plots_and_draw_their_own_ro
 #[test]
 fn the_layers_of_a_facet_name_their_cells_by_their_facet_values() {
     let (_directory, root) = project();
-    let text = "FROM vega_datasets.cars
+    let text = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart GROUP BY Origin
 |> AGGREGATE facet_column(chart, Origin) AS chart
 ";
@@ -500,7 +531,7 @@ fn the_layers_of_a_facet_name_their_cells_by_their_facet_values() {
 #[test]
 fn a_stage_after_a_mark_holds_its_charts() {
     let (_directory, root) = project();
-    let text = "FROM vega_datasets.cars\n|> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart GROUP BY Cylinders\n|> WHERE Cylinders > 4\n";
+    let text = "IMPORT MODULE vega_datasets; FROM vega_datasets.cars\n|> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart GROUP BY Cylinders\n|> WHERE Cylinders > 4\n";
     std::fs::write(root.join("charts/cylinders.av.sql"), text).unwrap();
     let path = "charts/cylinders.av.sql";
     let (mut client, _) = launched(&root, path, path, &[3]);
@@ -676,12 +707,12 @@ fn an_edit_runs_the_stop_again_and_restart_opens_the_project_again() {
 }
 
 #[test]
-fn a_data_script_s_statements_stop_at_their_stages_and_their_tables() {
+fn a_script_s_statements_stop_at_their_stages_and_their_tables() {
     let (_directory, root) = project();
     let (mut client, _) = launched(
         &root,
-        "data/summaries.av.sql:7",
-        "data/summaries.av.sql",
+        "charts/steps-summaries.av.sql:7",
+        "charts/steps-summaries.av.sql",
         &[4],
     );
     // The rows that enter the temporary table's `WHERE`, and the table as it leaves it.
@@ -704,10 +735,10 @@ fn a_data_script_s_statements_stop_at_their_stages_and_their_tables() {
 }
 
 #[test]
-fn a_data_script_s_view_stops_at_its_stage_and_its_rows() {
+fn a_script_s_view_stops_at_its_stage_and_its_rows() {
     let (_directory, root) = project();
-    let path = "data/summaries.av.sql";
-    let (mut client, _) = launched(&root, "data/summaries.av.sql:12", path, &[14]);
+    let path = "charts/steps-summaries.av.sql";
+    let (mut client, _) = launched(&root, "charts/steps-summaries.av.sql:12", path, &[14]);
     assert_eq!(client.frame(), ("|> WHERE".to_string(), 14));
     assert_eq!(row_count(&mut client), "1461 rows");
     assert_eq!(client.step("next").1, ("table wet_days".to_string(), 12));
@@ -717,15 +748,12 @@ fn a_data_script_s_view_stops_at_its_stage_and_its_rows() {
 }
 
 #[test]
-fn a_data_script_s_loaded_table_is_its_result_and_its_console_runs_queries() {
+fn a_script_s_loaded_table_is_its_result_and_its_console_runs_queries() {
     let (_directory, root) = project();
-    let path = "data/vega_datasets.av.sql";
+    let path = "charts/datasets.av.sql";
     // Without breakpoints, the session stops at its target's result: the table that it loads.
-    let (mut client, _) = launched(&root, "data/vega_datasets.av.sql:7", path, &[]);
-    assert_eq!(
-        client.frame(),
-        ("table vega_datasets.seattle_weather".to_string(), 7)
-    );
+    let (mut client, _) = launched(&root, "charts/datasets.av.sql:7", path, &[]);
+    assert_eq!(client.frame(), ("table seattle_weather".to_string(), 7));
     assert_eq!(row_count(&mut client), "1461 rows");
     // The console runs queries of the project's tables, and only those.
     let evaluate = |client: &mut Client, expression: &str| {
@@ -737,8 +765,7 @@ fn a_data_script_s_loaded_table_is_its_result_and_its_console_runs_queries() {
     let limited = evaluate(&mut client, "FROM vega_datasets.cars |> LIMIT 3");
     assert_eq!(limited["body"]["result"], "3 rows, 9 columns", "{limited}");
     let pipe = evaluate(&mut client, "|> LIMIT 1");
-    assert_eq!(pipe["success"], false);
-    assert!(pipe["message"].as_str().unwrap().contains("FROM"), "{pipe}");
+    assert_eq!(pipe["body"]["result"], "1 rows, 6 columns", "{pipe}");
     client.request("disconnect", json!({}));
     assert!(client.child.wait().unwrap().success());
 }

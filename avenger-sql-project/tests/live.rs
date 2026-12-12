@@ -4,15 +4,14 @@
 
 use std::path::{Path, PathBuf};
 
-use avenger_sql_language::Source;
 use avenger_sql_project::{
-    charts_to_run, Analysis, Change, LoadState, Loader, ProjectFiles, Status, TableChange,
+    charts_to_run, Analysis, Change, LoadState, Loader, ProjectFiles, TableChange,
 };
 use datafusion::prelude::SessionContext;
 
-const VEGA: &str = "data/vega_datasets.av.sql";
-const REGIONS: &str = "data/regions.av.sql";
-const SUMMARIES: &str = "data/summaries.av.sql";
+const VEGA: &str = "modules/vega_datasets.av.sql";
+
+const SUMMARIES: &str = "modules/summaries.av.sql";
 const ORIGINS: &str = "charts/origins.av.sql";
 const WARM_DAYS: &str = "charts/weather/warm-days.av.sql";
 
@@ -60,175 +59,52 @@ fn replaced(names: &str) -> TableChange {
 
 #[tokio::test]
 async fn a_load_gives_the_analysis_its_tables() {
-    let directory = copy();
-    let (_, analysis, state) = live(directory.path()).await;
-    let statuses: Vec<(&str, Status)> = (state.scripts.iter())
-        .map(|script| (script.path.as_str(), script.status))
-        .collect();
-    assert_eq!(
-        statuses,
-        [
-            (VEGA, Status::Loaded),
-            (REGIONS, Status::Loaded),
-            (SUMMARIES, Status::Loaded)
-        ]
-    );
-    let summaries = (state.scripts.iter())
-        .find(|script| script.path == SUMMARIES)
-        .unwrap();
-    let tables: Vec<String> = (summaries.tables.iter())
-        .map(|table| table.names.join("."))
-        .collect();
-    assert_eq!(tables, ["heavy_by_origin", "wet_days"]);
-    // Every file analyzes without errors with the tables of the load.
-    for path in analysis.project().files() {
-        assert_eq!(analysis.project().diagnostics(path), Vec::new(), "{path}");
+    let dir = copy();
+    let (loader, mut analysis, state) = live(dir.path()).await;
+    assert!(state.file_tables.iter().all(|(_, t)| t.is_ok()));
+    for path in [VEGA, SUMMARIES, ORIGINS, WARM_DAYS] {
+        assert_eq!(analysis.project().diagnostics(path), vec![], "{path}");
     }
-}
-
-#[tokio::test]
-async fn a_reload_changes_tables_and_runs_again_the_charts_that_read_them() {
-    let directory = copy();
-    let root = directory.path();
-    let (loader, mut analysis, _) = live(root).await;
-    let edited = read(root, SUMMARIES).replace("Weight_in_lbs > 3000", "Weight_in_lbs > 4000");
-    (analysis.project_mut()).set_texts([(SUMMARIES, edited.clone())]);
-    let (changes, state) = loader.reload(SUMMARIES, edited).await.unwrap();
-    assert_eq!(changes, [replaced("heavy_by_origin"), replaced("wet_days")]);
+    let old = read(dir.path(), SUMMARIES);
+    let edited = old.replace("AS cars", "AS n");
+    let (changes, state) = loader.reload(SUMMARIES, edited.clone()).await.unwrap();
+    assert_eq!(changes, [replaced("summaries")]);
+    analysis.project_mut().set_texts([(SUMMARIES, edited)]);
     analysis.apply(&state);
-
-    let charts = [
-        (ORIGINS, read(root, ORIGINS)),
-        (WARM_DAYS, read(root, WARM_DAYS)),
-    ];
-    let all = || charts.iter().map(|(path, text)| (*path, text.as_str()));
-    let schema = loader.default_schema().await;
-    // The chart that reads a changed table runs again, and so does the chart that imports a
-    // module, since the module's functions can read tables that its text doesn't name.
-    assert_eq!(
-        charts_to_run(all(), &changes, &[], &schema, "vega"),
-        [ORIGINS, WARM_DAYS]
+    assert!(!analysis.project().diagnostics(ORIGINS).is_empty());
+    let chart = read(dir.path(), ORIGINS);
+    assert!(loader.run_chart(ORIGINS, &chart).await.is_err());
+    let targets = charts_to_run(
+        [(ORIGINS, chart.as_str()), ("other.av.sql", "SELECT 42")],
+        &changes,
+        &[],
+        "public",
+        "vega",
     );
-    let warm = [(ORIGINS, charts[0].1.as_str())];
-    assert!(charts_to_run(warm, &[replaced("wet_days")], &[], &schema, "vega").is_empty());
-    // A table of one name is in the default schema, and a chart whose files changed runs.
-    let public = [replaced("public.heavy_by_origin")];
-    assert_eq!(
-        charts_to_run(warm, &public, &[], &schema, "vega"),
-        [ORIGINS]
-    );
-    let reading = [ORIGINS.to_string()];
-    assert_eq!(
-        charts_to_run(warm, &[], &reading, &schema, "vega"),
-        [ORIGINS]
-    );
+    assert_eq!(targets, [ORIGINS]);
+    loader.reload(SUMMARIES, old).await.unwrap();
+    assert!(loader.run_chart(ORIGINS, &chart).await.is_ok());
 }
 
 #[tokio::test]
-async fn the_loader_s_errors_apply_to_the_text_that_loaded() {
-    let directory = copy();
-    let root = directory.path();
-    // A script whose query fails as it runs, which only the loader finds.
-    const BOOM: &str = "data/boom.av.sql";
-    let boom =
-        "CREATE TABLE boom AS (FROM vega_datasets.regions |> SELECT CAST(region AS INT64) AS n);";
-    std::fs::write(root.join(BOOM), boom).unwrap();
-    let (loader, mut analysis, state) = live(root).await;
-    let script = (state.scripts.iter())
-        .find(|script| script.path == BOOM)
+async fn a_file_edit_reaches_only_charts_reading_its_rows() {
+    let dir = copy();
+    let (loader, _, _) = live(dir.path()).await;
+    for path in [ORIGINS, WARM_DAYS] {
+        loader
+            .run_chart(path, &read(dir.path(), path))
+            .await
+            .unwrap();
+    }
+    let (reload, _) = loader
+        .reload_files(&["data/regions.csv".into()])
+        .await
         .unwrap();
-    assert_eq!(script.status, Status::Failed);
-    let loader_errors = |analysis: &Analysis| {
-        (analysis.project().diagnostics(BOOM).into_iter())
-            .filter(|error| error.source == Source::Loader)
-            .count()
-    };
-    assert_eq!(
-        loader_errors(&analysis),
-        1,
-        "{:?}",
-        analysis.project().diagnostics(BOOM)
-    );
-
-    // An edit since the load moves the ranges, so a state of the old text leaves them out.
-    let edited = format!("-- An edit.\n{boom}");
-    (analysis.project_mut()).set_texts([(BOOM, edited.clone())]);
-    analysis.apply(&state);
-    assert_eq!(loader_errors(&analysis), 0);
-    // The load of the new text gives them again.
-    let (_, state) = loader.reload(BOOM, edited).await.unwrap();
-    analysis.apply(&state);
-    assert_eq!(loader_errors(&analysis), 1);
-
-    // A script whose files don't exist fails, and the scripts that read it don't load.
-    let broken = read(root, VEGA).replace("seattle-weather.csv", "seattle-weather-2013.csv");
-    (analysis.project_mut()).set_texts([(VEGA, broken.clone())]);
-    let (_, state) = loader.reload(VEGA, broken.clone()).await.unwrap();
-    analysis.apply(&state);
-    let status = |path: &str| {
-        (state.scripts.iter())
-            .find(|script| script.path == path)
-            .map(|script| script.status)
-    };
-    assert_eq!(status(VEGA), Some(Status::Failed));
-    assert_eq!(status(REGIONS), Some(Status::NotLoaded));
-    let error = (analysis.project().diagnostics(VEGA).into_iter())
-        .find(|error| error.message.contains("seattle-weather-2013.csv"))
-        .expect("the error of the file");
-    assert_eq!(
-        &broken[error.range],
-        "['vega_datasets/seattle-weather-2013.csv']"
-    );
-}
-
-#[tokio::test]
-async fn a_read_of_a_table_that_did_not_load_has_one_error() {
-    let directory = copy();
-    let root = directory.path();
-    let (loader, mut analysis, _) = live(root).await;
-    let broken = read(root, VEGA).replace("cars.json", "autos.json");
-    (analysis.project_mut()).set_texts([(VEGA, broken.clone())]);
-    let (_, state) = loader.reload(VEGA, broken).await.unwrap();
-    analysis.apply(&state);
-
-    // The loader's error and the analysis's error at the read are one.
-    let summaries = read(root, SUMMARIES);
-    let errors: Vec<String> = (analysis.project().diagnostics(SUMMARIES).into_iter())
-        .filter(|error| &summaries[error.range] == "vega_datasets.cars")
-        .map(|error| error.message)
-        .collect();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(
-        errors[0].starts_with("Table vega_datasets.cars is defined by the data script"),
-        "{errors:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_changed_data_file_loads_the_scripts_that_read_it() {
-    let directory = copy();
-    let root = directory.path();
-    let (loader, _, _) = live(root).await;
-    std::fs::write(
-        root.join("data/regions.csv"),
-        "Origin,region\nUSA,North America\nEurope,Europe\nJapan,Asia\n",
-    )
-    .unwrap();
-    // A file that no data script reads loads nothing.
-    let notes = ["data/notes.txt".to_string()];
-    assert!(loader.reload_files(&notes).await.is_none());
-
-    let regions = ["data/regions.csv".to_string()];
-    let (reload, state) = loader.reload_files(&regions).await.unwrap();
-    assert_eq!(reload.tables, [replaced("vega_datasets.regions")]);
-    assert_eq!(reload.charts, Vec::<String>::new());
-    let regions = (state.scripts.iter())
-        .find(|script| script.path == REGIONS)
-        .unwrap();
-    assert_eq!(regions.status, Status::Loaded);
-    // A chart runs against the new rows.
-    let chart = "FROM vega_datasets.regions |> AGGREGATE mark_text(text => region) AS chart";
-    assert!(loader.run_chart(ORIGINS, chart).await.is_ok());
+    assert_eq!(reload.charts, [ORIGINS]);
+    assert!(loader
+        .reload_files(&["data/other.csv".into()])
+        .await
+        .is_none());
 }
 
 #[tokio::test]
@@ -236,7 +112,7 @@ async fn the_cells_of_a_document_are_one_chart_script_of_the_project() {
     let directory = copy();
     let root = directory.path();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    let text = "# Report\n\n```{avenger-sql}\nFROM heavy_by_origin |> SELECT cars\n```\n";
+    let text = "# Report\n\n```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin |> SELECT cars\n```\n";
     std::fs::write(root.join("reports/overview.av.qmd"), text).unwrap();
     let (_, mut analysis, _) = live(root).await;
     let document = analysis.qmd("reports/overview.av.qmd").unwrap();
@@ -255,7 +131,7 @@ async fn the_cells_of_a_document_are_one_chart_script_of_the_project() {
 
     // A new text adds a cell, which reads a temporary table of the first, and starts with a
     // `DECLARE`.
-    let two = "# Report\n\n```{avenger-sql}\nCREATE TABLE t AS (FROM wet_days)\n```\n\n```{avenger-sql}\nDECLARE n INT64 DEFAULT 1;\nFROM t |> LIMIT n\n```\n";
+    let two = "# Report\n\n```{avenger-sql}\nIMPORT MODULE summaries.*; CREATE TABLE t AS (FROM wet_days)\n```\n\n```{avenger-sql}\nDECLARE n INT64 DEFAULT 1;\nFROM t |> LIMIT n\n```\n";
     let reached = analysis.set_document(path, Some(two.to_string()));
     let reached: Vec<&str> = reached.iter().map(String::as_str).collect();
     assert_eq!(reached, [path]);
@@ -269,7 +145,7 @@ async fn the_cells_of_a_document_are_one_chart_script_of_the_project() {
 
 #[tokio::test]
 async fn the_analysis_finds_the_files_of_a_column_list_of_strings() {
-    const EVENTS: &str = "data/events.av.sql";
+    const EVENTS: &str = "modules/logs.av.sql";
     const CHART: &str = "charts/kinds.av.sql";
     let directory = tempfile::tempdir().unwrap();
     let files = [
@@ -277,12 +153,15 @@ async fn the_analysis_finds_the_files_of_a_column_list_of_strings() {
         ("data/events/region=east/a.csv", "kind,n\nclick,1\n"),
         (
             EVENTS,
-            "CREATE EXTERNAL TABLE events (kind STRING, n INT64) \
+            "MODULE logs; CREATE PUBLIC EXTERNAL TABLE events (kind STRING, n INT64) \
              WITH PARTITION COLUMNS (region STRING) \
              OPTIONS (format = 'CSV', skip_leading_rows = 1, uris = ['events/'], \
              hive_partition_uri_prefix = 'events/');\n",
         ),
-        (CHART, "FROM events |> SELECT kind, region, n + 1 AS m\n"),
+        (
+            CHART,
+            "IMPORT MODULE logs.*; FROM events |> SELECT kind, region, n + 1 AS m\n",
+        ),
     ];
     for (path, text) in files {
         let path = directory.path().join(path);
@@ -290,12 +169,12 @@ async fn the_analysis_finds_the_files_of_a_column_list_of_strings() {
         std::fs::write(path, text).unwrap();
     }
     let (_, analysis, state) = live(directory.path()).await;
-    assert_eq!(state.scripts[0].status, Status::Loaded);
+    assert!(state.file_tables[0].1.is_ok());
 
     // The analysis keeps the table of the files under the key of the loader's read.
     let project = analysis.project();
-    let data = project.document(EVENTS).unwrap().data_analysis().unwrap();
-    let events = data.exported().next().unwrap();
+    let data = project.document(EVENTS).unwrap().module_analysis().unwrap();
+    let events = &data.relations[0].1;
     let schema = events.schema.as_ref().expect("the schema of the files");
     let names: Vec<&str> = (schema.fields().iter())
         .map(|field| field.name().as_str())

@@ -1,4 +1,5 @@
 -- The earthquakes on an equal-area projection, sized by magnitude and colored by depth.
+IMPORT MODULE geo;
 IMPORT MODULE avenger.tools.*;
 
 FROM geo.earthquakes

@@ -33,14 +33,6 @@ pub(crate) enum Shows {
     Query(usize),
     /// The table that a chart script's statement makes, by its path as the statement writes it.
     Table(String),
-    /// The table that a data script's statement makes, as the project's session holds it after
-    /// the script loads, by its path as the statement writes it.
-    Loaded(String),
-    /// The table that a data script's statement makes, as the statement leaves it, which the
-    /// project's session doesn't hold: a temporary table, or a table that a later statement of
-    /// the script makes again. Its statements through it build their tables again, apart from
-    /// the session.
-    Step(String),
 }
 
 /// The statement at a line: what it shows, its key, the line of its first token, from 1, the
@@ -74,7 +66,7 @@ impl Shows {
         match self {
             Shows::Value => "result".to_string(),
             Shows::Query(ordinal) => format!("query {ordinal}"),
-            Shows::Table(path) | Shows::Loaded(path) | Shows::Step(path) => {
+            Shows::Table(path) => {
                 format!("table {path}")
             }
         }
@@ -91,10 +83,9 @@ impl Statement {
     /// debugger from this text.
     pub(crate) fn text(&self, text: &str) -> String {
         match &self.shows {
-            Shows::Value | Shows::Step(_) => text.to_string(),
+            Shows::Value => text.to_string(),
             Shows::Query(_) => text[..self.end].to_string(),
             Shows::Table(path) => format!("{};\nFROM {path}\n", &text[..self.end]),
-            Shows::Loaded(path) => format!("FROM {path}\n"),
         }
     }
 }
@@ -122,7 +113,6 @@ fn token_range(node: &SyntaxNode) -> Option<(usize, usize)> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Script {
     Chart,
-    Data,
 }
 
 /// A top-level statement of a script, with the range of its tokens and the lines of its first
@@ -140,7 +130,6 @@ struct Located {
 fn statements(text: &str, script: Script) -> Vec<Located> {
     let parse = match script {
         Script::Chart => avenger_sql_syntax::parse(text),
-        Script::Data => avenger_sql_syntax::parse_data(text),
     };
     let Some(root) = ast::Script::cast(parse.syntax()) else {
         return Vec::new();
@@ -184,14 +173,6 @@ fn table(stmt: &ast::Stmt) -> Option<(String, String, bool)> {
     Some((written, name, temporary))
 }
 
-/// The tables of the data script `text` that a target can show, each statement that makes one by
-/// the table's path as the statement writes it and the statement's line, in order.
-pub(crate) fn data_tables(text: &str) -> Vec<(String, usize)> {
-    (statements(text, Script::Data).iter())
-        .filter_map(|located| Some((table(&located.stmt)?.0, located.first)))
-        .collect()
-}
-
 /// The statement of the script `text`, of the kind `script`, at its line `line`, from 1: the
 /// top-level statement whose first token and last token are on the line or around it, the first
 /// of two that start on it. The errors name lines of the file, which has `before` lines before
@@ -200,6 +181,15 @@ pub(crate) fn data_tables(text: &str) -> Vec<(String, usize)> {
 /// A data script's statement shows its table as the statement leaves it: as the project's session
 /// holds it, or for a temporary table or a table that a later statement makes again, as a step
 /// that builds it again.
+pub(crate) fn at_start(text: &str, start: usize) -> Result<Statement, String> {
+    let entries = statements(text, Script::Chart);
+    let at = entries
+        .iter()
+        .position(|entry| entry.start == start)
+        .ok_or_else(|| format!("No statement starts at byte {start}"))?;
+    describe(&entries, at, 0, Script::Chart)
+}
+
 pub(crate) fn at_line(
     text: &str,
     line: usize,
@@ -208,7 +198,14 @@ pub(crate) fn at_line(
 ) -> Result<Statement, String> {
     let place = |line: usize| line + before;
     let statements = statements(text, script);
-    let Some(index) = (statements.iter()).position(|at| at.first <= line && line <= at.last) else {
+    // When an import precedes a query on the same line, select the first
+    // statement with rows. Keep the original diagnostic on import-only lines.
+    let Some((index, _)) = statements
+        .iter()
+        .enumerate()
+        .filter(|(_, at)| at.first <= line && line <= at.last)
+        .min_by_key(|(_, at)| matches!(at.stmt, ast::Stmt::ImportStmt(_)))
+    else {
         let before = (statements.iter()).rev().find(|at| at.last < line);
         let after = (statements.iter()).find(|at| at.first > line);
         let around = match (before, after) {
@@ -297,25 +294,13 @@ fn describe(
             let ordinal = ordinal.expect("a query of the script") + 1;
             (Shows::Query(ordinal), Key::Query(ordinal))
         }
-        (stmt, script) => {
-            let (written, name, temporary) = table(stmt).ok_or_else(no_rows)?;
+        (stmt, _) => {
+            let (written, name, _) = table(stmt).ok_or_else(no_rows)?;
             let occurrence = (statements[..index].iter())
                 .filter(|earlier| table(&earlier.stmt).is_some_and(|(_, other, _)| other == name))
                 .count()
                 + 1;
-            let shows = match script {
-                Script::Chart => Shows::Table(written),
-                // The project's session holds a data script's final tables, and a step of the
-                // script builds its table again.
-                Script::Data => {
-                    let later = (statements[index + 1..].iter())
-                        .any(|later| table(&later.stmt).is_some_and(|(_, other, _)| other == name));
-                    match temporary || later {
-                        true => Shows::Step(written),
-                        false => Shows::Loaded(written),
-                    }
-                }
-            };
+            let shows = Shows::Table(written);
             (shows, Key::Table { name, occurrence })
         }
     };
@@ -374,19 +359,10 @@ pub(crate) struct Staged {
     pub(crate) last: usize,
     pub(crate) query: usize,
     /// The parentheses around the query in its statement, as `CREATE TABLE t AS (...)` has one.
-    pub(crate) parens: usize,
     pub(crate) operators: Vec<Operator>,
 }
 
 impl Staged {
-    /// The text of a data script that makes the statement's table from the rows that enter the
-    /// operator `operator` of its query: the script's text through the statement, with the query
-    /// cut before the operator's `|>` and its parentheses closed, so the statement makes its table
-    /// of those rows, as the loader's step builds it. The offsets before the cut stay.
-    pub(crate) fn data_stage_text(&self, text: &str, operator: &Operator) -> String {
-        format!("{}{};", &text[..operator.cut], ")".repeat(self.parens))
-    }
-
     /// The text of a chart script that runs the stage of the operator `operator` of the script
     /// `text`: the rows that enter the operator. It is the text through the statement, cut before
     /// the operator's `|>`. For a statement around its query, as `CREATE TABLE t AS (...)`,
@@ -412,8 +388,7 @@ impl Staged {
 /// The query of a statement whose operators are its stages: a query's own, or the query of a
 /// `CREATE TABLE` or a `CREATE VIEW`, inside its parentheses when the query is only a query in
 /// parentheses.
-fn staged_query(stmt: &ast::Stmt) -> Option<(ast::Query, usize)> {
-    let mut parens = 0;
+fn staged_query(stmt: &ast::Stmt) -> Option<ast::Query> {
     let mut query = match stmt {
         ast::Stmt::Query(query) => query.clone(),
         ast::Stmt::CreateTableStmt(create) => create.query()?,
@@ -426,10 +401,9 @@ fn staged_query(stmt: &ast::Stmt) -> Option<(ast::Query, usize)> {
                 break;
             };
             query = inner;
-            parens += 1;
         }
     }
-    Some((query, parens))
+    Some(query)
 }
 
 /// The top-level operators of `query`, in the script `text`.
@@ -492,11 +466,10 @@ pub(crate) fn staged(
             Some(Staged {
                 statement,
                 last: at.last,
-                query: query.as_ref().map_or(at.start, |(query, _)| {
+                query: query.as_ref().map_or(at.start, |query| {
                     token_range(query.syntax()).map_or(at.start, |(start, _)| start)
                 }),
-                parens: query.as_ref().map_or(0, |(_, parens)| *parens),
-                operators: query.map_or_else(Vec::new, |(query, _)| operators(text, &query)),
+                operators: query.map_or_else(Vec::new, |query| operators(text, &query)),
             })
         })
         .collect()

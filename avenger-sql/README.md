@@ -3,6 +3,7 @@
 GoogleSQL pipe queries that build avenger charts, planned onto DataFusion. The mark functions of avenger-chart are aggregate functions, so a query builds a chart of its rows, or one chart for each group with `GROUP BY`, in a `BinaryView` column whose field has the extension name `avenger.chart`:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> AGGREGATE count(*) AS n GROUP BY species
 |> AGGREGATE mark_bar(x => species, y => n) AS chart
@@ -12,29 +13,28 @@ FROM penguins
 
 ## The language
 
-[SPEC.md](SPEC.md) is a short guide to the language. [STYLE.md](STYLE.md) is the layout of scripts, which avenger-sql-syntax's formatter writes. A query is GoogleSQL's pipe syntax, the subset that avenger-sql-syntax parses, with a trailing comma allowed in every comma-separated list. It starts with `FROM`, and its pipe operators are `WHERE`, `SELECT`, `EXTEND`, `SET`, `DROP`, `RENAME`, `AS`, `AGGREGATE` with `GROUP BY`, `GROUPING SETS`, `ROLLUP` and `CUBE`, `ORDER BY`, `LIMIT`, `DISTINCT`, the joins, the set operations, `RECURSIVE UNION`, `IF`, `PIVOT`, `UNPIVOT`, `TABLESAMPLE`, `MATCH_RECOGNIZE`, `WITH` and `WITH RECURSIVE`, and `CALL`. A data script also takes `CREATE RECURSIVE VIEW`, and SPEC.md's "Recursive queries" gives the rules of a recursion. SPEC.md's "Choices of a pipeline" gives the rules of an `IF`, whose branches take the place of the node of avenger-datafusion-if when a scalar condition chooses one, and a `UNION ALL` of arms of a shared input when each row goes to a branch. Expressions include subqueries, `UNNEST`, named windows, and the `WINDOW` clause. A subquery in an item of a pipe `AGGREGATE` reads the rows of its group with `FROM GROUP ROWS`, and SPEC.md's "Rows of a group" gives its rules. The analysis plans such subqueries as a node of avenger-datafusion-group-rows beside the aggregate, joined to its rows by the keys of the groups. A standard `SELECT ... FROM` query isn't in the subset, and its error offers a rewrite to pipe syntax for a simple query. GoogleSQL's other syntax outside the subset, such as DDL and DML statements, gets an error that names it as unsupported.
+[SPEC.md](SPEC.md) is a short guide to the language. [STYLE.md](STYLE.md) is the layout of scripts, which avenger-sql-syntax's formatter writes. A query is GoogleSQL's pipe syntax, the subset that avenger-sql-syntax parses, with a trailing comma allowed in every comma-separated list. It starts with `FROM`, and its pipe operators are `WHERE`, `SELECT`, `EXTEND`, `SET`, `DROP`, `RENAME`, `AS`, `AGGREGATE` with `GROUP BY`, `GROUPING SETS`, `ROLLUP` and `CUBE`, `ORDER BY`, `LIMIT`, `DISTINCT`, the joins, the set operations, `RECURSIVE UNION`, `IF`, `PIVOT`, `UNPIVOT`, `TABLESAMPLE`, `MATCH_RECOGNIZE`, `WITH` and `WITH RECURSIVE`, and `CALL`.md's "Recursive queries" gives the rules of a recursion. SPEC.md's "Choices of a pipeline" gives the rules of an `IF`, whose branches take the place of the node of avenger-datafusion-if when a scalar condition chooses one, and a `UNION ALL` of arms of a shared input when each row goes to a branch. Expressions include subqueries, `UNNEST`, named windows, and the `WINDOW` clause. A subquery in an item of a pipe `AGGREGATE` reads the rows of its group with `FROM GROUP ROWS`, and SPEC.md's "Rows of a group" gives its rules. The analysis plans such subqueries as a node of avenger-datafusion-group-rows beside the aggregate, joined to its rows by the keys of the groups. A standard `SELECT ... FROM` query isn't in the subset, and its error offers a rewrite to pipe syntax for a simple query. GoogleSQL's other syntax outside the subset, such as DDL and DML statements, gets an error that names it as unsupported.
 
 A script is statements separated by `;`. `DECLARE` and `SET` give script variables, `CREATE TABLE` and `CREATE FUNCTION` define names for the statements after them, and `IMPORT MODULE` imports the public functions and constants of a module that the catalog holds. `sql` returns the rows of the last query, after the variables that it reads.
 
 The functions are those of the `library`: GoogleSQL's functions, avenger-chart's marks and compositions, and the transforms of avenger-datafusion-transforms, with avenger-chart's constructors, which only the arguments of a chart function call. Each function declares its forms, with GoogleSQL's types and coercion, and documents itself and its parameters. `library::reference` renders the reference of every function, which notes where a function differs from GoogleSQL. A parameter keeps its name when it is a reserved word of GoogleSQL, as `range` of `scale` does, because the parser reads a word that `=>` follows as an argument's name.
 
-## Data scripts
+## Shared tables
 
-A project's data scripts register its tables with GoogleSQL's `CREATE EXTERNAL TABLE`, `LOAD DATA`, `CREATE VIEW`, `CREATE TABLE ... AS`, and `CREATE SCHEMA`, as [SPEC.md](SPEC.md) describes. avenger-sql-syntax's `parse_data` reads a data script, and `analyze_data` analyzes it into a `data::DataAnalysis`: each definition, with its name, its kind, whether it is `TEMP`, its ranges, its description, its schema, and the plan of the query of a view or a table, the reads of tables that leave the script, and the errors. A read of a table that an earlier statement of the script defines plans a scan of a `data::ScriptTable`, a placeholder of its definition and its schema, which a loader replaces with the table that it registers. `analyze` analyzes a chart script's own tables of files, `CREATE EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`, with the same code, into `Analysis::definitions`, and a read of one plans a scan of its placeholder too. `catalog::references` leaves out the reads of a table that an earlier statement of the script defines, so a catalog loads only the tables that the script reads from outside it.
+Put shared definitions under the modules root and import them in each script. [Tables and views in modules](SPEC.md#tables-and-views-in-modules) describes public and private names, nested schemas and materialization. The examples here use a host module named `fixture`.
 
-`data::FILE_OPTIONS` is the table of the options of files, with each option's type, formats, meaning, and values, and `data::UNSUPPORTED_OPTIONS` the options of BigQuery that a data script rejects. The options of a statement give its `data::Files`: the format, the URIs, and how the files read. `data::uri_kind` tells what a URI names from its text alone: a path relative to the project's data root, one that goes above that root, an absolute path of Unix or Windows, a `file:` URL, or a URL of another scheme. Reading the schema of files is I/O, so a loader collects the files of a script with `data::file_reads` before the analysis, and the catalog gives the table of each with `Catalog::files`. `Catalog::has_schema` tells whether the catalog holds a schema, and `Catalog::definition` gives the place that defines a table and its description. `MemoryCatalog` holds tables of files, schemas, and definitions for tests.
+For a host provider use `ModuleMount::new`, or use `ModuleMount::from_schema` to expose a DataFusion schema. Pass the mounts to `sql_with_mounts` or `lift_with_mounts`. A project host uses `LoadedProject::load_with_mounts`. The SQL specifies what to import.
 
-The `project` module holds a project's data scripts together, without I/O. `project::Graph` reads, from the parses of the scripts, the names that each defines without `TEMP` and the names that it reads from the others, including the schema of each table in a schema that it defines, and gives the order that they run in: each after the scripts that it reads, and among those that are ready at once, by path. A path of a table of one name is in the default schema that the host gives, so `orders` and `public.orders` are one name when it is `public`. A name that two scripts define, and a cycle, which blocks its scripts and those downstream of it, are its errors, at the definitions and at the reads. `Graph::downstream` gives the scripts that a change of a script reloads, and `Graph::importers` the scripts that import a module, through their `IMPORT MODULE`s and the imports of those modules in turn, which a change of the module reloads. `project::ProjectCatalog` is the catalog of a project: over a base catalog of the host's tables, it holds the tables, views, and schemas that the scripts' analyses export, each with the place that defines it, the tables of the scripts' files, and the modules, and a lookup finds a script's name before the base's, even when the name has no table after an error.
+`data::FILE_OPTIONS` describes formats and options. `data::file_table` builds a provider from a file specification. The [project loader](../avenger-sql-project/README.md#loading) handles module caches and file changes.
 
-`data::file_table` builds the table of a `Files` over the object stores of a DataFusion session: a `ListingTable` of the format and options of the files, whose URIs are relative to a base URL that the caller gives, the URL of the project's root at a store that the caller registers, such as `memory://project/`. A URI with a `*` lists the directory before it, up to its last `/` or `\`, with a glob pattern of the names of its files in which `[` and `?` are literal, and a URI that ends with `/` or `\` lists its directory with the format's extension, and neither reads the files of a subdirectory. It reads the first character of the first JSON file that is not empty to tell an array from newline-delimited JSON, and the keys of a Hive layout from the paths under `hive_partition_uri_prefix`. When `WITH PARTITION COLUMNS` has no list, each key takes the type that all its values in the paths have, as BigQuery detects the types of keys: `INT64`, else `DATE`, else `TIMESTAMP`, else `STRING`. The scan of a Hive layout writes an equality of a key and a value as `IN` of the value, since DataFusion spells a prefix of the listing from such equalities, which misses a folder spelled otherwise, such as `month=01` for `month = 1`. It parses no file paths on wasm, where an absolute path is an error. A table without partition columns reads the files that its URIs matched when it was built, each by its URL. The scans of a Hive layout list the files under its prefix, and its listings replace those of the session's cache of listings, which DataFusion keeps by default, so a table built again after its files change lists them as they are. `data::lower` lowers an analyzed data script into a `SessionContext`, in the order of the text: the table of the files of an external table, a `MemTable` of the rows of a `LOAD DATA`, with the rows of an append of `LOAD DATA INTO` added in a new `MemTable`, a `ViewTable` of a view, a `MemTable` of the rows of a `CREATE TABLE ... AS`, and a `MemorySchemaProvider` of a schema. Each scan of a `data::ScriptTable` reads the table of the definition whose rows it sees, so a view over a `LOAD DATA` reads the rows in memory. It registers the definitions that the script exports, each table in place of the tables of the same name without regard to case, and returns them, each with the tables that it replaced, which a loader registers again when it removes the table, or the error of each definition that fails, and then registers nothing. A registration that fails leaves the session as it was. `data::ScriptTables` builds the tables of a chart script's own tables of files in the same way and registers none, and `Analysis::planned_statement` gives the plans of a query that read them in place of their placeholders. `sql` and `sql_with_modules` give an error at each of a chart's statements of files, since their URIs are relative to the root of a project, which runs such a chart.
-
-The cargo features `parquet`, `avro`, and `compression`, which none of the defaults turns on, turn on DataFusion's features of the same names. A data script that reads a format or a compression whose feature a build lacks has an error that names the feature. `parquet` and `compression` build for wasm, and `avro` does not, since DataFusion's Avro reader reads local files through `object_store`'s `GetResultPayload::File`, which `object_store` has only outside wasm.
+The cargo features `parquet`, `avro`, and `compression`, which none of the defaults turns on, turn on DataFusion's features of the same names. A module that reads a format or a compression whose feature a build lacks has an error that names the feature. `parquet` and `compression` build for wasm, and `avro` does not, since DataFusion's Avro reader reads local files through `object_store`'s `GetResultPayload::File`, which `object_store` has only outside wasm.
 
 ## Row pattern recognition
 
 `MATCH_RECOGNIZE` finds the runs of rows that match a pattern, as a pipe operator or after a source in `FROM`, with the syntax of [GoogleSQL's `MATCH_RECOGNIZE`](https://github.com/google/googlesql/blob/2026.11.1/docs/pipe-syntax.md#match_recognize_pipe_operator). A pattern variable's condition reads the row, and `PREV` and `NEXT` read its neighbors in the partition. A measure reads aggregates of the match's rows, such as `COUNT(*)`, or of one variable's rows, such as `MIN(dn.price)`:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM prices
 |> MATCH_RECOGNIZE(
     PARTITION BY symbol
@@ -112,6 +112,7 @@ Some strings of a chart function are in a language of their own: Typst markup, s
 A mark call in an item of a pipe `AGGREGATE` takes aggregates in its channels, and the analysis plans it as the staged query that a user could type for it:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> AGGREGATE mark_bar(x => species, y => avg(body_mass_g), color => sex) AS chart GROUP BY island
 ```
@@ -119,6 +120,7 @@ FROM penguins
 plans as
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> AGGREGATE avg(body_mass_g) AS `avg(body_mass_g)` GROUP BY island, species, sex
 |> AGGREGATE mark_bar(x => species, y => `avg(body_mass_g)`, color => sex) AS chart GROUP BY island
@@ -147,6 +149,7 @@ A constructor builds an option of a chart, and only an argument of a chart funct
 The widget functions of avenger-chart's `functions` feature are aggregates in `avenger.controls`: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox` build the chart of a widget. A widget of a selection writes a clause of the selection over a column, as a select tool (`avenger.tools.select`) of a mark does, and a widget of a variable sets the variable.
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE f SELECTION;
 IMPORT MODULE avenger.controls.*;
 
@@ -205,6 +208,7 @@ FROM one_row
 A mark with an `id` has a field of its name in three struct columns of the table, `keys`, `inverted`, and `domain`, and a facet with an `id` has one in the struct column `facet`:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> AGGREGATE mark_symbol(
      x => bill_length_mm, y => bill_depth_mm, id => 'dots', keys => ['species', 'island']
@@ -228,6 +232,7 @@ FROM avenger.events
 A chart follows the events of its own mark through a name with a declared type. The statement of the read stands above the statement of the mark, and the statement of the mark reads the variable or the table of the read:
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE picked STRING;
 SET picked = (
   FROM avenger.events
@@ -248,7 +253,7 @@ FROM penguins
 
 - The table has no row before the first event, so a query of it gives no row and a scalar subquery of it gives `NULL`. A `SET` gives the first state of its variable with `IFNULL` or with an aggregate that has a value over no row, such as `COUNT`.
 - The catalog's table at the path `avenger.events` is the log of the events, which a host gives: `register_events` makes a log and registers its table in a session, as a project of avenger-sql-project does when it loads, and `LoadedProject::events` gives that log. The live graph of a chart that `ChartQuery::chart_graph_of` builds reads the log, so a host that appends the events of a frame with `ChartGraph::push` runs the graph for the rows of the charts after them. Without a log, the analysis plans a read over an empty log of `avenger_chart::events::schema`, as it plans `one_row`. The log holds columns of text that no script reads, so the plan of a read is a projection of the columns above.
-- The schema `avenger` holds the built-in tables, so a `CREATE SCHEMA avenger` of a data script is an error.
+- `avenger.events` is the built-in event log for the project.
 - A query of the events can run incrementally, frame by frame of events. avenger-streaming's `split` finds the part of its plan that folds the new events into a kept state: an aggregate, an `ORDER BY ... LIMIT`, or a `MATCH_RECOGNIZE` over stages that read one event at a time. A plan without such a part, such as one with a window function or a join over the events, reads every event again for each frame. The analysis gives it a warning in `Analysis::warnings` for each reason that the split gives. The warning stands at the pipe operator of the reason, or at the read when the reason has no operator, and at the call when the operator is in the body of a component or of a function. Its message states the reason, its help tells what to write in its place, and its code is `DiagnosticCode::Events` with the name of the kind of the reason, such as `window`. A temporary table is part of the plans of the statements that read it, so the warning is of those statements.
 - A query that runs incrementally can still have a cost that grows, which `avenger_streaming::hazards` finds: an `ORDER BY ... LIMIT` over the matches that reads them all, a `MATCH_RECOGNIZE` that a pointer move can start or that no row closes, a front that reads a variable which a statement over the events or with a schedule sets, at another place than a lower bound of `seq` or of a timestamp, a lower bound of a front by a variable that each frame sets, a group for each event, and a rest that plans again at each frame. Each has a warning of the same form, with the name of the hazard as its code.
 - `Analysis::event_outcomes` gives an `EventRead` for each read of the events in the text: its place, its `EventOutcome` (`Fast`, `Grows`, or `Batch`), the `EventFront` over it when it has one, the variables that its front reads, those among them that it reads only as a lower bound, and the causes of an outcome other than `Fast`. A read in several plans has the worst outcome of them. `EventRead::line` writes the read on one line, as `fast: AGGREGATE front by type` or `batch: window at 2:4`.
@@ -348,6 +353,7 @@ FROM avenger.events
 A temporary table with `OPTIONS (every = ...)` holds its rows between the runs of its statement, which a host runs at the ticks of its period, as it runs a `SET` with a schedule. The query of the statement reads the rows that the table held when the tick began, so the table is a state that each run steps.
 
 ```sql
+IMPORT MODULE fixture.*;
 DECLARE gravity FLOAT64 DEFAULT 0.5;
 
 CREATE TABLE balls (id INT64, x FLOAT64, y FLOAT64, speed FLOAT64)
@@ -386,6 +392,7 @@ A click adds a ball at the pointer. Each frame moves every ball by its speed and
 The composition aggregates of avenger-chart's `functions` feature compose the charts of the rows of a group, so the data gives the structure, one chart for each row:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, color => species) AS chart
    GROUP BY island
@@ -400,6 +407,7 @@ FROM penguins
 The scalar functions `layer`, `hconcat`, and `vconcat` compose the charts of a row, the charts that a query writes as columns, so the query authors the structure:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM penguins
 |> AGGREGATE layer(
     mark_symbol(x => bill_length_mm, y => bill_depth_mm),
@@ -421,6 +429,7 @@ The aggregates of a layer and the concats take the `_agg` names, as GoogleSQL na
 `lump` keeps the heaviest categories of each partition of its `OVER` clause, or the categories that a condition keeps, and lumps the rest into an Other group:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM catches
 |> EXTEND lump(port, weight => sum(tons), keep => row_number() OVER ranked <= 3) OVER (
     PARTITION BY region
@@ -432,6 +441,7 @@ Its arguments read three scopes. The category reads each row. `weight`, `COUNT(*
 `impute` is a table function that adds the rows that each group lacks. A pipe `CALL` imputes the rows before it, and `FROM` the rows of a table or a query:
 
 ```sql
+IMPORT MODULE fixture.*;
 FROM sales
 |> AGGREGATE sum(units) AS units GROUP BY month, region
 |> CALL impute(month, [region], units, value => 0, flag => 'imputed');
