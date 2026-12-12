@@ -998,7 +998,7 @@ async fn uris_read_by_their_kind() {
         project.errors(text).await,
         [
             "'C:/x.csv' is not an absolute path of this machine",
-            r"'data\..\..\x.csv' goes above the root of the store of the project's files, memory://project/"
+            r"'data\..\..\x.csv' goes above the root of the store of the project's files, from memory://project/"
         ]
     );
 }
@@ -1026,7 +1026,7 @@ async fn parent_directories() {
     let project = Project::new(&[]).await;
     assert_eq!(
         project.errors(text).await,
-        ["'./../shared/sales.csv' goes above the root of the store of the project's files, memory://project/"]
+        ["'./../shared/sales.csv' goes above the root of the store of the project's files, from memory://project/"]
     );
 }
 

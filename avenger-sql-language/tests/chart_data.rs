@@ -13,11 +13,7 @@ use common::{at, find};
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 
 /// The paths of the project of the tests.
-const PATHS: &[&str] = &[
-    "data/files/sales.csv",
-    "data/files/cars.json",
-    "charts/a.av.sql",
-];
+const PATHS: &[&str] = &["sales.csv", "cars.json", "archive/2025.csv"];
 
 /// The document of the chart script `text`, in the project of [`PATHS`], whose catalog gives the
 /// columns `region` and `amount` for the files of each of its statements of files.
@@ -55,8 +51,8 @@ fn labels(completions: &Completions, kind: CompletionKind) -> Vec<&str> {
 }
 
 const CHART: &str = "CREATE TEMP EXTERNAL TABLE sales
-OPTIONS (format = 'CSV', uris = ['data/files/sales.csv'], description = 'The sales');
-LOAD DATA OVERWRITE TEMP TABLE cars FROM FILES (format = 'JSON', uris = ['data/files/cars.json']);
+OPTIONS (format = 'CSV', uris = ['sales.csv'], description = 'The sales');
+LOAD DATA OVERWRITE TEMP TABLE cars FROM FILES (format = 'JSON', uris = ['cars.json']);
 FROM sales JOIN cars USING (region)
 |> AGGREGATE mark_bar(x => region, y => SUM(sales.amount)) AS chart";
 
@@ -69,8 +65,7 @@ fn a_chart_with_its_own_tables_of_files_has_no_errors() {
         document.diagnostics()
     );
     // A statement without TEMP has the error of the syntax alone.
-    let text =
-        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv'])";
+    let text = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv'])";
     let diagnostics = chart(text).diagnostics();
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert!(
@@ -156,16 +151,15 @@ fn a_chart_completes_its_statements_of_files_and_their_options() {
     let formats = complete("LOAD DATA INTO TEMP TABLE t FROM FILES (format = $0");
     let values = labels(&formats, CompletionKind::EnumValue);
     assert!(values.contains(&"'CSV'"), "{values:?}");
-    let uris =
-        complete("CREATE TEMP EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['data/files/$0'])");
+    let uris = complete("CREATE TEMP EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['$0'])");
     // The files of the format first, and then the others, which a URI of one file reads too.
     assert_eq!(
         labels(&uris, CompletionKind::File),
-        ["data/files/sales.csv", "data/files/cars.json"]
+        ["sales.csv", "cars.json"]
     );
     // A query after them completes the chart's own tables.
     let tables = complete(
-        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);
+        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
 FROM $0",
     );
     assert!(labels(&tables, CompletionKind::Table).contains(&"sales"));

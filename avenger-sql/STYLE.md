@@ -20,11 +20,11 @@ This is the layout of avenger-sql scripts, which nests by a unit of 4 spaces. av
 
   ```sql
   CREATE EXTERNAL TABLE vega_datasets.cars
-  OPTIONS (format = 'JSON', uris = ['data/files/vega_datasets/cars.json']);
+  OPTIONS (format = 'JSON', uris = ['vega_datasets/cars.json']);
 
   LOAD DATA INTO TEMP TABLE staging.rates (day DATE, rate FLOAT64)
   OPTIONS (description = 'daily rates')
-  FROM FILES (format = 'CSV', uris = ['data/files/rates.csv'], skip_leading_rows = 1)
+  FROM FILES (format = 'CSV', uris = ['rates.csv'], skip_leading_rows = 1)
   WITH PARTITION COLUMNS (region STRING);
 
   CREATE VIEW finance.recent OPTIONS (description = 'the orders of the last week') AS (

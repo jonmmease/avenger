@@ -35,6 +35,23 @@ pub(crate) async fn load_files(
     Ok((analysis, loader, state))
 }
 
+/// Supply the file schemas and read errors for a script or the joined cells of a document.
+/// This does not execute the chart queries.
+pub(crate) async fn read_chart_files(
+    analysis: &mut Analysis,
+    loader: &Loader,
+    path: &str,
+) -> Result<(), String> {
+    if let Some(text) = analysis.chart_input(path) {
+        let state = loader
+            .read_chart_files(path, text)
+            .await
+            .map_err(|e| format!("{path}: {e}"))?;
+        analysis.apply(&state);
+    }
+    Ok(())
+}
+
 /// Opens the project of `path`, a file or a directory in it, or of the current directory
 /// without one, and loads it.
 pub(crate) async fn open(path: Option<&Path>) -> Result<Opened, String> {
@@ -44,8 +61,9 @@ pub(crate) async fn open(path: Option<&Path>) -> Result<Opened, String> {
     };
     let canonical =
         std::fs::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let root = find_root(&canonical)
-        .ok_or_else(|| format!("{}: not in an avenger project", path.display()))?;
+    let root = find_root(&canonical).ok_or_else(|| {
+        avenger_sql_project::ProjectError::NotInProject(canonical.clone()).to_string()
+    })?;
     let files =
         (ProjectFiles::find(&root).await).map_err(|e| format!("{}: {e}", root.display()))?;
     let (analysis, loader, state) = load_files(&files)
@@ -131,7 +149,7 @@ impl Opened {
 }
 
 /// The chart scripts of `files` and the cells with values of the documents of `analysis`, as
-/// `doc.qmd#NUMBER`.
+/// `doc.av.qmd#NUMBER`.
 pub(crate) fn targets(files: &ProjectFiles, analysis: &Analysis) -> Vec<String> {
     let mut targets: Vec<String> = files.chart_scripts().to_vec();
     for (document, qmd) in analysis.documents() {

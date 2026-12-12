@@ -9,7 +9,7 @@ A box selects the flights in the pixels that it covers. When the pointer rests o
 ## Files
 
 - `avenger.toml`: the project's manifest.
-- `data/flights.av.sql`: the table `flights`, from the Parquet file of `data/files/flights/`. Git LFS stores that file, so run `git lfs pull` when it is a pointer file.
+- `data/flights.av.sql`: the table `flights`, from the Parquet file of `data/flights/`. Git LFS stores that file, so run `git lfs pull` when it is a pointer file.
 - `charts/flights.av.sql`: the three histograms as a chart script.
 - `reports/flights.av.qmd`: the three histograms as a document.
 - `styles/main.css`: the project's stylesheet, which imports the base stylesheet.

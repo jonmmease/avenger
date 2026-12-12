@@ -2,7 +2,7 @@
 CREATE SCHEMA vega_datasets OPTIONS (description = 'The datasets of the Vega examples');
 
 CREATE EXTERNAL TABLE vega_datasets.cars
-OPTIONS (format = 'JSON', uris = ['data/files/vega_datasets/cars.json']);
+OPTIONS (format = 'JSON', uris = ['vega_datasets/cars.json']);
 
 LOAD DATA OVERWRITE vega_datasets.seattle_weather
-FROM FILES (format = 'CSV', uris = ['data/files/vega_datasets/seattle-weather.csv']);
+FROM FILES (format = 'CSV', uris = ['vega_datasets/seattle-weather.csv']);

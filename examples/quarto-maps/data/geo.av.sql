@@ -4,7 +4,7 @@ CREATE SCHEMA geo
 OPTIONS (description = 'The data of the maps');
 
 CREATE EXTERNAL TABLE geo.earthquakes
-OPTIONS (format = 'ARROW', uris = ['data/files/geo/earthquakes.arrows']);
+OPTIONS (format = 'ARROW', uris = ['geo/earthquakes.arrows']);
 
 CREATE EXTERNAL TABLE geo.countries
-OPTIONS (format = 'ARROW', uris = ['data/files/geo/countries.arrows']);
+OPTIONS (format = 'ARROW', uris = ['geo/countries.arrows']);

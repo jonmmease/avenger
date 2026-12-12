@@ -22,9 +22,11 @@ mod debug;
 mod docs;
 mod files;
 mod fmt;
+mod images;
 pub mod lsp;
 mod project;
 mod quarto2_engine;
+mod quarto2_images;
 mod quarto2_init;
 mod quarto2_runtime;
 mod query;
@@ -59,7 +61,7 @@ enum Command {
     /// Report the errors and warnings of files: of the given files and directories, or of the
     /// project of the current directory.
     Check {
-        /// Files or directories, in a project or not. Without one, the current directory.
+        /// Files or directories in one or more Avenger projects. Without one, the current directory.
         paths: Vec<PathBuf>,
         /// Also run each chart script's query, which finds the errors that appear only when it
         /// runs.
@@ -76,7 +78,7 @@ enum Command {
     /// Format scripts, modules, and the cells of Quarto documents in place: of the given files
     /// and directories, or of the project of the current directory.
     Fmt {
-        /// Files or directories, in a project or not. Without one, the current directory.
+        /// Files or directories in one or more Avenger projects. Without one, the current directory.
         paths: Vec<PathBuf>,
         /// Change no file, and list the files that formatting would change.
         #[arg(long)]
@@ -176,8 +178,8 @@ enum Command {
         /// The query, avenger-sql. Without it, `-f`.
         #[arg(required_unless_present = "file", conflicts_with = "file")]
         sql: Option<String>,
-        /// A file of the query: a chart script, a cell as `report.qmd#NUMBER` or
-        /// `report.qmd#LABEL`, a statement at a line as `FILE:LINE`, or another file of a project.
+        /// A file of the query: a chart script, a cell as `report.av.qmd#NUMBER` or
+        /// `report.av.qmd#LABEL`, a statement at a line as `FILE:LINE`.
         #[arg(short, long)]
         file: Option<String>,
         /// A directory of the project of the query. Without it, the current directory.
@@ -208,7 +210,7 @@ enum Command {
     /// Open a window on the result of a chart script, or of a cell of a Quarto document, which
     /// stays current as the project's files change.
     View {
-        /// A chart script, a cell as `report.qmd#NUMBER` or `report.qmd#LABEL`, or the statement
+        /// A chart script, a cell as `report.av.qmd#NUMBER` or `report.av.qmd#LABEL`, or the statement
         /// at a line of either as `FILE:LINE`.
         target: String,
         /// The color scheme that the window starts in: light or dark. Without it, the system's.
@@ -227,7 +229,8 @@ enum Command {
     /// standard input, one response on standard output, both JSON.
     #[command(hide = true)]
     Quarto2Engine,
-    /// Set up a project for Quarto 2: install the avenger engine extension of this avenger with
+    /// Set up a project for Quarto 2. Create an empty avenger.toml if no project owns the
+    /// destination. Install the avenger engine extension with
     /// `q2 add`, write `_quarto.yml` when the project has none, and add `/.quarto/` to
     /// `.gitignore`. Run it again after upgrading avenger, to move the extension with it.
     #[command(name = "quarto2-init")]
@@ -248,7 +251,7 @@ enum Command {
     /// by the extension of `-o`, as `avenger view` draws it. A result of several charts renders as
     /// a table.
     Render {
-        /// A chart script, a cell as `report.qmd#NUMBER` or `report.qmd#LABEL`, or the statement
+        /// A chart script, a cell as `report.av.qmd#NUMBER` or `report.av.qmd#LABEL`, or the statement
         /// at a line of either as `FILE:LINE`. With `--all`, a directory of the project, or none
         /// for the current directory.
         target: Option<String>,

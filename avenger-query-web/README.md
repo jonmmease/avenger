@@ -4,6 +4,8 @@ A WebAssembly library that runs a document's queries in a page, so its avenger c
 
 The library holds avenger-chart-web's library, whose exports its module holds too, the chart graph that runs the file, and DataFusion's optimizer, planner, and execution, without SQL or readers of files. A run in a page binds the selections' states and the values of the variables, optimizes, plans, and keeps results as a native run of a query graph does. A call of a mark or a widget that reads a variable travels as the declaration of its function, which the page binds after the run bound the variable, as the session of the script does.
 
+The re-exported `ChartView.create` accepts `imageBaseUrl`. Give it a directory URL for the image paths that the graph can produce. Serve all the files a selection or widget can reveal. Each view keeps its own base when the graph supplies new chart bytes. See [image paths](../avenger-chart-web/README.md#image-paths).
+
 ## The library
 
 ```js

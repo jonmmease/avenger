@@ -93,12 +93,12 @@ fn a_table_name_is_an_identifier_that_no_table_has() {
 fn the_statement_is_in_the_style_of_the_formatter() {
     // On one line when it fits, and otherwise with `OPTIONS` on a line of its own.
     let file = DataFile::of("sales.csv").unwrap();
-    let statement = add::statement("sales", &file, "data/files/sales.csv", Role::Data);
+    let statement = add::statement("sales", &file, "sales.csv", Role::Data);
     assert_eq!(
         statement,
-        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);"
+        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);"
     );
-    let uri = "data/files/vega_datasets/seattle-weather-observations.csv";
+    let uri = "vega_datasets/seattle-weather-observations.csv";
     let statement = add::statement("seattle_weather_observations", &file, uri, Role::Data);
     assert_eq!(
         statement,
@@ -113,7 +113,7 @@ fn the_statement_is_in_the_style_of_the_formatter() {
     // A compressed file has its compression, a JSON file the name of its format, and a quote or
     // a backslash of a URI is escaped.
     let file = DataFile::of("log.json.gz").unwrap();
-    let statement = add::statement("log", &file, "data/files/it's\\log.json.gz", Role::Data);
+    let statement = add::statement("log", &file, "it's\\log.json.gz", Role::Data);
     assert!(
         avenger_sql_syntax::parse_data(&statement).ok(),
         "{statement}"
@@ -123,17 +123,14 @@ fn the_statement_is_in_the_style_of_the_formatter() {
         "{statement}"
     );
     assert!(statement.contains("compression = 'GZIP'"), "{statement}");
-    assert!(
-        statement.contains(r"'data/files/it\'s\\log.json.gz'"),
-        "{statement}"
-    );
+    assert!(statement.contains(r"'it\'s\\log.json.gz'"), "{statement}");
 
     // A chart's table of files is its own, so TEMP.
     let file = DataFile::of("sales.csv").unwrap();
-    let statement = add::statement("sales", &file, "data/files/sales.csv", Role::Script);
+    let statement = add::statement("sales", &file, "sales.csv", Role::Script);
     assert_eq!(
         statement,
-        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);"
+        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);"
     );
     assert!(avenger_sql_syntax::parse(&statement).ok());
 }
@@ -237,37 +234,40 @@ async fn an_add_copies_files_and_writes_their_statements() {
     let outside = tempfile::tempdir().unwrap();
     let sales = outside.path().join("Sales.csv");
     std::fs::write(&sales, SALES).unwrap();
-    let under = root.join("data/files/extra/heavy-by-origin.csv");
+    let under = root.join("data/extra/heavy-by-origin.csv");
     std::fs::create_dir_all(under.parent().unwrap()).unwrap();
     std::fs::write(&under, SALES).unwrap();
+    let beside = root.join("charts/rates.csv");
+    std::fs::write(&beside, SALES).unwrap();
     let notes = outside.path().join("notes.txt");
     std::fs::write(&notes, "").unwrap();
 
-    // A file outside the root is copied into data/files, and a file under it keeps its place.
-    // The statements go into the first data script, and a name that the project has takes a
-    // number.
-    let added = add_files(&root, None, &[sales.clone(), under, notes])
+    // A file outside the data root, in the project or not, is copied into the data root, and a
+    // file under it keeps its place. The URI of each is its path under the data root. The
+    // statements go into the first data script, and a name that the project has takes a number.
+    let added = add_files(&root, None, &[sales.clone(), under, beside, notes])
         .await
         .unwrap();
     assert_eq!(added.script, REGIONS);
     assert!(!added.new);
-    assert_eq!(added.tables, ["sales", "heavy_by_origin_2"]);
-    assert_eq!(added.copied, ["data/files/Sales.csv"]);
+    assert_eq!(added.tables, ["sales", "heavy_by_origin_2", "rates"]);
+    assert_eq!(added.copied, ["data/Sales.csv", "data/rates.csv"]);
     assert_eq!(added.errors.len(), 1);
     assert!(added.errors[0].starts_with("notes.txt has no format"));
     assert_eq!(
-        std::fs::read_to_string(root.join("data/files/Sales.csv")).unwrap(),
+        std::fs::read_to_string(root.join("data/Sales.csv")).unwrap(),
         SALES
     );
     let csv = DataFile::of("x.csv").unwrap();
     let statements = [
-        add::statement("sales", &csv, "data/files/Sales.csv", Role::Data),
+        add::statement("sales", &csv, "Sales.csv", Role::Data),
         add::statement(
             "heavy_by_origin_2",
             &csv,
-            "data/files/extra/heavy-by-origin.csv",
+            "extra/heavy-by-origin.csv",
             Role::Data,
         ),
+        add::statement("rates", &csv, "rates.csv", Role::Data),
     ];
     let original = std::fs::read_to_string(root.join(REGIONS)).unwrap();
     assert_eq!(added.text, add::append(&original, &statements));
@@ -278,7 +278,7 @@ async fn an_add_copies_files_and_writes_their_statements() {
         .await
         .unwrap();
     assert_eq!(added.script, "charts/origins.av.sql");
-    assert_eq!(added.copied, ["data/files/Sales-2.csv"]);
+    assert_eq!(added.copied, ["data/Sales-2.csv"]);
     assert_eq!(added.tables, ["sales"]);
     assert!(
         added.text.contains("CREATE TEMP EXTERNAL TABLE sales"),
@@ -307,7 +307,7 @@ async fn a_project_without_data_scripts_gets_one_for_added_files() {
     assert!(added.new);
     assert_eq!(
         added.text,
-        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);\n"
+        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n"
     );
     // No file to add is an error.
     let error = add_files(&root, None, &[outside.path().join("notes.txt")])

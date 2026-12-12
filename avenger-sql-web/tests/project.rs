@@ -41,12 +41,15 @@ fn files() -> Vec<(String, Vec<u8>)> {
         ("avenger.toml", b"[project]\nname = \"sales\"\n".to_vec()),
         (
             "data/sources.av.sql",
-            b"CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);\n\
-              CREATE EXTERNAL TABLE more OPTIONS (format = 'PARQUET', uris = ['data/files/more.parquet']);\n"
+            b"CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
+              CREATE EXTERNAL TABLE more OPTIONS (format = 'PARQUET', uris = ['more.parquet']);\n"
                 .to_vec(),
         ),
-        ("data/files/sales.csv", b"region,revenue\neast,10\nwest,20\neast,5\n".to_vec()),
-        ("data/files/more.parquet", parquet()),
+        (
+            "data/sales.csv",
+            b"region,revenue\neast,10\nwest,20\neast,5\n".to_vec(),
+        ),
+        ("data/more.parquet", parquet()),
         (CHART, BARS.as_bytes().to_vec()),
     ]
     .into_iter()
@@ -55,6 +58,45 @@ fn files() -> Vec<(String, Vec<u8>)> {
 }
 
 async fn a_project_builds_its_charts_and_answers_an_editor() {
+    let chart = ("root.av.sql".to_string(), b"SELECT 1".to_vec());
+    assert!(SqlProject::open("store", vec![chart.clone()])
+        .await
+        .is_err());
+    let empty = SqlProject::open("store", vec![("avenger.toml".into(), vec![]), chart])
+        .await
+        .unwrap();
+    assert_eq!(empty.chart_scripts(), ["root.av.sql"]);
+
+    // The editor checks chart-local files without requiring a chart run.
+    let script = "CREATE TEMP EXTERNAL TABLE local_sales OPTIONS (format = 'CSV', uris = ['a.csv']);\nFROM local_sales |> SELECT amount";
+    let local = SqlProject::open(
+        "local",
+        vec![
+            ("avenger.toml".into(), vec![]),
+            ("data/a.csv".into(), b"price\n3\n".to_vec()),
+            (CHART.into(), script.as_bytes().to_vec()),
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(local
+        .diagnostics(CHART)
+        .iter()
+        .any(|d| d.message.contains("amount")));
+    local
+        .set_text(CHART, script.replace("a.csv", "missing.csv"))
+        .await
+        .unwrap();
+    assert!(local
+        .diagnostics(CHART)
+        .iter()
+        .any(|d| d.message.contains("missing.csv")));
+    local
+        .set_text(CHART, script.replace("amount", "price"))
+        .await
+        .unwrap();
+    assert!(local.diagnostics(CHART).is_empty());
+
     let project = SqlProject::open("sales", files()).await.unwrap();
     assert_eq!(project.chart_scripts(), [CHART]);
     assert!(project.diagnostics(CHART).is_empty());
@@ -68,8 +110,7 @@ async fn a_project_builds_its_charts_and_answers_an_editor() {
     assert_ne!(other, first);
 
     // A data script that changes loads again, and the chart reads its new table.
-    let sources =
-        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);\n\
+    let sources = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
                    CREATE VIEW more AS (FROM sales |> WHERE region = 'east');\n";
     project
         .set_text("data/sources.av.sql", sources.into())

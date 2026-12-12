@@ -1,6 +1,11 @@
 //! The files of a project by their roles.
 
-use avenger_sql::catalog::same_path;
+use avenger_sql::{
+    catalog::same_path,
+    data::{resolve_uri, uri_kind, UriKind},
+};
+use bytes::Bytes;
+use url::Url;
 
 use crate::{
     manifest::{Manifest, ManifestError, Role, RoleConflict, MANIFEST},
@@ -14,6 +19,7 @@ pub struct ProjectFiles {
     manifest: Manifest,
     source: FileSource,
     files: Vec<String>,
+    nested: Vec<String>,
     data_scripts: Vec<String>,
     chart_scripts: Vec<String>,
     modules: Vec<ModuleFile>,
@@ -22,11 +28,11 @@ pub struct ProjectFiles {
     skipped: Vec<Skipped>,
 }
 
-/// A module of a project: a `.av.sqlm` file under the modules root.
+/// A module of a project: a `.av.sql` file under the modules root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleFile {
     pub path: String,
-    /// The module path that `IMPORT MODULE` names: `a/b.av.sqlm` under the root is `["a", "b"]`.
+    /// The module path that `IMPORT MODULE` names: `a/b.av.sql` under the root is `["a", "b"]`.
     pub names: Vec<String>,
 }
 
@@ -34,7 +40,7 @@ pub struct ModuleFile {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ModuleConflict {
     /// Two modules of one module path: a module path ignores case, as `IMPORT MODULE` does, so
-    /// `Geo.av.sqlm` and `geo.av.sqlm` are the same module.
+    /// `Geo.av.sql` and `geo.av.sql` are the same module.
     #[error("the modules '{path}' and '{other}' have the same module path, which ignores case")]
     SamePath {
         path: String,
@@ -62,7 +68,7 @@ pub enum ProjectError {
     Manifest(#[from] ManifestError),
     #[error(transparent)]
     Source(#[from] SourceError),
-    /// The files that the patterns of two roles match, in the order of their paths.
+    /// The files that have two roles, in the order of their paths.
     #[error("{}", (.0.iter()).map(ToString::to_string).collect::<Vec<_>>().join("\n"))]
     Roles(Vec<RoleConflict>),
     /// The modules whose module paths are those of earlier modules or of the standard library,
@@ -81,7 +87,7 @@ pub enum ProjectError {
 impl ProjectFiles {
     /// The files of `listing` of the project of `manifest` and `source`, paths relative to its
     /// root, by the roles that the manifest gives them. The error is [`ProjectError::Roles`],
-    /// the files that two roles match, or [`ProjectError::Modules`], the modules of one module
+    /// the files that have two roles, or [`ProjectError::Modules`], the modules of one module
     /// path or of the standard library's paths.
     pub fn new(
         manifest: Manifest,
@@ -91,6 +97,7 @@ impl ProjectFiles {
         let Listing {
             paths: mut files,
             skipped,
+            nested,
         } = listing;
         files.sort();
         files.dedup();
@@ -104,6 +111,7 @@ impl ProjectFiles {
             stylesheets: Vec::new(),
             documents: Vec::new(),
             skipped,
+            nested,
         };
         let mut conflicts = Vec::new();
         for path in &files {
@@ -152,7 +160,7 @@ impl ProjectFiles {
             Err(SourceError::NotFound(_)) => return Err(ProjectError::NoManifest),
             text => text?,
         };
-        let manifest = Manifest::parse(&text)?;
+        let manifest = Manifest::parse_with_name(&text, source.default_name())?;
         let files = source.list("").await?;
         ProjectFiles::new(manifest, source, files)
     }
@@ -166,12 +174,68 @@ impl ProjectFiles {
         ProjectFiles::open(FileSource::directory(root)?).await
     }
 
+    /// Whether the project-relative path belongs to a child project, including
+    /// the directory itself. A manifest change refreshes this listing.
+    pub fn in_nested_project(&self, path: &str) -> bool {
+        self.nested
+            .iter()
+            .any(|root| path == root || crate::path::strip_root(root, path).is_some())
+    }
+
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
 
     pub fn source(&self) -> &FileSource {
         &self.source
+    }
+
+    /// The URL of the data root, which ends with `/`, against which
+    /// `avenger_sql::data::file_table` resolves the URIs of the project's files, in a data
+    /// script, a chart script, a cell of a document, and a module.
+    pub fn data_url(&self) -> Url {
+        let mut url = self.source.base().clone();
+        if let Ok(mut segments) = url.path_segments_mut() {
+            let root = self.manifest.data.root.split('/');
+            segments
+                .pop_if_empty()
+                .extend(root.filter(|name| !name.is_empty()))
+                .push("");
+        }
+        url
+    }
+
+    /// Resolve a single local resource in this project's store. This also
+    /// lets a watcher track a file before it exists.
+    pub fn data_file_url(&self, path: &str) -> Result<Url, SourceError> {
+        if matches!(uri_kind(path), UriKind::Url) {
+            return Err(SourceError::Uri(format!(
+                "'{path}' is a URL, where the path of a file from the data root is due"
+            )));
+        }
+        let url = resolve_uri(&self.data_url(), path).map_err(SourceError::Uri)?;
+        self.source.check_store(&url)?;
+        Ok(url)
+    }
+
+    /// The bytes of the file that `path` names from the data root, as a mark names its image:
+    /// a path relative to the data root, in which `..` names the parent directory, or an
+    /// absolute path of this machine, as `avenger_sql::data::resolve_uri` reads them. A path
+    /// that leaves the data root is the file source's to read, as a URI of a table of files is:
+    /// a project on disk reads the file, and a project of embedded files reads a file of its
+    /// store. A file URL follows the same rules. Other URL schemes are errors.
+    pub async fn read_data(&self, path: &str) -> Result<Bytes, SourceError> {
+        let url = self.data_file_url(path)?;
+        self.source.read_url(&url).await
+    }
+
+    /// The paths of the files under the data root, relative to it, which an editor offers in a
+    /// URI.
+    pub fn data_paths(&self) -> Vec<String> {
+        (self.files.iter())
+            .filter_map(|path| self.manifest.data.under_root(path))
+            .map(str::to_string)
+            .collect()
     }
 
     /// Every file of the project, with a role or without one, such as the manifest and the
@@ -202,7 +266,7 @@ impl ProjectFiles {
         &self.stylesheets
     }
 
-    /// The Quarto documents, `.qmd` files that are not data, whose cells are chart scripts.
+    /// The Quarto documents, `.av.qmd` files that are not data, whose cells are chart scripts.
     pub fn documents(&self) -> &[String] {
         &self.documents
     }

@@ -201,7 +201,7 @@ fn file_reads_hold_the_files_of_external_tables_and_loads() {
     let text = "CREATE EXTERNAL TABLE sales
 OPTIONS (
   format = 'csv',
-  uris = ['data/files/sales/*.csv', 'data/files/extra.csv'],
+  uris = ['sales/*.csv', 'extra.csv'],
   field_delimiter = ';',
   quote = \"'\",
   null_marker = '',
@@ -210,9 +210,9 @@ OPTIONS (
 );
 LOAD DATA INTO events (id INT64 NOT NULL, kind STRING)
 OPTIONS (description = 'The events')
-FROM FILES (format = 'CSV', uris = ['data/files/events.csv'], skip_leading_rows = 1);
+FROM FILES (format = 'CSV', uris = ['events.csv'], skip_leading_rows = 1);
 LOAD DATA OVERWRITE trips
-FROM FILES (format = 'ARROW', uris = ['data/files/trips/'], hive_partition_uri_prefix = 'data/files/trips/')
+FROM FILES (format = 'ARROW', uris = ['trips/'], hive_partition_uri_prefix = 'trips/')
 WITH PARTITION COLUMNS (year INT64);
 LOAD DATA OVERWRITE broken FROM FILES (format = 'CSV')";
     let found = reads(text);
@@ -221,11 +221,8 @@ LOAD DATA OVERWRITE broken FROM FILES (format = 'CSV')";
 
     let sales = &found[0];
     assert_eq!(sales.files.format, Format::Csv);
-    assert_eq!(
-        sales.files.uris,
-        ["data/files/sales/*.csv", "data/files/extra.csv"]
-    );
-    assert!(&text[sales.uris].starts_with("['data/files/sales/*.csv'"));
+    assert_eq!(sales.files.uris, ["sales/*.csv", "extra.csv"]);
+    assert!(&text[sales.uris].starts_with("['sales/*.csv'"));
     assert!(text[sales.range].starts_with("CREATE EXTERNAL TABLE sales"));
     let csv = sales.files.csv.as_ref().unwrap();
     assert!(csv.header);
@@ -250,7 +247,7 @@ LOAD DATA OVERWRITE broken FROM FILES (format = 'CSV')";
     assert_eq!(trips.files.csv, None);
     assert_eq!(
         trips.files.hive_partition_uri_prefix.as_deref(),
-        Some("data/files/trips/")
+        Some("trips/")
     );
     let Some(Partitions::Columns(keys)) = &trips.files.partitions else {
         panic!("{:?}", trips.files.partitions);
@@ -261,7 +258,7 @@ LOAD DATA OVERWRITE broken FROM FILES (format = 'CSV')";
 #[test]
 fn definitions_record_names_kinds_schemas_and_descriptions() {
     let text = "CREATE EXTERNAL TABLE sales
-OPTIONS (format = 'CSV', uris = ['data/files/sales.csv'], description = 'Monthly sales');
+OPTIONS (format = 'CSV', uris = ['sales.csv'], description = 'Monthly sales');
 CREATE VIEW totals OPTIONS (description = 'Totals by region') AS (
   FROM sales |> AGGREGATE sum(amount) AS total GROUP BY region
 );
@@ -277,7 +274,7 @@ CREATE SCHEMA finance OPTIONS (description = 'The books')";
     let DefinitionKind::ExternalTable { files: Some(files) } = &external.kind else {
         panic!("{:?}", external.kind);
     };
-    assert_eq!(files.uris, ["data/files/sales.csv"]);
+    assert_eq!(files.uris, ["sales.csv"]);
     assert_eq!(external.schema, Some(sales()));
     assert_eq!(external.description.as_deref(), Some("Monthly sales"));
     assert_eq!(&text[external.name_range], "sales");
@@ -727,7 +724,7 @@ fn options_are_checked_against_the_table_of_options() {
         (
             "CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV')",
             "OPTIONS (format = 'CSV')",
-            "The files take uris, as in uris = ['data/files/sales.csv']",
+            "The files take uris, as in uris = ['sales.csv']",
         ),
         (
             "CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = [])",
@@ -847,7 +844,7 @@ CREATE VIEW v OPTIONS (require_partition_filter = false) AS (FROM t)";
 #[test]
 fn uris_are_relative_paths_absolute_paths_or_urls_by_their_text() {
     let cases = [
-        ("data/files/sales.csv", UriKind::Relative),
+        ("sales.csv", UriKind::Relative),
         ("./data/../sales.csv", UriKind::Relative),
         // `\` separates names too, as on Windows.
         ("data\\x.csv", UriKind::Relative),

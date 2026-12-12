@@ -24,6 +24,8 @@ python3 -m http.server 8782 -d examples/sql-monaco/site
 
 Then open `http://localhost:8782/` in a browser with WebGPU. The page loads Monaco from jsDelivr. The `sql-monaco` entry of `.claude/launch.json` serves the same directory.
 
+The Vega fixture uses the default roots. The editor gets the roles of `.av.sql` files from `chartScripts()`, `dataScripts()` and `modules()`. A local image path such as `logos/a.png` resolves to `project/data/logos/a.png` in the served copy. If you change the data root for this example, update `imageBaseUrl` in `site/editor.js` too. The site builder copies the fixture directory, so use only files you intend to serve.
+
 ## Known limitations
 
 - The page runs avenger-sql-web on its main thread, so a slow query or load holds up typing.

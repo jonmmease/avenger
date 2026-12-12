@@ -26,7 +26,7 @@ fn value(value: &impl Serialize) -> Result<JsValue, JsError> {
 #[wasm_bindgen(js_class = SqlProject)]
 impl SqlProject {
     /// Opens the project of `files`, an object of each file's text or bytes by its path relative
-    /// to the project's root, such as `{ "avenger.toml": "...", "data/files/sales.csv": bytes }`,
+    /// to the project's root, such as `{ "avenger.toml": "...", "data/sales.csv": bytes }`,
     /// in a store named `name`, and loads its data scripts. Resolves to the project.
     pub fn open(name: String, files: Object) -> Result<Promise, JsError> {
         let mut entries = Vec::new();
@@ -55,6 +55,17 @@ impl SqlProject {
     #[wasm_bindgen(js_name = chartScripts)]
     pub fn chart_scripts(&self) -> Vec<String> {
         self.inner.chart_scripts().to_vec()
+    }
+
+    /// The paths of the data scripts.
+    #[wasm_bindgen(js_name = dataScripts)]
+    pub fn data_scripts(&self) -> Vec<String> {
+        self.inner.data_scripts().to_vec()
+    }
+
+    /// The paths of the modules.
+    pub fn modules(&self) -> Vec<String> {
+        self.inner.modules().to_vec()
     }
 
     /// The text of the file at `path`, or `undefined`.

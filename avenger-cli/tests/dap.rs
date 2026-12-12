@@ -30,7 +30,7 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     std::fs::write(root.join("charts/heavy.av.sql"), HEAVY).unwrap();
     std::fs::write(root.join("charts/broken.av.sql"), BROKEN).unwrap();
     std::fs::create_dir_all(root.join("reports")).unwrap();
-    std::fs::write(root.join("reports/overview.qmd"), REPORT).unwrap();
+    std::fs::write(root.join("reports/overview.av.qmd"), REPORT).unwrap();
     (directory, root)
 }
 
@@ -289,6 +289,15 @@ fn a_launch_without_a_target_fails_with_its_reason() {
         .contains("names no `target`"));
     let missing = client.request("launch", json!({"target": "charts/missing.av.sql"}));
     assert_eq!(missing["success"], false);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("alone.av.sql");
+    std::fs::write(&path, "FROM UNNEST([1])").unwrap();
+    let unowned = client.request("launch", json!({"target": path}));
+    assert_eq!(unowned["success"], false);
+    assert!(unowned["message"]
+        .as_str()
+        .unwrap()
+        .contains("avenger.toml"));
     client.request("disconnect", json!({}));
     assert!(client.child.wait().unwrap().success());
 }
@@ -361,8 +370,8 @@ fn a_cell_s_stops_and_breakpoints_have_the_lines_of_its_document() {
     let (_directory, root) = project();
     let (mut client, breakpoints) = launched(
         &root,
-        "reports/overview.qmd#fig-weather",
-        "reports/overview.qmd",
+        "reports/overview.av.qmd#fig-weather",
+        "reports/overview.av.qmd",
         &[6, 1, 5],
     );
     assert_eq!(breakpoints[0]["verified"], true);
@@ -380,7 +389,7 @@ fn a_cell_s_stops_and_breakpoints_have_the_lines_of_its_document() {
     assert!(frame["source"]["path"]
         .as_str()
         .unwrap()
-        .ends_with("reports/overview.qmd"));
+        .ends_with("reports/overview.av.qmd"));
     assert_eq!(client.step("continue").1, ("result".to_string(), 5));
     client.request("disconnect", json!({}));
     assert!(client.child.wait().unwrap().success());
@@ -395,11 +404,11 @@ fn a_cell_s_session_stops_at_the_statements_of_its_part() {
     // Line 4 holds a table that the last cell reads, line 8 a query with an error that it does
     // not read, and lines 12 and 13 its own query.
     let text = "# Parts\n\n```{avenger-sql}\nCREATE TEMP TABLE wet AS (FROM wet_days |> WHERE weather = 'rain')\n```\n\n```{avenger-sql}\nFROM wet_days |> SELECT nope\n```\n\n```{avenger-sql}\nFROM wet\n|> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n";
-    std::fs::write(root.join("reports/parts.qmd"), text).unwrap();
+    std::fs::write(root.join("reports/parts.av.qmd"), text).unwrap();
     let (mut client, breakpoints) = launched(
         &root,
-        "reports/parts.qmd#3",
-        "reports/parts.qmd",
+        "reports/parts.av.qmd#3",
+        "reports/parts.av.qmd",
         &[4, 8, 13],
     );
     assert_eq!(breakpoints[0]["verified"], true, "{breakpoints:?}");

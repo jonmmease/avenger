@@ -280,10 +280,7 @@ async fn a_failed_data_script_names_itself_downstream_and_in_charts() {
     );
     let errors = diagnostics(&project, VEGA);
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert_eq!(
-        errors[0].0,
-        "['data/files/vega_datasets/seattle-weather-2013.csv']"
-    );
+    assert_eq!(errors[0].0, "['vega_datasets/seattle-weather-2013.csv']");
     assert!(
         errors[0].1.contains("seattle-weather-2013.csv"),
         "{}",
@@ -365,9 +362,9 @@ async fn the_file_tables_of_the_scripts_are_those_of_their_last_loads() {
     assert_eq!(
         tables(&project),
         [
-            (uris("data/files/vega_datasets/cars.json"), true),
-            (uris("data/files/vega_datasets/seattle-weather.csv"), true),
-            (uris("data/files/regions.csv"), true),
+            (uris("vega_datasets/cars.json"), true),
+            (uris("vega_datasets/seattle-weather.csv"), true),
+            (uris("regions.csv"), true),
         ]
     );
 
@@ -380,11 +377,8 @@ async fn the_file_tables_of_the_scripts_are_those_of_their_last_loads() {
     assert_eq!(
         tables(&project),
         [
-            (uris("data/files/vega_datasets/cars.json"), true),
-            (
-                uris("data/files/vega_datasets/seattle-weather-2013.csv"),
-                false
-            ),
+            (uris("vega_datasets/cars.json"), true),
+            (uris("vega_datasets/seattle-weather-2013.csv"), false),
         ]
     );
 }
@@ -505,7 +499,7 @@ async fn data_scripts_in_a_cycle_are_blocked() {
 #[tokio::test]
 async fn a_lowering_error_is_at_its_statement() {
     let load = "LOAD DATA OVERWRITE codes (Origin INT64, region STRING)\n\
-                FROM FILES (format = 'CSV', uris = ['data/files/regions.csv'], skip_leading_rows = 1);";
+                FROM FILES (format = 'CSV', uris = ['regions.csv'], skip_leading_rows = 1);";
     let reader = "CREATE VIEW code_view AS (FROM codes);";
     let project = embedded(&[
         ("data/codes.av.sql", Some(load)),
@@ -630,7 +624,7 @@ async fn a_table_of_the_host_that_a_script_replaces_stays_through_reloads() {
 #[tokio::test]
 async fn a_reload_of_a_module_reloads_the_scripts_that_import_it() {
     const WARM: &str = "data/warm.av.sql";
-    const WEATHER: &str = "modules/weather.av.sqlm";
+    const WEATHER: &str = "modules/weather.av.sql";
     let warm = "IMPORT MODULE weather;
 CREATE VIEW warm_days AS (FROM vega_datasets.seattle_weather |> WHERE weather.warm(temp_max));";
     let mut project = embedded(&[(WARM, Some(warm))]).await;
@@ -651,7 +645,7 @@ FROM vega_datasets.seattle_weather |> WHERE weather.warm(temp_max) |> AGGREGATE 
     let batches = frame.collect().await.unwrap();
     assert_eq!(pretty_format_batches(&batches).unwrap().to_string(), after);
     // A path that is neither a data script nor a module of the project reloads nothing.
-    let error = project.reload("modules/none.av.sqlm", String::new()).await;
+    let error = project.reload("modules/none.av.sql", String::new()).await;
     assert!(error.is_err());
 }
 
@@ -738,7 +732,11 @@ async fn a_reload_removes_the_tables_that_a_script_no_longer_defines() {
     // A schema that a script no longer creates leaves the session, with its tables and the
     // scripts that read it.
     let changes = project
-        .reload(VEGA, "LOAD DATA OVERWRITE unrelated FROM FILES (format = 'CSV', uris = ['data/files/regions.csv']);".into())
+        .reload(
+            VEGA,
+            "LOAD DATA OVERWRITE unrelated FROM FILES (format = 'CSV', uris = ['regions.csv']);"
+                .into(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -775,7 +773,7 @@ async fn a_project_on_disk_reloads_a_script_and_the_whole_project() {
     let mut project = load(FileSource::directory(root.path()).unwrap()).await;
 
     // A data file changes on disk, and the data script that reads it loads again.
-    let regions = root.path().join("data/files/regions.csv");
+    let regions = root.path().join("data/regions.csv");
     std::fs::write(
         &regions,
         "Origin,region\nUSA,North America\nEurope,Europe\n",
@@ -811,10 +809,10 @@ async fn a_project_on_disk_reloads_a_script_and_the_whole_project() {
 /// A data script that reads the CSV files of a pattern and of a directory.
 const PARTS: &str = "data/parts.av.sql";
 const PARTS_TEXT: &str = "CREATE EXTERNAL TABLE parts
-OPTIONS (format = 'CSV', uris = ['data/files/parts/*.csv']);
+OPTIONS (format = 'CSV', uris = ['parts/*.csv']);
 
 CREATE EXTERNAL TABLE folder
-OPTIONS (format = 'CSV', uris = ['data/files/folder/']);
+OPTIONS (format = 'CSV', uris = ['folder/']);
 ";
 
 #[tokio::test]
@@ -822,35 +820,35 @@ async fn a_file_maps_to_the_data_scripts_whose_uris_read_it() {
     let part = "Origin,count\nUSA,1\n";
     let project = embedded(&[
         (PARTS, Some(PARTS_TEXT)),
-        ("data/files/parts/a.csv", Some(part)),
-        ("data/files/folder/a.csv", Some(part)),
+        ("data/parts/a.csv", Some(part)),
+        ("data/folder/a.csv", Some(part)),
     ])
     .await;
     let reading = |path: &str| project.scripts_reading(path).data_scripts;
 
     // A URI of one file.
-    assert_eq!(reading("data/files/regions.csv"), [REGIONS]);
-    assert_eq!(reading("data/files/vega_datasets/cars.json"), [VEGA]);
+    assert_eq!(reading("data/regions.csv"), [REGIONS]);
+    assert_eq!(reading("data/vega_datasets/cars.json"), [VEGA]);
     // A file of a pattern or of a directory, which no load listed, and a file that a pattern
     // or a directory does not hold: another name, another extension, or a subdirectory.
-    assert_eq!(reading("data/files/parts/b.csv"), [PARTS]);
-    assert_eq!(reading("data/files/folder/b.csv"), [PARTS]);
-    assert!(reading("data/files/parts/b.json").is_empty());
-    assert!(reading("data/files/folder/b.txt").is_empty());
-    assert!(reading("data/files/parts/old/b.csv").is_empty());
+    assert_eq!(reading("data/parts/b.csv"), [PARTS]);
+    assert_eq!(reading("data/folder/b.csv"), [PARTS]);
+    assert!(reading("data/parts/b.json").is_empty());
+    assert!(reading("data/folder/b.txt").is_empty());
+    assert!(reading("data/parts/old/b.csv").is_empty());
     // A name with `=`, and a subdirectory that looks like a partition of a Hive layout, which a
     // table without partition columns does not read.
-    assert_eq!(reading("data/files/parts/ratio=1.csv"), [PARTS]);
-    assert_eq!(reading("data/files/folder/ratio=1.csv"), [PARTS]);
-    assert!(reading("data/files/parts/year=2025/b.csv").is_empty());
-    assert!(reading("data/files/folder/year=2025/b.csv").is_empty());
-    assert!(reading("data/files/vega_datasets/other.csv").is_empty());
+    assert_eq!(reading("data/parts/ratio=1.csv"), [PARTS]);
+    assert_eq!(reading("data/folder/ratio=1.csv"), [PARTS]);
+    assert!(reading("data/parts/year=2025/b.csv").is_empty());
+    assert!(reading("data/folder/year=2025/b.csv").is_empty());
+    assert!(reading("data/vega_datasets/other.csv").is_empty());
     // A directory that holds a file, a directory, or a pattern of a URI, which a move or a
     // removal changes as a whole, and a subdirectory of a directory that no URI reads.
-    assert_eq!(reading("data/files/folder"), [PARTS]);
-    assert_eq!(reading("data/files/parts"), [PARTS]);
-    assert_eq!(reading("data/files/vega_datasets"), [VEGA]);
-    assert!(reading("data/files/folder/old").is_empty());
+    assert_eq!(reading("data/folder"), [PARTS]);
+    assert_eq!(reading("data/parts"), [PARTS]);
+    assert_eq!(reading("data/vega_datasets"), [VEGA]);
+    assert!(reading("data/folder/old").is_empty());
     assert!(reading("charts").is_empty());
     // A script, the manifest, and a path that is not relative to the root.
     assert!(reading(REGIONS).is_empty());
@@ -864,7 +862,7 @@ async fn a_project_on_disk_reloads_the_scripts_that_read_changed_files() {
     let mut files = fixture_files();
     files.push((PARTS.to_string(), PARTS_TEXT.to_string()));
     files.push((
-        "data/files/folder/a.csv".to_string(),
+        "data/folder/a.csv".to_string(),
         "Origin,count\nUSA,1\n".to_string(),
     ));
     for (path, text) in files {
@@ -876,20 +874,15 @@ async fn a_project_on_disk_reloads_the_scripts_that_read_changed_files() {
     // No file matches the pattern, so the script fails, and it reads the files of the pattern.
     assert!(project.script(PARTS).unwrap().loaded().is_none());
     assert_eq!(
-        project
-            .scripts_reading("data/files/parts/a.csv")
-            .data_scripts,
+        project.scripts_reading("data/parts/a.csv").data_scripts,
         [PARTS]
     );
 
     // A new file of the pattern loads the script.
-    let part = root.path().join("data/files/parts/a.csv");
+    let part = root.path().join("data/parts/a.csv");
     std::fs::create_dir_all(part.parent().unwrap()).unwrap();
     std::fs::write(&part, "Origin,count\nUSA,2\n").unwrap();
-    let changes = project
-        .reload_files(&["data/files/parts/a.csv"])
-        .await
-        .tables;
+    let changes = project.reload_files(&["data/parts/a.csv"]).await.tables;
     assert_eq!(
         changes,
         [
@@ -911,16 +904,12 @@ async fn a_project_on_disk_reloads_the_scripts_that_read_changed_files() {
     // Changes of the files of two scripts reload each once, and a file that no script reads
     // reloads none.
     std::fs::write(
-        root.path().join("data/files/regions.csv"),
+        root.path().join("data/regions.csv"),
         "Origin,region\nUSA,North America\n",
     )
     .unwrap();
     let changes = project
-        .reload_files(&[
-            "data/files/regions.csv",
-            "data/files/parts/a.csv",
-            "data/files/notes.txt",
-        ])
+        .reload_files(&["data/regions.csv", "data/parts/a.csv", "data/notes.txt"])
         .await
         .tables;
     assert_eq!(
@@ -931,15 +920,12 @@ async fn a_project_on_disk_reloads_the_scripts_that_read_changed_files() {
             change("vega_datasets.regions", Change::Replaced),
         ]
     );
-    let reload = project.reload_files(&["data/files/notes.txt"]).await;
+    let reload = project.reload_files(&["data/notes.txt"]).await;
     assert_eq!(reload, Default::default());
 
     // A removed file fails the script again, which removes its tables.
     std::fs::remove_file(&part).unwrap();
-    let changes = project
-        .reload_files(&["data/files/parts/a.csv"])
-        .await
-        .tables;
+    let changes = project.reload_files(&["data/parts/a.csv"]).await.tables;
     assert_eq!(
         changes,
         [
@@ -957,11 +943,11 @@ async fn a_removed_partition_reloads_the_script_of_its_hive_layout() {
     files.push((
         HIVE.to_string(),
         "CREATE EXTERNAL TABLE sales WITH PARTITION COLUMNS
-OPTIONS (format = 'CSV', uris = ['data/files/sales/'], hive_partition_uri_prefix = 'data/files/sales/');"
+OPTIONS (format = 'CSV', uris = ['sales/'], hive_partition_uri_prefix = 'sales/');"
             .to_string(),
     ));
     for year in ["2025", "2026"] {
-        let path = format!("data/files/sales/year={year}/a.csv");
+        let path = format!("data/sales/year={year}/a.csv");
         files.push((path, "amount\n1\n".to_string()));
     }
     for (path, text) in files {
@@ -977,19 +963,16 @@ OPTIONS (format = 'CSV', uris = ['data/files/sales/'], hive_partition_uri_prefix
     );
     // A file of a partition, a partition, and the prefix of the layout.
     for path in [
-        "data/files/sales/year=2027/a.csv",
-        "data/files/sales/year=2026",
-        "data/files/sales",
+        "data/sales/year=2027/a.csv",
+        "data/sales/year=2026",
+        "data/sales",
     ] {
         assert_eq!(project.scripts_reading(path).data_scripts, [HIVE], "{path}");
     }
 
     // A watcher reports a moved or removed directory as one change of the directory.
-    std::fs::remove_dir_all(root.path().join("data/files/sales/year=2026")).unwrap();
-    let changes = project
-        .reload_files(&["data/files/sales/year=2026"])
-        .await
-        .tables;
+    std::fs::remove_dir_all(root.path().join("data/sales/year=2026")).unwrap();
+    let changes = project.reload_files(&["data/sales/year=2026"]).await.tables;
     assert_eq!(changes, [change("sales", Change::Replaced)]);
     assert_eq!(
         rows(&project, count).await,
@@ -1012,7 +995,7 @@ async fn orders(alter: &str) -> LoadedProject {
             "[project]\nname = \"orders\"\nformat = 1\n".to_string(),
         ),
         (
-            "data/files/orders.csv",
+            "data/orders.csv",
             "region,amount\neast,1\nwest,2\n".to_string(),
         ),
         ("data/orders.av.sql", orders_script(alter)),
@@ -1027,7 +1010,9 @@ async fn orders(alter: &str) -> LoadedProject {
 }
 
 fn orders_script(alter: &str) -> String {
-    format!("CREATE EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['data/files/orders.csv']);\n{alter};\n")
+    format!(
+        "CREATE EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['orders.csv']);\n{alter};\n"
+    )
 }
 
 /// The chart of the chart script `text` of `project`, as its debug text.

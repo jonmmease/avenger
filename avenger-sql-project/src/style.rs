@@ -38,7 +38,8 @@ impl ProjectStylesheet {
 }
 
 impl ProjectFiles {
-    /// Loads the entry stylesheet with `Sheet::load` and its imports through the file source.
+    /// Loads the entry stylesheet, the file that the manifest names under the styles root, with
+    /// `Sheet::load` and its imports through the file source.
     /// An import is a path relative to the stylesheet that holds it, of a `.css` file of the
     /// project, or a standard stylesheet such as `std:base.css`. An import that does not load,
     /// that leaves the project, or that imports itself through other stylesheets is an error
@@ -49,7 +50,7 @@ impl ProjectFiles {
     pub async fn load_stylesheet(&self) -> Result<ProjectStylesheet, ProjectError> {
         let sources = self.stylesheets().to_vec();
         let style = &self.manifest().style;
-        let entry = &style.stylesheet;
+        let entry = &style.entry();
         let Some(entry_index) = sources.iter().position(|path| path == entry) else {
             if style.range.is_some() {
                 return Err(ProjectError::Manifest(ManifestError {

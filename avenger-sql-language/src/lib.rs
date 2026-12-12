@@ -87,7 +87,8 @@ pub struct Document {
     catalog: Arc<dyn Catalog + Send + Sync>,
     library: Arc<Library>,
     options: Options,
-    /// The paths of the project's files, relative to its root, which completion offers in a URI.
+    /// The paths of the files under the project's data root, relative to it, which completion
+    /// offers in a URI.
     paths: Arc<[String]>,
 }
 
@@ -150,7 +151,7 @@ pub enum Source {
     Analysis,
     /// A [`Project`], from its files together: the names that two data scripts define, the
     /// cycles of data scripts, the reads of the tables of data scripts that would not load, and
-    /// the URIs outside the project's root.
+    /// the URIs outside the project's data root.
     Project,
     /// The host's loader of the project, which reads files and runs the data scripts: the errors
     /// that the host passes to [`Project::set_loader_diagnostics`].
@@ -373,10 +374,10 @@ impl Document {
         }
     }
 
-    /// The document with `paths`, the paths of the files of its project relative to the
-    /// project's root, separated by `/`, as `data/files/sales.csv`. Completion in a URI of a data
-    /// script offers them, and the directories that hold them. The host lists the files, since a
-    /// document reads none.
+    /// The document with `paths`, the paths of the files under the data root of its project,
+    /// relative to that root and separated by `/`, as `sales.csv` or `regions/west.csv`.
+    /// Completion in a URI offers them, and the directories that hold them. The host lists the
+    /// files, since a document reads none.
     pub fn with_paths(mut self, paths: Arc<[String]>) -> Self {
         self.paths = paths;
         self

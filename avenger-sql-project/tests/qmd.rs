@@ -30,7 +30,7 @@ FROM not_a_cell
 ```
 ````
 
-```{.avenger-sql include=\"modules/stats.av.sqlm\"}
+```{.avenger-sql include=\"modules/stats.av.sql\"}
 ```
 
 ~~~{avenger-sql}
@@ -178,7 +178,7 @@ fn a_cell_has_quartos_attributes_with_their_closing_brace() {
     for fence in [
         "{avenger-sql",
         "{avenger-sql echo=false",
-        "{avenger-sqlm}",
+        "{avenger-sql2}",
         "{.avenger-sql}",
         "avenger-sql",
     ] {

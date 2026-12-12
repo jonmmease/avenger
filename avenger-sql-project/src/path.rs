@@ -23,3 +23,21 @@ pub(crate) fn under_root(root: &std::path::Path, path: &std::path::Path) -> Opti
         .collect();
     Some(names?.join("/"))
 }
+
+/// An empty root denotes the project directory.
+pub(crate) fn join_root(root: &str, path: &str) -> String {
+    if root.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{root}/{path}")
+    }
+}
+
+/// Match a full directory component so that `data` excludes `data2`.
+pub(crate) fn strip_root<'a>(root: &str, path: &'a str) -> Option<&'a str> {
+    if root.is_empty() {
+        Some(path)
+    } else {
+        path.strip_prefix(root)?.strip_prefix('/')
+    }
+}

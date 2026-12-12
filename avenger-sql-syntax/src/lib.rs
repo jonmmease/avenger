@@ -4,9 +4,10 @@
 //! A script is statements separated by `;`: pipe queries, `IMPORT MODULE`, `DECLARE` and `SET`
 //! of variables, `CREATE TEMP TABLE`, and `CREATE FUNCTION` of scalar, aggregate and table
 //! functions. A query is a `FROM` clause, or a query in parentheses, and pipe operators, and
-//! every nested query has the same form. [`parse_module`] reads a module, a `.av.sqlm` file of
-//! GoogleSQL, whose public functions, table functions and constants a script imports with
-//! `IMPORT MODULE`. [`parse_data`] reads a data script, which registers the tables of a project
+//! every nested query has the same form. [`parse_module`] reads a module of GoogleSQL, a text
+//! that starts with a `MODULE` statement, whose public functions, table functions and constants
+//! a script imports with `IMPORT MODULE`. [`parse_data`] reads a data script, which registers
+//! the tables of a project
 //! with GoogleSQL's `CREATE EXTERNAL TABLE`, `LOAD DATA`, `CREATE VIEW`, `CREATE TABLE ... AS`
 //! and `CREATE SCHEMA`, and the scripts of [`parse`] read those tables. Within the subset, the
 //! crate accepts what GoogleSQL accepts, rejects what it rejects, and reports its first error
@@ -17,6 +18,12 @@
 //! and `INTERVAL` that `(` follows are calls, unless a date part follows the parentheses of
 //! `INTERVAL`, as in the literal `INTERVAL (x) DAY`. GoogleSQL rejects these, and every text
 //! that GoogleSQL accepts reads as it does there.
+//!
+//! The project host selects the parser by role. Scripts and modules share the
+//! `.av.sql` suffix. A module under `modules/shop/sales.av.sql` declares
+//! `MODULE shop.sales;`. Avenger cells in `.av.qmd` documents use script syntax.
+//! File paths in table and image expressions resolve from the project's data root
+//! when the host loads them. Parsing a string requires no project.
 //!
 //! # The tree
 //!
@@ -114,7 +121,7 @@ pub enum Role {
     /// `CREATE TEMP TABLE`, `CREATE TEMP FUNCTION`, and its own tables of files, `CREATE TEMP
     /// EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`.
     Script,
-    /// A module, a `.av.sqlm` file, which [`parse_module`] reads.
+    /// A module, a text that starts with a `MODULE` statement, which [`parse_module`] reads.
     Module,
     /// A data script, which [`parse_data`] reads.
     Data,
@@ -179,7 +186,7 @@ pub fn parse_cells(source: &str, cells: &[TextSize]) -> Parse {
     Parse::with_cells(green, diagnostics, Role::Script, cells)
 }
 
-/// The tree of a module, the text of a `.av.sqlm` file.
+/// The tree of a module, a text that starts with a `MODULE` statement.
 pub fn parse_module(source: &str) -> Parse {
     parse_role(source, Role::Module)
 }

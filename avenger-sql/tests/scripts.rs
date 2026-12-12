@@ -435,6 +435,43 @@ async fn modules_give_their_public_functions_and_constants() {
 }
 
 #[test]
+fn a_module_states_the_path_that_finds_it() {
+    let module = |statement: &str| format!("{statement};\nCREATE PUBLIC CONSTANT one = 1;");
+    let catalog = pass::catalog()
+        .with_module(&["shop", "sales"], &module("MODULE shop.sale"))
+        .with_module(&["shop", "orders"], &module("MODULE Shop.`ORDERS`"))
+        .with_module(&["wrapper"], "MODULE wrapper;\nIMPORT MODULE shop.sales;");
+    let errors = |text: &str| -> Vec<(String, String)> {
+        (pass::analysis_in(&catalog, text).diagnostics.iter())
+            .map(|error| (text[error.range].to_string(), error.message.clone()))
+            .collect()
+    };
+    // A statement that names another module is an error at the import, which reads nothing of
+    // the module.
+    assert_eq!(
+        errors("IMPORT MODULE shop.sales;\nFROM t |> SELECT sales.one"),
+        [
+            (
+                "shop.sales".to_string(),
+                "In module shop.sales: Its MODULE statement names shop.sale".to_string()
+            ),
+            ("sales".to_string(), "Unrecognized name: sales".to_string()),
+        ]
+    );
+    // The statement names the path without regard to case, as an import does.
+    assert!(errors("IMPORT MODULE shop.orders;\nFROM t |> SELECT orders.one").is_empty());
+    // A module that imports the module has the error at its import.
+    assert_eq!(
+        errors("IMPORT MODULE wrapper;\nFROM t"),
+        [(
+            "wrapper".to_string(),
+            "In module wrapper: In module shop.sales: Its MODULE statement names shop.sale"
+                .to_string()
+        )]
+    );
+}
+
+#[test]
 fn a_variable_is_a_plan_of_its_own_and_a_placeholder() {
     let text = "DECLARE k INT64 DEFAULT 2; SET k = k + 1; FROM t |> WHERE x >= k";
     let analysis = pass::analysis_in(&catalog(), text);

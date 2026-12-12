@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use avenger_sql::analysis::Overrides;
 use avenger_sql::types::googlesql_name;
-use avenger_sql_project::ProjectStylesheet;
+use avenger_sql_project::{ProjectFiles, ProjectStylesheet};
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::DataType, datatypes::SchemaRef},
     common::ScalarValue,
@@ -67,7 +67,7 @@ async fn stops_of(target: &Target, name: &str) -> Result<Script, String> {
 }
 
 impl Debuggee {
-    /// Loads the project of `target`, as `view` takes it: a chart script, a cell `doc.qmd#NAME`,
+    /// Loads the project of `target`, as `view` takes it: a chart script, a cell `doc.av.qmd#NAME`,
     /// or the statement at a line of either, `FILE:LINE`, of a chart script or a data script.
     pub(crate) async fn open(target: &str) -> Result<Debuggee, String> {
         let (session, _) = Session::open_single(target).await?;
@@ -101,6 +101,11 @@ impl Debuggee {
 
     fn target(&self) -> &Target {
         self.session.target()
+    }
+
+    /// The files of the project.
+    pub(crate) fn files(&self) -> &ProjectFiles {
+        self.session.files()
     }
 
     /// The directory of the project's files, which the session watches.

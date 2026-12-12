@@ -290,17 +290,17 @@ CREATE TEMP FUNCTION cleaned(s STRING) AS (TRIM(s));
 CREATE SCHEMA IF NOT EXISTS finance OPTIONS (description = 'the books');
 CREATE OR REPLACE SCHEMA staging;
 CREATE EXTERNAL TABLE finance.orders
-    OPTIONS (format = 'CSV', uris = ['data/files/orders/*.csv'], skip_leading_rows = 1);
+    OPTIONS (format = 'CSV', uris = ['orders/*.csv'], skip_leading_rows = 1);
 CREATE TEMP EXTERNAL TABLE IF NOT EXISTS raw_events (id INT64 NOT NULL, kind STRING)
     WITH PARTITION COLUMNS (year INT64, month STRING)
-    OPTIONS (format = 'PARQUET', uris = ['data/files/events/']);
+    OPTIONS (format = 'PARQUET', uris = ['events/']);
 CREATE OR REPLACE TEMPORARY EXTERNAL TABLE logs
     WITH PARTITION COLUMNS
-    OPTIONS (format = 'JSON', uris = ['data/files/logs/*.json'],);
-LOAD DATA OVERWRITE sales FROM FILES (format = 'CSV', uris = ['data/files/sales.csv']);
+    OPTIONS (format = 'JSON', uris = ['logs/*.json'],);
+LOAD DATA OVERWRITE sales FROM FILES (format = 'CSV', uris = ['sales.csv']);
 LOAD DATA INTO TEMP TABLE staging.rates (day DATE, rate FLOAT64)
     OPTIONS (description = 'daily rates')
-    FROM FILES (format = 'CSV', uris = ['data/files/rates.csv'], skip_leading_rows = 1,)
+    FROM FILES (format = 'CSV', uris = ['rates.csv'], skip_leading_rows = 1,)
     WITH PARTITION COLUMNS (region STRING);
 LOAD DATA INTO TEMPORARY TABLE more FROM FILES (format = 'ARROW', uris = ['a.arrow'])
     WITH PARTITION COLUMNS;
@@ -314,7 +314,7 @@ CREATE TABLE events AS (FROM raw_events |> WHERE kind IS NOT NULL |> EXTEND clea
 CREATE OR REPLACE TEMP TABLE totals (n INT64) OPTIONS (description = 'counts')
     AS FROM events |> AGGREGATE COUNT(*) AS n;
 LOAD DATA OVERWRITE carriers (code STRING NOT NULL OPTIONS (description = 'the code'), name STRING)
-    FROM FILES (format = 'CSV', uris = ['data/files/carriers.csv']);
+    FROM FILES (format = 'CSV', uris = ['carriers.csv']);
 ALTER TABLE sales ALTER COLUMN amount SET OPTIONS (description = 'the amount, in dollars');
 ALTER TABLE finance.orders ALTER COLUMN day SET OPTIONS (description = 'the day'),
     ALTER COLUMN total SET OPTIONS ();
@@ -663,9 +663,9 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
     ("FROM t |> LOG", "has no pipe LOG", "LOG"),
     ("FROM f(*)", "takes no `*` argument", "*"),
     (
-        "IMPORT MODULE 'm.sqlm'",
+        "IMPORT MODULE 'm.av.sql'",
         "names its module by a path",
-        "'m.sqlm'",
+        "'m.av.sql'",
     ),
     ("IMPORT MODULE m INTO n", "with AS, not INTO", "INTO"),
     // A `(` that the text ends inside.

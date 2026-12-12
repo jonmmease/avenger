@@ -21,7 +21,7 @@ jobs:
       # grammar of avenger-sql and the runtime of interactive charts, wasm modules, which live in Git
       # LFS.
       - name: Pull the test data and the wasm modules from Git LFS
-        run: git lfs pull --include "avenger-guides-geo/examples/data/*,examples/movie-search/data/*,avenger-sql-project/tests/projects/vega/data/files/vega_datasets/*,*.wasm,*.wasm.gz"
+        run: git lfs pull --include "avenger-guides-geo/examples/data/*,examples/movie-search/data/*,avenger-sql-project/tests/projects/vega/data/vega_datasets/*,*.wasm,*.wasm.gz"
       - name: Install the validated Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:

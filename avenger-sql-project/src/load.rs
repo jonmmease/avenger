@@ -12,8 +12,8 @@ use avenger_sql::{
     analyze_data,
     catalog::{imported_modules, in_catalog, references, FilesTable, SessionCatalog},
     data::{
-        file_reads, file_table, file_urls, lower, DataAnalysis, Files, Registered, Registration,
-        ScriptTables,
+        file_reads, file_table, file_urls, lower, uri_kind, DataAnalysis, Files, Registered,
+        Registration, ScriptTables, UriKind,
     },
     library::Library,
     project::{
@@ -368,13 +368,13 @@ impl LoadedProject {
         let Ok(changed) = self.files.source().url(path) else {
             return FileReaders::default();
         };
-        let base = self.files.source().base().as_str();
+        let base = self.files.data_url();
         let state = self.ctx.state();
         let ignore_subdirectory =
             (state.config_options().execution).listing_table_ignore_subdirectory;
         let reads = |files: &[(Files, FilesTable)]| {
             (files.iter()).any(|(files, _)| {
-                (file_urls(files, base).into_iter().flatten())
+                (file_urls(files, base.as_str()).into_iter().flatten())
                     .any(|uri| uri.changed_by(&changed, ignore_subdirectory))
             })
         };
@@ -535,6 +535,14 @@ impl LoadedProject {
             Some(statement) => chart.script.part_text(statement, part.cell),
             None => vec![TextRange::up_to((text.len() as u32).into())],
         })
+    }
+
+    /// Reads the table of each set of files that the chart script at `path`, whose text is
+    /// `text`, reads through its own tables of files, without a run of it: the project keeps
+    /// them by `path`, as a run does, so [`LoadedProject::file_tables`] holds them, with the
+    /// error of a set of files that does not read, and a later run of the same text takes them.
+    pub async fn read_chart_files(&self, path: &str, text: &str) -> Result<(), DataFusionError> {
+        self.analyzed_chart(path, text).await.map(|_| ())
     }
 
     /// The chart script at `path`, whose text is `text`, as the script that its lifted calls
@@ -699,7 +707,7 @@ impl LoadedProject {
             .with_name(name)
             .with_information_schema(self.information_schema.clone());
         let state = self.ctx.state();
-        let base_url = self.files.source().base().as_str();
+        let base_url = self.files.data_url();
         let mut files: Vec<(Files, FilesTable)> = Vec::new();
         for file_read in file_reads(root) {
             if (files.iter()).any(|(read, _)| *read == file_read.files) {
@@ -709,7 +717,20 @@ impl LoadedProject {
                 (kept.iter()).find(|(read, table)| *read == file_read.files && table.is_ok());
             let table = match kept {
                 Some((_, table)) => table.clone(),
-                None => file_table(&state, &file_read.files, base_url).await,
+                None => {
+                    // A relative path stays in the base store. Check every
+                    // independent URI before DataFusion selects a session store.
+                    let checked = file_read
+                        .files
+                        .uris
+                        .iter()
+                        .filter(|uri| matches!(uri_kind(uri), UriKind::Absolute | UriKind::FileUrl))
+                        .try_for_each(|uri| self.files.data_file_url(uri).map(|_| ()));
+                    match checked {
+                        Ok(()) => file_table(&state, &file_read.files, base_url.as_str()).await,
+                        Err(error) => Err(error.to_string()),
+                    }
+                }
             };
             files.push((file_read.files.clone(), table.clone()));
             catalog = catalog.with_files(file_read.files, table);

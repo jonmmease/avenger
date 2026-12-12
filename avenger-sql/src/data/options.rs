@@ -140,7 +140,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         required: true,
         places: &[OptionPlace::Files],
         formats: &Format::ALL,
-        meaning: "The files, each a path or a `file:` URL with one `*` at most, which a loader reads from the project root when it is relative. A `*` matches the names of the files of one directory, and a URI that ends with `/` or `\\` reads the files of its directory with the format's extension. A `file:` URL follows the syntax of URLs, so `?` and `#` start its query and its fragment, while in a path they are characters of a name.",
+        meaning: "The files, each a path or a `file:` URL with one `*` at most, which a loader reads from the data root of its project when it is relative. A `*` matches the names of the files of one directory, and a URI that ends with `/` or `\\` reads the files of its directory with the format's extension. A `file:` URL follows the syntax of URLs, so `?` and `#` start its query and its fragment, while in a path they are characters of a name.",
         values: &[],
     },
     FileOption {
@@ -589,9 +589,9 @@ pub fn option_format(list: &SyntaxNode) -> Option<(Format, TextRange)> {
 /// What a URI of `uris` names, as its text alone tells it, on any machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UriKind {
-    /// A path relative to the project's root, under the root.
+    /// A path relative to the project's data root, under that root.
     Relative,
-    /// A path relative to the project's root whose `..` names go above the root.
+    /// A path relative to the project's data root whose `..` names go above that root.
     AboveRoot,
     /// An absolute path of Unix, as `/data/sales.csv`, or of Windows, as `C:/data/sales.csv` or
     /// `\data\sales.csv`.
@@ -1343,7 +1343,7 @@ pub(crate) fn file_options(
             if !reader.set.contains(&"uris") {
                 reader.error(
                     statement.at,
-                    "The files take uris, as in uris = ['data/files/sales.csv']",
+                    "The files take uris, as in uris = ['sales.csv']",
                 );
             }
             Vec::new()
@@ -1528,8 +1528,8 @@ fn fields(columns: &[ColumnDef]) -> Fields {
 
 /// Checks a URI of `uris`: it holds one `*` at most, which no `/` or `\` follows, since it
 /// matches the names of the files of one directory, and it is not a URL of a scheme other than
-/// `file:`. A loader resolves a relative path against the project root, and decides whether it
-/// reads an absolute path, a path above the root, or a `file:` URL.
+/// `file:`. A loader resolves a relative path against the data root of its project, and decides
+/// whether it reads an absolute path, a path above that root, or a `file:` URL.
 fn check_uri(reader: &mut Reader, uri: &str, range: TextRange) {
     if uri.matches('*').count() > 1 {
         reader.error(range, "A URI holds one * at most");

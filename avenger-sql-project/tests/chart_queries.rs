@@ -98,25 +98,25 @@ async fn project_in(ctx: SessionContext) -> (tempfile::TempDir, LoadedProject, A
     let root = tempfile::tempdir().unwrap();
     let files = [
         ("avenger.toml", "[project]\nname = \"charts\"\nformat = 1\n"),
-        ("data/files/regions.csv", "region,name\neast,East\nwest,West\n"),
-        ("data/files/sales.csv", "k,amount\na,10\nb,20\n"),
+        ("data/regions.csv", "region,name\neast,East\nwest,West\n"),
+        ("data/sales.csv", "k,amount\na,10\nb,20\n"),
         (
-            "data/files/events.csv",
+            "data/events.csv",
             "k,v,d\na,1,2024-01-15\nb,2,2024-02-03\na,3,2024-02-20\nc,4,2024-03-01\nb,5,2024-04-11\na,6,2024-04-30\n",
         ),
         (
             "data/events.av.sql",
             "CREATE EXTERNAL TABLE events (k STRING, v INT64, d DATE) \
-             OPTIONS (format = 'CSV', skip_leading_rows = 1, uris = ['data/files/events.csv']);\n",
+             OPTIONS (format = 'CSV', skip_leading_rows = 1, uris = ['events.csv']);\n",
         ),
-        ("data/files/trips.json", &trips()),
+        ("data/trips.json", &trips()),
         (
             "data/trips.av.sql",
-            "CREATE EXTERNAL TABLE trips OPTIONS (format = 'JSON', uris = ['data/files/trips.json']);\n",
+            "CREATE EXTERNAL TABLE trips OPTIONS (format = 'JSON', uris = ['trips.json']);\n",
         ),
         (
             "data/regions.av.sql",
-            "CREATE EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['data/files/regions.csv']);\n\
+            "CREATE EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['regions.csv']);\n\
              CREATE VIEW east AS (FROM regions |> WHERE region = 'east');\n",
         ),
     ];
@@ -250,7 +250,7 @@ async fn an_unchanged_chart_runs_again_from_its_kept_result() {
          fill => IF(brush, value('red'), value('gray')), opacity => datum(0.5)) AS chart",
         "FROM host |> AGGREGATE mark_bar(x => k, y => SUM(v), fill => value('red')) AS chart",
         // A table of files, whose listing a run checks before it reuses a result that reads it.
-        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);\n\
+        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
          FROM host JOIN sales USING (k) |> SELECT k, v, amount |> ORDER BY v",
     ];
     for text in texts {
@@ -439,7 +439,7 @@ async fn a_changed_file_gives_its_new_rows() {
     let texts = [
         "FROM regions |> ORDER BY region",
         "FROM east",
-        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);\n\
+        "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
          FROM sales |> AGGREGATE SUM(amount) AS total",
     ];
     let overrides = Overrides::new();
@@ -447,12 +447,12 @@ async fn a_changed_file_gives_its_new_rows() {
     // Without a reload, as when no watcher sees the change, a run lists the files again.
     write(
         root.path(),
-        "data/files/regions.csv",
+        "data/regions.csv",
         "region,name\neast,Eastern\nwest,West\nnorth,North\n",
     );
     write(
         root.path(),
-        "data/files/sales.csv",
+        "data/sales.csv",
         "k,amount\na,10\nb,20\nc,30\n",
     );
     let after = collect_all(&project, &texts, &overrides).await;
@@ -462,7 +462,7 @@ async fn a_changed_file_gives_its_new_rows() {
     }
     // After a reload, which registers the tables again.
     project
-        .reload_files(&["data/files/regions.csv", "data/files/sales.csv"])
+        .reload_files(&["data/regions.csv", "data/sales.csv"])
         .await;
     for (text, after) in texts.iter().zip(&after) {
         assert_eq!(
@@ -491,7 +491,7 @@ async fn a_live_graph_gives_the_new_rows_of_a_changed_file() {
     let before = rows().await;
     write(
         root.path(),
-        "data/files/regions.csv",
+        "data/regions.csv",
         "region,name\neast,Eastern\nwest,West\nnorth,North\n",
     );
     let after = rows().await;
@@ -2143,12 +2143,12 @@ async fn a_part_runs_a_query_of_a_text_with_what_it_reads() {
 async fn two_parts_of_a_text_build_a_table_of_files_once() {
     let (root, project, _) = project().await;
     let text = "LOAD DATA OVERWRITE TEMP TABLE sales \
-                FROM FILES (format = 'CSV', uris = ['data/files/sales.csv']);\n\
+                FROM FILES (format = 'CSV', uris = ['sales.csv']);\n\
                 FROM sales |> AGGREGATE SUM(amount) AS total;\n\
                 FROM sales |> AGGREGATE COUNT(*) AS n, SUM(amount) AS total";
     let first = part_rows(&project, text, "FROM sales |> AGGREGATE SUM").await;
     assert!(first.contains("| 30    |"), "{first}");
-    write(root.path(), "data/files/sales.csv", "k,amount\na,1\n");
+    write(root.path(), "data/sales.csv", "k,amount\na,1\n");
     let second = part_rows(&project, text, "FROM sales |> AGGREGATE COUNT").await;
     assert!(second.contains("| 2 | 30    |"), "{second}");
 }
@@ -2161,9 +2161,9 @@ async fn a_part_builds_only_the_tables_of_files_that_it_reads() {
     let (_root, project, _) = project().await;
     // The files have two columns, and the column list one, so their rows fail to load.
     let text = "LOAD DATA OVERWRITE TEMP TABLE bad (k STRING) FROM FILES \
-                (format = 'CSV', uris = ['data/files/sales.csv'], skip_leading_rows = 1);\n\
+                (format = 'CSV', uris = ['sales.csv'], skip_leading_rows = 1);\n\
                 LOAD DATA OVERWRITE TEMP TABLE sales \
-                FROM FILES (format = 'CSV', uris = ['data/files/sales.csv']);\n\
+                FROM FILES (format = 'CSV', uris = ['sales.csv']);\n\
                 FROM bad |> AGGREGATE COUNT(*) AS n;\n\
                 DECLARE most INT64 DEFAULT (FROM sales |> AGGREGATE MAX(amount));\n\
                 FROM sales |> WHERE amount < most |> AGGREGATE COUNT(*) AS n";
@@ -2658,7 +2658,7 @@ IMPORT MODULE counters.*;
 FROM one_row
 |> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_text(text => CAST(IFNULL(clicks, 0) AS STRING))) AS chart";
     let (root, mut project) = one_partition().await;
-    write(root.path(), "modules/counters.av.sqlm", module);
+    write(root.path(), "modules/counters.av.sql", module);
     project.reload_all().await.unwrap();
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
@@ -3306,7 +3306,8 @@ async fn the_log_of_a_project_holds_through_its_reloads() {
     let events = project.events().len();
     assert_eq!(events, 9);
 
-    let script = "CREATE EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['data/files/regions.csv']);\n";
+    let script =
+        "CREATE EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['regions.csv']);\n";
     project
         .reload("data/regions.av.sql", script.to_string())
         .await
@@ -3828,7 +3829,7 @@ async fn the_variables_of_one_scheduled_set_step_as_one() {
 async fn a_scheduled_query_follows_its_table_at_its_tick() {
     let text = "DECLARE top INT64 DEFAULT 0;\n\
                 CREATE TEMP EXTERNAL TABLE sales \
-                OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);\n\
+                OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
                 SET top = (FROM sales |> AGGREGATE MAX(amount)) \
                 OPTIONS (every = 1000, immediate = TRUE);\n\
                 FROM host |> WHERE v * 10 <= top \
@@ -3841,7 +3842,7 @@ async fn a_scheduled_query_follows_its_table_at_its_tick() {
     assert_eq!(scheduled(&graph, "top"), ScalarValue::from(20_i64));
     write(
         root.path(),
-        "data/files/sales.csv",
+        "data/sales.csv",
         "k,amount\na,10\nb,20\nc,30\n",
     );
     let before = first_chart(&graph).await;
@@ -5091,7 +5092,7 @@ FROM one_row
 /// The live graph of a chart of `events` whose plot holds the `sliders.value_slider` component
 /// `mass` over `least`, which starts at 2, with the arguments `args`.
 async fn slider_graph(args: &str) -> avenger_query_graph::chart_graph::ChartGraph {
-    let module = include_str!("../../examples/quarto-events/modules/sliders.av.sqlm");
+    let module = include_str!("../../examples/quarto-events/modules/sliders.av.sql");
     let text = format!(
         "DECLARE least FLOAT64 DEFAULT 2;
 IMPORT MODULE sliders;
@@ -5103,7 +5104,7 @@ FROM events
    ) AS chart"
     );
     let (root, mut project) = one_partition().await;
-    write(root.path(), "modules/sliders.av.sqlm", module);
+    write(root.path(), "modules/sliders.av.sql", module);
     project.reload_all().await.unwrap();
     let queries = [project.run_chart(CHART, &text).await.unwrap()];
     ChartQuery::chart_graph_of(&queries).unwrap()
@@ -5400,7 +5401,7 @@ async fn a_press_that_a_drag_of_a_slider_does_not_take_ends_the_drag_and_keeps_i
 #[tokio::test]
 async fn the_range_stepper_of_the_example_steps_the_knob_that_the_reader_clicked_last() {
     use avenger_chart::events::{frame, types, Event};
-    let module = include_str!("../../examples/quarto-events/modules/steppers.av.sqlm");
+    let module = include_str!("../../examples/quarto-events/modules/steppers.av.sql");
     let text = "DECLARE lightest FLOAT64;
 DECLARE heaviest FLOAT64;
 IMPORT MODULE steppers;
@@ -5411,7 +5412,7 @@ FROM one_row
     mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(ends)),
 ) AS chart";
     let (root, mut project) = one_partition().await;
-    write(root.path(), "modules/steppers.av.sqlm", module);
+    write(root.path(), "modules/steppers.av.sql", module);
     project.reload_all().await.unwrap();
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();

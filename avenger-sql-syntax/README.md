@@ -1,6 +1,6 @@
 # avenger-sql-syntax
 
-The syntax of avenger-sql: a subset of GoogleSQL's grammar, read into a lossless syntax tree with typed nodes. The crate reads scripts of pipe queries, `IMPORT MODULE`, `DECLARE`, `SET`, `CREATE TEMP TABLE`, `CREATE FUNCTION`, and the `TEMP` forms of `CREATE EXTERNAL TABLE` and `LOAD DATA`, `.sqlm` modules of public functions, table functions and constants, and data scripts, which register the tables of a project. Within the subset, it accepts what GoogleSQL accepts, rejects what GoogleSQL rejects, and reports its first error where GoogleSQL does, with one extension: every comma-separated list takes a trailing comma, where GoogleSQL takes one only in the lists of the pipe operators and the columns of `CREATE TABLE`. A value in parentheses, `(x,)`, takes none, since GoogleSQL has no tuple of one value, and neither do the names of a `DECLARE`, which a type can follow. Outside the subset, it reports each construct of GoogleSQL's that avenger doesn't plan, such as a `CREATE MATERIALIZED VIEW`, a hint or a standard `SELECT` query, as unsupported, with its name, instead of a syntax error, and skips it to a boundary, such as the end of its clause or statement.
+The syntax of avenger-sql: a subset of GoogleSQL's grammar, read into a lossless syntax tree with typed nodes. The crate reads scripts of pipe queries, `IMPORT MODULE`, `DECLARE`, `SET`, `CREATE TEMP TABLE`, `CREATE FUNCTION`, and the `TEMP` forms of `CREATE EXTERNAL TABLE` and `LOAD DATA`, modules of public functions, table functions and constants, which start with a `MODULE` statement, and data scripts, which register the tables of a project. Within the subset, it accepts what GoogleSQL accepts, rejects what GoogleSQL rejects, and reports its first error where GoogleSQL does, with one extension: every comma-separated list takes a trailing comma, where GoogleSQL takes one only in the lists of the pipe operators and the columns of `CREATE TABLE`. A value in parentheses, `(x,)`, takes none, since GoogleSQL has no tuple of one value, and neither do the names of a `DECLARE`, which a type can follow. Outside the subset, it reports each construct of GoogleSQL's that avenger doesn't plan, such as a `CREATE MATERIALIZED VIEW`, a hint or a standard `SELECT` query, as unsupported, with its name, instead of a syntax error, and skips it to a boundary, such as the end of its clause or statement.
 
 ```rust
 use avenger_sql_syntax::{ast, parse};
@@ -14,6 +14,10 @@ for operator in query.pipe_operators() {
 }
 ```
 
+## Choosing a parser
+
+`parse`, `parse_module` and `parse_data` accept SQL text without filesystem access. A file-based host uses [the project's roles](../avenger-sql-project/README.md#roles) to choose the parser. All three use `.av.sql`. The role comes from the manifest and location, so a leading `MODULE` in a chart script is a diagnostic. The project analysis checks that the declared path matches the file under the modules root. For `.av.qmd`, the project extracts the Avenger SQL cells before parsing.
+
 ## Data scripts
 
 `parse_data` reads a data script, a `.av.sql` file of a project whose statements register the tables that the project's scripts read, with a subset of GoogleSQL's DDL:
@@ -22,13 +26,13 @@ for operator in query.pipe_operators() {
 CREATE SCHEMA finance OPTIONS (description = 'the books');
 
 CREATE EXTERNAL TABLE finance.orders
-OPTIONS (format = 'CSV', uris = ['data/files/orders/*.csv']);
+OPTIONS (format = 'CSV', uris = ['orders/*.csv']);
 
 LOAD DATA OVERWRITE finance.rates (day DATE, rate FLOAT64)
-FROM FILES (format = 'CSV', uris = ['data/files/rates.csv'], skip_leading_rows = 1);
+FROM FILES (format = 'CSV', uris = ['rates.csv'], skip_leading_rows = 1);
 
 CREATE TEMP EXTERNAL TABLE raw_events
-OPTIONS (format = 'PARQUET', uris = ['data/files/events/*.parquet']);
+OPTIONS (format = 'PARQUET', uris = ['events/*.parquet']);
 
 CREATE VIEW recent AS (FROM finance.orders |> WHERE day > DATE '2025-01-01');
 
