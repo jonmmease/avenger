@@ -74,6 +74,8 @@ fn a_read_has_the_columns_that_every_script_reads() {
             "consumed Boolean",
             "px Float64",
             "py Float64",
+            "wheel_x Float64",
+            "wheel_y Float64",
             "mark_id Utf8",
             "mark_type Utf8",
             "mark_role Utf8",
@@ -507,6 +509,10 @@ fn a_front_reads_a_changing_variable_as_a_lower_bound_without_a_warning() {
 fn each_read_of_the_events_has_its_outcome() {
     // The fronts of the reads that run incrementally.
     for (text, line) in [
+        (
+            "FROM avenger.events |> WHERE type = 'mouse_wheel' AND NOT shift |> AGGREGATE SUM(wheel_y) AS travel",
+            "1:6: fast: AGGREGATE front",
+        ),
         (
             "FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n GROUP BY button, key",
             "1:6: fast: AGGREGATE front by button, key",

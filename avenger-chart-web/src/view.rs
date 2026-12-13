@@ -16,6 +16,7 @@ use avenger_chart_app::{
     ScaleIdentity, SelectionFocus, Views,
 };
 use avenger_common::{canvas::CanvasDimensions, time::Instant};
+use avenger_eventstream::scene::ModifiersState;
 use avenger_eventstream::window::{ElementState, WindowEvent, WindowResizeEvent};
 use avenger_image::{ImageCache, ImageCacheOptions};
 use avenger_selection::Clause;
@@ -398,6 +399,8 @@ async fn gpu() -> Result<BrowserGpu, JsValue> {
 /// What a view's driver handles, in order.
 enum Input {
     Event(WindowEvent),
+    /// DOM inputs carry their own modifiers even if the canvas missed a key transition.
+    WithModifiers(WindowEvent, ModifiersState),
     /// The app's waker asks for a refresh.
     Refresh,
     /// The canvas has a new size.
@@ -1009,8 +1012,8 @@ fn push(view: &Rc<View>, input: Input) {
         let replaces = matches!(
             (&input, queue.back()),
             (
-                Input::Event(WindowEvent::CursorMoved(_)),
-                Some(Input::Event(WindowEvent::CursorMoved(_)))
+                Input::WithModifiers(WindowEvent::CursorMoved(_), _),
+                Some(Input::WithModifiers(WindowEvent::CursorMoved(_), _))
             ) | (Input::Refresh, Some(Input::Refresh))
                 | (Input::Resize(..), Some(Input::Resize(..)))
         );
@@ -1039,7 +1042,17 @@ async fn drive(view: Rc<View>) {
         // the canvas at its new size, so the canvas does not show its last frame stretched to
         // that size. The other inputs draw in a frame of the browser.
         let (changes, mut draws) = match input {
-            Input::Event(event) => (Some(core.app.update(&event, Instant::now()).await), false),
+            Input::WithModifiers(event, modifiers) => {
+                core.app.set_modifiers(modifiers);
+                (Some(core.app.update(&event, Instant::now()).await), false)
+            }
+            Input::Event(event) => {
+                // Unfocused pointer events can occur between blur and keyboard entry.
+                if matches!(event, WindowEvent::WindowFocused(_)) {
+                    core.app.set_modifiers(ModifiersState::default());
+                }
+                (Some(core.app.update(&event, Instant::now()).await), false)
+            }
             Input::Refresh => (Some(core.app.refresh().await), false),
             Input::Resize(observed) => {
                 core.observed = observed;
@@ -1403,12 +1416,11 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
             return;
         }
         event.prevent_default();
-        push(
-            view,
-            Input::Event(input::moved(position(&view.canvas, wheel))),
-        );
+        let modifiers = modifiers(wheel);
+        let moved = input::moved(position(&view.canvas, wheel));
+        push(view, Input::WithModifiers(moved, modifiers));
         let delta = input::wheel(wheel.delta_x(), wheel.delta_y(), wheel.delta_mode());
-        push(view, Input::Event(delta));
+        push(view, Input::WithModifiers(delta, modifiers));
     })?;
     on("keydown", false, |view, event| {
         key(view, event, ElementState::Pressed)
@@ -1449,6 +1461,15 @@ fn is_touch(event: &Event) -> bool {
         .is_some_and(|event| event.pointer_type() == "touch")
 }
 
+fn modifiers(event: &MouseEvent) -> ModifiersState {
+    ModifiersState {
+        shift: event.shift_key(),
+        control: event.ctrl_key(),
+        alt: event.alt_key(),
+        meta: event.meta_key(),
+    }
+}
+
 /// Handles a pointer event at its position in the canvas: a finger's through the view's touches,
 /// with `touch`, and a mouse's or a pen's as the window events of `mouse`.
 fn pointer(
@@ -1465,8 +1486,9 @@ fn pointer(
         true => touch(&mut view.touches.borrow_mut(), pointer.pointer_id(), at),
         false => mouse(pointer, at),
     };
+    let modifiers = modifiers(pointer);
     for event in events {
-        push(view, Input::Event(event));
+        push(view, Input::WithModifiers(event, modifiers));
     }
 }
 
@@ -1537,7 +1559,13 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
         view.entered.borrow_mut().retain(|entered| *entered != name);
     }
     if let Some(event) = input::key(&name, state) {
-        push(view, Input::Event(event));
+        let modifiers = ModifiersState {
+            shift: keyboard.shift_key(),
+            control: keyboard.ctrl_key(),
+            alt: keyboard.alt_key(),
+            meta: keyboard.meta_key(),
+        };
+        push(view, Input::WithModifiers(event, modifiers));
     }
     // Escape gives the focus back to the page after the chart has the key.
     if name == "Escape" && state == ElementState::Pressed {

@@ -502,7 +502,9 @@ impl ChartAppState {
     /// leave, a turn of the wheel, and a key each make a row, and a click and a double click
     /// make a row after the row of their release. A move replaces the move directly before it
     /// among the rows that the host has not taken, so a host that takes the rows once in each
-    /// of its frames gets one move for a frame. `frame` of `avenger_chart::events` makes the
+    /// of its frames gets one move for a frame. Adjacent wheel rows with identical modifiers
+    /// combine until this call. The latest row keeps the total travel and whether any input
+    /// was consumed. `frame` of `avenger_chart::events` makes the
     /// batch of the rows, which the log of a document takes.
     ///
     /// A row holds the mark of the chart's scene under the pointer and its keys, when a layer

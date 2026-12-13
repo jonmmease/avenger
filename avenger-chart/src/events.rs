@@ -36,6 +36,9 @@ pub const CONSUMED: &str = "consumed";
 /// The position of the pointer, in logical pixels from the top-left corner of the chart.
 pub const PX: &str = "px";
 pub const PY: &str = "py";
+/// Horizontal and vertical travel in wheel notches, positive to the right and down.
+pub const WHEEL_X: &str = "wheel_x";
+pub const WHEEL_Y: &str = "wheel_y";
 /// The `id` of the mark under the pointer.
 pub const MARK_ID: &str = "mark_id";
 /// The name of the mark function that drew the instance under the pointer, such as
@@ -91,9 +94,9 @@ pub const DOMAIN: &str = "domain";
 pub const VALUE: &str = "value";
 
 /// The columns of the table of events that are the same in every script, after `seq`.
-pub const SCRIPT_COLUMNS: [&str; 17] = [
-    TS, TYPE, BUTTON, KEY, SHIFT, ALT, CTRL, META, CONSUMED, PX, PY, MARK_ID, MARK_TYPE, MARK_ROLE,
-    INSTANCE, FOCUSED, VARIABLE,
+pub const SCRIPT_COLUMNS: [&str; 19] = [
+    TS, TYPE, BUTTON, KEY, SHIFT, ALT, CTRL, META, CONSUMED, PX, PY, WHEEL_X, WHEEL_Y, MARK_ID,
+    MARK_TYPE, MARK_ROLE, INSTANCE, FOCUSED, VARIABLE,
 ];
 
 /// The values of [`TYPE`].
@@ -146,6 +149,8 @@ pub fn schema() -> SchemaRef {
         flag(CONSUMED),
         number(PX),
         number(PY),
+        number(WHEEL_X),
+        number(WHEEL_Y),
         text(MARK_ID),
         text(MARK_TYPE),
         text(MARK_ROLE),
@@ -179,6 +184,9 @@ pub struct Event {
     pub consumed: bool,
     pub px: Option<f64>,
     pub py: Option<f64>,
+    /// Both axes are present for a wheel event, even when one is stationary.
+    pub wheel_x: Option<f64>,
+    pub wheel_y: Option<f64>,
     pub mark_id: Option<String>,
     pub mark_type: Option<String>,
     pub mark_role: Option<String>,
@@ -230,6 +238,8 @@ pub fn frame(events: &[Event]) -> RecordBatch {
         flag(&|event| event.consumed),
         number(&|event| event.px),
         number(&|event| event.py),
+        number(&|event| event.wheel_x),
+        number(&|event| event.wheel_y),
         text(&|event| event.mark_id.as_deref()),
         text(&|event| event.mark_type.as_deref()),
         text(&|event| event.mark_role.as_deref()),

@@ -155,7 +155,7 @@ Each line sends input, asks for a report, or controls playback. Blank lines and 
 | `move X Y [over DURATION]`, `leave` | Move immediately or in equal steps, or leave the chart. A timed move requires a starting position. |
 | `down [BUTTON]`, `up [BUTTON]` | Press or release at the current pointer position. Use `move X Y` first at startup or after `leave`. |
 | `click X Y [BUTTON]`, `dblclick X Y [BUTTON]` | Click or double-click at a point. |
-| `scroll X Y NOTCHES [over DURATION]` | Scroll at a point. Positive values scroll up and negative values scroll down. |
+| `scroll X Y DY [dx DX] [over DURATION]` | Scroll at a point by `DY` vertical notches and optionally `DX` horizontal notches. |
 | `key KEY`, `keydown KEY`, `keyup KEY` | Tap, hold or release a character or named key such as `Space` or `ArrowLeft`. |
 | `type "Hello"` | Type a quoted string. |
 | `wait 30f`, `wait 250ms`, `resize 640 400` | Advance time or change the input chart's size. Resizing is unavailable during recording. |
@@ -177,11 +177,15 @@ A timed move requires a known pointer position, even for `over 1f`. Use `move X 
 
 Use `--size 800x500` for a fixed canvas. Measure positions from its top left in logical pixels. A PNG shot always has one pixel per logical pixel. To drag, send `move 120 80`, `down`, `move 300 200 over 1s`, and `up` on successive lines. Use `move 120 80; down` to move and press in a single frame. The button can be `left` (default), `middle` or `right`. Add `+shift`, `+ctrl`, `+alt` or `+meta` to a button, wheel or key line. Hold a modifier across several lines with `keydown Shift` and `keyup Shift`.
 
-With built-in navigation, positive notches zoom in around the pointer and negative notches zoom out. Navigation uses at most two notches per wheel event. Use `over DURATION` to spread the total across frames, one event per frame.
+Positive `DY` moves content down and positive `DX` moves it right. Both amounts can be fractional. Use `over DURATION` to spread both amounts evenly across frames, one wheel event per frame. Read each event’s `wheel_x` and `wheel_y` in `show events` or `avenger.events`.
+
+Built-in navigation adds the two amounts and zooms in around the pointer for a positive sum or out for a negative sum. Navigation uses at most two notches per wheel event. The event log keeps the full amounts.
 
 ```text
 scroll 300 200 2             # Zoom in two notches at (300, 200)
 scroll 300 200 -3 over 1s    # Zoom out three notches over one second
+scroll 300 200 0 dx 2        # Scroll horizontally
+scroll 300 200 -3 dx 1.5 over 3f  # Send (0.5, -1) each frame
 ```
 
 Frame zero starts at `2026-01-01T00:00:00Z` and runs without input. Change the start with `--start` and the default 120 ticks per second with `--fps`. A tap takes two ticks. Reports and screenshots take no ticks.

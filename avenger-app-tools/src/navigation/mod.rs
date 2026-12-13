@@ -182,11 +182,8 @@ fn notch_factor(notches: f64) -> f64 {
 
 /// Convert scroll movement to notches: one line or 100 pixels per notch, clamped to `[-2, 2]`.
 fn notches(delta: MouseScrollDelta) -> f64 {
-    let notches = match delta {
-        MouseScrollDelta::LineDelta(x, y) => f64::from(x + y),
-        MouseScrollDelta::PixelDelta(x, y) => (x + y) / 100.0,
-    };
-    notches.clamp(-2.0, 2.0)
+    let [x, y] = delta.notches();
+    (x + y).clamp(-2.0, 2.0)
 }
 
 /// Moves the views of a [`ViewModel`] within `scene` with the gestures of the

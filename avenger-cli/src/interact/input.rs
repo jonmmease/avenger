@@ -105,10 +105,10 @@ impl Driver {
                 }
                 events.push(mouse(*button, down));
             }
-            Action::Scroll(pos, delta) => {
+            Action::Scroll(pos, [dx, dy]) => {
                 self.position(*pos, size, &mut events);
                 events.push(WindowEvent::MouseWheel(WindowMouseWheel {
-                    delta: MouseScrollDelta::LineDelta(0., *delta / frames as f32),
+                    delta: MouseScrollDelta::LineDelta(dx / frames as f32, dy / frames as f32),
                 }));
             }
             action @ (Action::Key(..) | Action::Type(_)) => {

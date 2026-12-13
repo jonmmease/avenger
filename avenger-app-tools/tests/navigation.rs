@@ -259,7 +259,10 @@ async fn the_wheel_zooms_about_the_pointer_by_at_most_two_notches() {
     let mut app = app(|builder| builder.tool(pan_zoom())).await;
     let at = [100.0, 80.0];
     let under = values(app.state(), at);
-    send(&mut app, [moved(at), wheel(1.0)]).await;
+    let pixels = WindowEvent::MouseWheel(WindowMouseWheel {
+        delta: MouseScrollDelta::PixelDelta(-50.0, 150.0),
+    });
+    send(&mut app, [moved(at), pixels]).await;
     assert!((width(&app.state().x) - 100.0 / 1.2).abs() < 1e-9);
     send(&mut app, [wheel(5.0)]).await;
     assert!((width(&app.state().x) - 100.0 / 1.2_f64.powi(3)).abs() < 1e-9);

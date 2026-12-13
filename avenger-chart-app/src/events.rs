@@ -52,13 +52,25 @@ impl Capture {
         std::mem::take(&mut self.rows)
     }
 
-    /// Adds `row`. A move of the pointer replaces the move directly before it among the rows
-    /// that the host has not taken, so the moves of one frame of the host make one row.
-    fn push(&mut self, row: Event) {
-        let moved = |row: &Event| row.ty == types::CURSOR_MOVED;
-        match self.rows.last_mut() {
-            Some(last) if moved(last) && moved(&row) => *last = row,
-            _ => self.rows.push(row),
+    /// Combine adjacent moves or wheel inputs before the host takes them. Keep the latest
+    /// hit and position. Tools have already handled each input separately.
+    fn push(&mut self, mut row: Event) {
+        if let Some(last) = self.rows.last_mut().filter(|last| last.ty == row.ty) {
+            match row.ty.as_str() {
+                types::CURSOR_MOVED => {}
+                types::MOUSE_WHEEL
+                    if (last.shift, last.alt, last.ctrl, last.meta)
+                        == (row.shift, row.alt, row.ctrl, row.meta) =>
+                {
+                    row.wheel_x = last.wheel_x.zip(row.wheel_x).map(|(a, b)| a + b);
+                    row.wheel_y = last.wheel_y.zip(row.wheel_y).map(|(a, b)| a + b);
+                    row.consumed |= last.consumed;
+                }
+                _ => return self.rows.push(row),
+            }
+            *last = row;
+        } else {
+            self.rows.push(row);
         }
     }
 }
@@ -349,6 +361,11 @@ fn row(
         py: at.map(|at| f64::from(at[1])),
         ..Default::default()
     };
+    if let SceneGraphEvent::MouseWheel(wheel) = &input.event {
+        let [x, y] = wheel.delta.notches();
+        event.wheel_x = Some(x);
+        event.wheel_y = Some(y);
+    }
     let Some(at) = at else {
         return Some((event, None));
     };
@@ -477,5 +494,38 @@ fn key_name(key: Key) -> String {
     match key {
         Key::Named(named) => format!("{named:?}"),
         Key::Character(character) => character.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheel_runs_keep_the_latest_target_and_any_consumption() {
+        let mut capture = Capture::default();
+        let last = Event {
+            ty: types::MOUSE_WHEEL.into(),
+            wheel_x: Some(0.0),
+            wheel_y: Some(0.5),
+            ts: 2,
+            mark_id: Some("second".into()),
+            ..Event::default()
+        };
+        capture.push(Event {
+            ts: 1,
+            mark_id: Some("first".into()),
+            consumed: true,
+            ..last.clone()
+        });
+        capture.push(last.clone());
+        assert_eq!(
+            capture.take(),
+            [Event {
+                consumed: true,
+                wheel_y: Some(1.0),
+                ..last
+            }]
+        );
     }
 }

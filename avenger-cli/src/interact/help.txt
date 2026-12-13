@@ -77,16 +77,20 @@ Pointer and canvas
   up [BUTTON]                    Release at the current position.
   click X Y [BUTTON]             Press and release in two frames.
   dblclick X Y [BUTTON]          Click twice in four frames.
-  scroll X Y NOTCHES [over DURATION]
-                                 Positive scrolls up, negative scrolls down.
+  scroll X Y DY [dx DX] [over DURATION]
+                                 Send vertical and optional horizontal notches.
   resize W H                     Resize the input chart outside a recording.
 
-  Built-in navigation zooms in for positive notches and out for negative
-  ones, up to two notches per event. Use over DURATION to spread a larger
-  scroll across frames, one event per frame.
+  Positive DY moves content down and positive DX moves it right. Both can
+  be fractional. Use over DURATION to spread both amounts evenly across
+  frames, one wheel event per frame. The event log records wheel_x and
+  wheel_y. Built-in navigation adds the two amounts and zooms in for a
+  positive sum or out for a negative sum, up to two notches per event.
 
     scroll 300 200 2             # Zoom in two notches at (300, 200)
     scroll 300 200 -3 over 1s    # Zoom out three notches over one second
+    scroll 300 200 0 dx 2        # Scroll horizontally
+    scroll 300 200 -3 dx 1.5 over 3f  # Send (0.5, -1) each frame
 
 Keyboard
   key KEY                        Press and release in two frames.
