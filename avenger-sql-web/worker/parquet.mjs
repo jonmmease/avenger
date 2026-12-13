@@ -71,6 +71,8 @@ export async function serveParquet(catalog, port, signal) {
   let interval = performance.now();
   const pending = new Map();
   const close = () => {
+    signal.removeEventListener("abort", close);
+    port.onmessage = null;
     stop.abort();
     port.close();
     cache.clear();

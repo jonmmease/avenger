@@ -24,6 +24,7 @@ serde_json = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 async-trait = { workspace = true }
 bytes = "1"
+tokio = { workspace = true, features = ["sync"] }
 futures = { workspace = true }
 js-sys = "0.3.107"
 serde-wasm-bindgen = "0.6.5"

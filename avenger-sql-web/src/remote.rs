@@ -17,7 +17,14 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(catch, js_name = avengerReadRange)]
-    async fn read_range(id: u32, start: f64, end: f64) -> std::result::Result<JsValue, JsValue>;
+    async fn read_range(
+        request: u32,
+        id: u32,
+        start: f64,
+        end: f64,
+    ) -> std::result::Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_name = avengerCancelRead)]
+    fn cancel_read(request: u32);
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -68,6 +75,8 @@ pub(crate) async fn open(
     let store = Mounted {
         inner: local.store().clone(),
         remote: Arc::new(remote),
+        slots: tokio::sync::Semaphore::new(16),
+        sequence: std::sync::atomic::AtomicU32::new(0),
     };
     let source =
         FileSource::new(Arc::new(store), local.base().clone()).map_err(|e| e.to_string())?;
@@ -89,6 +98,8 @@ pub(crate) async fn open(
 struct Mounted {
     inner: Arc<dyn ObjectStore>,
     remote: Arc<HashMap<Path, Mount>>,
+    slots: tokio::sync::Semaphore,
+    sequence: std::sync::atomic::AtomicU32,
 }
 impl fmt::Display for Mounted {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -131,23 +142,48 @@ impl ObjectStore for Mounted {
             None if opt.head => 0..mount.size,
             None => return Err(err("unbounded read refused")),
         };
-        let payload = if opt.head {
+        let payload = if opt.head || range.is_empty() {
             Bytes::new()
         } else {
             let (start, end) = (range.start, range.end);
-            let (tx, rx) = oneshot::channel();
+            // Share the host's 16 concurrent reads and 256 MiB limit across scans.
+            let units = (end - start).div_ceil(16 * 1024 * 1024);
+            if units > 16 {
+                return Err(err("Parquet range exceeds the session limit"));
+            }
+            let _permit = self
+                .slots
+                .acquire_many(units as u32)
+                .await
+                .map_err(|_| err("closed"))?;
+            let request = self
+                .sequence
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            let (mut tx, rx) = oneshot::channel();
             // ObjectStore needs Send futures. Keep JS handles on the local task.
             wasm_bindgen_futures::spawn_local(async move {
-                let result = read_range(id, start as f64, end as f64)
-                    .await
-                    .map_err(|_| err("host rejected read"))
-                    .and_then(|v| {
-                        let bytes = js_sys::Uint8Array::new(&v);
-                        if u64::from(bytes.length()) != end - start {
-                            return Err(err("wrong byte count"));
-                        }
-                        Ok(Bytes::from(bytes.to_vec()))
-                    });
+                use futures::future::{select, Either};
+                let read = read_range(request, id, start as f64, end as f64);
+                futures::pin_mut!(read);
+                let result = match select(read, tx.cancellation()).await {
+                    Either::Left((reply, _)) => reply,
+                    Either::Right(_) => {
+                        cancel_read(request);
+                        return;
+                    }
+                }
+                .map_err(|_| err("host rejected read"))
+                .and_then(|v| {
+                    let buffer = v
+                        .dyn_into::<js_sys::ArrayBuffer>()
+                        .map_err(|_| err("expected a range buffer"))?;
+                    let bytes = js_sys::Uint8Array::new(&buffer);
+                    if u64::from(bytes.length()) != end - start {
+                        return Err(err("wrong byte count"));
+                    }
+                    Ok(Bytes::from(bytes.to_vec()))
+                });
                 let _ = tx.send(result);
             });
             rx.await.map_err(|_| err("closed"))??
