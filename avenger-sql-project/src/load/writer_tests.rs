@@ -898,14 +898,16 @@ async fn cancelling_a_preview_restores_the_last_committed_range() {
         assert!(graph.reads_events());
         graph.run(&Map::new(), &Map::new(), None).await.unwrap();
         for (seq, (ty, owner, x, want)) in [
-            ("mouse_down", "mass", 3500., &[1][..]),
+            ("mouse_down", "mass", 3500., all),
+            ("cursor_moved", "mass", 3600., &[1][..]),
             ("mouse_cancel", "mass", 3500., all),
-            ("mouse_down", "mass", 4400., &[]),
+            ("mouse_down", "mass", 4400., all),
             ("cursor_moved", "mass", 3900., &[2]),
             ("mouse_up", "mass", 3300., &[1, 2]),
-            ("mouse_down", "fin", 200., &[1]),
+            ("mouse_down", "fin", 200., &[1, 2]),
             ("mouse_up", "fin", 205., &[1]),
-            ("mouse_down", "mass", 5000., &[]),
+            ("mouse_down", "mass", 5000., &[1]),
+            ("cursor_moved", "mass", 4800., &[]),
             ("mouse_cancel", "mass", 5000., &[1]),
             ("double_click", "mass", 4000., &[1, 3]),
             ("double_click", "fin", 200., all),
@@ -917,7 +919,7 @@ async fn cancelling_a_preview_restores_the_last_committed_range() {
                 ty: ty.into(),
                 ts: seq as i64 * 16667,
                 button: Some("left".into()),
-                px: Some(100.),
+                px: Some(if owner == "mass" { (x - 3000.) / 5. } else { x }),
                 py: Some(50.),
                 plot_marks: vec![Some(format!("{owner}.probe"))],
                 inverted_texts: vec![Some(x.to_string()), Some("1".into())],
@@ -1053,14 +1055,15 @@ async fn grouped_range_tools_keep_their_siblings_on_live_and_decoded_graphs() {
     for (script, probe) in [(FACETED, "mass.probe"), (nested, "mass.brush.probe")] {
         for graph in graphs(&p, script).await {
             let first = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
-            assert_eq!(result_ids(&first[1]), [1, 2, 3, 4]);
+            let all = &[1, 2, 3, 4][..];
+            assert_eq!(result_ids(&first[1]), all);
             for (seq, (island, ty, x, detail, panels)) in [
-                ("Biscoe", "mouse_down", 3300, &[][..], &[1, 3][..]),
+                ("Biscoe", "mouse_down", 3300, all, all),
                 ("Biscoe", "mouse_up", 4200, &[1, 2], &[1, 2, 3]),
-                ("Dream", "mouse_down", 3800, &[], &[2]),
+                ("Dream", "mouse_down", 3800, &[1, 2], &[1, 2, 3]),
                 ("Dream", "mouse_up", 5100, &[2], &[2, 3]),
                 ("Biscoe", "double_click", 4000, &[2, 3, 4], &[2, 3, 4]),
-                ("Dream", "double_click", 4000, &[1, 2, 3, 4], &[1, 2, 3, 4]),
+                ("Dream", "double_click", 4000, all, all),
             ]
             .into_iter()
             .enumerate()
@@ -1079,7 +1082,7 @@ async fn grouped_range_tools_keep_their_siblings_on_live_and_decoded_graphs() {
                         ts: seq as i64 * 16667,
                         button: Some("left".into()),
                         panel: Some(panel.panel_key()),
-                        px: Some(30.),
+                        px: Some(f64::from(x - 3000) / 5.),
                         py: Some(10.),
                         plot_marks: vec![Some(probe.into())],
                         inverted_texts: vec![Some(x.to_string()), Some("1".into())],
@@ -1147,7 +1150,7 @@ async fn grouped_range_cost() {
                         ts: i * 16667,
                         button: Some("left".into()),
                         panel: Some(key(index)),
-                        px: Some(10.),
+                        px: Some(10. * x),
                         py: Some(10.),
                         plot_marks: vec![Some("mass.probe".into())],
                         inverted_texts: vec![Some(x.to_string()), Some("1".into())],
@@ -1163,7 +1166,7 @@ async fn grouped_range_cost() {
                 if reader {
                     let want = [2i64, 5, 8]
                         .into_iter()
-                        .filter(|&v| v as f64 <= x)
+                        .filter(|&v| i == 0 || v as f64 <= x)
                         .collect::<Vec<_>>();
                     assert_eq!(result_ids(&rows[0]), want);
                 }
@@ -1291,7 +1294,7 @@ async fn grouped_ranges_distinguish_parents_nulls_and_global_replacement() {
                         ts: seq as i64 * 16667,
                         button: Some("left".into()),
                         panel: Some(key),
-                        px: Some(10.),
+                        px: Some(10. * f64::from(x)),
                         py: Some(10.),
                         plot_marks: vec![Some("mass.probe".into())],
                         inverted_texts: vec![Some(x.to_string()), Some("1".into())],

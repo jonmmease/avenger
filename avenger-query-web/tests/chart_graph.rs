@@ -687,7 +687,7 @@ async fn a_linked_reader_follows_a_range_tool_in_a_browser() {
             .push(frame(&[Event {
                 ty: ty.into(),
                 button: Some("left".into()),
-                px: Some(10.),
+                px: Some(f64::from(x - 3000) / 5.),
                 py: Some(20.),
                 plot_marks: vec![Some("mass.probe".into())],
                 inverted_texts: vec![Some(x.to_string()), Some("1".into())],
@@ -746,7 +746,7 @@ async fn a_linked_reader_keeps_sibling_filters_in_a_browser() {
                 button: Some("left".into()),
                 panel: Some(panel.panel_key()),
                 ts: i as i64 * 16667,
-                px: Some(10.),
+                px: Some(f64::from(x - 3000) / 5.),
                 py: Some(20.),
                 plot_marks: vec![Some("mass.probe".into())],
                 inverted_texts: vec![Some(x.to_string()), Some("1".into())],

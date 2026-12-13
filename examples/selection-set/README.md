@@ -34,7 +34,9 @@ avenger view charts/categories.av.sql
 avenger view reports/ranges.av.qmd
 ```
 
-See [two histograms that filter each other](component-writers.md) for a four-row check and [the filters module](modules/filters.av.sql) for the component and tool definitions.
+Drag the blue band to move it, drag an edge to resize it, or start outside the band to replace it. Escape cancels the current drag. A click clears that plot's range.
+
+See [Drag a range](component-writers.md#drag-a-range) for a four-row check and [the filters module](modules/filters.av.sql) for the component and tool definitions.
 
 ## Repeat a brush by island
 
@@ -42,4 +44,4 @@ See [two histograms that filter each other](component-writers.md) for a four-row
 avenger view reports/panels.av.qmd
 ```
 
-Drag from 3,300 to 4,200 grams on Biscoe. Dream shows bird 2. Drag from 3,800 to 5,100 grams on Dream. Biscoe shows bird 3. The detail chart shows bird 2, which passes both filters. Each plot uses `exclude_partition` to skip only its own brush. Double-click Biscoe to clear its brush. Dream now shows both of its birds.
+Drag from 3,300 to 4,200 grams on Biscoe. Dream shows bird 2. Drag from 3,800 to 5,100 grams on Dream. Biscoe shows bird 3. The detail chart shows bird 2, which passes both filters. Each plot uses `exclude_partition` to skip only its own brush. Click Biscoe to clear its brush. Dream now shows both of its birds.

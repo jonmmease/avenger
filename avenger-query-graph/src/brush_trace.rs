@@ -253,7 +253,7 @@ async fn range_tool_trace() {
                 }
                 .into(),
                 button: Some("left".into()),
-                px: Some(100.),
+                px: Some(100. + 5. * i as f64),
                 py: Some(50.),
                 plot_marks: vec![Some("mass.probe".into())],
                 inverted_texts: vec![Some(x.to_string()), Some("1".into())],
@@ -264,6 +264,11 @@ async fn range_tool_trace() {
             let run = g.run_candidate(&empty, &vars, None).await.unwrap();
             assert!(g.accept(&run));
             let elapsed = now.elapsed();
+            if i == 0 {
+                // Pressing alone keeps the previous selection until the drag starts.
+                assert!(run.selections().get("picked").is_none_or(Vec::is_empty));
+                return elapsed;
+            }
             let Condition::Range { ends, .. } = &run.selections()["picked"][0].conditions[0] else {
                 panic!()
             };

@@ -77,11 +77,15 @@ The calls write `mass.range` and `fin.range` to the same selection. A caller can
 Open [the range report](reports/ranges.av.qmd) with `avenger view reports/ranges.av.qmd`.
 Drag across 3,300 to 4,200 grams. The second plot and the labels below it keep birds 1 and 2.
 Now drag from 205 to 195 mm in the second plot. The first plot shows birds 1 and 3, and the label below the plots shows bird 1.
-Double-click the first plot. The flipper filter still holds, so the labels show birds 1 and 3.
+Drag the middle of the mass band 1,000 grams to the right. The band now spans 4,300 to 5,200 grams and only bird 3 passes both filters.
+Drag its left edge back to 3,300 grams. Birds 1 and 3 pass again. Try another drag and press Escape before releasing to restore that range.
+Click the first plot to clear the mass range. The flipper filter still holds, so the labels show birds 1 and 3.
 
 The [range tool](modules/filters.av.sql) reads the pointer in data units through `inverted.probe.x`.
-An invisible mark with no rows gives the tool access to the host scale. Each plot sets its own domain, so the tool keeps working when a filter removes every point.
-The tool draws a band from its private bounds. Press Escape during a drag to restore the preceding range.
+The band itself is the probe. It shares the host's linear x scale even before the first drag, when the band has no rows. Each plot sets its own domain, so the tool keeps working when a filter removes every point.
+
+The band and both edge targets carry the bounds as mark keys. A press inside the band saves those bounds. Moving the band shifts both ends by the same amount and stops at the domain boundary. A press within five pixels of an edge fixes the farther end, so the dragged edge can cross it. Starting elsewhere draws a new range.
+The tool treats up to four pixels of horizontal travel as a click. It uses exact data values for the inclusive range.
 
 Numeric pointer positions have type `FLOAT64`. For an integer column, project `CAST(grams AS FLOAT64) AS weight` in a shared view.
 Pass `tools => [range_brush(&picked, weight, id => 'mass')]` in the host's `AGGREGATE` and keep `weight` in every reader that applies the mass filter.

@@ -1387,26 +1387,42 @@ fn the_first_click_reaches_a_selection_operand_after_the_initial_draw() {
 }
 
 #[test]
-fn escape_cancels_the_focused_range_preview_and_double_click_clears_it() {
+fn the_sql_range_brush_moves_resizes_cancels_and_clears() {
     let dir = project();
     let script = dir.path().join("steps.txt");
+    // Draw right to left, cancel a move, then shift the band to [180, 305].
+    // Pull each edge past its opposite, then push the band against the left
+    // boundary. The last four pixels of motion still count as a click.
+    let birds = "show query FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird";
     fs::write(
         &script,
-        "move 205 90
-down
-move 80 90
-up
+        format!(
+            "move 205 90; down
+move 80 90; up
 show selection picked
-move 234 85
-down
+move 145 85; down
 move 370 85
 show selection picked
 key Escape
 up
 show selection picked
-show query FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird
-dblclick 170 75
-show selection picked",
+{birds}
+move 145 85; down
+move 245 85; up
+{birds}
+move 183 70; down
+move 365 70; up
+{birds}
+move 367 80; down
+move 225 80; up
+{birds}
+move 259 80; down
+move 12 80; up
+{birds}
+move 75 80; down
+move 79 80; up
+show selection picked"
+        ),
     )
     .unwrap();
     let out = interact()
@@ -1426,7 +1442,14 @@ show selection picked",
         replies[3]["rows"],
         serde_json::json!([{"bird":1},{"bird":2}])
     );
-    assert_eq!(clauses(4), &serde_json::json!([]));
+    assert_eq!(
+        replies[4]["rows"],
+        serde_json::json!([{"bird":2},{"bird":3}])
+    );
+    assert_eq!(replies[5]["rows"], serde_json::json!([{"bird":4}]));
+    assert_eq!(replies[6]["rows"], serde_json::json!([{"bird":3}]));
+    assert_eq!(replies[7]["rows"], serde_json::json!([{"bird":1}]));
+    assert_eq!(clauses(8), &serde_json::json!([]));
 }
 
 #[test]

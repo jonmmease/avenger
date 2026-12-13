@@ -2,7 +2,7 @@
 title: Filter birds by mass and flipper length
 ---
 
-Drag across a plot to filter the other plot. Press Escape to cancel a drag. Double-click to clear that range.
+Drag across a plot to filter the other plot. Drag inside the blue band to move it or drag either edge to resize it. Start outside the band to draw a new range. Press Escape to cancel a drag. Click a plot to clear its range.
 
 ```{avenger-sql}
 IMPORT MODULE filters.*;
