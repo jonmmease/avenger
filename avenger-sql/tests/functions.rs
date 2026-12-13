@@ -399,6 +399,15 @@ fn the_forms_are_googlesqls() {
         if is_avenger(&function.name) {
             continue;
         }
+        // REPLACE_FIELDS has a grammar production for AS paths and no
+        // ordinary function signature in Google's function catalog.
+        if function.name == "REPLACE_FIELDS" {
+            assert_eq!(
+                function.signatures()[0].text,
+                "REPLACE_FIELDS(input: STRUCT, value AS field.path, ...) -> STRUCT"
+            );
+            continue;
+        }
         let theirs = listing.remove(&function.name).unwrap_or_default();
         let mut mine = BTreeSet::new();
         for form in &function.forms {

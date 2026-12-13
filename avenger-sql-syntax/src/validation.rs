@@ -884,6 +884,32 @@ impl Validator {
     }
 
     fn arguments(&mut self, arguments: ast::ArgList) {
+        for arg in arguments.arguments() {
+            let ast::Argument::Arg(arg) = arg else {
+                continue;
+            };
+            let Some(target) = arg.replacement_path() else {
+                continue;
+            };
+            let name = arguments
+                .syntax()
+                .parent()
+                .and_then(ast::CallExpr::cast)
+                .and_then(|call| call.path())
+                .and_then(|path| path.names());
+            if !name.is_some_and(|names| {
+                matches!(
+                    names.join(".").to_ascii_uppercase().as_str(),
+                    "REPLACE_FIELDS" | "SAFE.REPLACE_FIELDS"
+                )
+            }) {
+                self.error(
+                    DiagnosticCode::Expected,
+                    target.range(),
+                    "AS field.path is only allowed in REPLACE_FIELDS",
+                );
+            }
+        }
         let Some(star) = arguments.star_arg() else {
             return;
         };

@@ -269,6 +269,18 @@ impl Document {
         let before = token_before(&root, start);
         let scope = before.as_ref().and_then(|token| self.scope_at(token));
 
+        // The first target of a replacement belongs to the input struct.
+        if let Some(token) = before.as_ref().filter(|t| t.kind() == SyntaxKind::AS_KW) {
+            if let Some(fields) = self
+                .model()
+                .field_base_at(token.text_range().end())
+                .and_then(struct_fields)
+            {
+                push_fields(fields, &mut items);
+                return finish(range, replace, items, quote);
+            }
+        }
+
         if let Some(dot) = before
             .as_ref()
             .filter(|token| token.kind() == SyntaxKind::DOT)

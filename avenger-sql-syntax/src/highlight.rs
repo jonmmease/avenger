@@ -291,6 +291,7 @@ fn path_role(name: &SyntaxNode, path: &SyntaxNode) -> (NameRole, bool) {
         }
         CREATE_COMPONENT_STMT => return (NameRole::Function(FunctionRole::Component), true),
         CREATE_CONSTANT_STMT => return (NameRole::Variable, true),
+        REPLACEMENT_PATH => NameRole::Field,
         PATH_EXPR if !first => NameRole::Field,
         PATH_EXPR if is_date_part(&holder) => NameRole::DatePart,
         PATH_EXPR => NameRole::Column,

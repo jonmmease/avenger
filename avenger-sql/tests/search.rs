@@ -106,3 +106,8 @@ fn the_closest_name_is_a_few_edits_away_or_none() {
     );
     assert_eq!(closest_name("y", ["s", "x"]), None);
 }
+
+#[test]
+fn replacement_has_a_reference_entry() {
+    assert_eq!(first("replace_fields", 1), ["REPLACE_FIELDS"]);
+}

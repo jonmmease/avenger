@@ -138,6 +138,9 @@ fn stateless() -> [Arc<ScalarUDF>; 17] {
 /// The bytes of the state of `udf`, when it is one of the library's functions.
 pub(crate) fn encode_udf(udf: &ScalarUDF) -> Option<Result<Vec<u8>>> {
     let inner = udf.inner().as_ref() as &dyn Any;
+    if let Some(update) = inner.downcast_ref::<super::replace::Replace>() {
+        return Some(Ok(update.paths.encode_to_vec()));
+    }
     if let Some(format) = inner.downcast_ref::<datetime_format::FormatDatetime>() {
         return Some(Ok(State::bytes(
             format.zone,
@@ -175,6 +178,9 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
         Ok(Arc::new(udf))
     };
     let decoded = match name {
+        "$replace_fields" => super::replace::Paths::decode(bytes)
+            .map(|paths| Arc::new(super::replace::udf(paths.paths)))
+            .map_err(invalid),
         "$format_datetime" => (|| {
             let state = state()?;
             let udf = datetime_format::format_udf(state.zone()?, state.locale()?, state.safe);
@@ -248,6 +254,9 @@ mod tests {
                 false,
             )));
         }
+        functions.push(Arc::new(crate::library::replace::udf(vec![
+            crate::library::replace::Path { fields: vec![1, 0] },
+        ])));
         functions.extend(stateless());
         for function in functions {
             let bytes = encode_udf(&function).unwrap().unwrap();

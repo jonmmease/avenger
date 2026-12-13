@@ -33,6 +33,7 @@ mod query;
 mod records;
 mod recursive;
 mod relations;
+mod replace;
 mod reshape;
 mod rows;
 mod script;

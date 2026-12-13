@@ -45,6 +45,7 @@ pub(crate) mod percentile;
 pub(crate) mod random;
 mod re2;
 mod reference;
+pub(crate) mod replace;
 pub mod search;
 pub mod standard;
 mod string;
@@ -929,6 +930,16 @@ impl Function {
     /// The forms under the name `name`, as a constructor's call writes it, each with the ranges of
     /// its arguments.
     pub fn signatures_named(&self, name: &str) -> Vec<Label> {
+        if self.name == "REPLACE_FIELDS" {
+            let input = "input: STRUCT";
+            let value = "value AS field.path";
+            let i = name.len() + 1;
+            let j = i + input.len() + 2;
+            return vec![Label {
+                text: format!("{name}({input}, {value}, ...) -> STRUCT"),
+                args: vec![i..i + input.len(), j..j + value.len()],
+            }];
+        }
         self.forms
             .iter()
             .map(|form| form.signature.label(name))
@@ -1683,6 +1694,7 @@ impl Library {
             .chain(datetime::functions())
             .chain(match_recognize::functions())
             .chain(math::functions())
+            .chain([replace::function()])
             .chain(string::functions())
             .chain(avenger::functions())
             .chain(standard::functions())

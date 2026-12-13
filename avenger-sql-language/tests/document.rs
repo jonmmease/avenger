@@ -267,3 +267,21 @@ fn an_error_of_the_analysis_keeps_its_help_and_its_fix() {
     assert_eq!(diagnostic.help.as_deref(), Some("add `ELSE ()`"));
     assert_eq!(diagnostic.fixes[0].edits[0].replacement, " ELSE ()");
 }
+
+#[test]
+fn subquery_and_replacement_errors_select_the_offending_expression() {
+    for (sql, span) in [
+        ("FROM penguins |> SELECT (FROM UNNEST([body_mass_g]) AS x |> AGGREGATE SUM(x)) AS total",
+         "(FROM UNNEST([body_mass_g]) AS x |> AGGREGATE SUM(x))"),
+        ("FROM penguins |> SELECT SAFE.REPLACE_FIELDS(STRUCT(1 AS a), 2 AS a)", "SAFE."),
+        ("FROM penguins |> SELECT species IN (FROM penguins |> SELECT species) AS known",
+         "species IN (FROM penguins |> SELECT species)"),
+        ("FROM penguins AS p |> EXTEND EXISTS(FROM penguins AS q |> WHERE q.body_mass_g < p.body_mass_g) AS lighter",
+         "EXISTS(FROM penguins AS q |> WHERE q.body_mass_g < p.body_mass_g)"),
+    ] {
+        let doc = document(sql);
+        let diagnostics = doc.diagnostics();
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(at(&doc, diagnostics[0].range), span, "{sql}");
+    }
+}

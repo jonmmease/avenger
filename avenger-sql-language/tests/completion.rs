@@ -1199,3 +1199,14 @@ fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components(
     assert!(keywords.contains(&"CREATE COMPONENT"), "{keywords:?}");
     assert!(keywords.contains(&"CREATE TOOL"), "{keywords:?}");
 }
+
+#[test]
+fn replace_fields_completes_the_function_and_nested_target() {
+    let (names, _) = complete("FROM penguins |> SELECT REPL$0");
+    assert!(item(&names, "REPLACE_FIELDS").is_some());
+    let (first, _) =
+        complete("FROM penguins |> SELECT REPLACE_FIELDS(STRUCT(1 AS quantity), 2 AS $0)");
+    assert!(item(&first, "quantity").is_some());
+    let (targets, _) = complete("FROM penguins |> SELECT REPLACE_FIELDS(STRUCT(STRUCT(1 AS count) AS info), 2 AS info.co$0)");
+    assert!(item(&targets, "count").is_some(), "{targets:?}");
+}

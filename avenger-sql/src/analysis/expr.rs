@@ -951,7 +951,7 @@ impl Pass<'_> {
         }
         let key = |e: &Expr| {
             matches!(e, Expr::Column(_))
-                || matches!(e, Expr::Cast(c) if matches!(*c.expr,Expr::Column(_)))
+                || matches!(e, Expr::Cast(c) if matches!(*c.expr, Expr::Column(_)))
         };
         let unsupported = plan
             .exists(|node| {
@@ -972,7 +972,7 @@ impl Pass<'_> {
             })
             .unwrap_or(true);
         if unsupported {
-            self.report(range,"This correlated subquery requires an equality between an inner column and an outer value")
+            self.report(range, "This correlated subquery requires an equality between an inner column and an outer value")
                 .help("use a join for a range condition, or filter the outer rows with WHERE EXISTS");
             return None;
         }
@@ -1814,7 +1814,7 @@ impl Pass<'_> {
                         | "JOIN ON clause"
                         | ARGUMENT
                 ) {
-                    self.report(range,"IN and NOT IN subqueries are supported only in filters")
+                    self.report(range, "IN and NOT IN subqueries are supported only in filters")
                         .help("use |> WHERE to filter on membership, or use IN UNNEST with an array of values");
                     return None;
                 }
@@ -2452,6 +2452,15 @@ impl Pass<'_> {
                     item: None,
                 },
             );
+        }
+        if function.name == "REPLACE_FIELDS" {
+            if safe {
+                let prefix = TextRange::new(path_range.start(), name_range.start());
+                self.report(prefix, "SAFE. doesn't apply to REPLACE_FIELDS")
+                    .help("guard a nullable parent with IF(s.b IS NULL, s, REPLACE_FIELDS(s, 'y' AS b.d))");
+                return None;
+            }
+            return self.replace_fields(call, scope);
         }
         if function.name == "lump" {
             return self.lump(call, scope, range);
