@@ -159,13 +159,29 @@ impl ScalarUDFImpl for Fingerprint {
     }
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         let input = args.args[0].clone().into_array(args.number_rows)?;
-        let bytes = cast(&input, &DataType::Binary)?;
-        let out = datafusion::arrow::array::Int64Array::from_iter(
-            bytes
-                .as_binary::<i32>()
-                .iter()
-                .map(|v| v.map(|b| farmhash2::fingerprint64(b) as i64)),
-        );
-        super::columnar(Arc::new(out), &args.args)
+        super::columnar(Arc::new(fingerprints(&input)?), &args.args)
     }
+}
+
+fn fingerprints(input: &ArrayRef) -> Result<datafusion::arrow::array::Int64Array> {
+    let bytes = cast(input, &DataType::Binary)?;
+    Ok(datafusion::arrow::array::Int64Array::from_iter(
+        bytes
+            .as_binary::<i32>()
+            .iter()
+            .map(|v| v.map(|b| farmhash2::fingerprint64(b) as i64)),
+    ))
+}
+
+#[test]
+fn fingerprint_reads_only_the_slice_and_keeps_nulls() {
+    use datafusion::arrow::array::{Int64Array, StringArray};
+    let input: ArrayRef = Arc::new(StringArray::from(vec![
+        Some("skip"),
+        None,
+        Some("hello world"),
+        Some("skip"),
+    ]));
+    let got = fingerprints(&input.slice(1, 2)).unwrap();
+    assert_eq!(got, Int64Array::from(vec![None, Some(6381520714923946011)]));
 }
