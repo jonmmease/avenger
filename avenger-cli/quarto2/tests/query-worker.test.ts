@@ -1,0 +1,373 @@
+// The actual element and worker with a deterministic clock, a held message
+// queue and a tiny ChartGraph stand-in. The browser suite uses the real Wasm.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setImmediate as turn } from "node:timers/promises";
+
+let generation = 0;
+async function page(t, { framed = true, next = undefined } = {}) {
+  t.mock.method(console, "warn", () => {});
+  const version = ++generation;
+  const posts = [], replies = [], calls = [], errors = [], listeners = {};
+  const timers = new Map(), frames = new Map();
+  let Chart, worker, time = 100, id = 0;
+  const options = { framed, next, output: 1, fail: "", holdCreate: undefined };
+  class Graph {
+    constructor(bytes) {
+      if (!bytes[0]) throw Error("bad file");
+    }
+    get ticksEachFrame() { return options.framed; }
+    get nextTick() { return options.next; }
+    get readsEvents() { return true; }
+    change(bytes) {
+      if (options.fail === "change") throw Error("bad change");
+      calls.push(["change", bytes[0]]);
+      return true;
+    }
+    focus(key, bytes) { calls.push(["focus", key, bytes?.[0]]); return true; }
+    async push(batch) {
+      calls.push(["push", batch.length]);
+      if (options.fail === "push") throw Error("bad push");
+      return true;
+    }
+    async tick(at) {
+      calls.push(["tick", at]);
+      if (options.fail === "tick") throw Error("bad tick");
+      return true;
+    }
+    async run() {
+      calls.push(["run"]);
+      if (options.fail === "run") throw Error("bad run");
+      return [options.output === null ? null : Uint8Array.of(options.output)];
+    }
+    free() { calls.push(["free"]); }
+  }
+  class View {
+    constructor(bytes, callbacks) {
+      this.charts = [bytes[0]];
+      this.callbacks = callbacks;
+    }
+    static async create(_, bytes, callbacks) {
+      await options.holdCreate;
+      return new View(bytes, callbacks);
+    }
+    setChart(bytes) { this.charts.push(bytes[0]); }
+    setState(bytes) { this.value = bytes[0]; }
+    state() { return Uint8Array.of(0); }
+    free() {}
+  }
+  class Element {
+    style = {};
+    isConnected = true;
+    classList = { toggle() {} };
+    getAttribute(key) { return key === "graph" ? this.url : null; }
+    hasAttribute(key) { return this.getAttribute(key) !== null; }
+    querySelector(key) { if (key.startsWith("script")) return this.script; }
+    append(child) { if (child.type) this.script = child; }
+    closest() { return null; }
+    dispatchEvent(event) {
+      if (event.type === "avenger-graph-error") errors.push(event.detail.phase);
+    }
+  }
+  const mocks = {
+    Graph, View,
+    window: { addEventListener(key, fn) { listeners[key] = fn; } },
+    self: { postMessage(msg, transfer) { replies.push(structuredClone(msg, { transfer })); } },
+    Worker: class {
+      constructor(url) {
+        assert.match(url.href, /avenger-query-worker\.js\?v=/);
+        assert.equal(worker, undefined);
+        worker = this;
+      }
+      postMessage(data, transfer) { posts.push(structuredClone(data, { transfer })); }
+      terminate() { this.stopped = true; }
+    },
+    performance: { now: () => time },
+    requestAnimationFrame(fn) { frames.set(++id, fn); return id; },
+    cancelAnimationFrame(key) { frames.delete(key); },
+    setTimeout(fn, ms) { timers.set(++id, { fn, ms }); return id; },
+    clearTimeout(key) { timers.delete(key); },
+    HTMLElement: Element,
+    customElements: { get() {}, define(_, type) { Chart = type; } },
+    IntersectionObserver: class { unobserve() {} },
+    document: {
+      baseURI: "https://example.com/report/", addEventListener() {},
+      createElement() { return { style: {}, remove() {} }; },
+    },
+    fetch: async url => new Response(url === "module"
+      ? Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)
+      : Uint8Array.of(url.endsWith("bad") ? 0 : 1)),
+  };
+  for (const [key, value] of Object.entries(mocks)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
+  }
+  const path = "../../../avenger-chart-web/element/";
+  await import(path + "avenger-query-worker.js?v=" + version);
+  const { start } = await import(path + "avenger-chart.js?v=" + version);
+  const glue = "export default function init(){} export const ChartGraph=globalThis.Graph, ChartView=globalThis.View;";
+  await start({ wasm: "module", glue: "data:text/javascript," + encodeURIComponent(glue) + "#" + version });
+  const mount = (url = "a") => {
+    const el = new Chart();
+    el.url = url;
+    el.approach();
+    return el;
+  };
+  async function finish(kind = "step") {
+    await turn();
+    const data = posts.shift();
+    assert.equal(data?.kind, kind);
+    mocks.self.onmessage({ data });
+    await turn();
+    assert.equal(replies.length, 1);
+    worker.onmessage({ data: replies.shift() });
+    await turn();
+    return data;
+  }
+  function animation() {
+    const pending = [...frames.values()];
+    frames.clear();
+    pending.forEach(fn => fn());
+  }
+  function wake() {
+    const [key, task] = timers.entries().next().value;
+    timers.delete(key);
+    task.fn();
+  }
+  return {
+    mount, finish, animation, wake, timers, options, calls, errors, posts, listeners,
+    failWorker: () => worker.onerror(),
+    frame() { animation(); wake(); },
+    advance(ms) { time += ms; },
+  };
+}
+
+function change(el, value) {
+  const bytes = Uint8Array.of(value);
+  el.view.callbacks.onChange({ selections: ["brush"], variables: [], bytes });
+  return bytes;
+}
+
+test("a slow frame keeps one tick, ordered events and immediate replies", async t => {
+  const p = await page(t);
+  const el = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.frame();
+  for (let i = 0; i < 85; i++) el.view.callbacks.onEvents(Uint8Array.of(i));
+  for (let i = 0; i < 4; i++) p.frame();
+  const input = change(el, 7);
+  input[0] = 9;
+  p.advance(40);
+  p.animation(); // Reply races the latest after-frame task.
+  const stale = [...p.timers.values()][0].fn;
+  assert.equal(p.posts.length, 1);
+  p.options.output = 2;
+  await p.finish();
+  assert.deepEqual(el.view.charts, [1, 2]);
+  assert.equal(p.timers.size, 0);
+  stale();
+  assert.equal(p.posts[0].at, 140);
+  assert.deepEqual(p.posts[0].frames.map(b => b[0]), Array.from({ length: 85 }, (_, i) => i));
+  p.options.output = 3;
+  await p.finish();
+  assert.deepEqual(p.calls.slice(-4), [["change", 7], ["push", 85], ["tick", 140], ["run"]]);
+  assert.deepEqual(el.view.charts, [1, 2, 3]);
+  assert.equal(el.script, undefined);
+  assert.equal(p.posts.length, 0);
+});
+
+test("a waiting peer runs first and an early periodic wake arms again", async t => {
+  const p = await page(t, { framed: false, next: 120 });
+  const a = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.wake();
+  assert.equal([...p.timers.values()][0].ms, 20);
+  change(a, 1);
+  change(a, 2);
+  const b = p.mount("b");
+  p.advance(21);
+  p.wake();
+  await p.finish();
+  await p.finish("open");
+  assert.ok(b.view);
+  assert.equal(p.posts[0].at, 121);
+  p.options.framed = true;
+  p.options.next = undefined;
+  await p.finish();
+  assert.equal(p.posts.length, 0);
+  p.frame();
+  assert.equal(p.posts.length, 1);
+});
+
+test("a framed focus pass leaves events for the tick and errors release the worker", async t => {
+  const p = await page(t);
+  const a = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  a.view.callbacks.onEvents(Uint8Array.of(1));
+  a.view.callbacks.onFocus({ bytes: Uint8Array.of(2) });
+  const focus = await p.finish();
+  assert.equal(focus.at, undefined);
+  assert.deepEqual(focus.frames, []);
+  p.frame();
+  p.options.output = 2;
+  p.options.fail = "tick";
+  await p.finish();
+  assert.deepEqual(a.view.charts, [1, 2]);
+  p.options.fail = "run";
+  change(a, 3);
+  await p.finish();
+  p.options.fail = "";
+  p.options.output = 4;
+  change(a, 4);
+  await p.finish();
+  assert.deepEqual(a.view.charts, [1, 2, 4]);
+  assert.deepEqual(p.errors, ["tick", "run"]);
+});
+
+test("a late create catches up, and a disconnected session opens only once", async t => {
+  const p = await page(t);
+  const a = p.mount();
+  await p.finish("init");
+  a.disconnectedCallback();
+  await p.finish("open");
+  assert.equal(p.timers.size, 0);
+  let release;
+  p.options.holdCreate = new Promise(resolve => { release = resolve; });
+  a.approach();
+  await turn();
+  p.frame();
+  p.options.output = 2;
+  await p.finish();
+  release();
+  await turn();
+  assert.deepEqual(a.view.charts, [1, 2]);
+  p.frame();
+  a.setChart(Uint8Array.of(8));
+  p.options.output = 3;
+  await p.finish();
+  assert.deepEqual(a.view.charts, [1, 2, 8]);
+});
+
+test("open failures stay local and a dead worker rejects every pending group", async t => {
+  const p = await page(t);
+  p.mount("bad");
+  const b = p.mount("b");
+  await p.finish("init");
+  await p.finish("open");
+  await p.finish("open");
+  assert.ok(b.view);
+  const c = p.mount("c");
+  const d = p.mount("d");
+  await turn();
+  p.failWorker();
+  await Promise.all([c.creating, d.creating]);
+  assert.deepEqual(p.errors, ["open", "worker", "worker", "worker"]);
+  assert.equal(p.timers.size, 0);
+});
+
+test("a mode change releases queued events and cancels a stale tick", async t => {
+  const p = await page(t);
+  const a = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.frame();
+  a.view.callbacks.onEvents(Uint8Array.of(8));
+  p.frame();
+  p.options.framed = false;
+  p.options.next = 101;
+  await p.finish();
+  p.options.fail = "push";
+  const pending = await p.finish();
+  assert.equal(pending.at, undefined);
+  assert.equal(pending.frames.length, 1);
+  assert.deepEqual(p.errors, ["push"]);
+  assert.equal([...p.timers.values()][0].ms, 16);
+  const timer = [...p.timers.values()][0].fn;
+  p.listeners.pagehide({ persisted: true });
+  p.advance(20);
+  timer();
+  assert.equal(p.posts.length, 0);
+  p.listeners.pageshow({ persisted: true });
+  p.wake();
+  assert.equal((await p.finish()).at, 120);
+  p.listeners.pagehide({ persisted: false });
+  assert.equal(p.timers.size, 0);
+  assert.deepEqual(p.errors, ["push"]);
+});
+
+test("a null slot waits for fresh bytes, and a bad view cannot block its peer", async t => {
+  const p = await page(t);
+  const first = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.options.output = null;
+  p.frame();
+  await p.finish();
+  assert.deepEqual(first.view.charts, [1]);
+  const second = p.mount();
+  await turn();
+  assert.ok(!second.view);
+  first.view.setChart = () => { throw Error("bad view"); };
+  p.options.output = 2;
+  p.frame();
+  await p.finish();
+  assert.deepEqual(second.view.charts, [2]);
+  assert.deepEqual(p.errors, ["view"]);
+  p.frame();
+  await p.finish();
+  assert.deepEqual(p.errors, ["view"]); // unchanged bytes are omitted
+});
+
+test("an invalid change closes one graph and a fresh session can still run", async t => {
+  const p = await page(t);
+  const a = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.options.fail = "change";
+  change(a, 1);
+  await p.finish();
+  assert.deepEqual(p.errors, ["change"]);
+  assert.equal(p.calls.filter(([op]) => op === "free").length, 1);
+  const b = p.mount("b");
+  await p.finish("open");
+  assert.ok(b.view);
+  b.view.callbacks.onEvents(Uint8Array.of(9));
+  p.animation();
+  b.disconnectedCallback();
+  assert.equal(p.timers.size, 0);
+  assert.equal(p.posts.length, 0);
+});
+
+test("a host chart draws immediately while graph opening is stalled", async t => {
+  const p = await page(t);
+  const el = p.mount();
+  await p.finish("init");
+  el.setChart(Uint8Array.of(9));
+  await turn();
+  assert.deepEqual(el.view.charts, [9]);
+  await p.finish("open");
+  assert.deepEqual(el.view.charts, [9]);
+  p.frame();
+  p.options.output = 2;
+  await p.finish();
+  assert.deepEqual(el.view.charts, [9, 2]);
+});
+
+test("overload closes the stalled session after its active pass", async t => {
+  const p = await page(t);
+  const el = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.frame();
+  const bytes = new Uint8Array(1);
+  for (let i = 0; i <= 65536; i++) el.view.callbacks.onEvents(bytes);
+  assert.deepEqual(p.errors, ["overflow"]);
+  await p.finish();
+  await p.finish("close");
+  assert.equal(p.calls.filter(([op]) => op === "free").length, 1);
+  assert.equal(p.posts.length, 0);
+});

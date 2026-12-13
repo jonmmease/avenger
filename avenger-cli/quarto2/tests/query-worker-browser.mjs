@@ -1,0 +1,264 @@
+// Run after tests/e2e.mjs. Pass its printed project directory, then
+// baseline (old CLI), source (overlay this checkout), or packaged (new CLI).
+// Playwright is a test environment dependency. Use ENGINE=firefox or webkit
+// and PROBE_ONLY=1 to exercise the worker without a GPU.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { basename, extname, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
+
+const [directory, mode = "packaged"] = process.argv.slice(2);
+assert.ok(directory && ["baseline", "source", "packaged"].includes(mode));
+const project = resolve(directory);
+const repo = fileURLToPath(new URL("../../../", import.meta.url));
+const runtime = "/_avenger/runtime/";
+const workerName = "avenger-query-worker.js";
+const engine = process.env.ENGINE || "chromium";
+const playwright = createRequire(import.meta.url)("playwright");
+
+const server = createServer(async (req, res) => {
+  try {
+    const path = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
+    const name = basename(path);
+    let file = resolve(project, "." + path);
+    if (!file.startsWith(project + sep)) throw Error();
+    if (path === "/fixtures/" + name) {
+      file = resolve(repo, "avenger-query-graph/tests/baselines/chart_graph", name);
+    } else if (mode === "source" && path === runtime + name && ["avenger-chart.js", workerName].includes(name)) {
+      file = resolve(repo, "avenger-chart-web/element", name);
+    }
+    const type = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
+    const body = path === "/probe.html" ? "<!doctype html>" :
+      path === runtime + "avenger_query_web_bg.wasm" ? gunzipSync(await readFile(file + ".gz")) : await readFile(file);
+    res.writeHead(200, { "Content-Type": type[extname(path)] || "application/octet-stream" });
+    res.end(body);
+  } catch {
+    res.writeHead(404).end();
+  }
+});
+
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const base = "http://127.0.0.1:" + server.address().port;
+let browser;
+try {
+  browser = await playwright[engine].launch({
+    channel: engine === "chromium" ? "chrome" : undefined,
+    headless: !process.env.HEADED,
+  });
+  console.log(mode, engine, browser.version());
+  if (mode !== "baseline") {
+    for (const gzip of [true, false]) {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(30000);
+      await page.goto(base + "/probe.html");
+      const result = await page.evaluate(probe, { runtime, workerName, gzip });
+      assert.deepEqual(result, [true, true, true, true, true, true]);
+      console.log("worker ok", gzip ? "gzip streaming" : "plain bytes");
+      await page.close();
+    }
+  }
+  if (!process.env.PROBE_ONLY) {
+    for (const name of ["interactive", "widgets", "frames", "crossfilter"]) await report(name);
+    if (process.env.STRESS) {
+      await report("flights");
+      await report("heavy");
+    }
+    if (mode !== "baseline") {
+      await twoGraphs();
+      await blocked();
+    }
+  }
+} finally {
+  await browser?.close();
+  server.close();
+}
+
+async function probe({ runtime, workerName, gzip }) {
+  const get = async (path) => new Uint8Array(await (await fetch(path)).arrayBuffer());
+  const glue = new URL(runtime + "avenger_query_web.js", location.href).href;
+  const wasm = runtime + "avenger_query_web_bg.wasm";
+  const module = gzip
+    ? await WebAssembly.compileStreaming(new Response(
+        (await fetch(wasm + ".gz")).body.pipeThrough(new DecompressionStream("gzip")),
+        { headers: { "Content-Type": "application/wasm" } }))
+    : await WebAssembly.compile(await get(wasm));
+  const lib = await import(glue);
+  await lib.default({ module_or_path: module });
+  const worker = new Worker(runtime + workerName, { type: "module" });
+  let sequence = 0;
+  function send(kind, id, data = {}) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error("worker timed out")), 20000);
+      worker.onerror = (e) => reject(Error(e.message));
+      worker.onmessage = ({ data }) => {
+        clearTimeout(timer);
+        if (data.fatal || data.sequence !== sequence) reject(Error(JSON.stringify(data)));
+        else resolve(data);
+      };
+      worker.postMessage({ version: 1, kind, id, sequence: ++sequence, ...data },
+        data.bytes ? [data.bytes.buffer] : []);
+    });
+  }
+  await send("init", undefined, { module, glue });
+  const equal = (a, b) => a === b || (a?.length === b?.length && a.every((v, i) => b[i] === v));
+  const results = [];
+  for (const id of ["bars", "bins", "events", "steps", "counter"]) {
+    const bytes = await get("/fixtures/" + id + ".graph");
+    // The direct API is the reference for this standalone probe only.
+    const graph = new lib.ChartGraph(bytes);
+    const expected = await graph.run();
+    const open = await send("open", id, { bytes });
+    results.push(!bytes.byteLength && open.readsEvents === graph.readsEvents &&
+      open.outputs?.length === expected.length && expected.every((b, i) => equal(b, open.outputs[i][1])));
+    graph.free();
+  }
+  const invalid = await send("open", "bad", { bytes: new Uint8Array([0]) });
+  let step;
+  for (const at of [5000, 6000, 7000]) step = await send("step", "counter", { at, frames: [], inputs: [] });
+  results.push(invalid.failed === "open" && step.next === 8000 &&
+    equal(step.outputs[0][1], await get("/fixtures/counter-2.chart")));
+  worker.terminate();
+  return results;
+}
+
+async function report(name) {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 1200 } });
+  const requests = [];
+  page.on("request", req => requests.push(new URL(req.url())));
+  page.on("pageerror", console.error);
+  page.on("console", msg => { if (msg.text().includes("avenger-chart:")) console.log(msg.text()); });
+  const graph = name !== "interactive";
+  const threaded = graph && mode !== "baseline";
+  await page.addInitScript((graph) => {
+    window.changes = window.posts = window.draws = window.frames = window.replies = 0;
+    window.errors = [];
+    addEventListener("avenger-graph-error", e => errors.push(e.detail));
+    addEventListener("avenger-change", () => changes++);
+    requestAnimationFrame(function frame() { frames++; requestAnimationFrame(frame); });
+    if (!graph) {
+      window.Worker = undefined;
+      return;
+    }
+    // Stop one completed update before the element receives it.
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("message", event => {
+          window.replies++;
+          if (window.hold && event.data.kind === "step" && event.data.outputs?.length) {
+            event.stopImmediatePropagation();
+            window.release = () => {
+              window.hold = false;
+              this.onmessage(event);
+            };
+          }
+        });
+      }
+      postMessage(...args) { posts++; super.postMessage(...args); }
+    };
+  }, graph);
+  await page.goto(base + "/" + name + ".av.html");
+  await page.waitForFunction(() => document.querySelector("avenger-chart") &&
+    [...document.querySelectorAll("avenger-chart")].every(el => el.drawn));
+  const start = await page.evaluate(() => {
+    const charts = [...document.querySelectorAll("avenger-chart")];
+    for (const el of charts) {
+      const set = el.view.setChart.bind(el.view);
+      el.view.setChart = (...args) => { draws++; return set(...args); };
+    }
+    return { ms: Math.round(performance.now()), version: JSON.parse(document.getElementById("avenger-runtime").textContent).version };
+  });
+  const assets = requests.filter(u => u.pathname.startsWith(runtime));
+  assert.equal(assets.filter(u => u.pathname.endsWith(".wasm.gz")).length, 1);
+  assert.equal(page.workers().length, Number(threaded));
+  assert.equal(assets.filter(u => u.pathname.endsWith(workerName)).length, Number(threaded));
+  assert.ok(assets.every(u => u.searchParams.get("v") === start.version));
+  assert.equal(requests.filter(u => u.pathname.endsWith(".graph")).length, Number(graph));
+  if (name === "frames") await page.waitForFunction(() => draws >= 10);
+  const slider = name === "widgets" || name === "heavy";
+  if (name === "crossfilter" || name === "flights" || slider) {
+    const hold = threaded && name === "crossfilter";
+    await page.evaluate(value => { window.hold = value; }, hold);
+    const { x, y, width, height } = await page.locator("avenger-chart canvas").first().boundingBox();
+    const move = (part, steps = 1) => page.mouse.move(x + part * width, y + height * (slider ? 0.70 : 0.5), { steps });
+    await move(slider ? 0.22 : 0.32);
+    await page.mouse.down();
+    await move(0.55, 6);
+    if (hold) {
+      await page.waitForFunction(() => window.release);
+      const before = await page.evaluate(() => ({ changes, posts, frames }));
+      await move(0.74, 10);
+      await page.waitForFunction(b => changes > b.changes && frames > b.frames + 1, before);
+      await page.evaluate(() => {
+        const button = document.createElement("button");
+        button.textContent = "Click";
+        button.style.cssText = "position:fixed;top:5px;left:5px;z-index:10000";
+        button.onclick = () => window.clicked = true;
+        document.body.append(button);
+      });
+      await page.mouse.up();
+      await page.getByRole("button", { name: "Click", exact: true }).click();
+      assert.ok(await page.evaluate(b => window.clicked && posts === b.posts && draws === 0, before));
+      await page.evaluate(() => release());
+      await page.waitForFunction(() => draws >= 4);
+    } else if (threaded && name === "heavy") {
+      // Keep dragging and scroll the document during a real re-binning query.
+      await page.waitForFunction(() => posts > replies);
+      const before = await page.evaluate(() => {
+        document.body.style.minHeight = "300vh";
+        return { changes, frames, replies };
+      });
+      await move(0.75, 10);
+      await page.mouse.up();
+      await page.mouse.move(10, 50);
+      await page.mouse.wheel(0, 100);
+      await page.waitForFunction(b => scrollY && changes > b.changes && frames > b.frames, before);
+      assert.equal(await page.evaluate(() => replies), before.replies);
+      await page.waitForFunction(() => draws && posts === replies);
+    } else {
+      await page.mouse.up();
+      await page.waitForFunction(() => changes && draws);
+    }
+  }
+  assert.deepEqual(await page.evaluate(() => errors), []);
+  if (threaded) assert.equal(await page.locator("avenger-chart script").count(), 0);
+  console.log(name, start.ms, "ms", await page.evaluate(() => ({ changes, draws, frames, posts })));
+  await page.close();
+}
+
+async function twoGraphs() {
+  const page = await browser.newPage();
+  await page.goto(base + "/frames.av.html");
+  await page.waitForFunction(() => document.querySelector("avenger-chart")?.drawn);
+  // The two outputs of a second graph join a running frame session.
+  await page.evaluate(async () => {
+    const html = await (await fetch("widgets.av.html")).text();
+    const widgets = new DOMParser().parseFromString(html, "text/html");
+    document.body.prepend(...widgets.querySelectorAll("avenger-chart"));
+  });
+  await page.waitForFunction(() => {
+    const charts = [...document.querySelectorAll("avenger-chart")];
+    return charts.length === 3 && charts.every(el => el.drawn);
+  });
+  assert.equal(page.workers().length, 1);
+  assert.equal(await page.evaluate(() => new Set(
+    [...document.querySelectorAll("avenger-chart")].map(el => el.group),
+  ).size), 2);
+  await page.close();
+}
+
+async function blocked() {
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    window.Worker = class { constructor() { throw Error("blocked"); } };
+    addEventListener("avenger-graph-error", e => window.failure = e.detail);
+  });
+  await page.goto(base + "/widgets.av.html");
+  await page.waitForFunction(() => window.failure);
+  assert.equal(await page.evaluate(() => failure.recoverable), false);
+  assert.equal(await page.locator("avenger-chart canvas").count(), 0);
+  await page.close();
+}

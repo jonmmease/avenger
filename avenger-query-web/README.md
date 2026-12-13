@@ -8,6 +8,8 @@ The re-exported `ChartView.create` accepts `imageBaseUrl`. Give it a directory U
 
 ## The library
 
+The [chart element](../avenger-chart-web/README.md#graphs-in-a-worker) owns a worker for the document's graphs. It shares the compiled module with the page and instantiates it separately in the worker. The direct `ChartGraph` API below runs on the calling thread, including the work inside its promises. A host using this API directly manages its own scheduling and lifetime.
+
 ```js
 import init, { ChartGraph, ChartView, addFonts } from "./pkg/avenger_query_web.js";
 
