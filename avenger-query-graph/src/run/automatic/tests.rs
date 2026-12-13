@@ -192,9 +192,16 @@ async fn measure_exact_readers() {
             continue;
         }
         let mut baseline = Vec::new();
-        for auto in [false, true] {
+        for mode in ["direct", "auto", "stepped"] {
+            if mode == "stepped" && cardinality != rows {
+                continue;
+            }
             let g = fixture(rows, cardinality, false, false).await;
-            let hint = auto.then(widget);
+            let hint = match mode {
+                "auto" => Some(widget()),
+                "stepped" => Some(stepped(rows)),
+                _ => None,
+            };
             let start = Instant::now();
             run(&g, 0, false, None).await;
             let cold = start.elapsed().as_secs_f64() * 1000.;
@@ -203,12 +210,20 @@ async fn measure_exact_readers() {
             let (_, counts) = crate::instrumentation::measure_work(async {
                 for i in 1..=42 {
                     let start = Instant::now();
-                    answers.push(run(&g, i, false, hint.as_ref()).await);
+                    answers.push(
+                        run(
+                            &g,
+                            if cardinality == rows { i * 10_000 } else { i },
+                            false,
+                            hint.as_ref(),
+                        )
+                        .await,
+                    );
                     times.push(start.elapsed().as_secs_f64() * 1000.);
                 }
             })
             .await;
-            if !auto {
+            if mode == "direct" {
                 baseline = answers;
             } else {
                 assert_eq!(baseline, answers);
@@ -225,7 +240,43 @@ async fn measure_exact_readers() {
             let total = times.iter().sum::<f64>();
             let (initial, warm) = times.split_at_mut(2);
             warm.sort_by(f64::total_cmp);
-            println!("rows={rows} distinct={cardinality} auto={auto} cold={cold:.2} first={:.2} build={:.2} p50={:.2} p95={:.2} total={total:.2} kept={kept:?} {counts:?}",initial[0],initial[1],warm[19],warm[37]);
+            println!("rows={rows} distinct={cardinality} mode={mode} cold={cold:.2} first={:.2} build={:.2} p50={:.2} p95={:.2} total={total:.2} kept={kept:?} {counts:?}",initial[0],initial[1],warm[19],warm[37]);
         }
+    }
+}
+
+fn stepped(rows: i64) -> WidgetHint {
+    WidgetHint {
+        step: rows as f64 / 100.,
+        high: rows as f64,
+        comparison: avenger_chart::proto::SliderComparison::AtLeast as i32,
+        ..widget()
+    }
+}
+
+#[tokio::test]
+async fn a_stepped_widget_reuses_counts_only_for_matching_endpoints() {
+    for decoded in [false, true] {
+        let g = fixture(100_000, 100_000, false, decoded).await;
+        let direct = fixture(100_000, 100_000, false, false).await;
+        let hint = stepped(100_000);
+        for lo in [1000, 2000, 2001, 3000, 4000] {
+            assert_eq!(
+                run(&g, lo, false, Some(&hint)).await,
+                run(&direct, lo, false, None).await
+            );
+            if lo == 2000 {
+                assert!(built(&g));
+            }
+        }
+        let graph = g.graph().unwrap();
+        let entries = graph.inner.store.state();
+        let summaries: Vec<_> = lock(&graph.inner.trials)
+            .iter()
+            .filter(|t| matches!(t.stage, Stage::Built))
+            .flat_map(|t| &t.keys)
+            .map(|key| entries.entries[key].kept.rows)
+            .collect();
+        assert_eq!(summaries, [1700]);
     }
 }

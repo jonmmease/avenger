@@ -35,6 +35,7 @@ use datafusion::{
 };
 
 use crate::{
+    buckets::{Bucket, Cuts},
     functions::{InKeys, KeyKind, PixelCell, SelectedFunction},
     lower::{fold_options, is_selected, Options},
 };
@@ -175,6 +176,7 @@ fn rollup(
     families: &[Family],
     parameter: Expr,
     focus: &Focus,
+    cuts: Option<&Cuts>,
 ) -> Result<LogicalPlan> {
     let schema = cells.schema().clone();
     let column = |index: usize| Expr::Column(Column::from(schema.qualified_field(index)));
@@ -188,8 +190,10 @@ fn rollup(
         .dimensions
         .iter()
         .map(|d| {
-            let kind = if d.grid.is_some() {
-                KeyKind::Pixel
+            let kind = if let Some(cuts) = cuts {
+                KeyKind::Bucket(cuts.clone())
+            } else if let Some(grid) = &d.grid {
+                KeyKind::Pixel(grid.fingerprint())
             } else {
                 KeyKind::Value
             };
@@ -237,6 +241,21 @@ fn rollup(
 /// has a strategy. Bind the prepared plan's selections before optimizing it, and cut the plan at
 /// each cells subplan before the optimizer moves the rollup's filter into it.
 pub fn prepare(plan: &LogicalPlan, focus: &Focus) -> Result<Prepared> {
+    prepare_with_cuts(plan, focus, None)
+}
+
+/// Prepare a single-column comparison summary. Check Cuts::serves on
+/// each use, including cache hits, before selecting this variant.
+pub fn prepare_with_cuts(
+    plan: &LogicalPlan,
+    focus: &Focus,
+    cuts: Option<&Cuts>,
+) -> Result<Prepared> {
+    for (i, dim) in focus.dimensions.iter().enumerate() {
+        if focus.dimensions[..i].iter().any(|d| d.column == dim.column) {
+            return plan_err!("repeated focus column {}", dim.column);
+        }
+    }
     let mut sites: Vec<LogicalPlan> = Vec::new();
     plan.apply_with_subqueries(|node| {
         if let LogicalPlan::Filter(filter) = node {
@@ -250,7 +269,7 @@ pub fn prepare(plan: &LogicalPlan, focus: &Focus) -> Result<Prepared> {
     let mut reached = Vec::new();
     plan.apply_with_subqueries(|node| {
         if let LogicalPlan::Aggregate(aggregate) = node {
-            if let Some((filter, strategy)) = analyze(aggregate, focus)? {
+            if let Some((filter, strategy)) = analyze(aggregate, focus, cuts)? {
                 reached.push(filter);
                 strategies.push(strategy);
             }
@@ -446,7 +465,11 @@ fn family(name: &str, aliases: &[String]) -> Option<Family> {
 
 /// The site under `aggregate` and its strategy, or `None` when the aggregate reads no site through
 /// operators of one row.
-fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, Strategy)>> {
+fn analyze(
+    aggregate: &Aggregate,
+    focus: &Focus,
+    cuts: Option<&Cuts>,
+) -> Result<Option<(LogicalPlan, Strategy)>> {
     // Walk down from the aggregate through operators of one row to the site.
     let mut between: Vec<&LogicalPlan> = Vec::new();
     let mut input = aggregate.input.as_ref();
@@ -604,6 +627,17 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
         }
         let column = Expr::Column(Column::new(qualifier.cloned(), field.name()));
         let key = match &dimension.grid {
+            _ if cuts.is_some() && (focus.dimensions.len() != 1 || dimension.grid.is_some()) => {
+                return direct(DirectReason::MissingKey)
+            }
+            None if cuts.is_some() => {
+                let cuts = cuts.expect("checked");
+                if !cuts.supports(field.data_type()) {
+                    return direct(DirectReason::MissingKey);
+                }
+                ScalarUDF::from(Bucket::new(cuts.clone(), field.data_type().clone()))
+                    .call(vec![column])
+            }
             Some(grid) => ScalarUDF::from(PixelCell::new(grid.clone())).call(vec![column]),
             None => column,
         };
@@ -657,6 +691,7 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
         &families,
         parameter,
         focus,
+        cuts,
     ) else {
         return direct(DirectReason::UnsupportedAggregate);
     };

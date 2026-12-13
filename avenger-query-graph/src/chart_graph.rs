@@ -41,7 +41,10 @@ use avenger_chart_datafusion::{
 use avenger_common::time::{SystemTime, UNIX_EPOCH};
 use avenger_selection::{Clause, Resolution, SelectionState};
 pub use avenger_selection::{Focus, FocusDimension};
-use avenger_selection_datafusion::preaggregate;
+use avenger_selection_datafusion::{
+    buckets::{Comparison, Cuts},
+    preaggregate,
+};
 use avenger_streaming::{reads_events, EventLog, Fallbacks, Fronts, Mode, Param, Reason};
 use datafusion::{
     arrow::{
@@ -4126,26 +4129,39 @@ impl ChartGraph {
     fn widget_focus(
         &self,
         widget: Option<&avenger_chart::proto::WidgetHint>,
-    ) -> Option<preaggregate::Focus> {
+    ) -> Option<(preaggregate::Focus, Option<Cuts>)> {
         let w = widget?;
         if w.owner.is_empty() || w.column.is_empty() || !w.variable.is_empty() {
             return None;
         }
-        self.plan_focus(&Focus {
+        use avenger_chart::proto::SliderComparison;
+        let mode = if w.range_slider {
+            Some(Comparison::Range)
+        } else {
+            match SliderComparison::try_from(w.comparison).ok() {
+                Some(SliderComparison::AtLeast) => Some(Comparison::AtLeast),
+                Some(SliderComparison::AtMost) => Some(Comparison::AtMost),
+                Some(SliderComparison::Equal) => Some(Comparison::EqualBin),
+                _ => None,
+            }
+        };
+        let cuts = mode.and_then(|mode| Cuts::new([w.low, w.high], w.step, mode));
+        let focus = self.plan_focus(&Focus {
             selection: w.selection.clone(),
             owner: w.owner.clone(),
             dimensions: vec![avenger_selection::FocusDimension {
                 column: w.column.clone(),
                 grid: None,
             }],
-        })
+        })?;
+        Some((focus, cuts))
     }
 
     async fn render(
         &self,
         mut inputs: Inputs,
         focus: Option<&Focus>,
-        automatic: Option<preaggregate::Focus>,
+        automatic: Option<(preaggregate::Focus, Option<Cuts>)>,
     ) -> Result<Vec<Vec<RecordBatch>>> {
         let mut batches = match &self.graph {
             Some(graph) => {
@@ -4162,7 +4178,11 @@ impl ChartGraph {
                 }
                 self.bind(Of::Charts, &inputs.params).await?;
                 let batches = match automatic {
-                    Some(candidate) => graph.run_automatic(&mut inputs, candidate).await?,
+                    Some((candidate, cuts)) => {
+                        graph
+                            .run_automatic(&mut inputs, candidate, cuts.as_ref())
+                            .await?
+                    }
                     None => graph.run(&inputs).await?,
                 }
                 .batches;

@@ -838,7 +838,7 @@ impl ChartGraph {
         let (inputs, history) = self.inputs(clauses, variables).await?;
         let automatic = self
             .widget_focus(widget)
-            .or_else(|| self.changed_writer(&history));
+            .or_else(|| self.changed_writer(&history).map(|focus| (focus, None)));
         let mut batches = self.render(inputs, focus, automatic).await?;
         if self.has_writers() {
             self.declare_writers(&mut batches)?;

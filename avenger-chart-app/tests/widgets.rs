@@ -204,6 +204,7 @@ async fn a_drag_of_a_slider_writes_its_clause_and_settles_at_its_end() {
             (&*hint.selection, &*hint.owner, &*hint.column),
             ("filter", "weight", "weight")
         );
+        assert_eq!(hint.step, 0., "a fitted domain has no fixed rail");
     }
     assert!(
         ChartChange::from_message(&ChartChange::default().to_message().unwrap())
@@ -414,7 +415,7 @@ async fn a_drag_across_an_update(variable: bool) {
             false => SliderWidget::new(SelectionTarget::new("filter", "weight"), domain)
                 .comparison(SliderComparison::AtLeast),
         };
-        Widget::slider(slider).id("weight")
+        Widget::slider(slider.step(100.)).id("weight")
     };
     let chart = |domain: [f64; 2]| {
         let color = Encoding::scaled_field("origin").conditional([ConditionalValue::direct_value(
@@ -448,6 +449,16 @@ async fn a_drag_across_an_update(variable: bool) {
         }
     };
     let first = value(&app);
+    let message = changes
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .to_message()
+        .unwrap();
+    let change = ChartChange::from_message(&message).unwrap();
+    let hint = change.single_widget().unwrap();
+    assert_eq!((hint.low, hint.high, hint.step), (1000., 5000., 100.));
     assert!(first > 1500.0 && first < 3000.0, "{first}");
 
     // A chart with another domain of the slider arrives, as from a query that the drag started.

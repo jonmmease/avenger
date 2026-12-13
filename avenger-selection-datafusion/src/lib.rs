@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod bind;
+pub mod buckets;
 mod functions;
 mod lower;
 mod reads;

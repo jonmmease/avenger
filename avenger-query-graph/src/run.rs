@@ -682,7 +682,15 @@ pub(crate) struct Resolved {
 }
 
 pub(crate) async fn run(graph: &QueryGraph, inputs: &Inputs) -> Result<Run> {
-    let resolved = resolve(graph, inputs, &[], 0..0).await?;
+    run_variant(graph, inputs, None).await
+}
+
+async fn run_variant(
+    graph: &QueryGraph,
+    inputs: &Inputs,
+    variant: Option<Arc<Nodes>>,
+) -> Result<Run> {
+    let resolved = resolve_variant(graph, inputs, &[], 0..0, variant).await?;
     let nodes = &resolved.nodes;
     let batches = (nodes.tops.iter())
         .map(|top| {
@@ -712,17 +720,31 @@ pub(crate) async fn resolve(
     extra: &[(usize, BTreeSet<usize>)],
     deferred: std::ops::Range<usize>,
 ) -> Result<Resolved> {
+    resolve_variant(graph, inputs, extra, deferred, None).await
+}
+
+async fn resolve_variant(
+    graph: &QueryGraph,
+    inputs: &Inputs,
+    extra: &[(usize, BTreeSet<usize>)],
+    deferred: std::ops::Range<usize>,
+    variant: Option<Arc<Nodes>>,
+) -> Result<Resolved> {
     let inner = &graph.inner;
     let read: BTreeSet<usize> = (inner.direct.nodes.iter())
         .flat_map(|node| node.sources.iter().map(|(_, provider)| address(provider)))
         .collect();
     sources::check(&inner.store, &read.into_iter().collect::<Vec<_>>()).await?;
 
-    let nodes: Arc<Nodes> = match &inputs.focus {
-        Some(focus) if focus.serves(selection_state(inputs, &focus.parameter)?) => {
-            graph.resolved(Some(focus))?
+    let nodes: Arc<Nodes> = if let Some(variant) = variant {
+        variant
+    } else {
+        match &inputs.focus {
+            Some(focus) if focus.serves(selection_state(inputs, &focus.parameter)?) => {
+                graph.resolved(Some(focus))?
+            }
+            _ => inner.direct.clone(),
         }
-        _ => inner.direct.clone(),
     };
     let forced = !Arc::ptr_eq(&nodes, &inner.direct);
     // The run makes its states when it first plans a node, so a run whose nodes all hit makes

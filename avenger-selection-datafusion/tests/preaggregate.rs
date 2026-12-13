@@ -702,6 +702,12 @@ async fn concatenated_plots_prepare_each_of_their_aggregates() {
 #[tokio::test]
 async fn the_guard_rejects_states_that_the_rollup_cannot_serve() {
     let focus = delay_focus();
+    let (_, plan, _) = prepared(
+        &context(),
+        "SELECT count(*) FROM flights WHERE selected($s)",
+        &focus,
+    )
+    .await;
     let serves = |state: SelectionState| focus.serves(&state);
     assert!(serves(delay_state(10.0, 50.0)));
     let resized =
@@ -715,8 +721,13 @@ async fn the_guard_rejects_states_that_the_rollup_cannot_serve() {
         vec![Clause::new("delay").condition(exact("distance", 0.0, 10.0))],
     ];
     for clauses in cases {
-        assert!(!serves(SelectionState::new(Resolution::Intersect, clauses)));
+        let state = SelectionState::new(Resolution::Intersect, clauses);
+        assert!(bind_selections(plan.clone(), &[("s", &state)]).is_err());
+        assert!(!serves(state));
     }
+    let mut duplicate = focus.clone();
+    duplicate.dimensions.push(focus.dimensions[0].clone());
+    assert!(!duplicate.serves(&delay_state(10., 50.)));
     let union = SelectionState::new(
         Resolution::Union,
         vec![Clause::new("delay").condition(gridded("delay", delay_grid(), 10.0, 50.0))],
@@ -836,6 +847,7 @@ async fn exact_value_rollups_keep_ends_and_nulls_across_changes() {
         (Some(1.), Some(8.), false, false),
         (Some(1.), Some(8.), true, true),
         (Some(1.), Some(1.), false, false),
+        (Some(8.), Some(1.), false, false),
         (Some(1.), None, false, false),
         (None, Some(1.), false, true),
         (None, None, false, false),
@@ -862,6 +874,7 @@ async fn exact_value_rollups_keep_ends_and_nulls_across_changes() {
         }
     }
     assert!(!focus.serves(&delay_state(10., 50.)));
+    assert!(!focus.serves(&SelectionState::new(Resolution::Union, vec![])));
 }
 
 #[tokio::test]
@@ -955,4 +968,87 @@ async fn float_grouping_preserves_arrow_range_order() {
             value.to_bits()
         );
     }
+}
+
+#[tokio::test]
+async fn comparison_cuts_agree_with_values_and_direct_ranges() {
+    use avenger_selection_datafusion::{
+        buckets::{Comparison::*, Cuts},
+        preaggregate::prepare_with_cuts,
+    };
+    let ctx = context();
+    let mut focus = delay_focus();
+    focus.dimensions[0].grid = None;
+    let values = vec![
+        None,
+        Some(-2.),
+        Some(-1.),
+        Some(-0.),
+        Some(0.),
+        Some(f64::from_bits(1)),
+        Some(0.5),
+        Some(0.75),
+        Some(1.),
+        Some(1.25),
+        Some(f64::NAN),
+    ];
+    ctx.register_batch(
+        "bounds",
+        RecordBatch::try_from_iter([
+            (
+                "delay",
+                Arc::new(Float64Array::from(values.clone())) as ArrayRef,
+            ),
+            (
+                "id",
+                Arc::new(Int64Array::from_iter_values(1..=values.len() as i64)),
+            ),
+        ])
+        .unwrap(),
+    )
+    .unwrap();
+    let (direct, raw, _) = prepared(
+        &ctx,
+        "SELECT count(*) AS n, sum(id) AS total FROM bounds WHERE selected($s)",
+        &focus,
+    )
+    .await;
+    let rail = |mode| Cuts::new([-1., 0.75], 0.5, mode).unwrap();
+    assert!(Cuts::new([0., 1.], 0.1, Range).is_none());
+    assert!(Cuts::new([0., 10000.], 0.5, Range).is_none());
+    for (mode, a, b, strict) in [
+        (Range, Some(0.), Some(0.), false),
+        (Range, Some(-1.), Some(0.75), false),
+        (AtLeast, Some(0.), None, false),
+        (AtMost, None, Some(0.), false),
+        (EqualBin, Some(0.75), Some(1.25), true),
+        (Range, None, None, false),
+    ] {
+        let cuts = rail(mode);
+        let state = SelectionState::new(
+            Resolution::Intersect,
+            vec![Clause::new("delay").condition(Condition::Range {
+                column: "delay".into(),
+                channel: None,
+                ends: Arc::new(Float64Array::from(vec![a, b])),
+                exclude_start: false,
+                exclude_end: strict,
+                cells: None,
+            })],
+        );
+        assert!(cuts.serves("delay", &state));
+        let bucket = prepare_with_cuts(&direct, &focus, Some(&cuts)).unwrap();
+        assert!(matches!(
+            bucket.strategies.as_slice(),
+            [Strategy::Preaggregated(_)]
+        ));
+        let expected = rows(&ctx, direct.clone(), &state).await;
+        assert_eq!(rows(&ctx, raw.clone(), &state).await, expected);
+        assert_eq!(rows(&ctx, bucket.plan, &state).await, expected);
+    }
+    let bad = SelectionState::new(
+        Resolution::Intersect,
+        vec![Clause::new("delay").condition(exact("delay", 0.25, 0.75))],
+    );
+    assert!(!rail(Range).serves("delay", &bad));
 }

@@ -128,3 +128,9 @@ A shared node between the filter and the aggregate is made again in the cells su
 When the rollups cannot answer, for example after a resize, run the direct plan. For every state that the guard accepts, the prepared plan returns the same rows as the direct plan. Only the rounding of floating-point aggregates can differ, because the rollup adds the rows in another order.
 
 `Focus::size` bounds the rows of a cells table for each group: the product of the gridded keys' cell counts over their scales' ranges, times the number of distinct values of the value keys, which the caller estimates and uses to decide whether the table is worth its cost.
+
+### Stepped sliders
+
+For an explicit numeric rail, a reader can group values by the comparisons the slider can make. A lower bound of 30 and an inclusive upper bound of 30 need distinct cuts. Together they distinguish values below 30, exactly 30 and above 30. A null key stays null. The original range still reaches detail rows and selection inspectors.
+
+The graph prefers observed values when they compress well. A bucket summary needs at most 512 steps, exactly representable thresholds and a compatible reader type. A different endpoint or comparison cannot use the cached summary. Fitted and widened rails, temporal steps and decimal steps such as 0.1 use observed values or a direct scan.

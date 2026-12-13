@@ -180,6 +180,8 @@ pub struct EvaluatedWidget {
     /// syntax is plain, a mode's label as Typst markup, or as plain text the name of a column or
     /// a mode.
     pub title: Text,
+    /// Explicit numeric slider domain, unchanged by the held value.
+    pub fixed_rail: bool,
     pub spec: WidgetSpec,
     pub style: WidgetStyle,
     /// The side of the plot or the concat that the widget stands on, along which the items of a
@@ -1308,14 +1310,19 @@ fn side_of(side: i32, style: &ComputedStyle) -> GuideSide {
 /// The spec of `group`, or the reason that the widget does not draw. The extent of a slider or a
 /// range slider of a variable holds `held`, the value of its variable when the chart was
 /// installed or the host last set it, so a first value outside the domain has a place on the rail.
-fn spec(chart: &Chart, group: &WidgetGroup, held: Option<&ArrayRef>) -> Result<WidgetSpec, String> {
+fn spec(
+    chart: &Chart,
+    group: &WidgetGroup,
+    held: Option<&ArrayRef>,
+) -> Result<(WidgetSpec, bool), String> {
     let kind = (group.widget.kind.as_ref()).ok_or("the widget has no kind")?;
     let domain = domain_values(chart, group);
     let format = |labels: Option<&proto::Labels>| {
         labels.map_or_else(String::new, |labels| labels.format.clone())
     };
     // The extent of a slider, with the type of its values and its step in its numbers.
-    let interval = |step: Option<&proto::ValueRef>| -> Result<_, String> {
+    let mut fixed_rail = false;
+    let mut interval = |step: Option<&proto::ValueRef>| -> Result<_, String> {
         let domain = domain.as_ref().ok_or("the widget has no domain")?;
         let (ends, data_type) = interval(chart, domain)?;
         let [Some(low), Some(high)] = slider_numbers(&ends, &data_type)[..] else {
@@ -1336,10 +1343,14 @@ fn spec(chart: &Chart, group: &WidgetGroup, held: Option<&ArrayRef>) -> Result<W
             [low.min(*value), high.max(*value)]
         });
         let step = step.and_then(|step| step_number(chart.value(step), &data_type));
+        fixed_rail = matches!(domain, DomainValues::Explicit(_))
+            && data_type.is_numeric()
+            && extent == [low, high]
+            && step.is_some_and(|v| v.is_finite() && v > 0.);
         Ok((extent, step, data_type))
     };
     let items = || items(chart, domain.as_ref().ok_or("the widget has no domain")?);
-    Ok(match kind {
+    let spec = match kind {
         widget::Kind::Slider(slider) => {
             let (domain, step, data_type) = interval(slider.step.as_ref())?;
             WidgetSpec::Slider {
@@ -1400,7 +1411,8 @@ fn spec(chart: &Chart, group: &WidgetGroup, held: Option<&ArrayRef>) -> Result<W
                 |value| chart.value(value).clone(),
             ),
         },
-    })
+    };
+    Ok((spec, fixed_rail))
 }
 
 /// The label of `mode`: its own, as Typst markup, or its name, as plain text.
@@ -1440,7 +1452,7 @@ pub(crate) fn widgets(
             Some((name, inputs.chart.value(initial).data_type().clone()))
         });
         let held = (variable.as_ref()).and_then(|(name, _)| inputs.held.get(*name));
-        let spec = match spec(inputs.chart, group, held) {
+        let (spec, fixed_rail) = match spec(inputs.chart, group, held) {
             Ok(spec) => spec,
             Err(reason) => {
                 let member = &group.members[0];
@@ -1487,6 +1499,7 @@ pub(crate) fn widgets(
             id: group.id.clone(),
             target: target.clone(),
             title,
+            fixed_rail,
             spec: spec.clone(),
             style: widget_style(inputs.styles, nodes),
             side,

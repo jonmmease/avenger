@@ -11,6 +11,7 @@ import "avenger/chart/v1/partition.proto";
 import "avenger/chart/v1/scale.proto";
 import "avenger/chart/v1/selection.proto";
 import "avenger/chart/v1/value.proto";
+import "avenger/chart/v1/widget.proto";
 
 // A change of a chart by its reader: the domains that a navigation settled, the clauses of the
 // selections that a gesture wrote, the values of the variables that a gesture set, and the modes
@@ -40,6 +41,12 @@ message WidgetHint {
   string selection = 2;
   string column = 3;
   string variable = 4;
+  // A positive step advertises a numeric rail with fixed, explicit ends.
+  double low = 5;
+  double high = 6;
+  double step = 7;
+  SliderComparison comparison = 8;
+  bool range_slider = 9;
 }
 
 // The domain of one scale.

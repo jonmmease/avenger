@@ -111,7 +111,12 @@ impl ChartChange {
                     .owner(w.owner.clone())
                     .selection(w.selection.clone())
                     .column(w.column.clone())
-                    .variable(w.variable.clone()),
+                    .variable(w.variable.clone())
+                    .low(w.low)
+                    .high(w.high)
+                    .step(w.step)
+                    .comparison(proto::SliderComparison::try_from(w.comparison).unwrap_or_default())
+                    .range_slider(w.range_slider),
             );
         }
         if let Some(modes) = &self.modes {

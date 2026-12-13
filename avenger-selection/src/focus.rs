@@ -29,9 +29,16 @@ pub struct FocusDimension {
 /// range on value keys, a range with cells of the grid of its column, a polygon with cells of the grids of both of its
 /// columns, and a set of columns without a grid, and the selection resolves by intersection.
 pub fn focus_serves(owner: &str, dimensions: &[FocusDimension], state: &SelectionState) -> bool {
+    if dimensions
+        .iter()
+        .enumerate()
+        .any(|(i, d)| dimensions[..i].iter().any(|other| other.column == d.column))
+    {
+        return false;
+    }
     let moving = state.clauses.iter().filter(|clause| clause.owner == owner);
     // A host can warm a native focus before the first contribution.
-    if moving.clone().next().is_none() {
+    if state.clauses.is_empty() && dimensions.iter().all(|d| d.grid.is_some()) {
         return true;
     }
     if state.resolution != Resolution::Intersect || moving.clone().any(|c| !c.partition.is_empty())
@@ -50,8 +57,9 @@ pub fn focus_serves(owner: &str, dimensions: &[FocusDimension], state: &Selectio
             Condition::Range {
                 column,
                 cells: None,
+                ends,
                 ..
-            } => dimension(column).is_some_and(|d| d.grid.is_none()),
+            } => ends.len() == 2 && dimension(column).is_some_and(|d| d.grid.is_none()),
             Condition::Range {
                 exclude_start: false,
                 exclude_end: false,

@@ -9,7 +9,8 @@ use avenger_datafusion_group_rows::{self as group_rows, GroupRowsNode};
 use avenger_datafusion_if::{leaf_name, IfNode};
 use avenger_datafusion_recursive::{work_table_name, RecursiveNode};
 use avenger_selection_datafusion::{
-    preaggregate::{prepare, Focus, Strategy},
+    buckets::Cuts,
+    preaggregate::{prepare_with_cuts, Focus, Strategy},
     SelectionRead,
 };
 use avenger_streaming::small::{reusable_state, small_state};
@@ -77,7 +78,7 @@ pub(crate) struct GraphInner {
     pub trials: Mutex<Vec<crate::run::automatic::Trial>>,
     /// The nodes of the latest foci: the variant of each, or the nodes of the direct plans for a
     /// focus that has cells that are no node.
-    pub variants: Mutex<Vec<(Focus, Arc<Nodes>)>>,
+    pub variants: Mutex<Vec<(Focus, Option<Cuts>, Arc<Nodes>)>>,
 }
 
 /// The nodes of a graph's direct plans or of a variant, in an order where each node follows the
@@ -231,17 +232,24 @@ impl QueryGraph {
         let Some(focus) = focus else {
             return Ok(self.inner.direct.clone());
         };
+        self.variant(focus, None)
+    }
+
+    pub(crate) fn variant(&self, focus: &Focus, cuts: Option<&Cuts>) -> Result<Arc<Nodes>> {
         let mut variants = lock(&self.inner.variants);
-        if let Some(position) = variants.iter().position(|(kept, _)| kept == focus) {
+        if let Some(position) = variants
+            .iter()
+            .position(|(kept, rail, _)| kept == focus && rail.as_ref() == cuts)
+        {
             let variant = variants.remove(position);
-            let nodes = variant.1.clone();
+            let nodes = variant.2.clone();
             variants.push(variant);
             return Ok(nodes);
         }
         let mut substitutions = Vec::new();
         let mut prepared = Vec::new();
         for plan in &self.inner.plans {
-            let ready = prepare(plan, focus)?;
+            let ready = prepare_with_cuts(plan, focus, cuts)?;
             for strategy in &ready.strategies {
                 if let Strategy::Preaggregated(preaggregation) = strategy {
                     let rollup = split_filters(preaggregation.rollup().clone())?;
@@ -275,7 +283,7 @@ impl QueryGraph {
         if variants.len() == VARIANTS {
             variants.remove(0);
         }
-        variants.push((focus.clone(), nodes.clone()));
+        variants.push((focus.clone(), cuts.cloned(), nodes.clone()));
         Ok(nodes)
     }
 
@@ -295,7 +303,7 @@ impl QueryGraph {
     /// computes that way from then on.
     pub fn fallbacks(&self) -> Vec<String> {
         let mut all = vec![self.inner.direct.clone()];
-        for (_, nodes) in lock(&self.inner.variants).iter() {
+        for (_, _, nodes) in lock(&self.inner.variants).iter() {
             // A focus whose cells are no node runs the nodes of the direct plans.
             if !Arc::ptr_eq(nodes, &self.inner.direct) {
                 all.push(nodes.clone());

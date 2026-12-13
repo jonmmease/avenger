@@ -1,8 +1,8 @@
 //! Admission for summaries inferred from a render. Explicit native focus is
 //! independent: a pointer can warm a grid before its first gesture.
 use super::*;
-use crate::key::NodeKey;
 use avenger_selection::Resolution;
+use avenger_selection_datafusion::buckets::Cuts;
 use datafusion::{
     arrow::{
         array::{new_null_array, ArrayRef},
@@ -19,6 +19,7 @@ const MIN_ROWS: usize = SAMPLE * 2;
 // the first one failed to fit or the store evicted it between moves.
 pub(crate) struct Trial {
     focus: Focus,
+    cuts: Option<Cuts>,
     keys: Vec<NodeKey>,
     stage: Stage,
 }
@@ -30,10 +31,19 @@ enum Stage {
 }
 
 impl QueryGraph {
-    pub(crate) async fn run_automatic(&self, inputs: &mut Inputs, focus: Focus) -> Result<Run> {
-        if let Some(keys) = self.admit(inputs, &focus).await {
+    pub(crate) async fn run_automatic(
+        &self,
+        inputs: &mut Inputs,
+        focus: Focus,
+        rail: Option<&Cuts>,
+    ) -> Result<Run> {
+        // Prefer observed values. Try a fixed rail when they do not compress.
+        for cuts in std::iter::once(None).chain(rail.map(Some)) {
+            let Some((keys, nodes)) = self.admit(inputs, &focus, cuts).await else {
+                continue;
+            };
             inputs.focus = Some(focus.clone());
-            let result = self.run(inputs).await;
+            let result = run_variant(self, inputs, Some(nodes)).await;
             let success = result.as_ref().is_ok_and(|run| {
                 run.nodes
                     .iter()
@@ -58,18 +68,27 @@ impl QueryGraph {
             }
             // A projection may fail on a value the moving filter would have
             // discarded. Retry only the readers, with the same producer inputs.
+            break;
         }
         inputs.focus = None;
         self.run(inputs).await
     }
 
-    async fn admit(&self, inputs: &Inputs, focus: &Focus) -> Option<Vec<NodeKey>> {
+    async fn admit(
+        &self,
+        inputs: &Inputs,
+        focus: &Focus,
+        cuts: Option<&Cuts>,
+    ) -> Option<(Vec<NodeKey>, Arc<Nodes>)> {
         let state = selection_state(inputs, &focus.parameter).ok()?;
-        if state.resolution != Resolution::Intersect || !focus.serves(state) {
+        if state.resolution != Resolution::Intersect
+            || !focus.serves(state)
+            || cuts.is_some_and(|c| !c.serves(&focus.owner, state))
+        {
             return None;
         }
         let inner = &self.inner;
-        let nodes = self.resolved(Some(focus)).ok()?;
+        let nodes = self.variant(focus, cuts).ok()?;
         let cells: Vec<_> = nodes.nodes.iter().filter(|n| n.cells).collect();
         if cells.is_empty()
             || cells.iter().any(|n| {
@@ -94,7 +113,7 @@ impl QueryGraph {
             let mut trials = lock(&inner.trials);
             let previous = trials
                 .iter()
-                .position(|t| t.focus == *focus)
+                .position(|t| t.focus == *focus && t.cuts.as_ref() == cuts)
                 .map(|i| trials.remove(i));
             let previous = previous.filter(|t| t.keys == keys).map(|t| t.stage);
             if trials.len() == 4 {
@@ -102,6 +121,7 @@ impl QueryGraph {
             }
             trials.push(Trial {
                 focus: focus.clone(),
+                cuts: cuts.cloned(),
                 keys: keys.clone(),
                 stage: if previous.is_none() {
                     Stage::Seen
@@ -117,7 +137,7 @@ impl QueryGraph {
                 let mut store = inner.store.state();
                 keys.iter()
                     .all(|k| store.hit(k, &BTreeSet::new()).is_some())
-                    .then_some(keys)
+                    .then_some((keys, nodes))
             }
             Stage::Seen => {
                 let config = inner.store.config();
@@ -126,7 +146,7 @@ impl QueryGraph {
                     let size = estimate(inner, &nodes, cell, inputs, &versions).await?;
                     remaining = remaining.checked_sub(size)?;
                 }
-                Some(keys)
+                Some((keys, nodes))
             }
         }
     }
