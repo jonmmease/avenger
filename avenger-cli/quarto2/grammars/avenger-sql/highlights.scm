@@ -557,6 +557,7 @@
   "TIME"
   "TIMESTAMP"
   "TO"
+  "TOOL"
   "TYPE"
   "UNBOUNDED"
   "UNION"
