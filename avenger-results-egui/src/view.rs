@@ -116,6 +116,9 @@ impl ResultView {
 
     /// Apply an accepted delivery to current and future charts without a gesture.
     pub fn set_clauses(&mut self, change: &ChartChange, managed: &[String]) {
+        if !managed.is_empty() || !self.links.managed.is_empty() {
+            self.cells.selection_changed = true;
+        }
         self.links.managed = managed.to_vec();
         self.share(change);
     }
@@ -291,6 +294,9 @@ impl ResultView {
     }
 
     fn show_result(&mut self, ui: &mut egui::Ui, shared: &Shared<'_>) -> Option<String> {
+        if std::mem::take(&mut self.cells.selection_changed) {
+            self.cells.restyle(shared.state);
+        }
         while let Ok(scene) = self.scenes.1.try_recv() {
             self.cells.receive(scene);
         }

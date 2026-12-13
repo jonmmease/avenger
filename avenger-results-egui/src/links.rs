@@ -189,6 +189,10 @@ impl Links {
         }
     }
 
+    pub(crate) fn writer_state(&self) -> Option<ChartChange> {
+        (!self.managed.is_empty()).then(|| self.all())
+    }
+
     /// The clauses of every selection and the value of every variable, as one change, which a
     /// view that joins the links later takes.
     pub(crate) fn all(&self) -> ChartChange {
