@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 /// A false or NULL guard clears this writer's clause.
 #[derive(Clone, Debug)]
 pub struct ClausePlan {
-    pub partition: std::collections::BTreeMap<String, avenger_scales::scalar::Scalar>,
+    pub partition: avenger_selection::Partition,
     pub selection: String,
     pub id: String,
     pub guard: Option<LogicalPlan>,

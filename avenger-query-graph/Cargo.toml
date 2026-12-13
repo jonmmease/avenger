@@ -7,7 +7,6 @@ description = "A memoized graph of the subplans of DataFusion queries that filte
 readme = "README.md"
 
 [dependencies]
-avenger-scales = { path = "../avenger-scales" }
 async-trait = { workspace = true }
 # The rows of the events that the graph writes for the new values of its schedules.
 avenger-chart = { path = "../avenger-chart" }
@@ -41,6 +40,7 @@ wasm-bindgen-futures = "0.4.80"
 avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 # The table functions, whose plans the tests of reused plans build by hand.
 avenger-datafusion-transforms = { path = "../avenger-datafusion-transforms" }
+avenger-scales = { path = "../avenger-scales" }
 # The session of a baked graph, for the test of the file of a real chart's graph.
 avenger-sql = { path = "../avenger-sql" }
 # The parse of the scripts whose marks the tests of pre-aggregation plan.

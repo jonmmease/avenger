@@ -2,7 +2,7 @@
 //! with schedule options, but are entered only at the writer's position.
 use super::*;
 mod operand;
-use avenger_selection::{ClauseRecipe, ClauseTerm, ClauseTest};
+use avenger_selection::{ClauseRecipe, ClauseTerm, ClauseTest, Partition};
 use operand::Operand;
 use proto::{term_file::Test, TermFile, WriterFile};
 use std::sync::OnceLock;
@@ -42,31 +42,26 @@ pub(super) struct Writer {
     pub tables_before: usize,
 }
 
-fn decode_partition(bytes: &[u8]) -> Result<BTreeMap<String, avenger_scales::scalar::Scalar>> {
-    let mut partition = BTreeMap::new();
-    if !bytes.is_empty() {
-        let mut reader = StreamReader::try_new(bytes, None)?;
-        let row = reader
-            .next()
-            .transpose()?
-            .ok_or_else(|| invalid("missing panel key"))?;
-        if row.num_rows() != 1 || row.num_columns() == 0 || reader.next().is_some() {
-            return Err(invalid("expected a single panel key"));
-        }
-        for (field, value) in row.schema().fields().iter().zip(row.columns()) {
-            if field.name().is_empty()
-                || partition
-                    .insert(
-                        field.name().clone(),
-                        avenger_scales::scalar::Scalar::new(value.clone()),
-                    )
-                    .is_some()
-            {
-                return Err(invalid("invalid panel column"));
-            }
-        }
+fn decode_partition(bytes: &[u8]) -> Result<Partition> {
+    if bytes.is_empty() {
+        return Ok(Partition::default());
     }
-    Ok(partition)
+    let mut reader = StreamReader::try_new(bytes, None)?;
+    let row = reader
+        .next()
+        .transpose()?
+        .ok_or_else(|| invalid("missing panel key"))?;
+    if row.num_rows() != 1 || row.num_columns() == 0 || reader.next().is_some() {
+        return Err(invalid("expected a single panel key"));
+    }
+    Partition::try_from_arrays(
+        row.schema()
+            .fields()
+            .iter()
+            .zip(row.columns())
+            .map(|(field, value)| (field.name().clone(), value.clone())),
+    )
+    .map_err(invalid)
 }
 
 impl Writer {
@@ -111,12 +106,7 @@ impl Writer {
             .collect::<Result<_>>()?;
         let mut partition = Vec::new();
         if !self.recipe.partition.is_empty() {
-            let row = RecordBatch::try_from_iter(
-                self.recipe
-                    .partition
-                    .iter()
-                    .map(|(name, value)| (name, value.array().clone())),
-            )?;
+            let row = RecordBatch::try_from_iter(self.recipe.partition.arrays())?;
             partition = batch_bytes(&row.schema(), &[row])?;
         }
         Ok(WriterFile {

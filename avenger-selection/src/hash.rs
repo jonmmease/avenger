@@ -91,8 +91,8 @@ pub(crate) fn hash_condition<H: Hasher>(condition: &Condition, hasher: &mut H) {
 }
 
 fn hash_clause<H: Hasher>(clause: &Clause, hasher: &mut H) {
-    (&clause.owner, clause.partition.len()).hash(hasher);
-    for (column, value) in &clause.partition {
+    (&clause.owner, clause.partition.0.len()).hash(hasher);
+    for (column, value) in &clause.partition.0 {
         column.hash(hasher);
         hash_array(value.array().as_ref(), hasher);
     }

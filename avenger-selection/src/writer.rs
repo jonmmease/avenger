@@ -8,7 +8,7 @@ use arrow::{
     datatypes::DataType,
 };
 
-use crate::{condition::cast_to, Clause, Condition, Result, SelectionError};
+use crate::{condition::cast_to, Clause, Condition, Partition, Result, SelectionError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ClauseTest {
@@ -31,7 +31,7 @@ pub struct ClauseTerm {
 pub struct ClauseRecipe {
     pub selection: String,
     pub owner: String,
-    pub partition: BTreeMap<String, avenger_scales::scalar::Scalar>,
+    pub partition: Partition,
     pub terms: Vec<ClauseTerm>,
 }
 

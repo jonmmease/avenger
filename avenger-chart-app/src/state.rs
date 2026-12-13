@@ -375,10 +375,7 @@ pub(crate) struct Declared<'a> {
 /// Whether `clause` is the clause of `owner`: its id and its partition values. A clause names its
 /// owner by id, and an owner without one writes no clause.
 pub(crate) fn wrote(owner: &Identity, clause: &Clause) -> bool {
-    owner.given_id() == Some(clause.owner.as_str())
-        && clause.partition.len() == owner.partition.len()
-        && (owner.partition.iter())
-            .all(|(column, value)| clause.partition.get(column) == Some(&Scalar(value.clone())))
+    owner.given_id() == Some(clause.owner.as_str()) && clause.partition.matches(&owner.partition)
 }
 
 /// The state of a chart app: the chart, prepared to evaluate at any size with the views of its
@@ -663,9 +660,9 @@ impl ChartAppState {
         if !conditions.is_empty() {
             let id = owner.given_id();
             let mut clause = Clause::new(id.expect("the owner of a selection has an id"));
-            clause.partition = (owner.partition.iter())
-                .map(|(column, value)| (column.clone(), Scalar(value.clone())))
-                .collect();
+            for (column, value) in &owner.partition {
+                clause = clause.partition(column, Scalar(value.clone()));
+            }
             clause.conditions = conditions;
             state.clauses.push(clause);
         }

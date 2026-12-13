@@ -55,9 +55,8 @@ fn initial(clause: &Clause) -> Result<proto::ClauseBuilder> {
         .collect::<Result<Vec<_>>>()?;
     let partition = clause
         .partition
-        .iter()
-        .map(|(name, value)| proto::PartitionValue::new(name, Value::scalar(value.array().clone())))
-        .collect::<Vec<_>>();
+        .arrays()
+        .map(|(name, value)| proto::PartitionValue::new(name, Value::scalar(value)));
     Ok(proto::Clause::new(conditions)
         .owner(&clause.owner)
         .partition(partition))

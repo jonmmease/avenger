@@ -181,9 +181,10 @@ pub(crate) fn format_clause(clause: &Clause) -> Result<proto::ClauseBuilder> {
     let conditions = (clause.conditions.iter())
         .map(format_condition)
         .collect::<Result<Vec<_>>>()?;
-    let partition = (clause.partition.iter()).map(|(column, value)| {
-        proto::PartitionValue::new(column.clone(), Value::scalar(value.0.clone()))
-    });
+    let partition = clause
+        .partition
+        .arrays()
+        .map(|(column, value)| proto::PartitionValue::new(column, Value::scalar(value)));
     Ok(proto::Clause::new(conditions)
         .owner(clause.owner.clone())
         .partition(partition))

@@ -17,7 +17,7 @@ use arrow::{
 use crate::{
     condition::cast_to,
     hash::{hash_array, hash_condition, hasher},
-    Clause, Condition, Predicate, PreparedCondition, Resolution, Result, SelectionError,
+    Clause, Condition, Partition, Predicate, PreparedCondition, Resolution, Result, SelectionError,
     SelectionState,
 };
 
@@ -192,7 +192,7 @@ impl<F: Fn(&str) -> Option<DataType>> Builder<'_, F> {
         }
         // A faceted owner wrote a clause for each of its panels, so a row skips only the clause of
         // its own panel: one test for each panel with a clause.
-        let mut partitions: Vec<&BTreeMap<String, avenger_scales::scalar::Scalar>> = Vec::new();
+        let mut partitions: Vec<&Partition> = Vec::new();
         for clause in &state.clauses {
             if own(clause) && !without(clause) && !partitions.contains(&&clause.partition) {
                 partitions.push(&clause.partition);
@@ -207,9 +207,7 @@ impl<F: Fn(&str) -> Option<DataType>> Builder<'_, F> {
             let skipped = |clause: &Clause| {
                 without(clause) || (own(clause) && &clause.partition == partition)
             };
-            let values = (partition.iter())
-                .map(|(column, value)| (column.clone(), value.array().clone()))
-                .collect();
+            let values = partition.arrays().collect();
             panels.push((values, self.clauses(state, options, &skipped)?));
         }
         Ok(Node::Panels {

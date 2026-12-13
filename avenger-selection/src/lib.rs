@@ -13,7 +13,7 @@ mod state;
 mod writer;
 pub use writer::{ClauseRecipe, ClauseTerm, ClauseTest};
 
-pub use clause::Clause;
+pub use clause::{Clause, Partition};
 pub use condition::{Condition, PreparedCondition};
 pub use error::SelectionError;
 pub use focus::{focus_serves, Focus, FocusDimension};

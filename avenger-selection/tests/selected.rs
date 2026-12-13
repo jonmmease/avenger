@@ -1,14 +1,15 @@
 //! The test of a selection's state selects the rows that its rules select one row at a time, for
 //! every option, and a faceted owner's rows skip only the clause of their own panel.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use arrow::{
     array::{Array, ArrayRef, DictionaryArray, Float64Array, RecordBatch, StringArray},
     datatypes::{DataType, Int32Type},
 };
-use avenger_scales::scalar::Scalar;
-use avenger_selection::{Clause, Condition, Resolution, SelectedOptions, SelectionState};
+use avenger_selection::{
+    Clause, Condition, Partition, Resolution, SelectedOptions, SelectionState,
+};
 
 const ROWS: usize = 24;
 
@@ -66,7 +67,7 @@ fn expected(state: &SelectionState, options: &SelectedOptions) -> Vec<bool> {
                 return !options.empty_selects_none;
             }
             let panel =
-                BTreeMap::from([("island".to_string(), Scalar::new(islands.slice(row, 1)))]);
+                Partition::try_from_arrays([("island".into(), islands.slice(row, 1))]).unwrap();
             let skipped = |clause: &Clause| {
                 options.without.contains(&clause.owner)
                     || (options.exclude_own.contains(&clause.owner)
@@ -316,4 +317,13 @@ fn writes_replace_a_typed_key_and_clears_never_displace_another_winner() {
         state.write(key("b"));
         assert!(state.clauses.is_empty());
     }
+}
+
+#[test]
+fn a_partition_requires_distinct_named_scalar_columns() {
+    let key = ("x".to_string(), numbers(&[1.]));
+    assert!(Partition::try_from_arrays([key.clone(), key]).is_err());
+    assert!(Partition::try_from_arrays([(String::new(), numbers(&[1.]))]).is_err());
+    assert!(Partition::try_from_arrays([("x".into(), numbers(&[]))]).is_err());
+    assert!(Partition::try_from_arrays([("x".into(), numbers(&[1., 2.]))]).is_err());
 }

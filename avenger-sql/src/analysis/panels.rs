@@ -4,7 +4,7 @@ use super::{
     component, held, initial_rows, previous_id, rows, selection, with_tables, Analysis, Every,
     Held, Pass, Rows, ScheduledRows, StatementPlan,
 };
-use avenger_scales::scalar::Scalar;
+use avenger_selection::Partition;
 use avenger_sql_syntax::TextRange;
 use datafusion::{
     arrow::datatypes::{DataType, Field},
@@ -143,7 +143,7 @@ impl Pass<'_> {
 
 #[derive(Default)]
 struct Panel {
-    partition: BTreeMap<String, Scalar>,
+    partition: Partition,
     literals: HashMap<String, ScalarValue>,
     names: HashMap<String, String>,
 }
@@ -260,22 +260,16 @@ impl Template {
         for batch in initial_rows(ctx, plan).await? {
             for row in 0..batch.num_rows() {
                 let mut panel = Panel::default();
+                let mut columns = BTreeMap::new();
                 for (i, (name, _)) in self.keys.iter().enumerate() {
                     let value = ScalarValue::try_from_array(batch.column(i), row)?;
-                    panel
-                        .partition
-                        .insert(name.clone(), Scalar::new(value.to_array()?));
+                    columns.insert(name.clone(), value.to_array()?);
                     panel.literals.insert(format!("{}{i}", self.prefix), value);
                 }
-                let key = avenger_chart::resolve::Identity::given(
-                    "",
-                    panel
-                        .partition
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.array().clone()))
-                        .collect(),
-                )
-                .panel_key();
+                let identity = avenger_chart::resolve::Identity::given("", columns);
+                let key = identity.panel_key();
+                panel.partition = Partition::try_from_arrays(identity.partition)
+                    .map_err(|e| datafusion::common::plan_datafusion_err!("{e}"))?;
                 panel
                     .literals
                     .insert(EVENT_KEY.into(), ScalarValue::Binary(Some(key.clone())));
