@@ -104,6 +104,7 @@ pub(super) struct Read {
     pub restyle: bool,
     /// The ids of `exclude`, each with its range.
     pub excluded: Vec<(String, TextRange)>,
+    pub own: Vec<(String, TextRange)>,
     pub statement: usize,
     /// The instance whose body or view reads the selection, as the instances of a component plan
     /// one body.
@@ -244,8 +245,9 @@ impl Pass<'_> {
         written: &[Written],
         generated: Option<&str>,
         range: TextRange,
-        schema: Option<&DFSchema>,
+        scope: super::expr::Scope,
     ) {
+        let schema = scope.schema;
         // A call that lifts draws each channel from a column that the lift names, as it draws
         // `bin(body_mass_g)` from a column `body_mass_g`, and a tool's clause tests that column.
         let lifted = lifting::lifts(written).then(|| lifting::lifted_names(written));
@@ -381,6 +383,9 @@ impl Pass<'_> {
             let selection = (self.selections.iter())
                 .find(|declared| declared.name.eq_ignore_ascii_case(&bound))
                 .map_or(bound, |declared| declared.name.clone());
+            if let Some(owner) = &id {
+                self.record_panel(&selection, owner, scope);
+            }
             self.selection_writes.push(Write {
                 selection,
                 fields,
@@ -779,7 +784,7 @@ impl Pass<'_> {
                     && query_of(tree, write.mark) == pipeline
             };
             for write in writers.iter().filter(filters) {
-                let skipped = (read.excluded.iter()).any(|(id, _)| {
+                let skipped = read.excluded.iter().chain(&read.own).any(|(id, _)| {
                     write
                         .id
                         .as_deref()

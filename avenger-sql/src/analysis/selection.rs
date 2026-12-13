@@ -192,6 +192,7 @@ impl Pass<'_> {
         scope: Scope,
         empty: Option<&str>,
         excluded: Vec<(String, TextRange)>,
+        own: Vec<(String, TextRange)>,
     ) -> Option<Expr> {
         if !has_rows(&scope) {
             self.error(range, not_a_value(&selection.name, scope.clause));
@@ -201,7 +202,81 @@ impl Pass<'_> {
             .into_iter()
             .map(|(id, at)| (self.excluded_id(&id), at))
             .collect();
-        let without: Vec<_> = excluded.iter().map(|(id, _)| id.clone()).collect();
+        let mut without: Vec<_> = excluded.iter().map(|(id, _)| id.clone()).collect();
+        let own: Vec<_> = own
+            .into_iter()
+            .map(|(id, at)| (self.excluded_id(&id), at))
+            .collect();
+        let mut owners = Vec::new();
+        let mut partition = None;
+        if !own.is_empty() {
+            self.used_known = true;
+            let mut schema = None;
+            for (id, at) in &own {
+                let writers = self
+                    .known
+                    .panels
+                    .iter()
+                    .filter(|w| w.selection == selection.name && self.excludes(id, &w.owner))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if writers.is_empty() {
+                    self.error(
+                        *at,
+                        format!(
+                            "`exclude_own` needs the id of a writer of `{}`, found `{id}`",
+                            selection.name
+                        ),
+                    );
+                }
+                for writer in writers {
+                    let Some(keys) = writer.keys else {
+                        self.error(*at,format!("Cannot infer the panel of `{id}`. Group by named columns or use `exclude` to skip all panels"));
+                        continue;
+                    };
+                    if keys.is_empty() {
+                        without.push(writer.owner);
+                        continue;
+                    }
+                    if schema.as_ref().is_some_and(|known| known != &keys) {
+                        self.error(
+                            *at,
+                            "The writers in `exclude_own` need the same panel columns and types",
+                        );
+                        continue;
+                    }
+                    if schema.is_none() {
+                        let mut args = Vec::new();
+                        for (name, ty) in &keys {
+                            let columns: Vec<_> = scope
+                                .columns
+                                .iter()
+                                .filter(|c| c.name.eq_ignore_ascii_case(name))
+                                .collect();
+                            match columns.as_slice() {
+                                [col]
+                                    if scope.schema.and_then(|s| s.data_type(&col.column).ok())
+                                        == Some(ty) =>
+                                {
+                                    args.push(datafusion::logical_expr::lit(name.clone()));
+                                    args.push(Expr::Column(col.column.clone()));
+                                }
+                                _ => {
+                                    self.report(*at, format!("`exclude_own` for `{id}` needs one panel column `{name}` of type {}",crate::types::googlesql_name(ty)))
+                                        .help("Carry the panel columns through the input or use `exclude` to skip every panel");
+                                    return None;
+                                }
+                            }
+                        }
+                        partition = Some(datafusion::functions::core::expr_fn::named_struct(args));
+                        schema = Some(keys);
+                    }
+                    if !owners.contains(&writer.owner) {
+                        owners.push(writer.owner);
+                    }
+                }
+            }
+        }
         let columns = scope
             .columns
             .iter()
@@ -219,10 +294,11 @@ impl Pass<'_> {
             columns: Some(columns),
             restyle: false,
             excluded,
+            own,
             statement: self.statement,
             instance: self.instance,
         });
-        Some(selected(selection, empty, &without))
+        Some(selected(selection, empty, &without, &owners, partition))
     }
 
     /// A call of `selected(selection, empty => ..., exclude => ...)`: the read of the selection,
@@ -269,6 +345,7 @@ impl Pass<'_> {
         };
         let mut empty = None;
         let mut excluded = Vec::new();
+        let mut own = Vec::new();
         for (param, value, at) in &args.named {
             match param.as_str() {
                 "empty" => {
@@ -284,29 +361,32 @@ impl Pass<'_> {
                         }
                     }
                 }
-                "exclude" => match ids(value) {
-                    Some(ids) => excluded = ids,
-                    None => {
-                        self.error(
+                "exclude" | "exclude_own" => {
+                    match ids(value) {
+                        Some(ids) if param == "exclude_own" => own = ids,
+                        Some(ids) => excluded = ids,
+                        None => {
+                            self.error(
                             *at,
-                            "`exclude` takes the id of a mark, as 'scatter', or an array of \
-                             them, as ['scatter', 'bars']",
+                            format!("`{param}` takes the id of a mark, as 'scatter', or an array of \
+                             them, as ['scatter', 'bars']"),
                         );
-                        return None;
+                            return None;
+                        }
                     }
-                },
+                }
                 other => {
                     self.error(
                         *at,
                         format!(
-                            "`selected` takes the options `empty` and `exclude`, not `{other}`"
+                            "`selected` takes the options `empty`, `exclude` and `exclude_own`, not `{other}`"
                         ),
                     );
                     return None;
                 }
             }
         }
-        self.read_selection(&selection, range, scope, empty.as_deref(), excluded)
+        self.read_selection(&selection, range, scope, empty.as_deref(), excluded, own)
     }
 }
 
@@ -627,10 +707,10 @@ fn predicate(when: &Expr) -> Result<avenger_chart::proto::Predicate, String> {
                 Some(Expr::Literal(value, _)) if !value.is_null() => Some(value.clone()),
                 _ => None,
             };
-            if literal(5).is_some() {
+            if literal(5).is_some() || literal(1).is_some() {
                 return Err(
                     "a restyle tests every clause of its selections, so its `selected` takes no \
-                     `exclude`"
+                     `exclude` or `exclude_own`. Use a query filter instead"
                         .into(),
                 );
             }
@@ -696,25 +776,39 @@ fn ids(expr: &ast::Expr) -> Option<Vec<(String, TextRange)>> {
 
 /// The call of `selected` on the state of `selection`, with what an empty selection selects,
 /// and the ids of the marks and the widgets whose clauses it skips.
-fn selected(selection: &Selection, empty: Option<&str>, without: &[String]) -> Expr {
+fn selected(
+    selection: &Selection,
+    empty: Option<&str>,
+    without: &[String],
+    owners: &[String],
+    partition: Option<Expr>,
+) -> Expr {
     let null = || Expr::Literal(ScalarValue::Null, None);
     let state = Expr::Placeholder(Placeholder::new_with_field(
         format!("${}", placeholder(&selection.name)),
         None,
     ));
     let mut args = vec![state];
-    if empty.is_some() || !without.is_empty() {
-        args.extend([null(), null(), null()]);
+    let list = |strings: &[String]| {
+        let values: Vec<ScalarValue> = strings.iter().cloned().map(ScalarValue::from).collect();
+        Expr::Literal(
+            ScalarValue::List(ScalarValue::new_list_nullable(&values, &DataType::Utf8)),
+            None,
+        )
+    };
+    if empty.is_some() || !without.is_empty() || partition.is_some() {
+        if let Some(partition) = partition {
+            args.extend([datafusion::logical_expr::lit(true), list(owners), partition]);
+        } else {
+            args.extend([null(), null(), null()]);
+        }
         args.push(match empty {
             Some(empty) => Expr::Literal(ScalarValue::from(empty), None),
             None => null(),
         });
     }
     if !without.is_empty() {
-        // An id names one mark or one widget, and it owns the clauses of what it names.
-        let ids: Vec<ScalarValue> = without.iter().cloned().map(ScalarValue::from).collect();
-        let list = ScalarValue::List(ScalarValue::new_list_nullable(&ids, &DataType::Utf8));
-        args.push(Expr::Literal(list, None));
+        args.push(list(without));
     }
     Expr::ScalarFunction(ScalarFunction::new_udf(
         avenger_selection_datafusion::selected(),
@@ -732,4 +826,32 @@ pub(super) fn marker(arg: &avenger_sql_syntax::SyntaxNode) -> Option<TextRange> 
         .filter_map(|child| child.into_token())
         .find(|token| token.kind() == SyntaxKind::AMP)
         .map(|token| token.text_range())
+}
+
+/// The same analysis rounds that resolve event fields let a WHERE see a
+/// writer below it. Keep keys even before that writer has any clauses.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PanelWriter {
+    pub selection: String,
+    pub owner: String,
+    pub keys: Option<Vec<(String, DataType)>>,
+}
+
+impl Pass<'_> {
+    pub(super) fn record_panel(&mut self, selection: &str, owner: &str, scope: Scope) {
+        let keys = scope.groups.and_then(|groups| {
+            groups
+                .iter()
+                .map(|expr| {
+                    let Expr::Column(c) = expr else { return None };
+                    Some((c.name.clone(), scope.schema?.data_type(c).ok()?.clone()))
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+        self.recorded.panels.push(PanelWriter {
+            selection: selection.into(),
+            owner: owner.into(),
+            keys,
+        });
+    }
 }

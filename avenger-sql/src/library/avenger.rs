@@ -1358,8 +1358,12 @@ fn selected() -> Function {
         "exclude",
         "The id of a mark, or an array of them, whose clauses the test skips.",
     )
+    .param(
+        "exclude_own",
+        "A writer id or list of ids. Skip only the contribution from the row's own panel of each writer.",
+    )
     .form(
-        "(selection: ANY[, empty => ONEOF('all', 'none')][, exclude => ANY]) -> BOOL",
+        "(selection: ANY[, empty => ONEOF('all', 'none')][, exclude => ANY][, exclude_own => ANY]) -> BOOL",
         planned_by_the_pass,
     )
 }

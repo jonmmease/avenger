@@ -1361,7 +1361,7 @@ impl Pass<'_> {
                 found = Some((variable, 1));
             } else if let Some(selection) = self.use_selection(&first, at) {
                 found = Some((
-                    self.read_selection(&selection, at, scope, None, Vec::new())?,
+                    self.read_selection(&selection, at, scope, None, Vec::new(), Vec::new())?,
                     1,
                 ));
             }
@@ -3284,7 +3284,7 @@ impl Pass<'_> {
                 &written,
                 generated.as_deref(),
                 range,
-                arg_scope.schema,
+                arg_scope,
             );
             self.owner_id(list.as_ref(), generated.as_deref(), Owner::Mark, range);
             let id = generated.as_deref();

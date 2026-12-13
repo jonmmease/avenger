@@ -1225,3 +1225,56 @@ FROM penguins
         assert_eq!(errors.len(), 1, "{mark}: {errors:?}");
     }
 }
+
+#[tokio::test]
+async fn a_panel_filter_reads_sibling_clauses_even_before_its_writer() {
+    let script = |filter: &str| {
+        format!(
+            "DECLARE picked SELECTION;
+         FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n;
+         FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, id => 'mass',
+           tools => [select(&picked, type => interval(channels => ['x']))]) AS chart GROUP BY island
+         |> AGGREGATE facet_wrap(chart, island) AS chart;
+         FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
+        )
+    };
+    let only = |island: &str, mass: f64| {
+        Clause::new("mass")
+            .partition("island", island)
+            .condition(Condition::values(
+                "body_mass_g",
+                None,
+                Arc::new(datafusion::arrow::array::Float64Array::from(vec![mass])),
+            ))
+    };
+    let states = [(
+        "picked",
+        SelectionState::new(
+            Resolution::Intersect,
+            vec![only("Biscoe", -1.), only("Dream", -2.)],
+        ),
+    )];
+    let own = script("selected(picked, exclude_own => ['mass'])");
+    assert_eq!(value(&own, &states).await, "0");
+    assert_eq!(
+        value(&script("selected(picked, exclude => 'mass')"), &states).await,
+        "344"
+    );
+    let one = [(
+        "picked",
+        SelectionState::new(Resolution::Intersect, vec![only("Dream", -1.)]),
+    )];
+    assert_eq!(value(&own, &one).await, "124");
+    let missing = own.replacen(
+        "FROM penguins |> WHERE",
+        "FROM penguins |> SELECT body_mass_g |> WHERE",
+        1,
+    );
+    let errors = imported::errors(&missing);
+    assert!(
+        errors
+            .iter()
+            .any(|(message, _)| message.contains("panel column") && message.contains("island")),
+        "{errors:?}"
+    );
+}

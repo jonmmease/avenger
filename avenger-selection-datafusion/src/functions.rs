@@ -90,7 +90,8 @@ impl ScalarUDFImpl for SelectedFunction {
                 "state" => *data_type == DataType::Null,
                 "partition" => matches!(data_type, DataType::Null | DataType::Struct(_)),
                 "exclude_own" => matches!(data_type, DataType::Null | DataType::Boolean),
-                "owner" | "empty" => string_or_null(data_type),
+                "empty" => string_or_null(data_type),
+                "owner" if string_or_null(data_type) => true,
                 _ => match data_type {
                     DataType::List(item) | DataType::LargeList(item) => {
                         string_or_null(item.data_type())

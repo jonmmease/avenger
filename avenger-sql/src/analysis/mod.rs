@@ -2245,6 +2245,22 @@ impl<'a> Round<'a> {
                 });
             }
         }
+        for writer in &pass.selection_writes {
+            if let Some(owner) = &writer.id {
+                if !pass
+                    .recorded
+                    .panels
+                    .iter()
+                    .any(|w| w.owner == *owner && w.selection == writer.selection)
+                {
+                    pass.recorded.panels.push(selection::PanelWriter {
+                        selection: writer.selection.clone(),
+                        owner: owner.clone(),
+                        keys: Some(Vec::new()),
+                    });
+                }
+            }
+        }
         round
     }
 }

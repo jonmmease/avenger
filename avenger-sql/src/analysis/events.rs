@@ -159,6 +159,7 @@ impl EventFacet {
 pub(super) struct Records {
     pub marks: Vec<EventMark>,
     pub facets: Vec<EventFacet>,
+    pub panels: Vec<super::selection::PanelWriter>,
 }
 
 impl Records {
