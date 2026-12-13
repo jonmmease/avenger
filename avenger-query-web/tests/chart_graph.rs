@@ -662,3 +662,45 @@ async fn the_page_bridge_discards_a_superseded_promise_and_attaches_state_to_the
     assert_eq!(delivery.selection("b").unwrap()[0].owner, "pick");
     assert!(!graph.change(bytes, Some(1)).unwrap());
 }
+
+/// The reader has no marks of its own. Its graph still needs the bounds
+/// from the tool in the other cell. Regenerate with `bake_range_trace`.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_linked_reader_follows_a_range_tool_in_a_browser() {
+    use avenger_chart::events::{frame, Event};
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(
+        include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/range-reader.graph"),
+        &session.state(),
+    )
+    .unwrap();
+    let run = || async {
+        graph
+            .run(&BTreeMap::new(), &BTreeMap::new(), None)
+            .await
+            .unwrap()
+    };
+    assert_eq!(run().await[0][0].num_rows(), 4);
+    for (ty, x) in [("mouse_down", 4200), ("mouse_up", 3300)] {
+        graph
+            .push(frame(&[Event {
+                ty: ty.into(),
+                button: Some("left".into()),
+                px: Some(10.),
+                py: Some(20.),
+                plot_marks: vec![Some("mass.probe".into())],
+                inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+                ..Default::default()
+            }]))
+            .await
+            .unwrap();
+    }
+    let rows = run().await;
+    let ids = rows[0][0]
+        .column(0)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    assert_eq!(ids.values().as_ref(), [1, 2]);
+}

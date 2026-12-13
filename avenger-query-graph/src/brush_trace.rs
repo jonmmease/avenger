@@ -1,4 +1,6 @@
-//! Run cargo test --release -p avenger-query-graph --lib brush_trace -- --ignored --nocapture.
+//! Generate the example graphs before running the traces.
+//! `cargo test --release -p avenger-sql-project --lib bake_range_trace -- --ignored`
+//! `cargo test --release -p avenger-query-graph --lib brush_trace -- --ignored --nocapture`
 use crate::{
     chart_graph::*,
     instrumentation::{measure_work, Counts},
@@ -125,6 +127,20 @@ async fn a_conditional_bound_reuses_its_expression() {
     assert_eq!(counts.graph_inputs, 0);
 }
 
+#[tokio::test]
+async fn a_literal_is_a_scalar_but_a_table_aggregate_needs_a_graph() {
+    for (lower, expected) in [("SELECT 0", 0), ("SELECT MIN(x) FROM points", 1)] {
+        let g = graph(Some(lower), true).await;
+        let (rows, counts) = measure_work(g.run(&BTreeMap::new(), &BTreeMap::new(), None)).await;
+        let rows = rows.unwrap();
+        assert_eq!(
+            rows[0].iter().map(RecordBatch::num_rows).sum::<usize>(),
+            1000
+        );
+        assert_eq!(counts.graph_inputs, expected);
+    }
+}
+
 async fn run_brush(script: bool, linked: bool) -> (Duration, Vec<Duration>) {
     let start = Instant::now();
     let g = graph(script.then_some("SELECT CAST($lo AS BIGINT)"), linked).await;
@@ -202,5 +218,93 @@ async fn brush_trace() {
         assert_eq!(native.prepare, script.prepare);
         assert_eq!(native.physical, script.physical);
         assert_eq!(native.execute, script.execute);
+    }
+}
+
+/// Generate the graphs with the ignored SQL project test `bake_range_trace`.
+/// The host draws the band. The other graph keeps the same producer and
+/// returns only the linked row ids, so it also checks both interval ends.
+#[tokio::test]
+#[ignore = "requires bake_range_trace from avenger-sql-project"]
+async fn range_tool_trace() {
+    use avenger_chart::events::{frame, Event};
+    use datafusion::arrow::datatypes::Float64Type;
+    let state = avenger_sql::bake::baked_session().unwrap().state();
+    for name in ["producer", "host", "reader"] {
+        let path = format!("tests/output/range-{name}.graph");
+        let bytes = std::fs::read(path).expect("run the bake_range_trace test first");
+        let start = Instant::now();
+        let g = ChartGraph::decode(&bytes, &state).unwrap();
+        let empty = BTreeMap::new();
+        let vars = BTreeMap::new();
+        assert!(g.reads_events());
+        g.run(&empty, &vars, None).await.unwrap();
+        let sample = async |i: i64| {
+            let x = 3250.0 + 7.0 * i as f64;
+            let event = Event {
+                ts: i * 16667,
+                ty: if i == 0 {
+                    "mouse_down"
+                } else if i == 300 {
+                    "mouse_up"
+                } else {
+                    "cursor_moved"
+                }
+                .into(),
+                button: Some("left".into()),
+                px: Some(100.),
+                py: Some(50.),
+                plot_marks: vec![Some("mass.probe".into())],
+                inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+                ..Event::default()
+            };
+            let now = Instant::now();
+            g.push(frame(&[event])).await.unwrap();
+            let run = g.run_candidate(&empty, &vars, None).await.unwrap();
+            assert!(g.accept(&run));
+            let elapsed = now.elapsed();
+            let Condition::Range { ends, .. } = &run.selections["picked"][0].conditions[0] else {
+                panic!()
+            };
+            assert_eq!(
+                ends.as_primitive::<Float64Type>().values().as_ref(),
+                [3250., x]
+            );
+            if name == "reader" {
+                let ids = run.batches[0].iter().flat_map(|b| {
+                    b.column(0)
+                        .as_primitive::<Int64Type>()
+                        .values()
+                        .iter()
+                        .copied()
+                });
+                assert!(ids.eq((1..=4).filter(|n| 3000. + 500. * (*n as f64) <= x)));
+            }
+            elapsed
+        };
+        sample(0).await;
+        let cold = start.elapsed();
+        let (mut times, counts) = measure_work(async {
+            let mut times = Vec::with_capacity(300);
+            for i in 1..=300 {
+                times.push(sample(i).await);
+            }
+            times
+        })
+        .await;
+        times.sort();
+        let (result, idle) = measure_work(g.run(&empty, &vars, None)).await;
+        result.unwrap();
+        eprintln!(
+            "range {name} cold={cold:?} median={:?} p95={:?} warm={counts:?} idle={idle:?} fallbacks={:?}",
+            times[149], times[284], g.fallbacks()
+        );
+        assert!(g.fallbacks().is_empty());
+        assert_eq!(counts.replay, 0);
+        assert_eq!(idle.physical, 0);
+        assert_eq!(counts.graph_inputs, 0);
+        if name == "producer" {
+            assert_eq!(counts.physical, 0);
+        }
     }
 }
