@@ -406,9 +406,6 @@ impl ChartGraph {
         let [term] = writer.recipe.terms.as_slice() else {
             return None;
         };
-        if term.slots.len() != 1 {
-            return None;
-        }
         let comparison = match term.test {
             ClauseTest::Lower { strict: false } => Comparison::AtLeast,
             ClauseTest::Lower { strict: true } => Comparison::Above,
@@ -417,28 +414,19 @@ impl ChartGraph {
             _ => return None,
         };
         let slot = writer.first_input + usize::from(writer.guarded);
-        let param = id(&variable.placeholder);
         if !operand::direct_variable(self.values[slot].graph.as_ref()?, variable) {
             return None;
         }
-        for other in &self.writers {
-            if std::ptr::eq(other, writer) {
-                continue;
-            }
-            for value in &self.values[other.first_input..other.end()] {
-                let graph = value.graph.as_ref()?;
-                if graph
-                    .inner
-                    .direct
-                    .nodes
-                    .iter()
-                    .any(|n| n.reads.params.contains(&param))
-                {
-                    return None;
-                }
-            }
+        if self.writers.len() > 1
+            && self
+                .read_parameters(Some(writer))
+                .contains(&variable.placeholder)
+        {
+            return None;
         }
-        Cuts::new([w.low, w.high], w.step, comparison)
+        let cuts = Cuts::new([w.low, w.high], w.step, comparison)?;
+        (cuts.supports(&variable.value.data_type()) && cuts.supports(&term.data_type))
+            .then_some(cuts)
     }
 }
 

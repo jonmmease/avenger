@@ -68,7 +68,7 @@ impl Cuts {
     // Every threshold must survive the direct reader's conversion. For Int64
     // the thresholds are well inside the exact range of f64. Values outside
     // that range stay on the same side of every comparison after conversion.
-    pub(crate) fn supports(&self, ty: &DataType) -> bool {
+    pub fn supports(&self, ty: &DataType) -> bool {
         self.0.iter().all(|&(bits, _)| {
             let t = f64::from_bits(bits);
             match ty {

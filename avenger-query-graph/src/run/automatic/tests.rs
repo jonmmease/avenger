@@ -11,8 +11,6 @@ use datafusion::{
 };
 
 async fn fixture(rows: i64, cardinality: i64, writer: bool, decoded: bool) -> ChartGraph {
-    let mut ctx = SessionContext::new();
-    avenger_selection_datafusion::register(&mut ctx).unwrap();
     let col = |n| Arc::new(Int64Array::from_iter_values((0..rows).map(move |i| i % n))) as ArrayRef;
     let (x, g) = if cardinality == 0 {
         let csv = std::fs::read_to_string(std::env::var_os("FLIGHTS_CSV").unwrap()).unwrap();
@@ -30,12 +28,27 @@ async fn fixture(rows: i64, cardinality: i64, writer: bool, decoded: bool) -> Ch
     } else {
         (col(cardinality), col(17))
     };
+    points(
+        x,
+        g,
+        writer.then_some("SELECT CAST($lo AS BIGINT)"),
+        decoded,
+    )
+    .await
+}
+
+async fn points(x: ArrayRef, g: ArrayRef, bound: Option<&str>, decoded: bool) -> ChartGraph {
+    let mut ctx = SessionContext::new();
+    avenger_selection_datafusion::register(&mut ctx).unwrap();
+    let unused = Arc::new(Int64Array::from_iter_values(
+        (0..x.len() as i64).map(|i| i % 3),
+    )) as ArrayRef;
     ctx.register_batch(
         "points",
         RecordBatch::try_from_iter_with_nullable([
-            ("x", x, false),
+            ("x", x, true),
             ("g", g, false),
-            ("unused", col(3), false),
+            ("unused", unused, false),
         ])
         .unwrap(),
     )
@@ -62,7 +75,7 @@ async fn fixture(rows: i64, cardinality: i64, writer: bool, decoded: bool) -> Ch
         None,
     )
     .unwrap();
-    if writer {
+    if let Some(bound) = bound {
         g = g
             .with_variables(
                 vec![ChartVariable {
@@ -88,7 +101,7 @@ async fn fixture(rows: i64, cardinality: i64, writer: bool, decoded: bool) -> Ch
                     },
                     inputs: vec![
                         plan("SELECT CAST($lo AS BIGINT)>0").await,
-                        plan("SELECT CAST($lo AS BIGINT)").await,
+                        plan(bound).await,
                     ],
                     guarded: true,
                     values_before: 0,
@@ -120,7 +133,7 @@ async fn run(g: &ChartGraph, lo: i64, writer: bool, hint: Option<&WidgetHint>) -
     let mut vars = BTreeMap::new();
     if writer {
         vars.insert("lo".into(), ScalarValue::from(lo));
-    } else {
+    } else if lo != 0 || hint.is_some() {
         let owner = hint.map_or("component.range", |w| w.owner.as_str());
         let clause = Clause::new(owner).condition(Condition::Range {
             column: "x".into(),
@@ -294,8 +307,21 @@ async fn a_stepped_widget_reuses_counts_only_for_matching_endpoints() {
 #[tokio::test]
 async fn a_variable_slider_uses_the_writer_comparison_and_clears() {
     for decoded in [false, true] {
-        let g = fixture(100_000, 100_000, true, decoded).await;
-        let direct = fixture(100_000, 100_000, false, false).await;
+        // A clear must include the negative and null values too.
+        let x = Arc::new(Int64Array::from_iter(
+            (0..100_000i64).map(|i| (i != 0).then_some(i - 2)),
+        ));
+        let group = Arc::new(Int64Array::from_iter_values(
+            (0..100_000i64).map(|i| i % 17),
+        ));
+        let g = points(
+            x.clone(),
+            group.clone(),
+            Some("SELECT CAST($lo AS BIGINT) AS bound"),
+            decoded,
+        )
+        .await;
+        let direct = points(x, group, None, false).await;
         let hint = WidgetHint {
             variable: "lo".into(),
             owner: "minimum".into(),
@@ -306,11 +332,15 @@ async fn a_variable_slider_uses_the_writer_comparison_and_clears() {
             comparison: avenger_chart::proto::SliderComparison::Equal as i32,
             ..Default::default()
         };
+        let graph = g.graph().unwrap();
+        let mut summary = None;
         for lo in [0, 1000, 2000, 2001, 0, 3000, 4000] {
             let actual = run(&g, lo, true, Some(&hint)).await;
             assert_eq!(actual, run(&direct, lo, false, None).await);
-            if lo == 2000 {
-                let graph = g.graph().unwrap();
+            if lo == 0 {
+                assert_eq!(actual.iter().sum::<i64>(), 100_000);
+            }
+            if lo == 2000 || summary.is_some() {
                 let trials = lock(&graph.inner.trials);
                 let t = trials
                     .iter()
@@ -320,12 +350,45 @@ async fn a_variable_slider_uses_the_writer_comparison_and_clears() {
                     t.cuts,
                     Cuts::new([0., 100_000.], 1000., Comparison::AtLeast)
                 );
+                let kept = graph.inner.store.state().entries[&t.keys[0]].kept.clone();
+                assert!(Arc::ptr_eq(
+                    summary.get_or_insert_with(|| kept.clone()),
+                    &kept
+                ));
             }
         }
         assert_eq!(
             run(&g, 4321, true, None).await,
             run(&direct, 4321, false, None).await
         );
+    }
+}
+
+#[tokio::test]
+async fn computed_or_incompatible_slider_bounds_skip_bucket_planning() {
+    let hint = WidgetHint {
+        variable: "lo".into(),
+        high: 10.,
+        step: 1.,
+        ..Default::default()
+    };
+    for (bound, step) in [
+        ("SELECT CAST($lo AS BIGINT) + 1", 1.),
+        ("SELECT CAST(CAST($lo AS REAL) AS BIGINT)", 1.),
+        ("SELECT CAST($lo AS BIGINT)", 0.5),
+    ] {
+        let col = Arc::new(Int64Array::from_iter_values(0..10i64));
+        let g = points(col.clone(), col, Some(bound), false).await;
+        let hint = WidgetHint {
+            step,
+            ..hint.clone()
+        };
+        for lo in [0, 1, 2] {
+            run(&g, lo, true, Some(&hint)).await;
+        }
+        let variants = lock(&g.graph().unwrap().inner.variants);
+        assert!(!variants.is_empty());
+        assert!(variants.iter().all(|(_, cuts, _)| cuts.is_none()));
     }
 }
 

@@ -4008,6 +4008,17 @@ impl ChartGraph {
     /// values that the document computes from them, so a caller runs the graph when a widget
     /// sets one of them.
     pub fn variable_reads(&self) -> BTreeSet<String> {
+        let read = self.read_parameters(None);
+        (self.variables.iter())
+            .filter(|variable| read.contains(&variable.placeholder))
+            .map(|variable| variable.name.clone())
+            .collect()
+    }
+
+    // For a slider bound, trace the other writers through computed values,
+    // event fronts and on-change tables. A chart reading the slider directly
+    // does not make the writer ambiguous.
+    fn read_parameters(&self, except: Option<&Writer>) -> BTreeSet<String> {
         let params = |graph: &QueryGraph| -> BTreeSet<String> {
             (graph.inner.direct.nodes.iter())
                 .flat_map(|node| node.reads.params.iter())
@@ -4021,9 +4032,17 @@ impl ChartGraph {
                 .filter(move |plan| of.holds(plan.owner))
                 .flat_map(|plan| plan.reads.iter().cloned())
         };
-        let mut read = self.graph.as_ref().map(params).unwrap_or_default();
-        read.extend(fronts(Of::Charts));
+        let mut read = BTreeSet::new();
+        if except.is_none() {
+            if let Some(graph) = &self.graph {
+                read.extend(params(graph));
+            }
+            read.extend(fronts(Of::Charts));
+        }
         for writer in &self.writers {
+            if except.is_some_and(|w| std::ptr::eq(w, writer)) {
+                continue;
+            }
             for slot in writer.first_input..writer.end() {
                 if let Some(graph) = &self.values[slot].graph {
                     read.extend(params(graph));
@@ -4048,16 +4067,13 @@ impl ChartGraph {
             // Inspection also follows a widget that drives a computed value
             // outside the charts. A widget target alone still needs no run.
             let needed = read.contains(&value.placeholder)
-                || (self.inspection.is_some() && value.auxiliary.is_none());
+                || (except.is_none() && self.inspection.is_some() && value.auxiliary.is_none());
             if let (true, Some(graph)) = (needed, &value.graph) {
                 read.extend(params(graph));
                 read.extend(fronts(Of::Value(position)));
             }
         }
-        (self.variables.iter())
-            .filter(|variable| read.contains(&variable.placeholder))
-            .map(|variable| variable.name.clone())
-            .collect()
+        read
     }
 
     /// The focus of the charts' plans for `focus`, by the placeholder of its selection, or
