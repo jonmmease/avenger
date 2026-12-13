@@ -210,6 +210,9 @@ let stopped;
 let suspended = false;
 let nextId = 1;
 let nextFocus = 1;
+// Order host overrides against input capture, including work that has not
+// reached the worker yet. Request sequence numbers only order dispatches.
+let inputOrder = 0;
 
 function join(key, element) {
   let group = groups.get(key);
@@ -262,7 +265,7 @@ function send(group, request, transfers = []) {
     request.id = group.id;
     request.sequence = ++group.sequence;
   }
-  active = { group, request };
+  active = { group, request, order: group?.order };
   try {
     worker.postMessage(request, transfers);
   } catch {
@@ -306,6 +309,7 @@ function graphOf(element) {
   if (!group.url) {
     Object.assign(group, {
       url, id: nextId++, sequence: 0, revision: 0, charts: [], inputs: [], frames: [],
+      order: 0, updated: [],
       queuedBytes: 0, fetch: new AbortController(),
     });
     group.loaded = new Promise((resolve, reject) => Object.assign(group, { resolve, reject }));
@@ -344,10 +348,12 @@ function cancelTask(group) {
 function unschedule(group) {
   cancelWake(group);
   group.tick = false;
-  if (group.framed) {
-    for (const frame of group.frames) group.queuedBytes -= frame.byteLength;
-    group.frames = [];
-  }
+  if (group.framed) discardFrames(group);
+}
+
+function discardFrames(group) {
+  for (const frame of group.frames) group.queuedBytes -= frame.byteLength;
+  group.frames = [];
 }
 
 function deadline(group) {
@@ -376,6 +382,7 @@ function arm(group, delay) {
     if (task !== group.task) return;
     group.task = undefined;
     if (!group.framed && performance.now() < deadline(group)) return schedule(group);
+    group.order = ++inputOrder;
     group.tick = true;
     enqueue(group);
   }, delay);
@@ -410,6 +417,7 @@ function dispatch() {
     const inputs = group.inputs.splice(0);
     const frames = !group.framed || due ? group.frames.splice(0) : [];
     if (due) {
+      if (!group.tick) group.order = ++inputOrder;
       group.tick = false;
       group.ticked = now;
       // An earlier tick may be pending between this frame's callback and
@@ -428,7 +436,7 @@ function receive(reply) {
   if (stopped) return;
   if (reply?.fatal) return stop(reply.fatal === "init" ? "init" : "worker");
   if (!active || reply?.version !== version) return stop("protocol");
-  const { group, request } = active;
+  const { group, request, order } = active;
   if (reply.id !== request.id || reply.sequence !== request.sequence || reply.kind !== request.kind) {
     return stop("protocol");
   }
@@ -458,7 +466,10 @@ function receive(reply) {
         !(chart === null || chart instanceof Uint8Array)) return fail(group, "protocol");
     slots.add(index);
   }
-  for (const [index, chart] of outputs) group.charts[index] = chart;
+  for (const [index, chart] of outputs) {
+    group.charts[index] = chart;
+    if (!opening) group.updated[index] = order;
+  }
   group.revision = reply.revision;
   if (opening || group.framed !== reply.framed || group.next !== reply.next) {
     cancelWake(group);
@@ -468,6 +479,7 @@ function receive(reply) {
   }
   if (opening) {
     group.readsEvents = reply.readsEvents;
+    if (!group.readsEvents) discardFrames(group);
     group.resolve();
   }
   schedule(group);
@@ -477,24 +489,26 @@ function receive(reply) {
   if (!opening && slots.size) {
     for (const element of [...group.elements]) {
       const index = element.output();
-      if (element.group !== group || !slots.has(index) || reply.sequence <= element.override) continue;
+      if (element.group !== group || !slots.has(index) || order <= element.override) continue;
       const bytes = group.charts[index];
       if (!bytes) continue;
       if (!element.view) {
-        if (element.wanted) {
-          element.approach();
-          element.replacement = bytes;
-        }
+        if (element.wanted && element.waitingForChart) element.approach();
+        if (element.creating) element.replacement = bytes;
         continue;
       }
-      try {
-        element.view.setChart(bytes);
-      } catch {
-        report(group, "view", true, [element]);
-      }
+      applyChart(element, bytes);
     }
   }
   for (const phase of reply.warnings) report(group, phase, true);
+}
+
+function applyChart(element, bytes) {
+  try {
+    element.view.setChart(bytes);
+  } catch {
+    report(element.group, "view", true, [element]);
+  }
 }
 
 // Retain ordering, including clears and multi-name changes. Limit the backlog
@@ -505,6 +519,7 @@ function queue(group, bytes, input) {
   if (group.queuedBytes > 64 * 1024 * 1024 || group.inputs.length + group.frames.length >= 65536) {
     return fail(group, "overflow");
   }
+  group.order = ++inputOrder;
   const copy = bytes?.slice();
   if (input) group.inputs.push({ ...input, bytes: copy });
   else group.frames.push(copy);
@@ -687,7 +702,6 @@ class AvengerChart extends HTMLElement {
     if (this.group) focused(this.group, this, undefined);
     this.group?.elements.delete(this);
     if (this.group?.url && !this.group.elements.size) unschedule(this.group);
-    this.override = 0;
     this.group = undefined;
     near.unobserve(this);
     far.unobserve(this);
@@ -725,20 +739,19 @@ class AvengerChart extends HTMLElement {
     this.wanted = true;
     if (this.view || this.creating) return;
     const mount = this.mount;
+    this.waitingForChart = false;
     this.replacement = undefined;
-    const creating = this.create(mount).finally(() => {
-      if (this.creating !== creating) return;
+    this.creating = this.create(mount).finally(() => {
       this.creating = undefined;
       this.replacement = undefined;
       if (mount !== this.mount && this.wanted) this.approach();
     });
-    this.creating = creating;
   }
 
   /** The bytes of the element's chart: its own, or the chart of its output of its graph. */
   async chartBytes() {
     const script = this.querySelector(`script[type="${CHART_TYPE}"]`);
-    if (script) {
+    if (script && (script !== this.hostScript || !library.ChartGraph || !this.hasAttribute("graph"))) {
       // An element with its own bytes shares its selections with the elements of its `group`.
       if (!this.hasAttribute("graph") && this.hasAttribute("group")) {
         this.group ??= join(`group ${this.getAttribute("group")}`, this);
@@ -755,7 +768,19 @@ class AvengerChart extends HTMLElement {
     }
     this.group ??= graphOf(this);
     const group = this.group;
-    await group.loaded;
+    // Keep an explicit chart across remounts until a later input changes
+    // this slot. The inline script itself belongs to the host.
+    if (script && !(group.updated[this.output()] > this.override)) {
+      group.loaded.catch(() => {}); // graph errors already reach the element
+      return decodeBase64(script.textContent);
+    }
+    if (!group.open) {
+      try {
+        await Promise.race([group.loaded, new Promise(resolve => { this.cancelLoad = resolve; })]);
+      } finally {
+        this.cancelLoad = undefined;
+      }
+    }
     return group.charts[this.output()] ?? undefined;
   }
 
@@ -771,7 +796,11 @@ class AvengerChart extends HTMLElement {
       console.warn("avenger-chart: the chart did not load", error);
       return;
     }
-    if (!bytes || mount !== this.mount || !this.wanted || !this.isConnected) return;
+    if (mount !== this.mount || !this.wanted || !this.isConnected) return;
+    if (!bytes) {
+      this.waitingForChart = true;
+      return;
+    }
     const group = this.group;
     const current = () => mount === this.mount && this.group === group && this.isConnected;
     const schemes = config.colorSchemes;
@@ -826,8 +855,10 @@ class AvengerChart extends HTMLElement {
           if (this.group) focused(this.group, this, focus.bytes);
           this.dispatchEvent(new CustomEvent("avenger-focus", { detail: focus, bubbles: true }));
         },
-        // The view captures its events only for a graph that reads them.
-        onEvents: group?.readsEvents ? (frame) => { if (current()) queue(group, frame); } : undefined,
+        // A host chart can draw before open tells us whether to keep events.
+        onEvents: group?.url && group.readsEvents !== false ? (frame) => {
+          if (current() && group.readsEvents !== false) queue(group, frame);
+        } : undefined,
       });
     } catch (error) {
       canvas.remove();
@@ -847,9 +878,9 @@ class AvengerChart extends HTMLElement {
     // The state of the last view, and the calls since, apply before the first frame shows. A first
     // view starts from the selections and the variables of its group, which changed before the
     // element joined it.
+    if (this.replacement && this.replacement !== bytes) applyChart(this, this.replacement);
+    if (!current()) return;
     try {
-      // Only a delivery accepted during this create can supersede its bytes.
-      if (this.replacement && this.replacement !== bytes) view.setChart(this.replacement);
       if (this.saved) view.setState(this.saved);
       if (group) applyGroup(view, group);
       for (const call of this.pending) apply(view, call);
@@ -872,6 +903,7 @@ class AvengerChart extends HTMLElement {
 
   leave() {
     this.mount++;
+    this.cancelLoad?.();
     this.wanted = false;
     if (!this.view) return;
     // A view that has not drawn may not have applied the saved state and the calls yet, so they
@@ -914,11 +946,11 @@ class AvengerChart extends HTMLElement {
   setChart(bytes, options) {
     // The view checks the bytes and the options first, so an error leaves the element as it was.
     this.view?.setChart(bytes, options);
-    this.override = this.group?.sequence ?? 0;
+    this.override = inputOrder;
     if (!this.view && this.creating) {
       this.mount++;
       // An explicit chart can draw even if the worker never finishes opening.
-      if (!this.group?.open) this.creating = undefined;
+      this.cancelLoad?.();
     }
     let script = this.querySelector(`script[type="${CHART_TYPE}"]`);
     if (!script) {
@@ -927,6 +959,7 @@ class AvengerChart extends HTMLElement {
       this.append(script);
     }
     script.textContent = encodeBase64(bytes);
+    this.hostScript = script;
     if (this.wanted && !this.view) this.approach();
     if (options?.selections === "reset") {
       this.saved = undefined;
