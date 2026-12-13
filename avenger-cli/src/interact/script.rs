@@ -48,7 +48,7 @@ pub(super) enum Action {
     TimedMove([f32; 2]),
     Button(MouseButton, bool),
     Click([f32; 2], MouseButton),
-    Scroll([f32; 2], f32),
+    Scroll([f32; 2], [f32; 2]),
     Key(Key, bool),
     Type(Vec<char>),
     Leave,
@@ -194,7 +194,17 @@ fn input(text: &str, fps: u32, recording: bool) -> Result<(Input, u64), String> 
             Click(position(x, y)?, button(rest)?),
             if words[0] == "click" { 2 } else { 4 },
         ),
-        ["scroll", x, y, d] => (Scroll(position(x, y)?, number(d)?), over.unwrap_or(1)),
+        ["scroll", x, y, dy, rest @ ..] => {
+            let dx = match rest {
+                [] => 0.,
+                ["dx", dx] => number(dx)?,
+                _ => return Err("expected scroll X Y DY [dx DX] [over DURATION]".into()),
+            };
+            (
+                Scroll(position(x, y)?, [dx, number(dy)?]),
+                over.unwrap_or(1),
+            )
+        }
         ["key" | "keydown" | "keyup", name] => (
             Key(key(name)?, words[0] != "keyup"),
             if words[0] == "key" { 2 } else { 1 },
@@ -430,6 +440,8 @@ mod tests {
             "wait 0f",
             "wait -1f",
             "move 0 0 over 1.5f",
+            "scroll 0 0 1 dx",
+            "scroll 0 0 1 dx NaN",
             "scroll 0 0 1 over 18446744073709551616f",
             "repeat 0",
             "show rows 0",

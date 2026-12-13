@@ -1189,6 +1189,41 @@ show charts"
 }
 
 #[test]
+fn scroll_replays_both_axes_in_each_wheel_event() {
+    let dir = project();
+    fs::write(dir.path().join("chart.av.sql"), SIMPLE).unwrap();
+    fs::write(
+        dir.path().join("steps.txt"),
+        "scroll 20 15 3
+scroll 20 15 0 dx -2
+scroll 20 15 -3 dx 1.5 over 3f +shift
+show query FROM avenger.events |> WHERE type = 'mouse_wheel' |> ORDER BY seq |> SELECT wheel_x, wheel_y, shift",
+    )
+    .unwrap();
+    let out = interact()
+        .current_dir(dir.path())
+        .args(["chart.av.sql", "--script", "steps.txt", "--json"])
+        .output()
+        .unwrap();
+    let output = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{output}");
+    let report = json_lines(&output).next().unwrap();
+    let rows = report["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    for (row, (x, y, shift)) in rows.iter().zip([
+        (0., 3., false),
+        (-2., 0., false),
+        (0.5, -1., true),
+        (0.5, -1., true),
+        (0.5, -1., true),
+    ]) {
+        assert_eq!(row["wheel_x"], x);
+        assert_eq!(row["wheel_y"], y);
+        assert_eq!(row["shift"], shift);
+    }
+}
+
+#[test]
 fn frame_durations_use_the_virtual_clock() {
     let dir = project();
     let target = dir.path().join("clock.av.sql");
