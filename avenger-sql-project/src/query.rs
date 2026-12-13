@@ -460,7 +460,7 @@ impl ChartQuery {
                     s.clauses.iter().all(|c| {
                         by_position
                             .values()
-                            .any(|(w, _)| w.plan.selection == *name && w.output.same_writer(c))
+                            .any(|(w, _)| w.plan.recipe.owns(name, c))
                     })
                 })
             });
@@ -655,7 +655,7 @@ impl ChartQuery {
                 let read = plans.iter().flat_map(variable_placeholders).collect();
                 join_read(&mut values, computed, read)?;
                 writers.push(ChartWriter {
-                    recipe: writer.recipe()?,
+                    recipe: writer.plan.recipe.clone(),
                     guarded: writer.plan.guard.is_some(),
                     inputs: plans,
                     values_before: values.len(),

@@ -47,7 +47,7 @@ mod initial;
 mod set;
 mod transforms;
 mod writer;
-pub use writer::PlannedWriter;
+pub use writer::{BoundClause, PlannedWriter};
 
 use std::sync::Arc;
 
@@ -654,7 +654,7 @@ impl Analysis {
                 let plan = with_tables(plan, tables)?;
                 let mut selections = writer::empty_states(&self.selections);
                 for writer in &writers {
-                    if let Some(state) = selections.get_mut(&writer.plan.selection) {
+                    if let Some(state) = selections.get_mut(&writer.plan.recipe.selection) {
                         state.write(writer.output.clone());
                     }
                 }
@@ -1620,7 +1620,7 @@ impl PlannedQuery {
         let sql = |c: &avenger_selection::Clause| {
             self.writers
                 .iter()
-                .any(|w| w.plan.selection == name && w.plan.id == c.owner)
+                .any(|w| w.plan.recipe.reserves(name, &c.owner))
         };
         let mut next = state.clone();
         next.replace_native(clauses.iter().filter(|c| !sql(c)), sql);
@@ -1692,7 +1692,7 @@ impl PlannedQuery {
                 while let Some(writer) =
                     writers.next_if(|w| w.tables_before == i && w.variables_before == next)
                 {
-                    invalidate |= changed.contains(&writer.plan.selection);
+                    invalidate |= changed.contains(&writer.plan.recipe.selection);
                     if !writer.reads().is_disjoint(changed)
                         || writer.plan.plans().any(|p| depends(p, &updates))
                     {

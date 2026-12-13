@@ -39,7 +39,7 @@ pub(super) fn bind_reads(plan: LogicalPlan, selections: &States) -> Result<Logic
 pub struct PlannedWriter {
     /// Expanded position, in the same coordinate system as PlannedSchedule.
     pub position: usize,
-    pub plan: std::sync::Arc<ClausePlan>,
+    pub plan: std::sync::Arc<BoundClause>,
     pub output: Clause,
     pub variables_before: usize,
     pub tables_before: usize,
@@ -54,24 +54,14 @@ impl PlannedWriter {
         ctx: &SessionContext,
         initial: &States,
     ) -> Result<Self> {
-        let mut plan = plan.clone();
-        for input in plan
-            .guard
-            .iter_mut()
-            .chain(plan.conditions.iter_mut().flat_map(|c| &mut c.operands))
-        {
-            *input = with_tables(input, tables)?;
-        }
-        let writer = Self {
+        let plan = BoundClause::bind(plan, tables)?;
+        let output = plan.evaluate(ctx, initial, values, held).await?;
+        Ok(Self {
             position: 0,
-            output: Clause::new(&plan.id),
+            output,
             plan: plan.into(),
             variables_before: 0,
             tables_before: 0,
-        };
-        Ok(Self {
-            output: writer.evaluate(ctx, initial, values, held).await?,
-            ..writer
         })
     }
 
@@ -88,16 +78,66 @@ impl PlannedWriter {
         values: &HashMap<String, ScalarValue>,
         held: &[PlannedTable],
     ) -> Result<bool> {
-        let output = self.evaluate(ctx, states, values, held).await?;
+        let output = self.plan.evaluate(ctx, states, values, held).await?;
         if output.fingerprint() == self.output.fingerprint() {
             return Ok(false);
         }
         states
-            .get_mut(&self.plan.selection)
+            .get_mut(&self.plan.recipe.selection)
             .expect("declared selection")
             .write(output.clone());
         self.output = output;
         Ok(true)
+    }
+}
+
+/// The typed recipe and its input plans, shared by all outputs of one binding.
+#[derive(Clone, Debug)]
+pub struct BoundClause {
+    pub recipe: ClauseRecipe,
+    pub guard: Option<LogicalPlan>,
+    operands: Vec<LogicalPlan>,
+}
+
+impl BoundClause {
+    fn bind(plan: &ClausePlan, tables: &crate::data::ScriptTables) -> Result<Self> {
+        let guard = plan
+            .guard
+            .as_ref()
+            .map(|p| with_tables(p, tables))
+            .transpose()?;
+        let mut terms = Vec::with_capacity(plan.conditions.len());
+        let mut operands = Vec::new();
+        for c in &plan.conditions {
+            let Some(data_type) = c.data_type.clone() else {
+                return plan_err!("No type for selection field '{}'", c.field);
+            };
+            let start = operands.len();
+            for operand in &c.operands {
+                operands.push(with_tables(operand, tables)?);
+            }
+            terms.push(ClauseTerm {
+                field: c.field.clone(),
+                data_type,
+                test: c.test,
+                slots: start..operands.len(),
+            });
+        }
+        Ok(Self {
+            recipe: ClauseRecipe {
+                partition: plan.partition.clone(),
+                selection: plan.selection.clone(),
+                owner: plan.id.clone(),
+                terms,
+            },
+            guard,
+            operands,
+        })
+    }
+
+    /// Graph inputs put the optional guard before the recipe's operand slots.
+    pub fn plans(&self) -> impl Iterator<Item = &LogicalPlan> {
+        self.guard.iter().chain(&self.operands)
     }
 
     async fn evaluate(
@@ -111,43 +151,17 @@ impl PlannedWriter {
             let plan = bind_reads(with_rows(plan, held)?, states)?;
             one_value(&plan, None, values, ctx).await
         };
-        if let Some(guard) = &self.plan.guard {
+        if let Some(guard) = &self.guard {
             if scalar(guard).await? != ScalarValue::Boolean(Some(true)) {
-                return Ok(self.recipe()?.clear());
+                return Ok(self.recipe.clear());
             }
         }
-        let mut inputs = Vec::new();
-        for c in &self.plan.conditions {
-            for operand in &c.operands {
-                inputs.push(scalar(operand).await?.to_array()?);
-            }
+        let mut inputs = Vec::with_capacity(self.operands.len());
+        for operand in &self.operands {
+            inputs.push(scalar(operand).await?.to_array()?);
         }
-        self.recipe()?.evaluate(&inputs).map_err(|e| {
-            DataFusionError::Execution(format!("selection SET '{}': {e}", self.plan.id))
-        })
-    }
-
-    /// The input slots follow the scalar plans in predicate order, after the guard.
-    pub fn recipe(&self) -> Result<ClauseRecipe> {
-        let mut terms = Vec::new();
-        let mut start = 0;
-        for c in &self.plan.conditions {
-            let Some(data_type) = c.data_type.clone() else {
-                return plan_err!("No type for selection field '{}'", c.field);
-            };
-            terms.push(ClauseTerm {
-                field: c.field.clone(),
-                data_type,
-                test: c.test,
-                slots: start..start + c.operands.len(),
-            });
-            start += c.operands.len();
-        }
-        Ok(ClauseRecipe {
-            partition: self.plan.partition.clone(),
-            selection: self.plan.selection.clone(),
-            owner: self.plan.id.clone(),
-            terms,
+        self.recipe.evaluate(&inputs).map_err(|e| {
+            DataFusionError::Execution(format!("selection SET '{}': {e}", self.recipe.owner))
         })
     }
 }
@@ -163,7 +177,7 @@ impl super::PlannedQuery {
                 .iter()
                 .chain(&self.later.0)
                 .take(writer.variables_before);
-            if writer.plan.partition.is_empty() {
+            if writer.plan.recipe.partition.is_empty() {
                 return (writer, before.cloned().collect());
             }
             // A panel writer rarely reads its siblings. Avoid copying and

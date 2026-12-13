@@ -72,9 +72,9 @@ impl PlannedQuery {
         let mut owners = BTreeMap::<&str, Vec<&str>>::new();
         for writer in &self.writers {
             owners
-                .entry(&writer.plan.selection)
+                .entry(&writer.plan.recipe.selection)
                 .or_default()
-                .push(&writer.plan.id);
+                .push(&writer.plan.recipe.owner);
         }
         let mut declarations = Vec::new();
         for (name, mut ids) in owners {
