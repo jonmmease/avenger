@@ -2295,6 +2295,10 @@ async fn a_single_chart_receives_clause_only_changes_and_keeps_a_global_clear_ac
     let (Some(first @ Outcome::Ran(_)), initial) = publication(first) else {
         panic!()
     };
+    // A view can clear its local copy but cannot remove the SQL owner's clause.
+    let (rows, restored) = publication(session.gestured(vec![change("b", vec![])]).await.unwrap());
+    assert!(rows.is_none());
+    assert_eq!(restored.selection("b").unwrap()[0].owner, "cutoff");
     let (rows, next) = publication(session.gestured(vec![set("n", 2)]).await.unwrap());
     assert!(rows.is_none());
     // The same chart draws a different scene solely from the delivered clauses.

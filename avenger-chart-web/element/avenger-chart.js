@@ -351,7 +351,14 @@ function changed(group, from, change) {
   }
   if (group.graph && (change.selections.length || change.variables.length)) {
     from.focusKey ??= nextFocus++;
+    // A local clear can drop a SQL clause without changing any graph input.
+    // Restore the origin even when the accepted bytes are unchanged.
+    if (selections.length !== change.selections.length) from.resync = true;
     if (group.graph.change(change.bytes, from.focusKey)) rerun(group);
+    else if (from.resync && group.charts.state) {
+      from.view?.setState(group.charts.state, { variables: false, modes: false, views: false });
+      from.resync = false;
+    }
   }
 }
 
@@ -493,7 +500,14 @@ async function rerun(group) {
   try {
     do {
       group.again = false;
-      const charts = await group.graph.run();
+      let charts;
+      try {
+        charts = await group.graph.run();
+      } catch (error) {
+        // A newer gesture may already have corrected the invalid input.
+        if (group.again) continue;
+        throw error;
+      }
       // A gesture overtook this render. Retry the inputs before taking another tick.
       if (!charts) {
         group.again = true;
@@ -506,7 +520,8 @@ async function rerun(group) {
         const bytes = charts[index];
         const replaced = bytes && !same(bytes, group.charts[index]);
         if (replaced) element.view?.setChart(bytes);
-        if (charts.state && (replaced || restyled)) {
+        if (charts.state && (replaced || restyled || element.resync)) {
+          element.resync = false;
           element.view?.setState(charts.state, { variables: false, modes: false, views: false });
         }
       }

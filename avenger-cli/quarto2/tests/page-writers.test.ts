@@ -87,4 +87,21 @@ test("linked elements publish one accepted state across retries, warm-up and rem
   assert.deepEqual((await mount(1)).view.changes, [4]);
   assert.equal(events, 4);
   assert.equal(graph.runs, 4);
+
+  graph.change = () => false;
+  control.view.changes.push(0);
+  gesture();
+  assert.equal(control.view.changes.at(-1), 4);
+  assert.equal(graph.runs, 4);
+
+  // A newer input arrives before the failing query settles.
+  delete graph.change;
+  graph.run = () => {
+    delete graph.run;
+    return Promise.reject(new Error("invalid bound"));
+  };
+  gesture();
+  gesture();
+  await flush();
+  assert.equal(sibling.view.changes.at(-1), 5);
 });

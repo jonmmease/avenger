@@ -166,6 +166,9 @@ struct Interaction {
     variables: BTreeMap<String, ScalarValue>,
     writers: WriterSnapshot,
     delivered: BTreeMap<String, Vec<Clause>>,
+    // A local clear can remove a SQL clause from the view while leaving
+    // the graph's native inputs and accepted output unchanged.
+    resync: bool,
     pending: Option<crossbeam_channel::Receiver<(u64, ChartChange)>>,
 }
 
@@ -179,6 +182,7 @@ impl Interaction {
         let mut variables = BTreeSet::new();
         for (id, change) in changes {
             for (name, clauses) in change.selections {
+                self.resync |= self.delivered.contains_key(&name);
                 let held = self.selections.entry(name.clone()).or_default();
                 if let Some(graph) = graph {
                     if !graph.gesture(id, &name, clauses, held) {
@@ -231,7 +235,7 @@ impl Interaction {
     }
 
     fn publish(
-        &self,
+        &mut self,
         before: &BTreeMap<String, Vec<Clause>>,
         result: Option<Outcome>,
         reload: bool,
@@ -239,6 +243,7 @@ impl Interaction {
         if matches!(result, Some(Outcome::Failed(_))) {
             return result;
         }
+        let resync = std::mem::take(&mut self.resync);
         let mut change = ChartChange::default();
         for (name, clauses) in &self.delivered {
             let same = before.get(name).is_some_and(|old| {
@@ -246,7 +251,7 @@ impl Interaction {
                     .map(Clause::fingerprint)
                     .eq(clauses.iter().map(Clause::fingerprint))
             });
-            if reload || !same {
+            if reload || resync || !same {
                 change.selections.push((name.clone(), clauses.clone()));
             }
         }
