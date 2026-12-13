@@ -2471,7 +2471,7 @@ impl super::Pass<'_> {
             );
             return None;
         }
-        let subquery = self.subquery_of(rows, range, false)?;
+        let subquery = self.subquery_of(rows, range, super::expr::SubqueryKind::Scalar)?;
         let chart = crate::library::subquery::chart(Expr::ScalarSubquery(subquery));
         Some(crate::library::subquery::component(
             chart,

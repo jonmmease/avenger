@@ -1868,6 +1868,15 @@ const PLACES: &[Place] = &[
          OR kind = 'ferry' |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
+        "a correlated count with no matching trips",
+        "DECLARE least FLOAT64",
+        ["5", "24"],
+        "slider(&least, km)",
+        "IMPORT MODULE travel.*; FROM trips |> WHERE 1 + (FROM trips AS other \
+         |> WHERE other.zone = trips.zone AND other.km >= least |> AGGREGATE COUNT(*) AS c) = 1 \
+         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
         "the values of a range slider",
         "DECLARE span STRUCT<low FLOAT64, high FLOAT64>",
         ["(2, 20)", "(10, 14)"],
