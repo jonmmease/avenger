@@ -139,7 +139,15 @@ pub async fn file_table(session: &dyn Session, files: &Files, base: &str) -> Fil
         Format::Arrow => Arc::new(ArrowFormat),
         #[cfg(feature = "parquet")]
         Format::Parquet => {
-            Arc::new(datafusion::datasource::file_format::parquet::ParquetFormat::default())
+            let mut format = datafusion::datasource::file_format::parquet::ParquetFormat::default();
+            if session
+                .config()
+                .get_extension::<super::ExactParquetMetadata>()
+                .is_some_and(|remote| listed.iter().any(|file| remote.0.contains(&file.location)))
+            {
+                format = format.with_metadata_size_hint(None);
+            }
+            Arc::new(format)
         }
         #[cfg(feature = "avro")]
         Format::Avro => Arc::new(datafusion::datasource::file_format::avro::AvroFormat),

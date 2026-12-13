@@ -34,6 +34,13 @@ pub use options::{
 };
 pub use table::{file_table, file_urls, partition_keys, resolve_uri, FileUrl};
 
+/// Session setting for Parquet objects whose storage charges per byte.
+/// Read only the footer and metadata at open instead of prefetching a tail block.
+#[cfg(feature = "parquet")]
+pub struct ExactParquetMetadata(
+    pub std::collections::HashSet<datafusion::object_store::path::Path>,
+);
+
 /// The format of files, the value of the option `format`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(

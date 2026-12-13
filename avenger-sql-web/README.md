@@ -35,6 +35,21 @@ const errors = project.diagnostics("charts/revenue.av.sql");
 
 `project::SqlProject` is the same project in Rust, natively and in WebAssembly.
 
+## Remote Parquet files
+
+A trusted host can mount selected HTTPS objects under the project data directory.
+The query session receives a logical path, a file ID and a size. The host owns
+the URL and serves byte ranges over a dedicated port. SQL uses the same paths
+as local files. A mount grants access to the entire file. The server can observe
+the ranges and timing of queries.
+
+The server must accept HEAD and single-range GET requests with a strong ETag
+and `If-Match`. Configure CORS for the IDE origin, including preflight requests.
+Expose `ETag`, `Content-Range` and `Content-Encoding`. Disable HTTP compression.
+The host rejects redirects, changed versions and full responses to range
+requests. Refresh the project to read a new version. For servers without range
+support, explicitly import a local copy.
+
 ## Build
 
 ```bash

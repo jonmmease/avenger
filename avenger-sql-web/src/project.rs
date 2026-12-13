@@ -264,7 +264,7 @@ impl SqlProject {
     pub async fn open(name: &str, files: Vec<(String, Vec<u8>)>) -> Result<SqlProject, String> {
         let files = embedded(name, files).await?;
         let mut project = Self::analyze(&files).await?;
-        let (loader, mut state) = load(files).await?;
+        let (loader, mut state) = load(files, SessionConfig::new()).await?;
         {
             let analysis = project.analysis.get_mut();
             for path in analysis.project().files() {
@@ -598,8 +598,11 @@ pub(crate) async fn embedded(
         .map_err(|error| error.to_string())
 }
 
-async fn load(files: ProjectFiles) -> Result<(Loader, avenger_sql_project::LoadState), String> {
-    let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
+async fn load(
+    files: ProjectFiles,
+    config: SessionConfig,
+) -> Result<(Loader, avenger_sql_project::LoadState), String> {
+    let ctx = SessionContext::new_with_config(config.with_target_partitions(1));
     Loader::load(files, ctx).await.map_err(|e| e.to_string())
 }
 
@@ -625,9 +628,15 @@ pub struct Queries {
 impl Queries {
     /// Loads the modules and discovers file schemas.
     pub async fn open(files: ProjectFiles) -> Result<Self, String> {
+        Self::with_config(files, SessionConfig::new()).await
+    }
+    pub(crate) async fn with_config(
+        files: ProjectFiles,
+        config: SessionConfig,
+    ) -> Result<Self, String> {
         let modules = files.modules().iter().map(|m| m.path.clone()).collect();
         let charts = files.chart_scripts().to_vec();
-        let (loader, _) = load(files).await?;
+        let (loader, _) = load(files, config).await?;
         Ok(Self {
             loader,
             modules,

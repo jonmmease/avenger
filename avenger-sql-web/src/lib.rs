@@ -5,6 +5,8 @@ pub use avenger_query_web::*;
 
 pub mod project;
 #[cfg(target_arch = "wasm32")]
+mod remote;
+#[cfg(target_arch = "wasm32")]
 mod web;
 
 pub use project::SqlProject;

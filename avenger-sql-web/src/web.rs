@@ -205,6 +205,21 @@ impl SqlQueries {
             .map_err(|e| JsError::new(&e))
     }
 
+    /// Opens a worker project with read-only Parquet entries supplied by the host.
+    #[wasm_bindgen(js_name=openMounted)]
+    pub async fn open_mounted(
+        name: String,
+        files: Object,
+        mounts: JsValue,
+    ) -> Result<SqlQueries, JsError> {
+        let mounts =
+            serde_wasm_bindgen::from_value(mounts).map_err(|e| JsError::new(&e.to_string()))?;
+        crate::remote::open(&name, entries(files)?, mounts)
+            .await
+            .map(SqlQueries)
+            .map_err(|e| JsError::new(&e))
+    }
+
     /// Applies an edit to the loaded project.
     pub async fn update(&self, path: String, text: String) -> Result<(), JsError> {
         self.0

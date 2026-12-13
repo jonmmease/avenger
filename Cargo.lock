@@ -1531,11 +1531,13 @@ dependencies = [
 name = "avenger-sql-web"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "avenger-chart",
  "avenger-query-web",
  "avenger-sql",
  "avenger-sql-language",
  "avenger-sql-project",
+ "bytes",
  "datafusion",
  "futures",
  "js-sys",
