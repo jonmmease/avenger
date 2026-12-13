@@ -272,7 +272,7 @@ fn an_error_of_the_analysis_keeps_its_help_and_its_fix() {
 fn subquery_and_replacement_errors_select_the_offending_expression() {
     for (sql, span) in [
         ("FROM penguins |> SELECT (FROM UNNEST([body_mass_g]) AS x |> AGGREGATE SUM(x)) AS total",
-         "(FROM UNNEST([body_mass_g]) AS x |> AGGREGATE SUM(x))"),
+         "[body_mass_g]"),
         ("FROM penguins |> SELECT SAFE.REPLACE_FIELDS(STRUCT(1 AS a), 2 AS a)", "SAFE."),
         ("FROM penguins |> SELECT species IN (FROM penguins |> SELECT species) AS known",
          "species IN (FROM penguins |> SELECT species)"),

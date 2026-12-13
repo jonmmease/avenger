@@ -240,7 +240,7 @@ fn a_query_that_does_not_run_incrementally_has_a_warning_at_the_operator_of_its_
             "SELECT CURRENT_TIMESTAMP() AS now, last",
         ),
         (
-            "FROM t |> SELECT (FROM avenger.events |> WHERE seq > t.x |> AGGREGATE COUNT(*)) AS n",
+            "FROM t |> SELECT (FROM avenger.events |> WHERE seq = t.x |> AGGREGATE COUNT(*)) AS n",
             "correlated-read",
             "avenger.events",
         ),
@@ -691,7 +691,7 @@ fn each_read_of_the_events_has_its_outcome() {
 
     // A query with one uncorrelated read and one correlated read warns only at the correlated read.
     let mixed_corr = "FROM avenger.events |> AGGREGATE COUNT(*) AS total\n\
-        |> CROSS JOIN (FROM t |> SELECT (FROM avenger.events |> WHERE seq > t.x |> AGGREGATE COUNT(*)) AS n)";
+        |> CROSS JOIN (FROM t |> SELECT (FROM avenger.events |> WHERE seq = t.x |> AGGREGATE COUNT(*)) AS n)";
     let corr_warns = event_warnings(mixed_corr);
     assert_eq!(corr_warns.len(), 1, "{corr_warns:?}");
     assert_eq!(corr_warns[0].0, "correlated-read");

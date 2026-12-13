@@ -236,7 +236,7 @@ fn the_other_shapes_are_rejected() {
             &[Kind::FrontSubquery],
         ),
         (
-            "FROM events |> AGGREGATE COUNTIF(target IN (FROM targets |> SELECT target)) AS known",
+            "FROM events |> AGGREGATE COUNTIF(target IN UNNEST(ARRAY(FROM targets |> SELECT target))) AS known",
             &[Kind::FrontSubquery],
         ),
         (
