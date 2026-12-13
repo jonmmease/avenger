@@ -394,3 +394,17 @@ FROM sales |> AGGREGATE SUM(units WHERE units) AS s
 FROM sales |> SELECT ABS(units WHERE units > 1) AS s
 ## error-where-modifier-navigation
 FROM sales |> EXTEND LAG(units WHERE units > 1) OVER (ORDER BY month) AS s
+
+## temporal-membership
+FROM UNNEST([DATE '2025-01-01', DATE '2025-01-02', NULL]) AS d
+|> SELECT d IN UNNEST((ARRAY[('2025-01-01'), NULL])) AS hit, d NOT IN UNNEST(['2025-01-02']) AS miss,
+    '2025-01-01' IN UNNEST([d]) AS reverse_hit
+## time-membership
+FROM UNNEST([1]) AS n
+|> SELECT TIME '12:30:00' IN UNNEST(['12:30:00']) AS t,
+    DATETIME '2025-01-01 11:12:13' IN UNNEST(['2025-01-01 11:12:13']) AS civil,
+    TIMESTAMP '2025-01-01 00:00:00+00' IN UNNEST(['2024-12-31 19:00:00-05']) AS instant
+## date-membership-correlated
+FROM UNNEST([DATE '2025-01-01', DATE '2025-01-02']) AS d
+|> WHERE EXISTS(FROM UNNEST([1]) AS k |> WHERE d IN UNNEST(['2025-01-01']))
+|> SELECT d

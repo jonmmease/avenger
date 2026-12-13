@@ -1543,3 +1543,23 @@ fn struct_matching_still_requires_compatible_fields() {
         );
     }
 }
+
+#[test]
+fn membership_converts_only_literals_and_reports_the_bad_element() {
+    for predicate in [
+        "DATE '2025-01-01' IN UNNEST(ARRAY<STRING>['2025-01-01'])",
+        "DATE '2025-01-01' IN UNNEST([CAST('2025-01-01' AS STRING)])",
+        "DATE '2025-01-01' IN UNNEST(['2025-01-01',s])",
+    ] {
+        assert!(
+            pass::errors(&format!("FROM t |> WHERE {predicate}"))
+                .iter()
+                .any(|(msg, _)| msg.contains("No matching signature")),
+            "{predicate}"
+        );
+    }
+    let bad = "FROM t |> WHERE DATE '2025-01-01' NOT IN UNNEST(['2025-01-01', '2025-02-30'])";
+    assert!(pass::errors(bad)
+        .iter()
+        .any(|(msg, at)| msg.contains("Invalid DATE") && at == "'2025-02-30'"));
+}

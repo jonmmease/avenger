@@ -819,30 +819,38 @@ impl Pass<'_> {
             return None;
         };
         let text = literal.value()?;
+        self.literal_as(&text, &ty, name, range, literal.syntax().to_string())
+    }
+
+    fn literal_as(
+        &mut self,
+        text: &str,
+        ty: &DataType,
+        name: &str,
+        range: TextRange,
+        written: String,
+    ) -> Option<Expr> {
         let value = match name {
             "TIMESTAMP" => {
-                let (text, zoned) = timestamp_text(&text);
+                let (text, zoned) = timestamp_text(text);
                 match zoned {
-                    true => ScalarValue::Utf8(Some(text)).cast_to(&ty),
+                    true => ScalarValue::Utf8(Some(text)).cast_to(ty),
                     // A civil time is in the default time zone.
                     false => ScalarValue::Utf8(Some(text))
                         .cast_to(&DataType::Timestamp(
                             datafusion::arrow::datatypes::TimeUnit::Microsecond,
                             Some(Arc::from(self.options.time_zone.as_str())),
                         ))
-                        .and_then(|value| value.cast_to(&ty)),
+                        .and_then(|value| value.cast_to(ty)),
                 }
             }
-            "DATETIME" => ScalarValue::Utf8(Some(text.trim().replacen(' ', "T", 1))).cast_to(&ty),
-            _ => ScalarValue::Utf8(Some(text.trim().to_string())).cast_to(&ty),
+            "DATETIME" => ScalarValue::Utf8(Some(text.trim().replacen(' ', "T", 1))).cast_to(ty),
+            _ => ScalarValue::Utf8(Some(text.trim().to_string())).cast_to(ty),
         };
         match value {
             Ok(value) if !value.is_null() => Some(Expr::Literal(value, None)),
             _ => {
-                self.error(
-                    range,
-                    format!("Invalid {name} literal: {}", literal.syntax()),
-                );
+                self.error(range, format!("Invalid {name} literal: {written}"));
                 None
             }
         }
@@ -1893,6 +1901,74 @@ impl Pass<'_> {
         }
     }
 
+    /// Only syntax can distinguish an inferred array of literals from a cast,
+    /// a parameter or a folded expression. Both operands have already been
+    /// visited. Keep the normal signature matcher for every other case.
+    fn membership_literals(
+        &mut self,
+        probe: ast::Expr,
+        array: ast::Expr,
+        operands: &mut [(Expr, TextRange)],
+        scope: Scope,
+    ) -> Option<()> {
+        let [left, right] = operands else { return None };
+        let left_type = Ty::of_arrow(&self.type_of(&left.0, scope)?)?;
+        let Some(Ty::Array(element)) = Ty::of_arrow(&self.type_of(&right.0, scope)?) else {
+            return Some(());
+        };
+        let temporal = |t: &Ty| matches!(t, Ty::Date | Ty::Time | Ty::Datetime | Ty::Timestamp);
+        if temporal(&element) && left_type == Ty::String {
+            if let ast::Expr::Literal(lit) = unparen(probe)? {
+                left.0 = self.literal_as(
+                    &lit.string_value()?,
+                    &element.arrow(),
+                    &element.to_string(),
+                    left.1,
+                    lit.syntax().to_string(),
+                )?;
+            }
+        }
+        if !temporal(&left_type) || *element != Ty::String {
+            return Some(());
+        }
+        let ast::Expr::ArrayExpr(array) = unparen(array)? else {
+            return Some(());
+        };
+        if array.ty().is_some() {
+            return Some(());
+        }
+        let literals = array
+            .exprs()
+            .map(|e| {
+                let ast::Expr::Literal(lit) = unparen(e)? else {
+                    return None;
+                };
+                matches!(lit.kind()?, LiteralKind::Null | LiteralKind::String).then_some(lit)
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(literals) = literals else {
+            return Some(());
+        };
+        let target = left_type.arrow();
+        let values = literals
+            .into_iter()
+            .map(|lit| {
+                if lit.kind() == Some(LiteralKind::Null) {
+                    return Some(cast(Expr::Literal(ScalarValue::Null, None), target.clone()));
+                }
+                self.literal_as(
+                    &lit.string_value()?,
+                    &target,
+                    &left_type.to_string(),
+                    lit.syntax().text_range(),
+                    lit.syntax().to_string(),
+                )
+            })
+            .collect::<Option<Vec<_>>>()?;
+        right.0 = cast(make_array(values), Ty::Array(Box::new(left_type)).arrow());
+        Some(())
+    }
+
     fn in_expr(&mut self, in_expr: &ast::InExpr, scope: Scope) -> Option<Expr> {
         let range = in_expr.syntax().text_range();
         let value = self.operands([in_expr.expr()], scope);
@@ -1913,6 +1989,7 @@ impl Pass<'_> {
                 let array = self.operands([unnest.expr()], scope);
                 let mut operands = value?;
                 operands.extend(array?);
+                self.membership_literals(in_expr.expr()?, unnest.expr()?, &mut operands, scope)?;
                 self.operator("$in_array", operands, range, scope)?
             }
             ast::InSet::InQuery(query) => {
@@ -4745,9 +4822,13 @@ fn string_literals(expr: &ast::Expr) -> Vec<TextRange> {
     }
 }
 
-/// Whether `expr` is the string literal `'typst'`, the syntax of `TEXT_SYNTAX_TYPST`, which
-/// reads a text as Typst markup. A syntax that is not a literal reads it as no syntax that the
-/// analysis knows, so no string of its call is markup.
+fn unparen(mut expr: ast::Expr) -> Option<ast::Expr> {
+    while let ast::Expr::ParenExpr(p) = expr {
+        expr = p.expr()?;
+    }
+    Some(expr)
+}
+
 /// The value of `expr` when it is a string literal.
 pub(super) fn literal_string(expr: &ast::Expr) -> Option<String> {
     match expr {
