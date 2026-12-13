@@ -4,6 +4,18 @@
 use super::Ty;
 use datafusion::{arrow::datatypes::i256, common::ScalarValue};
 
+use datafusion::{
+    arrow::{
+        array::{AsArray, Decimal128Array, Decimal256Array},
+        datatypes::{DataType, Float64Type},
+    },
+    common::{exec_err, Result},
+    logical_expr::{
+        ColumnarValue, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
+    },
+};
+use std::sync::{Arc, LazyLock};
+
 fn decimal(value: i256, ty: &Ty) -> Option<ScalarValue> {
     match ty {
         Ty::Numeric if value.checked_abs()? < i256::from_i128(10i128.pow(38)) => {
@@ -92,4 +104,88 @@ pub(crate) fn from_token(text: &str, negative: bool, ty: &Ty) -> Option<ScalarVa
         n += i256::ONE;
     }
     decimal(if negative { -n } else { n }, ty)
+}
+
+/// A decimal-to-double cast through the unscaled integer rounds twice.
+/// Parse the exact decimal string to get one correctly rounded float.
+pub(crate) fn to_float(value: Expr) -> Expr {
+    super::cast(super::cast(value, DataType::Utf8), DataType::Float64)
+}
+
+pub(crate) fn to_decimal(value: Expr, ty: &DataType, safe: bool) -> Expr {
+    let fun = if safe { &SAFE_DECIMAL } else { &DECIMAL };
+    fun.call(vec![
+        super::cast(value, DataType::Float64),
+        super::cast(super::null(), ty.clone()),
+    ])
+}
+pub(super) static DECIMAL: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| converter(false));
+pub(super) static SAFE_DECIMAL: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| converter(true));
+fn converter(safe: bool) -> Arc<ScalarUDF> {
+    Arc::new(ScalarUDF::new_from_impl(DecimalCast {
+        safe,
+        signature: Signature::any(2, Volatility::Immutable),
+    }))
+}
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct DecimalCast {
+    safe: bool,
+    signature: Signature,
+}
+impl ScalarUDFImpl for DecimalCast {
+    fn name(&self) -> &str {
+        if self.safe {
+            "$safe_decimal"
+        } else {
+            "$decimal"
+        }
+    }
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+    fn return_type(&self, types: &[DataType]) -> Result<DataType> {
+        Ok(types[1].clone())
+    }
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let input = args.args[0].to_array(1)?;
+        let target = args.return_field.data_type();
+        let Some(ty) = Ty::of_arrow(target) else {
+            return exec_err!("Invalid decimal type {target}");
+        };
+        let mut values = input.as_primitive::<Float64Type>().iter().map(|x| match x {
+            None => Ok(None),
+            Some(x) => match from_float(x, &ty) {
+                Some(value) => Ok(Some(value)),
+                None if self.safe => Ok(None),
+                None => exec_err!("Cannot cast {x} to {ty}"),
+            },
+        });
+        let array: datafusion::arrow::array::ArrayRef = match target {
+            DataType::Decimal128(p, s) => {
+                let a = values
+                    .by_ref()
+                    .map(|v| {
+                        v.map(|x| match x {
+                            Some(ScalarValue::Decimal128(n, ..)) => n,
+                            _ => None,
+                        })
+                    })
+                    .collect::<Result<Decimal128Array>>()?;
+                Arc::new(a.with_precision_and_scale(*p, *s)?)
+            }
+            DataType::Decimal256(p, s) => {
+                let a = values
+                    .map(|v| {
+                        v.map(|x| match x {
+                            Some(ScalarValue::Decimal256(n, ..)) => n,
+                            _ => None,
+                        })
+                    })
+                    .collect::<Result<Decimal256Array>>()?;
+                Arc::new(a.with_precision_and_scale(*p, *s)?)
+            }
+            _ => return exec_err!("Invalid decimal type {target}"),
+        };
+        super::columnar(array, &args.args[..1])
+    }
 }

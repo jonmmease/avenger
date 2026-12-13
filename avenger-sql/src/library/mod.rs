@@ -1522,6 +1522,9 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
     if exact(&current, &ty) {
         return Ok(expr);
     }
+    if current.is_decimal() && ty == Ty::Float64 {
+        return Ok(decimal::to_float(expr));
+    }
     // A `NULL` of an array or a struct takes its type from the cast below.
     Ok(cast(expr, ty.arrow()))
 }

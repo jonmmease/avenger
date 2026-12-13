@@ -376,6 +376,9 @@ impl Pass<'_> {
         if library::exact(&current, ty) {
             return Some(expr);
         }
+        if current.is_decimal() && *ty == Ty::Float64 {
+            return Some(library::decimal::to_float(expr));
+        }
         if ty.contains_struct() && current != DataType::Null {
             return Some(library::structure::positional(expr, ty.arrow()));
         }
@@ -2326,6 +2329,16 @@ impl Pass<'_> {
                 ),
             );
             return None;
+        }
+        if from.is_decimal() && target == DataType::Float64 {
+            return Some(library::decimal::to_float(value));
+        }
+        if from.is_floating() && target.is_decimal() {
+            return Some(library::decimal::to_decimal(
+                value,
+                &target,
+                cast_expr.safe_cast_kw().is_some(),
+            ));
         }
         // GoogleSQL writes floats, decimals, and dates and times in its own way.
         if Ty::of_arrow(&target) == Some(Ty::String) {
