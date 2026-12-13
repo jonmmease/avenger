@@ -5,7 +5,7 @@
 # element, and RUNTIME, the Git trees of the libraries and of the crates that read the CLI's
 # graphs, which survive a rebase, DataFusion's version, and the chart format's version, which the
 # CLI's tests check against its checkout. Commit the changes of those crates first. The files are
-# one snapshot, so the glue, the element, and the modules always match.
+# one snapshot, so the glue, the element, the worker, and the modules always match.
 #
 # Usage: scripts/build-runtime.sh
 #
@@ -40,7 +40,7 @@ for build_of in avenger-chart-web:size avenger-query-web:speed; do
   gzip -9n -c "$build/$crate/${stem}_bg.wasm" >"$out/${stem}_bg.wasm.gz"
   cp "$build/$crate/$stem.js" "$out/$stem.js"
 done
-cp "$repo/avenger-chart-web/element/avenger-chart.js" "$out/avenger-chart.js"
+cp "$repo/avenger-chart-web/element/"{avenger-chart,avenger-query-worker}.js "$out/"
 format=$(sed -n 's/^pub const FORMAT_VERSION: u32 = \([0-9]*\);/\1/p' "$repo/avenger-chart/src/codec.rs")
 datafusion=$(awk '/^name = "datafusion"$/ { getline; gsub(/version = |"/, ""); print; exit }' "$repo/Cargo.lock")
 : >"$out/RUNTIME"
