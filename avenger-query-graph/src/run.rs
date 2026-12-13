@@ -420,6 +420,9 @@ impl States {
     fn start(inner: &GraphInner) -> Arc<Self> {
         let mut session = inner.state.clone();
         session.mark_start_execution();
+        if let Some(clock) = crate::ReplayClock::of(&session) {
+            session.execution_props_mut().query_execution_start_time = Some(clock.time());
+        }
         let mut small = inner.small.clone();
         *small.execution_props_mut() = session.execution_props().clone();
         let mut reusable = inner.reusable.clone();

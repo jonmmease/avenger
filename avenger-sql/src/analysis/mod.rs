@@ -475,7 +475,7 @@ impl Analysis {
         let Some(last) = self.last_query() else {
             return plan_err!("The script has no query");
         };
-        self.planned_at(last, tables, ctx, overrides).await
+        self.planned_at(last, tables, ctx, overrides, None).await
     }
 
     /// The query at `statement`, the range of a statement of the script, ready to run: a part
@@ -500,11 +500,26 @@ impl Analysis {
         ctx: &datafusion::prelude::SessionContext,
         overrides: &Overrides,
     ) -> datafusion::common::Result<PlannedQuery> {
-        use datafusion::common::plan_err;
+        self.planned_statement_with_inspection(statement, None, tables, ctx, overrides)
+            .await
+    }
+
+    /// As [Self::planned_statement], with the variables in the optional inspection
+    /// range as additional outputs of a chart. Only prior assignments are visible.
+    pub async fn planned_statement_with_inspection(
+        &self,
+        statement: TextRange,
+        inspect: Option<TextRange>,
+        tables: &crate::data::ScriptTables,
+        ctx: &datafusion::prelude::SessionContext,
+        overrides: &Overrides,
+    ) -> datafusion::common::Result<PlannedQuery> {
         let Some(at) = self.query_at(statement) else {
-            return plan_err!("The statement is no query of the script, or it has an error");
+            return datafusion::common::plan_err!(
+                "The statement is no query of the script, or it has an error"
+            );
         };
-        self.planned_at(at, tables, ctx, overrides).await
+        self.planned_at(at, tables, ctx, overrides, inspect).await
     }
 
     /// The query at the index `at` of the statements, as [`Analysis::planned_statement`] plans
@@ -515,8 +530,9 @@ impl Analysis {
         tables: &crate::data::ScriptTables,
         ctx: &datafusion::prelude::SessionContext,
         overrides: &Overrides,
+        inspect: Option<TextRange>,
     ) -> datafusion::common::Result<PlannedQuery> {
-        let part = self.part(at);
+        let part = self.query_part(at, inspect);
         let scheduled = self.scheduled(&part.statements);
         let mut needed = part.statements.clone();
         for (plans, before) in &scheduled {
@@ -769,10 +785,33 @@ impl Analysis {
     /// definition, such as a temporary table, a temporary function, or a selection, when the
     /// model resolves a name of its text to the definition.
     fn part(&self, at: usize) -> Part {
+        self.query_part(at, None)
+    }
+
+    fn query_part(&self, at: usize, inspect: Option<TextRange>) -> Part {
         let mut part = Part {
             statements: std::collections::BTreeSet::from([at]),
         };
         let mut queue = vec![at];
+        // Only widen the chart's dependencies. A read-only inspection query
+        // still needs just the statements referenced by its own expressions.
+        if let Some(scope) = inspect.filter(|_| match &self.statements[at].plan {
+            StatementPlan::Query(plan) => plan
+                .schema()
+                .fields()
+                .iter()
+                .any(|field| crate::functions::composition::is_chart(field)),
+            _ => false,
+        }) {
+            for (index, statement) in self.statements[..at].iter().enumerate() {
+                if scope.contains(statement.range.start())
+                    && matches!(statement.plan, StatementPlan::Variable { .. })
+                {
+                    part.statements.insert(index);
+                    queue.push(index);
+                }
+            }
+        }
         while let Some(index) = queue.pop() {
             let statement = &self.statements[index];
             for plan in statement.plan.plans() {
@@ -855,14 +894,24 @@ impl Analysis {
     /// their indices in [`Analysis::file_tables`], in order: each table that the plan of the
     /// query, or the plan of a variable of its part, scans.
     pub fn part_file_tables(&self, statement: TextRange) -> Vec<usize> {
+        self.part_file_tables_with_inspection(statement, None)
+    }
+
+    /// File tables for a query, including the dependencies of any inspected variables.
+    pub fn part_file_tables_with_inspection(
+        &self,
+        statement: TextRange,
+        inspect: Option<TextRange>,
+    ) -> Vec<usize> {
         let Some(at) = self.query_at(statement) else {
             return Vec::new();
         };
         let mut tables = std::collections::BTreeSet::new();
         // The part of the query, and the `SET`s with a schedule, which every query plans.
-        let scheduled = (self.scheduled(&self.part(at).statements).into_iter())
+        let part = self.query_part(at, inspect);
+        let scheduled = (self.scheduled(&part.statements).into_iter())
             .flat_map(|(plans, before)| before.into_iter().chain(plans));
-        for index in self.part(at).statements.into_iter().chain(scheduled) {
+        for index in part.statements.into_iter().chain(scheduled) {
             for plan in self.statements[index].plan.plans() {
                 tables.extend(crate::data::script_tables(plan));
             }
@@ -1096,7 +1145,7 @@ impl Analysis {
                             avenger_selection_datafusion::bind_selections(bound, &states)?
                         };
                         let bound = bound.with_param_values(param_values(&values))?;
-                        ctx.execute_logical_plan(bound).await?.collect().await?
+                        initial_rows(ctx, bound).await?
                     }
                     false => Vec::new(),
                 };
@@ -1291,6 +1340,26 @@ impl Bound {
     }
 }
 
+/// During replay the first values are evaluated before the graph takes over.
+async fn initial_rows(
+    ctx: &datafusion::prelude::SessionContext,
+    plan: LogicalPlan,
+) -> datafusion::common::Result<Vec<datafusion::arrow::record_batch::RecordBatch>> {
+    let start = ctx
+        .state_ref()
+        .read()
+        .config()
+        .get_extension::<avenger_chart_datafusion::ReplayStart>();
+    if let Some(start) = start {
+        let mut state = ctx.state();
+        state.execution_props_mut().query_execution_start_time = Some(start.0);
+        return datafusion::dataframe::DataFrame::new(state, plan)
+            .collect()
+            .await;
+    }
+    ctx.execute_logical_plan(plan).await?.collect().await
+}
+
 /// The value of the variable whose plan is `plan`, of one row and one column: `before`, the
 /// value that the variable has before a `SET` that does not run, or the value of `plan` with the
 /// values `values` of the variables, in `ctx`, which is null for a plan without a row.
@@ -1306,7 +1375,7 @@ async fn one_value(
         return before.cast_to(ty);
     }
     let bound = plan.clone().with_param_values(param_values(values))?;
-    let batches = ctx.execute_logical_plan(bound).await?.collect().await?;
+    let batches = initial_rows(ctx, bound).await?;
     match batches.iter().find(|batch| batch.num_rows() > 0) {
         Some(batch) => ScalarValue::try_from_array(batch.column(0), 0),
         None => ScalarValue::try_from(ty),
@@ -1322,7 +1391,7 @@ async fn holds(
 ) -> datafusion::common::Result<bool> {
     use datafusion::scalar::ScalarValue;
     let bound = plan.with_param_values(param_values(values))?;
-    let batches = ctx.execute_logical_plan(bound).await?.collect().await?;
+    let batches = initial_rows(ctx, bound).await?;
     let Some(batch) = batches.iter().find(|batch| batch.num_rows() > 0) else {
         return Ok(false);
     };

@@ -37,7 +37,10 @@ use avenger_sql_project::{
 use avenger_style::{Cascade, ColorScheme, HostInputs, ParseOptions, Sheet, SourceId};
 use avenger_typst_label::{LabelEngine, LabelOptions, LabelWidth, TextStyle};
 use avenger_wgpu::canvas::{Canvas, CanvasConfig, PngCanvas};
-use datafusion::{arrow::array::RecordBatch, common::DataFusionError, dataframe::DataFrame};
+use datafusion::{
+    arrow::array::RecordBatch, common::DataFusionError, dataframe::DataFrame,
+    prelude::SessionContext,
+};
 
 use crate::{
     cells,
@@ -234,11 +237,12 @@ pub async fn run_all(
 /// fetcher reads the path of a file from the image root of the project, the runtime that the chart
 /// apps prepare their charts on, and the warnings of the charts' images.
 pub(crate) struct Renderer {
-    engine: LabelEngine,
-    extra: Option<Sheet>,
-    images: ImageCache,
+    pub(crate) engine: LabelEngine,
+    pub(crate) extra: Option<Sheet>,
+    pub(crate) images: ImageCache,
     runtime: tokio::runtime::Handle,
-    warnings: Mutex<BTreeMap<String, String>>,
+    // Keep the URL after delivering its warning so later frames stay quiet.
+    warnings: Mutex<BTreeMap<String, Option<String>>>,
 }
 
 impl Renderer {
@@ -257,24 +261,49 @@ impl Renderer {
         })
     }
 
+    /// Wait for all resources, including map tiles. Report failures only for
+    /// external image marks, while the cache still holds the requested images.
+    /// A timeout stops the renderer's refresh loop, but the scene can still draw.
+    pub(crate) fn wait_for_images<'a>(
+        &self,
+        urls: &[&str],
+        marks: impl IntoIterator<Item = &'a str>,
+        timeout: Duration,
+    ) -> bool {
+        let result = self.images.wait(urls, timeout);
+        for url in marks {
+            if let Some(reason) = self.images.failure(url) {
+                self.warn(url, &reason);
+            } else if let Err(error) = &result {
+                if error.pending.iter().any(|item| item == url) {
+                    self.warn(url, &format!("timed out after {timeout:?}"));
+                }
+            }
+        }
+        result.is_ok()
+    }
+
     /// A URL can occur in several cells or schemes, or fail differently on retry.
     fn warn(&self, url: &str, reason: &str) {
         self.warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(url.to_owned())
-            .or_insert_with(|| crate::images::warning(url, reason));
+            .or_insert_with(|| Some(crate::images::warning(url, reason)));
     }
 
     /// The image mark warnings since the last call, once per URL.
     pub(crate) fn warnings(&self) -> Vec<String> {
-        std::mem::take(&mut *self.warnings.lock().unwrap_or_else(PoisonError::into_inner))
-            .into_values()
+        self.warnings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values_mut()
+            .filter_map(Option::take)
             .collect()
     }
 
     /// Prints the warnings of the charts' images to the standard error.
-    fn print_warnings(&self) {
+    pub(crate) fn print_warnings(&self) {
         for warning in self.warnings() {
             eprintln!("warning: {warning}");
         }
@@ -871,12 +900,15 @@ pub(crate) async fn load(chart: &str) -> Result<Target, Failure> {
 /// `chart` names a file alone, without a cell and without a line. A window shows every query of
 /// such a file, so a document alone is a target, whose statement is the value of its first cell
 /// that has one.
-pub(crate) async fn load_for_window(chart: &str) -> Result<(Target, bool), Failure> {
+pub(crate) async fn load_for_window(
+    chart: &str,
+    session: SessionContext,
+) -> Result<(Target, bool), Failure> {
     let (path, line) = split_line(chart)?;
     let (path, name) = split_name(path);
     let alone = line.is_none() && name.is_none();
     let file = std::fs::canonicalize(path).map_err(|error| format!("{path}: {error}"))?;
-    let project = Project::open(&file, line.is_some(), None).await?;
+    let project = Project::open_in(&file, line.is_some(), None, session).await?;
     let target = project.aim_with(chart, Pick::First)?.target(project);
     Ok((target, alone))
 }
@@ -907,6 +939,15 @@ impl Project {
         statement: bool,
         text: Option<String>,
     ) -> Result<Project, String> {
+        Self::open_in(file, statement, text, SessionContext::new()).await
+    }
+
+    async fn open_in(
+        file: &Path,
+        statement: bool,
+        text: Option<String>,
+        session: SessionContext,
+    ) -> Result<Project, String> {
         let root = find_root(file).ok_or_else(|| {
             avenger_sql_project::ProjectError::NotInProject(file.into()).to_string()
         })?;
@@ -915,7 +956,7 @@ impl Project {
         let relative = relative(&root, file);
         match files.manifest().role(&relative) {
             Some(role @ (Role::ChartScript | Role::Document)) => {
-                let mut project = Project::load(files, root).await?;
+                let mut project = Project::load(files, root, session).await?;
                 if let (Some(text), Role::Document) = (text, role) {
                     project.analysis.set_document(&relative, Some(text));
                 }
@@ -956,11 +997,15 @@ impl Project {
     pub(crate) async fn open_root(root: &Path) -> Result<Project, String> {
         let files =
             (ProjectFiles::find(root).await).map_err(|e| format!("{}: {e}", root.display()))?;
-        Project::load(files, root.to_path_buf()).await
+        Project::load(files, root.to_path_buf(), SessionContext::new()).await
     }
 
-    async fn load(files: ProjectFiles, root: PathBuf) -> Result<Project, String> {
-        let (analysis, loader, _) = load_files(&files).await?;
+    async fn load(
+        files: ProjectFiles,
+        root: PathBuf,
+        session: SessionContext,
+    ) -> Result<Project, String> {
+        let (analysis, loader, _) = load_files(&files, session).await?;
         let stylesheet = files.load_stylesheet().await.map_err(|e| e.to_string())?;
         Ok(Project {
             loader,
@@ -1211,7 +1256,7 @@ fn value(result: &QueryResult, row: usize, column: usize) -> Value<'_> {
 
 /// The chart of `result` that `pick`, `ROW[.COLUMN]`, names: its row from 1, and its column by
 /// name, or the only column of charts.
-fn pick<'a>(result: &'a QueryResult, pick: &str) -> Result<&'a Chart, String> {
+pub(crate) fn pick<'a>(result: &'a QueryResult, pick: &str) -> Result<&'a Chart, String> {
     let (row, column) = match pick.split_once('.') {
         Some((row, column)) => (row, Some(column)),
         None => (pick, None),
@@ -1245,7 +1290,7 @@ fn pick<'a>(result: &'a QueryResult, pick: &str) -> Result<&'a Chart, String> {
 }
 
 /// The natural size of `chart`, at the sides of `size` that are set.
-fn natural_size(
+pub(crate) fn natural_size(
     chart: &Chart,
     cascade: &Arc<Cascade>,
     options: &Options,
@@ -1341,23 +1386,11 @@ async fn chart_marks(
             break;
         }
         let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
-        // Keep the lease through inspection. Tiles also need time to load, but only
-        // images named by marks produce individual warnings.
-        let result = renderer.images.wait(&refs, options.timeout);
-        for url in app
+        let marks = app
             .scenes()
             .iter()
-            .flat_map(|scene| scene.external_image_mark_urls())
-        {
-            if let Some(reason) = renderer.images.failure(url) {
-                renderer.warn(url, &reason);
-            } else if let Err(timeout) = &result {
-                if timeout.pending.iter().any(|pending| pending == url) {
-                    renderer.warn(url, &format!("timed out after {:?}", options.timeout));
-                }
-            }
-        }
-        if result.is_err() {
+            .flat_map(|scene| scene.external_image_mark_urls());
+        if !renderer.wait_for_images(&refs, marks, options.timeout) {
             break;
         }
         waited.extend(urls);
@@ -1559,59 +1592,100 @@ async fn table_scene(
     })
 }
 
+/// A PNG export uses this once. A recording keeps it for every sampled frame.
+pub(crate) enum Rasterizer {
+    Cpu(avenger_png::PngRenderer),
+    Wgpu(Box<PngCanvas>),
+}
+
+impl Rasterizer {
+    pub(crate) async fn new(
+        dimensions: CanvasDimensions,
+        options: &Options,
+        renderer: &Renderer,
+    ) -> Result<Self, String> {
+        let background = (!options.transparent).then(|| options.color_scheme.background_rgba());
+        let images: Arc<dyn ImageResolver> = Arc::new(renderer.images.clone());
+        if !options.wgpu {
+            return Ok(Self::Cpu(
+                avenger_png::PngRenderer::new()
+                    .with_options(avenger_png::PngRenderOptions {
+                        scale: dimensions.scale,
+                        background,
+                        allow_unready_images: true,
+                    })
+                    .with_images(images),
+            ));
+        }
+        // PngCanvas requests WGPU's default native limits. Reject invalid
+        // extents before texture creation can trigger a validation panic.
+        let limit = avenger_wgpu::wgpu::Limits::default().max_texture_dimension_2d;
+        let width = dimensions.to_physical_width();
+        let height = dimensions.to_physical_height();
+        if !(1..=limit).contains(&width) || !(1..=limit).contains(&height) {
+            return Err(format!(
+                "invalid WGPU PNG size {width}x{height}, each side must be 1 to {limit} pixels"
+            ));
+        }
+        let config = CanvasConfig {
+            images: Some(images),
+            ..Default::default()
+        };
+        let mut canvas = PngCanvas::new(dimensions, config).await.map_err(|e| {
+            format!("cannot initialize WGPU ({e}), omit `--wgpu` to render on the CPU")
+        })?;
+        canvas.set_background(background.unwrap_or([0.0; 4]));
+        Ok(Self::Wgpu(Box::new(canvas)))
+    }
+
+    pub(crate) async fn rgba(
+        &mut self,
+        scene: &SceneGraph,
+        engine: &LabelEngine,
+    ) -> Result<image::RgbaImage, String> {
+        match self {
+            Self::Cpu(cpu) => {
+                let frame = cpu.render_rgba(scene, engine).map_err(|e| e.to_string())?;
+                image::RgbaImage::from_raw(frame.width, frame.height, frame.data)
+                    .ok_or_else(|| "invalid CPU frame buffer".into())
+            }
+            Self::Wgpu(canvas) => {
+                canvas.set_scene(scene, engine).map_err(|e| e.to_string())?;
+                canvas.render().await.map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
 /// The bytes of `scene` drawn in `format`, on the background of the color scheme, or on a
 /// transparent one.
-async fn draw(
+pub(crate) async fn draw(
     scene: &SceneGraph,
     format: Format,
     options: &Options,
     renderer: &Renderer,
 ) -> Result<Vec<u8>, String> {
     let background = (!options.transparent).then(|| options.color_scheme.background_rgba());
-    let images: Arc<dyn ImageResolver> = Arc::new(renderer.images.clone());
+    let images = || Arc::new(renderer.images.clone());
     match format {
-        Format::Png if options.wgpu => {
+        Format::Png => {
             let dimensions = CanvasDimensions {
                 size: [scene.width, scene.height],
                 scale: options.scale,
             };
-            // PngCanvas requests WGPU's default native limits. Reject invalid
-            // extents before texture creation can trigger a validation panic.
-            let limit = avenger_wgpu::wgpu::Limits::default().max_texture_dimension_2d;
-            let width = dimensions.to_physical_width();
-            let height = dimensions.to_physical_height();
-            if !(1..=limit).contains(&width) || !(1..=limit).contains(&height) {
-                return Err(format!(
-                    "invalid WGPU PNG size {width}x{height}, each side must be 1 to {limit} pixels"
-                ));
+            let mut raster = Rasterizer::new(dimensions, options, renderer).await?;
+            if let Rasterizer::Cpu(cpu) = &raster {
+                return cpu
+                    .render_scene_graph(scene, &renderer.engine)
+                    .map_err(|e| e.to_string());
             }
-            let config = CanvasConfig {
-                images: Some(images),
-                ..Default::default()
-            };
-            let mut canvas = PngCanvas::new(dimensions, config).await.map_err(|e| {
-                format!("cannot initialize WGPU ({e}), omit `--wgpu` to render on the CPU")
-            })?;
-            canvas.set_background(background.unwrap_or([0.0; 4]));
-            canvas
-                .set_scene(scene, &renderer.engine)
-                .map_err(|e| e.to_string())?;
-            let image = canvas.render().await.map_err(|e| e.to_string())?;
+            let image = raster.rgba(scene, &renderer.engine).await?;
             let mut bytes = std::io::Cursor::new(Vec::new());
             image
                 .write_to(&mut bytes, image::ImageFormat::Png)
                 .map_err(|e| e.to_string())?;
             Ok(bytes.into_inner())
         }
-        Format::Png => avenger_png::PngRenderer::new()
-            .with_options(avenger_png::PngRenderOptions {
-                scale: options.scale,
-                background,
-                allow_unready_images: true,
-            })
-            .with_images(images)
-            .render_scene_graph(scene, &renderer.engine)
-            .map_err(|e| e.to_string()),
         Format::Svg => {
             let svg = avenger_svg::SvgRenderer::new()
                 .with_options(avenger_svg::SvgRenderOptions {
@@ -1619,7 +1693,7 @@ async fn draw(
                     allow_unready_images: true,
                     ..Default::default()
                 })
-                .with_images(images)
+                .with_images(images())
                 .render_scene_graph(scene, &renderer.engine)
                 .map_err(|e| e.to_string())?;
             Ok(svg.into_bytes())
@@ -1629,7 +1703,7 @@ async fn draw(
                 background,
                 allow_unready_images: true,
             })
-            .with_images(images)
+            .with_images(images())
             .render_scene_graph(scene, &renderer.engine)
             .map_err(|e| e.to_string()),
     }

@@ -1,0 +1,8 @@
+<!-- Copyright 2024 The Android Open Source Project. Apache-2.0, see NOTICE.
+     Adapted for Avenger from pointer_zoom_out_vector.xml. Converted to SVG with theme colors. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <path class="edge" fill="white" d="m20.445 17.298-3.591-3.613a7.5 7.5 0 0 0 1.243-4.138 7.547 7.547 0 1 0-7.546 7.546c1.239 0 2.402-.31 3.435-.84l3.733 3.756a1.922 1.922 0 1 0 2.726-2.711m-.713 2.009a.923.923 0 0 1-1.305-.004l-4.268-4.294a6.547 6.547 0 1 1 2.938-5.462 6.52 6.52 0 0 1-1.555 4.236l4.194 4.22a.92.92 0 0 1-.004 1.304"/>
+  <path class="edge" fill="white" d="M10.55 5a4.546 4.546 0 1 0 0 9.093 4.546 4.546 0 0 0 0-9.093m2.462 5h-5a.5.5 0 0 1 0-1h5a.5.5 0 0 1 0 1"/>
+  <path class="ink" d="m19.736 18.003-4.194-4.22a6.547 6.547 0 1 0-1.382 1.226l4.268 4.294a.923.923 0 0 0 1.308-1.3m-9.186-3.91A4.546 4.546 0 1 1 10.549 5a4.546 4.546 0 0 1 .001 9.093"/>
+  <path class="ink" d="M13.012 9h-5a.5.5 0 0 0 0 1h5a.5.5 0 0 0 0-1"/>
+</svg>

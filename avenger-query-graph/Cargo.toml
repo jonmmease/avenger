@@ -19,6 +19,7 @@ avenger-datafusion-recursive = { path = "../avenger-datafusion-recursive" }
 avenger-selection = { path = "../avenger-selection" }
 avenger-selection-datafusion = { path = "../avenger-selection-datafusion" }
 avenger-streaming = { path = "../avenger-streaming" }
+chrono = { workspace = true }
 datafusion = { workspace = true }
 datafusion-proto-common = { workspace = true }
 futures = { workspace = true }

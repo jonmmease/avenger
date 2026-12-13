@@ -23,6 +23,10 @@ use avenger_sql::analysis::Overrides;
 use crate::project::{ProjectError, ProjectFiles};
 use crate::query::ChartQuery;
 
+/// Session option for hosts that inspect script variables between chart updates.
+#[derive(Debug)]
+pub struct InspectVariables;
+
 /// Module schemas, shared materializations and per-script plans for one session.
 pub struct LoadedProject {
     module_files: Vec<(Files, FilesTable)>,
@@ -388,10 +392,21 @@ impl LoadedProject {
             return datafusion::common::plan_err!("The script has no query");
         };
         script_errors(text, chart.script.errors(statement, part.cell))?;
-        let wanted = analysis.part_file_tables(statement);
+        // In a document, unrelated cells can have independent data dependencies.
+        let inspect = self
+            .ctx
+            .state_ref()
+            .read()
+            .config()
+            .get_extension::<InspectVariables>()
+            .map(|_| {
+                part.cell
+                    .unwrap_or_else(|| TextRange::up_to(statement.start()))
+            });
+        let wanted = analysis.part_file_tables_with_inspection(statement, inspect);
         let tables = self.chart_tables(path, text, &chart, &wanted).await?;
         let query = analysis
-            .planned_statement(statement, &tables, &self.ctx, overrides)
+            .planned_statement_with_inspection(statement, inspect, &tables, &self.ctx, overrides)
             .await?;
 
         {

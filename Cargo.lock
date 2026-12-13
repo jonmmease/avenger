@@ -769,6 +769,7 @@ name = "avenger-cli"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "avenger-app",
  "avenger-chart",
  "avenger-chart-app",
  "avenger-chart-eval",
@@ -793,6 +794,8 @@ dependencies = [
  "avenger-typst-label",
  "avenger-wgpu",
  "base64 0.22.1",
+ "cc",
+ "chrono",
  "clap",
  "crossbeam-channel",
  "datafusion",
@@ -803,6 +806,7 @@ dependencies = [
  "image",
  "lsp-server",
  "lsp-types",
+ "resvg",
  "serde",
  "serde_json",
  "sha2",
@@ -1274,6 +1278,7 @@ dependencies = [
  "avenger-sql",
  "avenger-sql-syntax",
  "avenger-streaming",
+ "chrono",
  "datafusion",
  "datafusion-proto-common",
  "futures",

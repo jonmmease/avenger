@@ -1283,6 +1283,8 @@ async fn a_document_follows_the_variable_of_its_widget() {
                     .run(&Default::default(), &graph_values(&bins(value)), None)
                     .await)
                     .unwrap();
+                // Ordinary live, baked and decoded graphs never retain inspection data.
+                assert!(graph.current_values().is_none());
                 for (index, text) in texts.iter().enumerate() {
                     let label = format!("cell {index} at {value}, widget first: {widget_first}");
                     if index == widget {

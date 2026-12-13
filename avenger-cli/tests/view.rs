@@ -1326,6 +1326,45 @@ async fn click_on(chart: &avenger_chart::Chart, origin: &str) -> arrow::array::R
     avenger_chart::events::frame(&rows)
 }
 
+/// The initial query sees the replay clock. A brush and a click in the same pass
+/// leave only USA, instead of the two rows that either input alone would leave.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replay_pass_uses_the_clock_and_combines_the_gesture_with_the_frame() {
+    use avenger_query_graph::ReplayClock;
+    use avenger_selection::{Clause, Condition};
+    use std::sync::Arc;
+    let (_dir, root) = project();
+    let text = format!(
+        "DECLARE brush SELECTION;
+         IMPORT MODULE vega_datasets;
+         CREATE TABLE picked (Origin STRING) AS
+             ({CLICKED} |> SELECT keys.bars.Origin AS Origin);
+         FROM vega_datasets.cars |> WHERE brush
+         |> WHERE UNIX_MICROS(CURRENT_TIMESTAMP()) = 1000000
+         |> WHERE Origin NOT IN (FROM picked |> SELECT Origin)
+         |> {BARS}"
+    );
+    let path = root.join("charts/pass.av.sql");
+    std::fs::write(&path, text).unwrap();
+    let replay = ReplayClock::new("1970-01-01T00:00:01Z".parse().unwrap());
+    let (mut session, first) = Session::open_replay(path.to_str().unwrap(), &replay)
+        .await
+        .unwrap();
+    assert_eq!(rows(&first).await, 3);
+    let click = click_on(&chart_of(&first), "Japan").await;
+    let origins = Arc::new(arrow::array::StringArray::from(vec!["USA", "Japan"]));
+    let brush = Clause::new("bars").condition(Condition::values("Origin", None, origins));
+    let result = session
+        .pass(
+            vec![change("brush", vec![brush])],
+            vec![click],
+            Some(Duration::ZERO),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows(&result).await, 1);
+}
+
 /// A session of a chart whose query reads the events follows a click on the chart, as the app
 /// of the window captures it: through the value of a `SET`, and through a temporary table.
 /// The chart of the value keeps the click through an edit of its text and through a project

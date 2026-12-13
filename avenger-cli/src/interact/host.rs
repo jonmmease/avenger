@@ -1,0 +1,320 @@
+//! A document has one session and an offscreen app for each chart cell.
+
+use super::{input::Driver, script::Input};
+use crate::{
+    render::{self, Renderer},
+    report::{Report, Severity},
+    view::{Outcome, Section, Session},
+};
+use avenger_app::app::AvengerApp;
+use avenger_chart::{events::frame, results::QueryResult, Chart};
+use avenger_chart_app::{ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates, Layout};
+use avenger_query_graph::ReplayClock;
+use avenger_scenegraph::scene_graph::SceneGraph;
+use avenger_style::Cascade;
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+pub(super) fn failure(error: render::Failure) -> String {
+    match error {
+        render::Failure::Usage(error) => error,
+        render::Failure::Reports(reports) => reports
+            .into_iter()
+            .map(|r| r.message)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+pub(super) struct Cell {
+    pub unit: String,
+    row: usize,
+    column: usize,
+    pub chart: Chart,
+    pub app: AvengerApp<ChartAppState>,
+    updates: ChartUpdates,
+}
+
+impl Cell {
+    pub fn scene(&self) -> SceneGraph {
+        let [width, height] = self.app.size();
+        SceneGraph {
+            width,
+            height,
+            origin: [0., 0.],
+            marks: self
+                .app
+                .scenes()
+                .iter()
+                .flat_map(|s| s.marks.clone())
+                .collect(),
+        }
+    }
+
+    async fn settle(&mut self, now: Instant, timeout: Duration) -> Result<(), String> {
+        // Wait before taking the rebuild request. Otherwise the task can finish
+        // between refresh and pending(), leaving the old hit tree for an input.
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or("timeout out of range")?;
+        self.updates.settle(deadline);
+        if self.updates.pending() {
+            return Err(format!(
+                "chart {} did not finish preparing within {timeout:?}",
+                self.unit
+            ));
+        }
+        if let Some(e) = self.updates.error() {
+            return Err(e.to_string());
+        }
+        self.app.refresh_at(now).await;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Reports {
+    changes: Vec<ChartChange>,
+    foci: Vec<(u64, Option<avenger_selection::Focus>)>,
+}
+
+pub(super) struct Host {
+    pub session: Session,
+    pub cells: Vec<Cell>,
+    pub input: usize,
+    pub renderer: Renderer,
+    pub driver: Driver,
+    pub clock: Arc<ReplayClock>,
+    pub origin: Instant,
+    reports: Arc<Mutex<Reports>>,
+    timeout: Duration,
+    json: bool,
+}
+
+type Results = Vec<(String, Arc<QueryResult>)>;
+
+fn results(outcome: Outcome) -> Result<(Option<String>, Results), String> {
+    let (target, sections) = match outcome {
+        Outcome::Ran(chart) => return Ok((Some(String::new()), vec![(String::new(), chart)])),
+        Outcome::Column(column) => (column.opened, column.sections),
+        Outcome::Sections(sections) => (None, sections),
+        Outcome::Failed(errors) => return Err(errors.join("\n")),
+        Outcome::Rows(_) => return Err("the target is a table without a chart".into()),
+        Outcome::StyleFailed(error) => return Err(error),
+        Outcome::Restyled(_) => return Err("unexpected stylesheet reload".into()),
+    };
+    let mut cells = Vec::new();
+    for (unit, section) in sections {
+        match section {
+            Section::Ran(chart) => cells.push((unit, chart)),
+            Section::Failed(errors) => return Err(errors.join("\n")),
+            Section::Rows(_) => {}
+        }
+    }
+    Ok((target, cells))
+}
+
+impl Host {
+    pub async fn open(
+        target: &str,
+        clock: Arc<ReplayClock>,
+        options: &render::Options,
+        json: bool,
+    ) -> Result<Self, String> {
+        let (session, outcome) = Session::open_replay(target, &clock).await?;
+        let (opened, results) = results(outcome)?;
+        let renderer = Renderer::new(options, &session.target().files)?;
+        let sheets = session.stylesheet().sheet.iter().chain(&renderer.extra);
+        let cascade: Arc<Cascade> =
+            avenger_style::chart_cascade(options.color_scheme.background(), false, sheets);
+        let reports = Arc::new(Mutex::new(Reports::default()));
+        let mut cells = Vec::new();
+        let mut input = None;
+        let origin = Instant::now();
+        let name = opened
+            .as_deref()
+            .or_else(|| results.first().map(|(unit, _)| unit.as_str()));
+        for (unit, result) in &results {
+            let chosen = if Some(unit.as_str()) == name {
+                Some(match &options.chart {
+                    Some(pick) => render::pick(result, pick)?,
+                    None if result.num_rows() == 1 && result.chart_columns().len() == 1 => {
+                        render::pick(result, "1")?
+                    }
+                    None => {
+                        return Err(
+                            "use --chart ROW[.COLUMN] to choose the chart that receives input"
+                                .into(),
+                        )
+                    }
+                })
+            } else {
+                None
+            };
+            for row in 0..result.num_rows() {
+                for column in result.chart_columns() {
+                    let Some(chart) = result.chart(row, column) else {
+                        continue;
+                    };
+                    let index = cells.len();
+                    let is_input = chosen.is_some_and(|c| std::ptr::eq(c, chart));
+                    if is_input {
+                        input = Some(index);
+                    }
+                    let size = match if is_input { options.size } else { [None, None] } {
+                        [Some(w), Some(h)] => [w, h],
+                        sides => render::natural_size(chart, &cascade, options, &renderer, sides)
+                            .map_err(failure)?,
+                    };
+                    let updates = ChartUpdates::new();
+                    updates.capture_events(true);
+                    updates.set_preferences(options.color_scheme.preferences());
+                    for mode in &options.modes {
+                        if is_input && !chart.message().modes.iter().any(|m| m.name == *mode) {
+                            return Err(format!("unknown chart mode {mode:?}"));
+                        }
+                        updates.set_mode(mode.clone(), true);
+                    }
+                    let changed = reports.clone();
+                    let focused = reports.clone();
+                    let time = clock.clone();
+                    let app =
+                        ChartApp::new(chart.clone(), cascade.clone(), renderer.engine.clone())
+                            .images(renderer.images.clone())
+                            .updates(&updates)
+                            .size(size)
+                            .on_change(move |change| {
+                                changed.lock().unwrap().changes.push(change.clone())
+                            })
+                            .on_focus(move |focus| {
+                                focused
+                                    .lock()
+                                    .unwrap()
+                                    .foci
+                                    .push((index as u64, focus.and_then(|f| f.focus())))
+                            })
+                            .build()
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .with_runtime(options.runtime.clone())
+                            .map_err(|e| e.to_string())?
+                            .with_clock(move || time.time().timestamp_micros());
+                    let mut cell = Cell {
+                        unit: unit.clone(),
+                        row,
+                        column,
+                        chart: chart.clone(),
+                        app,
+                        updates,
+                    };
+                    cell.settle(origin, options.timeout).await?;
+                    cells.push(cell);
+                }
+            }
+        }
+        let input = input.ok_or("no input chart at the requested target")?;
+        Ok(Self {
+            session,
+            cells,
+            input,
+            renderer,
+            clock,
+            origin,
+            reports,
+            driver: Driver::default(),
+            timeout: options.timeout,
+            json,
+        })
+    }
+
+    pub fn target(&self) -> &Cell {
+        &self.cells[self.input]
+    }
+
+    pub async fn tick(
+        &mut self,
+        elapsed: Duration,
+        inputs: &[Input],
+        index: u64,
+        count: u64,
+    ) -> Result<Vec<usize>, String> {
+        let now = self
+            .origin
+            .checked_add(elapsed)
+            .ok_or("frame time out of range")?;
+        self.driver.begin();
+        let cell = &mut self.cells[self.input];
+        for input in inputs {
+            let (modifiers, events) = self.driver.events(input, index, count, cell.app.size());
+            cell.app.set_modifiers(modifiers);
+            for event in events {
+                cell.app.update_at(&event, now).await;
+            }
+        }
+        let mut captured = Vec::new();
+        for cell in &mut self.cells {
+            cell.settle(now, self.timeout).await?;
+            captured.extend(cell.app.state_mut().take_events());
+        }
+        let reports = std::mem::take(&mut *self.reports.lock().unwrap());
+        if !reports.foci.is_empty() {
+            self.session.focused(reports.foci).await;
+        }
+        let frames = if captured.is_empty() {
+            vec![]
+        } else {
+            vec![frame(&captured)]
+        };
+        // Opening the session already ran the schedules for frame zero.
+        let at = (!elapsed.is_zero() && self.session.next_tick().is_some()).then_some(elapsed);
+        let mut changed = Vec::new();
+        if let Some(outcome) = self.session.pass(reports.changes, frames, at).await {
+            for (unit, result) in results(outcome)?.1 {
+                for (i, cell) in self
+                    .cells
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(_, c)| c.unit == unit)
+                {
+                    let chart = result
+                        .chart(cell.row, cell.column)
+                        .ok_or("a chart disappeared during replay")?;
+                    if cell.chart == *chart {
+                        continue;
+                    }
+                    cell.chart = chart.clone();
+                    cell.updates
+                        .send(ChartUpdate::new(chart.clone()).layout(Layout::Hold));
+                    cell.settle(now, self.timeout).await?;
+                    changed.push(i);
+                }
+            }
+        }
+        Ok(changed)
+    }
+
+    pub fn scene(&self) -> SceneGraph {
+        let scene = self.target().scene();
+        let urls = scene.image_urls();
+        if !urls.is_empty() {
+            self.renderer
+                .wait_for_images(&urls, scene.external_image_mark_urls(), self.timeout);
+            if self.json {
+                for message in self.renderer.warnings() {
+                    let report = Report::file(
+                        &self.session.target().file,
+                        Severity::Warning,
+                        message,
+                        "interact",
+                    );
+                    super::json_diagnostic(report);
+                }
+            } else {
+                self.renderer.print_warnings();
+            }
+        }
+        scene
+    }
+}

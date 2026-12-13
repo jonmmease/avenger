@@ -129,6 +129,10 @@ impl AppBuild<ChartAppState> for ChartBuild {
         )
     }
 
+    fn advance(&self, state: &mut ChartAppState, instant: avenger_common::time::Instant) {
+        state.now = instant;
+    }
+
     fn dispatched(&self, state: &mut ChartAppState, inputs: &Inputs<'_>) {
         events::capture(state, inputs);
     }

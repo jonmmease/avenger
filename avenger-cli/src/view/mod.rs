@@ -814,21 +814,12 @@ fn follow(chart: String, sink: Sink) {
             false => next.map_or(wait, |at| wait.min(at.saturating_sub(now))),
         };
         let mut framed = false;
+        let mut changes: Vec<ChartChange> = Vec::new();
         // `view` shows the chart's state in the chart alone, so its reports go unread.
         while sink.events().try_recv().is_ok() {}
         crossbeam_channel::select! {
             recv(wakes) -> _ => {}
-            recv(sink.changes()) -> change => {
-                // The changes that arrived meanwhile run once, with the newest clauses and the
-                // newest values.
-                let mut changes: Vec<ChartChange> = change.into_iter().collect();
-                changes.extend(sink.changes().try_iter());
-                if let Some(outcome) = runtime.block_on(session.gestured(changes)) {
-                    if !send(Message::Outcome(outcome, Layout::Hold)) {
-                        return;
-                    }
-                }
-            }
+            recv(sink.changes()) -> change => changes.extend(change),
             recv(sink.frames()) -> frame => held.extend(frame),
             recv(sink.foci()) -> focus => {
                 // Of the foci that arrived meanwhile, the session keeps the latest.
@@ -841,9 +832,17 @@ fn follow(chart: String, sink: Sink) {
         }
         // The frames that arrived meanwhile wait with the frames before them.
         held.extend(sink.frames().try_iter());
+        changes.extend(sink.changes().try_iter());
         // While the window tells its frames, the events and the tick wait for the next of
         // them.
         if each_frame && !framed {
+            if !changes.is_empty() {
+                if let Some(outcome) = runtime.block_on(session.gestured(changes)) {
+                    if !send(Message::Outcome(outcome, Layout::Hold)) {
+                        return;
+                    }
+                }
+            }
             continue;
         }
         // A tick at a frame that the window told, or at the time that the graph wanted. The
@@ -851,14 +850,14 @@ fn follow(chart: String, sink: Sink) {
         // ticks after it, and a tick that the thread missed is not made up.
         let now = clock.elapsed();
         let tick = (framed || next.is_some_and(|at| at <= now)).then_some(now);
-        if tick.is_none() && held.is_empty() {
+        if tick.is_none() && held.is_empty() && changes.is_empty() {
             continue;
         }
         ticked = tick.or(ticked);
         // One pass: the frames of events go to the graph in their order, the statements that
         // are due run, and the graph runs once after them.
         let frames = std::mem::take(&mut held);
-        if let Some(outcome) = runtime.block_on(session.ticked(frames, tick)) {
+        if let Some(outcome) = runtime.block_on(session.pass(changes, frames, tick)) {
             if !send(Message::Outcome(outcome, Layout::Hold)) {
                 return;
             }

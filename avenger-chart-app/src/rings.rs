@@ -62,7 +62,7 @@ impl Tool<ChartAppState> for Rings {
         }
         let rings = rings(app);
         let size = scenes.size();
-        if drawn.size == Some(size) && rings == drawn.rings {
+        if !requested && drawn.size == Some(size) && rings == drawn.rings {
             return Ok(());
         }
         let [width, height] = size;

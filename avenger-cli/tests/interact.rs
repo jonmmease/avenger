@@ -1,0 +1,1282 @@
+//! Exercise the actual CLI, including its streaming and JSON boundaries.
+use serde_json::Value;
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    process::{Command, Stdio},
+};
+use tempfile::tempdir;
+
+fn project() -> tempfile::TempDir {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("avenger.toml"), "").unwrap();
+    dir
+}
+
+fn interact() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_avenger"));
+    cmd.arg("interact");
+    cmd
+}
+
+fn json_lines(output: &str) -> impl Iterator<Item = Value> + '_ {
+    output
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+}
+
+const SIMPLE: &str = "DECLARE brush SELECTION;
+DECLARE offset_x INT64 DEFAULT 17;
+DECLARE unused STRING DEFAULT 'still visible';
+FROM UNNEST([1, 2, 3]) AS n
+|> AGGREGATE mark_symbol(x => n + offset_x, y => n, id => 'dots') AS chart";
+
+#[test]
+fn annotation_matches_the_example_and_draws_an_svg() {
+    // Use the actual tool and chart with an inline pixel so no network is needed.
+    let document = include_str!("../../examples/quarto-events/reports/events.av.qmd");
+    let sql=document.split("## The annotation of an image").nth(1).unwrap()
+        .split("```{avenger-sql}").nth(1).unwrap().split("```").next().unwrap()
+        .replace("https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png",
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+    let dir = project();
+    let target = dir.path().join("annotate.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(&target, sql).unwrap();
+    fs::create_dir_all("tests/output").unwrap();
+    fs::write(
+        &script,
+        "show variable regions
+log changes
+move 120 80; down
+move 300 200
+up
+log off
+show variable regions
+show query FROM avenger.events |> AGGREGATE COUNT(*) AS n
+shot tests/output/annotation.svg",
+    )
+    .unwrap();
+    let out = interact()
+        .arg(target)
+        .arg("--script")
+        .arg(script)
+        .args(["--size", "640x540"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::write("tests/output/annotation.txt", &out.stdout).unwrap();
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        include_str!("interact.expected")
+    );
+    assert!(fs::read_to_string("tests/output/annotation.svg")
+        .unwrap()
+        .contains("<svg"));
+}
+
+#[test]
+fn a_stream_answers_before_eof_and_skips_a_bad_line() {
+    let dir = project();
+    let target = dir.path().join("demo.av.sql");
+    fs::write(&target, SIMPLE).unwrap();
+    let mut child = interact()
+        .arg(target)
+        .args(["--json", "--script", "-", "--size", "320x240"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut read = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+    writeln!(input, "show charts").unwrap();
+    let report = read();
+    assert_eq!(report["charts"][0]["width"], 320.0);
+    writeln!(input, "show variable missing").unwrap();
+    assert_eq!(read()["kind"], "diagnostic");
+    writeln!(input, "show variable offset_x").unwrap();
+    let variable = read();
+    assert_eq!(report["time"], variable["time"]);
+    assert_eq!(variable["variables"]["offset_x"], 17);
+    writeln!(input, "show variable unused").unwrap();
+    assert_eq!(read()["variables"]["unused"], "still visible");
+    // Neither a bad line nor a malformed nested header should let any
+    // actions in the outer block through. Resume at the next top-level line.
+    for damaged in [
+        "repeat 2\nkey Space\nwrong line\nend",
+        "repeat 2\nkey Space\nrepeat 0\nkey Space\nend\nkey Space\nend",
+        "repeat bad\nkey Space\nend",
+    ] {
+        writeln!(input, "{damaged}\nshow events").unwrap();
+        assert_eq!(read()["kind"], "diagnostic");
+        let after = read();
+        assert_eq!(after["time"], report["time"]);
+        assert!(after["events"].as_array().unwrap().is_empty());
+    }
+    writeln!(input, "repeat 2\nkey Space +shift\nend\nshow events").unwrap();
+    let events = read();
+    assert_eq!(events["events"].as_array().unwrap().len(), 4);
+    assert_eq!(events["events"][0]["shift"], true);
+    writeln!(input, "show events\nshow selection brush").unwrap();
+    assert!(read()["events"].as_array().unwrap().is_empty());
+    assert!(read()["selections"]["brush"].as_array().unwrap().is_empty());
+    drop(input);
+    assert_eq!(read()["status"], 1);
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+}
+
+#[test]
+fn streamed_buttons_use_the_current_position_and_validate_repeat_boundaries() {
+    let dir = project();
+    let target = dir.path().join("buttons.av.sql");
+    fs::write(&target, SIMPLE).unwrap();
+    let mut child = interact()
+        .arg(target)
+        .args(["--json", "--script", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "down
+move 45 50
+down right +shift
+show events
+move 75 77
+up right
+show events
+repeat 2
+  repeat 1
+    down
+    up
+  end
+  leave
+end
+show events
+leave
+up
+show charts"
+    )
+    .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let output = String::from_utf8(out.stdout).unwrap();
+    let mut replies = json_lines(&output);
+    let mut read = || replies.next().unwrap();
+    assert!(read()["message"].as_str().unwrap().contains("move X Y"));
+    for (kind, x, y, shift) in [
+        ("mouse_down", 45., 50., true),
+        ("mouse_up", 75., 77., false),
+    ] {
+        let report = read();
+        let events = report["events"].as_array().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["type"] == "cursor_moved")
+                .count(),
+            1
+        );
+        let event = events.iter().find(|e| e["type"] == kind).unwrap();
+        assert_eq!(event["button"], "right");
+        assert_eq!(event["shift"].as_bool().unwrap_or(false), shift);
+        assert_eq!(event["px"], x);
+        assert_eq!(event["py"], y);
+    }
+    assert!(read()["message"]
+        .as_str()
+        .unwrap()
+        .contains("next repetition"));
+    assert!(read()["events"].as_array().unwrap().is_empty());
+    assert!(read()["message"].as_str().unwrap().contains("move X Y"));
+    assert_eq!(read()["request"], "charts");
+}
+
+const BAD_CAST: &str = "show query FROM UNNEST(['oops']) AS n |> SELECT CAST(n AS INT64) AS x";
+
+#[test]
+fn a_stream_can_retry_inspections_mid_drag_before_eof() {
+    let dir = project();
+    fs::write(dir.path().join("chart.av.sql"), SIMPLE).unwrap();
+    let mut child = interact()
+        .current_dir(dir.path())
+        .args(["chart.av.sql", "--json", "--script", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut read = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+
+    writeln!(input, "move 45 50; down\nshow charts").unwrap();
+    let start = read();
+    writeln!(input, "{BAD_CAST}").unwrap();
+    let error = read();
+    assert_eq!(error["kind"], "diagnostic");
+    assert!(error["message"].as_str().unwrap().contains("oops"));
+    writeln!(
+        input,
+        "show query FROM avenger.events |> WHERE type = 'mouse_down' |> SELECT px"
+    )
+    .unwrap();
+    let query = read();
+    assert_eq!(query["rows"][0]["px"], 45.);
+    assert_eq!(query["time"], start["time"]);
+
+    writeln!(input, "shot missing/frame.svg").unwrap();
+    let error = read();
+    assert_eq!(error["kind"], "diagnostic");
+    assert!(error["message"].as_str().unwrap().contains("frame.svg"));
+    writeln!(
+        input,
+        r#"shot "retry #1; mid-drag.svg" # after a failed shot"#
+    )
+    .unwrap();
+    let shot = read();
+    assert_eq!(shot["request"], "shot");
+    assert_eq!(shot["time"], start["time"]);
+    assert_eq!(shot["path"], "retry #1; mid-drag.svg");
+    assert!(dir.path().join("retry #1; mid-drag.svg").is_file());
+
+    writeln!(input, "move 75 77; up\nshow events").unwrap();
+    let events = read();
+    let events = events["events"].as_array().unwrap();
+    for (kind, x) in [("mouse_down", 45.), ("mouse_up", 75.)] {
+        let event = events.iter().find(|e| e["type"] == kind).unwrap();
+        assert_eq!(event["px"], x);
+    }
+    drop(input);
+    assert_eq!(read()["status"], 1);
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+}
+
+#[test]
+fn a_runtime_inspection_error_skips_only_that_request_in_a_streamed_repeat() {
+    let dir = project();
+    fs::write(dir.path().join("chart.av.sql"), SIMPLE).unwrap();
+    let mut child = interact()
+        .current_dir(dir.path())
+        .args(["chart.av.sql", "--json", "--script", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "repeat 2\nshot missing/frame.svg\nkey Space\nend\nshow events"
+    )
+    .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let lines = String::from_utf8(out.stdout).unwrap();
+    let mut replies = json_lines(&lines);
+    assert_eq!(replies.next().unwrap()["kind"], "diagnostic");
+    assert_eq!(replies.next().unwrap()["kind"], "diagnostic");
+    assert_eq!(
+        replies.next().unwrap()["events"].as_array().unwrap().len(),
+        4
+    );
+    assert_eq!(replies.next().unwrap()["status"], 1);
+}
+
+#[test]
+fn a_file_stops_on_runtime_inspection_errors() {
+    let dir = project();
+    fs::write(dir.path().join("chart.av.sql"), SIMPLE).unwrap();
+    for (request, status) in [(BAD_CAST, 1), ("shot missing/frame.svg", 2)] {
+        fs::write(
+            dir.path().join("steps.txt"),
+            format!("show charts\n{request}\nshow variables"),
+        )
+        .unwrap();
+        let out = interact()
+            .current_dir(dir.path())
+            .args(["chart.av.sql", "--json", "--script", "steps.txt"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(status));
+        let lines = String::from_utf8(out.stdout).unwrap();
+        let mut replies = json_lines(&lines);
+        assert_eq!(replies.next().unwrap()["request"], "charts");
+        assert_eq!(replies.next().unwrap()["kind"], "diagnostic");
+        let end = replies.next().unwrap();
+        assert_eq!(end["kind"], "end");
+        assert_eq!(end["status"], status);
+    }
+}
+
+#[test]
+fn a_file_is_checked_before_the_first_action() {
+    let dir = project();
+    let target = dir.path().join("demo.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(&target, SIMPLE).unwrap();
+    fs::write(
+        &script,
+        "show charts\nshow query FROM unknown_table\nrepeat 2",
+    )
+    .unwrap();
+    let out = interact()
+        .arg(target)
+        .arg("--script")
+        .arg(script)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let errors = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        errors.contains("unknown_table") && errors.contains("repeat"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn inspection_keeps_marks_and_tables_from_later_cells() {
+    let dir = tempdir().unwrap();
+    let script = dir.path().join("steps.txt");
+    // The first cell reads keys.bars from the second. The bird table
+    // belongs to a later chart in the same document.
+    fs::write(
+        &script,
+        "key Space
+show query FROM avenger.events |> WHERE type = 'key_press' |> AGGREGATE COUNT(*) AS presses
+show query FROM bird |> SELECT foot, head",
+    )
+    .unwrap();
+    let out = interact()
+        .args([
+            "../examples/quarto-events/reports/events.av.qmd",
+            "--json",
+            "--script",
+        ])
+        .arg(script)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{stdout}");
+    let mut reports = json_lines(&stdout);
+    assert_eq!(reports.next().unwrap()["rows"][0]["presses"], 1);
+    assert!(reports.next().unwrap()["rows"][0]["foot"].is_number());
+}
+
+#[test]
+fn inspection_reuses_module_rows_and_follows_the_live_table_in_scripts_and_cells() {
+    let dir = project();
+    let root = dir.path();
+    fs::create_dir(root.join("modules")).unwrap();
+    fs::write(
+        root.join("modules/measurements.av.sql"),
+        "MODULE measurements;
+CREATE PUBLIC TABLE points AS (
+    FROM UNNEST([1, 2, 3]) AS x
+    |> SELECT x, RAND() AS r, UNIX_MICROS(CURRENT_TIMESTAMP()) AS stamp
+);",
+    )
+    .unwrap();
+    let setup = "IMPORT MODULE measurements;
+DECLARE k INT64 DEFAULT 0;
+SET k = k + 1 OPTIONS (every = 'frame');
+CREATE TABLE live AS (FROM measurements.points |> SELECT x, x + k AS y, r);";
+    let chart =
+        "FROM live |> ORDER BY x |> AGGREGATE mark_symbol(x => x, y => y, size => r) AS chart";
+    fs::write(root.join("sample.av.sql"), format!("{setup}\n{chart}")).unwrap();
+    // The selected cell gets its import and live table from an earlier cell.
+    fs::write(
+        root.join("sample.av.qmd"),
+        format!(
+            "```{{avenger-sql}}
+{setup}
+```
+
+```{{avenger-sql}}
+#| label: fig-sample
+{chart}
+```"
+        ),
+    )
+    .unwrap();
+    let inspect = "show rows\nshow query FROM measurements.points |> ORDER BY x\nshow query FROM live |> ORDER BY x";
+    fs::write(
+        root.join("steps.txt"),
+        format!("{inspect}\nwait 1f\n{inspect}"),
+    )
+    .unwrap();
+    for target in ["sample.av.sql", "sample.av.qmd#fig-sample"] {
+        let out = interact()
+            .current_dir(root)
+            .arg(target)
+            .args([
+                "--script",
+                "steps.txt",
+                "--json",
+                "--start",
+                "2000-01-01T00:00:00Z",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(out.status.success(), "{target}: {stdout}");
+        let replies: Vec<_> = json_lines(&stdout).collect();
+        assert_eq!(replies.len(), 7, "{stdout}");
+        assert_eq!(
+            replies[1]["rows"], replies[4]["rows"],
+            "the module table stays fixed"
+        );
+        for (tick, frame) in replies.chunks_exact(3).enumerate() {
+            assert_eq!(
+                frame[0]["rows"], frame[2]["rows"],
+                "inspection matches the marks"
+            );
+            let points = frame[1]["rows"].as_array().unwrap();
+            assert_eq!(points.len(), 3);
+            for (i, point) in points.iter().enumerate() {
+                assert_eq!(point["stamp"], 946684800000000_i64);
+                assert_eq!(point["x"], i + 1);
+                assert_eq!(frame[2]["rows"][i]["r"], point["r"]);
+                assert_eq!(frame[2]["rows"][i]["y"], i + 2 + tick);
+            }
+        }
+        assert!(replies[1]["rows"][0]["r"].is_number());
+    }
+}
+
+#[test]
+fn inspection_tracks_the_last_assignment_even_when_only_inspection_reads_it() {
+    let dir = project();
+    let source = "DECLARE c INT64 DEFAULT 0;
+DECLARE hidden, x, earlier INT64;
+SET c = c + 1 OPTIONS (every = 'frame');
+SET hidden = c + 100;
+SET x = c + 200;
+SET earlier = x;
+SET x = 11;
+FROM UNNEST([1, 2]) AS n |> AGGREGATE mark_symbol(x => n + x, y => earlier) AS chart";
+    fs::write(dir.path().join("state.av.sql"), source).unwrap();
+    fs::write(dir.path().join("state.av.qmd"), format!(
+        "```{{avenger-sql}}\n#| label: fig-state\n{source}\n```\n\n```{{avenger-sql}}\nDECLARE unrelated INT64 DEFAULT 5;\nFROM UNNEST([1]) AS n |> AGGREGATE mark_symbol(x => n, y => unrelated) AS chart\n```"
+    )).unwrap();
+    fs::write(
+        dir.path().join("steps.txt"),
+        "repeat 2
+show variables
+show query FROM UNNEST([1]) |> SELECT c, hidden, x, earlier
+wait 3f
+end",
+    )
+    .unwrap();
+    for target in ["state.av.sql", "state.av.qmd#fig-state"] {
+        let out = interact()
+            .current_dir(dir.path())
+            .args([target, "--json", "--script", "steps.txt"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{stdout} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut reports = json_lines(&stdout);
+        for c in [1, 4] {
+            let expected = serde_json::json!({"c":c, "hidden":c+100, "x":11, "earlier":c+200});
+            assert_eq!(reports.next().unwrap()["variables"], expected, "{stdout}");
+            assert_eq!(reports.next().unwrap()["rows"][0], expected, "{stdout}");
+        }
+    }
+}
+
+#[test]
+fn inspections_follow_a_widget_even_when_no_rows_read_its_value() {
+    let dir = project();
+    fs::write(
+        dir.path().join("slider.av.sql"),
+        "DECLARE bins INT64 DEFAULT 20;
+DECLARE doubled INT64;
+IMPORT MODULE avenger.controls.*;
+SET doubled = 2 * bins;
+FROM UNNEST([1]) |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls;",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("steps.txt"),
+        "show variables
+log changes
+move 137 29
+down
+move 345 29
+up
+show variable bins
+show query FROM UNNEST([1]) |> SELECT bins AS seen, doubled",
+    )
+    .unwrap();
+    let out = interact()
+        .current_dir(dir.path())
+        .args([
+            "slider.av.sql",
+            "--size",
+            "400x300",
+            "--json",
+            "--script",
+            "steps.txt",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{stdout}");
+    let replies: Vec<_> = json_lines(&stdout).collect();
+    assert_eq!(replies[0]["variables"]["bins"], 20);
+    let drag = replies.iter().find(|r| r["text"] == "move 345 29").unwrap();
+    assert_eq!(drag["variables"]["bins"], 45, "{stdout}");
+    let mut reports = replies.iter().filter(|r| r["kind"] == "report").skip(1);
+    assert_eq!(reports.next().unwrap()["variables"]["bins"], 45);
+    let report = reports.next().unwrap();
+    assert_eq!(report["rows"][0]["seen"], 45);
+    assert_eq!(report["rows"][0]["doubled"], 90);
+}
+
+#[test]
+fn frame_zero_runs_once_and_starts_periods() {
+    let dir = project();
+    let target = dir.path().join("counter.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(
+        &target,
+        "DECLARE c INT64 DEFAULT 0;
+DECLARE p INT64 DEFAULT 0;
+SET c = c + 1 OPTIONS (every = 'frame', events = TRUE);
+SET p = p + 1 OPTIONS (every = 100);
+FROM UNNEST([1, 2, 3]) AS n |> AGGREGATE mark_symbol(x => n, y => c + p) AS chart",
+    )
+    .unwrap();
+    fs::write(
+        &script,
+        "show variables\nshow events\nwait 1f\nshow variables\nwait 1f\nshow variables",
+    )
+    .unwrap();
+    let out = interact()
+        .arg(target)
+        .args(["--fps", "20", "--json", "--script"])
+        .arg(script)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{stdout}");
+    let mut reports = json_lines(&stdout);
+    assert_eq!(
+        reports.next().unwrap()["variables"],
+        serde_json::json!({"c":1,"p":0})
+    );
+    assert_eq!(
+        reports.next().unwrap()["events"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        reports.next().unwrap()["variables"],
+        serde_json::json!({"c":2,"p":0})
+    );
+    assert_eq!(
+        reports.next().unwrap()["variables"],
+        serde_json::json!({"c":3,"p":1})
+    );
+}
+
+#[test]
+fn the_bird_table_and_event_log_are_live() {
+    let dir = tempdir().unwrap();
+    let script = dir.path().join("steps.txt");
+    fs::write(
+        &script,
+        "key Space
+wait 50ms
+show variable phase
+show query FROM bird |> SELECT foot, head
+show query FROM avenger.events |> AGGREGATE COUNT(*) AS n
+show query FROM pipes |> ORDER BY edge",
+    )
+    .unwrap();
+    let out = interact()
+        .args([
+            "../examples/quarto-events/reports/events.av.qmd:826",
+            "--json",
+            "--script",
+        ])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut reports = json_lines(&stdout);
+    assert_eq!(reports.next().unwrap()["variables"]["phase"], "playing");
+    let bird = reports.next().unwrap();
+    let row = &bird["rows"][0];
+    assert!(row["head"].as_f64().unwrap() > row["foot"].as_f64().unwrap());
+    assert!(reports.next().unwrap()["rows"][0]["n"].as_u64().unwrap() > 0);
+    assert!(reports.next().unwrap()["rows"][0]["middle"].is_number());
+}
+
+#[test]
+fn initial_expressions_use_the_same_clock_as_queries() {
+    let dir = project();
+    let target = dir.path().join("clock.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(&target,"DECLARE instant TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
+        FROM UNNEST([1,2]) AS n |> AGGREGATE mark_symbol(x => n, y => unix_seconds(instant)) AS chart").unwrap();
+    fs::write(&script,"show variable instant\nwait 100ms\nshow query FROM UNNEST([0]) |> SELECT CURRENT_TIMESTAMP() AS t").unwrap();
+    let out = interact()
+        .arg(target)
+        .arg("--script")
+        .arg(script)
+        .args(["--start", "2001-02-03T00:00:00Z"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("2001-02-03T00:00:00Z") && text.contains("2001-02-03T00:00:00.100Z"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_drag_settles_the_selection_before_the_next_request() {
+    let dir = project();
+    let target = dir.path().join("brush.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(
+        &target,
+        "DECLARE brush SELECTION;
+        IMPORT MODULE avenger.tools.*;
+        FROM UNNEST([1, 2, 3]) AS n
+        |> AGGREGATE mark_symbol(x => n, y => n,
+          tools => [select(&brush, type => interval())]) AS chart",
+    )
+    .unwrap();
+    fs::write(
+        &script,
+        "move 80 50
+down
+move 210 160 over 1s
+up
+show selection brush
+show query FROM UNNEST([1, 2, 3]) AS n |> WHERE brush",
+    )
+    .unwrap();
+    let out = interact()
+        .arg(target)
+        .arg("--script")
+        .arg(script)
+        .args(["--size", "321x241", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines = String::from_utf8(out.stdout).unwrap();
+    let replies = json_lines(&lines).collect::<Vec<_>>();
+    assert!(replies[0]["selections"]["brush"][0]
+        .as_str()
+        .unwrap()
+        .contains("BETWEEN"));
+    assert_eq!(replies[1]["rows"], serde_json::json!([{"n":1},{"n":2}]));
+    assert_eq!(replies[0]["time"], replies[1]["time"]);
+}
+
+#[test]
+fn short_help_points_to_the_full_interaction_reference() {
+    let help = |flag: &str| {
+        let output = interact().arg(flag).output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let short = help("-h");
+    let long = help("--help");
+    assert!(short.contains("avenger interact --help"));
+    assert!(short.contains("--script"));
+    assert!(!short.contains("shot dragging.png"));
+    for example in [
+        "--script -",
+        "shot dragging.png",
+        r#"shot "frame #1; mid-drag.svg""#,
+        "report.av.qmd#sales --chart 2.revenue",
+        "show rows 3",
+        "show rows previews only the first data table",
+        "show query FROM bird |> SELECT foot, head",
+        "natural dimensions",
+        "move 120 80; down",
+        "up [BUTTON]",
+        "wait 30f",
+        "CURRENT_TIMESTAMP() relative to --start",
+        "After wait 10f",
+        "click 120 80 +shift",
+        "scroll 300 200 2",
+        "scroll 300 200 -3 over 1s",
+        "two notches per event",
+        "PNG snapshots and video frames use the CPU by default",
+        "--wgpu to use a WGPU adapter",
+        "--video-fps and --video-scale require --record",
+        "show query FROM avenger.events |> ORDER BY seq |> LIMIT 25 OFFSET 25",
+        "truncated",
+        "total_rows",
+    ] {
+        assert!(long.contains(example), "missing {example} in --help");
+    }
+}
+
+#[test]
+fn json_help_example_matches_a_live_stream() {
+    let help = interact().arg("--help").output().unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    let section = help.split_once("JSON replies\n").unwrap().1;
+    let mut input = String::new();
+    let mut replies = String::new();
+    let section = section.split_once("\nRecording\n").unwrap().0;
+    for line in section.lines().filter_map(|line| line.strip_prefix("    ")) {
+        if let Some(command) = line.strip_prefix("> ") {
+            input.push_str(command);
+            input.push('\n');
+        } else {
+            replies.push_str(line);
+            replies.push('\n');
+        }
+    }
+    let dir = project();
+    let chart = dir.path().join("score.av.sql");
+    fs::write(
+        &chart,
+        "DECLARE score INT64 DEFAULT 7;
+FROM UNNEST([1, 2, 3]) AS n |> AGGREGATE mark_symbol(x => n, y => n + score) AS chart",
+    )
+    .unwrap();
+    let mut child = interact()
+        .arg(chart)
+        .args(["--script", "-", "--json", "--fps", "100"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let expected = serde_json::Deserializer::from_str(&replies)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let actual = json_lines(&stdout).collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn cursor_notice_is_available_without_a_chart() {
+    let output = interact().arg("--cursor-license").output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let notice = String::from_utf8(output.stdout).unwrap();
+    assert!(notice.contains("The Android Open Source Project"));
+    assert!(notice.contains("Apache License"));
+    assert!(notice.contains("END OF TERMS AND CONDITIONS"));
+}
+
+#[test]
+fn playback_still_requires_a_target_and_script() {
+    for args in [
+        &["--script", "-"][..],
+        &["chart.av.sql"],
+        &["--cursor-license", "chart.av.sql"],
+    ] {
+        let output = interact().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Usage: avenger interact"));
+    }
+}
+
+const MISSING_IMAGE: &str = "FROM UNNEST([1, 2, 3]) AS x
+|> AGGREGATE mark_image(x => x, y => x, image => 'logos/gone.png', width => 24, height => 24) AS chart";
+
+#[test]
+fn a_missing_image_warns_once_across_shots_without_failing_playback() {
+    let dir = project();
+    let root = dir.path();
+    fs::write(
+        root.join("avenger.toml"),
+        "[images]\nroot = 'assets/photos'\n",
+    )
+    .unwrap();
+    fs::write(root.join("chart.av.sql"), MISSING_IMAGE).unwrap();
+    fs::write(
+        root.join("steps.txt"),
+        "shot first.png\nshot second.svg\nshot third.pdf",
+    )
+    .unwrap();
+    let mut cmd = interact();
+    cmd.current_dir(root)
+        .args(["chart.av.sql", "--script", "steps.txt"]);
+    let message = "the image 'logos/gone.png' does not draw: no file 'assets/photos/logos/gone.png' in the project";
+    let out = cmd.output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!("warning: {message}\n")
+    );
+    let out = cmd.arg("--json").output().unwrap();
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let replies: Vec<_> = json_lines(&stdout).collect();
+    assert_eq!(replies.len(), 5, "{stdout}");
+    let warning = &replies[0];
+    assert_eq!(warning["kind"], "diagnostic");
+    assert_eq!(warning["severity"], "warning");
+    assert_eq!(warning["path"], "chart.av.sql");
+    assert_eq!(warning["message"], message);
+    assert!(warning["range"].is_null());
+    for reply in &replies[1..4] {
+        assert_eq!(reply["request"], "shot");
+        assert!(root.join(reply["path"].as_str().unwrap()).is_file());
+    }
+    assert_eq!(replies[4]["status"], 0);
+}
+
+// Exceed WGPU's default texture width without needing a GPU on the test host.
+#[test]
+fn png_shots_use_the_cpu_unless_wgpu_is_requested() {
+    let dir = project();
+    let root = dir.path();
+    fs::write(root.join("demo.av.sql"), SIMPLE).unwrap();
+    fs::write(root.join("steps.txt"), "shot wide.png").unwrap();
+    let mut cmd = interact();
+    cmd.current_dir(root)
+        .args(["demo.av.sql", "--script", "steps.txt", "--size", "9000x128"]);
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        image::image_dimensions(root.join("wide.png")).unwrap(),
+        (9000, 128)
+    );
+
+    let out = cmd.arg("--wgpu").output().unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(error.contains("invalid WGPU PNG size"), "{error}");
+
+    // Vector snapshots still work in the same kind of session.
+    fs::write(root.join("steps.txt"), "shot wide.svg\nshot wide.pdf").unwrap();
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cpu_recording_scales_frames_and_keeps_the_cursor_out_of_snapshots() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = project();
+    let root = dir.path();
+    fs::create_dir(root.join("images")).unwrap();
+    let red = [255u8, 0, 0, 255];
+    image::RgbaImage::from_pixel(8, 8, image::Rgba(red))
+        .save(root.join("images/logo.png"))
+        .unwrap();
+    fs::write(root.join("demo.av.sql"),
+        "FROM UNNEST([STRUCT(1 AS x, 1 AS y)])
+         |> AGGREGATE mark_image(x => x, y => y, image => 'logo.png', width => 24, height => 24) AS chart"
+    ).unwrap();
+    fs::write(
+        root.join("steps.txt"),
+        "shot before.png\nmove 10 10\nshot after.png\nwait 1f",
+    )
+    .unwrap();
+    // Save ffmpeg's raw input so the test can compare frames without a codec.
+    let writer = root.join("writer");
+    fs::write(&writer, "#!/bin/sh\nfor path do :; done\ncat > \"$path\"\n").unwrap();
+    fs::set_permissions(&writer, fs::Permissions::from_mode(0o700)).unwrap();
+    let record = |size: &str, path: &str, extra: &[&str]| {
+        interact()
+            .current_dir(root)
+            .args(["demo.av.sql", "--script", "steps.txt", "--fps", "30"])
+            .args(["--size", size, "--record", path, "--video-scale", "2"])
+            .arg("--ffmpeg")
+            .arg(&writer)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let out = record("180x120", "frames.rgba", &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let before = root.join("before.png");
+    let shot = image::open(&before).unwrap().to_rgba8();
+    assert_eq!(shot.dimensions(), (180, 120));
+    assert!(shot.pixels().any(|px| px.0 == red));
+    assert!(fs::read(before).unwrap() == fs::read(root.join("after.png")).unwrap());
+
+    let pixels = fs::read(root.join("frames.rgba")).unwrap();
+    let frame_size = 360 * 240 * 4;
+    assert_eq!(pixels.len(), 3 * frame_size);
+    let frames: Vec<_> = pixels.chunks_exact(frame_size).collect();
+    assert!(frames[0].chunks_exact(4).any(|px| px == red));
+    assert!(frames[0] != frames[1]);
+    assert!(frames[1] == frames[2]);
+
+    // Scaling takes the video beyond WGPU's texture limit.
+    let out = record("4500x120", "wide.rgba", &["--wgpu"]);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(error.contains("invalid WGPU PNG size 9000x240"), "{error}");
+    assert!(!root.join("wide.rgba").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn only_completed_playback_publishes_a_recording() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = project();
+    let root = dir.path();
+    let writer = root.join("writer");
+    // Stand in for ffmpeg. Successful finalization writes a recognizable file.
+    fs::write(
+        &writer,
+        "#!/bin/sh\nfor path do :; done\ncat >/dev/null\nprintf complete > \"$path\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&writer, fs::Permissions::from_mode(0o700)).unwrap();
+    // A recording with no shots still checks image marks, even on frame zero.
+    fs::write(root.join("missing.av.sql"), MISSING_IMAGE).unwrap();
+    fs::write(root.join("demo.av.sql"), SIMPLE).unwrap();
+    fs::write(
+        root.join("fail.av.sql"),
+        "DECLARE c INT64 DEFAULT 0;
+SET c = CAST(IF(c = 0, '1', 'bad') AS INT64) OPTIONS (every = 'frame');
+FROM UNNEST([1, 2]) AS n |> AGGREGATE mark_symbol(x => n, y => c) AS chart",
+    )
+    .unwrap();
+    let movie = root.join("movie.mp4");
+    for (target, script, steps, status, publish) in [
+        ("demo.av.sql", "steps.txt", "wait 3f", 0, true),
+        (
+            "missing.av.sql",
+            "steps.txt",
+            "move 10 10\nmove 80 80 over 12f",
+            0,
+            true,
+        ),
+        (
+            "demo.av.sql",
+            "steps.txt",
+            "wait 3f\nshot missing/frame.svg",
+            2,
+            false,
+        ),
+        ("demo.av.sql", "steps.txt", BAD_CAST, 1, false),
+        ("fail.av.sql", "-", "wait 1f", 1, false),
+        ("demo.av.sql", "-", "wait 3f\nrepeat 2\nkey Space", 1, false),
+        (
+            "demo.av.sql",
+            "-",
+            "shot missing/frame.svg\nwait 3f",
+            1,
+            true,
+        ),
+    ] {
+        fs::write(&movie, "original").unwrap();
+        fs::write(root.join("steps.txt"), steps).unwrap();
+        let out = interact()
+            .current_dir(root)
+            .args([
+                target,
+                "--script",
+                script,
+                "--json",
+                "--size",
+                "128x128",
+                "--record",
+                "movie.mp4",
+                "--ffmpeg",
+            ])
+            .arg(&writer)
+            .stdin(fs::File::open(root.join("steps.txt")).unwrap())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(status), "{steps}: {stdout}");
+        let replies: Vec<Value> = json_lines(&stdout).collect();
+        if target == "missing.av.sql" {
+            assert_eq!(replies.len(), 3, "{stdout}");
+            assert_eq!(replies[0]["severity"], "warning");
+            assert!(replies[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("images/logos/gone.png"));
+            assert_eq!(replies[1]["kind"], "video");
+        }
+        assert_eq!(replies.last().unwrap()["status"], status);
+        assert_eq!(
+            replies.iter().any(|v| v["kind"] == "video"),
+            publish,
+            "{stdout}"
+        );
+        assert_eq!(
+            fs::read_to_string(&movie).unwrap(),
+            if publish { "complete" } else { "original" },
+            "{steps}"
+        );
+        assert!(!root.read_dir().unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".avenger-")));
+    }
+}
+
+#[test]
+fn excessive_video_scale_is_rejected_before_opening_the_chart_or_encoder() {
+    let dir = tempdir().unwrap();
+    let out = interact()
+        .current_dir(dir.path())
+        .args([
+            "missing.av.sql",
+            "--script",
+            "-",
+            "--size",
+            "1x1",
+            "--record",
+            "tiny.mp4",
+            "--video-scale",
+            "1024",
+        ])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(
+        error.contains("--video-scale") && error.contains("at most 16"),
+        "{error}"
+    );
+    assert!(!dir.path().join("tiny.mp4").exists());
+}
+
+#[test]
+fn explicit_video_options_require_record_even_at_their_defaults() {
+    for (flag, value) in [
+        ("--video-fps", "24"),
+        ("--video-fps", "30"),
+        ("--video-scale", "2"),
+        ("--video-scale", "1"),
+    ] {
+        let out = interact()
+            .args(["chart.av.sql", "--script", "-", flag, value])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{flag} {value}: {error}");
+        assert!(error.contains("--record"), "{error}");
+        assert!(error.contains("Usage: avenger interact"), "{error}");
+    }
+}
+
+#[test]
+fn timed_moves_need_a_start_before_any_part_of_a_file_runs() {
+    let dir = project();
+    let target = dir.path().join("move.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(&target, SIMPLE).unwrap();
+    for (steps, reason) in [
+        ("move 30 40 over 1s", "timed move"),
+        ("move 30 40 over 1f", "timed move"),
+        ("move 10 20\nleave\nmove 30 40 over 1ms", "timed move"),
+        (
+            "move 10 20\nrepeat 2\nrepeat 1\nmove 30 40 over 2f\nend\nleave\nend",
+            "next repetition",
+        ),
+    ] {
+        fs::write(&script, format!("show charts\n{steps}")).unwrap();
+        let out = interact()
+            .arg(&target)
+            .arg("--script")
+            .arg(&script)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{steps}: {error}");
+        assert!(out.stdout.is_empty(), "{steps}");
+        assert!(
+            error.contains(reason) && error.contains("move X Y"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_stream_can_set_a_start_and_retry_a_timed_move_without_losing_frames() {
+    let dir = project();
+    let target = dir.path().join("move.av.sql");
+    fs::write(&target, SIMPLE).unwrap();
+    let mut child = interact()
+        .arg(target)
+        .args(["--json", "--script", "-", "--fps", "10"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "move 30 40 over 2f
+move 10 20
+move 30 40 over 2f
+show events
+leave
+move 50 60 over 1f
+move 10 20; move 50 60 over 1f
+show charts"
+    )
+    .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let output = String::from_utf8(out.stdout).unwrap();
+    let mut replies = json_lines(&output);
+    assert_eq!(replies.next().unwrap()["kind"], "diagnostic");
+    let report = replies.next().unwrap();
+    assert_eq!(report["time"], 0.4);
+    let positions = report["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["type"] == "cursor_moved")
+        .map(|event| (event["px"].as_f64().unwrap(), event["py"].as_f64().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(positions, [(10., 20.), (20., 30.), (30., 40.)]);
+    assert_eq!(replies.next().unwrap()["kind"], "diagnostic");
+    assert_eq!(replies.next().unwrap()["time"], 0.6);
+    assert_eq!(replies.next().unwrap()["status"], 1);
+}
+
+#[test]
+fn frame_durations_use_the_virtual_clock() {
+    let dir = project();
+    let target = dir.path().join("clock.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(&target, SIMPLE).unwrap();
+    fs::write(
+        &script,
+        "show charts
+wait 30f
+show charts
+move 0 0
+move 20 15 over 7f
+scroll 20 15 1 over 3f
+show charts",
+    )
+    .unwrap();
+    let out = interact()
+        .arg(target)
+        .arg("--script")
+        .arg(script)
+        .args(["--fps", "60", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let reports = json_lines(&String::from_utf8(out.stdout).unwrap()).collect::<Vec<_>>();
+    assert_eq!(reports.len(), 4); // Three reports and the final status.
+    for (report, tick) in reports.iter().zip([1, 31, 42]) {
+        assert_eq!(report["time"], f64::from(tick) / 60.);
+    }
+}
+
+#[test]
+fn inspection_reports_truncation_and_honors_the_requested_page() {
+    let dir = project();
+    let target = dir.path().join("data.av.sql");
+    let script = dir.path().join("steps.txt");
+    let source = "FROM UNNEST([1,2,3,4,5,6,7,8,9,10,11,12,13]) AS n";
+    fs::write(
+        &target,
+        format!("{source} |> AGGREGATE mark_symbol(x => n, y => n) AS chart"),
+    )
+    .unwrap();
+    fs::write(
+        &script,
+        format!(
+            "show rows
+show query {source} |> ORDER BY n
+show query {source} |> ORDER BY n |> limit 12 -- explicit page
+show query {source} |> ORDER BY n |> LIMIT 10 OFFSET 10
+show query {source} |> LIMIT 0
+show query FROM ({source} |> LIMIT 12) |> ORDER BY n"
+        ),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = interact()
+            .arg(&target)
+            .arg("--script")
+            .arg(&script)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = run(&[]);
+    assert!(text.contains("showing 10 of 13 rows"), "{text}");
+    assert!(text.contains("append `|> LIMIT 10 OFFSET 10`"), "{text}");
+    let replies = json_lines(&run(&["--json"])).collect::<Vec<_>>();
+    for (i, (shown, omitted)) in [(10, 3), (10, 3), (12, 0), (3, 0), (0, 0), (10, 2)]
+        .into_iter()
+        .enumerate()
+    {
+        let r = &replies[i];
+        assert_eq!(r["rows"].as_array().unwrap().len(), shown, "{r}");
+        assert_eq!(r["total_rows"], shown + omitted);
+        assert_eq!(r["more"], omitted);
+        assert_eq!(r["truncated"], omitted > 0);
+        assert_eq!(r.get("hint").is_some(), omitted > 0);
+    }
+    assert_eq!(replies[2]["rows"][11]["n"], 12);
+    assert_eq!(replies[3]["rows"][0]["n"], 11);
+}

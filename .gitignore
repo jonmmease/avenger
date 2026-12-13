@@ -44,3 +44,4 @@ avenger-lang-preview/preview.avgr
 /avenger-datafusion-transforms/tests/output/
 /avenger-streaming/tests/output/
 /avenger-sql-project/tests/output/
+/avenger-cli/tests/output/

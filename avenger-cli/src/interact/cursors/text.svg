@@ -1,0 +1,6 @@
+<!-- Copyright 2024 The Android Open Source Project. Apache-2.0, see NOTICE.
+     Adapted for Avenger from pointer_text_vector.xml. Converted to SVG with theme colors. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <path class="ink" d="M12 3c-.551 0-1 .448-1 1v14a1.001 1.001 0 0 0 2 0V4c0-.552-.449-1-1-1"/>
+  <path class="edge" fill="white" d="M12 2c-1.103 0-2 .897-2 2v14c0 1.103.897 2 2 2s2-.897 2-2V4c0-1.103-.897-2-2-2m1 16a1.001 1.001 0 0 1-2 0V4a1.001 1.001 0 0 1 2 0z"/>
+</svg>

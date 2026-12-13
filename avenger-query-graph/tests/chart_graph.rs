@@ -926,6 +926,14 @@ async fn the_run_after_a_tick_takes_the_values_of_the_tick() {
     .unwrap()
     .with_variables(vec![variable("w", ScalarValue::from(0_i64))], vec![beat, c])
     .unwrap();
+    assert!(graph.current_values().is_none());
+    use avenger_query_graph::chart_graph::InspectionBinding::Parameter;
+    let graph = graph.with_inspection(
+        ["w", "beat", "c"]
+            .into_iter()
+            .map(|name| (name.into(), Parameter(name.into())))
+            .collect(),
+    );
     let steps = [
         // The first run is the start of the graph, which is its first tick.
         (Between::NoTick, 1, 0_i64, None),
@@ -949,6 +957,10 @@ async fn the_run_after_a_tick_takes_the_values_of_the_tick() {
             Between::NoTick | Between::Nothing => {}
         }
         let ran = graph.run(&clauses, &widgets, None).await.unwrap();
+        let current = graph.current_values().unwrap();
+        assert_eq!(current["w"], ScalarValue::from(w));
+        assert_eq!(current["c"], ScalarValue::from(count));
+        assert_eq!(current["beat"], graph.scheduled_values()["beat"]);
         assert_eq!(calls.load(Ordering::SeqCst), count, "frame {frame}");
         let state = SelectionState::new(Resolution::Intersect, clauses["brush"].clone());
         let params = [("c", ScalarValue::from(count)), ("w", ScalarValue::from(w))];

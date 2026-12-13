@@ -1078,6 +1078,18 @@ fn scalars(params: &ParamValues) -> HashMap<String, ScalarValue> {
     }
 }
 
+/// The final binding of a script variable at the point being inspected.
+pub enum InspectionBinding {
+    Constant(ScalarValue),
+    /// A graph parameter without the leading dollar sign.
+    Parameter(String),
+}
+
+struct Inspection {
+    bindings: BTreeMap<String, InspectionBinding>,
+    last: Mutex<Option<ParamValues>>,
+}
+
 /// The charts of one document as one graph, which returns the rows of each chart for the clauses
 /// of the document's selections and the values of the variables that its widgets set. A live
 /// graph reads the sources of its plans. A baked graph reads its own tables, so it runs where
@@ -1099,6 +1111,8 @@ pub struct ChartGraph {
     events: Option<Events>,
     /// The values of the statements on a schedule, which the clones share.
     held: Arc<Mutex<Held>>,
+    /// Only hosts that inspect live variables keep the bindings of the last successful run.
+    inspection: Option<Arc<Inspection>>,
 }
 
 /// `plan` with its subqueries as joins, by the rules of DataFusion's optimizer that rewrite them
@@ -1275,6 +1289,7 @@ impl ChartGraph {
             store: store.clone(),
             events,
             held: Arc::default(),
+            inspection: None,
         })
     }
 
@@ -2092,6 +2107,7 @@ impl ChartGraph {
             store,
             events: None,
             held: Arc::default(),
+            inspection: None,
         };
         // The log stays for the statements that read the events since their last tick.
         let read = !graph.new_events().is_empty();
@@ -3142,11 +3158,16 @@ impl ChartGraph {
     /// the name of its variable, as one frame at the time of the call, while a plan of the
     /// graph reads the events. Returns whether a table that the plans read changed.
     async fn write_rows(&self, rows: Vec<(String, ScalarValue)>) -> Result<bool> {
-        if rows.is_empty() || !self.reads_events() {
+        let clock = crate::ReplayClock::of(self.state());
+        if rows.is_empty() || self.events.is_none() || (!self.reads_events() && clock.is_none()) {
             return Ok(false);
         }
-        let now = (SystemTime::now().duration_since(UNIX_EPOCH))
-            .map_or(0, |since| since.as_micros() as i64);
+        let now = match clock {
+            Some(replay) => replay.time().timestamp_micros(),
+            None => SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_micros() as i64),
+        };
         let mut events = Vec::with_capacity(rows.len());
         for (variable, value) in rows {
             let text = cast(&value.to_array()?, &DataType::Utf8)?;
@@ -3364,6 +3385,81 @@ impl ChartGraph {
                 Some((value.name.clone(), current.clone()))
             })
             .collect()
+    }
+
+    /// Keep the parameters of successful runs for read-only inspection. A graph
+    /// without this option retains no snapshot. Baked graphs start without it.
+    pub fn with_inspection(mut self, bindings: BTreeMap<String, InspectionBinding>) -> Self {
+        self.inspection = Some(Arc::new(Inspection {
+            bindings,
+            last: Mutex::new(None),
+        }));
+        self
+    }
+
+    /// Read the final bindings without evaluating statements or consuming a tick.
+    /// Returns None without inspection or before the first successful run.
+    pub fn current_values(&self) -> Option<BTreeMap<String, ScalarValue>> {
+        let inspection = self.inspection.as_ref()?;
+        let last = inspection.last.lock().unwrap();
+        let last = last.as_ref()?;
+        let mut values = BTreeMap::new();
+        for (name, binding) in &inspection.bindings {
+            let value = match binding {
+                InspectionBinding::Constant(value) => value,
+                InspectionBinding::Parameter(key) => {
+                    let ParamValues::Map(params) = last else {
+                        continue;
+                    };
+                    let Some(current) = params.get(key) else {
+                        continue;
+                    };
+                    &current.value
+                }
+            };
+            values.insert(name.clone(), value.clone());
+        }
+        Some(values)
+    }
+
+    /// The providers of a scheduled table for a query planned after opening this graph.
+    pub fn table_rows(&self, name: &str) -> Option<&TableRows> {
+        self.tables
+            .iter()
+            .find(|table| table.name.eq_ignore_ascii_case(name))
+            .map(|table| &table.rows)
+    }
+
+    fn state(&self) -> &SessionState {
+        match &self.source {
+            Source::Live { state, .. } | Source::Baked { state, .. } => state,
+        }
+    }
+
+    /// Run one read-only plan over the same providers and parameters as the last frame.
+    /// A private store keeps inspection out of the document's cache and running jobs.
+    pub async fn inspect(
+        &self,
+        plan: LogicalPlan,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+    ) -> Result<Vec<RecordBatch>> {
+        let params = self
+            .inspection
+            .as_ref()
+            .and_then(|inspection| inspection.last.lock().unwrap().clone())
+            .unwrap_or_else(|| self.params.clone());
+        let inputs = Inputs {
+            params,
+            selections: self.states(clauses),
+            focus: None,
+        };
+        let store = ResultStore::new(StoreConfig {
+            budget: 0,
+            max_result: 0,
+        });
+        let graph = store.compile(self.state(), vec![plan])?;
+        let mut run = graph.run(&inputs).await?;
+        Ok(run.batches.remove(0))
     }
 
     /// What the graph holds of its statements on a schedule: the value of each variable of a
@@ -3600,7 +3696,11 @@ impl ChartGraph {
             if value.schedule.is_some() {
                 continue;
             }
-            if let (true, Some(graph)) = (read.contains(&value.placeholder), &value.graph) {
+            // Inspection also follows a widget that drives a computed value
+            // outside the charts. A widget target alone still needs no run.
+            let needed = read.contains(&value.placeholder)
+                || (self.inspection.is_some() && value.option.is_none());
+            if let (true, Some(graph)) = (needed, &value.graph) {
                 read.extend(params(graph));
                 read.extend(fronts(Of::Value(position)));
             }
@@ -3666,7 +3766,11 @@ impl ChartGraph {
                     None => self.inputs(clauses, variables).await?,
                 };
                 self.bind(Of::Charts, &inputs.params).await?;
-                graph.run(&inputs).await?.batches
+                let batches = graph.run(&inputs).await?.batches;
+                if let Some(inspection) = &self.inspection {
+                    *inspection.last.lock().unwrap() = Some(inputs.params);
+                }
+                batches
             }
             None => Vec::new(),
         };

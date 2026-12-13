@@ -79,6 +79,9 @@ pub trait AppBuild<State: Send + Sync + 'static>: Send + Sync {
         None
     }
 
+    /// Give the state the host's monotonic time before dispatching input or due wakes.
+    fn advance(&self, _state: &mut State, _instant: Instant) {}
+
     /// Hear the inputs of one window event, after their handlers and before the scenes that
     /// the handlers request rebuild, so the scenes are those that the inputs met. An app that
     /// keeps a record of its inputs writes it here. Does nothing by default.
@@ -994,11 +997,19 @@ impl<State: Send + Sync + 'static> AvengerApp<State> {
     /// Returns scene updates and redraw requests. [`Refresh::Rebuild`] requests every
     /// scene with its tree.
     pub async fn refresh(&mut self) -> Changes {
+        let changes = self.refresh_at(Instant::now()).await;
+        self.set_alarm();
+        changes
+    }
+
+    /// Refresh on a manually advanced clock. The host supplies every wake, so this
+    /// method and [Self::update_at] never arm the system alarm.
+    pub async fn refresh_at(&mut self, instant: Instant) -> Changes {
+        self.build.advance(&mut self.states.app, instant);
         let pending = self.waker.take();
         let rebuild = (self.manager)
-            .dispatch_due_wakes(&mut self.states, &self.trees, Instant::now())
+            .dispatch_due_wakes(&mut self.states, &self.trees, instant)
             .await;
-        self.set_alarm();
         let mut requested = vec![None; self.slots.len()];
         if pending == Some(Refresh::Rebuild) {
             requested.fill(Some(Level::Tree));
@@ -1168,6 +1179,19 @@ impl<State: Send + Sync + 'static> AvengerApp<State> {
     /// handlers. A resize with both dimensions at least one logical pixel also requests every
     /// scene with its tree.
     pub async fn update(&mut self, event: &WindowEvent, instant: Instant) -> Changes {
+        let changes = self.update_at(event, instant).await;
+        self.set_alarm();
+        changes
+    }
+
+    /// Provide a host modifier snapshot for input without generating extra key events.
+    pub fn set_modifiers(&mut self, modifiers: avenger_eventstream::scene::ModifiersState) {
+        self.manager.set_modifiers(modifiers);
+    }
+
+    /// Dispatch input on a manually advanced clock, paired with [Self::refresh_at].
+    pub async fn update_at(&mut self, event: &WindowEvent, instant: Instant) -> Changes {
+        self.build.advance(&mut self.states.app, instant);
         let mut requested = vec![None; self.slots.len()];
         if let WindowEvent::WindowResize(resize) = event {
             if resize.size.iter().all(|&length| length >= 1.0) {
@@ -1178,7 +1202,6 @@ impl<State: Send + Sync + 'static> AvengerApp<State> {
         let dispatch = (self.manager)
             .dispatch_event(event, &mut self.states, &self.trees, instant)
             .await;
-        self.set_alarm();
         if !dispatch.inputs.is_empty() {
             let inputs = Inputs {
                 inputs: &dispatch.inputs,

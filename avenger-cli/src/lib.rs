@@ -23,6 +23,7 @@ mod docs;
 mod files;
 mod fmt;
 mod images;
+mod interact;
 pub mod lsp;
 mod project;
 mod quarto2_engine;
@@ -58,6 +59,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Play a scripted chart interaction offscreen, inspect its state and capture frames.
+    #[command(
+        override_usage = "avenger interact [OPTIONS] <TARGET> --script <SCRIPT> [-- <FFMPEG_OPTIONS>...]
+       avenger interact --cursor-license",
+        after_help = "Run `avenger interact --help` for script commands, pagination and examples.",
+        after_long_help = include_str!("interact/help.txt")
+    )]
+    Interact(interact::Options),
     /// Report the errors and warnings of files: of the given files and directories, or of the
     /// project of the current directory.
     Check {
@@ -367,6 +376,9 @@ pub fn main() -> ExitCode {
             }
         };
     }
+    if let Command::Interact(options) = cli.command {
+        return interact::run(options, cli.json);
+    }
     if let Command::Quarto2Engine = cli.command {
         return quarto2_engine_main();
     }
@@ -521,7 +533,11 @@ pub fn main() -> ExitCode {
             dry_run,
             force,
         }),
-        Command::Lsp | Command::View { .. } | Command::Dap { .. } | Command::Quarto2Engine => {
+        Command::Lsp
+        | Command::Interact(_)
+        | Command::View { .. }
+        | Command::Dap { .. }
+        | Command::Quarto2Engine => {
             unreachable!("these run above")
         }
     };
