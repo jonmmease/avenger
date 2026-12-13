@@ -855,6 +855,11 @@ impl Pass<'_> {
                 // Leave a scalar aggregate visible to DataFusion's decorrelator. Wrapping
                 // COUNT in first_value would change its empty-input value from zero to NULL.
                 let correlated = !plan.all_out_ref_exprs().is_empty();
+                let column = if correlated && matches!(kind, SubqueryKind::Membership) {
+                    column.alias("$candidate")
+                } else {
+                    column
+                };
                 let aggregate = match kind {
                     SubqueryKind::Scalar if correlated => scalar_aggregate(&plan),
                     _ => None,
@@ -948,7 +953,36 @@ impl Pass<'_> {
         probe: Option<Expr>,
         range: TextRange,
     ) -> Option<Expr> {
-        let (plan, skip, fetch, order) = split_limit(rows.plan?);
+        let plan = rows.plan?;
+        if probe.is_none() && !matches!(plan, LogicalPlan::Limit(_)) {
+            // Keep constant state per key. Check cardinality only after the
+            // join: duplicates on keys no outer row uses must not fail.
+            use datafusion::functions_aggregate::{count::count_all, first_last::first_value};
+            let plan = LogicalPlanBuilder::from(plan)
+                .aggregate(
+                    Vec::<Expr>::new(),
+                    vec![
+                        count_all().unalias().alias("$n"),
+                        first_value(value, vec![]).alias("$value"),
+                    ],
+                )
+                .and_then(|b| {
+                    b.project(vec![core::named_struct(vec![
+                        self.string_literal("n"),
+                        datafusion::logical_expr::col("$n"),
+                        self.string_literal("value"),
+                        datafusion::logical_expr::col("$value"),
+                    ])
+                    .alias("$single")])
+                })
+                .and_then(|b| b.build())
+                .map_err(|e| self.datafusion_error(range, e))
+                .ok()?;
+            return Some(library::subquery::single(Expr::ScalarSubquery(subquery(
+                plan,
+            ))));
+        }
+        let (plan, skip, fetch, order) = split_limit(plan);
         let values = Expr::AggregateFunction(AggregateFunction::new_udf(
             datafusion::functions_aggregate::array_agg::array_agg_udaf(),
             vec![value],
@@ -1735,7 +1769,8 @@ impl Pass<'_> {
                         .help("use |> WHERE to filter on membership, or use IN UNNEST with an array of values");
                     return None;
                 }
-                if !rows.plan.as_ref()?.all_out_ref_exprs().is_empty()
+                if (in_expr.not_kw().is_some() || matches!(rows.plan, Some(LogicalPlan::Limit(_))))
+                    && !rows.plan.as_ref()?.all_out_ref_exprs().is_empty()
                     && scope.clause != "Pipe IF condition expression"
                 {
                     self.check_correlation(rows.plan.as_ref()?, scope, range)?;

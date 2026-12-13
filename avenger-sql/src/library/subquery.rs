@@ -290,9 +290,16 @@ impl ScalarUDFImpl for ReadRows {
                 for j in bounds(i) {
                     if probe.is_null() || groups.values().is_null(j) {
                         result = None;
-                    } else if probe == ScalarValue::try_from_array(groups.values(), j)? {
-                        result = Some(true);
-                        break;
+                    } else {
+                        match sql_equal(&probe, &ScalarValue::try_from_array(groups.values(), j)?)?
+                        {
+                            Some(true) => {
+                                result = Some(true);
+                                break;
+                            }
+                            None => result = None,
+                            Some(false) => {}
+                        }
                     }
                 }
                 out.append_option(result);
@@ -314,4 +321,84 @@ impl ScalarUDFImpl for ReadRows {
         }
         super::columnar(take(groups.values(), &indices.finish(), None)?, &args.args)
     }
+}
+
+pub(crate) fn single(group: Expr) -> Expr {
+    SINGLE.call(vec![group])
+}
+
+pub(super) static SINGLE: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+    Arc::new(ScalarUDF::new_from_impl(Single {
+        signature: Signature::any(1, Volatility::Immutable),
+    }))
+});
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Single {
+    signature: Signature,
+}
+
+impl ScalarUDFImpl for Single {
+    fn name(&self) -> &str {
+        "$single_row"
+    }
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+    fn return_type(&self, types: &[DataType]) -> Result<DataType> {
+        match &types[0] {
+            DataType::Struct(fields) if fields.len() == 2 => Ok(fields[1].data_type().clone()),
+            _ => datafusion::common::plan_err!("expected the count and value of a scalar subquery"),
+        }
+    }
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        use datafusion::arrow::{
+            array::{Array, AsArray, UInt32Array},
+            compute::take,
+            datatypes::Int64Type,
+        };
+        let input = args.args[0].clone().into_array(args.number_rows)?;
+        let groups = input.as_struct();
+        let counts = groups.column(0).as_primitive::<Int64Type>();
+        let mut indices = UInt32Array::builder(groups.len());
+        for i in 0..groups.len() {
+            if groups.is_null(i) || counts.is_null(i) || counts.value(i) == 0 {
+                indices.append_null();
+            } else if counts.value(i) == 1 {
+                indices.append_value(i as u32);
+            } else {
+                return datafusion::common::exec_err!("Scalar subquery produced more than one row");
+            }
+        }
+        super::columnar(take(groups.column(1), &indices.finish(), None)?, &args.args)
+    }
+}
+
+/// ScalarValue's bitwise float comparison and null equality are not SQL equality.
+fn sql_equal(
+    left: &datafusion::common::ScalarValue,
+    right: &datafusion::common::ScalarValue,
+) -> Result<Option<bool>> {
+    use datafusion::common::ScalarValue;
+    if left.is_null() || right.is_null() {
+        return Ok(None);
+    }
+    Ok(match (left, right) {
+        (ScalarValue::Float64(a), ScalarValue::Float64(b)) => Some(a == b),
+        (ScalarValue::Struct(a), ScalarValue::Struct(b)) => {
+            let mut result = Some(true);
+            for (x, y) in a.columns().iter().zip(b.columns()) {
+                match sql_equal(
+                    &ScalarValue::try_from_array(x, 0)?,
+                    &ScalarValue::try_from_array(y, 0)?,
+                )? {
+                    Some(false) => return Ok(Some(false)),
+                    None => result = None,
+                    _ => {}
+                }
+            }
+            result
+        }
+        _ => Some(left == right),
+    })
 }
