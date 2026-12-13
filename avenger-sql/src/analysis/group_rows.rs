@@ -391,6 +391,17 @@ impl Pass<'_> {
         Some(BodyRows { frame, caller })
     }
 
+    /// join_keys resolves a group key locally, even when it passes through a function argument.
+    pub(super) fn is_group_key(&self, column: &Column) -> bool {
+        self.group_rows
+            .iter()
+            .any(|frame| is_key_column(column, &frame.keys_leaf))
+            || self
+                .caller_group_keys
+                .iter()
+                .any(|leaf| is_key_column(column, leaf))
+    }
+
     /// The result of `plan`, which plans the body of a function apart from the frames of the
     /// caller, with `rows`, the frame of the body's `GROUP ROWS`. The subqueries over it go to
     /// the frame of the caller's aggregate.
@@ -400,12 +411,16 @@ impl Pass<'_> {
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let saved = std::mem::take(&mut self.group_rows);
+        let depth = self.caller_group_keys.len();
+        self.caller_group_keys
+            .extend(saved.iter().map(|frame| frame.keys_leaf.clone()));
         let caller = rows.map(|rows| {
             self.group_rows.push(rows.frame);
             rows.caller
         });
         let result = plan(self);
         let frame = caller.and_then(|_| self.group_rows.pop());
+        self.caller_group_keys.truncate(depth);
         self.group_rows = saved;
         if let (Some(mut frame), Some(Some(caller))) = (frame, caller) {
             let target = &mut self.group_rows[caller];

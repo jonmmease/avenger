@@ -260,64 +260,75 @@ impl ScalarUDFImpl for ReadRows {
         }
     }
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        use datafusion::{
-            arrow::{
-                array::{Array, AsArray, BooleanArray, UInt32Array},
-                compute::take,
-                datatypes::Int64Type,
-            },
-            common::ScalarValue,
+        use datafusion::arrow::{
+            array::{Array, AsArray, BooleanArray, UInt32Array},
+            compute::take,
+            datatypes::Int64Type,
         };
         if args.number_rows == 0 {
             return Ok(ColumnarValue::Array(
                 datafusion::arrow::array::new_empty_array(args.return_field.data_type()),
             ));
         }
-        let arrays = ColumnarValue::values_to_arrays(&args.args)?;
-        let groups = arrays[0].as_list::<i32>();
-        let skip = arrays[1].as_primitive::<Int64Type>();
-        let fetch = arrays[2].as_primitive::<Int64Type>();
+        // Keep scalar arguments in a single row. In particular, avoid
+        // copying a constant IN UNNEST list for every value of a column.
+        let rows = if args
+            .args
+            .iter()
+            .all(|a| matches!(a, ColumnarValue::Scalar(_)))
+        {
+            1
+        } else {
+            args.number_rows
+        };
+        let row = |arg: usize, i: usize| match &args.args[arg] {
+            ColumnarValue::Scalar(_) => 0,
+            ColumnarValue::Array(_) => i,
+        };
+        let lists = args.args[0].to_array(1)?;
+        let groups = lists.as_list::<i32>();
+        let skip = args.args[1].to_array(1)?;
+        let fetch = args.args[2].to_array(1)?;
+        let skip = skip.as_primitive::<Int64Type>();
+        let fetch = fetch.as_primitive::<Int64Type>();
         let bounds = |i: usize| {
-            let end = groups.value_offsets()[i + 1] as usize;
-            let start = if groups.is_null(i) {
+            let group = row(0, i);
+            let end = groups.value_offsets()[group + 1] as usize;
+            let start = if groups.is_null(group) {
                 end
             } else {
-                groups.value_offsets()[i] as usize
+                groups.value_offsets()[group] as usize
             };
-            let start = start
-                .saturating_add(usize::try_from(skip.value(i)).unwrap_or(usize::MAX))
-                .min(end);
-            start
-                ..end.min(
-                    start.saturating_add(usize::try_from(fetch.value(i)).unwrap_or(usize::MAX)),
-                )
+            let skip = usize::try_from(skip.value(row(1, i))).unwrap_or(usize::MAX);
+            let fetch = usize::try_from(fetch.value(row(2, i))).unwrap_or(usize::MAX);
+            let start = start.saturating_add(skip).min(end);
+            start..start.saturating_add(fetch).min(end)
         };
-        if let Some(probes) = arrays.get(3) {
-            let mut out = BooleanArray::builder(groups.len());
-            for i in 0..groups.len() {
-                let probe = ScalarValue::try_from_array(probes, i)?;
-                let mut result = Some(false);
-                for j in bounds(i) {
-                    if probe.is_null() || groups.values().is_null(j) {
-                        result = None;
-                    } else {
-                        match sql_equal(&probe, &ScalarValue::try_from_array(groups.values(), j)?)?
-                        {
-                            Some(true) => {
-                                result = Some(true);
-                                break;
-                            }
-                            None => result = None,
-                            Some(false) => {}
-                        }
+        if let Some(probes) = args.args.get(3) {
+            let probes = probes.to_array(1)?;
+            let equal = sql_equal(probes.as_ref(), groups.values().as_ref())?;
+            let result = BooleanArray::from_iter((0..rows).map(|i| {
+                // A match wins over an unknown comparison. No rows, even
+                // with a null probe, gives false.
+                let mut found = Some(false);
+                let probe = row(3, i);
+                let candidates = bounds(i);
+                if probes.is_null(probe) {
+                    return candidates.is_empty().then_some(false);
+                }
+                for j in candidates {
+                    match equal(probe, j) {
+                        Some(true) => return Some(true),
+                        None => found = None,
+                        Some(false) => {}
                     }
                 }
-                out.append_option(result);
-            }
-            return super::columnar(Arc::new(out.finish()), &args.args);
+                found
+            }));
+            return super::columnar(Arc::new(result), &args.args);
         }
-        let mut indices = UInt32Array::builder(groups.len());
-        for i in 0..groups.len() {
+        let mut indices = UInt32Array::builder(rows);
+        for i in 0..rows {
             let rows = bounds(i);
             match rows.len() {
                 0 => indices.append_null(),
@@ -384,50 +395,84 @@ impl ScalarUDFImpl for Single {
     }
 }
 
-/// ScalarValue's bitwise float comparison and null equality are not SQL equality.
-fn sql_equal(
-    left: &datafusion::common::ScalarValue,
-    right: &datafusion::common::ScalarValue,
-) -> Result<Option<bool>> {
-    use datafusion::common::ScalarValue;
-    if left.is_null() || right.is_null() {
-        return Ok(None);
+type Equality<'a> = Box<dyn Fn(usize, usize) -> Option<bool> + 'a>;
+
+/// Prepare one comparison per batch. Comparing positions avoids allocating a
+/// scalar for each candidate in each row, especially for strings and structs.
+/// Arrow sort equality differs for nulls, NaNs, signed zero and intervals.
+fn sql_equal<'a>(
+    left: &'a dyn datafusion::arrow::array::Array,
+    right: &'a dyn datafusion::arrow::array::Array,
+) -> Result<Equality<'a>> {
+    use datafusion::arrow::{
+        array::{make_comparator, AsArray},
+        datatypes::{Float32Type, Float64Type, IntervalMonthDayNanoType, IntervalUnit},
+    };
+    use DataType::{Float32, Float64, Interval, List, Null, Struct};
+    let compare: Equality<'a> = match (left.data_type(), right.data_type()) {
+        (Null, _) | (_, Null) => return Ok(Box::new(|_, _| None)),
+        (Float32, Float32) => {
+            let a = left.as_primitive::<Float32Type>();
+            let b = right.as_primitive::<Float32Type>();
+            Box::new(move |i, j| Some(a.value(i) == b.value(j)))
+        }
+        (Float64, Float64) => {
+            let a = left.as_primitive::<Float64Type>();
+            let b = right.as_primitive::<Float64Type>();
+            Box::new(move |i, j| Some(a.value(i) == b.value(j)))
+        }
+        (Interval(IntervalUnit::MonthDayNano), Interval(IntervalUnit::MonthDayNano)) => {
+            use super::interval::comparison_nanos;
+            let a = left.as_primitive::<IntervalMonthDayNanoType>();
+            let b = right.as_primitive::<IntervalMonthDayNanoType>();
+            Box::new(move |i, j| Some(comparison_nanos(a.value(i)) == comparison_nanos(b.value(j))))
+        }
+        (List(_), List(_)) => {
+            let a = left.as_list::<i32>();
+            let b = right.as_list::<i32>();
+            let equal = sql_equal(a.values().as_ref(), b.values().as_ref())?;
+            Box::new(move |i, j| {
+                if a.value_length(i) != b.value_length(j) {
+                    return Some(false);
+                }
+                let start = a.value_offsets()[i] as usize;
+                let other = b.value_offsets()[j] as usize;
+                all_equal((0..a.value_length(i) as usize).map(|k| equal(start + k, other + k)))
+            })
+        }
+        (Struct(a), Struct(b)) if a.len() == b.len() => {
+            let fields = left
+                .as_struct()
+                .columns()
+                .iter()
+                .zip(right.as_struct().columns())
+                .map(|(a, b)| sql_equal(a.as_ref(), b.as_ref()))
+                .collect::<Result<Vec<_>>>()?;
+            Box::new(move |i, j| all_equal(fields.iter().map(|field| field(i, j))))
+        }
+        _ => {
+            let cmp = make_comparator(left, right, Default::default())?;
+            Box::new(move |i, j| Some(cmp(i, j).is_eq()))
+        }
+    };
+    Ok(Box::new(move |i, j| {
+        if left.is_null(i) || right.is_null(j) {
+            None
+        } else {
+            compare(i, j)
+        }
+    }))
+}
+
+/// One unequal field decides a compound comparison even if another is null.
+fn all_equal(fields: impl Iterator<Item = Option<bool>>) -> Option<bool> {
+    let mut same = Some(true);
+    for field in fields {
+        match field {
+            Some(false) => return Some(false),
+            None => same = None,
+            Some(true) => {}
+        }
     }
-    Ok(match (left, right) {
-        (ScalarValue::Float32(a), ScalarValue::Float32(b)) => Some(a == b),
-        (ScalarValue::Float64(a), ScalarValue::Float64(b)) => Some(a == b),
-        (ScalarValue::List(a), ScalarValue::List(b)) => {
-            let (a, b) = (a.value(0), b.value(0));
-            if a.len() != b.len() {
-                return Ok(Some(false));
-            }
-            let mut result = Some(true);
-            for i in 0..a.len() {
-                match sql_equal(
-                    &ScalarValue::try_from_array(&a, i)?,
-                    &ScalarValue::try_from_array(&b, i)?,
-                )? {
-                    Some(false) => return Ok(Some(false)),
-                    None => result = None,
-                    Some(true) => {}
-                }
-            }
-            result
-        }
-        (ScalarValue::Struct(a), ScalarValue::Struct(b)) => {
-            let mut result = Some(true);
-            for (x, y) in a.columns().iter().zip(b.columns()) {
-                match sql_equal(
-                    &ScalarValue::try_from_array(x, 0)?,
-                    &ScalarValue::try_from_array(y, 0)?,
-                )? {
-                    Some(false) => return Ok(Some(false)),
-                    None => result = None,
-                    _ => {}
-                }
-            }
-            result
-        }
-        _ => Some(left == right),
-    })
+    same
 }
