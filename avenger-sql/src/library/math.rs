@@ -1,9 +1,11 @@
 //! The math functions.
 
+use std::sync::{Arc, LazyLock};
+
 use datafusion::{
     common::ScalarValue,
     functions::expr_fn as f,
-    logical_expr::{lit, Expr, Operator},
+    logical_expr::{create_udf, lit, ColumnarValue, Expr, Operator, ScalarUDF, Volatility},
 };
 
 use super::{error::guard, lit_f64, null_if_any_null, null_when, Call, Function, Ty};
@@ -42,24 +44,24 @@ pub(super) fn functions() -> Vec<Function> {
             .form("(y: FLOAT64, x: FLOAT64) -> FLOAT64", |call| Ok(f::atan2(call.arg(0), call.arg(1))))
             .safe()
             .example("ATAN2(0, 1)", "0.0"),
-        trig("SIN", "Returns the sine of a number.", f::sin),
-        trig("COS", "Returns the cosine of a number.", f::cos),
-        trig("TAN", "Returns the tangent of a number.", f::tan),
-        trig("ASIN", "Returns the inverse sine of a number.", f::asin),
-        trig("ACOS", "Returns the inverse cosine of a number.", f::acos),
-        trig("ATAN", "Returns the inverse tangent of a number.", f::atan),
-        trig("SEC", "Returns the secant of a number.", f::cos),
-        trig("CSC", "Returns the cosecant of a number.", f::sin),
-        trig("COT", "Returns the cotangent of a number.", f::tan),
-        trig("SINH", "Returns the hyperbolic sine of a number.", f::sinh),
-        trig("COSH", "Returns the hyperbolic cosine of a number.", f::cosh),
-        trig("TANH", "Returns the hyperbolic tangent of a number.", f::tanh),
-        trig("ASINH", "Returns the inverse hyperbolic sine of a number.", f::asinh),
-        trig("ACOSH", "Returns the inverse hyperbolic cosine of a number.", f::acosh),
-        trig("ATANH", "Returns the inverse hyperbolic tangent of a number.", f::atanh),
-        trig("SECH", "Returns the hyperbolic secant of a number.", f::cosh),
-        trig("CSCH", "Returns the hyperbolic cosecant of a number.", f::sinh),
-        trig("COTH", "Returns the hyperbolic cotangent of a number.", f::tanh),
+        trig("SIN", "Returns the sine of a number."),
+        trig("COS", "Returns the cosine of a number."),
+        trig("TAN", "Returns the tangent of a number."),
+        trig("ASIN", "Returns the inverse sine of a number."),
+        trig("ACOS", "Returns the inverse cosine of a number."),
+        trig("ATAN", "Returns the inverse tangent of a number."),
+        trig("SEC", "Returns the secant of a number."),
+        trig("CSC", "Returns the cosecant of a number."),
+        trig("COT", "Returns the cotangent of a number."),
+        trig("SINH", "Returns the hyperbolic sine of a number."),
+        trig("COSH", "Returns the hyperbolic cosine of a number."),
+        trig("TANH", "Returns the hyperbolic tangent of a number."),
+        trig("ASINH", "Returns the inverse hyperbolic sine of a number."),
+        trig("ACOSH", "Returns the inverse hyperbolic cosine of a number."),
+        trig("ATANH", "Returns the inverse hyperbolic tangent of a number."),
+        trig("SECH", "Returns the hyperbolic secant of a number."),
+        trig("CSCH", "Returns the hyperbolic cosecant of a number."),
+        trig("COTH", "Returns the hyperbolic cotangent of a number."),
         Function::scalar("ABS", "Returns the absolute value of a number.")
             .param("x", "The number.")
             .form(&format!("(x: T) -> T where T: {NUMBERS}"), |call| {
@@ -400,37 +402,83 @@ fn divide(call: &Call, x: Expr, op: Operator, y: Expr) -> Expr {
     datafusion::logical_expr::binary_expr(x, op, y)
 }
 
-/// Inverse functions have a domain check only for finite inputs. Reciprocal
-/// functions use the raw denominator so SECH and CSCH can return zero even
-/// when the corresponding direct function would overflow.
-fn trig(name: &'static str, summary: &str, kernel: fn(Expr) -> Expr) -> Function {
+/// The domain check and the result must read the same argument, even
+/// for RAND(). Only the final result matters: the denominator of SECH
+/// and CSCH may overflow and still yield a valid zero.
+pub(super) static TRIG: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+    use datafusion::arrow::{
+        array::{AsArray, Float64Array},
+        datatypes::{DataType, Float64Type},
+    };
+    use datafusion::common::exec_err;
+    Arc::new(create_udf(
+        "$trig",
+        vec![DataType::Float64, DataType::Utf8, DataType::Boolean],
+        DataType::Float64,
+        Volatility::Immutable,
+        Arc::new(|args| {
+            let [input, ColumnarValue::Scalar(name), ColumnarValue::Scalar(ScalarValue::Boolean(Some(safe)))] =
+                args
+            else {
+                return exec_err!("Expected a trig function and a SAFE flag");
+            };
+            let Some(Some(name)) = name.try_as_str() else {
+                return exec_err!("Expected a trig function name");
+            };
+            let kernel: fn(f64) -> f64 = match name {
+                "ASIN" => f64::asin,
+                "ACOS" => f64::acos,
+                "ACOSH" => f64::acosh,
+                "ATANH" => f64::atanh,
+                "SINH" => f64::sinh,
+                "COSH" => f64::cosh,
+                "SEC" => |x| x.cos().recip(),
+                "CSC" => |x| x.sin().recip(),
+                "COT" => |x| x.tan().recip(),
+                "SECH" => |x| x.cosh().recip(),
+                "CSCH" => |x| x.sinh().recip(),
+                "COTH" => |x| x.tanh().recip(),
+                _ => return exec_err!("Unknown guarded trig function {name}"),
+            };
+            let input = match input {
+                ColumnarValue::Array(a) => a.clone(),
+                ColumnarValue::Scalar(s) => s.to_array()?,
+            };
+            let mut output = Float64Array::builder(input.len());
+            for x in input.as_primitive::<Float64Type>() {
+                let Some(x) = x else {
+                    output.append_null();
+                    continue;
+                };
+                let y = kernel(x);
+                if x.is_finite() && !y.is_finite() {
+                    if !safe {
+                        return exec_err!("{name} argument out of range: {x}");
+                    }
+                    output.append_null();
+                } else {
+                    output.append_value(y);
+                }
+            }
+            super::columnar(Arc::new(output.finish()), args)
+        }),
+    ))
+});
+
+fn trig(name: &'static str, summary: &str) -> Function {
     let function = Function::scalar(name, summary)
         .param("x", "The argument. Circular angles are in radians.")
         .form("(x: FLOAT64) -> FLOAT64", move |call| {
             let x = call.arg(0);
-            let abs = f::abs(x.clone());
-            let finite = abs.clone().lt(lit_f64(f64::INFINITY));
-            let raw = kernel(x.clone());
-            let value = match name {
-                "SEC" | "CSC" | "COT" | "SECH" | "CSCH" | "COTH" => lit_f64(1.) / raw,
-                _ => raw,
-            };
-            let invalid = match name {
-                "ASIN" | "ACOS" => abs.gt(lit_f64(1.)),
-                "ACOSH" => x.clone().lt(lit_f64(1.)),
-                "ATANH" => abs.gt_eq(lit_f64(1.)),
-                "COSH" | "SINH" | "CSC" | "SEC" | "COT" | "COTH" | "CSCH" | "SECH" => {
-                    f::abs(value.clone()).eq(lit_f64(f64::INFINITY))
-                }
-                _ => return Ok(value),
-            };
-            Ok(guard(
-                call,
-                finite.and(invalid),
-                value,
-                &format!("{name} argument out of range: {{}}"),
-                vec![x],
-            ))
+            Ok(match name {
+                "SIN" => f::sin(x),
+                "COS" => f::cos(x),
+                "TAN" => f::tan(x),
+                "ATAN" => f::atan(x),
+                "TANH" => f::tanh(x),
+                "ASINH" => f::asinh(x),
+                _ => TRIG.call(vec![x, super::lit_str(name), lit(call.safe)]),
+            })
         })
         .safe();
     match name {

@@ -1008,6 +1008,9 @@ async fn trig_domains_and_ieee_limits() {
     }
     for op in [
         "SAFE.ASIN(CAST('+inf' AS FLOAT64))",
+        "ASIN(CAST('+inf' AS FLOAT64))",
+        "ACOSH(CAST('-inf' AS FLOAT64))",
+        "COT(CAST('NaN' AS FLOAT64))",
         "SIN(CAST('-inf' AS FLOAT64))",
         "ATANH(CAST('NaN' AS FLOAT64))",
     ] {
@@ -1044,4 +1047,15 @@ async fn uuids_are_v4_and_fresh_until_materialized() {
     assert_eq!(seen.len(), 12);
     let text=pass::table_text("CREATE TABLE ids AS (FROM t |> SELECT x, GENERATE_UUID() AS id); FROM ids AS a JOIN ids AS b ON a.id=b.id |> AGGREGATE COUNT(*) AS n").await;
     assert!(text.contains("| 3 |"), "{text}");
+}
+
+#[tokio::test]
+async fn guarded_trig_uses_one_draw_for_both_the_check_and_the_value() {
+    // Each input is either valid or out of range. A guard evaluated on a
+    // different draw would let NaN through on about a quarter of the rows.
+    let sql = "FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+        |> SELECT SAFE.ASIN(RAND() * 2) AS angle
+        |> WHERE IS_NAN(angle)";
+    let rows = pass::run(sql).await.unwrap();
+    assert!(rows.iter().all(|batch| batch.num_rows() == 0));
 }
