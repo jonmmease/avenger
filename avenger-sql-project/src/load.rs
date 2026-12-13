@@ -23,6 +23,9 @@ use avenger_sql::analysis::Overrides;
 use crate::project::{ProjectError, ProjectFiles};
 use crate::query::ChartQuery;
 
+#[cfg(test)]
+mod writer_tests;
+
 /// Session option for hosts that inspect script variables between chart updates.
 #[derive(Debug)]
 pub struct InspectVariables;
@@ -331,9 +334,8 @@ impl LoadedProject {
         part: Part,
         overrides: &Overrides,
     ) -> Result<ChartQuery, ChartError> {
-        self.part_query(path, text, part, overrides)
-            .await
-            .map_err(ChartError::Run)
+        let mut queries = self.run_parts(path, text, &[part], overrides).await?;
+        Ok(queries.pop().expect("one part"))
     }
     /// The ranges of the text of the part `part` of the chart script at `path`, whose text is
     /// `text`, in order: of each statement whose errors belong to the part, with the `;` after
@@ -376,37 +378,61 @@ impl LoadedProject {
         Ok(lifted.expect("a script without errors lifts"))
     }
 
-    /// The query of the part `part` of the chart script at `path`, as
-    /// [`LoadedProject::run_part`] plans it.
-    async fn part_query(
+    /// Plan queries of one script or document with one evaluation of shared producers.
+    /// Results follow the requested order, independent of the order of evaluation.
+    pub async fn run_parts(
         &self,
         path: &str,
         text: &str,
-        part: Part,
+        parts: &[Part],
         overrides: &Overrides,
-    ) -> Result<ChartQuery, DataFusionError> {
-        let chart = self.analyzed_chart(path, text).await?;
+    ) -> Result<Vec<ChartQuery>, ChartError> {
+        let chart = self
+            .analyzed_chart(path, text)
+            .await
+            .map_err(ChartError::Run)?;
+        self.plan_parts(path, text, parts, overrides, &chart)
+            .await
+            .map_err(ChartError::Run)
+    }
+
+    async fn plan_parts(
+        &self,
+        path: &str,
+        text: &str,
+        parts: &[Part],
+        overrides: &Overrides,
+        chart: &AnalyzedChart,
+    ) -> Result<Vec<ChartQuery>, DataFusionError> {
         let analysis = &chart.script.analysis;
-        let Some(statement) = part.statement.or_else(|| chart.script.last_query()) else {
-            script_errors(text, chart.script.diagnostics())?;
-            return datafusion::common::plan_err!("The script has no query");
-        };
-        script_errors(text, chart.script.errors(statement, part.cell))?;
-        // In a document, unrelated cells can have independent data dependencies.
+        let mut wanted = BTreeSet::new();
         let inspect = self
             .ctx
             .state_ref()
             .read()
             .config()
             .get_extension::<InspectVariables>()
-            .map(|_| {
+            .is_some();
+        let mut ranges = Vec::with_capacity(parts.len());
+        for part in parts {
+            let Some(statement) = part.statement.or_else(|| chart.script.last_query()) else {
+                script_errors(text, chart.script.diagnostics())?;
+                return datafusion::common::plan_err!("The script has no query");
+            };
+            script_errors(text, chart.script.errors(statement, part.cell))?;
+            // In a document, inspection exposes variables of the query's own cell.
+            let scope = inspect.then(|| {
                 part.cell
                     .unwrap_or_else(|| TextRange::up_to(statement.start()))
             });
-        let wanted = analysis.part_file_tables_with_inspection(statement, inspect);
-        let tables = self.chart_tables(path, text, &chart, &wanted).await?;
-        let query = analysis
-            .planned_statement_with_inspection(statement, inspect, &tables, &self.ctx, overrides)
+            wanted.extend(analysis.part_file_tables_with_inspection(statement, scope));
+            ranges.push((statement, scope));
+        }
+        let tables = self
+            .chart_tables(path, text, chart, &wanted.into_iter().collect::<Vec<_>>())
+            .await?;
+        let queries = analysis
+            .planned_statements(&ranges, &tables, &self.ctx, overrides)
             .await?;
 
         {
@@ -424,7 +450,9 @@ impl LoadedProject {
                             .iter()
                             .any(|r| r.files == *files)
                             || table.as_ref().is_ok_and(|provider| {
-                                avenger_sql::data::ModuleTables::reads(&query, provider)
+                                queries.iter().any(|query| {
+                                    avenger_sql::data::ModuleTables::reads(query, provider)
+                                })
                             }))
                     {
                         reads.push(files.clone());
@@ -432,7 +460,11 @@ impl LoadedProject {
                 }
             }
         }
-        ChartQuery::new(query, &self.ctx, &self.store, &self.events).await
+        let mut results = Vec::with_capacity(queries.len());
+        for query in queries {
+            results.push(ChartQuery::new(query, &self.ctx, &self.store, &self.events).await?);
+        }
+        Ok(results)
     }
 
     /// The variables of the chart script at `path`, whose text is `text`, and their values as its

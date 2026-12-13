@@ -42,6 +42,8 @@ regex-syntax = "0.8"
 url = "2.5"
 
 [features]
+# Temporary test access to first-draw binding until live publication is ready.
+selection-set-tests = []
 # The formats and compressions of the files of data scripts beyond CSV, JSON and Arrow IPC, which
 # DataFusion reads with its features of the same names. A data script that reads a format or a
 # compression whose feature a build lacks has an error that names the feature.

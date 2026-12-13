@@ -40,6 +40,6 @@ arrow = { workspace = true }
 async-trait = { workspace = true }
 avenger-chart = { path = "../avenger-chart" }
 # The tests of compressed data files read them.
-avenger-sql = { path = "../avenger-sql", features = ["compression"] }
+avenger-sql = { path = "../avenger-sql", features = ["compression","selection-set-tests"] }
 tempfile = "3.14"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

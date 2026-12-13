@@ -234,26 +234,16 @@ impl ChartQuery {
         }
     }
 
-    /// The query with the clauses of `clauses`, by the names of their selections, as the states of
-    /// the selections that the script declares, each with its declared resolution, as a reader's
-    /// brushes wrote them. A selection that `clauses` does not name stays empty, and a name that
-    /// the script does not declare is left out.
+    /// Apply a native snapshot for the named selections. Unnamed selections
+    /// retain their state. SQL-owned contributions are refreshed separately.
     pub async fn with_clauses<'c>(
         mut self,
         clauses: impl IntoIterator<Item = (&'c String, &'c Vec<avenger_selection::Clause>)>,
     ) -> Result<Self> {
         let mut changed = std::collections::BTreeSet::new();
         for (name, clauses) in clauses {
-            if let Some(state) = self.query.selections.get_mut(name) {
-                if !state
-                    .clauses
-                    .iter()
-                    .map(|c| c.fingerprint())
-                    .eq(clauses.iter().map(|c| c.fingerprint()))
-                {
-                    changed.insert(name.clone());
-                    state.clauses = clauses.clone();
-                }
+            if self.query.accept_native_clauses(name, clauses) {
+                changed.insert(name.clone());
             }
         }
         if !changed.is_empty()
@@ -375,6 +365,12 @@ impl ChartQuery {
         };
         use datafusion::common::{plan_err, ParamValues};
         use datafusion::logical_expr::LogicalPlan;
+        if queries
+            .iter()
+            .any(|query| query.query.has_selection_writers())
+        {
+            return plan_err!("A live graph cannot run selection SET yet");
+        }
         let Some(first) = queries.first() else {
             return plan_err!("a chart graph needs a query");
         };

@@ -41,8 +41,12 @@ mod selection;
 mod selection_checks;
 mod selection_set;
 pub use selection_set::{ClauseCondition, ClausePlan, ClauseTest};
+#[cfg(feature = "selection-set-tests")]
+pub(crate) const WRITER_UNAVAILABLE: &str = selection_set::UNAVAILABLE;
+mod initial;
 mod set;
 mod transforms;
+mod writer;
 
 use std::sync::Arc;
 
@@ -208,6 +212,9 @@ pub struct Analysis {
     /// components read, which the model leaves out, each at the range of the read, or of a call
     /// of its instance.
     instance_reads: Vec<(TextRange, TextRange)>,
+    /// Expanded statement positions in declaration order for each SQL-written selection.
+    writer_positions: std::collections::BTreeMap<String, Vec<usize>>,
+    pub(crate) static_writers: bool,
 }
 
 /// A use of a name that the parts of a script share: the name, what the use does with it, and
@@ -487,7 +494,8 @@ impl Analysis {
         let Some(last) = self.last_query() else {
             return plan_err!("The script has no query");
         };
-        self.planned_at(last, tables, ctx, overrides, None).await
+        self.planned_statement(self.statements[last].range, tables, ctx, overrides)
+            .await
     }
 
     /// The query at `statement`, the range of a statement of the script, ready to run: a part
@@ -526,37 +534,46 @@ impl Analysis {
         ctx: &datafusion::prelude::SessionContext,
         overrides: &Overrides,
     ) -> datafusion::common::Result<PlannedQuery> {
-        let Some(at) = self.query_at(statement) else {
-            return datafusion::common::plan_err!(
-                "The statement is no query of the script, or it has an error"
-            );
-        };
-        self.planned_at(at, tables, ctx, overrides, inspect).await
+        let mut queries = self
+            .planned_statements(&[(statement, inspect)], tables, ctx, overrides)
+            .await?;
+        Ok(queries.pop().expect("one statement"))
     }
 
-    /// The query at the index `at` of the statements, as [`Analysis::planned_statement`] plans
-    /// it.
-    async fn planned_at(
+    /// Plan outputs of one document together. Only producers are shared. Each
+    /// output still reads the assignments preceding its own statement.
+    pub async fn planned_statements(
         &self,
-        at: usize,
+        ranges: &[(TextRange, Option<TextRange>)],
         tables: &crate::data::ScriptTables,
         ctx: &datafusion::prelude::SessionContext,
         overrides: &Overrides,
-        inspect: Option<TextRange>,
-    ) -> datafusion::common::Result<PlannedQuery> {
-        let part = self.query_part(at, inspect);
-        let scheduled = self.scheduled(&part.statements);
-        let mut needed = part.statements.clone();
-        for (plans, before) in &scheduled {
-            needed.extend(before);
-            needed.extend(plans.clone());
+    ) -> datafusion::common::Result<Vec<PlannedQuery>> {
+        let mut needed = std::collections::BTreeSet::new();
+        let mut outputs = Vec::with_capacity(ranges.len());
+        for &(range, inspect) in ranges {
+            let Some(at) = self.query_at(range) else {
+                return datafusion::common::plan_err!(
+                    "The statement is no query of the script, or it has an error"
+                );
+            };
+            let part = self.query_part(at, inspect);
+            let scheduled = self.scheduled(&part.statements);
+            needed.extend(&part.statements);
+            for (plans, before) in &scheduled {
+                needed.extend(before);
+                needed.extend(plans.clone());
+            }
+            outputs.push((at, part, scheduled));
         }
-        let indices: Vec<_> = needed
+        let indices: Vec<usize> = needed
             .into_iter()
             .filter(|&i| {
                 matches!(
                     self.statements[i].plan,
-                    StatementPlan::Variable { .. } | StatementPlan::Table { .. }
+                    StatementPlan::Variable { .. }
+                        | StatementPlan::Table { .. }
+                        | StatementPlan::Clause(_)
                 )
             })
             .collect();
@@ -568,86 +585,113 @@ impl Analysis {
                 overrides,
             )
             .await?;
-        let schedules = Self::schedules(&scheduled, &indices, &bound);
-        let (variables, held) = Bound::split(
-            indices
-                .into_iter()
-                .zip(bound)
-                .filter(|(i, _)| *i < at && part.statements.contains(i))
-                .map(|(_, v)| v)
-                .collect(),
-        );
-        let StatementPlan::Query(plan) = &self.statements[at].plan else {
-            unreachable!("a query");
-        };
-        let plan = with_tables(plan, tables)?;
-        // Each selection starts empty, with its resolution.
-        let selections = (self.selections.iter())
-            .map(|selection| {
-                let state =
-                    avenger_selection::SelectionState::new(selection.resolution, Vec::new());
-                (selection.name.clone(), state)
-            })
-            .collect();
-        let fields = (self.selections.iter())
-            .map(|selection| (selection.name.clone(), selection.fields.clone()))
-            .collect();
-        // The selections that the statements of the part name.
-        let named_selections = (part.statements.iter())
-            .map(|index| self.statements[*index].range)
-            .flat_map(|range| {
-                (self.model.names.iter()).filter(move |name| range.contains_range(name.range))
-            })
-            .filter_map(|name| match &name.definition {
-                Definition::Selection { name, .. } => Some(name.clone()),
-                _ => None,
-            })
-            .collect();
-        // What the statements of the part write and read of the names that the parts share.
-        let uses = |kind: SharedUseKind| -> std::collections::BTreeSet<String> {
-            (self.shared.iter())
-                .filter(|shared| shared.kind == kind)
-                .filter(|shared| {
-                    (part.statements.iter())
-                        .any(|index| self.statements[*index].range.contains_range(shared.range))
+        outputs
+            .into_iter()
+            .map(|(at, part, scheduled)| {
+                let schedules = Self::schedules(&scheduled, &indices, &bound);
+                let mut writers = Vec::new();
+                let mut variables = Vec::new();
+                let mut held = Vec::new();
+                let mut cutoff = None;
+                for (&index, value) in indices.iter().zip(&bound) {
+                    if !part.statements.contains(&index) {
+                        continue;
+                    }
+                    if index > at {
+                        cutoff.get_or_insert((variables.len(), held.len()));
+                    }
+                    match value {
+                        Bound::Writer(writer) => writers.push(writer::PlannedWriter {
+                            variables_before: variables.len(),
+                            tables_before: held.len(),
+                            ..writer.clone()
+                        }),
+                        Bound::Variable(variable) => variables.push(variable.clone()),
+                        Bound::Table(table) => held.push(PlannedTable {
+                            before: variables.len(),
+                            ..table.clone()
+                        }),
+                    }
+                }
+                let later = cutoff
+                    .map(|(v, t)| (variables.split_off(v), held.split_off(t)))
+                    .unwrap_or_default();
+                let StatementPlan::Query(plan) = &self.statements[at].plan else {
+                    unreachable!("a query");
+                };
+                let plan = with_tables(plan, tables)?;
+                let mut selections = writer::empty_states(&self.selections);
+                for writer in &writers {
+                    if let Some(state) = selections.get_mut(&writer.plan.selection) {
+                        state.write(writer.output.clone());
+                    }
+                }
+                let fields = (self.selections.iter())
+                    .map(|selection| (selection.name.clone(), selection.fields.clone()))
+                    .collect();
+                // The selections that the statements of the part name.
+                let named_selections = (part.statements.iter())
+                    .map(|index| self.statements[*index].range)
+                    .flat_map(|range| {
+                        (self.model.names.iter())
+                            .filter(move |name| range.contains_range(name.range))
+                    })
+                    .filter_map(|name| match &name.definition {
+                        Definition::Selection { name, .. } => Some(name.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                // What the statements of the part write and read of the names that the parts share.
+                let uses = |kind: SharedUseKind| -> std::collections::BTreeSet<String> {
+                    (self.shared.iter())
+                        .filter(|shared| shared.kind == kind)
+                        .filter(|shared| {
+                            (part.statements.iter()).any(|index| {
+                                self.statements[*index].range.contains_range(shared.range)
+                            })
+                        })
+                        .map(|shared| shared.name.clone())
+                        .collect()
+                };
+                Ok(PlannedQuery {
+                    params: param_values(&last_values(&variables)),
+                    selections,
+                    named_selections,
+                    written_selections: uses(SharedUseKind::WritesSelection),
+                    read_selections: uses(SharedUseKind::ReadsSelection),
+                    set_variables: uses(SharedUseKind::SetsVariable),
+                    fields,
+                    variable_reads: part
+                        .statements
+                        .iter()
+                        .filter(|&&i| {
+                            i == at
+                                || matches!(
+                                    self.statements[i].plan,
+                                    StatementPlan::Clause(_)
+                                        | StatementPlan::Table {
+                                            every: Every::OnChange,
+                                            ..
+                                        }
+                                )
+                        })
+                        .flat_map(|&i| {
+                            self.statements[i]
+                                .plan
+                                .plans()
+                                .flat_map(move |p| variable_reads(&self.statements[..i], p))
+                        })
+                        .collect(),
+                    plan,
+                    variables,
+                    tables: held,
+                    writers,
+                    later,
+                    schedules,
+                    widget_variables: self.widget_variables.clone(),
                 })
-                .map(|shared| shared.name.clone())
-                .collect()
-        };
-        Ok(PlannedQuery {
-            params: param_values(&last_values(&variables)),
-            selections,
-            named_selections,
-            written_selections: uses(SharedUseKind::WritesSelection),
-            read_selections: uses(SharedUseKind::ReadsSelection),
-            set_variables: uses(SharedUseKind::SetsVariable),
-            fields,
-            variable_reads: part
-                .statements
-                .iter()
-                .filter(|&&i| {
-                    i == at
-                        || matches!(
-                            self.statements[i].plan,
-                            StatementPlan::Table {
-                                every: Every::OnChange,
-                                ..
-                            }
-                        )
-                })
-                .flat_map(|&i| {
-                    self.statements[i]
-                        .plan
-                        .plans()
-                        .flat_map(move |p| variable_reads(&self.statements[..i], p))
-                })
-                .collect(),
-            plan,
-            variables,
-            tables: held,
-            schedules,
-            widget_variables: self.widget_variables.clone(),
-        })
+            })
+            .collect()
     }
 
     /// The statements of the script with a schedule, its `SET`s and its temporary tables, by
@@ -737,7 +781,7 @@ impl Analysis {
                 .filter(|(index, _)| wanted(**index))
                 .filter_map(|(_, bound)| match bound {
                     Bound::Variable(variable) => Some(variable.clone()),
-                    Bound::Table(_) => None,
+                    Bound::Table(_) | Bound::Writer(_) => None,
                 })
                 .collect()
         };
@@ -826,6 +870,20 @@ impl Analysis {
         }
         while let Some(index) = queue.pop() {
             let statement = &self.statements[index];
+            // Unlike scalar names a selection can be written after its reader.
+            // Follow each writer from its own position in the document.
+            if !self.writer_positions.is_empty() {
+                for read in self.shared.iter().filter(|usage| {
+                    usage.kind == SharedUseKind::ReadsSelection
+                        && statement.range.contains_range(usage.range)
+                }) {
+                    for &pos in self.writer_positions.get(&read.name).into_iter().flatten() {
+                        if part.statements.insert(pos) {
+                            queue.push(pos);
+                        }
+                    }
+                }
+            }
             for plan in statement.plan.plans() {
                 for (name, tick) in held::scheduled_reads(plan) {
                     if tick != Tick::Now {
@@ -1001,19 +1059,15 @@ impl Analysis {
         overrides: &Overrides,
     ) -> datafusion::common::Result<Vec<Bound>> {
         use datafusion::scalar::ScalarValue;
-        // Until the binding pass publishes writers, never run a query against a
-        // silently empty selection. A writer can follow its reader in the script.
-        if self
-            .statements
-            .iter()
-            .any(|s| matches!(s.plan, StatementPlan::Clause(_)))
-        {
+        // The internal first-draw path stays opt-in until live graphs support writers.
+        if !self.static_writers && !self.writer_positions.is_empty() {
             return datafusion::common::plan_err!("{}", selection_set::UNAVAILABLE);
         }
         let mut values: std::collections::HashMap<String, ScalarValue> = Default::default();
         let mut variables = Vec::new();
         // The tables of the statements so far, as the plans after them read their rows.
         let mut held: Vec<PlannedTable> = Vec::new();
+        let initial_selections = writer::empty_states(&self.selections);
         // The values of the statement at hand, which the plans after the statement read: the
         // values of one `SET` of several variables all read the values before the statement.
         let mut assigned: Vec<(String, ScalarValue)> = Vec::new();
@@ -1036,7 +1090,12 @@ impl Analysis {
                         ..
                     } => {
                         let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
-                        holds(enabled, &values, ctx).await?
+                        holds(
+                            writer::bind_reads(enabled, &initial_selections)?,
+                            &values,
+                            ctx,
+                        )
+                        .await?
                     }
                     StatementPlan::Table {
                         name,
@@ -1063,10 +1122,27 @@ impl Analysis {
                             rows: Vec::new(),
                         });
                         let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
-                        holds(enabled, &values, ctx).await?
+                        holds(
+                            writer::bind_reads(enabled, &initial_selections)?,
+                            &values,
+                            ctx,
+                        )
+                        .await?
                     }
                     _ => true,
                 };
+            }
+            if let StatementPlan::Clause(plan) = &statement.plan {
+                let writer = writer::PlannedWriter::bind(
+                    plan,
+                    tables,
+                    &held,
+                    &values,
+                    ctx,
+                    &initial_selections,
+                )
+                .await?;
+                variables.push(Bound::Writer(writer));
             }
             if let StatementPlan::Variable {
                 name,
@@ -1092,7 +1168,7 @@ impl Analysis {
                         _ => None,
                     })
                     .filter(|_| waits);
-                let held_plan = with_rows(&plan, &held)?;
+                let held_plan = writer::bind_reads(with_rows(&plan, &held)?, &initial_selections)?;
                 // The value without `overrides`, when they could change it.
                 let unchanged = match overrides.is_empty() {
                     true => None,
@@ -1118,6 +1194,7 @@ impl Analysis {
                 }
                 initial_last.insert(name.clone(), unchanged);
                 variables.push(Bound::Variable(PlannedVariable {
+                    statement: statement.index,
                     overridden: overrides.contains_key(name),
                     name: name.clone(),
                     id: id.clone(),
@@ -1143,28 +1220,7 @@ impl Analysis {
                 let batches = match on && every.runs_first(*immediate) {
                     true => {
                         let bound = with_rows(&plan, &held)?;
-                        let bound = if selection::reads(&bound).is_empty() {
-                            bound
-                        } else {
-                            let initial: Vec<_> = self
-                                .selections
-                                .iter()
-                                .map(|s| {
-                                    (
-                                        selection::placeholder(&s.name),
-                                        avenger_selection::SelectionState::new(
-                                            s.resolution,
-                                            Vec::new(),
-                                        ),
-                                    )
-                                })
-                                .collect();
-                            let states: Vec<_> = initial
-                                .iter()
-                                .map(|(id, state)| (id.as_str(), state))
-                                .collect();
-                            avenger_selection_datafusion::bind_selections(bound, &states)?
-                        };
+                        let bound = writer::bind_reads(bound, &initial_selections)?;
                         let bound = bound.with_param_values(param_values(&values))?;
                         initial_rows(ctx, bound).await?
                     }
@@ -1223,6 +1279,10 @@ impl Analysis {
 /// [`selection_placeholder`] names, and then `params` as the plan's parameters.
 #[derive(Clone, Debug)]
 pub struct PlannedQuery {
+    writers: Vec<writer::PlannedWriter>,
+    // Producers used only by a writer after this output. They participate in
+    // snapshot refresh but never replace this query's scalar or table versions.
+    later: (Vec<PlannedVariable>, Vec<PlannedTable>),
     /// The plan of the query, with a placeholder for each variable and each selection that it
     /// reads.
     pub plan: LogicalPlan,
@@ -1283,6 +1343,8 @@ pub struct PlannedQuery {
 /// The value that a `DECLARE` or a `SET` before a query gives a variable.
 #[derive(Clone, Debug)]
 pub struct PlannedVariable {
+    /// All targets of a simultaneous assignment share one statement index.
+    pub statement: usize,
     /// The name of the variable, as its `DECLARE` writes it.
     pub name: String,
     /// The id of the placeholder of the variable, by which the plans after the statement read
@@ -1340,6 +1402,7 @@ pub struct PlannedTable {
 /// What [`Analysis::bind`] gives for a statement.
 #[derive(Clone, Debug)]
 enum Bound {
+    Writer(writer::PlannedWriter),
     Variable(PlannedVariable),
     Table(PlannedTable),
 }
@@ -1350,6 +1413,7 @@ impl Bound {
         let (mut variables, mut tables) = (Vec::new(), Vec::new());
         for bound in bound {
             match bound {
+                Bound::Writer(_) => {}
                 Bound::Variable(variable) => variables.push(variable),
                 Bound::Table(mut table) => {
                     table.before = variables.len();
@@ -1476,14 +1540,63 @@ pub struct PlannedSchedule {
 }
 
 impl PlannedQuery {
+    /// The live and baked graph paths still need to carry these writers.
+    pub fn has_selection_writers(&self) -> bool {
+        !self.writers.is_empty()
+    }
+
     /// The names of the selections whose states the query reads, as a filter or another test of
     /// its rows does, so a new state of another selection leaves its rows as they are.
     pub fn reads(&self) -> std::collections::BTreeSet<String> {
         let mut reads = selection::reads(&self.plan);
-        for table in &self.tables {
+        for writer in &self.writers {
+            reads.extend(writer.reads());
+        }
+        for variable in self.variables.iter().chain(&self.later.0) {
+            if !variable.default && variable.every.is_none() {
+                reads.extend(selection::reads(&variable.plan));
+            }
+        }
+        for table in self.tables.iter().chain(&self.later.1) {
             reads.extend(selection::reads(&table.plan));
         }
         reads
+    }
+
+    /// Accept native contributions from a host snapshot. SQL owners in a
+    /// returned full snapshot can be stale. Only a changed writer can reclaim
+    /// a global selection after a native owner has replaced it.
+    pub fn accept_native_clauses(
+        &mut self,
+        name: &str,
+        clauses: &[avenger_selection::Clause],
+    ) -> bool {
+        let Some(state) = self.selections.get_mut(name) else {
+            return false;
+        };
+        let sql = |c: &avenger_selection::Clause| {
+            self.writers
+                .iter()
+                .any(|w| w.plan.selection == name && w.plan.id == c.owner)
+        };
+        let native = clauses.iter().filter(|c| !sql(c));
+        let mut next = Vec::new();
+        if state.resolution != avenger_selection::Resolution::Global
+            || native.clone().next().is_none()
+        {
+            next.extend(state.clauses.iter().filter(|c| sql(c)).cloned());
+        }
+        next.extend(native.cloned());
+        if state
+            .clauses
+            .iter()
+            .map(|c| c.fingerprint())
+            .eq(next.iter().map(|c| c.fingerprint()))
+        {
+            return false;
+        }
+        state.clauses = next;
+        true
     }
 
     /// Refresh the tables downstream of an edited selection for a one-shot
@@ -1493,24 +1606,39 @@ impl PlannedQuery {
         ctx: &datafusion::prelude::SessionContext,
         changed: &std::collections::BTreeSet<String>,
     ) -> datafusion::common::Result<bool> {
-        let mut replaced = std::collections::BTreeSet::new();
-        let ids: Vec<_> = self
-            .selections
-            .iter()
-            .map(|(name, state)| (selection::placeholder(name), state))
-            .collect();
-        let states: Vec<_> = ids
-            .iter()
-            .map(|(id, state)| (id.as_str(), *state))
-            .collect();
-        if !self
-            .tables
-            .iter()
-            .any(|t| t.every == Every::OnChange && !selection::reads(&t.plan).is_disjoint(changed))
+        let cutoff = (self.variables.len(), self.tables.len());
+        self.variables.append(&mut self.later.0);
+        self.tables.append(&mut self.later.1);
+        let result = self.refresh_producers(ctx, changed).await;
+        self.later = (
+            self.variables.split_off(cutoff.0),
+            self.tables.split_off(cutoff.1),
+        );
+        if matches!(result, Ok(true)) {
+            self.params = param_values(&last_values(&self.variables));
+        }
+        result
+    }
+
+    async fn refresh_producers(
+        &mut self,
+        ctx: &datafusion::prelude::SessionContext,
+        changed: &std::collections::BTreeSet<String>,
+    ) -> datafusion::common::Result<bool> {
+        if self.writers.is_empty()
+            && !self.variables.iter().any(|v| {
+                !v.default && v.every.is_none() && !selection::reads(&v.plan).is_disjoint(changed)
+            })
+            && !self.tables.iter().any(|t| {
+                t.every == Every::OnChange && !selection::reads(&t.plan).is_disjoint(changed)
+            })
         {
             return Ok(false);
         }
-        let mut values = last_values(&self.variables);
+        let mut replaced = std::collections::BTreeSet::new();
+        let mut values = std::collections::HashMap::new();
+        let mut invalidate = false;
+        let mut writers = self.writers.iter_mut().peekable();
         let mut updates = std::collections::HashSet::new();
         let mut next = 0;
         // A SET between tables can carry the change to the next table. Walk
@@ -1526,23 +1654,65 @@ impl PlannedQuery {
                     .any(|(name, tick)| *tick == Tick::Now && replaced.contains(name))
                     || (!updates.is_empty() && !placeholders(plan).is_disjoint(updates))
             };
-            for variable in &mut self.variables[next..end] {
-                if variable.overridden
-                    || variable.default
-                    || variable.every.is_some()
-                    || !depends(&variable.plan, &updates)
+            // Tables and writers can have the same number of preceding assignments.
+            // Check both cutoffs before advancing to the next statement.
+            loop {
+                while let Some(writer) =
+                    writers.next_if(|w| w.tables_before == i && w.variables_before == next)
                 {
-                    continue;
+                    invalidate |= changed.contains(&writer.plan.selection);
+                    if !writer.reads().is_disjoint(changed)
+                        || writer.plan.plans().any(|p| depends(p, &updates))
+                    {
+                        invalidate |= writer
+                            .refresh(ctx, &mut self.selections, &values, &self.tables[..i])
+                            .await?;
+                    }
                 }
-                let plan = with_rows(&variable.plan, &self.tables[..i])?;
-                let value = one_value(&plan, None, &values, ctx).await?;
-                if value != variable.value {
-                    updates.insert(variable.id.clone());
-                    values.insert(variable.id.clone(), value.clone());
-                    variable.value = value;
+                if next == end {
+                    break;
+                }
+                let group = self.variables[next..end]
+                    .chunk_by_mut(|a, b| a.statement == b.statement)
+                    .next()
+                    .expect("nonempty assignment");
+                next += group.len();
+                // All right-hand sides see the same pre-assignment snapshot.
+                let mut assigned = Vec::new();
+                for variable in group {
+                    let mut edited = false;
+                    if !variable.overridden
+                        && !variable.default
+                        && variable.every.is_none()
+                        && (!selection::reads(&variable.plan).is_disjoint(changed)
+                            || depends(&variable.plan, &updates))
+                    {
+                        let plan = writer::bind_reads(
+                            with_rows(&variable.plan, &self.tables[..i])?,
+                            &self.selections,
+                        )?;
+                        let value = one_value(&plan, None, &values, ctx).await?;
+                        edited = value != variable.value;
+                        variable.value = value;
+                    }
+                    assigned.push((variable.id.clone(), variable.value.clone(), edited));
+                    if variable.every.is_none() {
+                        assigned.push((
+                            previous_id(&variable.name),
+                            variable.value.clone(),
+                            edited,
+                        ));
+                    }
+                }
+                for (id, value, edited) in assigned {
+                    if edited {
+                        updates.insert(id.clone());
+                    } else {
+                        updates.remove(&id);
+                    }
+                    values.insert(id, value);
                 }
             }
-            next = end;
             let (earlier, current) = self.tables.split_at_mut(i);
             let Some(table) = current.first_mut() else {
                 break;
@@ -1554,7 +1724,7 @@ impl PlannedQuery {
                 continue;
             }
             let plan = with_rows(&table.plan, earlier)?;
-            let plan = avenger_selection_datafusion::bind_selections(plan, &states)?
+            let plan = writer::bind_reads(plan, &self.selections)?
                 .with_param_values(param_values(&values))?;
             let batches = ctx.execute_logical_plan(plan).await?.collect().await?;
             let rows = batches
@@ -1577,10 +1747,8 @@ impl PlannedQuery {
             table.rows = rows;
             replaced.insert(table.name.clone());
         }
-        if !updates.is_empty() {
-            self.params = param_values(&last_values(&self.variables));
-        }
-        Ok(!replaced.is_empty())
+        debug_assert!(writers.next().is_none());
+        Ok(invalidate || !replaced.is_empty() || !updates.is_empty())
     }
 
     /// The rows of the query, with the states of its selections and the values of its variables
@@ -1589,13 +1757,7 @@ impl PlannedQuery {
         &self,
         ctx: &datafusion::prelude::SessionContext,
     ) -> datafusion::common::Result<datafusion::dataframe::DataFrame> {
-        let ids: Vec<(String, &avenger_selection::SelectionState)> = (self.selections.iter())
-            .map(|(name, state)| (selection::placeholder(name), state))
-            .collect();
-        let states: Vec<(&str, &avenger_selection::SelectionState)> = (ids.iter())
-            .map(|(id, state)| (id.as_str(), *state))
-            .collect();
-        let plan = avenger_selection_datafusion::bind_selections(self.run_plan()?, &states)?;
+        let plan = writer::bind_reads(self.run_plan()?, &self.selections)?;
         let plan = plan.with_param_values(self.params.clone())?;
         ctx.execute_logical_plan(plan).await
     }
@@ -1605,7 +1767,7 @@ impl PlannedQuery {
     /// table, as [`PlannedQuery::tables`] holds them. A host that steps the tables itself, as a graph
     /// of the document's charts does, takes [`PlannedQuery::plan`].
     pub fn run_plan(&self) -> datafusion::common::Result<LogicalPlan> {
-        with_rows(&self.plan, &self.tables)
+        self.initial_plan(with_rows(&self.plan, &self.tables)?)
     }
 }
 
@@ -1755,7 +1917,7 @@ pub fn analyze(
     };
     let Round {
         mut pass,
-        statements,
+        mut statements,
         plan,
         data,
         ..
@@ -1776,8 +1938,37 @@ pub fn analyze(
         kind: SharedUseKind::SetsVariable,
         range: widget.call,
     });
-    let shared = writes.chain(reads).chain(sets).collect();
-    pass.check_selections(root);
+    let shared: Vec<_> = writes.chain(reads).chain(sets).collect();
+    pass.check_selections(root, &mut statements);
+    let mut writer_positions = std::collections::BTreeMap::<String, Vec<usize>>::new();
+    for (pos, stmt) in statements.iter().enumerate() {
+        if let StatementPlan::Clause(writer) = &stmt.plan {
+            writer_positions
+                .entry(writer.selection.clone())
+                .or_default()
+                .push(pos);
+        }
+    }
+    // A SQL-produced selection is published only after the producer pass.
+    // Checking each producer's inputs also catches a chain through a materialized table.
+    if !writer_positions.is_empty() {
+        for statement in &statements {
+            if !matches!(
+                statement.plan,
+                StatementPlan::Variable { .. }
+                    | StatementPlan::Table { .. }
+                    | StatementPlan::Clause(_)
+            ) {
+                continue;
+            }
+            for name in statement.plan.plans().flat_map(selection::reads) {
+                if writer_positions.contains_key(&name) {
+                    pass.report(statement.range,format!("This statement reads selection `{name}` before its SET writers have finished"))
+                        .help("Filter the output query instead, or use an independent selection for the input");
+                }
+            }
+        }
+    }
     pass.check_markers(root);
     pass.check_ids();
     let instance_reads = pass.instance_reads();
@@ -1795,6 +1986,8 @@ pub fn analyze(
         }
     }
     Analysis {
+        writer_positions,
+        static_writers: false,
         stylesheets: stylesheet_imports(root),
         statements,
         plan,

@@ -10,6 +10,8 @@ mod predicate;
 mod selected;
 mod set;
 mod state;
+mod writer;
+pub use writer::{ClauseRecipe, ClauseTerm, ClauseTest};
 
 pub use clause::Clause;
 pub use condition::{Condition, PreparedCondition};

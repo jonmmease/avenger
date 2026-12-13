@@ -42,14 +42,21 @@ pub struct ClauseCondition {
     pub range: TextRange,
     pub test: ClauseTest,
     pub operands: Vec<LogicalPlan>,
+    /// The type of the reader column, after checking all readers.
+    pub data_type: Option<DataType>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClauseTest {
-    Members,
-    Array,
-    Lower { strict: bool },
-    Upper { strict: bool },
+pub use avenger_selection::ClauseTest;
+
+pub(super) fn input_type(test: ClauseTest, plan: &LogicalPlan) -> &DataType {
+    let ty = plan.schema().field(0).data_type();
+    match (test, ty) {
+        (
+            ClauseTest::Array,
+            DataType::List(f) | DataType::LargeList(f) | DataType::FixedSizeList(f, _),
+        ) => f.data_type(),
+        _ => ty,
+    }
 }
 
 /// Reserve explicit names even when their statement follows a generated name.
@@ -266,31 +273,26 @@ impl Pass<'_> {
             self.conjunct(rhs, &mut plan.conditions)?;
         }
         let mut fields = Vec::new();
-        let mut evidence = Vec::new();
+
         for c in &plan.conditions {
             if !fields.contains(&c.field) {
                 fields.push(c.field.clone());
             }
             for operand in &c.operands {
-                let ty = operand.schema().field(0).data_type();
-                let ty = match (c.test, ty) {
-                    (
-                        ClauseTest::Array,
-                        DataType::List(field)
-                        | DataType::LargeList(field)
-                        | DataType::FixedSizeList(field, _),
-                    ) => field.data_type(),
-                    (ClauseTest::Array, _) => {
-                        self.error(c.range, "IN UNNEST requires an array of scalar values");
-                        return None;
-                    }
-                    _ => ty,
-                };
+                let ty = input_type(c.test, operand);
+                if c.test == ClauseTest::Array
+                    && !matches!(
+                        operand.schema().field(0).data_type(),
+                        DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(_, _)
+                    )
+                {
+                    self.error(c.range, "IN UNNEST requires an array of scalar values");
+                    return None;
+                }
                 if ty.is_nested() {
                     self.error(c.range, "Selection predicates require scalar values");
                     return None;
                 }
-                evidence.push((c.field.clone(), ty.clone()));
             }
         }
         if !self
@@ -312,7 +314,7 @@ impl Pass<'_> {
                 statement: self.statement,
                 mark: at,
                 instance: None,
-                writer: Writer::Set(evidence),
+                writer: Writer::Set,
             });
         }
         Some(StatementPlan::Clause(plan))
@@ -373,6 +375,7 @@ impl Pass<'_> {
                 range,
                 test,
                 operands,
+                data_type: None,
             });
             Some(())
         };
@@ -419,8 +422,15 @@ impl Pass<'_> {
                         if let Some(computed) = computed {
                             self.field_error(computed);
                         } else {
+                            let hidden = [&lhs, &rhs]
+                                .into_iter()
+                                .find_map(|e| single_name(e).map(|(name, _)| name));
+                            let help = match hidden {
+                                Some(name) => format!("`{name}` is already bound. Rename the variable or give the column a distinct alias"),
+                                None => "Use a constant comparison as the guard of IF(guard, predicate, NULL)".into(),
+                            };
                             self.report(range, "A selection comparison needs one field")
-                                .help("Use a constant comparison as the guard of IF(guard, predicate, NULL)");
+                                .help(help);
                         }
                         return None;
                     }

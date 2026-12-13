@@ -286,3 +286,46 @@ async fn planned_endpoints_match_where_in_both_orders() {
         assert_eq!(actual, expected, "{p}");
     }
 }
+
+#[test]
+fn only_exact_literals_can_narrow_to_a_reader_type() {
+    let float = |operand: &str| {
+        pass::analysis(&format!(
+        "DECLARE n INT64 DEFAULT 3500; DECLARE b SELECTION; SET b = d >= {operand}; FROM one |> SELECT 1.0 AS d |> WHERE b"
+    ))
+    };
+    assert_planned(&float("3500"));
+    for a in [
+        float("9007199254740993"),
+        float("9223372036854775807"),
+        float("n"),
+        analyze("x > 1.5"),
+    ] {
+        assert!(
+            a.diagnostics
+                .iter()
+                .any(|d| d.message.contains("losslessly")),
+            "{:?}",
+            a.diagnostics
+        );
+    }
+}
+
+#[test]
+fn writers_cannot_consume_an_unpublished_selection() {
+    for sql in [
+        "SET b = x = (FROM t |> WHERE b |> AGGREGATE MAX(x))",
+        "CREATE TABLE early AS (FROM t |> WHERE b); SET b = x = (FROM early |> AGGREGATE MAX(x))",
+        "CREATE VIEW early AS (FROM t |> WHERE b); SET b = x = (FROM early |> AGGREGATE MAX(x))",
+        "DECLARE first INT64 DEFAULT (FROM t |> WHERE b |> AGGREGATE MAX(x)); SET b = x = first",
+    ] {
+        let a = pass::analysis(&format!("DECLARE b SELECTION; {sql}; FROM t |> WHERE b"));
+        assert!(
+            a.diagnostics
+                .iter()
+                .any(|d| d.message.contains("before its SET writers")),
+            "{sql}: {:?}",
+            a.diagnostics
+        );
+    }
+}

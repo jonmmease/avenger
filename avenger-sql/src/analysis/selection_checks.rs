@@ -83,7 +83,7 @@ impl Owner {
 /// What writes a selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Writer {
-    Set(Vec<(String, DataType)>),
+    Set,
     /// A select tool of a mark.
     Tool,
     /// A widget, and whether it fits its domain to its rows: its call gives no `domain`.
@@ -551,9 +551,20 @@ impl Pass<'_> {
     /// `exclude` ids that name no mark and no widget that writes it, and the warnings of a mark
     /// that filters by its own selection and of a widget that fits its domain to rows that its
     /// own selection filters. A selection that the script does not write has nothing to check.
-    pub(super) fn check_selections(&mut self, root: &SyntaxNode) {
+    pub(super) fn check_selections(
+        &mut self,
+        root: &SyntaxNode,
+        statements: &mut [super::Statement],
+    ) {
         let reads = std::mem::take(&mut self.selection_reads);
         let writes = std::mem::take(&mut self.selection_writes);
+        let mut clauses: Vec<_> = statements
+            .iter_mut()
+            .filter_map(|stmt| match &mut stmt.plan {
+                super::StatementPlan::Clause(plan) => Some(plan),
+                _ => None,
+            })
+            .collect();
         for selection in &mut self.selections {
             let mut fields = Some(Vec::<String>::new());
             for write in (writes.iter())
@@ -575,7 +586,17 @@ impl Pass<'_> {
             let writers: Vec<&Write> = (writes.iter())
                 .filter(|write| write.selection.eq_ignore_ascii_case(&read.selection))
                 .collect();
+            let included = |write: &Write| {
+                !matches!(write.writer, Writer::Set)
+                    || !read.excluded.iter().any(|(id, _)| {
+                        write
+                            .id
+                            .as_ref()
+                            .is_some_and(|owner| self.excludes(id, owner))
+                    })
+            };
             let fields: Vec<&String> = (writers.iter())
+                .filter(|w| included(w))
                 .flat_map(|write| write.fields.iter().flatten())
                 .collect();
             if let Some(columns) = &read.columns {
@@ -586,9 +607,12 @@ impl Pass<'_> {
                 };
                 if let Some(field) = fields.iter().copied().find(lacks) {
                     let name = &read.selection;
-                    let from_set = writers.iter().any(|w| {
-                        matches!(&w.writer, Writer::Set(evidence)
-                        if evidence.iter().any(|(name,_)| name.eq_ignore_ascii_case(field)))
+                    let from_set = writers.iter().filter(|w| included(w)).any(|w| {
+                        matches!(w.writer, Writer::Set)
+                            && w.fields
+                                .iter()
+                                .flatten()
+                                .any(|s| s.eq_ignore_ascii_case(field))
                     });
                     let message = match read.restyle {
                         false if from_set => format!(
@@ -608,23 +632,39 @@ impl Pass<'_> {
                     let (at, message) = self.check_span(read.instance, read.range, message);
                     self.error(at, message);
                 }
-                for writer in &writers {
-                    let Writer::Set(evidence) = &writer.writer else {
+                for plan in &mut clauses {
+                    if plan.selection != read.selection
+                        || read
+                            .excluded
+                            .iter()
+                            .any(|(id, _)| self.excludes(id, &plan.id))
+                    {
                         continue;
-                    };
-                    for (field, ty) in evidence {
+                    }
+                    for c in &mut plan.conditions {
                         let Some((_, Some(column))) = columns
                             .iter()
-                            .find(|(name, _)| name.eq_ignore_ascii_case(field))
+                            .find(|(name, _)| name.eq_ignore_ascii_case(&c.field))
                         else {
                             continue;
                         };
-                        if !compatible(ty, column) {
+                        let column = plain_type(column);
+                        if c.data_type
+                            .as_ref()
+                            .is_none_or(|old| compatible(column, old))
+                        {
+                            c.data_type = Some(column.clone());
+                        }
+                        for operand in &c.operands {
+                            let ty = super::selection_set::input_type(c.test, operand);
+                            if compatible(ty, column) || exact_literal(operand, column) {
+                                continue;
+                            }
                             let expected = crate::types::googlesql_name(column);
                             let found = crate::types::googlesql_name(ty);
                             let (at, message) = self.check_span(read.instance, read.range,
-                                format!("Selection `{}` tests `{field}` with {found}, which cannot be converted losslessly to {expected}", read.selection));
-                            self.report(at, message).help(format!("Use a bound of type {expected} in SET or convert the reader's column explicitly"));
+                                format!("Selection `{}` tests `{}` with {found}, which cannot be converted losslessly to {expected}",read.selection,c.field));
+                            self.report(at,message).help(format!("Use a bound of type {expected} in SET or convert the reader's column explicitly"));
                             break;
                         }
                     }
@@ -639,7 +679,7 @@ impl Pass<'_> {
                         .is_some_and(|owner| self.excludes(id, owner))
                 });
                 if !writes_it {
-                    if writers.iter().any(|w| matches!(w.writer, Writer::Set(_))) {
+                    if writers.iter().any(|w| matches!(w.writer, Writer::Set)) {
                         let (at, message) = self.check_span(
                             read.instance,
                             *at,
@@ -710,7 +750,7 @@ impl Pass<'_> {
                          under the pointer: {skip}"
                     ),
                     // An explicit domain does not follow the rows, so the widget keeps it.
-                    Writer::Set(_) | Writer::Widget { fitted: false } => continue,
+                    Writer::Set | Writer::Widget { fitted: false } => continue,
                     Writer::Widget { fitted: true } => format!(
                         "`{name}` filters the rows of the widget that writes it, so the \
                          widget's domain shrinks to the rows that it kept: {skip}, or give the \
@@ -769,8 +809,38 @@ fn selection_field(list: Option<&ast::ArgList>, channel: &str) -> Option<String>
     }
 }
 
+fn plain_type(ty: &DataType) -> &DataType {
+    match ty {
+        DataType::Dictionary(_, inner) => plain_type(inner),
+        _ => ty,
+    }
+}
+
+// Only a literal whose exact value is available at analysis may narrow.
+// Cast back through Arrow (checked on overflow), including the i64::MAX boundary.
+fn exact_literal(plan: &datafusion::logical_expr::LogicalPlan, target: &DataType) -> bool {
+    use datafusion::logical_expr::LogicalPlan;
+    let LogicalPlan::Projection(p) = plan else {
+        return false;
+    };
+    let [Expr::Alias(alias)] = p.expr.as_slice() else {
+        return false;
+    };
+    let Expr::Literal(value, _) = alias.expr.as_ref() else {
+        return false;
+    };
+    let source = value.data_type();
+    if !source.is_numeric() || !target.is_numeric() {
+        return false;
+    }
+    value
+        .cast_to(target)
+        .and_then(|v| v.cast_to(&source))
+        .is_ok_and(|v| v == *value)
+}
+
 /// Reject implicit narrowing. A dictionary compares its values.
-fn compatible(value: &DataType, column: &DataType) -> bool {
+pub(super) fn compatible(value: &DataType, column: &DataType) -> bool {
     use DataType::*;
     match (value, column) {
         (Null, _) => true,

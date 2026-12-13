@@ -58,6 +58,26 @@ impl PartialEq for Chart {
 }
 
 impl Chart {
+    /// Add the external writers and initial contributions of a standalone result.
+    /// Revalidate the assembled chart so external ids cannot shadow a local owner.
+    pub fn with_external_writers(
+        mut self,
+        writers: impl IntoIterator<Item = proto::SelectionBuilder>,
+    ) -> Result<Self, ChartError> {
+        let mut parts = crate::builder::Parts {
+            values: std::mem::take(&mut self.values),
+            ..Default::default()
+        };
+        for writer in writers {
+            self.message
+                .selections
+                .push(parts.embed("selections", writer));
+        }
+        parts.error("")?;
+        self.values = parts.values;
+        read::read(self)
+    }
+
     /// A chart from a message whose tables and values are IPC streams inside it, as a producer
     /// that writes the message writes them. It fails for a chart that breaks a rule of the
     /// format.
