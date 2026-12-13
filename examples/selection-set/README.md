@@ -22,3 +22,7 @@ For a browser with WebGPU, install the extension with Quarto 2 and preview the r
 avenger quarto2-init
 q2 preview reports/threshold.av.qmd
 ```
+
+## Two filters on one selection
+
+[Two histograms that filter each other](component-writers.md) shows how to check the rows that each filter keeps. It also describes the proposed syntax for moving the filters into a reusable component or tool.
