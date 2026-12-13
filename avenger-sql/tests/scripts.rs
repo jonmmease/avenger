@@ -2062,3 +2062,18 @@ fn an_empty_array_preserves_its_declared_type_after_inlining() {
         }
     }
 }
+
+#[test]
+fn unsupported_subqueries_point_to_their_use() {
+    for (sql,frag) in [
+        ("FROM t |> EXTEND EXISTS(FROM u |> WHERE u.x < t.x) AS hit", "EXISTS("),
+        ("FROM t |> SELECT x NOT IN (FROM u |> SELECT x) AS hit", "x NOT IN"),
+        ("FROM t |> AGGREGATE SUM((FROM u |> WHERE u.x=t.x |> AGGREGATE COUNT(*))) AS v", "(FROM"),
+        ("CREATE FUNCTION hurt(e INT64) AS (EXISTS(FROM u |> WHERE x=e)); FROM t |> AGGREGATE hurt(MAX(x)) AS v","MAX(x)"),
+    ] {
+        let analysis=pass::analysis(sql);
+        let d=analysis.diagnostics.first().unwrap_or_else(||panic!("{sql}"));
+        assert!(sql[usize::from(d.range.start())..usize::from(d.range.end())].starts_with(frag),"{sql} {d:?}");
+        assert!(d.help.is_some(),"{sql} {d:?}");
+    }
+}

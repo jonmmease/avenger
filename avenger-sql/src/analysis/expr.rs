@@ -516,6 +516,7 @@ impl Pass<'_> {
                     return self.group_rows_value(rows, read, range);
                 }
                 let plan = rows.plan.as_ref()?;
+                self.check_correlation(plan, scope, range)?;
                 if !plan.all_out_ref_exprs().is_empty() && scalar_aggregate(plan).is_none() {
                     let column = Expr::Column(rows.columns[0].column.clone());
                     return self.matching_rows(rows, column, None, range);
@@ -545,12 +546,24 @@ impl Pass<'_> {
                 }
                 let plan = rows.plan.as_ref()?;
                 let correlated = !plan.all_out_ref_exprs().is_empty();
+                if matches!(
+                    scope.clause,
+                    ARGUMENT | "pipe ORDER BY clause" | "JOIN ON clause"
+                ) {
+                    self.report(
+                        range,
+                        format!("EXISTS is not supported in {}", scope.clause),
+                    )
+                    .help("compute EXISTS in an earlier |> EXTEND and use that column here");
+                    return None;
+                }
                 let projected = matches!(scope.clause, "pipe EXTEND" | "pipe SELECT" | "pipe SET");
                 if projected
                     || correlated
                         && matches!(plan, LogicalPlan::Limit(_))
                         && scope.clause != "Pipe IF condition expression"
                 {
+                    self.check_correlation(plan, scope, range)?;
                     let (input, skip, fetch, _) = split_limit(rows.plan?);
                     let count = datafusion::functions_aggregate::count::count_all().unalias();
                     let plan = LogicalPlanBuilder::from(input)
@@ -866,6 +879,66 @@ impl Pass<'_> {
         Some(subquery(plan))
     }
 
+    /// DataFusion can group by the inner key of an equality, including a
+    /// cast of that key. A range predicate is legal in a filter EXISTS,
+    /// which uses a semi join and never reaches this check.
+    fn check_correlation(
+        &mut self,
+        plan: &LogicalPlan,
+        scope: Scope,
+        range: TextRange,
+    ) -> Option<()> {
+        use datafusion::{
+            common::tree_node::TreeNode,
+            logical_expr::{utils::split_conjunction, Operator},
+        };
+        if plan.all_out_ref_exprs().is_empty() {
+            return Some(());
+        }
+        if matches!(
+            scope.clause,
+            ARGUMENT | "pipe ORDER BY clause" | "JOIN ON clause"
+        ) {
+            self.report(
+                range,
+                format!(
+                    "A correlated scalar subquery is not supported in {}",
+                    scope.clause
+                ),
+            )
+            .help("compute the value in an earlier |> EXTEND and use its column here");
+            return None;
+        }
+        let key = |e: &Expr| {
+            matches!(e, Expr::Column(_))
+                || matches!(e, Expr::Cast(c) if matches!(*c.expr,Expr::Column(_)))
+        };
+        let unsupported = plan
+            .exists(|node| {
+                Ok(match node {
+                    LogicalPlan::Filter(f) => split_conjunction(&f.predicate).iter().any(|expr| {
+                        if !expr.contains_outer() {
+                            return false;
+                        }
+                        let Expr::BinaryExpr(b) = expr else {
+                            return true;
+                        };
+                        !(b.op == Operator::Eq
+                            && ((key(&b.left) && !b.right.any_column_refs())
+                                || (key(&b.right) && !b.left.any_column_refs())))
+                    }),
+                    _ => node.contains_outer_reference(),
+                })
+            })
+            .unwrap_or(true);
+        if unsupported {
+            self.report(range,"This correlated subquery requires an equality between an inner column and an outer value")
+                .help("use a join for a range condition, or filter the outer rows with WHERE EXISTS");
+            return None;
+        }
+        Some(())
+    }
+
     /// A limit on a correlated query applies within each binding. Keep
     /// ordering inside the aggregate, where DataFusion groups by the join keys.
     fn matching_rows(
@@ -959,6 +1032,48 @@ impl Pass<'_> {
         };
         if let Some(arg) = param {
             let mut expr = arg;
+            // in_body isolates its outer scopes. Only references to columns
+            // from the caller cross the first subquery in this body.
+            if self.bodies > 0 && !self.outers.is_empty() && self.outers[0].group_rows.is_none() {
+                use datafusion::common::tree_node::TreeNode;
+                let aggregate = expr
+                    .exists(|e| {
+                        Ok(matches!(
+                            e,
+                            Expr::AggregateFunction(_) | Expr::WindowFunction(_)
+                        ))
+                    })
+                    .unwrap_or(false);
+                if aggregate || (expr.any_column_refs() && self.capture_clause.is_some()) {
+                    let at = path.syntax().text_range();
+                    if let Some((_, range)) = self
+                        .captures
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case(&first))
+                    {
+                        self.capture_error = Some((self.diagnostics.len(), *range));
+                    }
+                    if aggregate {
+                        self.report(at,"A function subquery cannot read an aggregate or window argument")
+                            .help("compute the argument in an earlier pipe and pass its column to the function");
+                    } else {
+                        self.error(
+                            at,
+                            "A function subquery cannot read the caller's MATCH_RECOGNIZE columns",
+                        );
+                    }
+                    return None;
+                }
+                if expr.any_column_refs() {
+                    expr = outer_reference(expr, self.outers[0].schema.as_ref()).or_else(|| {
+                        self.error(
+                            path.syntax().text_range(),
+                            "Cannot resolve the caller's columns in this function subquery",
+                        );
+                        None
+                    })?;
+                }
+            }
             for (name, name_ref) in names.iter().zip(&refs).skip(1) {
                 expr = self.field(expr, name, name_ref.syntax().text_range(), scope)?;
             }
@@ -1607,7 +1722,23 @@ impl Pass<'_> {
                     return None;
                 };
                 let value = self.coerce_to(value, &ty, scope)?;
-                if !rows.plan.as_ref()?.all_out_ref_exprs().is_empty() {
+                if matches!(
+                    scope.clause,
+                    "pipe SELECT"
+                        | "pipe EXTEND"
+                        | "pipe SET"
+                        | "pipe ORDER BY clause"
+                        | "JOIN ON clause"
+                        | ARGUMENT
+                ) {
+                    self.report(range,"IN and NOT IN subqueries are supported only in filters")
+                        .help("use |> WHERE to filter on membership, or use IN UNNEST with an array of values");
+                    return None;
+                }
+                if !rows.plan.as_ref()?.all_out_ref_exprs().is_empty()
+                    && scope.clause != "Pipe IF condition expression"
+                {
+                    self.check_correlation(rows.plan.as_ref()?, scope, range)?;
                     let column = Expr::Column(rows.columns[0].column.clone());
                     let column = if column_ty == ty {
                         column

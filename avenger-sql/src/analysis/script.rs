@@ -3266,6 +3266,11 @@ impl Pass<'_> {
         let bound: Vec<Option<(Expr, TextRange)>> = (bound.into_iter())
             .map(|arg| arg.map(|((value, _), at)| (value, at)))
             .collect();
+        let captures = bound
+            .iter()
+            .zip(&function.params)
+            .filter_map(|(v, p)| Some((p.name.clone(), v.as_ref()?.1)))
+            .collect();
         // Each argument in the type of its parameter.
         let mut values = Vec::new();
         let mut types = Vec::new();
@@ -3377,6 +3382,11 @@ impl Pass<'_> {
             },
             None => scope,
         };
+        // Remember the caller's clause before entering the function.
+        let clause = self.mr_correlated_clause().or(self.capture_clause);
+        let saved_clause = std::mem::replace(&mut self.capture_clause, clause);
+        let saved_captures = std::mem::replace(&mut self.captures, captures);
+        let saved_error = self.capture_error.take();
         // A body is not in the clause of a `MATCH_RECOGNIZE` that calls it, as in GoogleSQL.
         let frames = std::mem::take(&mut self.match_recognize);
         let saved_window = std::mem::replace(&mut self.caller_window, caller);
@@ -3395,6 +3405,13 @@ impl Pass<'_> {
         self.call_depth -= 1;
         self.caller_window = saved_window;
         self.match_recognize = frames;
+        self.capture_clause = saved_clause;
+        self.captures = saved_captures;
+        if let Some((index, at)) = std::mem::replace(&mut self.capture_error, saved_error) {
+            if let Some(diagnostic) = self.diagnostics.get_mut(index) {
+                diagnostic.range = at;
+            }
+        }
         let mut body = body?;
         self.check_records(&made);
         for (arg, param) in guards {
