@@ -704,3 +704,82 @@ async fn a_linked_reader_follows_a_range_tool_in_a_browser() {
         .unwrap();
     assert_eq!(ids.values().as_ref(), [1, 2]);
 }
+
+/// Both readers are in separate cells from the grouped tool. See `bake_range_trace`.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_linked_reader_keeps_sibling_filters_in_a_browser() {
+    use avenger_chart::events::{frame, Event};
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(
+        include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/panel-reader.graph"),
+        &session.state(),
+    )
+    .unwrap();
+    let run = || async {
+        graph
+            .run(&BTreeMap::new(), &BTreeMap::new(), None)
+            .await
+            .unwrap()
+    };
+    assert_eq!(run().await[0][0].num_rows(), 4);
+    for (i, (name, ty, x)) in [
+        ("Biscoe", "mouse_down", 3300),
+        ("Biscoe", "mouse_up", 4200),
+        ("Dream", "mouse_down", 3800),
+        ("Dream", "mouse_up", 5100),
+        ("Biscoe", "double_click", 4000),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let panel = avenger_chart::resolve::Identity::given(
+            "",
+            BTreeMap::from([(
+                "island".to_owned(),
+                Arc::new(arrow::array::StringViewArray::from(vec![name])) as arrow::array::ArrayRef,
+            )]),
+        );
+        graph
+            .push(frame(&[Event {
+                ty: ty.into(),
+                button: Some("left".into()),
+                panel: Some(panel.panel_key()),
+                ts: i as i64 * 16667,
+                px: Some(10.),
+                py: Some(20.),
+                plot_marks: vec![Some("mass.probe".into())],
+                inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+                ..Default::default()
+            }]))
+            .await
+            .unwrap();
+        let rows = run().await;
+        let ids = |i: usize| {
+            rows[i]
+                .iter()
+                .flat_map(|b| {
+                    b.column(0)
+                        .as_primitive::<arrow::datatypes::Int64Type>()
+                        .values()
+                        .to_vec()
+                })
+                .collect::<Vec<_>>()
+        };
+        match i {
+            1 => {
+                assert_eq!(ids(0), [1, 2]);
+                assert_eq!(ids(1), [1, 2, 3]);
+            }
+            3 => {
+                assert_eq!(ids(0), [2]);
+                assert_eq!(ids(1), [2, 3]);
+            }
+            4 => {
+                assert_eq!(ids(0), [2, 3, 4]);
+                assert_eq!(ids(1), [2, 3, 4]);
+            }
+            _ => {}
+        }
+    }
+}

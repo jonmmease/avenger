@@ -916,6 +916,10 @@ async fn bake_range_trace() {
     std::fs::create_dir_all(&output).unwrap();
     let sql = format!("{RANGE_HOST} FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird");
     let queries = outputs(&p, &sql).await.unwrap();
+    let panels = outputs(&p, FACETED).await.unwrap();
+    let (graph, _) = ChartQuery::window_graph(&panels[1..], 2).unwrap();
+    let encoded = graph.bake(&state).await.unwrap().encode().await.unwrap();
+    std::fs::write(output.join("panel-reader.graph"), encoded.bytes).unwrap();
     for (name, index, count) in [("producer", 1, 0), ("host", 0, 1), ("reader", 1, 1)] {
         let (graph, _) = ChartQuery::window_graph(&queries[index..=index], count).unwrap();
         let encoded = graph.bake(&state).await.unwrap().encode().await.unwrap();
@@ -962,4 +966,315 @@ async fn category_toggles_use_the_local_bar_key_and_keep_the_other_instance() {
             assert_eq!(result_ids(&result[3]), want, "{owner} {key}");
         }
     }
+}
+
+const FACETED: &str = "IMPORT MODULE filters.*;
+    DECLARE picked SELECTION OPTIONS (resolution = 'intersect');
+    FROM birds |> WHERE selected(picked, exclude_own => 'mass')
+    |> AGGREGATE mark_symbol(x=>x(grams, scale=>scale(domain=>[3000,5500])), y=>bird,
+        tools=>[range_brush(&picked,grams,id=>'mass')]) AS chart GROUP BY island
+    |> AGGREGATE facet_wrap(chart,island) AS chart;
+    FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird;
+    FROM birds |> WHERE selected(picked,exclude_own=>'mass') |> SELECT bird |> ORDER BY bird";
+
+#[tokio::test]
+async fn grouped_range_tools_keep_their_siblings_on_live_and_decoded_graphs() {
+    use avenger_chart::events::{frame, Event};
+    use datafusion::arrow::array::StringViewArray;
+    let p = filters_project().await;
+    let nested = "IMPORT MODULE filters.*;
+        DECLARE picked SELECTION OPTIONS (resolution = 'intersect');
+        CREATE COMPONENT plot_range(INOUT sel SELECTION, xval FLOAT64)
+        OPTIONS (focusable = TRUE)
+        BEGIN
+            FROM GROUP ROWS |> AGGREGATE mark_symbol(x=>xval,y=>xval,
+                tools=>[range_brush(&sel,xval,id=>'brush')]) AS chart;
+        END;
+        FROM birds |> WHERE selected(picked,exclude_own=>'mass')
+        |> AGGREGATE plot_range(&picked,grams,id=>'mass') AS chart GROUP BY island
+        |> AGGREGATE facet_wrap(chart,island) AS chart;
+        FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird;
+        FROM birds |> WHERE selected(picked,exclude_own=>'mass.brush') |> SELECT bird |> ORDER BY bird";
+    for (script, probe) in [(FACETED, "mass.probe"), (nested, "mass.brush.probe")] {
+        for graph in graphs(&p, script).await {
+            let first = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+            assert_eq!(result_ids(&first[1]), [1, 2, 3, 4]);
+            for (seq, (island, ty, x, detail, panels)) in [
+                ("Biscoe", "mouse_down", 3300, &[][..], &[1, 3][..]),
+                ("Biscoe", "mouse_up", 4200, &[1, 2], &[1, 2, 3]),
+                ("Dream", "mouse_down", 3800, &[], &[2]),
+                ("Dream", "mouse_up", 5100, &[2], &[2, 3]),
+                ("Biscoe", "double_click", 4000, &[2, 3, 4], &[2, 3, 4]),
+                ("Dream", "double_click", 4000, &[1, 2, 3, 4], &[1, 2, 3, 4]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let panel = avenger_chart::resolve::Identity::given(
+                    "",
+                    Map::from([(
+                        "island".into(),
+                        Arc::new(StringViewArray::from(vec![island]))
+                            as datafusion::arrow::array::ArrayRef,
+                    )]),
+                );
+                graph
+                    .push(frame(&[Event {
+                        ty: ty.into(),
+                        ts: seq as i64 * 16667,
+                        button: Some("left".into()),
+                        panel: Some(panel.panel_key()),
+                        px: Some(30.),
+                        py: Some(10.),
+                        plot_marks: vec![Some(probe.into())],
+                        inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+                        ..Default::default()
+                    }]))
+                    .await
+                    .unwrap();
+                let rows = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+                assert_eq!(result_ids(&rows[1]), detail, "detail {seq}");
+                assert_eq!(result_ids(&rows[2]), panels, "panels {seq}");
+            }
+        }
+    }
+}
+
+/// Measure a fixed pointer trace without a renderer. The detail query has
+/// no panel column, so any implicit equality filter on that column is a bug.
+#[tokio::test]
+#[ignore = "release measurements for grouped brushes"]
+async fn grouped_range_cost() {
+    use avenger_chart::events::{frame, Event};
+    use datafusion::arrow::array::Int64Array;
+    use std::time::Instant;
+    let p = filters_project().await;
+    for n in [1, 10, 100] {
+        let panels = (1..=n).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        let sql=format!("IMPORT MODULE filters.*;
+            DECLARE picked SELECTION;
+            FROM UNNEST([{panels}]) AS island CROSS JOIN UNNEST([2.0,5.0,8.0]) AS grams
+            |> WHERE selected(picked,exclude_own=>'mass')
+            |> AGGREGATE mark_symbol(x=>grams,y=>grams,tools=>[range_brush(&picked,grams,id=>'mass')]) AS chart GROUP BY island
+            |> AGGREGATE facet_wrap(chart,island) AS chart;
+            FROM UNNEST([2.0,5.0,8.0]) AS grams |> WHERE picked |> SELECT CAST(grams AS INT64) AS bird |> ORDER BY bird");
+        let key = |i: i64| {
+            avenger_chart::resolve::Identity::given(
+                "",
+                Map::from([(
+                    "island".to_string(),
+                    Arc::new(Int64Array::from(vec![i])) as datafusion::arrow::array::ArrayRef,
+                )]),
+            )
+            .panel_key()
+        };
+        let start = Instant::now();
+        let queries = outputs(&p, &sql).await.unwrap();
+        let ready = start.elapsed();
+        for (dense, reader) in [(false, false), (false, true), (true, true)] {
+            let start = Instant::now();
+            let (graph, _) = ChartQuery::window_graph(&queries[1..], usize::from(reader)).unwrap();
+            graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+            let cold = start.elapsed();
+            let mut times = Vec::new();
+            for i in 0..=40 {
+                let x = if i == 0 { 1. } else { 3. + (i as f64) * 0.15 };
+                let events = (1..=if dense { n } else { 1 })
+                    .map(|index| Event {
+                        ty: if i == 0 {
+                            "mouse_down"
+                        } else if i == 40 {
+                            "mouse_up"
+                        } else {
+                            "cursor_moved"
+                        }
+                        .into(),
+                        ts: i * 16667,
+                        button: Some("left".into()),
+                        panel: Some(key(index)),
+                        px: Some(10.),
+                        py: Some(10.),
+                        plot_marks: vec![Some("mass.probe".into())],
+                        inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>();
+                let start = Instant::now();
+                graph.push(frame(&events)).await.unwrap();
+                let rows = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+                if i > 0 {
+                    times.push(start.elapsed());
+                }
+                if reader {
+                    let want = [2i64, 5, 8]
+                        .into_iter()
+                        .filter(|&v| v as f64 <= x)
+                        .collect::<Vec<_>>();
+                    assert_eq!(result_ids(&rows[0]), want);
+                }
+            }
+            times.sort();
+            eprintln!("panels={n} dense={dense} reader={reader} binding={ready:?} cold={cold:?} median={:?} p95={:?} fallbacks={}",times[19],times[37],graph.fallbacks().len());
+        }
+        let timers = outputs(&p, &counters(&panels)).await.unwrap();
+        let graph = ChartQuery::chart_graph_of(&timers).unwrap();
+        let mut ticks = Vec::new();
+        for i in 0..=40 {
+            let start = Instant::now();
+            graph
+                .tick(Duration::from_millis(i * 16), &Map::new(), &Map::new())
+                .await
+                .unwrap();
+            if i > 0 {
+                ticks.push(start.elapsed());
+            }
+        }
+        ticks.sort();
+        assert_eq!(graph.scheduled().await.rows.len(), n as usize);
+        eprintln!(
+            "panels={n} all timers due median={:?} p95={:?}",
+            ticks[19], ticks[37]
+        );
+    }
+}
+
+#[tokio::test]
+async fn grouped_counters_restore_only_surviving_panels_on_reload() {
+    let (_, p) = project().await;
+    let [live, _, decoded] = graphs(&p, &counters("1,2")).await;
+    for g in [&live, &decoded] {
+        g.run(&Map::new(), &Map::new(), None).await.unwrap();
+        for i in 1..=2 {
+            g.tick(Duration::from_millis(i), &Map::new(), &Map::new())
+                .await
+                .unwrap();
+        }
+        let old = g.scheduled().await;
+        assert_eq!(old.rows.len(), 2);
+        let next = outputs(&p, &counters("3,2")).await.unwrap();
+        let reloaded = ChartQuery::chart_graph_of(&next).unwrap();
+        reloaded.set_scheduled(&old).await;
+        reloaded
+            .tick(Duration::from_millis(3), &Map::new(), &Map::new())
+            .await
+            .unwrap();
+        let now = reloaded.scheduled().await;
+        assert_eq!(now.rows.len(), 2);
+        assert_eq!(
+            now.rows
+                .keys()
+                .filter(|name| old.rows.contains_key(*name))
+                .count(),
+            1
+        );
+        for (name, table) in now.rows {
+            let prior = old
+                .rows
+                .get(&name)
+                .map_or(0, |prev| result_ids(&prev.held)[0]);
+            assert_eq!(result_ids(&table.held), [prior + 1]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn grouped_ranges_distinguish_parents_nulls_and_global_replacement() {
+    use avenger_chart::events::{frame, Event};
+    use datafusion::arrow::array::{ArrayRef, Int64Array};
+    let p = filters_project().await;
+    let source = "FROM UNNEST([3,2,1]) AS i CROSS JOIN UNNEST([2.0,5.0,8.0]) AS grams
+        |> SELECT i, grams, IF(i=3,2,1) AS region, IF(i=2,CAST(NULL AS INT64),1) AS island";
+    let own = "selected(picked,exclude_own=>['mass.range'])";
+    for (resolution, panels, detail) in [
+        ("intersect", vec![15, 18, 22, 25, 35], vec![5, 5, 5]),
+        (
+            "union",
+            vec![15, 18, 22, 25, 32, 35, 38],
+            vec![2, 2, 2, 5, 5, 5, 8, 8, 8],
+        ),
+        (
+            "global",
+            vec![15, 18, 22, 25, 28, 35, 38],
+            vec![5, 5, 5, 8, 8, 8],
+        ),
+    ] {
+        let sql=format!("IMPORT MODULE filters.*;
+            DECLARE picked SELECTION OPTIONS (resolution='{resolution}');
+            {source} |> WHERE {own}
+            |> AGGREGATE mark_symbol(x=>grams,y=>grams,tools=>[range_brush(&picked,grams,id=>'mass')]) AS chart GROUP BY region,island
+            |> AGGREGATE facet_column(chart,island) AS chart GROUP BY region
+            |> AGGREGATE facet_row(chart,region) AS chart;
+            {source} |> WHERE {own} |> SELECT 10*i + CAST(grams AS INT64) AS bird |> ORDER BY bird;
+            {source} |> SELECT grams |> WHERE picked |> SELECT CAST(grams AS INT64) AS bird |> ORDER BY bird;
+            {source} |> WHERE selected(picked,exclude=>'mass') |> SELECT i");
+        for graph in graphs(&p, &sql).await {
+            let run = || async { graph.run(&Map::new(), &Map::new(), None).await.unwrap() };
+            run().await;
+            for (seq, (island, ty, x)) in [
+                (Some(1), "mouse_down", 0),
+                (Some(1), "mouse_up", 6),
+                (None, "mouse_down", 4),
+                (None, "mouse_up", 10),
+                (Some(1), "double_click", 4),
+                (None, "double_click", 4),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let col = |v: Option<i64>| Arc::new(Int64Array::from(vec![v])) as ArrayRef;
+                let key = avenger_chart::resolve::Identity::given(
+                    "",
+                    Map::from([
+                        ("region".into(), col(Some(1))),
+                        ("island".into(), col(island)),
+                    ]),
+                )
+                .panel_key();
+                graph
+                    .push(frame(&[Event {
+                        ty: ty.into(),
+                        ts: seq as i64 * 16667,
+                        button: Some("left".into()),
+                        panel: Some(key),
+                        px: Some(10.),
+                        py: Some(10.),
+                        plot_marks: vec![Some("mass.probe".into())],
+                        inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+                        ..Default::default()
+                    }]))
+                    .await
+                    .unwrap();
+                let rows = run().await;
+                assert_eq!(result_ids(&rows[3]).len(), 9);
+                match seq {
+                    3 => {
+                        assert_eq!(result_ids(&rows[1]), panels, "{resolution}");
+                        assert_eq!(result_ids(&rows[2]), detail);
+                    }
+                    4 => {
+                        assert_eq!(result_ids(&rows[1]), [15, 18, 22, 25, 28, 35, 38]);
+                        assert_eq!(result_ids(&rows[2]), [5, 5, 5, 8, 8, 8]);
+                    }
+                    5 => {
+                        assert_eq!(result_ids(&rows[1]).len(), 9);
+                        assert_eq!(result_ids(&rows[2]).len(), 9);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn counters(keys: &str) -> String {
+    format!("CREATE COMPONENT counter(v INT64)
+        BEGIN
+          CREATE TABLE counts (n INT64) OPTIONS (every = 'frame') AS (
+             FROM avenger.previous.counts |> AGGREGATE IFNULL(MAX(n),0) + 1 AS n
+          );
+          FROM GROUP ROWS CROSS JOIN counts |> AGGREGATE mark_text(x => v, text => CAST(n AS STRING)) AS chart;
+        END;
+        FROM UNNEST([{keys}]) AS island CROSS JOIN UNNEST([2,5,8]) AS x
+        |> AGGREGATE counter(x,id=>'t') AS chart GROUP BY island
+        |> AGGREGATE facet_wrap(chart,island) AS chart")
 }

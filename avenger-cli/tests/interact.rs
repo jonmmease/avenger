@@ -1428,3 +1428,47 @@ show selection picked",
     );
     assert_eq!(clauses(4), &serde_json::json!([]));
 }
+
+#[test]
+fn two_brushes_share_a_mark_id_but_clear_independently() {
+    let dir = project();
+    let script = dir.path().join("panels.txt");
+    fs::write(
+        &script,
+        "move 86 80
+down
+move 213 80
+up
+show selection picked
+move 530 80
+down
+move 720 80
+up
+show selection picked
+show query FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird
+dblclick 150 80
+show selection picked
+show query FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird",
+    )
+    .unwrap();
+    let out = interact()
+        .arg("../examples/selection-set/reports/panels.av.qmd#1")
+        .arg("--script")
+        .arg(script)
+        .args(["--size", "780x230", "--json"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{text}");
+    let replies = json_lines(&text).collect::<Vec<_>>();
+    let clauses = |at: usize| replies[at]["selections"]["picked"].as_array().unwrap();
+    assert_eq!(clauses(0).len(), 1);
+    assert_eq!(clauses(1).len(), 2);
+    assert_eq!(replies[2]["rows"], serde_json::json!([{"bird":2}]));
+    assert_eq!(clauses(3).len(), 1);
+    assert_ne!(clauses(0), clauses(3));
+    assert_eq!(
+        replies[4]["rows"],
+        serde_json::json!([{"bird":2},{"bird":3},{"bird":4}])
+    );
+}
