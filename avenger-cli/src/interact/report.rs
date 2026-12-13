@@ -230,17 +230,19 @@ fn condition(c: &Condition) -> String {
         Condition::Range {
             column,
             ends,
+            exclude_start,
             exclude_end,
             ..
         } => {
             let (a, b) = (cell(ends, 0), cell(ends, 1));
+            let greater = if *exclude_start { ">" } else { ">=" };
             let less = if *exclude_end { "<" } else { "<=" };
             if ends.is_null(0) {
                 format!("{column} {less} {b}")
             } else if ends.is_null(1) {
-                format!("{column} >= {a}")
-            } else if *exclude_end {
-                format!("{column} >= {a} AND {column} < {b}")
+                format!("{column} {greater} {a}")
+            } else if *exclude_start || *exclude_end {
+                format!("{column} {greater} {a} AND {column} {less} {b}")
             } else {
                 format!("{column} BETWEEN {a} AND {b}")
             }

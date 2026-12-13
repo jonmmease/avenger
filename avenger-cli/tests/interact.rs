@@ -654,6 +654,45 @@ fn initial_expressions_use_the_same_clock_as_queries() {
 }
 
 #[test]
+fn inspection_reads_the_published_selection_with_strict_bounds() {
+    let dir = project();
+    let target = dir.path().join("score.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(&target, "DECLARE picked SELECTION;
+        SET picked = score > 1 AND score <= 3;
+        FROM UNNEST([1,2,3,4]) AS score
+        |> AGGREGATE mark_symbol(x => score, y => score, opacity => IF(picked, value(1.0), value(0.2))) AS chart").unwrap();
+    fs::write(
+        &script,
+        "show selection picked
+show query FROM UNNEST([1,2,3,4]) AS score |> WHERE picked |> ORDER BY score",
+    )
+    .unwrap();
+    let out = interact()
+        .arg(target)
+        .arg("--script")
+        .arg(script)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let output = String::from_utf8(out.stdout).unwrap();
+    let replies: Vec<_> = json_lines(&output).collect();
+    assert_eq!(
+        replies[0]["selections"]["picked"][0],
+        "score > 1 AND score <= 3"
+    );
+    assert_eq!(
+        replies[1]["rows"],
+        serde_json::json!([{"score":2},{"score":3}])
+    );
+}
+
+#[test]
 fn a_drag_settles_the_selection_before_the_next_request() {
     let dir = project();
     let target = dir.path().join("brush.av.sql");
