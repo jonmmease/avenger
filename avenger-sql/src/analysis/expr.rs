@@ -2929,13 +2929,20 @@ impl Pass<'_> {
                         let mut builtin_tools = Vec::new();
                         let mut builtin_ranges = Vec::new();
                         let mut sql_ranges = Vec::new();
+                        let mut needs_rows = false;
                         for elem in array.exprs() {
                             let elem_range = elem.syntax().text_range();
-                            let is_component = match &elem {
-                                ast::Expr::CallExpr(elem_call) => self.is_component_call(elem_call),
-                                _ => false,
+                            let tool = match &elem {
+                                ast::Expr::CallExpr(call) if self.is_component_call(call) => {
+                                    Some(call)
+                                }
+                                _ => None,
                             };
-                            if is_component {
+                            if let Some(call) = tool {
+                                needs_rows |= self
+                                    .call_instance(call)
+                                    .and_then(|i| self.instances[i].definition.as_ref())
+                                    .is_some_and(|d| d.params.iter().any(|p| p.row));
                                 sql_ranges.push(elem_range);
                                 match self.expr(&elem, scope) {
                                     Some(expr) => attached.push((expr, elem_range)),
@@ -2990,6 +2997,7 @@ impl Pass<'_> {
                         }
                         if !sql_ranges.is_empty() {
                             tools_printed = Some(super::print::PrintedTools {
+                                needs_rows,
                                 arg: argument.syntax().text_range(),
                                 array: array.syntax().text_range(),
                                 builtin: builtin_ranges,

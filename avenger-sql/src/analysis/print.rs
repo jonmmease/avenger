@@ -92,6 +92,8 @@ pub(crate) struct PrintedControls {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PrintedTools {
+    /// Moving this tool outside AGGREGATE would lose its input column.
+    pub needs_rows: bool,
     pub arg: TextRange,
     pub array: TextRange,
     pub builtin: Vec<TextRange>,
@@ -965,9 +967,10 @@ impl LiftedOperator {
     /// with a `WHERE` modifier, where a group whose rows the condition leaves out keeps a chart
     /// without rows.
     fn printable(&self) -> bool {
-        let filtered =
-            (self.items.iter().flat_map(|item| &item.calls)).any(|call| call.condition.is_some());
-        self.groups.is_empty() || !filtered
+        self.items.iter().flat_map(|item| &item.calls).all(|call| {
+            (self.groups.is_empty() || call.condition.is_none())
+                && !call.tools.as_ref().is_some_and(|tools| tools.needs_rows)
+        })
     }
 
     /// The stages of the operator, one operator to a line, in the layout of nested calls, where

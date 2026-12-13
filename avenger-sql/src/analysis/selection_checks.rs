@@ -111,6 +111,32 @@ pub(super) struct Read {
 }
 
 impl Pass<'_> {
+    fn check_bounds(
+        &mut self,
+        c: &super::ClauseCondition,
+        column: &DataType,
+        selection: &str,
+        instance: Option<usize>,
+        range: TextRange,
+    ) {
+        for operand in &c.operands {
+            let ty = super::selection_set::input_type(c.test, operand);
+            if compatible(ty, column) || exact_literal(operand, column) {
+                continue;
+            }
+            let expected = crate::types::googlesql_name(column);
+            let found = crate::types::googlesql_name(ty);
+            let (at, message) = self.check_span(
+                instance, range,
+                format!("Selection `{selection}` tests `{}` with {found}, which cannot be converted losslessly to {expected}", c.field),
+            );
+            self.report(at, message).help(format!(
+                "Use a bound of type {expected} in SET or convert the reader's column explicitly"
+            ));
+            break;
+        }
+    }
+
     /// Records `read`, once for its range, as a lifted call plans its arguments again.
     pub(super) fn read(&mut self, read: Read) {
         if self.defining {
@@ -413,6 +439,7 @@ impl Pass<'_> {
                 (known, self.declared_variable(&name), id, kind)
             {
                 self.variable_widgets.push(VariableWidget {
+                    statement: self.statement,
                     variable,
                     id,
                     kind,
@@ -557,14 +584,41 @@ impl Pass<'_> {
         statements: &mut [super::Statement],
     ) {
         let reads = std::mem::take(&mut self.selection_reads);
-        let writes = std::mem::take(&mut self.selection_writes);
+        let mut writes = std::mem::take(&mut self.selection_writes);
         let mut clauses: Vec<_> = statements
             .iter_mut()
             .filter_map(|stmt| match &mut stmt.plan {
-                super::StatementPlan::Clause(plan) => Some(plan),
+                super::StatementPlan::Clause(plan) => {
+                    let writer = writes
+                        .iter_mut()
+                        .find(|w| w.statement == stmt.index && matches!(w.writer, Writer::Set))?;
+                    if let Some(i) = writer.instance {
+                        let fields = &self.bindings[i].as_ref()?.fields;
+                        for c in &mut plan.conditions {
+                            if let Some((name, ty)) = fields
+                                .iter()
+                                .find(|f| f.param.eq_ignore_ascii_case(&c.field))
+                                .and_then(|f| f.source.clone())
+                            {
+                                c.field = name;
+                                c.data_type = Some(plain_type(&ty).clone());
+                            }
+                        }
+                        writer.fields =
+                            Some(plan.conditions.iter().map(|c| c.field.clone()).collect());
+                    }
+                    Some((writer.instance, plan))
+                }
                 _ => None,
             })
             .collect();
+        for (instance, plan) in &clauses {
+            for c in &plan.conditions {
+                if let Some(column) = &c.data_type {
+                    self.check_bounds(c, column, &plan.selection, *instance, c.range);
+                }
+            }
+        }
         for selection in &mut self.selections {
             let mut fields = Some(Vec::<String>::new());
             for write in (writes.iter())
@@ -632,7 +686,7 @@ impl Pass<'_> {
                     let (at, message) = self.check_span(read.instance, read.range, message);
                     self.error(at, message);
                 }
-                for plan in &mut clauses {
+                for (_, plan) in &mut clauses {
                     if plan.selection != read.selection
                         || read
                             .excluded
@@ -652,9 +706,10 @@ impl Pass<'_> {
                         if c.data_type.is_some() && name != &c.field {
                             let field = &c.field;
                             let selection = &read.selection;
-                            self.error(read.range, format!(
+                            let (at,msg)=self.check_span(read.instance,read.range, format!(
                                 "Selection `{selection}` needs the same column spelling in every reader. Alias `{name}` as `{field}`"
                             ));
+                            self.error(at, msg);
                             continue;
                         }
                         c.field.clone_from(name);
@@ -665,18 +720,7 @@ impl Pass<'_> {
                         {
                             c.data_type = Some(column.clone());
                         }
-                        for operand in &c.operands {
-                            let ty = super::selection_set::input_type(c.test, operand);
-                            if compatible(ty, column) || exact_literal(operand, column) {
-                                continue;
-                            }
-                            let expected = crate::types::googlesql_name(column);
-                            let found = crate::types::googlesql_name(ty);
-                            let (at, message) = self.check_span(read.instance, read.range,
-                                format!("Selection `{}` tests `{}` with {found}, which cannot be converted losslessly to {expected}",read.selection,c.field));
-                            self.report(at,message).help(format!("Use a bound of type {expected} in SET or convert the reader's column explicitly"));
-                            break;
-                        }
+                        self.check_bounds(c, column, &read.selection, read.instance, read.range);
                     }
                 }
             }
@@ -773,7 +817,7 @@ impl Pass<'_> {
         }
         // Excluded writers still produce a clause. Check their operands here,
         // even if no reader supplies the column type.
-        for plan in clauses {
+        for (instance, plan) in clauses {
             for i in 0..plan.conditions.len() {
                 let c = &plan.conditions[i];
                 if c.data_type.is_some() {
@@ -800,10 +844,12 @@ impl Pass<'_> {
                     })
                     .cloned()
                     .unwrap_or_else(|| {
-                        self.error(
+                        let (at, msg) = self.check_span(
+                            instance,
                             c.range,
                             format!("Incompatible bounds for selection field `{field}`"),
                         );
+                        self.error(at, msg);
                         DataType::Null
                     });
                 let field = field.clone();

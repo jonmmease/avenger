@@ -197,20 +197,11 @@ impl Pass<'_> {
             self.error(range, not_a_value(&selection.name, scope.clause));
             return None;
         }
-        let without: Vec<String> = (excluded.iter())
-            .flat_map(|(id, _)| {
-                let canonical = if self.instance.is_none() {
-                    self.selection_set_ids.canonical(id).unwrap_or(id)
-                } else {
-                    id
-                };
-                self.excluded_ids(canonical)
-            })
+        let excluded: Vec<_> = excluded
+            .into_iter()
+            .map(|(id, at)| (self.excluded_id(&id), at))
             .collect();
-        // The checks after the pass name the writers by their ids, qualified in an instance.
-        let excluded = (excluded.into_iter())
-            .map(|(id, at)| (self.instance_qualified(&id), at))
-            .collect();
+        let without: Vec<_> = excluded.iter().map(|(id, _)| id.clone()).collect();
         let columns = scope
             .columns
             .iter()

@@ -1210,3 +1210,17 @@ fn replace_fields_completes_the_function_and_nested_target() {
     let (targets, _) = complete("FROM penguins |> SELECT REPLACE_FIELDS(STRUCT(STRUCT(1 AS count) AS info), 2 AS info.co$0)");
     assert!(item(&targets, "count").is_some(), "{targets:?}");
 }
+
+#[test]
+fn selection_targets_complete_in_assignments_and_calls() {
+    for suffix in [
+        "SET $0 = x > 0",
+        "FROM penguins |> AGGREGATE picker(&$0) AS chart",
+    ] {
+        let (items, _) = complete(&format!("DECLARE picked SELECTION; {suffix}"));
+        assert!(
+            labels(&items, CompletionKind::Variable).contains(&"picked"),
+            "{suffix}"
+        );
+    }
+}

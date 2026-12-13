@@ -68,6 +68,7 @@ pub(crate) struct Variable {
 /// A widget call whose target is a variable, which it sets.
 #[derive(Clone, Debug)]
 pub(super) struct VariableWidget {
+    pub statement: usize,
     /// The name of the variable, as its `DECLARE` writes it.
     pub variable: String,
     /// The id of the widget, its own or the one that the pass generated.

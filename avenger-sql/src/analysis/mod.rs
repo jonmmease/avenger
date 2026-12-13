@@ -220,6 +220,10 @@ pub struct Analysis {
 /// the range of the use, the call of a mark or of a widget, or a read of a selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedUse {
+    // A module range alone identifies neither an instance nor its caller.
+    statement: usize,
+    // Position of the clause that a writer-only host must still evaluate.
+    producer: Option<usize>,
     pub name: String,
     pub kind: SharedUseKind,
     pub range: TextRange,
@@ -228,7 +232,7 @@ pub struct SharedUse {
 /// What a [`SharedUse`] does with its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SharedUseKind {
-    /// A select tool of a mark, or a widget, writes the selection.
+    /// A SET, a select tool or a widget writes the selection.
     WritesSelection,
     /// A query reads the selection, or a mark restyles by it.
     ReadsSelection,
@@ -630,7 +634,7 @@ impl Analysis {
                     .map(|selection| (selection.name.clone(), selection.fields.clone()))
                     .collect();
                 // The selections that the statements of the part name.
-                let named_selections = (part.statements.iter())
+                let mut named_selections: std::collections::BTreeSet<_> = (part.statements.iter())
                     .map(|index| self.statements[*index].range)
                     .flat_map(|range| {
                         (self.model.names.iter())
@@ -646,13 +650,15 @@ impl Analysis {
                     (self.shared.iter())
                         .filter(|shared| shared.kind == kind)
                         .filter(|shared| {
-                            (part.statements.iter()).any(|index| {
-                                self.statements[*index].range.contains_range(shared.range)
-                            })
+                            (part.statements.iter())
+                                .any(|index| self.statements[*index].index == shared.statement)
                         })
                         .map(|shared| shared.name.clone())
                         .collect()
                 };
+                let written_selections = uses(SharedUseKind::WritesSelection);
+                let read_selections = uses(SharedUseKind::ReadsSelection);
+                named_selections.extend(written_selections.union(&read_selections).cloned());
                 // The widget's own chart stays constant when only a separate
                 // producer reads its variable. Grouping still follows that producer.
                 let output_reads = variable_reads(&self.statements[..at], &plan);
@@ -676,8 +682,8 @@ impl Analysis {
                     params: param_values(&last_values(&variables)),
                     selections,
                     named_selections,
-                    written_selections: uses(SharedUseKind::WritesSelection),
-                    read_selections: uses(SharedUseKind::ReadsSelection),
+                    written_selections,
+                    read_selections,
                     set_variables: uses(SharedUseKind::SetsVariable),
                     fields,
                     variable_reads: dependencies,
@@ -873,11 +879,19 @@ impl Analysis {
             // Unlike scalar names a selection can be written after its reader.
             // Follow each writer from its own position in the document.
             if !self.writer_positions.is_empty() {
-                for read in self.shared.iter().filter(|usage| {
-                    usage.kind == SharedUseKind::ReadsSelection
-                        && statement.range.contains_range(usage.range)
-                }) {
-                    for &pos in self.writer_positions.get(&read.name).into_iter().flatten() {
+                for usage in self
+                    .shared
+                    .iter()
+                    .filter(|usage| usage.statement == statement.index)
+                {
+                    let readers = (usage.kind == SharedUseKind::ReadsSelection)
+                        .then(|| self.writer_positions.get(&usage.name))
+                        .flatten();
+                    for pos in usage
+                        .producer
+                        .into_iter()
+                        .chain(readers.into_iter().flatten().copied())
+                    {
                         if part.statements.insert(pos) {
                             queue.push(pos);
                         }
@@ -933,8 +947,11 @@ impl Analysis {
                 .chain(reads);
             for definition in definitions {
                 for (index, before) in self.statements.iter().enumerate() {
-                    let defines =
-                        before.range != statement.range && before.range.contains_range(definition);
+                    // A SET defines no name. Its module offsets can coincide
+                    // with a declaration in the importing script.
+                    let defines = !matches!(before.plan, StatementPlan::Clause(_))
+                        && before.range != statement.range
+                        && before.range.contains_range(definition);
                     if defines && part.statements.insert(index) {
                         queue.push(index);
                     }
@@ -1908,6 +1925,7 @@ pub fn analyze(
         records = round.pass.recorded;
     };
     let Round {
+        instances,
         mut pass,
         mut statements,
         plan,
@@ -1915,22 +1933,69 @@ pub fn analyze(
         ..
     } = round;
     // The uses of the names that the parts share, before the checks take them.
-    let writes = (pass.selection_writes.iter()).map(|write| SharedUse {
-        name: write.selection.clone(),
-        kind: SharedUseKind::WritesSelection,
-        range: write.mark,
-    });
-    let reads = (pass.selection_reads.iter()).map(|read| SharedUse {
-        name: read.selection.clone(),
-        kind: SharedUseKind::ReadsSelection,
-        range: read.range,
-    });
-    let sets = (pass.variable_widgets.iter()).map(|widget| SharedUse {
-        name: widget.variable.clone(),
-        kind: SharedUseKind::SetsVariable,
-        range: widget.call,
-    });
-    let shared: Vec<_> = writes.chain(reads).chain(sets).collect();
+    let mut shared = Vec::new();
+    let mut record = |instance: Option<usize>, statement, range, name: &str, kind, producer| {
+        let mut add = |statement, range| {
+            let usage = SharedUse {
+                statement,
+                range,
+                name: name.to_owned(),
+                kind,
+                producer,
+            };
+            if !shared.contains(&usage) {
+                shared.push(usage);
+            }
+        };
+        if let Some(i) = instance {
+            let root = pass.root_instance(i);
+            for &(caller, index, at) in &pass.instance_calls {
+                if caller == root {
+                    add(index, at);
+                }
+            }
+        } else {
+            add(statement, range);
+        }
+    };
+    for w in &pass.selection_writes {
+        let producer = if w.instance.is_some() && matches!(w.writer, selection_checks::Writer::Set)
+        {
+            statements
+                .iter()
+                .position(|s| s.index == w.statement && matches!(s.plan, StatementPlan::Clause(_)))
+        } else {
+            None
+        };
+        record(
+            w.instance,
+            w.statement,
+            w.mark,
+            &w.selection,
+            SharedUseKind::WritesSelection,
+            producer,
+        );
+    }
+    for r in &pass.selection_reads {
+        record(
+            r.instance,
+            r.statement,
+            r.range,
+            &r.selection,
+            SharedUseKind::ReadsSelection,
+            None,
+        );
+    }
+    for w in &pass.variable_widgets {
+        record(
+            w.instance,
+            w.statement,
+            w.call,
+            &w.variable,
+            SharedUseKind::SetsVariable,
+            None,
+        );
+    }
     pass.check_selections(root, &mut statements);
     let mut writer_positions = std::collections::BTreeMap::<String, Vec<usize>>::new();
     for (pos, stmt) in statements.iter().enumerate() {
@@ -1955,7 +2020,8 @@ pub fn analyze(
             }
             for name in statement.plan.plans().flat_map(selection::reads) {
                 if writer_positions.contains_key(&name) {
-                    pass.report(statement.range,format!("This statement reads selection `{name}` before its SET writers have finished"))
+                    let (at,msg)=pass.check_span(instances[statement.index],statement.range,format!("This statement reads selection `{name}` before its SET writers have finished"));
+                    pass.report(at,msg)
                         .help("Filter the output query instead, or use an independent selection for the input");
                 }
             }
@@ -1997,6 +2063,7 @@ pub fn analyze(
 
 /// A round of the pass over the statements of a script.
 struct Round<'a> {
+    instances: Vec<Option<usize>>,
     pass: Pass<'a>,
     statements: Vec<Statement>,
     plan: Option<LogicalPlan>,
@@ -2023,6 +2090,7 @@ impl<'a> Round<'a> {
         pass.known = known.clone();
         pass.strict = strict;
         let mut round = Round {
+            instances: Vec::new(),
             pass,
             statements: Vec::new(),
             plan: None,
@@ -2061,8 +2129,9 @@ impl<'a> Round<'a> {
         }
         pass.written_ids = component::written_ids(stmts, &instances, &entries, library);
         pass.bindings = vec![None; instances.len()];
-        pass.selection_set_ids = selection_set::Ids::reserve(stmts);
+        pass.selection_set_ids = selection_set::Ids::reserve(stmts, &instances);
         pass.instances = instances;
+        round.instances = entries.iter().map(component::Entry::instance).collect();
         pass.row_variables = events::row_variables(stmts);
         if strict {
             pass.shapes = (entries.iter())

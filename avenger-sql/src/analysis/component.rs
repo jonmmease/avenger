@@ -48,7 +48,7 @@ pub(crate) struct ComponentParam {
     pub name: String,
     pub mode: Mode,
     /// Whether the parameter is a column of the rows of the call, an `IN` parameter without
-    /// `NOT AGGREGATE`, which only the view reads, through `GROUP ROWS`.
+    /// `NOT AGGREGATE`, which the view reads through `GROUP ROWS` and a selection SET can name.
     pub row: bool,
     /// Whether the parameter is a selection target, `INOUT name SELECTION`, which names a
     /// selection of the caller that the body's tools and widgets write and its view reads.
@@ -92,6 +92,7 @@ pub(crate) struct Component {
     pub focus_ring: bool,
     pub params: Vec<ComponentParam>,
     pub body: ast::ComponentBody,
+    reads_rows: bool,
     /// The range of the name that its `CREATE` writes.
     pub definition: TextRange,
     /// The key of the import of its module, or `None` for a component or tool of the script.
@@ -671,6 +672,16 @@ pub(crate) struct Bindings {
     /// The value of each `NOT AGGREGATE` parameter, by its name, which the body and the view
     /// read: the argument of the instance's first call, or the parameter's `DEFAULT`.
     pub params: Vec<(String, datafusion::logical_expr::Expr)>,
+    /// Row arguments before coercion. A forwarded argument keeps the original
+    /// column through its record. A computed argument has no source field.
+    pub fields: Vec<RowField>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct RowField {
+    pub param: String,
+    record: usize,
+    pub source: Option<(String, DataType)>,
 }
 
 /// The name of the instance's own variable or table for the name `local` of its body.
@@ -1060,8 +1071,31 @@ impl super::Pass<'_> {
             (node.descendants())
                 .find(|node| node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE)
         };
-        let row = params.iter().find(|param| param.row);
         let view_rows = view.as_ref().and_then(|view| reads_rows(view.syntax()));
+        // A parameter used only to name a selection field needs no rows.
+        // The call checks that SET really uses it in field position.
+        let field = |param: &ComponentParam| {
+            statements.iter().any(|stmt| {
+                let ast::Stmt::SetStmt(set) = stmt else {
+                    return false;
+                };
+                let Some(name) = set.name_ref().and_then(|n| n.text()) else {
+                    return false;
+                };
+                params
+                    .iter()
+                    .any(|p| p.selection && p.name.eq_ignore_ascii_case(&name))
+                    && set
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::Expr::cast)
+                        .filter_map(|e| super::selection::single_name(&e))
+                        .any(|(name, _)| name.eq_ignore_ascii_case(&param.name))
+            })
+        };
+        let row = params
+            .iter()
+            .find(|p| p.row && (view_rows.is_some() || !field(p)));
         match (row, &view_rows) {
             (Some(param), None) => {
                 let at = (view.as_ref()).map_or(definition, |view| view.syntax().text_range());
@@ -1122,6 +1156,7 @@ impl super::Pass<'_> {
             return;
         }
         self.components.push(Component {
+            reads_rows: view_rows.is_some(),
             name,
             is_tool,
             orient,
@@ -1246,7 +1281,7 @@ impl super::Pass<'_> {
         args: &[Option<Argument>],
         call: &ast::CallExpr,
     ) {
-        if !definition.params.iter().any(|param| param.row) {
+        if !definition.reads_rows {
             return;
         }
         let params = || definition.params.iter().zip(args);
@@ -1315,7 +1350,7 @@ impl super::Pass<'_> {
 
     /// The instance of `call`: a call of the script calls an instance of the script, and a call
     /// of a view calls an instance of the instance whose view it is.
-    fn call_instance(&self, call: &ast::CallExpr) -> Option<usize> {
+    pub(super) fn call_instance(&self, call: &ast::CallExpr) -> Option<usize> {
         let range = call.syntax().text_range();
         let id = call_id(call);
         (self.instances.iter()).position(|instance| {
@@ -1863,6 +1898,7 @@ impl super::Pass<'_> {
         self.bindings[instance] = Some(Bindings {
             names,
             tables: Vec::new(),
+            fields: Vec::new(),
             params,
         });
         plans
@@ -2084,20 +2120,23 @@ impl super::Pass<'_> {
         }
     }
 
-    /// The owner id(s) that `exclude` names by `id` in the instance that the pass plans or in
+    /// The owner id that `exclude` names by `id` in the instance that the pass plans or in
     /// the script: `id` qualified by the instance (e.g. `one.bars` for `bars`, or `range.lo` for
     /// a private part `lo`), resolved to the canonical id of any matching instance
     /// (case-insensitively). Runtime selection evaluation matches both exact owner ids and
     /// `{instance_id}.{rest}` prefixes, so marks, widgets, and private parts of the instance are
     /// excluded automatically.
-    pub(super) fn excluded_ids(&self, id: &str) -> Vec<String> {
+    pub(super) fn excluded_id(&self, id: &str) -> String {
         let qualified = self.instance_qualified(id);
         if let Some(instance) =
             (self.instances.iter()).find(|i| i.id.eq_ignore_ascii_case(&qualified))
         {
-            return vec![instance.id.clone()];
+            return instance.id.clone();
         }
-        vec![qualified]
+        self.selection_set_ids
+            .canonical(&qualified)
+            .map(str::to_owned)
+            .unwrap_or(qualified)
     }
 
     /// Whether the clauses of `owner`, the id of a writer of a selection, are the clauses that
@@ -2396,7 +2435,7 @@ impl super::Pass<'_> {
             );
             return None;
         }
-        if !(self.instance_calls.iter()).any(|(_, _, call)| *call == range) {
+        if !self.instance_calls.contains(&(instance, statement, range)) {
             self.instance_calls.push((instance, statement, range));
         }
         let args = self.component_args(&definition, call)?;
@@ -2434,24 +2473,35 @@ impl super::Pass<'_> {
                 params
             }
         };
-        let (prefix, at) = (format!("In {}: ", definition.name), range);
         if definition.module.is_none() {
             self.planned_bodies.push(definition.definition);
         }
-        // The view of a part of an instance takes its local id, and the view of the instance
-        // that holds it qualifies it by its own.
         let local = self.instances[instance].local.clone();
         let saved_guide = std::mem::replace(&mut self.in_guide, guide);
-        if definition.params.iter().any(|param| param.row) {
-            let value = self.row_view(&definition, &args, instance, bound, scope, range);
-            self.in_guide = saved_guide;
-            return Some(crate::library::subquery::component(
-                value?,
-                &local,
-                placement.as_deref(),
-                focus(&definition),
-            ));
-        }
+        let value = if definition.params.iter().any(|param| param.row) {
+            self.row_view(&definition, &args, instance, bound, scope, range)
+        } else {
+            self.scalar_view(&definition, instance, bound, range)
+        };
+        self.in_guide = saved_guide;
+        Some(crate::library::subquery::component(
+            value?,
+            &local,
+            placement.as_deref(),
+            focus(&definition),
+        ))
+    }
+
+    fn scalar_view(
+        &mut self,
+        definition: &Component,
+        instance: usize,
+        bound: Vec<(String, datafusion::logical_expr::Expr)>,
+        range: TextRange,
+    ) -> Option<datafusion::logical_expr::Expr> {
+        use datafusion::logical_expr::Expr;
+        let view = definition.view()?;
+        let (prefix, at) = (format!("In {}: ", definition.name), range);
         let saved_instance = self.instance.replace(instance);
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_outers = std::mem::take(&mut self.outers);
@@ -2468,7 +2518,6 @@ impl super::Pass<'_> {
         self.outers = saved_outers;
         self.params = saved_params;
         self.instance = saved_instance;
-        self.in_guide = saved_guide;
         if rows.plan.is_some() && !gives_chart(&rows) {
             self.error(
                 range,
@@ -2481,13 +2530,9 @@ impl super::Pass<'_> {
             return None;
         }
         let subquery = self.subquery_of(rows, range, super::expr::SubqueryKind::Scalar)?;
-        let chart = crate::library::subquery::chart(Expr::ScalarSubquery(subquery));
-        Some(crate::library::subquery::component(
-            chart,
-            &local,
-            placement.as_deref(),
-            focus(&definition),
-        ))
+        Some(crate::library::subquery::chart(Expr::ScalarSubquery(
+            subquery,
+        )))
     }
 
     /// The view of `instance` of `definition`, a component or tool with row parameters, at the
@@ -2529,6 +2574,7 @@ impl super::Pass<'_> {
         // to the marks of the view, as the arguments of a SQL function's call do.
         let mut records = Vec::new();
         let mut made = Vec::new();
+        let mut fields = Vec::new();
         for (param, arg) in definition.params.iter().zip(args) {
             if !param.row {
                 continue;
@@ -2536,9 +2582,71 @@ impl super::Pass<'_> {
             // The head reported a row parameter that the call leaves out.
             let (value, _) = arg.as_ref()?;
             let planned = self.expr(value, arg_scope)?;
+            let source = match &planned {
+                datafusion::logical_expr::Expr::Column(col) => {
+                    Some((col.name.clone(), self.type_of(&planned, arg_scope)?))
+                }
+                _ => None,
+            };
             let first = self.records.len();
             let (planned, record) =
                 self.argument_record(&definition.name, value, planned, arg_scope)?;
+            let source = self
+                .instance
+                .and_then(|parent| {
+                    self.bindings[parent]
+                        .as_ref()?
+                        .fields
+                        .iter()
+                        .find(|field| field.record == record)
+                })
+                .map_or(source, |f| f.source.clone());
+            let writer = self.selection_writes.iter().any(|w| {
+                w.instance == Some(instance)
+                    && matches!(w.writer, super::selection_checks::Writer::Set)
+                    && w.fields
+                        .as_ref()
+                        .is_some_and(|fs| fs.iter().any(|f| f.eq_ignore_ascii_case(&param.name)))
+            });
+            if writer {
+                if source.is_none() {
+                    self.report(
+                        value.syntax().text_range(),
+                        format!("Selection field `{}` needs a named column", param.name),
+                    )
+                        .help("Project the expression as a named column before AGGREGATE and pass that name");
+                    return None;
+                }
+                if self.bindings[instance]
+                    .as_ref()?
+                    .fields
+                    .iter()
+                    .any(|f| f.param == param.name && f.source != source)
+                {
+                    self.report(
+                        value.syntax().text_range(),
+                        format!(
+                            "Every call of `{}` must bind selection field `{}` to the same column name and type",
+                            self.instances[instance].id, param.name
+                        ),
+                    ).help("Use a different id for this call");
+                    return None;
+                }
+            } else if !definition.reads_rows {
+                self.error(
+                    range,
+                    format!(
+                        "Row parameter `{}` needs FROM GROUP ROWS or a selection field in SET",
+                        param.name
+                    ),
+                );
+                return None;
+            }
+            fields.push(RowField {
+                param: param.name.clone(),
+                record,
+                source,
+            });
             made.extend((record >= first).then_some(record));
             records.push((param.name.clone(), record));
             // A row argument of ANY TYPE keeps its own type.
@@ -2571,6 +2679,10 @@ impl super::Pass<'_> {
             }
             let planned = self.coerce_to(planned, &want, arg_scope)?;
             columns.push((param.name.clone(), planned));
+        }
+        self.bindings[instance].as_mut()?.fields = fields;
+        if !definition.reads_rows {
+            return self.scalar_view(definition, instance, bound, range);
         }
         let rows = self.begin_body_rows(view.syntax(), columns, scope, None)?;
         let (prefix, at) = (format!("In {}: ", definition.name), range);

@@ -62,11 +62,11 @@ pub(super) fn input_type(test: ClauseTest, plan: &LogicalPlan) -> &DataType {
 #[derive(Default)]
 pub(super) struct Ids {
     reserved: HashSet<String>,
-    by_statement: HashMap<TextRange, String>,
+    by_statement: HashMap<(Option<usize>, TextRange), String>,
 }
 
 impl Ids {
-    pub(super) fn reserve(stmts: &[ast::Stmt]) -> Self {
+    pub(super) fn reserve(stmts: &[ast::Stmt], instances: &[super::component::Instance]) -> Self {
         let mut ids = Self::default();
         let selections: HashMap<_, _> = stmts
             .iter()
@@ -77,11 +77,51 @@ impl Ids {
             .flat_map(|d| d.names().filter_map(|n| n.text()))
             .map(|n| (n.to_ascii_lowercase(), n))
             .collect();
+        ids.reserved
+            .extend(instances.iter().map(|i| i.id.to_ascii_lowercase()));
+        ids.scope(stmts, &selections, None, "");
+        for (index, instance) in instances.iter().enumerate() {
+            let Some(body) = &instance.body else { continue };
+            let Some(create) = body
+                .syntax()
+                .ancestors()
+                .find_map(ast::CreateComponentStmt::cast)
+            else {
+                continue;
+            };
+            let targets = create
+                .param_list()
+                .iter()
+                .flat_map(|list| list.parameters())
+                .filter(|p| p.param_type().is_some_and(|ty| ty.is_selection()))
+                .filter_map(|p| p.name()?.text())
+                .map(|n| (n.to_ascii_lowercase(), n))
+                .collect();
+            ids.scope(
+                &super::component::body_statements(body),
+                &targets,
+                Some(index),
+                &format!("{}.", instance.id),
+            );
+        }
+        ids
+    }
+
+    fn scope(
+        &mut self,
+        stmts: &[ast::Stmt],
+        selections: &HashMap<String, String>,
+        instance: Option<usize>,
+        prefix: &str,
+    ) {
         if selections.is_empty() {
-            return ids;
+            return;
         }
         let mut writers = Vec::new();
         for stmt in stmts {
+            if matches!(stmt, ast::Stmt::CreateComponentStmt(_)) {
+                continue;
+            }
             if let ast::Stmt::SetStmt(set) = stmt {
                 if let Some(name) = set
                     .name_ref()
@@ -117,33 +157,17 @@ impl Ids {
                     None
                 };
                 if let Some(id) = value.as_ref().and_then(literal_string) {
-                    ids.reserved.insert(id.to_ascii_lowercase());
+                    self.reserved
+                        .insert(format!("{prefix}{id}").to_ascii_lowercase());
                 }
             }
         }
         // Earlier readers need the exact spelling that a later writer will use.
         for (at, name, explicit) in writers {
-            if let Some(id) = explicit {
-                ids.by_statement.insert(at, id);
+            let id = if let Some(id) = explicit {
+                format!("{prefix}{id}")
             } else {
-                ids.generate(name, at);
-            }
-        }
-        ids
-    }
-
-    pub(super) fn canonical(&self, id: &str) -> Option<&str> {
-        self.by_statement
-            .values()
-            .find(|known| known.eq_ignore_ascii_case(id))
-            .map(String::as_str)
-    }
-
-    fn generate(&mut self, selection: &str, at: TextRange) -> String {
-        self.by_statement
-            .entry(at)
-            .or_insert_with(|| {
-                let base = format!("set_{selection}");
+                let base = format!("{prefix}set_{name}");
                 let mut id = base.clone();
                 let mut n = 2;
                 while !self.reserved.insert(id.to_ascii_lowercase()) {
@@ -151,8 +175,16 @@ impl Ids {
                     n += 1;
                 }
                 id
-            })
-            .clone()
+            };
+            self.by_statement.insert((instance, at), id);
+        }
+    }
+
+    pub(super) fn canonical(&self, id: &str) -> Option<&str> {
+        self.by_statement
+            .values()
+            .find(|known| known.eq_ignore_ascii_case(id))
+            .map(String::as_str)
     }
 }
 
@@ -174,13 +206,6 @@ impl Pass<'_> {
         selection: Selection,
     ) -> Option<StatementPlan> {
         let at = set.syntax().text_range();
-        if self.instance.is_some() {
-            self.error(
-                at,
-                "SET of a selection is currently supported only at script scope",
-            );
-            return None;
-        }
         let mut explicit = None;
         if let Some(options) = set.options() {
             for entry in options
@@ -217,8 +242,16 @@ impl Pass<'_> {
                 explicit = Some((id, span));
             }
         }
-        let (id, span) =
-            explicit.unwrap_or_else(|| (self.selection_set_ids.generate(&selection.name, at), at));
+        let (id, span) = match explicit {
+            Some((id, span)) => (self.instance_qualified(&id), span),
+            None => (
+                self.selection_set_ids
+                    .by_statement
+                    .get(&(self.instance, at))?
+                    .clone(),
+                at,
+            ),
+        };
         if self
             .instances
             .iter()
@@ -307,14 +340,14 @@ impl Pass<'_> {
         if !self
             .owner_ids
             .iter()
-            .any(|o| o.call == at && o.instance.is_none())
+            .any(|o| o.call == at && o.instance == self.instance)
         {
             self.owner_ids.push(OwnerId {
                 id: id.clone(),
                 owner: Owner::Set,
                 call: at,
                 at: span,
-                instance: None,
+                instance: self.instance,
             });
             self.selection_writes.push(Write {
                 selection: selection.name,
@@ -322,7 +355,7 @@ impl Pass<'_> {
                 id: Some(id),
                 statement: self.statement,
                 mark: at,
-                instance: None,
+                instance: self.instance,
                 writer: Writer::Set,
             });
         }
@@ -348,7 +381,14 @@ impl Pass<'_> {
 
     fn selection_field_name(&mut self, expr: &ast::Expr) -> Option<String> {
         let (name, at) = single_name(expr)?;
-        if self.declared(&name)
+        if self.row_param_component(&name).is_some() {
+            return Some(name);
+        }
+        if (self.instance.is_none() && self.declared(&name))
+            || self.param_arg(&name).is_some()
+            || self
+                .instance
+                .is_some_and(|i| self.instance_variable(i, &name).is_some())
             || self
                 .waiting_variables
                 .iter()
