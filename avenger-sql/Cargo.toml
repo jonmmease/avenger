@@ -41,7 +41,12 @@ regex = { workspace = true }
 regex-syntax = "0.8"
 url = "2.5"
 
+serde = { workspace = true, optional = true }
+arrow-schema = { workspace = true, features = ["serde"], optional = true }
+
 [features]
+# File declarations accompany schemas between browser workers.
+file-schema-serde = ["dep:serde", "dep:arrow-schema"]
 # The formats and compressions of the files of data scripts beyond CSV, JSON and Arrow IPC, which
 # DataFusion reads with its features of the same names. A data script that reads a format or a
 # compression whose feature a build lacks has an error that names the feature.

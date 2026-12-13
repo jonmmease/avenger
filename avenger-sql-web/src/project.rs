@@ -2,7 +2,7 @@
 //! of DataFusion, the charts of its chart scripts, and the features of an editor at a position of
 //! a file. Positions and ranges count UTF-16 code units, as the strings of JavaScript do.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 use avenger_chart::results::is_chart_field;
 use avenger_sql_language::{
@@ -19,10 +19,10 @@ use serde::Serialize;
 
 /// A project of avenger-sql whose files a page holds in memory.
 pub struct SqlProject {
-    loader: Loader,
+    loader: Option<Loader>,
     analysis: RefCell<Analysis>,
+    schemas: RefCell<Snapshot>,
     charts: Vec<String>,
-
     modules: Vec<String>,
 }
 
@@ -262,40 +262,77 @@ impl SqlProject {
     /// in a store in memory named `name`, such as `sales`, and loads its data scripts, in a
     /// session of one partition, since a page runs one task at a time.
     pub async fn open(name: &str, files: Vec<(String, Vec<u8>)>) -> Result<SqlProject, String> {
-        let source = FileSource::embedded(name, files)
-            .await
-            .map_err(|error| error.to_string())?;
-        let files = ProjectFiles::open(source)
-            .await
-            .map_err(|error| error.to_string())?;
+        let files = embedded(name, files).await?;
+        let mut project = Self::analyze(&files).await?;
+        let (loader, mut state) = load(files).await?;
+        {
+            let analysis = project.analysis.get_mut();
+            for path in analysis.project().files() {
+                if let Some(text) = analysis.chart_input(path) {
+                    state = loader
+                        .read_chart_files(path, text)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            analysis.apply(&state);
+        }
+        project.loader = Some(loader);
+        Ok(project)
+    }
+
+    /// Opens only the language service. Data files need directory entries but no bytes.
+    pub async fn language(name: &str, files: Vec<(String, Vec<u8>)>) -> Result<Self, String> {
+        Self::analyze(&embedded(name, files).await?).await
+    }
+
+    async fn analyze(files: &ProjectFiles) -> Result<Self, String> {
         let charts = files.chart_scripts().to_vec();
 
-        let modules = (files.modules().iter())
+        let modules = files
+            .modules()
+            .iter()
             .map(|module| module.path.clone())
             .collect();
-        let mut analysis = Analysis::new(&files)
+        let analysis = Analysis::new(files)
             .await
             .map_err(|error| error.to_string())?;
-        let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
-        let (loader, mut state) = Loader::load(files, ctx)
-            .await
-            .map_err(|error| error.to_string())?;
-        for path in analysis.project().files() {
-            if let Some(text) = analysis.chart_input(path) {
-                state = loader
-                    .read_chart_files(path, text)
-                    .await
-                    .map_err(|error| error.to_string())?;
-            }
-        }
-        analysis.apply(&state);
         Ok(SqlProject {
-            loader,
+            loader: None,
             analysis: RefCell::new(analysis),
+            schemas: RefCell::default(),
             charts,
-
             modules,
         })
+    }
+
+    /// Updates the schema view of a language session without opening a data file.
+    pub fn apply_schemas(&self, bytes: &[u8]) -> Result<Vec<String>, String> {
+        if self.loader.is_some() {
+            return Err("Only language sessions accept schemas".into());
+        }
+        let snapshot: Snapshot = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if *self.schemas.borrow() == snapshot {
+            return Ok(Vec::new());
+        }
+        let tables = snapshot
+            .iter()
+            .cloned()
+            .map(|(files, schema)| {
+                let table = schema.map(|schema| {
+                    Arc::new(datafusion::datasource::empty::EmptyTable::new(schema))
+                        as Arc<dyn datafusion::catalog::TableProvider>
+                });
+                (files, table)
+            })
+            .collect();
+        self.schemas.replace(snapshot);
+        Ok(self
+            .analysis
+            .borrow_mut()
+            .set_file_tables(tables)
+            .into_iter()
+            .collect())
     }
 
     /// The paths of the project's chart scripts.
@@ -320,10 +357,11 @@ impl SqlProject {
         let text = self
             .text(path)
             .ok_or_else(|| format!("the project has no chart script {path}"))?;
-        let query =
-            (self.loader.run_chart(path, &text).await).map_err(|error| error.to_string())?;
-        let batches = query.collect().await.map_err(|error| error.to_string())?;
-        Ok(charts(&batches))
+        let loader = self
+            .loader
+            .as_ref()
+            .ok_or("Language sessions cannot run queries")?;
+        run_charts(loader, path, &text).await
     }
 
     /// Sets the text of the file at `path` to `text`, as an editor changes it: the analysis of
@@ -335,16 +373,18 @@ impl SqlProject {
             return Err(format!("the project has no script {path}"));
         };
         (self.analysis.borrow_mut().project_mut()).set_texts([(path, text.clone())]);
+        let Some(loader) = &self.loader else {
+            return Ok(());
+        };
         if matches!(role, FileRole::Module { .. }) {
             let (_, state) =
-                (self.loader.reload(path, text).await).map_err(|error| error.to_string())?;
+                (loader.reload(path, text).await).map_err(|error| error.to_string())?;
             self.analysis.borrow_mut().apply(&state);
         } else {
             // Release the editor borrow before the asynchronous metadata read.
             let input = self.analysis.borrow().chart_input(path).map(str::to_owned);
             if let Some(input) = input {
-                let state = self
-                    .loader
+                let state = loader
                     .read_chart_files(path, &input)
                     .await
                     .map_err(|error| error.to_string())?;
@@ -543,6 +583,91 @@ impl SqlProject {
                 comment: folding.comment,
             })
             .collect()
+    }
+}
+
+pub(crate) async fn embedded(
+    name: &str,
+    files: Vec<(String, Vec<u8>)>,
+) -> Result<ProjectFiles, String> {
+    let source = FileSource::embedded(name, files)
+        .await
+        .map_err(|error| error.to_string())?;
+    ProjectFiles::open(source)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn load(files: ProjectFiles) -> Result<(Loader, avenger_sql_project::LoadState), String> {
+    let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
+    Loader::load(files, ctx).await.map_err(|e| e.to_string())
+}
+
+async fn run_charts(loader: &Loader, path: &str, text: &str) -> Result<Vec<Vec<u8>>, String> {
+    let query = (loader.run_chart(path, text).await).map_err(|error| error.to_string())?;
+    let batches = query.collect().await.map_err(|error| error.to_string())?;
+    Ok(charts(&batches))
+}
+
+// The provider stays with DataFusion. The language service can plan against its schema.
+type Snapshot = Vec<(
+    avenger_sql::data::Files,
+    Result<datafusion::arrow::datatypes::SchemaRef, String>,
+)>;
+
+/// Query side of a split project. The editor supplies the current chart text.
+pub struct Queries {
+    loader: Loader,
+    modules: Vec<String>,
+    charts: Vec<String>,
+}
+
+impl Queries {
+    /// Loads the modules and discovers file schemas.
+    pub async fn open(files: ProjectFiles) -> Result<Self, String> {
+        let modules = files.modules().iter().map(|m| m.path.clone()).collect();
+        let charts = files.chart_scripts().to_vec();
+        let (loader, _) = load(files).await?;
+        Ok(Self {
+            loader,
+            modules,
+            charts,
+        })
+    }
+
+    /// Reloads a module or discovers schemas referenced by a chart.
+    pub async fn update(&self, path: &str, text: String) -> Result<(), String> {
+        if self.modules.iter().any(|m| m == path) {
+            self.loader
+                .reload(path, text)
+                .await
+                .map_err(|e| e.to_string())?;
+        } else if self.charts.iter().any(|p| p == path) {
+            self.loader
+                .read_chart_files(path, &text)
+                .await
+                .map_err(|e| e.to_string())?;
+        } else {
+            return Err(format!("the project has no script {path}"));
+        }
+        Ok(())
+    }
+
+    /// Returns a snapshot for a language session running the same build.
+    pub async fn schemas(&self) -> Result<Vec<u8>, String> {
+        let snapshot: Snapshot = self
+            .loader
+            .file_tables()
+            .await
+            .into_iter()
+            .map(|(files, table)| (files, table.map(|t| t.schema())))
+            .collect();
+        serde_json::to_vec(&snapshot).map_err(|e| e.to_string())
+    }
+
+    /// Runs a preview against the loaded modules.
+    pub async fn charts(&self, path: &str, text: &str) -> Result<Vec<Vec<u8>>, String> {
+        run_charts(&self.loader, path, text).await
     }
 }
 

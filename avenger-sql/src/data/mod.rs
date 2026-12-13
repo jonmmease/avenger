@@ -36,6 +36,10 @@ pub use table::{file_table, file_urls, partition_keys, resolve_uri, FileUrl};
 
 /// The format of files, the value of the option `format`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "file-schema-serde",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum Format {
     Csv,
     /// JSON files, of the format `NEWLINE_DELIMITED_JSON`, whose alias is `JSON`.
@@ -118,6 +122,10 @@ impl fmt::Display for Format {
 /// The compression of files, the value of the option `compression`: BigQuery's `GZIP`, and
 /// DataFusion's others, which the cargo feature `compression` reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "file-schema-serde",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum Compression {
     Gzip,
     Bzip2,
@@ -174,6 +182,10 @@ impl Compression {
 
 /// How a CSV file reads.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "file-schema-serde",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct CsvOptions {
     /// Whether the first row is a header: it names the columns of a table without a column
     /// list, and `skip_leading_rows = 1` skips it in a table with one.
@@ -189,6 +201,10 @@ pub struct CsvOptions {
 /// The partition columns of `WITH PARTITION COLUMNS`, the keys of a Hive layout's paths after
 /// the option `hive_partition_uri_prefix`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "file-schema-serde",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum Partitions {
     /// The clause without a list: the keys of the paths as columns, whose types a loader gives.
     Inferred,
@@ -200,6 +216,10 @@ pub enum Partitions {
 /// into a table, and what a loader reads. Two statements with equal options read equal files,
 /// so a catalog can keep the table of each by its `Files`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "file-schema-serde",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct Files {
     pub format: Format,
     /// The URIs as the script writes them: paths or `file:` URLs, each with one `*` at most. A

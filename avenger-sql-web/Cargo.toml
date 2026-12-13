@@ -13,11 +13,12 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 avenger-chart = { path = "../avenger-chart" }
 avenger-query-web = { path = "../avenger-query-web" }
-avenger-sql = { path = "../avenger-sql", features = ["parquet"] }
+avenger-sql = { path = "../avenger-sql", features = ["parquet", "file-schema-serde"] }
 avenger-sql-language = { path = "../avenger-sql-language" }
 avenger-sql-project = { path = "../avenger-sql-project" }
 datafusion = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3.107"

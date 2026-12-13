@@ -23,24 +23,36 @@ fn value(value: &impl Serialize) -> Result<JsValue, JsError> {
         .map_err(|error| JsError::new(&error.to_string()))
 }
 
+fn entries(files: Object) -> Result<Vec<(String, Vec<u8>)>, JsError> {
+    let mut entries = Vec::new();
+    for entry in Object::entries(&files).iter() {
+        let entry = Array::from(&entry);
+        let path =
+            (entry.get(0).as_string()).ok_or_else(|| JsError::new("a file's path is a string"))?;
+        let contents = entry.get(1);
+        let bytes = match contents.as_string() {
+            Some(text) => text.into_bytes(),
+            None => Uint8Array::new(&contents).to_vec(),
+        };
+        entries.push((path, bytes));
+    }
+    Ok(entries)
+}
+
+fn buffers(charts: Vec<Vec<u8>>) -> Array {
+    charts
+        .iter()
+        .map(|chart| Uint8Array::from(chart.as_slice()))
+        .collect()
+}
+
 #[wasm_bindgen(js_class = SqlProject)]
 impl SqlProject {
     /// Opens the project of `files`, an object of each file's text or bytes by its path relative
     /// to the project's root, such as `{ "avenger.toml": "...", "data/sales.csv": bytes }`,
     /// in a store named `name`, and loads its data scripts. Resolves to the project.
     pub fn open(name: String, files: Object) -> Result<Promise, JsError> {
-        let mut entries = Vec::new();
-        for entry in Object::entries(&files).iter() {
-            let entry = Array::from(&entry);
-            let path = (entry.get(0).as_string())
-                .ok_or_else(|| JsError::new("a file's path is a string"))?;
-            let contents = entry.get(1);
-            let bytes = match contents.as_string() {
-                Some(text) => text.into_bytes(),
-                None => Uint8Array::new(&contents).to_vec(),
-            };
-            entries.push((path, bytes));
-        }
+        let entries = entries(files)?;
         Ok(future_to_promise(async move {
             let project = (project::SqlProject::open(&name, entries).await)
                 .map_err(|error| JsError::new(&error))?;
@@ -49,6 +61,24 @@ impl SqlProject {
             }
             .into())
         }))
+    }
+
+    /// Opens a language session before the query worker has loaded the data.
+    pub async fn language(name: String, files: Object) -> Result<SqlProject, JsError> {
+        let inner = project::SqlProject::language(&name, entries(files)?)
+            .await
+            .map_err(|e| JsError::new(&e))?;
+        Ok(SqlProject {
+            inner: Rc::new(inner),
+        })
+    }
+
+    /// Returns the files affected by new schemas.
+    #[wasm_bindgen(js_name = applySchemas)]
+    pub fn apply_schemas(&self, bytes: &[u8]) -> Result<Vec<String>, JsError> {
+        self.inner
+            .apply_schemas(bytes)
+            .map_err(|e| JsError::new(&e))
     }
 
     /// The paths of the chart scripts.
@@ -73,11 +103,7 @@ impl SqlProject {
         let inner = self.inner.clone();
         future_to_promise(async move {
             let charts = (inner.charts(&path).await).map_err(|error| JsError::new(&error))?;
-            let array = Array::new();
-            for chart in charts {
-                array.push(&Uint8Array::from(chart.as_slice()));
-            }
-            Ok(array.into())
+            Ok(buffers(charts).into())
         })
     }
 
@@ -159,5 +185,45 @@ impl SqlProject {
     #[wasm_bindgen(js_name = foldingRanges)]
     pub fn folding_ranges(&self, path: &str) -> Result<JsValue, JsError> {
         value(&self.inner.folding_ranges(path))
+    }
+}
+
+/// A query session for the worker that owns the project data.
+#[wasm_bindgen]
+pub struct SqlQueries(project::Queries);
+
+#[wasm_bindgen]
+impl SqlQueries {
+    /// Loads the project modules.
+    pub async fn open(name: String, files: Object) -> Result<SqlQueries, JsError> {
+        let files = project::embedded(&name, entries(files)?)
+            .await
+            .map_err(|e| JsError::new(&e))?;
+        project::Queries::open(files)
+            .await
+            .map(SqlQueries)
+            .map_err(|e| JsError::new(&e))
+    }
+
+    /// Applies an edit to the loaded project.
+    pub async fn update(&self, path: String, text: String) -> Result<(), JsError> {
+        self.0
+            .update(&path, text)
+            .await
+            .map_err(|e| JsError::new(&e))
+    }
+
+    /// Returns the current file schemas and file errors.
+    pub async fn schemas(&self) -> Result<Vec<u8>, JsError> {
+        self.0.schemas().await.map_err(|e| JsError::new(&e))
+    }
+
+    /// Returns a chart buffer for each result row.
+    pub async fn charts(&self, path: String, text: String) -> Result<Array, JsError> {
+        self.0
+            .charts(&path, &text)
+            .await
+            .map(buffers)
+            .map_err(|e| JsError::new(&e))
     }
 }
