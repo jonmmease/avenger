@@ -13,8 +13,8 @@ use eframe::{egui, egui_wgpu::RenderState};
 
 use crate::charts::Images;
 use crate::exec::Exec;
-use crate::links::{Events, Links, OnEvents};
-use crate::live::{LiveChart, OnChange, Place};
+use crate::links::{Events, HostChange, Links, OnEvents};
+use crate::live::{LiveChart, Place};
 use crate::paged::{PagedTable, RowSource};
 use crate::state::ChartState;
 use crate::table::{CellKey, CellScene, Cells, Env, Grid, LiveCells};
@@ -59,7 +59,7 @@ pub struct ResultView {
     /// show tooltips, one cell at a time.
     pub interactive: bool,
     /// The host's callback of the changes of the live charts.
-    on_change: Option<OnChange>,
+    on_change: Option<HostChange>,
     /// The host's callback of the events of the live charts.
     on_events: Option<OnEvents>,
     /// The selections that the live charts share.
@@ -114,10 +114,23 @@ impl ResultView {
         crate::links::give(change, charts);
     }
 
+    /// Apply an accepted delivery to current and future charts without a gesture.
+    pub fn set_clauses(&mut self, change: &ChartChange, managed: &[String]) {
+        self.links.managed = managed.to_vec();
+        self.share(change);
+    }
+
     /// Has `on_change` hear the changes of the gestures of the view's live charts: the chart that
-    /// fills the view, the chart cell that the user opened, and the live chart cells, each after
-    /// its clauses went to the view's other live charts.
+    /// fills the view, the chart cell that the user opened, and the live chart cells.
     pub fn set_on_change(&mut self, on_change: impl Fn(&ChartChange) + Send + Sync + 'static) {
+        self.set_on_change_from(move |_, change| on_change(change));
+    }
+
+    /// Report the view that supplied each complete gesture snapshot.
+    pub fn set_on_change_from(
+        &mut self,
+        on_change: impl Fn(egui::Id, &ChartChange) + Send + Sync + 'static,
+    ) {
         self.on_change = Some(Arc::new(on_change));
     }
 
@@ -282,16 +295,12 @@ impl ResultView {
             self.cells.receive(scene);
         }
         let (pane, opened, live) = (&self.pane, &self.opened, &self.live_cells);
-        let changes = self.links.take(|| {
-            let mut charts: Vec<&LiveChart> = live.charts().collect();
-            charts.extend(pane.chart.iter());
-            charts.extend(opened.iter().flat_map(|(_, opened)| opened.chart.iter()));
-            charts
-        });
-        if let Some(on_change) = &self.on_change {
-            for change in &changes {
-                on_change(change);
-            }
+        for (source, change) in self.links.receive(self.on_change.as_ref()) {
+            let charts = live
+                .charts()
+                .chain(pane.chart.iter())
+                .chain(opened.iter().flat_map(|(_, opened)| opened.chart.iter()));
+            crate::links::give(&change, charts.filter(|chart| chart.id() != source));
         }
         if let Some((id, table)) = &mut self.paged {
             return table.show(ui, shared.runtime, *id);

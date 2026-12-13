@@ -130,6 +130,23 @@ impl std::fmt::Debug for ChartQuery {
     }
 }
 
+/// A table that follows the accepted inputs of a live writer graph. Its
+/// rows remain lazy so the window can read one page at a time.
+pub struct PagedQuery {
+    plan: LogicalPlan,
+    ctx: SessionContext,
+}
+
+impl PagedQuery {
+    pub async fn frame(
+        &self,
+        graph: &avenger_query_graph::chart_graph::ChartGraph,
+    ) -> Result<DataFrame> {
+        let plan = graph.bind_delivered(self.plan.clone())?;
+        self.ctx.execute_logical_plan(plan).await
+    }
+}
+
 impl ChartQuery {
     pub(crate) async fn new(
         query: PlannedQuery,
@@ -232,6 +249,11 @@ impl ChartQuery {
                 .chain(query.variable_reads.iter().map(variable))
                 .collect(),
         }
+    }
+
+    /// Whether a SQL writer supplies a selection of this query.
+    pub fn has_selection_writers(&self) -> bool {
+        self.query.has_selection_writers()
     }
 
     /// Apply a native snapshot for the named selections. Unnamed selections
@@ -350,6 +372,17 @@ impl ChartQuery {
     pub fn chart_graph_of(
         queries: &[ChartQuery],
     ) -> Result<avenger_query_graph::chart_graph::ChartGraph> {
+        Self::window_graph(queries, queries.len()).map(|(graph, _)| graph)
+    }
+
+    /// Keep the writer-dependent tables after the chart outputs as unrun plans.
+    pub fn window_graph(
+        queries: &[ChartQuery],
+        chart_count: usize,
+    ) -> Result<(
+        avenger_query_graph::chart_graph::ChartGraph,
+        Vec<PagedQuery>,
+    )> {
         use std::collections::{BTreeSet, HashMap};
 
         use avenger_query_graph::chart_graph::{
@@ -753,7 +786,7 @@ impl ChartQuery {
         for query in queries {
             // A query that does not read the variable of a widget holds it only as the target
             // of its widgets, which show the first value.
-            let reads = |name: &str| query.query.variable_reads.contains(name);
+            let reads = |name: &str| query.query.output_reads.contains(name);
             let (mut bound, computed) = walk(
                 &query.query.variables,
                 &|name| inspection.is_some() || reads(name),
@@ -793,6 +826,16 @@ impl ChartQuery {
         for plan in plans.iter().chain(value_plans).chain(table_plans) {
             check_files(&first.store, plan)?;
         }
+        if chart_count > queries.len() || (chart_count < queries.len() && writers.is_empty()) {
+            return plan_err!("invalid paged writer outputs");
+        }
+        let pages = plans
+            .drain(chart_count..)
+            .map(|plan| PagedQuery {
+                plan,
+                ctx: first.ctx.clone(),
+            })
+            .collect();
         let graph = ChartGraph::new(
             &first.store,
             &state,
@@ -804,10 +847,11 @@ impl ChartQuery {
         .with_variables(variables, values)?
         .with_tables(tables)?
         .with_writers(writers, first_draw)?;
-        Ok(match inspection {
+        let graph = match inspection {
             Some(bindings) => graph.with_inspection(bindings),
             None => graph,
-        })
+        };
+        Ok((graph, pages))
     }
 
     /// The graph of the query's plan, whose listing tables a run checks before it reuses a result

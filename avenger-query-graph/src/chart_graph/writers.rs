@@ -378,7 +378,7 @@ type Clauses = BTreeMap<String, Vec<Clause>>;
 
 #[derive(Clone, Default)]
 pub(super) struct History {
-    outputs: Vec<u64>,
+    outputs: Vec<Option<u64>>,
     native: Clauses,
     effective: Clauses,
 }
@@ -408,6 +408,104 @@ pub struct ChartRun {
 }
 
 impl ChartGraph {
+    /// Bind a paged query to the accepted pass without collecting its rows
+    /// or running its producers again.
+    pub fn bind_delivered(&self, plan: LogicalPlan) -> Result<LogicalPlan> {
+        let held = self.held();
+        let Some(inputs) = &held.delivered else {
+            return plan_err!("no accepted writer inputs");
+        };
+        let states: Vec<_> = inputs
+            .selections
+            .iter()
+            .map(|(name, state)| (name.as_str(), state))
+            .collect();
+        avenger_selection_datafusion::bind_selections(plan, &states)?
+            .with_param_values(inputs.params.clone())
+    }
+
+    /// Include a restyle-only target even if no SQL query filters on it.
+    pub fn written_selections(&self) -> impl Iterator<Item = &str> {
+        self.writers.iter().map(|w| w.recipe.selection.as_str())
+    }
+
+    fn owns(&self, name: &str, clause: &Clause) -> bool {
+        self.writers
+            .iter()
+            .any(|w| w.recipe.selection == name && w.recipe.owner == clause.owner)
+    }
+
+    /// A view reports a complete list. Compare it with what that view saw
+    /// (including its own gestures since the last delivery). A missing SQL
+    /// owner is never a clear, nor can one view erase another's pending write.
+    pub fn gesture(
+        &self,
+        origin: u64,
+        name: &str,
+        written: Vec<Clause>,
+        native: &mut Vec<Clause>,
+    ) -> bool {
+        if !self.written_selections().any(|n| n == name) {
+            *native = written;
+            return true;
+        }
+        let resolution = self
+            .selections
+            .iter()
+            .find(|s| s.name == name)
+            .expect("declared")
+            .resolution;
+        let mut held = self.held();
+        let written: Vec<_> = written
+            .into_iter()
+            .filter(|c| !self.owns(name, c))
+            .collect();
+        let previous = held
+            .reported
+            .insert((origin, name.to_owned()), written.clone());
+        let before = previous
+            .as_ref()
+            .or_else(|| held.accepted.effective.get(name));
+        let before = before.map(Vec::as_slice).unwrap_or_default();
+        let matches = |a: &Clause, b: &Clause| a.owner == b.owner && a.partition == b.partition;
+        let mut next = SelectionState::new(resolution, native.clone());
+        for old in before {
+            if !self.owns(name, old) && !written.iter().any(|c| matches(c, old)) {
+                next.clauses.retain(|c| !matches(c, old));
+            }
+        }
+        for clause in written {
+            if !before
+                .iter()
+                .any(|old| old.fingerprint() == clause.fingerprint())
+            {
+                next.write(clause);
+            }
+        }
+        let changed = !same(native, &next.clauses);
+        *native = next.clauses;
+        changed
+    }
+
+    /// Commit a delivery and forget any native global winner displaced by
+    /// SQL. A later gesture at exactly its old value is a new write.
+    pub fn accept_into(&self, run: &ChartRun, native: &mut Clauses) -> bool {
+        let mut held = self.held();
+        if !self.commit(&mut held, run) {
+            return false;
+        }
+        for (name, effective) in &run.selections {
+            let active: Vec<_> = effective
+                .iter()
+                .filter(|c| !self.owns(name, c))
+                .cloned()
+                .collect();
+            native.insert(name.clone(), active.clone());
+            held.accepted.native.insert(name.clone(), active);
+        }
+        true
+    }
+
     /// Invalidate an in-flight result when a new host input arrives.
     pub fn invalidate(&self) -> u64 {
         let mut held = self.held();
@@ -417,11 +515,15 @@ impl ChartGraph {
 
     /// Commit only a current result of this session, including its writer history.
     pub fn accept(&self, run: &ChartRun) -> bool {
-        let mut held = self.held();
+        self.commit(&mut self.held(), run)
+    }
+
+    fn commit(&self, held: &mut Held, run: &ChartRun) -> bool {
         if held.generation != run.generation || !run.graph.ptr_eq(&Arc::downgrade(&self.held)) {
             return false;
         }
         held.generation = held.generation.wrapping_add(1);
+        held.reported.clear();
         held.accepted = run.history.clone();
         held.delivered = held.ticked.take().map(|t| t.inputs);
         if let (Some(inspection), Some(inputs)) = (&self.inspection, &held.delivered) {
@@ -446,11 +548,7 @@ impl ChartGraph {
         let history = &mut done.history;
         for selection in &self.selections {
             let name = &selection.name;
-            let owns = |c: &Clause| {
-                self.writers
-                    .iter()
-                    .any(|w| w.recipe.selection == *name && w.recipe.owner == c.owner)
-            };
+            let owns = |c: &Clause| self.owns(name, c);
             if !self.writers.iter().any(|w| w.recipe.selection == *name) {
                 continue;
             }
@@ -482,7 +580,7 @@ impl ChartGraph {
         }
         for (i, (writer, output)) in self.writers.iter().zip(outputs).enumerate() {
             let hash = output.fingerprint();
-            if prior.outputs.get(i) != Some(&hash) {
+            if prior.outputs.get(i) != Some(&Some(hash)) {
                 let id = &self
                     .selections
                     .iter()
@@ -491,7 +589,7 @@ impl ChartGraph {
                     .placeholder;
                 states.get_mut(id).expect("declared").write(output);
             }
-            history.outputs.push(hash);
+            history.outputs.push(Some(hash));
         }
         for selection in &self.selections {
             if history.native.contains_key(&selection.name) {
@@ -600,5 +698,73 @@ impl ChartGraph {
             generation,
             graph: Arc::downgrade(&self.held),
         })
+    }
+}
+
+/// Accepted contributions across a native file reload. No graph or table
+/// providers are retained. Changed recipes run as new writers.
+#[derive(Clone, Default)]
+pub struct WriterSnapshot {
+    definitions: Vec<u64>,
+    history: History,
+}
+
+impl ChartGraph {
+    fn definition(&self, w: &Writer) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        w.recipe.hash(&mut hash);
+        w.guarded.hash(&mut hash);
+        if let Some(s) = self
+            .selections
+            .iter()
+            .find(|s| s.name == w.recipe.selection)
+        {
+            (s.resolution as u8).hash(&mut hash);
+        }
+        for input in &self.values[w.first_input..w.end()] {
+            if let Some(graph) = &input.graph {
+                graph.inner.plans.hash(&mut hash);
+            }
+        }
+        hash.finish()
+    }
+
+    pub fn writer_snapshot(&self) -> WriterSnapshot {
+        WriterSnapshot {
+            definitions: self.writers.iter().map(|w| self.definition(w)).collect(),
+            history: self.held().accepted.clone(),
+        }
+    }
+
+    pub fn restore_writers(&self, previous: &WriterSnapshot) {
+        if previous.definitions.is_empty() || !self.has_writers() {
+            return;
+        }
+        let mut history = previous.history.clone();
+        history.outputs = self
+            .writers
+            .iter()
+            .map(|w| {
+                let definition = self.definition(w);
+                let i = previous
+                    .definitions
+                    .iter()
+                    .position(|old| *old == definition)?;
+                previous.history.outputs.get(i).copied().flatten()
+            })
+            .collect();
+        for (name, clauses) in &mut history.effective {
+            clauses.retain(|c| {
+                history
+                    .native
+                    .get(name)
+                    .is_some_and(|old| old.iter().any(|n| n.fingerprint() == c.fingerprint()))
+                    || self.writers.iter().zip(&history.outputs).any(|(w, kept)| {
+                        kept.is_some() && w.recipe.selection == *name && w.recipe.owner == c.owner
+                    })
+            });
+        }
+        self.held().accepted = history;
     }
 }

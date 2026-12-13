@@ -630,3 +630,28 @@ async fn a_computed_sample_survives_live_handoff_and_is_shared_on_later_runs() {
         assert_eq!(pass.batches[1][0].column(0), &values[0]);
     }
 }
+
+#[tokio::test]
+async fn a_widget_and_two_style_readers_need_only_a_writer_in_the_page() {
+    let (_root, p) = project().await;
+    let text = "IMPORT MODULE avenger.controls.slider;
+        DECLARE b SELECTION OPTIONS (resolution='union');
+        DECLARE n INT64 DEFAULT 1;
+        FROM one_row |> AGGREGATE slider(&n, domain => [0, 5]) AS control;
+        FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart;
+        FROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.2))) AS chart;
+        SET b = x = n OPTIONS (id='pick')";
+    let queries = outputs(&p, text).await.unwrap();
+    let names: Vec<_> = queries.iter().map(|q| Some(q.shared_names())).collect();
+    assert_eq!(crate::connected_queries(&names, 1), [0, 1, 2]);
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let baked = graph.bake(&session.state()).await.unwrap();
+    let encoded = baked.encode().await.unwrap();
+    assert_eq!(encoded.plans, 0);
+    assert!(encoded.has_writers);
+    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../avenger-query-graph/tests/output");
+    std::fs::create_dir_all(&output).unwrap();
+    std::fs::write(output.join("restyle.graph"), encoded.bytes).unwrap();
+}

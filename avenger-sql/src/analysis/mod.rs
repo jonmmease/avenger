@@ -44,6 +44,17 @@ mod selection_set;
 pub use selection_set::{ClauseCondition, ClausePlan, ClauseTest};
 #[cfg(feature = "selection-set-tests")]
 pub(crate) const WRITER_UNAVAILABLE: &str = selection_set::UNAVAILABLE;
+
+#[cfg(feature = "selection-set-tests")]
+thread_local! {
+    static TEST_WRITERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Exercise live hosts on a dedicated test thread before the public gate opens.
+#[cfg(feature = "selection-set-tests")]
+pub fn enable_live_writers_for_test() {
+    TEST_WRITERS.set(true);
+}
 mod initial;
 mod set;
 mod transforms;
@@ -656,6 +667,25 @@ impl Analysis {
                         .map(|shared| shared.name.clone())
                         .collect()
                 };
+                // The widget's own chart stays constant when only a separate
+                // producer reads its variable. Grouping still follows that producer.
+                let output_reads = variable_reads(&self.statements[..at], &plan);
+                let mut dependencies = output_reads.clone();
+                for &index in &part.statements {
+                    let producer = &self.statements[index].plan;
+                    if matches!(
+                        producer,
+                        StatementPlan::Clause(_)
+                            | StatementPlan::Table {
+                                every: Every::OnChange,
+                                ..
+                            }
+                    ) {
+                        for operand in producer.plans() {
+                            dependencies.extend(variable_reads(&self.statements[..index], operand));
+                        }
+                    }
+                }
                 Ok(PlannedQuery {
                     params: param_values(&last_values(&variables)),
                     selections,
@@ -664,27 +694,8 @@ impl Analysis {
                     read_selections: uses(SharedUseKind::ReadsSelection),
                     set_variables: uses(SharedUseKind::SetsVariable),
                     fields,
-                    variable_reads: part
-                        .statements
-                        .iter()
-                        .filter(|&&i| {
-                            i == at
-                                || matches!(
-                                    self.statements[i].plan,
-                                    StatementPlan::Clause(_)
-                                        | StatementPlan::Table {
-                                            every: Every::OnChange,
-                                            ..
-                                        }
-                                )
-                        })
-                        .flat_map(|&i| {
-                            self.statements[i]
-                                .plan
-                                .plans()
-                                .flat_map(move |p| variable_reads(&self.statements[..i], p))
-                        })
-                        .collect(),
+                    variable_reads: dependencies,
+                    output_reads,
                     plan,
                     variables,
                     tables: held,
@@ -1324,6 +1335,8 @@ pub struct PlannedQuery {
     /// host that follows the widgets of the script runs the query again when one of them sets a
     /// variable among these, and not when it sets another.
     pub variable_reads: std::collections::BTreeSet<String>,
+    /// Variables read by the output plan itself, excluding its producers.
+    pub output_reads: std::collections::BTreeSet<String>,
     /// The variables that the query reads, as the target of a widget too, and those that their
     /// values read in turn: one for each `DECLARE` and each `SET` of such a variable before
     /// the query, in the order of the script, each with the plan of its value and the value
@@ -1980,7 +1993,11 @@ pub fn analyze(
     let event_variables = pass.row_variables();
     // Keep the syntax gated until all hosts can publish the planned clauses.
     // Specific predicate and reader errors take precedence in check and the LSP.
-    if pass.diagnostics.is_empty() {
+    #[cfg(feature = "selection-set-tests")]
+    let static_writers = TEST_WRITERS.get();
+    #[cfg(not(feature = "selection-set-tests"))]
+    let static_writers = false;
+    if !static_writers && pass.diagnostics.is_empty() {
         if let Some(writer) = statements
             .iter()
             .find(|s| matches!(s.plan, StatementPlan::Clause(_)))
@@ -1990,7 +2007,7 @@ pub fn analyze(
     }
     Analysis {
         writer_positions,
-        static_writers: false,
+        static_writers,
         stylesheets: stylesheet_imports(root),
         statements,
         plan,

@@ -234,7 +234,9 @@ function graphOf(element) {
     const response = await fetch(url);
     if (!response.ok) throw new Error(`cannot load ${url}: status ${response.status}`);
     group.graph = new library.ChartGraph(new Uint8Array(await response.arrayBuffer()));
+    group.writes = new Set(group.graph.writes);
     group.charts = await group.graph.run();
+    rememberState(group, group.charts);
   })();
   // The schedules of the graph tick while an element of the page shows it.
   group.loaded.then(
@@ -338,14 +340,25 @@ async function takeTicks(group) {
  * change writes a selection or sets a variable that the graph reads.
  */
 function changed(group, from, change) {
-  // The last change of each selection and of each variable.
-  for (const name of change.selections) group.selections.set(name, change.bytes);
+  // Only the graph can merge complete gesture snapshots with SQL contributions.
+  const selections = change.selections.filter((name) => !group.writes?.has(name));
+  for (const name of selections) group.selections.set(name, change.bytes);
   for (const name of change.variables) group.variables.set(name, change.bytes);
-  for (const other of group.elements) {
-    if (other !== from) other.setState(change.bytes, { modes: false, views: false });
+  if (selections.length || change.variables.length) {
+    for (const other of group.elements) {
+      if (other !== from) other.setState(change.bytes, { selections, modes: false, views: false });
+    }
   }
-  const wrote = change.selections.length || change.variables.length;
-  if (group.graph && wrote && group.graph.change(change.bytes)) rerun(group);
+  if (group.graph && (change.selections.length || change.variables.length)) {
+    from.focusKey ??= nextFocus++;
+    if (group.graph.change(change.bytes, from.focusKey)) rerun(group);
+  }
+}
+
+/** Keep the accepted state even when no view is mounted. */
+function rememberState(group, charts) {
+  if (!charts.state) return;
+  for (const name of group.writes) group.selections.set(name, charts.state);
 }
 
 /** The number of the next element that tells a graph its focus. */
@@ -381,7 +394,7 @@ async function warm(group) {
   }
   group.running = true;
   try {
-    await group.graph.run();
+    await group.graph.warm();
   } catch (error) {
     console.warn("avenger-chart: the graph did not run", error);
   } finally {
@@ -481,10 +494,21 @@ async function rerun(group) {
     do {
       group.again = false;
       const charts = await group.graph.run();
+      // A gesture overtook this render. Retry the inputs before taking another tick.
+      if (!charts) {
+        group.again = true;
+        continue;
+      }
+      rememberState(group, charts);
+      const restyled = charts.state && !same(charts.state, group.charts.state);
       for (const element of group.elements) {
         const index = Number(element.getAttribute("output") ?? 0);
         const bytes = charts[index];
-        if (bytes && !same(bytes, group.charts[index])) element.setChart(bytes);
+        const replaced = bytes && !same(bytes, group.charts[index]);
+        if (replaced) element.view?.setChart(bytes);
+        if (charts.state && (replaced || restyled)) {
+          element.view?.setState(charts.state, { variables: false, modes: false, views: false });
+        }
       }
       group.charts = charts;
       if (!group.framed) {
@@ -802,8 +826,11 @@ class AvengerChart extends HTMLElement {
     // view starts from the selections and the variables of its group, which changed before the
     // element joined it.
     try {
+      // A run may have finished while ChartView.create waited for the device.
+      const current = this.group?.charts[Number(this.getAttribute("output") ?? 0)];
+      if (current && current !== bytes && !same(current, bytes)) view.setChart(current);
       if (this.saved) view.setState(this.saved);
-      else if (this.group) applyGroup(view, this.group);
+      if (this.group) applyGroup(view, this.group);
       for (const call of this.pending) apply(view, call);
     } catch (error) {
       console.warn("avenger-chart: the saved state did not apply", error);

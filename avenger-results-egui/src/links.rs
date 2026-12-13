@@ -67,9 +67,13 @@ impl Events {
 }
 
 /// A change that a live chart reported, with the id of the chart.
-pub(crate) type Reported = (egui::Id, ChartChange);
+pub(crate) type HostChange = Arc<dyn Fn(egui::Id, &ChartChange) + Send + Sync>;
+// The containing table (or chart), the actual originating chart, and its snapshot.
+type Reported = (egui::Id, egui::Id, ChartChange);
 
 pub(crate) struct Links {
+    // The host merges the complete lists for these names before sharing.
+    pub(crate) managed: Vec<String>,
     /// The clauses of each selection, as the last change that wrote it left them.
     clauses: BTreeMap<String, Vec<Clause>>,
     /// The value of each variable, as the last change that set it left it.
@@ -86,6 +90,7 @@ impl Default for Links {
     fn default() -> Self {
         Self {
             clauses: BTreeMap::new(),
+            managed: Vec::new(),
             variables: BTreeMap::new(),
             changes: channel(),
             on_focus: None,
@@ -98,11 +103,20 @@ impl Links {
     /// The callback of the changes of the live chart `id`, which an app calls from its own
     /// thread: it sends each change to the view and wakes it.
     pub(crate) fn on_change(&self, id: egui::Id, ctx: &egui::Context) -> OnChange {
+        let report = self.on_change_from(id, ctx);
+        Arc::new(move |change| report(id, change))
+    }
+
+    pub(crate) fn on_change_from(
+        &self,
+        id: egui::Id,
+        ctx: &egui::Context,
+    ) -> impl Fn(egui::Id, &ChartChange) + Send + Sync + 'static {
         let (changes, ctx) = (self.changes.0.clone(), ctx.clone());
-        Arc::new(move |change: &ChartChange| {
-            let _ = changes.send((id, change.clone()));
+        move |origin, change| {
+            let _ = changes.send((id, origin, change.clone()));
             ctx.request_repaint();
-        })
+        }
     }
 
     /// Has `on_focus` hear the focus of the live charts that build from now on.
@@ -147,27 +161,17 @@ impl Links {
         }
     }
 
-    /// The changes that the live charts reported since the last call, each after its clauses
-    /// and the values of its variables went to the charts of `charts` other than the chart that
-    /// reported it.
-    pub(crate) fn take<'c>(&mut self, charts: impl Fn() -> Vec<&'c LiveChart>) -> Vec<ChartChange> {
-        let mut taken = Vec::new();
-        for (source, change) in self.receive() {
-            give(
-                &change,
-                charts().into_iter().filter(|chart| chart.id() != source),
-            );
-            taken.push(change);
-        }
-        taken
-    }
-
-    /// The changes that the live charts reported since the last call, each with the id of its
-    /// chart, after the links took its clauses and the values of its variables. The caller
-    /// gives them to the other charts, with [`give`].
-    pub(crate) fn receive(&mut self) -> Vec<Reported> {
+    /// The host gets the original gesture with its source. Only unmanaged
+    /// selections and variables can be shared before the graph accepts it.
+    pub(crate) fn receive(&mut self, host: Option<&HostChange>) -> Vec<(egui::Id, ChartChange)> {
         let mut reported = Vec::new();
-        while let Ok((source, change)) = self.changes.1.try_recv() {
+        while let Ok((source, origin, mut change)) = self.changes.1.try_recv() {
+            if let Some(host) = host {
+                host(origin, &change);
+            }
+            change
+                .selections
+                .retain(|(name, _)| !self.managed.contains(name));
             self.record(&change);
             reported.push((source, change));
         }

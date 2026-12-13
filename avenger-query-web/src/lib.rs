@@ -7,7 +7,7 @@ pub use avenger_chart_web::*;
 mod graph;
 mod session;
 
-pub use session::{GraphSession, RunInputs};
+pub use session::{GraphSession, PageRun, RunInputs};
 
 #[cfg(target_arch = "wasm32")]
 pub use graph::ChartGraph;

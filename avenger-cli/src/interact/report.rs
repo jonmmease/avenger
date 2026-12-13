@@ -320,7 +320,7 @@ impl Snapshot {
             }
         }
         state.variables.extend(host.session.widget_values().clone());
-        state.selections.extend(host.session.clauses().clone());
+        state.selections.extend(host.session.clauses());
         state
     }
     pub fn changes(&self, previous: &Self) -> Self {

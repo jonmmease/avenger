@@ -25,7 +25,16 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-sql-project/tests/projects/vega");
     let directory = tempfile::tempdir().unwrap();
-    walk(&fixture, directory.path());
+    // A local Quarto render may have left graphs and a runtime in the fixture.
+    // Copy only project inputs so tests can observe what this run publishes.
+    for folder in ["charts", "data", "modules", "reports", "styles"] {
+        walk(&fixture.join(folder), &directory.path().join(folder));
+    }
+    std::fs::copy(
+        fixture.join("avenger.toml"),
+        directory.path().join("avenger.toml"),
+    )
+    .unwrap();
     let root = directory.path().canonicalize().unwrap();
     (directory, root)
 }

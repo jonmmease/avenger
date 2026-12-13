@@ -15,7 +15,7 @@ use arrow::{
 };
 use avenger_chart::{results::is_chart_field, ChangeMessage, FocusMessage};
 use avenger_chart_app::{ChartChange, SelectionFocus};
-use avenger_query_graph::chart_graph::{ChartGraph, NextTick};
+use avenger_query_graph::chart_graph::{ChartGraph, ChartRun, NextTick};
 use avenger_selection::{Clause, Condition, Focus};
 use datafusion_common::ScalarValue;
 
@@ -23,6 +23,7 @@ use datafusion_common::ScalarValue;
 /// its views wrote, and the latest focus of its views.
 pub struct GraphSession {
     graph: ChartGraph,
+    revision: u64,
     clauses: BTreeMap<String, Vec<Clause>>,
     /// The values that the widgets set, by the names of their variables.
     variables: BTreeMap<String, ScalarValue>,
@@ -37,6 +38,7 @@ pub struct GraphSession {
 /// while it waits.
 pub struct RunInputs {
     graph: ChartGraph,
+    revision: u64,
     clauses: BTreeMap<String, Vec<Clause>>,
     variables: BTreeMap<String, ScalarValue>,
     focus: Option<Focus>,
@@ -70,6 +72,7 @@ impl GraphSession {
             reads: graph.reads(),
             variable_reads: graph.variable_reads(),
             graph,
+            revision: 0,
             clauses: BTreeMap::new(),
             variables: BTreeMap::new(),
             focus: None,
@@ -155,22 +158,38 @@ impl GraphSession {
     /// same owner and the same ends, keeps them. So the runs with a focus and the runs without
     /// one select the same rows, and the cells of a box that its plot's pointer left stay.
     pub fn change(&mut self, bytes: Vec<u8>) -> Result<bool, String> {
+        self.change_from(0, bytes)
+    }
+
+    pub fn writes(&self) -> BTreeSet<String> {
+        self.graph.written_selections().map(str::to_owned).collect()
+    }
+
+    /// View ids distinguish complete snapshots received before the next delivery.
+    pub fn change_from(&mut self, view: u32, bytes: Vec<u8>) -> Result<bool, String> {
         let message = ChangeMessage::from_bytes(bytes).map_err(|error| error.to_string())?;
         let change = ChartChange::from_message(&message).map_err(|error| error.to_string())?;
         let mut read = false;
         for (name, written) in change.selections {
-            read |= self.reads.contains(&name);
             let written = match self.focus().filter(|focus| focus.selection == name) {
                 Some(focus) => focus.with_cells(&written),
                 None => written,
             };
-            let held = self.clauses.remove(&name).unwrap_or_default();
-            self.clauses.insert(name, with_held_cells(written, &held));
+            let held = self.clauses.entry(name.clone()).or_default();
+            let written = with_held_cells(written, held);
+            read |=
+                self.graph.gesture(view.into(), &name, written, held) && self.reads.contains(&name);
         }
         for (name, value) in change.variables {
             let value = avenger_sql::analysis::widget_value(&name, &value)?;
-            read |= self.variable_reads.contains(&name);
-            self.variables.insert(name, value);
+            if self.variables.get(&name) != Some(&value) {
+                read |= self.variable_reads.contains(&name);
+                self.variables.insert(name, value);
+            }
+        }
+        if read {
+            self.revision = self.revision.wrapping_add(1);
+            self.graph.invalidate();
         }
         Ok(read)
     }
@@ -205,12 +224,31 @@ impl GraphSession {
     /// What a run reads now: the clauses, the values, and the latest focus.
     pub fn inputs(&self) -> RunInputs {
         RunInputs {
+            revision: self.revision,
             graph: self.graph.clone(),
             clauses: self.clauses.clone(),
             variables: self.variables.clone(),
             focus: self.focus().cloned(),
         }
     }
+
+    /// An input can arrive even before the snapshot starts running.
+    pub fn accept(&mut self, run: &PageRun) -> bool {
+        run.revision == self.revision
+            && run
+                .candidate
+                .as_ref()
+                .is_none_or(|r| self.graph.accept_into(r, &mut self.clauses))
+    }
+}
+
+/// Chart bytes and the independent change message of the SQL-written selections.
+/// Publish both together only after the session accepts this run.
+pub struct PageRun {
+    pub charts: Vec<Option<Vec<u8>>>,
+    pub state: Option<Vec<u8>>,
+    revision: u64,
+    candidate: Option<ChartRun>,
 }
 
 impl Push {
@@ -239,19 +277,67 @@ impl Tick {
 impl RunInputs {
     /// Runs the graph, and gives the chart of each of its outputs, in order: the bytes of the
     /// first chart of the output's first row, or `None` for an output without a chart.
-    pub async fn run(self) -> Result<Vec<Option<Vec<u8>>>, String> {
-        let outputs = (self.graph)
-            .run(&self.clauses, &self.variables, self.focus.as_ref())
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok((outputs.iter())
+    pub async fn run(self) -> Result<PageRun, String> {
+        let mut candidate = None;
+        let mut state = None;
+        let outputs = if self.graph.has_writers() {
+            let mut run = self
+                .graph
+                .run_candidate(&self.clauses, &self.variables, self.focus.as_ref())
+                .await
+                .map_err(|e| e.to_string())?;
+            let change = ChartChange {
+                selections: run
+                    .selections
+                    .iter()
+                    .map(|(name, clauses)| (name.clone(), clauses.clone()))
+                    .collect(),
+                ..Default::default()
+            };
+            let message = change.to_message().map_err(|e| e.to_string())?;
+            state = Some(message.to_bytes().map_err(|e| e.to_string())?.to_vec());
+            let outputs = std::mem::take(&mut run.batches);
+            candidate = Some(run);
+            outputs
+        } else {
+            self.graph
+                .run(&self.clauses, &self.variables, self.focus.as_ref())
+                .await
+                .map_err(|e| e.to_string())?
+        };
+        let charts = outputs
+            .iter()
             .map(|batches| {
                 let batch = batches.iter().find(|batch| batch.num_rows() > 0)?;
                 let schema = batch.schema();
                 let column = (schema.fields().iter()).position(|field| is_chart_field(field))?;
                 chart_bytes(batch.column(column).as_ref())
             })
-            .collect())
+            .collect();
+        Ok(PageRun {
+            charts,
+            state,
+            revision: self.revision,
+            candidate,
+        })
+    }
+
+    /// A speculative run never consumes an undelivered writer result.
+    pub async fn warm(self) -> Result<(), String> {
+        if let Some(focus) = &self.focus {
+            if self.graph.has_writers() {
+                self.graph
+                    .warm_focus(focus)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            } else {
+                self.graph
+                    .run(&self.clauses, &self.variables, Some(focus))
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     }
 }
 

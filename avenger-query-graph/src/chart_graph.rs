@@ -85,7 +85,7 @@ use crate::{
 };
 
 mod writers;
-pub use writers::{ChartRun, ChartWriter, FirstDraw};
+pub use writers::{ChartRun, ChartWriter, FirstDraw, WriterSnapshot};
 use writers::{History, Writer};
 
 /// The version of a graph's file, which a reader checks before it reads the rest.
@@ -375,6 +375,7 @@ pub struct ChartTable {
 pub struct Encoded {
     pub bytes: Vec<u8>,
     pub plans: usize,
+    pub has_writers: bool,
     pub warnings: Vec<String>,
 }
 
@@ -804,6 +805,7 @@ struct Held {
     first: Option<FirstDraw>,
     generation: u64,
     accepted: History,
+    reported: BTreeMap<(u64, String), Vec<Clause>>,
     delivered: Option<Inputs>,
     installed: HashMap<usize, Vec<crate::key::NodeKey>>,
     started: bool,
@@ -2436,6 +2438,7 @@ impl ChartGraph {
             new_events: new_events.len() as u32,
         };
         Ok(Encoded {
+            has_writers: self.has_writers(),
             plans: (file.charts.iter())
                 .filter(|chart| chart.plan.is_some())
                 .count(),
@@ -3743,7 +3746,9 @@ impl ChartGraph {
     /// on the clock of the ticks of the graph before, which is the clock of this graph's.
     pub async fn set_scheduled(&self, kept: &Scheduled) {
         self.invalidate();
-        self.held().first = None;
+        if !kept.values.is_empty() || !kept.rows.is_empty() {
+            self.held().first = None;
+        }
         self.held().delivered = None;
         self.held().ticked = None;
         for value in &self.values {
@@ -3886,6 +3891,7 @@ impl ChartGraph {
         (self.selections.iter())
             .filter(|selection| placeholders.contains(selection.placeholder.as_str()))
             .map(|selection| selection.name.clone())
+            .chain(self.written_selections().map(str::to_owned))
             .collect()
     }
 

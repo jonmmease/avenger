@@ -26,8 +26,8 @@ use avenger_chart::Chart;
 use avenger_chart_app::ChartChange;
 use eframe::{egui, egui_wgpu::RenderState};
 
-use crate::links::{give, Links, OnEvents};
-use crate::live::{Kept, LiveChart, OnChange, Place};
+use crate::links::{give, HostChange, Links, OnEvents};
+use crate::live::{Kept, LiveChart, Place};
 use crate::paged::RowSource;
 use crate::view::{ResultView, Shared};
 use layout::{Anchor, Layout};
@@ -154,7 +154,7 @@ pub struct ColumnView {
     /// The scroll offset of the last frame.
     offset: f32,
     links: Links,
-    on_change: Option<OnChange>,
+    on_change: Option<HostChange>,
     /// The host's callback of the events of the live charts.
     on_events: Option<OnEvents>,
     /// The first id of the results of the next table.
@@ -171,9 +171,30 @@ impl ColumnView {
         Self::default()
     }
 
-    /// Has `on_change` hear the changes of the gestures of the column's live charts, each after
-    /// its clauses and the values of its variables went to the other charts.
+    /// Apply a single accepted snapshot to all sections, including tables
+    /// whose chart cells will mount after scrolling.
+    pub fn set_clauses(&mut self, change: &ChartChange, managed: &[String]) {
+        self.links.managed = managed.to_vec();
+        self.links.record(change);
+        for section in &mut self.sections {
+            match &mut section.body {
+                Body::Chart(body) => give(change, body.live.iter()),
+                Body::Table(table) => table.view.set_clauses(change, managed),
+                _ => {}
+            }
+        }
+    }
+
+    /// Has `on_change` hear the gestures of the column's live charts.
     pub fn set_on_change(&mut self, on_change: impl Fn(&ChartChange) + Send + Sync + 'static) {
+        self.set_on_change_from(move |_, change| on_change(change));
+    }
+
+    /// Report the view that supplied each complete gesture snapshot.
+    pub fn set_on_change_from(
+        &mut self,
+        on_change: impl Fn(egui::Id, &ChartChange) + Send + Sync + 'static,
+    ) {
         self.on_change = Some(Arc::new(on_change));
     }
 
@@ -568,7 +589,7 @@ impl ColumnView {
     fn show_column(&mut self, ui: &mut egui::Ui, shared: &Shared<'_>) -> Option<String> {
         let ctx = ui.ctx().clone();
         // Each change that a chart reported goes to the other charts, and then to the host.
-        for (source, change) in self.links.receive() {
+        for (source, change) in self.links.receive(self.on_change.as_ref()) {
             for section in &mut self.sections {
                 match &mut section.body {
                     Body::Chart(body) => {
@@ -577,9 +598,6 @@ impl ColumnView {
                     Body::Table(table) if table.id != source => table.view.share(&change),
                     _ => {}
                 }
-            }
-            if let Some(on_change) = &self.on_change {
-                on_change(&change);
             }
         }
         let scale = ctx.pixels_per_point();
@@ -707,14 +725,15 @@ impl ColumnView {
                             }
                             Body::Table(table) => {
                                 if !table.linked {
-                                    let report = links.on_change(table.id, &ctx);
-                                    table.view.set_on_change(move |change| report(change));
+                                    table
+                                        .view
+                                        .set_on_change_from(links.on_change_from(table.id, &ctx));
                                     if let Some(on_focus) = links.host_focus() {
                                         table
                                             .view
                                             .set_on_focus(move |id, focus| on_focus(id, focus));
                                     }
-                                    table.view.share(&links.all());
+                                    table.view.set_clauses(&links.all(), &links.managed);
                                     table.view.join_events(links.events());
                                     table.linked = true;
                                 }

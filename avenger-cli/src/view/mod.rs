@@ -121,7 +121,7 @@ pub(crate) struct Sink {
     ctx: egui::Context,
     closed: Arc<AtomicBool>,
     events: crossbeam_channel::Receiver<WindowEvent>,
-    changes: crossbeam_channel::Receiver<ChartChange>,
+    changes: crossbeam_channel::Receiver<(u64, ChartChange)>,
     foci: crossbeam_channel::Receiver<ChartFocus>,
     frames: crossbeam_channel::Receiver<RecordBatch>,
     ticks: crossbeam_channel::Receiver<()>,
@@ -156,7 +156,7 @@ impl Sink {
 
     /// The changes of the charts' gestures that write selections or set variables, from every
     /// live chart of the window.
-    pub(crate) fn changes(&self) -> &crossbeam_channel::Receiver<ChartChange> {
+    pub(crate) fn changes(&self) -> &crossbeam_channel::Receiver<(u64, ChartChange)> {
         &self.changes
     }
 
@@ -279,17 +279,17 @@ impl Window {
         let mut column = ColumnView::new();
         {
             let ctx = cc.egui_ctx.clone();
-            let on_change = move |change: &ChartChange| {
+            let on_change = move |id: egui::Id, change: &ChartChange| {
                 if !change.selections.is_empty() || !change.variables.is_empty() {
-                    let _ = written.send(change.clone());
+                    let _ = written.send((id.value(), change.clone()));
                 }
                 if change.settled {
                     let _ = settle.send(change.clone());
                     ctx.request_repaint();
                 }
             };
-            view.set_on_change(on_change.clone());
-            column.set_on_change(on_change);
+            view.set_on_change_from(on_change.clone());
+            column.set_on_change_from(on_change);
         }
         // The charts' apps report the selection that is about to move, which the session's runs
         // prepare for.
@@ -463,6 +463,20 @@ impl Window {
             Message::Opened(Err(error)) => {
                 self.opening = false;
                 self.report(vec![error]);
+            }
+            Message::Outcome(
+                Outcome::Published {
+                    result,
+                    change,
+                    managed,
+                },
+                layout,
+            ) => {
+                if let Some(result) = result {
+                    self.take(Message::Outcome(*result, layout), ctx, state);
+                }
+                self.view.set_clauses(&change, &managed);
+                self.column.set_clauses(&change, &managed);
             }
             Message::Outcome(Outcome::Ran(result), layout) => {
                 self.show_result(state);
@@ -703,6 +717,7 @@ fn follow(chart: String, sink: Sink) {
             return;
         }
     };
+    session.listen(sink.changes().clone());
     sink.set_files(session.files(), &[]);
     let sheet = session.stylesheet().sheet.clone();
     let mut title = session.title();
@@ -814,7 +829,7 @@ fn follow(chart: String, sink: Sink) {
             false => next.map_or(wait, |at| wait.min(at.saturating_sub(now))),
         };
         let mut framed = false;
-        let mut changes: Vec<ChartChange> = Vec::new();
+        let mut changes = Vec::new();
         // `view` shows the chart's state in the chart alone, so its reports go unread.
         while sink.events().try_recv().is_ok() {}
         crossbeam_channel::select! {
@@ -837,7 +852,9 @@ fn follow(chart: String, sink: Sink) {
         // them.
         if each_frame && !framed {
             if !changes.is_empty() {
-                if let Some(outcome) = runtime.block_on(session.gestured(changes)) {
+                if let Some(outcome) =
+                    runtime.block_on(session.pass_from(changes, Vec::new(), None))
+                {
                     if !send(Message::Outcome(outcome, Layout::Hold)) {
                         return;
                     }
@@ -857,7 +874,7 @@ fn follow(chart: String, sink: Sink) {
         // One pass: the frames of events go to the graph in their order, the statements that
         // are due run, and the graph runs once after them.
         let frames = std::mem::take(&mut held);
-        if let Some(outcome) = runtime.block_on(session.pass(changes, frames, tick)) {
+        if let Some(outcome) = runtime.block_on(session.pass_from(changes, frames, tick)) {
             if !send(Message::Outcome(outcome, Layout::Hold)) {
                 return;
             }

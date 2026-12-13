@@ -10,7 +10,7 @@ use arrow::{
 
 use crate::{condition::cast_to, Clause, Condition, Result, SelectionError};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ClauseTest {
     Members,
     Array,
@@ -19,7 +19,7 @@ pub enum ClauseTest {
 }
 
 /// Each slot holds one scalar, including a one-row list for IN UNNEST.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ClauseTerm {
     pub field: String,
     pub data_type: DataType,
@@ -27,7 +27,7 @@ pub struct ClauseTerm {
     pub slots: std::ops::Range<usize>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ClauseRecipe {
     pub selection: String,
     pub owner: String,

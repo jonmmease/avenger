@@ -11,14 +11,15 @@
 //! `SET`, run the graph again with the clauses of the selections and the values of the variables:
 //! the run builds no plan of the script and no graph, and it computes each `SET` and `DEFAULT` that
 //! reads the variable again. A result without a chart is a table, which holds no brush and no
-//! widget: it builds no graph, and alone in its window it follows no change.
+//! widget. A table that reads a SQL-written selection binds its paged frame
+//! to the same graph inputs as the charts.
 //!
 //! A window follows the events of its charts through the same graph. While the graph reads
 //! `avenger.events`, the window captures the events of its charts and gives the session their
 //! frames. The session pushes each frame to the graph, which appends it to the log of the
 //! project, and runs the graph again when the push changed a table that the graph reads. The
 //! log holds through the edits of the chart's files and through a project that opens again, so
-//! a chart keeps the events of its window. A table without charts follows no event.
+//! a chart keeps the events of its window. An independent table follows no event.
 //!
 //! A window follows the statements with a schedule of its script, the `SET`s and the temporary
 //! tables, through the same graph, which holds the value or the rows of each one between its
@@ -30,7 +31,7 @@
 //! the chart's files and through a project that opens again, and so does the start of each
 //! period: the graph of the next run starts from them, and its start runs each statement of
 //! each frame and each statement with `immediate`, as every graph's does. A table whose
-//! columns an edit changed starts without a row. A table without charts follows no schedule.
+//! columns an edit changed starts without a row. An independent table follows no schedule.
 //!
 //! A window shows a query with the queries of its file that change it and that it changes, as
 //! avenger-sql-project's `connected_queries` tells them. The units of a file are the cells of a
@@ -52,13 +53,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use avenger_chart::results::QueryResult;
-use avenger_query_graph::chart_graph::{ChartGraph, NextTick, Scheduled};
+use avenger_query_graph::chart_graph::{ChartGraph, NextTick, Scheduled, WriterSnapshot};
 use avenger_query_graph::ReplayClock;
 use avenger_sql_project::{
     charts_to_run, connected_queries,
     qmd::{OutlineItem, Qmd},
     watch::{watched, Watched},
-    ChartQuery, ProjectFiles, ProjectStylesheet, Role, MANIFEST,
+    ChartQuery, PagedQuery, ProjectFiles, ProjectStylesheet, Role, MANIFEST,
 };
 use datafusion::prelude::SessionContext;
 
@@ -76,14 +77,20 @@ use datafusion::{
 use futures::{future::LocalBoxFuture, StreamExt};
 
 use crate::render::{
-    cell_aim, collect_target, load, load_for_window, plan_target, plan_target_with, Failure,
-    Planned, Target, Unit,
+    cell_aim, collect_target, load, load_for_window, plan_target, plan_target_with, plan_units,
+    Failure, Planned, Target, Unit,
 };
 use crate::report::{Report, Severity};
 use crate::statement::split_line;
 
 /// What a change did to the chart.
 pub enum Outcome {
+    /// Deliver state together with any new rows. A style-only change needs no rows.
+    Published {
+        result: Option<Box<Outcome>>,
+        change: Box<ChartChange>,
+        managed: Vec<String>,
+    },
     /// The chart ran, with its result, which has charts.
     Ran(Arc<QueryResult>),
     /// The chart planned a table without charts, whose rows read as the window shows them.
@@ -129,13 +136,7 @@ pub struct Session {
     /// A replay starts the schedules at frame zero before the first chart run.
     replay: bool,
     target: Target,
-    /// The clauses of each selection that a chart's brush wrote, which every run keeps, through
-    /// the edits of the chart's files.
-    selections: BTreeMap<String, Vec<Clause>>,
-    /// The value of each variable that a chart's widget set, by the variable's name, which every
-    /// run binds in place of the variable's `DEFAULT`, through the edits of the chart's files. A
-    /// run takes the values of the variables that the widgets of its script set, and no others.
-    variables: BTreeMap<String, ScalarValue>,
+    inputs: Interaction,
     /// The live graph of the chart of the last run, with the schema of the chart's query, of a
     /// result without rows, or `None` for a table without charts, for
     /// a column, and after a run that failed.
@@ -158,9 +159,120 @@ pub struct Session {
     rows: Vec<RecordBatch>,
 }
 
-/// A live graph, as a window keeps it between the changes of the chart's files.
+/// Native inputs and the last accepted delivery survive a reload.
+#[derive(Default, Clone)]
+struct Interaction {
+    selections: BTreeMap<String, Vec<Clause>>,
+    variables: BTreeMap<String, ScalarValue>,
+    writers: WriterSnapshot,
+    delivered: BTreeMap<String, Vec<Clause>>,
+    pending: Option<crossbeam_channel::Receiver<(u64, ChartChange)>>,
+}
+
+impl Interaction {
+    fn gestures(
+        &mut self,
+        graph: Option<&ChartGraph>,
+        changes: Vec<(u64, ChartChange)>,
+    ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+        let mut selections = BTreeSet::new();
+        let mut variables = BTreeSet::new();
+        for (id, change) in changes {
+            for (name, clauses) in change.selections {
+                let held = self.selections.entry(name.clone()).or_default();
+                if let Some(graph) = graph {
+                    if !graph.gesture(id, &name, clauses, held) {
+                        continue;
+                    }
+                } else {
+                    *held = clauses;
+                }
+                selections.insert(name);
+            }
+            for (name, value) in change.variables {
+                let value = avenger_sql::analysis::widget_value(&name, &value)?;
+                if self.variables.get(&name) != Some(&value) {
+                    variables.insert(name.clone());
+                    self.variables.insert(name, value);
+                }
+            }
+        }
+        Ok((selections, variables))
+    }
+
+    async fn render(
+        &mut self,
+        graph: &ChartGraph,
+        focus: Option<&Focus>,
+    ) -> datafusion::common::Result<Vec<Vec<RecordBatch>>> {
+        if !graph.has_writers() {
+            return graph.run(&self.selections, &self.variables, focus).await;
+        }
+        loop {
+            let run = graph
+                .run_candidate(&self.selections, &self.variables, focus)
+                .await?;
+            // Take gestures that arrived on the window thread during the run
+            // before accepting its winner. A retry reuses the tick.
+            if let Some(pending) = &self.pending {
+                let changes: Vec<_> = pending.try_iter().collect();
+                if !changes.is_empty() {
+                    self.gestures(Some(graph), changes)
+                        .map_err(datafusion::common::DataFusionError::Execution)?;
+                    graph.invalidate();
+                    continue;
+                }
+            }
+            if graph.accept_into(&run, &mut self.selections) {
+                self.delivered = run.selections;
+                return Ok(run.batches);
+            }
+        }
+    }
+
+    fn publish(
+        &self,
+        before: &BTreeMap<String, Vec<Clause>>,
+        result: Option<Outcome>,
+        reload: bool,
+    ) -> Option<Outcome> {
+        if matches!(result, Some(Outcome::Failed(_))) {
+            return result;
+        }
+        let mut change = ChartChange::default();
+        for (name, clauses) in &self.delivered {
+            let same = before.get(name).is_some_and(|old| {
+                old.iter()
+                    .map(Clause::fingerprint)
+                    .eq(clauses.iter().map(Clause::fingerprint))
+            });
+            if reload || !same {
+                change.selections.push((name.clone(), clauses.clone()));
+            }
+        }
+        for name in before
+            .keys()
+            .filter(|name| !self.delivered.contains_key(*name))
+        {
+            change.selections.push((
+                name.clone(),
+                self.selections.get(name).cloned().unwrap_or_default(),
+            ));
+        }
+        if change.selections.is_empty() {
+            return result;
+        }
+        Some(Outcome::Published {
+            result: result.map(Box::new),
+            change: Box::new(change),
+            managed: self.delivered.keys().cloned().collect(),
+        })
+    }
+}
+
 struct Live {
     graph: ChartGraph,
+    pages: Vec<(String, PagedQuery)>,
     /// The selections that the graph reads.
     reads: BTreeSet<String>,
     /// The variables that the rows of the graph depend on.
@@ -170,6 +282,7 @@ struct Live {
 impl Live {
     fn new(graph: ChartGraph) -> Live {
         Live {
+            pages: Vec::new(),
             reads: graph.reads(),
             variable_reads: graph.variable_reads(),
             graph,
@@ -240,12 +353,10 @@ impl Session {
     /// alone, a chart script or a document without a cell and without a line, runs every unit
     /// of the file.
     pub async fn open(chart: &str) -> Result<(Session, Outcome), String> {
-        let (selections, values) = (BTreeMap::new(), BTreeMap::new());
         Self::open_with(
             chart,
             false,
-            selections,
-            values,
+            Interaction::default(),
             Scheduled::default(),
             None,
             None,
@@ -261,8 +372,7 @@ impl Session {
         Self::open_with(
             chart,
             false,
-            BTreeMap::new(),
-            BTreeMap::new(),
+            Interaction::default(),
             Scheduled::default(),
             None,
             Some(replay),
@@ -274,12 +384,10 @@ impl Session {
     /// target alone, as a debugger's does. A document alone is a target when it has one cell
     /// with a value.
     pub async fn open_single(chart: &str) -> Result<(Session, Outcome), String> {
-        let (selections, values) = (BTreeMap::new(), BTreeMap::new());
         Self::open_with(
             chart,
             true,
-            selections,
-            values,
+            Interaction::default(),
             Scheduled::default(),
             None,
             None,
@@ -288,15 +396,13 @@ impl Session {
     }
 
     /// Opens the project of `chart`, as [`Session::open`] does, or as [`Session::open_single`]
-    /// for `single`, with the clauses `selections` of its selections, the values `variables`
-    /// of its variables, the values and the rows `scheduled` of its statements with a
+    /// for `single`, with its previous `inputs` and `scheduled` statements with a
     /// schedule, and `events`, the log of the events of a session before it, which the project
     /// reads in place of a new log.
     async fn open_with(
         chart: &str,
         single: bool,
-        selections: BTreeMap<String, Vec<Clause>>,
-        variables: BTreeMap<String, ScalarValue>,
+        inputs: Interaction,
         scheduled: Scheduled,
         events: Option<EventLog>,
         replay: Option<&Arc<ReplayClock>>,
@@ -327,8 +433,7 @@ impl Session {
             chart: chart.to_string(),
             replay: replay.is_some(),
             target,
-            selections,
-            variables,
+            inputs,
             live: None,
             alone,
             single,
@@ -374,9 +479,14 @@ impl Session {
         };
         if let Some(live) = live.filter(|live| live.reads.contains(&focus.selection)) {
             // A run that fails here fails again at the next change, which reports it.
-            let _ = (live.graph)
-                .run(&self.selections, &self.variables, Some(focus))
-                .await;
+            if live.graph.has_writers() {
+                let _ = live.graph.warm_focus(focus).await;
+            } else {
+                let _ = live
+                    .graph
+                    .run(&self.inputs.selections, &self.inputs.variables, Some(focus))
+                    .await;
+            }
         }
     }
 
@@ -390,6 +500,10 @@ impl Session {
         self.pass(changes, Vec::new(), None).await
     }
 
+    pub(super) fn listen(&mut self, pending: crossbeam_channel::Receiver<(u64, ChartChange)>) {
+        self.inputs.pending = Some(pending);
+    }
+
     /// The live graph of the last run: of its column, or of its one result.
     pub(crate) fn graph(&self) -> Option<&ChartGraph> {
         let live = match &self.column {
@@ -401,11 +515,13 @@ impl Session {
 
     /// Widget values can advance without another graph run when no rows depend on them.
     pub(crate) fn widget_values(&self) -> &BTreeMap<String, ScalarValue> {
-        &self.variables
+        &self.inputs.variables
     }
 
-    pub(crate) fn clauses(&self) -> &BTreeMap<String, Vec<Clause>> {
-        &self.selections
+    pub(crate) fn clauses(&self) -> BTreeMap<String, Vec<Clause>> {
+        let mut effective = self.inputs.selections.clone();
+        effective.extend(self.inputs.delivered.clone());
+        effective
     }
 
     /// Whether the graph of the last run reads the events of its charts, so the window captures
@@ -457,26 +573,23 @@ impl Session {
         frames: Vec<RecordBatch>,
         at: Option<Duration>,
     ) -> Option<Outcome> {
-        let mut selections = BTreeSet::new();
-        let mut variables = BTreeSet::new();
-        for change in changes {
-            for (name, clauses) in change.selections {
-                selections.insert(name.clone());
-                self.selections.insert(name, clauses);
-            }
-            for (name, value) in change.variables {
-                let value = match avenger_sql::analysis::widget_value(&name, &value) {
-                    Ok(value) => value,
-                    Err(error) => return Some(Outcome::Failed(vec![error])),
-                };
-                if self.variables.get(&name) != Some(&value) {
-                    variables.insert(name.clone());
-                    self.variables.insert(name, value);
-                }
-            }
-        }
+        self.pass_from(changes.into_iter().map(|c| (0, c)).collect(), frames, at)
+            .await
+    }
+
+    pub(crate) async fn pass_from(
+        &mut self,
+        changes: Vec<(u64, ChartChange)>,
+        frames: Vec<RecordBatch>,
+        at: Option<Duration>,
+    ) -> Option<Outcome> {
+        let graph = self.graph().cloned();
+        let (selections, variables) = match self.inputs.gestures(graph.as_ref(), changes) {
+            Ok(names) => names,
+            Err(error) => return Some(Outcome::Failed(vec![error])),
+        };
         let mut changed = false;
-        if let Some(graph) = self.graph() {
+        if let Some(graph) = graph {
             // The frames that waited for the pass are one push, which the graph's queries take once.
             if !frames.is_empty() {
                 match graph.push_frames(frames).await {
@@ -485,25 +598,22 @@ impl Session {
                 }
             }
             if let Some(at) = at {
-                let ticked = graph.tick(at, &self.selections, &self.variables);
+                let ticked = graph.tick(at, &self.inputs.selections, &self.inputs.variables);
                 match ticked.await {
                     Ok(ticked) => changed |= ticked,
                     Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),
                 }
             }
         }
-        if !changed && selections.is_empty() && variables.is_empty() {
-            return None;
-        }
-        if self.column.is_some() {
-            return self.column_gestured(&selections, &variables, changed).await;
-        }
-        let (live, _) = self.live.as_ref()?;
-        if changed || live.follows(&selections, &variables) {
-            self.run_again().await
+        let before = self.inputs.delivered.clone();
+        let result = if self.column.is_some() {
+            self.column_gestured(&selections, &variables, changed).await
+        } else if changed || self.live.as_ref()?.0.follows(&selections, &variables) {
+            self.run_live(false).await
         } else {
             None
-        }
+        };
+        self.inputs.publish(&before, result, false)
     }
 
     /// What new clauses of the selections `selections`, new values of the variables
@@ -521,9 +631,9 @@ impl Session {
         if let Some(live) =
             (shown.live.as_ref()).filter(|live| pushed || live.follows(selections, variables))
         {
-            let ran = match live
-                .graph
-                .run(&self.selections, &self.variables, self.focus())
+            let ran = match self
+                .inputs
+                .render(&live.graph, self.focus.as_ref().map(|(_, f)| f))
                 .await
             {
                 Ok(ran) => ran,
@@ -532,6 +642,9 @@ impl Session {
                     return Some(Outcome::Failed(failed(self.target.failure(error))));
                 }
             };
+            for (key, page) in &live.pages {
+                sections.push((key.clone(), self.page(page, &live.graph).await));
+            }
             for (charted, rows) in shown.charts.iter_mut().zip(ran) {
                 if rows != charted.rows {
                     let section = self.charted(&charted.schema, rows.clone());
@@ -552,22 +665,14 @@ impl Session {
         (!sections.is_empty()).then_some(Outcome::Sections(sections))
     }
 
-    /// Runs the graph `live` of the chart with the clauses of the selections and the values of
-    /// the variables, and gives the rows of the chart. It builds no plan of the script and cuts
-    /// no graph: the graph binds the clauses and the values in the plans that it holds, and
-    /// plans the nodes that run again.
-    async fn graph_rows(&self, live: &Live) -> Result<Vec<RecordBatch>, Outcome> {
-        let ran = live
-            .graph
-            .run(&self.selections, &self.variables, self.focus())
-            .await;
-        match ran {
-            Ok(mut charts) => Ok(charts.remove(0)),
-            Err(error) => Err(Outcome::Failed(failed(self.target.failure(error)))),
+    /// A lazy row source over the inputs of the same pass as the charts.
+    async fn page(&self, page: &PagedQuery, graph: &ChartGraph) -> Section {
+        match page.frame(graph).await {
+            Ok(frame) => Section::Rows(Arc::new(FrameRows { frame })),
+            Err(error) => Section::Failed(failed(self.target.failure(error))),
         }
     }
 
-    /// The outcome of the rows `batches` of the chart, whose query has the schema `schema`.
     fn shown(&self, schema: &SchemaRef, batches: Vec<RecordBatch>) -> Outcome {
         match self.charted(schema, batches) {
             Section::Ran(result) => Outcome::Ran(result),
@@ -576,15 +681,27 @@ impl Session {
         }
     }
 
-    /// Runs the graph of the one result again, after a gesture, a frame of events, or a tick.
-    /// A run that gives the rows of the run before gives the window nothing.
-    async fn run_again(&mut self) -> Option<Outcome> {
+    /// On the first run always install the result. Later runs can publish
+    /// only selection state when the chart rows stay the same.
+    async fn run_live(&mut self, first: bool) -> Option<Outcome> {
         let (live, schema) = self.live.as_ref()?;
-        let rows = match self.graph_rows(live).await {
+        let mut outputs = match self
+            .inputs
+            .render(&live.graph, self.focus.as_ref().map(|(_, f)| f))
+            .await
+        {
             Ok(rows) => rows,
-            Err(outcome) => return Some(outcome),
+            Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),
         };
-        if rows == self.rows {
+        if let Some((_, page)) = live.pages.first() {
+            return Some(match self.page(page, &live.graph).await {
+                Section::Rows(rows) => Outcome::Rows(rows),
+                Section::Failed(errors) => Outcome::Failed(errors),
+                _ => unreachable!(),
+            });
+        }
+        let rows = outputs.remove(0);
+        if !first && rows == self.rows {
             return None;
         }
         let outcome = self.shown(schema, rows.clone());
@@ -610,6 +727,7 @@ impl Session {
         let query = match query {
             Some(query)
                 if self
+                    .inputs
                     .variables
                     .keys()
                     .all(|name| !query.variable_reads().contains(name)) =>
@@ -617,7 +735,7 @@ impl Session {
                 query
             }
             _ => {
-                let overrides: Overrides = (self.variables.iter())
+                let overrides: Overrides = (self.inputs.variables.iter())
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect();
                 let aimed = self.target.aimed();
@@ -630,7 +748,7 @@ impl Session {
                 }
             }
         };
-        match query.with_clauses(&self.selections).await {
+        match query.with_clauses(&self.inputs.selections).await {
             Ok(query) => Section::Rows(Arc::new(FrameRows {
                 frame: query.into_frame(),
             })),
@@ -679,9 +797,24 @@ impl Session {
     /// Runs the chart, with the units of its file that change it and that it changes, as the module
     /// describes. A graph that does not build fails the run.
     pub async fn run(&mut self) -> Outcome {
+        let before = self.inputs.delivered.clone();
+        let outcome = self.reload().await;
+        if !matches!(outcome, Outcome::Failed(_))
+            && !self.graph().is_some_and(ChartGraph::has_writers)
+        {
+            self.inputs.delivered.clear();
+            self.inputs.writers = WriterSnapshot::default();
+        }
+        self.inputs
+            .publish(&before, Some(outcome), true)
+            .expect("initial result")
+    }
+
+    async fn reload(&mut self) -> Outcome {
         // The graph of this run starts from what the graph before held of its schedules.
         if let Some(graph) = self.graph().cloned() {
             self.scheduled.extend(graph.scheduled().await);
+            self.inputs.writers = graph.writer_snapshot();
         }
         self.live = None;
         let units = match self.single {
@@ -693,13 +826,7 @@ impl Session {
             return self.run_one(planned).await;
         };
         // The plan of each unit, which tells the names that it writes and that it reads.
-        let aimed = self.target.aimed();
-        let mut planned = Vec::with_capacity(units.len());
-        for unit in &units {
-            self.target.point(unit);
-            planned.push(plan_target(&self.target).await);
-        }
-        self.target.aim_again(aimed);
+        let mut planned = plan_units(&mut self.target, &units).await;
         let names: Vec<_> = (planned.iter())
             .map(|planned| match planned {
                 Ok(Planned::Query(query)) => Some(query.shared_names()),
@@ -737,26 +864,31 @@ impl Session {
             Err(failure) => return Outcome::Failed(failed(failure)),
         };
         let schema = query.schema();
-        if !(schema.fields().iter()).any(|field| is_chart_field(field)) {
+        let chart = schema.fields().iter().any(|field| is_chart_field(field));
+        if !chart && !query.has_selection_writers() {
             self.column = None;
             return outcome(&self.target, Planned::Query(query)).await;
         }
-        let graph = match query.chart_graph() {
-            Ok(graph) => graph,
-            Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
-        };
+        let (graph, pages) =
+            match ChartQuery::window_graph(std::slice::from_ref(&query), usize::from(chart)) {
+                Ok(parts) => parts,
+                Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
+            };
         if let Err(outcome) = self.prepare_graph(&graph).await {
             return outcome;
         }
-        let live = Live::new(graph);
-        let outcome = match self.graph_rows(&live).await {
-            Ok(rows) => {
-                self.rows = rows.clone();
-                self.shown(&schema, rows)
-            }
-            Err(outcome) => outcome,
-        };
+        let mut live = Live::new(graph);
+        if !chart {
+            live.reads.extend(query.reads());
+            live.variable_reads
+                .extend(query.variable_reads().iter().cloned());
+        }
+        live.pages = pages
+            .into_iter()
+            .map(|page| (String::new(), page))
+            .collect();
         self.live = Some((live, schema));
+        let outcome = self.run_live(true).await.expect("installed live graph");
         if !matches!(outcome, Outcome::Failed(_)) {
             self.column = None;
         }
@@ -766,11 +898,16 @@ impl Session {
     async fn prepare_graph(&mut self, graph: &ChartGraph) -> Result<(), Outcome> {
         self.fit_variables(graph);
         graph.set_scheduled(&self.scheduled).await;
+        graph.restore_writers(&self.inputs.writers);
         // Replay opens on frame zero. Give the first tick its time before run()
         // can start the schedules without a time, so periods start at zero too.
         if self.replay {
             graph
-                .tick(Duration::ZERO, &self.selections, &self.variables)
+                .tick(
+                    Duration::ZERO,
+                    &self.inputs.selections,
+                    &self.inputs.variables,
+                )
                 .await
                 .map_err(|error| Outcome::Failed(failed(self.target.failure(error))))?;
         }
@@ -785,10 +922,10 @@ impl Session {
     fn fit_variables(&mut self, graph: &ChartGraph) {
         for variable in graph.variables() {
             let declared = variable.value.data_type();
-            let fits = (self.variables.get(&variable.name))
+            let fits = (self.inputs.variables.get(&variable.name))
                 .is_none_or(|value| variable_value(value, &declared).is_some());
             if !fits {
-                self.variables.remove(&variable.name);
+                self.inputs.variables.remove(&variable.name);
             }
         }
     }
@@ -819,6 +956,16 @@ impl Session {
             }
         }
         // One graph of the charts, whose run gives the rows of each.
+        let count = charts.len();
+        // All linked tables must see gestures that overtake a writer run,
+        // including those that only read the same widget. Keep the rows lazy.
+        if charts
+            .iter()
+            .chain(&tables)
+            .any(|(_, q)| q.has_selection_writers())
+        {
+            charts.append(&mut tables);
+        }
         let (queries, places): (Vec<ChartQuery>, Vec<usize>) = charts
             .into_iter()
             .map(|(place, query)| (query, place))
@@ -826,14 +973,18 @@ impl Session {
         let mut live = None;
         let mut charted = Vec::with_capacity(queries.len());
         if !queries.is_empty() {
-            let graph = match ChartQuery::chart_graph_of(&queries) {
-                Ok(graph) => graph,
+            let (graph, pages) = match ChartQuery::window_graph(&queries, count) {
+                Ok(parts) => parts,
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
             };
             if let Err(outcome) = self.prepare_graph(&graph).await {
                 return outcome;
             }
-            let ran = match (graph.run(&self.selections, &self.variables, self.focus())).await {
+            let ran = match self
+                .inputs
+                .render(&graph, self.focus.as_ref().map(|(_, f)| f))
+                .await
+            {
                 Ok(ran) => ran,
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
             };
@@ -846,7 +997,18 @@ impl Session {
                     rows,
                 });
             }
-            live = Some(Live::new(graph));
+            let mut shared = Live::new(graph);
+            for ((query, place), page) in queries[count..].iter().zip(&places[count..]).zip(pages) {
+                shared.reads.extend(query.reads());
+                shared
+                    .variable_reads
+                    .extend(query.variable_reads().iter().cloned());
+                sections[*place] = Some(self.page(&page, &shared.graph).await);
+                shared
+                    .pages
+                    .push((units[members[*place]].key.clone(), page));
+            }
+            live = Some(shared);
         }
         let mut tabled = Vec::with_capacity(tables.len());
         for (place, query) in tables {
@@ -911,22 +1073,15 @@ impl Session {
         if let (Ok((file, Some(_))), Some(line)) = (split_line(&self.chart), self.target.line) {
             self.chart = format!("{file}:{line}");
         }
-        let (selections, variables) = (self.selections.clone(), self.variables.clone());
+        let mut inputs = self.inputs.clone();
         let mut scheduled = self.scheduled.clone();
         if let Some(graph) = self.graph().cloned() {
             scheduled.extend(graph.scheduled().await);
+            inputs.writers = graph.writer_snapshot();
         }
         // The project that opens reads the log of this one, so its charts keep their events.
         let events = Some(self.target.loader.events().await);
-        let opened = Session::open_with(
-            &self.chart,
-            self.single,
-            selections,
-            variables,
-            scheduled,
-            events,
-            None,
-        );
+        let opened = Session::open_with(&self.chart, self.single, inputs, scheduled, events, None);
         match opened.await {
             Ok((session, outcome)) => {
                 let restyled = Outcome::Restyled(session.target.stylesheet.clone());
