@@ -636,7 +636,18 @@ impl Queries {
     ) -> Result<Self, String> {
         let modules = files.modules().iter().map(|m| m.path.clone()).collect();
         let charts = files.chart_scripts().to_vec();
+        let source = files.source().clone();
         let (loader, _) = load(files, config).await?;
+        for path in &charts {
+            let text = source.read_text(path).await.map_err(|e| e.to_string())?;
+            if !avenger_sql::data::file_reads(&avenger_sql_syntax::parse(&text).syntax()).is_empty()
+            {
+                loader
+                    .read_chart_files(path, &text)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
         Ok(Self {
             loader,
             modules,
@@ -669,13 +680,25 @@ impl Queries {
             .file_tables()
             .await
             .into_iter()
-            .map(|(files, table)| (files, table.map(|t| t.schema())))
+            .map(|(files, table)| {
+                (
+                    files,
+                    table.map(|t| {
+                        Arc::new(datafusion::arrow::datatypes::Schema::new(
+                            t.schema().fields().clone(),
+                        ))
+                    }),
+                )
+            })
             .collect();
         serde_json::to_vec(&snapshot).map_err(|e| e.to_string())
     }
 
     /// Runs a preview against the loaded modules.
     pub async fn charts(&self, path: &str, text: &str) -> Result<Vec<Vec<u8>>, String> {
+        if !self.charts.iter().any(|chart| chart == path) {
+            return Err(format!("the project has no chart script {path}"));
+        }
         run_charts(&self.loader, path, text).await
     }
 }

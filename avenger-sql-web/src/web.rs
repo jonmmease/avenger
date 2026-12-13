@@ -32,7 +32,10 @@ fn entries(files: Object) -> Result<Vec<(String, Vec<u8>)>, JsError> {
         let contents = entry.get(1);
         let bytes = match contents.as_string() {
             Some(text) => text.into_bytes(),
-            None => Uint8Array::new(&contents).to_vec(),
+            None => match contents.dyn_ref::<Uint8Array>() {
+                Some(array) => array.to_vec(),
+                None => Uint8Array::new(&contents).to_vec(),
+            },
         };
         entries.push((path, bytes));
     }
@@ -190,7 +193,7 @@ impl SqlProject {
 
 /// A query session for the worker that owns the project data.
 #[wasm_bindgen]
-pub struct SqlQueries(project::Queries);
+pub struct SqlQueries(Rc<project::Queries>);
 
 #[wasm_bindgen]
 impl SqlQueries {
@@ -201,7 +204,7 @@ impl SqlQueries {
             .map_err(|e| JsError::new(&e))?;
         project::Queries::open(files)
             .await
-            .map(SqlQueries)
+            .map(|q| SqlQueries(Rc::new(q)))
             .map_err(|e| JsError::new(&e))
     }
 
@@ -216,29 +219,40 @@ impl SqlQueries {
             serde_wasm_bindgen::from_value(mounts).map_err(|e| JsError::new(&e.to_string()))?;
         crate::remote::open(&name, entries(files)?, mounts)
             .await
-            .map(SqlQueries)
+            .map(|q| SqlQueries(Rc::new(q)))
             .map_err(|e| JsError::new(&e))
     }
 
     /// Applies an edit to the loaded project.
-    pub async fn update(&self, path: String, text: String) -> Result<(), JsError> {
-        self.0
-            .update(&path, text)
-            .await
-            .map_err(|e| JsError::new(&e))
+    pub fn update(&self, path: String, text: String) -> Promise {
+        let queries = self.0.clone();
+        future_to_promise(async move {
+            queries
+                .update(&path, text)
+                .await
+                .map_err(|e| JsError::new(&e))?;
+            Ok(JsValue::UNDEFINED)
+        })
     }
 
     /// Returns the current file schemas and file errors.
-    pub async fn schemas(&self) -> Result<Vec<u8>, JsError> {
-        self.0.schemas().await.map_err(|e| JsError::new(&e))
+    pub fn schemas(&self) -> Promise {
+        let queries = self.0.clone();
+        future_to_promise(async move {
+            let bytes = queries.schemas().await.map_err(|e| JsError::new(&e))?;
+            Ok(Uint8Array::from(bytes.as_slice()).into())
+        })
     }
 
     /// Returns a chart buffer for each result row.
-    pub async fn charts(&self, path: String, text: String) -> Result<Array, JsError> {
-        self.0
-            .charts(&path, &text)
-            .await
-            .map(buffers)
-            .map_err(|e| JsError::new(&e))
+    pub fn charts(&self, path: String, text: String) -> Promise {
+        let queries = self.0.clone();
+        future_to_promise(async move {
+            let charts = queries
+                .charts(&path, &text)
+                .await
+                .map_err(|e| JsError::new(&e))?;
+            Ok(buffers(charts).into())
+        })
     }
 }

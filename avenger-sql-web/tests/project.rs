@@ -181,7 +181,10 @@ async fn language_reads_schemas_without_data() {
     use avenger_sql_project::{FileSource, ProjectFiles};
     use avenger_sql_web::project::Queries;
 
-    let mut text = files();
+    let mut input = files();
+    let local = "charts/local.av.sql";
+    input.push((local.into(),b"CREATE EXTERNAL TABLE local_sales OPTIONS (format = 'CSV', uris = ['absent.csv']); FROM local_sales".to_vec()));
+    let mut text = input.clone();
     for (name, bytes) in &mut text {
         if name.starts_with("data/") {
             bytes.clear();
@@ -191,12 +194,21 @@ async fn language_reads_schemas_without_data() {
     let invalid = BARS.replace("region", "missing");
     language.set_text(CHART, invalid.clone()).await.unwrap();
     assert!(language.charts(CHART).await.is_err());
-    let data = FileSource::embedded("sales", files()).await.unwrap();
+    let data = FileSource::embedded("sales", input).await.unwrap();
     let queries = Queries::open(ProjectFiles::open(data).await.unwrap())
         .await
         .unwrap();
     let schemas = queries.schemas().await.unwrap();
+    assert!(queries
+        .charts("modules/sources.av.sql", BARS)
+        .await
+        .is_err());
+    assert!(language.apply_schemas(b"bad").is_err());
     language.apply_schemas(&schemas).unwrap();
+    assert!(language
+        .diagnostics(local)
+        .iter()
+        .any(|d| d.message.contains("absent.csv")));
     assert!(language.apply_schemas(&schemas).unwrap().is_empty());
     assert!(language
         .diagnostics(CHART)
