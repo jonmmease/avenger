@@ -270,10 +270,12 @@ impl Pass<'_> {
         if !null(&rhs) || plan.guard.is_some() {
             self.conjunct(rhs, &mut plan.conditions)?;
         }
-        let mut fields = Vec::new();
+        let mut fields: Vec<String> = Vec::new();
 
-        for c in &plan.conditions {
-            if !fields.contains(&c.field) {
+        for c in &mut plan.conditions {
+            if let Some(field) = fields.iter().find(|s| s.eq_ignore_ascii_case(&c.field)) {
+                c.field.clone_from(field);
+            } else {
                 fields.push(c.field.clone());
             }
             for operand in &c.operands {
@@ -409,26 +411,21 @@ impl Pass<'_> {
                         return None;
                     }
                     (None, None) => {
-                        let computed = [&lhs, &rhs].into_iter().find(|e| {
+                        if let Some((name, at)) = [&lhs, &rhs].into_iter().find_map(single_name) {
+                            self.report(at, "A selection comparison needs one field")
+                                .help(format!("`{name}` is already bound. Rename the variable or give the column a distinct alias"));
+                        } else if let Some(computed) = [&lhs, &rhs].into_iter().find(|e| {
                             matches!(
                                 e,
                                 ast::Expr::CallExpr(_)
                                     | ast::Expr::BinExpr(_)
                                     | ast::Expr::PathExpr(_)
-                            ) && single_name(e).is_none()
-                        });
-                        if let Some(computed) = computed {
+                            )
+                        }) {
                             self.field_error(computed);
                         } else {
-                            let hidden = [&lhs, &rhs]
-                                .into_iter()
-                                .find_map(|e| single_name(e).map(|(name, _)| name));
-                            let help = match hidden {
-                                Some(name) => format!("`{name}` is already bound. Rename the variable or give the column a distinct alias"),
-                                None => "Use a constant comparison as the guard of IF(guard, predicate, NULL)".into(),
-                            };
                             self.report(range, "A selection comparison needs one field")
-                                .help(help);
+                                .help("Use a constant comparison as the guard of IF(guard, predicate, NULL)");
                         }
                         return None;
                     }

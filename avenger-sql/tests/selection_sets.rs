@@ -95,6 +95,13 @@ fn ids_are_stable_and_known_to_earlier_readers() {
 
 #[test]
 fn invalid_predicates_get_targeted_diagnostics() {
+    let hidden =
+        pass::analysis("DECLARE x INT64 DEFAULT 1; DECLARE b SELECTION; SET b = x >= 1 + 1");
+    assert!(hidden.diagnostics[0]
+        .help
+        .as_deref()
+        .unwrap()
+        .contains("already bound"));
     for (p, message) in [
         ("x < missing", "Both sides"),
         ("LOWER(s) = 'a'", "single unbound"),
@@ -151,7 +158,7 @@ fn a_literal_or_fix_preserves_utf8_offsets_and_reanalyzes() {
 #[test]
 fn restyles_and_filters_check_their_own_schemas() {
     for (predicate, expected) in [
-        ("x > 1", None),
+        ("X > 1", None),
         ("x > 1.2", Some("losslessly")),
         ("s = 'a'", Some("items of this mark lack")),
     ] {
@@ -220,7 +227,14 @@ fn only_exact_literals_can_narrow_to_a_reader_type() {
     ))
     };
     assert_planned(&float("3500"));
+    let excluded = pass::analysis("DECLARE b SELECTION; SET b = x = 1 AND x = 'bad' OPTIONS (id='mine'); FROM t |> WHERE selected(b, exclude => 'mine')");
+    assert!(excluded
+        .diagnostics
+        .iter()
+        .any(|d| d.message.contains("Incompatible bounds")));
+
     for a in [
+        analyze("x IN UNNEST([1.0, 1.5])"),
         float("9007199254740993"),
         float("9223372036854775807"),
         float("n"),

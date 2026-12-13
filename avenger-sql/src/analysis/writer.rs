@@ -3,7 +3,6 @@
 use super::{one_value, selection, with_rows, with_tables, ClausePlan, PlannedTable, Selection};
 use avenger_selection::{Clause, ClauseRecipe, ClauseTerm, SelectionState};
 use datafusion::{
-    arrow::datatypes::DataType,
     common::{plan_err, DataFusionError, Result, ScalarValue},
     logical_expr::LogicalPlan,
     prelude::SessionContext,
@@ -133,9 +132,8 @@ impl PlannedWriter {
         let mut terms = Vec::new();
         let mut start = 0;
         for c in &self.plan.conditions {
-            let data_type = match &c.data_type {
-                Some(ty) => ty.clone(),
-                None => self.unresolved_type(&c.field)?,
+            let Some(data_type) = c.data_type.clone() else {
+                return plan_err!("No type for selection field '{}'", c.field);
             };
             terms.push(ClauseTerm {
                 field: c.field.clone(),
@@ -150,22 +148,6 @@ impl PlannedWriter {
             owner: self.plan.id.clone(),
             terms,
         })
-    }
-
-    // A writer with no typed reader still has a type from its operands.
-    fn unresolved_type(&self, field: &str) -> Result<DataType> {
-        let mut ty = &DataType::Null;
-        for c in self.plan.conditions.iter().filter(|c| c.field == field) {
-            for operand in &c.operands {
-                let other = super::selection_set::input_type(c.test, operand);
-                if super::selection_checks::compatible(ty, other) {
-                    ty = other;
-                } else if !super::selection_checks::compatible(other, ty) {
-                    return plan_err!("Incompatible bounds for selection field '{field}'");
-                }
-            }
-        }
-        Ok(ty.clone())
     }
 }
 

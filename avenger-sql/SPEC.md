@@ -51,7 +51,7 @@ FROM penguins
 
 ## Selection writers
 
-A script can assign a predicate to a selection. Each `SET` statement owns one clause.
+A script can assign a predicate to a selection. Each `SET` statement owns one clause.\nA second `SET` adds its own clause and leaves the first writer in place.
 The field in the predicate names a column of the rows that read the selection.
 The other operands are scalar expressions in scope at the statement, including scalar subqueries.
 
@@ -99,7 +99,7 @@ FROM UNNEST([1, 2, 3, 4, 5]) AS score |> WHERE picked
 ```
 
 Each reader needs the fields of the clauses it uses. A restyle needs those fields on
-the mark items. Operands must convert losslessly to the field type. Numeric literals
+the mark items. Use the same column spelling across readers. Operands must convert losslessly to the field type. Numeric literals
 can use any exact representation, so `3500` works for a `FLOAT64` field.
 Materialize a computed field as a named column before testing it. Use `IN` for
 alternatives on one field. Writers do not support general `OR`, negation, tuples,

@@ -168,6 +168,8 @@ FROM UNNEST([1, 2, 3, 4, 5]) AS score |> WHERE picked
 
 The result contains 3, 4 and 5. With a minimum of 6 the clause selects no rows.
 At 0 the guard clears the clause. Any other brushes still apply.
+Each `SET` owns a separate clause. A later `SET picked = NULL` cannot clear the cutoff.
+The script evaluates inputs before it publishes clauses. Even an earlier chart reads the result.
 A chart that needs to show the full range can use `selected(picked, exclude => 'cutoff')`.
 
 Try the [slider script](../examples/selection-set/charts/threshold.av.sql)

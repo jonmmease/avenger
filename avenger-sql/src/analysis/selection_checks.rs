@@ -642,12 +642,22 @@ impl Pass<'_> {
                         continue;
                     }
                     for c in &mut plan.conditions {
-                        let Some((_, Some(column))) = columns
+                        let Some((name, Some(column))) = columns
                             .iter()
                             .find(|(name, _)| name.eq_ignore_ascii_case(&c.field))
                         else {
                             continue;
                         };
+                        // Arrow resolves names exactly. All readers share the same clause.
+                        if c.data_type.is_some() && name != &c.field {
+                            let field = &c.field;
+                            let selection = &read.selection;
+                            self.error(read.range, format!(
+                                "Selection `{selection}` needs the same column spelling in every reader. Alias `{name}` as `{field}`"
+                            ));
+                            continue;
+                        }
+                        c.field.clone_from(name);
                         let column = plain_type(column);
                         if c.data_type
                             .as_ref()
@@ -761,6 +771,62 @@ impl Pass<'_> {
                 self.warnings.push(Diagnostic::new(at, message));
             }
         }
+        // Excluded writers still produce a clause. Check their operands here,
+        // even if no reader supplies the column type.
+        for plan in clauses {
+            for i in 0..plan.conditions.len() {
+                let c = &plan.conditions[i];
+                if c.data_type.is_some() {
+                    continue;
+                }
+                let field = &c.field;
+                let operands: Vec<_> = plan
+                    .conditions
+                    .iter()
+                    .filter(|c| c.field == *field)
+                    .flat_map(|c| {
+                        c.operands
+                            .iter()
+                            .map(|p| (super::selection_set::input_type(c.test, p), p))
+                    })
+                    .collect();
+                let ty = operands
+                    .iter()
+                    .map(|(ty, _)| plain_type(ty))
+                    .find(|ty| {
+                        operands
+                            .iter()
+                            .all(|(input, p)| compatible(input, ty) || exact_literal(p, ty))
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        self.error(
+                            c.range,
+                            format!("Incompatible bounds for selection field `{field}`"),
+                        );
+                        DataType::Null
+                    });
+                let field = field.clone();
+                for c in plan.conditions.iter_mut().filter(|c| c.field == field) {
+                    c.data_type = Some(ty.clone());
+                }
+            }
+            if let Some(fields) = self
+                .selections
+                .iter_mut()
+                .find(|s| s.name == plan.selection)
+                .and_then(|s| s.fields.as_mut())
+            {
+                for c in &plan.conditions {
+                    if let Some(name) = fields
+                        .iter_mut()
+                        .find(|name| name.eq_ignore_ascii_case(&c.field))
+                    {
+                        name.clone_from(&c.field);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -826,31 +892,55 @@ fn exact_literal(plan: &datafusion::logical_expr::LogicalPlan, target: &DataType
     let [Expr::Alias(alias)] = p.expr.as_slice() else {
         return false;
     };
-    let Expr::Literal(value, _) = alias.expr.as_ref() else {
-        return false;
+    let exact = |expr: &Expr| {
+        let Some(value) = super::script::literal_value(expr) else {
+            return false;
+        };
+        let source = value.data_type();
+        compatible(&source, target)
+            || (source.is_numeric()
+                && target.is_numeric()
+                && value
+                    .cast_to(target)
+                    .and_then(|v| v.cast_to(&source))
+                    .is_ok_and(|v| v == value))
     };
-    let source = value.data_type();
-    if !source.is_numeric() || !target.is_numeric() {
-        return false;
+    // An array literal lowers to a list cast over make_array. Inspect
+    // its elements individually, just as for a parenthesized IN list.
+    match alias.expr.as_ref() {
+        Expr::Cast(cast) if matches!(cast.field.data_type(), DataType::List(_)) => {
+            matches!(cast.expr.as_ref(), Expr::ScalarFunction(f)
+                if f.func.name() == "make_array" && f.args.iter().all(exact))
+        }
+        expr => exact(expr),
     }
-    value
-        .cast_to(target)
-        .and_then(|v| v.cast_to(&source))
-        .is_ok_and(|v| v == *value)
 }
 
 /// Reject implicit narrowing. A dictionary compares its values.
-pub(super) fn compatible(value: &DataType, column: &DataType) -> bool {
+fn compatible(value: &DataType, column: &DataType) -> bool {
     use DataType::*;
     match (value, column) {
         (Null, _) => true,
         (_, Dictionary(_, inner)) => compatible(value, inner),
         (Dictionary(_, inner), _) => compatible(inner, column),
         (Utf8 | Utf8View | LargeUtf8, Utf8 | Utf8View | LargeUtf8) => true,
-        (Int8, Int16 | Int32 | Int64 | Float32 | Float64)
+        (UInt8, UInt16 | UInt32 | UInt64 | Int16 | Int32 | Int64 | Float32 | Float64)
+        | (UInt16, UInt32 | UInt64 | Int32 | Int64 | Float32 | Float64)
+        | (UInt32, UInt64 | Int64 | Float64)
+        | (Int8, Int16 | Int32 | Int64 | Float32 | Float64)
         | (Int16, Int32 | Int64 | Float32 | Float64)
         | (Int32, Int64 | Float64)
         | (Float32, Float64) => true,
+        (integer, Decimal128(p, s)) if *s >= 0 && integer.is_integer() => {
+            let digits = match integer {
+                Int8 | UInt8 => 3,
+                Int16 | UInt16 => 5,
+                Int32 | UInt32 => 10,
+                Int64 => 19,
+                _ => 20,
+            };
+            p.saturating_sub(*s as u8) >= digits
+        }
         _ => value == column,
     }
 }
