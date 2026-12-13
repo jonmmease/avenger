@@ -726,12 +726,12 @@ async fn crossfilter_distinguishes_clearing_from_an_empty_range() {
         SET upper_mass = CAST(IF(step_no = 4, 'bad', '4500') AS INT64) - step_no * 600;
         SET on_mass = step_no IN (0,2);
         SET on_fin = step_no < 3;
-        CREATE COMPONENT histogram(INOUT target SELECTION, value_in INT64, low INT64 NOT AGGREGATE,
+        CREATE COMPONENT histogram(INOUT target SELECTION, value_in INT64 COLUMN, low INT64 NOT AGGREGATE,
             high INT64 NOT AGGREGATE, active BOOL NOT AGGREGATE) BEGIN
             SET target = IF(active,value_in BETWEEN low AND high,NULL) OPTIONS (id='range');
             FROM GROUP ROWS |> AGGREGATE mark_bar(x=>value_in,y=>COUNT(*)) AS chart;
         END;
-        CREATE COMPONENT panel(INOUT sel SELECTION, v INT64, lo INT64 NOT AGGREGATE,
+        CREATE COMPONENT panel(INOUT sel SELECTION, v INT64 COLUMN, lo INT64 NOT AGGREGATE,
             hi INT64 NOT AGGREGATE, enabled BOOL NOT AGGREGATE) BEGIN
             FROM GROUP ROWS |> AGGREGATE histogram(&sel,v,lo,hi,enabled,id=>'inner') AS chart;
         END;
@@ -797,7 +797,7 @@ async fn writer_only_hosts_link_to_their_readers_in_either_order() {
     std::fs::write(
         root.path().join("modules/filters.av.sql"),
         "MODULE filters;
-         CREATE PUBLIC COMPONENT cutoff(INOUT sel SELECTION, v ANY TYPE) BEGIN
+         CREATE PUBLIC COMPONENT cutoff(INOUT sel SELECTION, v ANY TYPE COLUMN) BEGIN
            SET sel = v >= 2;
            FROM GROUP ROWS |> AGGREGATE mark_bar(x => v, y => COUNT(*)) AS chart;
          END;",
@@ -928,6 +928,19 @@ async fn bake_range_trace() {
 }
 
 #[tokio::test]
+async fn a_computed_picker_argument_reports_the_column_error_before_planning_events() {
+    let p = filters_project().await;
+    let sql = "IMPORT MODULE filters.*; DECLARE picked SELECTION;
+        FROM birds |> AGGREGATE category_picker(&picked, LOWER(species)) AS chart";
+    let chart = p.analyzed_chart(PATH, sql).await.unwrap();
+    let errors = script_errors(sql, chart.script.diagnostics())
+        .unwrap_err()
+        .to_string();
+    assert!(errors.contains("needs a named column"), "{errors}");
+    assert!(!errors.contains("Unrecognized name: keys"), "{errors}");
+}
+
+#[tokio::test]
 async fn category_toggles_use_the_local_bar_key_and_keep_the_other_instance() {
     use avenger_chart::events::{frame, Event};
     let p = filters_project().await;
@@ -1001,7 +1014,7 @@ async fn grouped_range_tools_keep_their_siblings_on_live_and_decoded_graphs() {
     let p = filters_project().await;
     let nested = "IMPORT MODULE filters.*;
         DECLARE picked SELECTION OPTIONS (resolution = 'intersect');
-        CREATE COMPONENT plot_range(INOUT sel SELECTION, xval FLOAT64)
+        CREATE COMPONENT plot_range(INOUT sel SELECTION, xval FLOAT64 COLUMN)
         OPTIONS (focusable = TRUE)
         BEGIN
             FROM GROUP ROWS |> AGGREGATE mark_symbol(x=>xval,y=>xval,

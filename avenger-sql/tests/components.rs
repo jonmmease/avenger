@@ -2445,7 +2445,7 @@ CREATE VIEW birds AS (
 );
 CREATE COMPONENT range_histogram(
   INOUT sel SELECTION,
-  v INT64,
+  v INT64 COLUMN,
   lo INT64 NOT AGGREGATE,
   hi INT64 NOT AGGREGATE,
   enabled BOOL DEFAULT TRUE NOT AGGREGATE
@@ -2490,8 +2490,58 @@ FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird
     );
 }
 
+#[test]
+fn column_parameters_require_named_sources_even_without_a_selection() {
+    let sql = "CREATE COMPONENT strip(v INT64 COLUMN, w INT64) BEGIN
+        FROM GROUP ROWS |> AGGREGATE mark_symbol(x=>v,y=>w) AS chart;
+        END;
+        FROM t |> EXTEND x + 1 AS k |> AGGREGATE strip(k, x+2) AS chart";
+    assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
+    for arg in ["x+1", "1"] {
+        let bad = sql.replace("strip(k,", &format!("strip({arg},"));
+        let errors = pass::errors(&bad);
+        assert!(
+            errors
+                .iter()
+                .any(|(msg, _)| msg.contains("needs a named column")),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn selection_fields_require_column_in_the_definition_and_each_forwarder() {
+    let inner = "CREATE COMPONENT inner_plot(INOUT sel SELECTION, v ANY TYPE COLUMN) BEGIN
+        SET sel = v = 2;
+        FROM GROUP ROWS |> AGGREGATE mark_symbol(x=>v) AS chart;
+        END;";
+    let errors = pass::errors(&inner.replace(" COLUMN", ""));
+    assert!(
+        errors
+            .iter()
+            .any(|(msg, _)| msg.contains("requires a COLUMN parameter")),
+        "{errors:?}"
+    );
+    for arg in ["x", "x+1"] {
+        let bad = format!(
+            "DECLARE picked SELECTION; {inner}
+            CREATE COMPONENT panel(INOUT sel SELECTION, arg ANY TYPE) BEGIN
+            FROM GROUP ROWS |> AGGREGATE inner_plot(&sel, arg) AS chart;
+            END;
+            FROM t |> AGGREGATE panel(&picked, {arg}) AS chart"
+        );
+        let errors = pass::errors(&bad);
+        assert!(
+            errors
+                .iter()
+                .any(|(msg, _)| msg.contains("Forwarding `arg`")),
+            "{arg}: {errors:?}"
+        );
+    }
+}
+
 const FIELD_TOOL: &str =
-    "CREATE TOOL threshold(INOUT sel SELECTION, v ANY TYPE, lo INT64 NOT AGGREGATE)
+    "CREATE TOOL threshold(INOUT sel SELECTION, v ANY TYPE COLUMN, lo INT64 NOT AGGREGATE)
 BEGIN
     DECLARE high INT64 DEFAULT 2;
     SET sel = lo <= v AND v <= high;
@@ -2547,11 +2597,11 @@ async fn nested_writers_forward_the_field_and_reserve_their_owner_before_the_fir
     let catalog = pass::catalog().with_module(
         &["controls"],
         "MODULE controls;
-        CREATE PRIVATE COMPONENT inner_plot(INOUT s SELECTION, v ANY TYPE) BEGIN
+        CREATE PRIVATE COMPONENT inner_plot(INOUT s SELECTION, v ANY TYPE COLUMN) BEGIN
           SET s = v = 2 OPTIONS (id='range');
           FROM GROUP ROWS |> AGGREGATE mark_bar(x=>v,y=>COUNT(*)) AS chart;
         END;
-        CREATE PUBLIC COMPONENT panel(INOUT sel SELECTION, arg ANY TYPE) BEGIN
+        CREATE PUBLIC COMPONENT panel(INOUT sel SELECTION, arg ANY TYPE COLUMN) BEGIN
           FROM GROUP ROWS |> AGGREGATE inner_plot(&sel, arg, id=>'part') AS chart;
         END;",
     );
@@ -2607,7 +2657,7 @@ fn a_module_writer_reports_its_call_and_keeps_the_selection_target_local() {
     ] {
         let module = format!(
             "MODULE plots;
-            CREATE PUBLIC COMPONENT panel(INOUT sel SELECTION, v INT64) BEGIN
+            CREATE PUBLIC COMPONENT panel(INOUT sel SELECTION, v INT64 COLUMN) BEGIN
             {body}
             FROM GROUP ROWS |> AGGREGATE mark_bar(x=>v, y=>COUNT(*), id=>'bars') AS chart;
             END;"
@@ -2631,7 +2681,7 @@ fn a_module_writer_reports_its_call_and_keeps_the_selection_target_local() {
 #[tokio::test]
 async fn excluding_a_component_stops_at_the_dot_and_excluding_all_differs_from_empty() {
     let sql = "DECLARE picked SELECTION OPTIONS (resolution='intersect');
-        CREATE COMPONENT plot(INOUT sel SELECTION, v INT64, lo INT64 NOT AGGREGATE) BEGIN
+        CREATE COMPONENT plot(INOUT sel SELECTION, v INT64 COLUMN, lo INT64 NOT AGGREGATE) BEGIN
           SET sel = v >= lo;
           FROM GROUP ROWS |> AGGREGATE mark_bar(x=>v,y=>COUNT(*)) AS chart;
         END;

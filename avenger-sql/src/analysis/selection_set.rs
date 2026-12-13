@@ -189,7 +189,7 @@ impl Ids {
     }
 }
 
-fn unparen(mut expr: ast::Expr) -> Option<ast::Expr> {
+pub(super) fn unparen(mut expr: ast::Expr) -> Option<ast::Expr> {
     while let ast::Expr::ParenExpr(p) = expr {
         expr = p.expr()?;
     }

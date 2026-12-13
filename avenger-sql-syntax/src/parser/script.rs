@@ -1304,7 +1304,7 @@ impl Parser<'_> {
     }
 
     /// `name type`, `name ANY TYPE`, `name TABLE<columns>`, or `name ANY TABLE`, `DEFAULT value`,
-    /// `NOT AGGREGATE`, and `OPTIONS (...)`. The validation pass checks them against the kind of
+    /// `COLUMN` or `NOT AGGREGATE`, and `OPTIONS (...)`. The validation pass checks them against the kind of
     /// the function.
     fn parameter(&mut self, table: bool) {
         let marker = self.start();
@@ -1318,7 +1318,7 @@ impl Parser<'_> {
                 self.nth(2),
                 COMMA | R_PAREN | L_PAREN | LT | SEMICOLON | EOF
             )
-            && !["DEFAULT", "NOT", "OPTIONS", "AS"]
+            && !["DEFAULT", "COLUMN", "NOT", "OPTIONS", "AS"]
                 .iter()
                 .any(|word| self.keyword_at(2, word))
             && !(self.keyword_at(1, "ANY")
@@ -1393,7 +1393,9 @@ impl Parser<'_> {
         if self.eat_keyword("DEFAULT") {
             self.expr();
         }
-        self.eat_keywords(&["NOT", "AGGREGATE"]);
+        if !self.eat_keyword("COLUMN") {
+            self.eat_keywords(&["NOT", "AGGREGATE"]);
+        }
         self.options();
         marker.complete(self, PARAMETER);
     }

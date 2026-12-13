@@ -327,3 +327,24 @@ fn a_stylesheet_import_takes_one_literal_in_a_script() {
     }
     assert!(!parse_module("MODULE m; IMPORT STYLESHEET 'a.css'").ok());
 }
+
+#[test]
+fn column_modifies_only_row_parameters_of_components_and_tools() {
+    for head in [
+        "COMPONENT picker(out STRING COLUMN)",
+        "TOOL brush(IN x ANY TYPE column)",
+    ] {
+        let text = format!("CREATE {head} BEGIN FROM GROUP ROWS |> SELECT 1; END");
+        let parsed = parse(&text);
+        assert!(parsed.ok(), "{text}: {:?}", parsed.diagnostics());
+    }
+    for text in [
+        "CREATE FUNCTION f(x STRING COLUMN) AS (x)",
+        "CREATE AGGREGATE FUNCTION f(x INT64 COLUMN) AS (SUM(x))",
+        "CREATE COMPONENT c(OUT x STRING COLUMN) BEGIN FROM t; END",
+        "CREATE TOOL c(INOUT s SELECTION COLUMN) BEGIN FROM t; END",
+        "CREATE TOOL c(x STRING COLUMN NOT AGGREGATE) BEGIN FROM t; END",
+    ] {
+        assert!(!parse(text).ok(), "{text}");
+    }
+}

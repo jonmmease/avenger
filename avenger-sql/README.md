@@ -181,7 +181,7 @@ avenger view examples/selection-set/charts/threshold.av.sql
 avenger view examples/selection-set/reports/threshold.av.qmd
 ```
 
-A component or tool can write to `INOUT sel SELECTION`. Pass `&picked` and a named column to the call.
+A component or tool can write to `INOUT sel SELECTION`. Declare a [selection field](SPEC.md#column-parameters) as `v FLOAT64 COLUMN` and pass a named column with `&picked`.
 In `SET sel = v BETWEEN lo AND hi` the row parameter `v` identifies that column, even on an empty plot.
 Try the [category pickers](../examples/selection-set/charts/categories.av.sql) or the [two range brushes](../examples/selection-set/reports/ranges.av.qmd).
 

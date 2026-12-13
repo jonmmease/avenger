@@ -1130,7 +1130,7 @@ fn a_component_completes_where_its_call_can_stand() {
                   CREATE COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE) BEGIN\n\
                   FROM one_row |> AGGREGATE mark_text(text => color) AS chart;\n\
                   END;\n\
-                  CREATE COMPONENT strip(IN v FLOAT64) BEGIN\n\
+                  CREATE COMPONENT strip(IN v FLOAT64 COLUMN) BEGIN\n\
                   FROM GROUP ROWS |> AGGREGATE mark_tick(x => v) AS chart;\n\
                   END;\n";
     let components = |query: &str| {
@@ -1150,7 +1150,7 @@ fn a_component_completes_where_its_call_can_stand() {
     let detail = item(&completions, "tally").and_then(|item| item.detail.as_deref());
     assert_eq!(detail, Some("tally(OUT &n INT64, color STRING)"));
     let strip_detail = item(&completions, "strip").and_then(|item| item.detail.as_deref());
-    assert_eq!(strip_detail, Some("strip(IN v FLOAT64)"));
+    assert_eq!(strip_detail, Some("strip(IN v FLOAT64 COLUMN)"));
     let (found, _) = components("FROM one_row |> SELECT t$0 AS chart");
     assert_eq!(found, ["tally"]);
 }

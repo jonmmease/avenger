@@ -46,7 +46,7 @@ Keep the declarations and the `birds` view above. Replace the two `SET` statemen
 ```sql
 CREATE COMPONENT range_histogram(
   INOUT sel SELECTION,
-  v INT64,
+  v INT64 COLUMN,
   lo INT64 NOT AGGREGATE,
   hi INT64 NOT AGGREGATE,
   enabled BOOL DEFAULT TRUE NOT AGGREGATE
@@ -91,6 +91,10 @@ Passing `grams / 1000` directly would leave readers without a column name. Give 
 
 Open [the category chart](charts/categories.av.sql) with `avenger view charts/categories.av.sql`.
 Click Adelie, then Dream. Only the Adelie point on Dream stays at full opacity. Click Gentoo to add it, then click Dream again to clear the island filter.
+
+The [picker](modules/filters.av.sql) declares `category STRING COLUMN`. Pass `species` to one instance and `island` to the other.
+In both instances, `FROM GROUP ROWS` has just one column, named `category`. The aggregation groups by that name, so `keys => ['category']` records the clicked bar's value.
+For a computed category, give the expression a name in a shared view, as in `|> EXTEND LOWER(species) AS species_key`. Pass `species_key` to the picker and keep that column in the detail query.
 
 Each picker counts clicks on its own `bars` mark by `keys.bars.category`. An odd count keeps the key in that picker's array.
 The species picker tests `species` and the island picker tests `island`.

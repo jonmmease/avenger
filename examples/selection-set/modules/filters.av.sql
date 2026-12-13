@@ -9,7 +9,7 @@ CREATE PUBLIC TABLE birds AS (
        IF(bird IN (1, 3), 200.0, 215.0) AS mm
 );
 
-CREATE PUBLIC COMPONENT category_picker(INOUT sel SELECTION, category STRING)
+CREATE PUBLIC COMPONENT category_picker(INOUT sel SELECTION, category STRING COLUMN)
 BEGIN
   DECLARE picked ARRAY<STRING>;
   SET picked = ARRAY(
@@ -34,7 +34,7 @@ BEGIN
      ) AS chart;
 END;
 
-CREATE PUBLIC TOOL range_brush(INOUT sel SELECTION, v FLOAT64)
+CREATE PUBLIC TOOL range_brush(INOUT sel SELECTION, v FLOAT64 COLUMN)
 OPTIONS (focusable = TRUE)
 BEGIN
   DECLARE lo FLOAT64;

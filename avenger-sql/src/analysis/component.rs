@@ -48,8 +48,10 @@ pub(crate) struct ComponentParam {
     pub name: String,
     pub mode: Mode,
     /// Whether the parameter is a column of the rows of the call, an `IN` parameter without
-    /// `NOT AGGREGATE`, which the view reads through `GROUP ROWS` and a selection SET can name.
+    /// `NOT AGGREGATE`, which the view reads through `GROUP ROWS`.
     pub row: bool,
+    /// A `COLUMN` row parameter keeps the caller's field name and type.
+    pub column: bool,
     /// Whether the parameter is a selection target, `INOUT name SELECTION`, which names a
     /// selection of the caller that the body's tools and widgets write and its view reads.
     pub selection: bool,
@@ -673,7 +675,7 @@ pub(crate) struct Bindings {
     /// read: the argument of the instance's first call, or the parameter's `DEFAULT`.
     pub params: Vec<(String, datafusion::logical_expr::Expr)>,
     /// Row arguments before coercion. A forwarded argument keeps the original
-    /// column through its record. A computed argument has no source field.
+    /// column through its record. Ordinary row parameters carry no source field.
     pub fields: Vec<RowField>,
 }
 
@@ -945,7 +947,7 @@ impl super::Pass<'_> {
             };
             // An `IN` parameter without `NOT AGGREGATE` is a column of the rows of the call,
             // which the view reads through `GROUP ROWS`.
-            let row = mode == Mode::In && parameter.aggregate_kw().is_none() && !selection;
+            let row = parameter.reads_rows();
             if let Some(default) = parameter.expr().filter(|_| row) {
                 self.report(
                     default.syntax().text_range(),
@@ -991,6 +993,7 @@ impl super::Pass<'_> {
                 name: param_name,
                 mode,
                 row,
+                column: parameter.column_kw().is_some(),
                 selection,
                 ty,
                 default,
@@ -1072,30 +1075,54 @@ impl super::Pass<'_> {
                 .find(|node| node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE)
         };
         let view_rows = view.as_ref().and_then(|view| reads_rows(view.syntax()));
-        // A parameter used only to name a selection field needs no rows.
-        // The call checks that SET really uses it in field position.
-        let field = |param: &ComponentParam| {
-            statements.iter().any(|stmt| {
+        // A field-only tool can draw without reading GROUP ROWS. A reference
+        // inside a subquery can instead name one of the subquery's own columns.
+        let mut row = None;
+        for param in params.iter().filter(|p| p.row) {
+            let field = statements.iter().find_map(|stmt| {
                 let ast::Stmt::SetStmt(set) = stmt else {
-                    return false;
+                    return None;
                 };
-                let Some(name) = set.name_ref().and_then(|n| n.text()) else {
-                    return false;
-                };
-                params
+                let target = set.name_ref()?.text()?;
+                if !params
                     .iter()
-                    .any(|p| p.selection && p.name.eq_ignore_ascii_case(&name))
-                    && set
-                        .syntax()
-                        .descendants()
-                        .filter_map(ast::Expr::cast)
-                        .filter_map(|e| super::selection::single_name(&e))
-                        .any(|(name, _)| name.eq_ignore_ascii_case(&param.name))
-            })
-        };
-        let row = params
-            .iter()
-            .find(|p| p.row && (view_rows.is_some() || !field(p)));
+                    .any(|p| p.selection && p.name.eq_ignore_ascii_case(&target))
+                {
+                    return None;
+                }
+                set.expr()?
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::Expr::cast)
+                    .find_map(|expr| {
+                        let (name, at) = super::selection::single_name(&expr)?;
+                        (name.eq_ignore_ascii_case(&param.name)
+                            && !expr
+                                .syntax()
+                                .ancestors()
+                                .take_while(|n| n != set.syntax())
+                                .any(|n| ast::Query::can_cast(n.kind())))
+                        .then_some(at)
+                    })
+            });
+            if let Some(at) = field.filter(|_| !param.column) {
+                self.report(
+                    at,
+                    format!(
+                        "Selection field `{}` requires a COLUMN parameter",
+                        param.name
+                    ),
+                )
+                .help(format!(
+                    "Add COLUMN after the type of `{}` in the {noun} definition",
+                    param.name
+                ));
+                return;
+            }
+            if view_rows.is_some() || field.is_none() {
+                row.get_or_insert(param);
+            }
+        }
         match (row, &view_rows) {
             (Some(param), None) => {
                 let at = (view.as_ref()).map_or(definition, |view| view.syntax().text_range());
@@ -1672,6 +1699,16 @@ impl super::Pass<'_> {
         let mut plans = Vec::new();
         for (param, arg) in component.params.iter().zip(&args) {
             if param.mode == Mode::In {
+                // Reject computed arguments before planning a body that may read the
+                // view's event keys. A failed view cannot supply those keys.
+                if let Some((value, _)) = arg.as_ref().filter(|_| param.column) {
+                    if !matches!(
+                        super::selection_set::unparen(value.clone()),
+                        Some(ast::Expr::PathExpr(_))
+                    ) {
+                        self.column_argument_error(&param.name, value.syntax().text_range());
+                    }
+                }
                 if arg.is_none() && param.default.is_none() {
                     self.error(
                         range,
@@ -2570,6 +2607,67 @@ impl super::Pass<'_> {
         )))
     }
 
+    fn column_argument_error(&mut self, param: &str, at: TextRange) {
+        self.report(
+            at,
+            format!("COLUMN parameter `{param}` needs a named column"),
+        )
+        .help("Project the expression as a named column before AGGREGATE and pass that name");
+    }
+
+    /// Resolve a COLUMN argument before coercion. A nested call sees the parent's
+    /// local name in GROUP ROWS but must write the original name and type.
+    fn column_source(
+        &mut self,
+        instance: usize,
+        param: &str,
+        value: &ast::Expr,
+        planned: &datafusion::logical_expr::Expr,
+        scope: super::expr::Scope,
+    ) -> Option<(String, DataType)> {
+        let at = value.syntax().text_range();
+        let datafusion::logical_expr::Expr::Column(col) = planned else {
+            self.column_argument_error(param, at);
+            return None;
+        };
+        let forwarded = self.instance.and_then(|parent| {
+            let record = self.record_of(value, scope)?;
+            self.bindings[parent]
+                .as_ref()?
+                .fields
+                .iter()
+                .find(|f| f.record == record)
+        });
+        let source = if let Some(field) = forwarded {
+            let Some(source) = field.source.clone() else {
+                let name = field.param.clone();
+                self.report(
+                    at,
+                    format!("Forwarding `{name}` to COLUMN parameter `{param}` requires COLUMN"),
+                )
+                .help(format!(
+                    "Add COLUMN after the type of `{name}` in the enclosing definition"
+                ));
+                return None;
+            };
+            source
+        } else {
+            (col.name.clone(), self.type_of(planned, scope)?)
+        };
+        if self.bindings[instance]
+            .as_ref()?
+            .fields
+            .iter()
+            .any(|f| f.param == param && f.source.as_ref() != Some(&source))
+        {
+            let id = &self.instances[instance].id;
+            self.report(at, format!("Every call of `{id}` must bind COLUMN parameter `{param}` to the same column name and type"))
+                .help("Use a different id for this call");
+            return None;
+        }
+        Some(source)
+    }
+
     /// The view of `instance` of `definition`, a component or tool with row parameters, at the
     /// call `range` in `scope`, the items of a pipe `AGGREGATE`: a subquery over the rows of the
     /// group of the call, with a column for each row parameter, the argument of the call, as the
@@ -2617,66 +2715,14 @@ impl super::Pass<'_> {
             // The head reported a row parameter that the call leaves out.
             let (value, _) = arg.as_ref()?;
             let planned = self.expr(value, arg_scope)?;
-            let source = match &planned {
-                datafusion::logical_expr::Expr::Column(col) => {
-                    Some((col.name.clone(), self.type_of(&planned, arg_scope)?))
-                }
-                _ => None,
+            let source = if param.column {
+                Some(self.column_source(instance, &param.name, value, &planned, arg_scope)?)
+            } else {
+                None
             };
             let first = self.records.len();
             let (planned, record) =
                 self.argument_record(&definition.name, value, planned, arg_scope)?;
-            let source = self
-                .instance
-                .and_then(|parent| {
-                    self.bindings[parent]
-                        .as_ref()?
-                        .fields
-                        .iter()
-                        .find(|field| field.record == record)
-                })
-                .map_or(source, |f| f.source.clone());
-            let writer = self.selection_writes.iter().any(|w| {
-                w.instance == Some(instance)
-                    && matches!(w.writer, super::selection_checks::Writer::Set)
-                    && w.fields
-                        .as_ref()
-                        .is_some_and(|fs| fs.iter().any(|f| f.eq_ignore_ascii_case(&param.name)))
-            });
-            if writer {
-                if source.is_none() {
-                    self.report(
-                        value.syntax().text_range(),
-                        format!("Selection field `{}` needs a named column", param.name),
-                    )
-                        .help("Project the expression as a named column before AGGREGATE and pass that name");
-                    return None;
-                }
-                if self.bindings[instance]
-                    .as_ref()?
-                    .fields
-                    .iter()
-                    .any(|f| f.param == param.name && f.source != source)
-                {
-                    self.report(
-                        value.syntax().text_range(),
-                        format!(
-                            "Every call of `{}` must bind selection field `{}` to the same column name and type",
-                            self.instances[instance].id, param.name
-                        ),
-                    ).help("Use a different id for this call");
-                    return None;
-                }
-            } else if !definition.reads_rows {
-                self.error(
-                    range,
-                    format!(
-                        "Row parameter `{}` needs FROM GROUP ROWS or a selection field in SET",
-                        param.name
-                    ),
-                );
-                return None;
-            }
             fields.push(RowField {
                 param: param.name.clone(),
                 record,
