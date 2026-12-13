@@ -348,7 +348,11 @@ pub(super) fn validate<'a>(
 impl ChartGraph {
     // Compare published contributions with the last accepted render. A failed or
     // superseded render must never become the baseline for a subsequent move.
-    fn changed_writer(&self, next: &History) -> Option<preaggregate::Focus> {
+    fn changed_writer(
+        &self,
+        next: &History,
+        widget: Option<&avenger_chart::proto::WidgetHint>,
+    ) -> Option<(preaggregate::Focus, Option<Cuts>)> {
         let held = self.held();
         let prior = &held.accepted;
         if prior.outputs.len() != self.writers.len() {
@@ -367,7 +371,8 @@ impl ChartGraph {
             };
             contribution(next) != contribution(prior)
         });
-        let recipe = &changed.next()?.recipe;
+        let writer = changed.next()?;
+        let recipe = &writer.recipe;
         let column = &recipe.terms.first()?.field;
         if changed.next().is_some()
             || !recipe.partition.is_empty()
@@ -375,14 +380,65 @@ impl ChartGraph {
         {
             return None;
         }
-        self.plan_focus(&Focus {
+        let focus = self.plan_focus(&Focus {
             selection: recipe.selection.clone(),
             owner: recipe.owner.clone(),
             dimensions: vec![avenger_selection::FocusDimension {
                 column: column.clone(),
                 grid: None,
             }],
-        })
+        })?;
+        let cuts = widget.and_then(|hint| self.variable_cuts(writer, hint));
+        Some((focus, cuts))
+    }
+
+    // A slider targeting a variable says nothing about which comparison
+    // the writer makes. Use the recipe and decline ambiguous mappings.
+    fn variable_cuts(&self, writer: &Writer, w: &avenger_chart::proto::WidgetHint) -> Option<Cuts> {
+        if w.range_slider || w.variable.is_empty() || !w.selection.is_empty() || w.step <= 0. {
+            return None;
+        }
+        let mut vars = self.variables.iter().filter(|v| v.name == w.variable);
+        let variable = vars.next()?;
+        if vars.next().is_some() {
+            return None;
+        }
+        let [term] = writer.recipe.terms.as_slice() else {
+            return None;
+        };
+        if term.slots.len() != 1 {
+            return None;
+        }
+        let comparison = match term.test {
+            ClauseTest::Lower { strict: false } => Comparison::AtLeast,
+            ClauseTest::Lower { strict: true } => Comparison::Above,
+            ClauseTest::Upper { strict: false } => Comparison::AtMost,
+            ClauseTest::Upper { strict: true } => Comparison::Below,
+            _ => return None,
+        };
+        let slot = writer.first_input + usize::from(writer.guarded);
+        let param = id(&variable.placeholder);
+        if !operand::direct_variable(self.values[slot].graph.as_ref()?, variable) {
+            return None;
+        }
+        for other in &self.writers {
+            if std::ptr::eq(other, writer) {
+                continue;
+            }
+            for value in &self.values[other.first_input..other.end()] {
+                let graph = value.graph.as_ref()?;
+                if graph
+                    .inner
+                    .direct
+                    .nodes
+                    .iter()
+                    .any(|n| n.reads.params.contains(&param))
+                {
+                    return None;
+                }
+            }
+        }
+        Cuts::new([w.low, w.high], w.step, comparison)
     }
 }
 
@@ -838,7 +894,7 @@ impl ChartGraph {
         let (inputs, history) = self.inputs(clauses, variables).await?;
         let automatic = self
             .widget_focus(widget)
-            .or_else(|| self.changed_writer(&history).map(|focus| (focus, None)));
+            .or_else(|| self.changed_writer(&history, widget));
         let mut batches = self.render(inputs, focus, automatic).await?;
         if self.has_writers() {
             self.declare_writers(&mut batches)?;

@@ -16,27 +16,54 @@ pub(super) enum Operand {
     },
 }
 
+fn projection(graph: &QueryGraph) -> Option<(&Expr, &DataType)> {
+    let LogicalPlan::Projection(p) = &graph.inner.plans[0] else {
+        return None;
+    };
+    if !matches!(p.input.as_ref(), LogicalPlan::EmptyRelation(e) if e.produce_one_row) {
+        return None;
+    }
+    let [only] = p.expr.as_slice() else {
+        return None;
+    };
+    let mut expr = only;
+    while let Expr::Alias(a) = expr {
+        expr = &a.expr;
+    }
+    Some((expr, p.schema.field(0).data_type()))
+}
+
+// Match the bound projection without evaluating it. The guard can still
+// suppress the operand entirely. Live graphs and file graphs keep this plan.
+pub(super) fn direct_variable(graph: &QueryGraph, variable: &ChartVariable) -> bool {
+    let Some((mut expr, _)) = projection(graph) else {
+        return false;
+    };
+    let from = variable.value.data_type();
+    loop {
+        match expr {
+            Expr::Alias(alias) => expr = &alias.expr,
+            Expr::Cast(cast) if lossless(&from, cast.field.data_type()) => expr = &cast.expr,
+            Expr::Placeholder(param) => return param.id == id(&variable.placeholder),
+            _ => return false,
+        }
+    }
+}
+
+fn lossless(from: &DataType, to: &DataType) -> bool {
+    use DataType::*;
+    from == to || matches!((from, to), (Int32, Int64 | Float64) | (Float32, Float64))
+}
+
 impl Operand {
     pub(super) fn prepare(graph: &QueryGraph, params: &Params) -> Option<Self> {
-        let LogicalPlan::Projection(p) = &graph.inner.plans[0] else {
-            return None;
-        };
-        if !matches!(p.input.as_ref(), LogicalPlan::EmptyRelation(e) if e.produce_one_row) {
-            return None;
-        }
-        let [only] = p.expr.as_slice() else {
-            return None;
-        };
-        let mut expr = only;
-        while let Expr::Alias(a) = expr {
-            expr = &a.expr;
-        }
+        let (expr, ty) = projection(graph)?;
         match expr {
             Expr::Literal(v, _) => return Some(Self::Literal(v.clone())),
             Expr::Placeholder(param) => {
                 return Some(Self::Parameter(
                     param.id.strip_prefix('$')?.into(),
-                    p.schema.field(0).data_type().clone(),
+                    ty.clone(),
                 ))
             }
             _ => {}
@@ -89,7 +116,7 @@ impl Operand {
         let schema = Arc::new(Schema::new(fields.into_values().collect::<Vec<_>>()));
         let df = DFSchema::try_from(schema.clone()).ok()?;
         let expr = graph.inner.state.create_physical_expr(expr, &df).ok()?;
-        if expr.data_type(&schema).ok()? != *p.schema.field(0).data_type() {
+        if expr.data_type(&schema).ok()? != *ty {
             return None;
         }
         count_work!(expressions);

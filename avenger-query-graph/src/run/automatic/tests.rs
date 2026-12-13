@@ -80,8 +80,11 @@ async fn fixture(rows: i64, cardinality: i64, writer: bool, decoded: bool) -> Ch
                             slots: 0..1,
                         }],
                     },
-                    inputs: vec![plan("SELECT CAST($lo AS BIGINT)").await],
-                    guarded: false,
+                    inputs: vec![
+                        plan("SELECT CAST($lo AS BIGINT)>0").await,
+                        plan("SELECT CAST($lo AS BIGINT)").await,
+                    ],
+                    guarded: true,
                     values_before: 0,
                     tables_before: 0,
                 }],
@@ -278,5 +281,43 @@ async fn a_stepped_widget_reuses_counts_only_for_matching_endpoints() {
             .map(|key| entries.entries[key].kept.rows)
             .collect();
         assert_eq!(summaries, [1700]);
+    }
+}
+
+#[tokio::test]
+async fn a_variable_slider_uses_the_writer_comparison_and_clears() {
+    for decoded in [false, true] {
+        let g = fixture(100_000, 100_000, true, decoded).await;
+        let direct = fixture(100_000, 100_000, false, false).await;
+        let hint = WidgetHint {
+            variable: "lo".into(),
+            owner: "minimum".into(),
+            low: 0.,
+            high: 100_000.,
+            step: 1000.,
+            // A selection slider with this mode would produce a bin.
+            comparison: avenger_chart::proto::SliderComparison::Equal as i32,
+            ..Default::default()
+        };
+        for lo in [0, 1000, 2000, 2001, 0, 3000, 4000] {
+            let actual = run(&g, lo, true, Some(&hint)).await;
+            assert_eq!(actual, run(&direct, lo, false, None).await);
+            if lo == 2000 {
+                let graph = g.graph().unwrap();
+                let trials = lock(&graph.inner.trials);
+                let t = trials
+                    .iter()
+                    .find(|t| matches!(t.stage, Stage::Built))
+                    .expect("bucket summary");
+                assert_eq!(
+                    t.cuts,
+                    Cuts::new([0., 100_000.], 1000., Comparison::AtLeast)
+                );
+            }
+        }
+        assert_eq!(
+            run(&g, 4321, true, None).await,
+            run(&direct, 4321, false, None).await
+        );
     }
 }
