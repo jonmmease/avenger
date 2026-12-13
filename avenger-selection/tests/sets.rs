@@ -356,7 +356,7 @@ fn a_writer_has_one_canonical_set_for_dictionary_and_plain_values() {
         terms: vec![ClauseTerm {
             field: "kind".into(),
             data_type: DataType::Utf8,
-            test: ClauseTest::Array,
+            test: ClauseTest::Members,
             slots: 0..1,
         }],
     };

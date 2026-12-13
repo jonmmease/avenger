@@ -1,14 +1,9 @@
 //! First-draw evaluation of a selection SET. Keep each operand plan separate:
 //! executing an operand before its guard can run an erroneous scalar subquery.
-use super::{
-    one_value, selection, with_rows, with_tables, ClausePlan, ClauseTest, PlannedTable, Selection,
-};
+use super::{one_value, selection, with_rows, with_tables, ClausePlan, PlannedTable, Selection};
 use avenger_selection::{Clause, ClauseRecipe, ClauseTerm, SelectionState};
 use datafusion::{
-    arrow::{
-        array::{new_empty_array, ArrayRef},
-        datatypes::DataType,
-    },
+    arrow::datatypes::DataType,
     common::{plan_err, DataFusionError, Result, ScalarValue},
     logical_expr::LogicalPlan,
     prelude::SessionContext,
@@ -42,7 +37,9 @@ pub(super) fn bind_reads(plan: LogicalPlan, selections: &States) -> Result<Logic
 /// A writer captures scalar versions and table providers at its own position.
 /// These can differ from those in either query that reads its contribution.
 #[derive(Clone, Debug)]
-pub(super) struct PlannedWriter {
+pub struct PlannedWriter {
+    /// Expanded position, in the same coordinate system as PlannedSchedule.
+    pub position: usize,
     pub plan: std::sync::Arc<ClausePlan>,
     pub output: Clause,
     pub variables_before: usize,
@@ -50,7 +47,7 @@ pub(super) struct PlannedWriter {
 }
 
 impl PlannedWriter {
-    pub async fn bind(
+    pub(super) async fn bind(
         plan: &ClausePlan,
         tables: &crate::data::ScriptTables,
         held: &[PlannedTable],
@@ -67,6 +64,7 @@ impl PlannedWriter {
             *input = with_tables(input, tables)?;
         }
         let writer = Self {
+            position: 0,
             output: Clause::new(&plan.id),
             plan: plan.into(),
             variables_before: 0,
@@ -78,13 +76,13 @@ impl PlannedWriter {
         })
     }
 
-    pub fn reads(&self) -> BTreeSet<String> {
+    pub(super) fn reads(&self) -> BTreeSet<String> {
         self.plan.plans().flat_map(selection::reads).collect()
     }
 
     /// Only changed contributions can displace a newer native winner. No
     /// producer can observe a SQL-written selection during this pass.
-    pub async fn refresh(
+    pub(super) async fn refresh(
         &mut self,
         ctx: &SessionContext,
         states: &mut States,
@@ -120,17 +118,21 @@ impl PlannedWriter {
             }
         }
         let mut inputs = Vec::new();
-        let mut terms = Vec::new();
         for c in &self.plan.conditions {
-            let start = inputs.len();
             for operand in &c.operands {
-                let scalar = scalar(operand).await?;
-                inputs.push(if c.test == ClauseTest::Array {
-                    elements(scalar)?
-                } else {
-                    scalar.to_array()?
-                });
+                inputs.push(scalar(operand).await?.to_array()?);
             }
+        }
+        self.recipe()?.evaluate(&inputs).map_err(|e| {
+            DataFusionError::Execution(format!("selection SET '{}': {e}", self.plan.id))
+        })
+    }
+
+    /// The input slots follow the scalar plans in predicate order, after the guard.
+    pub fn recipe(&self) -> Result<ClauseRecipe> {
+        let mut terms = Vec::new();
+        let mut start = 0;
+        for c in &self.plan.conditions {
             let data_type = match &c.data_type {
                 Some(ty) => ty.clone(),
                 None => self.unresolved_type(&c.field)?,
@@ -139,16 +141,14 @@ impl PlannedWriter {
                 field: c.field.clone(),
                 data_type,
                 test: c.test,
-                slots: start..inputs.len(),
+                slots: start..start + c.operands.len(),
             });
+            start += c.operands.len();
         }
-        let recipe = ClauseRecipe {
+        Ok(ClauseRecipe {
             selection: self.plan.selection.clone(),
             owner: self.plan.id.clone(),
             terms,
-        };
-        recipe.evaluate(&inputs).map_err(|e| {
-            DataFusionError::Execution(format!("selection SET '{}': {e}", self.plan.id))
         })
     }
 
@@ -169,19 +169,20 @@ impl PlannedWriter {
     }
 }
 
-fn elements(value: ScalarValue) -> Result<ArrayRef> {
-    if value.is_null() {
-        return Ok(new_empty_array(match &value.data_type() {
-            DataType::List(f) | DataType::LargeList(f) | DataType::FixedSizeList(f, _) => {
-                f.data_type()
-            }
-            _ => return plan_err!("Expected an array for IN UNNEST"),
-        }));
+impl super::PlannedQuery {
+    /// A writer sees its own scalar prefix, which can extend beyond this query.
+    pub fn selection_writers(
+        &self,
+    ) -> impl Iterator<Item = (&PlannedWriter, Vec<super::PlannedVariable>)> {
+        self.writers.iter().map(|writer| {
+            let variables = self
+                .variables
+                .iter()
+                .chain(&self.later.0)
+                .take(writer.variables_before)
+                .cloned()
+                .collect();
+            (writer, variables)
+        })
     }
-    Ok(match value {
-        ScalarValue::List(a) => a.value(0),
-        ScalarValue::LargeList(a) => a.value(0),
-        ScalarValue::FixedSizeList(a) => a.value(0),
-        _ => return plan_err!("Expected an array for IN UNNEST"),
-    })
 }

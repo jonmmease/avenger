@@ -28,7 +28,7 @@ pub struct ClausePlan {
 }
 
 impl ClausePlan {
-    pub(super) fn plans(&self) -> impl Iterator<Item = &LogicalPlan> {
+    pub fn plans(&self) -> impl Iterator<Item = &LogicalPlan> {
         self.guard
             .iter()
             .chain(self.conditions.iter().flat_map(|c| &c.operands))

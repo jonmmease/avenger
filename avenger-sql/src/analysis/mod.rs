@@ -38,6 +38,7 @@ mod reshape;
 mod rows;
 mod script;
 mod selection;
+pub use selection::reads as selection_reads;
 mod selection_checks;
 mod selection_set;
 pub use selection_set::{ClauseCondition, ClausePlan, ClauseTest};
@@ -47,6 +48,7 @@ mod initial;
 mod set;
 mod transforms;
 mod writer;
+pub use writer::PlannedWriter;
 
 use std::sync::Arc;
 
@@ -604,6 +606,7 @@ impl Analysis {
                         Bound::Writer(writer) => writers.push(writer::PlannedWriter {
                             variables_before: variables.len(),
                             tables_before: held.len(),
+                            position: index,
                             ..writer.clone()
                         }),
                         Bound::Variable(variable) => variables.push(variable.clone()),
@@ -1540,7 +1543,7 @@ pub struct PlannedSchedule {
 }
 
 impl PlannedQuery {
-    /// The live and baked graph paths still need to carry these writers.
+    /// Whether this output depends on a SQL-written selection.
     pub fn has_selection_writers(&self) -> bool {
         !self.writers.is_empty()
     }

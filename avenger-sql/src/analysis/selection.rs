@@ -61,9 +61,7 @@ pub(super) fn placeholder_name(id: &str) -> Option<&str> {
 
 /// The names of the selections whose states `plan` reads, by the placeholders of its `selected`
 /// calls.
-pub(super) fn reads(
-    plan: &datafusion::logical_expr::LogicalPlan,
-) -> std::collections::BTreeSet<String> {
+pub fn reads(plan: &datafusion::logical_expr::LogicalPlan) -> std::collections::BTreeSet<String> {
     let mut names = std::collections::BTreeSet::new();
     let _ = plan.apply_with_subqueries(|node| {
         node.apply_expressions(|expr| {

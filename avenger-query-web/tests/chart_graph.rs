@@ -528,3 +528,33 @@ async fn a_page_recomputes_held_tables_in_order() {
     }
     assert!(graph.fallbacks().is_empty());
 }
+
+/// The slider is read only by a writer. A session opens on its host's value
+/// and applies exactly the same clauses and rows after a new input.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn writer_only_widget_inputs_follow_the_host() {
+    let bytes =
+        include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/writers.graph");
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(bytes, &session.state()).unwrap();
+    for n in [2_i64, 3, 1, 4] {
+        let variables = BTreeMap::from([("least".to_string(), ScalarValue::from(n))]);
+        let pass = graph
+            .run_candidate(&BTreeMap::new(), &variables, None)
+            .await
+            .unwrap();
+        let ids: Vec<_> = pass.batches[1]
+            .iter()
+            .flat_map(|b| {
+                b.column(0)
+                    .as_primitive::<arrow::datatypes::Int64Type>()
+                    .values()
+                    .to_vec()
+            })
+            .collect();
+        assert_eq!(ids, (n..=3).collect::<Vec<_>>());
+        assert_eq!(pass.selections["b"][0].owner, "cutoff");
+        assert!(graph.accept(&pass));
+    }
+}

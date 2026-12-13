@@ -1,6 +1,32 @@
 //! Exercise first-draw selection SET before enabling it for public callers.
 use super::*;
 use crate::FileSource;
+use avenger_query_graph::chart_graph::ChartGraph;
+use datafusion::common::ScalarValue;
+use std::collections::BTreeMap as Map;
+use std::time::Duration;
+
+async fn round_trip(live: &ChartGraph) -> (ChartGraph, ChartGraph) {
+    let state = avenger_sql::bake::baked_session().unwrap().state();
+    let baked = live.bake(&state).await.unwrap();
+    let file = baked.encode().await.unwrap();
+    assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+    let decoded = ChartGraph::decode(&file.bytes, &state).unwrap();
+    (baked, decoded)
+}
+
+async fn graphs(project: &LoadedProject, text: &str) -> [ChartGraph; 3] {
+    let queries = outputs(project, text).await.unwrap();
+    let live = ChartQuery::chart_graph_of(&queries).unwrap();
+    let (baked, decoded) = round_trip(&live).await;
+    [live, baked, decoded]
+}
+
+fn result_ids(rows: &[RecordBatch]) -> Vec<i64> {
+    rows.iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .collect()
+}
 use avenger_sql::analysis::StatementPlan;
 use datafusion::arrow::{
     array::{AsArray, RecordBatch},
@@ -117,10 +143,21 @@ async fn two_outputs_see_one_later_writer_and_their_own_scalar_versions() {
         assert_eq!(b[0].num_rows(), 1);
         assert_eq!(b[0].column(0).as_primitive::<Int64Type>().value(0), 7);
         assert_eq!(b[0].column(1).as_primitive::<Int64Type>().value(0), n);
-        assert!(q.chart_graph().is_err());
     }
     assert_eq!(rows(&queries[2]).await, rows(&queries[3]).await);
+    let live = ChartQuery::chart_graph_of(&queries).unwrap();
+    let empty = Map::new();
+    let run = live.run_candidate(&empty, &Map::new(), None).await.unwrap();
+    assert_eq!(run.batches[2], rows(&queries[2]).await);
+    assert_eq!(run.batches[2], run.batches[3]);
+    assert_eq!(run.selections["picked"][0].owner, "mass");
+    assert!(live.accept(&run));
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let (baked, decoded) = round_trip(&live).await;
+    let first = baked.run(&empty, &Map::new(), None).await.unwrap();
+    assert_eq!(first[2], first[3]);
+    assert_eq!(first, decoded.run(&empty, &Map::new(), None).await.unwrap());
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
 #[tokio::test]
@@ -140,7 +177,12 @@ async fn clear_empty_and_bounds_match_sql() {
         ("x < NULL", vec![]),
     ] {
         let text = format!("DECLARE b SELECTION; SET b = {predicate}; FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x |> ORDER BY x");
-        assert_eq!(ids(&project, &text).await, want, "{predicate}");
+        let initial = ids(&project, &text).await;
+        assert_eq!(initial, want, "{predicate}");
+        for graph in graphs(&project, &text).await {
+            let rows = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+            assert_eq!(result_ids(&rows[0]), initial, "{predicate}");
+        }
     }
 }
 
@@ -350,4 +392,241 @@ async fn reader_schemas_and_exclusions_apply_at_the_site_of_the_read() {
     )
     .await
     .is_err());
+}
+
+#[tokio::test]
+async fn writer_graphs_keep_operands_lazy_and_merge_consecutive_contributions() {
+    let (_root, p) = project().await;
+    let text = "DECLARE b SELECTION;
+        FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x |> ORDER BY x;
+        SET b = x IN UNNEST([1,2,2,3]) OPTIONS (id='members');
+        SET b = IF(FALSE, x = CAST('bad' AS INT64),NULL);
+        SET b = x > 1 AND x < 3 OPTIONS (id='span')";
+    for graph in graphs(&p, text).await {
+        let rows = graph
+            .run_candidate(&Map::new(), &Map::new(), None)
+            .await
+            .unwrap();
+        assert_eq!(result_ids(&rows.batches[0]), [2]);
+        assert_eq!(
+            rows.selections["b"]
+                .iter()
+                .map(|c| c.owner.as_str())
+                .collect::<Vec<_>>(),
+            ["members", "span"]
+        );
+        assert!(graph.accept(&rows));
+    }
+}
+
+#[tokio::test]
+async fn stale_candidates_and_native_takeover_across_writer_graphs() {
+    let (_root, p) = project().await;
+    let text = "IMPORT MODULE avenger.controls.slider;
+        DECLARE b SELECTION OPTIONS (resolution='global');
+        DECLARE least INT64 DEFAULT 1;
+        FROM one_row |> AGGREGATE slider(&least, domain => [0, 5]) AS control;
+        FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x |> ORDER BY x;
+        SET b = x >= least OPTIONS (id='cutoff')";
+    let graphs = graphs(&p, text).await;
+    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../avenger-query-graph/tests/output");
+    std::fs::create_dir_all(&output).unwrap();
+    std::fs::write(
+        output.join("writers.graph"),
+        graphs[1].encode().await.unwrap().bytes,
+    )
+    .unwrap();
+    for graph in graphs {
+        assert!(graph.variable_reads().contains("least"));
+        let empty = Map::new();
+        let vars = |n| Map::from([("least".into(), ScalarValue::Int64(Some(n)))]);
+        let r = graph.run_candidate(&empty, &vars(2), None).await.unwrap();
+        assert_eq!(result_ids(&r.batches[1]), [2, 3]);
+        assert!(graph.accept(&r));
+        let native = Map::from([("b".to_string(), vec![brush("native", "x", 1)])]);
+        let stale = graph.run_candidate(&native, &vars(3), None).await.unwrap();
+        assert_eq!(result_ids(&stale.batches[1]), [3]);
+        graph.invalidate();
+        assert!(!graph.accept(&stale));
+        let current = graph.run_candidate(&native, &vars(2), None).await.unwrap();
+        assert_eq!(result_ids(&current.batches[1]), [1]);
+        assert!(graph.accept(&current));
+        let clear = graph.run_candidate(&empty, &vars(2), None).await.unwrap();
+        assert_eq!(result_ids(&clear.batches[1]), [1, 2, 3]);
+        assert!(graph.accept(&clear));
+        assert_eq!(
+            result_ids(&graph.run(&empty, &vars(4), None).await.unwrap()[1]),
+            Vec::<i64>::new()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_tick_can_change_only_the_clauses_of_a_constant_chart() {
+    let (_root, p) = project().await;
+    let text="DECLARE b SELECTION;
+        DECLARE a INT64 DEFAULT 1;
+        DECLARE n INT64 DEFAULT 2;
+        SET (a,n) = (n, a + 2) OPTIONS (every='frame');
+        SET b = x >= a AND x <= n OPTIONS (id='bounds');
+        FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart";
+    for graph in graphs(&p, text).await {
+        let (c, v) = (Map::new(), Map::new());
+        let focus = avenger_selection::Focus {
+            selection: "b".into(),
+            owner: "bounds".into(),
+            dimensions: vec![avenger_selection::FocusDimension {
+                column: "x".into(),
+                grid: None,
+            }],
+        };
+        graph.warm_focus(&focus).await.unwrap();
+        let first = graph.run_candidate(&c, &v, None).await.unwrap();
+        let chart = avenger_chart::charts_from_arrow(
+            first.batches[0][0].column(0).as_ref(),
+            avenger_chart::Decode::Auto,
+        )
+        .unwrap();
+        let selection = &chart[0].as_ref().unwrap().selections()[0];
+        assert_eq!(selection.external_owners, ["bounds"]);
+        assert!(selection.initial.is_empty());
+        assert!(graph.accept(&first));
+        assert!(graph.tick(Duration::ZERO, &c, &v).await.unwrap());
+        graph.warm_focus(&focus).await.unwrap();
+        let stale = graph.run_candidate(&c, &v, None).await.unwrap();
+        assert!(graph.tick(Duration::from_millis(1), &c, &v).await.unwrap());
+        assert!(!graph.accept(&stale));
+        let current = graph.run_candidate(&c, &v, None).await.unwrap();
+        assert_eq!(first.batches, current.batches);
+        let avenger_selection::Condition::Range { ends, .. } =
+            &current.selections["b"][0].conditions[0]
+        else {
+            panic!()
+        };
+        assert_eq!(ends.as_primitive::<Int64Type>().values().as_ref(), [4, 5]);
+        assert!(graph.accept(&current));
+        let (a, b) = tokio::join!(
+            graph.tick(Duration::from_millis(2), &c, &v),
+            graph.tick(Duration::from_millis(2), &c, &v),
+        );
+        assert!(a.unwrap() && b.unwrap());
+        let next = graph.run_candidate(&c, &v, Some(&focus)).await.unwrap();
+        let avenger_selection::Condition::Range { ends, .. } =
+            &next.selections["b"][0].conditions[0]
+        else {
+            panic!()
+        };
+        assert_eq!(ends.as_primitive::<Int64Type>().values().as_ref(), [6, 7]);
+    }
+}
+
+#[tokio::test]
+async fn an_operand_only_table_tracks_an_independent_selection() {
+    let (_root, p) = project().await;
+    let text = "DECLARE native SELECTION;
+        DECLARE picked SELECTION;
+        FROM UNNEST([1,2,3]) AS x |> WHERE picked;
+        CREATE TABLE available AS (FROM UNNEST([1,2,3]) AS v |> WHERE native);
+        SET picked = x = (FROM available |> AGGREGATE MAX(v))";
+    for graph in graphs(&p, text).await {
+        assert!(graph.reads().contains("native"));
+        for v in [2, 1, 3] {
+            let changes = Map::from([("native".to_owned(), vec![brush("plot", "v", v)])]);
+            let result = graph.run(&changes, &Map::new(), None).await.unwrap();
+            assert_eq!(result_ids(&result[0]), [v]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_run_can_retry_after_a_tick_without_advancing_the_frame() {
+    let (_root, p) = project().await;
+    let text="IMPORT MODULE avenger.controls.slider;
+        DECLARE picked SELECTION;
+        DECLARE n INT64 DEFAULT 0;
+        DECLARE divisor INT64 DEFAULT 1;
+        SET n = n + 1 OPTIONS (every='frame');
+        SET picked = x = n;
+        FROM one_row |> AGGREGATE slider(&divisor,domain => [0,3]) AS widget;
+        FROM UNNEST([1,2,3]) AS x |> WHERE picked |> SELECT x, CAST(IF(divisor=0,'bad','1') AS INT64) AS checked";
+    for graph in graphs(&p, text).await {
+        let vars = |n| Map::from([("divisor".into(), ScalarValue::Int64(Some(n)))]);
+        assert!(graph
+            .run_candidate(&Map::new(), &vars(0), None)
+            .await
+            .is_err());
+        let retry = graph
+            .run_candidate(&Map::new(), &vars(1), None)
+            .await
+            .unwrap();
+        assert_eq!(result_ids(&retry.batches[1]), [1]);
+        assert!(graph.accept(&retry));
+        assert!(graph
+            .tick(Duration::ZERO, &Map::new(), &vars(1))
+            .await
+            .unwrap());
+        assert_eq!(
+            result_ids(&graph.run(&Map::new(), &vars(1), None).await.unwrap()[1]),
+            [2]
+        );
+    }
+}
+
+#[tokio::test]
+async fn unchanged_ticks_retain_a_pending_clause_only_delivery() {
+    let (_root, p) = project().await;
+    let text="IMPORT MODULE avenger.controls.slider;
+        DECLARE b SELECTION;
+        DECLARE n INT64 DEFAULT 1;
+        FROM one_row |> AGGREGATE slider(&n,domain => [1,3]) AS widget;
+        SET b = x = n;
+        FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart";
+    for graph in graphs(&p, text).await {
+        let native = Map::new();
+        let first = graph.run(&native, &Map::new(), None).await.unwrap();
+        let vars = Map::from([("n".to_owned(), ScalarValue::from(2i64))]);
+        for t in 0..2 {
+            assert!(graph
+                .tick(Duration::from_millis(t), &native, &vars)
+                .await
+                .unwrap());
+        }
+        let result = graph.run_candidate(&native, &vars, None).await.unwrap();
+        assert_eq!(result.batches, first);
+        assert!(graph.accept(&result));
+        assert!(!graph
+            .tick(Duration::from_millis(2), &native, &vars)
+            .await
+            .unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_computed_sample_survives_live_handoff_and_is_shared_on_later_runs() {
+    let (_root, p) = project().await;
+    let text = "IMPORT MODULE avenger.controls.slider;
+        DECLARE b SELECTION;
+        DECLARE delta INT64 DEFAULT 1;
+        DECLARE sample FLOAT64 DEFAULT 0.0;
+        FROM one_row |> AGGREGATE slider(&delta,domain => [0,3]) AS widget;
+        SET sample = RAND() + delta;
+        SET b = x = sample;
+        FROM one_row |> SELECT sample AS x |> WHERE b";
+    let queries = outputs(&p, text).await.unwrap();
+    let first = rows(&queries[1]).await;
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let live = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+    assert_eq!(first[0].column(0), live[1][0].column(0));
+    let (baked, decoded) = round_trip(&graph).await;
+    for g in [graph, baked, decoded] {
+        let vars = Map::from([("delta".to_owned(), ScalarValue::from(2_i64))]);
+        let pass = g.run_candidate(&Map::new(), &vars, None).await.unwrap();
+        let avenger_selection::Condition::Set { values, .. } =
+            &pass.selections["b"][0].conditions[0]
+        else {
+            panic!()
+        };
+        assert_eq!(pass.batches[1][0].column(0), &values[0]);
+    }
 }

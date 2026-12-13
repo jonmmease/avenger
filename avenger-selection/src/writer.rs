@@ -18,8 +18,7 @@ pub enum ClauseTest {
     Upper { strict: bool },
 }
 
-/// One test in a conjunction. An array operand is supplied as its elements.
-/// Other operands hold one scalar each, including typed nulls.
+/// Each slot holds one scalar, including a one-row list for IN UNNEST.
 #[derive(Clone, Debug)]
 pub struct ClauseTerm {
     pub field: String,
@@ -46,14 +45,18 @@ impl ClauseRecipe {
             let ty = &term.data_type;
             match term.test {
                 ClauseTest::Members | ClauseTest::Array => {
-                    let values = operands
-                        .iter()
-                        .map(|v| cast_to(v, ty))
-                        .collect::<Result<Vec<_>>>()?;
-                    let values = match values.as_slice() {
-                        [] => new_empty_array(ty),
-                        [one] => one.clone(),
-                        _ => concat(&values.iter().map(|v| v.as_ref()).collect::<Vec<_>>())?,
+                    let values = if term.test == ClauseTest::Array {
+                        cast_to(&elements(operands, ty)?, ty)?
+                    } else {
+                        let values = operands
+                            .iter()
+                            .map(|v| cast_to(v, ty))
+                            .collect::<Result<Vec<_>>>()?;
+                        match values.as_slice() {
+                            [] => new_empty_array(ty),
+                            [one] => one.clone(),
+                            _ => concat(&values.iter().map(|v| v.as_ref()).collect::<Vec<_>>())?,
+                        }
                     };
                     let mut values = canonical(&values)?;
                     if let Some(previous) = field.members.take() {
@@ -90,6 +93,28 @@ impl ClauseRecipe {
             .collect::<Result<Vec<_>>>()?;
         Ok(Clause::new(&self.owner).conditions(conditions))
     }
+}
+
+/// IN UNNEST consumes one list scalar. A null list has no members.
+fn elements(operands: &[ArrayRef], ty: &DataType) -> Result<ArrayRef> {
+    use arrow::array::AsArray;
+    let [array] = operands else {
+        return Err(SelectionError::Condition(
+            "IN UNNEST needs one array".into(),
+        ));
+    };
+    if array.len() != 1 {
+        return Err(SelectionError::Condition("expected one array".into()));
+    }
+    if array.is_null(0) {
+        return Ok(new_empty_array(ty));
+    }
+    Ok(match array.data_type() {
+        DataType::List(_) => array.as_list::<i32>().value(0),
+        DataType::LargeList(_) => array.as_list::<i64>().value(0),
+        DataType::FixedSizeList(_, _) => array.as_fixed_size_list().value(0),
+        _ => return Err(SelectionError::Condition("expected an array".into())),
+    })
 }
 
 fn canonical(values: &ArrayRef) -> Result<ArrayRef> {

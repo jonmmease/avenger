@@ -39,6 +39,7 @@ message ChartGraphFile {
   // The number of the statements on a schedule that read the events since their last tick. A
   // reader makes a table of those events for each, which the plans of the statement scan.
   uint32 new_events = 10;
+  repeated WriterFile writers = 11;
 }
 
 // A table that the plans scan.
@@ -225,4 +226,31 @@ message ScheduleFile {
   // true. A statement without it is enabled from the first tick. The values of one statement
   // have one position.
   optional uint32 enabled = 8;
+}
+
+// A writer runs after both prefixes. Its auxiliary value plans are contiguous,
+// with the optional guard first. No session history travels with a graph.
+message WriterFile {
+  string selection = 1;
+  string owner = 2;
+  uint32 values_before = 3;
+  uint32 tables_before = 4;
+  uint32 first_input = 5;
+  bool guarded = 6;
+  repeated TermFile terms = 7;
+}
+message TermFile {
+  string field = 1;
+  bytes schema = 2;
+  enum Test {
+    UNKNOWN = 0;
+    MEMBERS = 1;
+    ARRAY = 2;
+    LOWER = 3;
+    UPPER = 4;
+  }
+  Test test = 3;
+  bool strict = 4;
+  uint32 start = 5;
+  uint32 end = 6;
 }

@@ -103,3 +103,34 @@ fn a_held_table_cannot_claim_a_timer_or_another_tables_name() {
         assert!(ChartGraph::decode(&file.encode_to_vec(), &session.state()).is_err());
     }
 }
+
+#[test]
+fn invalid_writer_references_and_recipes_are_rejected_at_decode() {
+    use avenger_query_graph::proto::ChartGraphFile;
+    use prost::Message;
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let bytes = include_bytes!("baselines/chart_graph/writers.graph");
+    let file = ChartGraphFile::from_bytes(bytes).unwrap();
+    assert_eq!(file.version, 5);
+    ChartGraph::decode(bytes, &session.state()).unwrap();
+    for change in 0..10 {
+        let mut bad = file.clone();
+        let writer = &mut bad.writers[0];
+        match change {
+            0 => writer.terms[0].test = 100,
+            1 => writer.terms[0].end = 0,
+            2 => writer.terms[0].start = 2,
+            3 => writer.first_input = u32::MAX,
+            4 => writer.tables_before = 1,
+            5 => writer.values_before = u32::MAX,
+            6 => writer.selection = "unknown".into(),
+            7 => writer.terms[0].schema = bad.charts[0].schema.clone(),
+            8 => bad.values[writer.first_input as usize].plan = None,
+            _ => writer.guarded = true,
+        }
+        assert!(
+            ChartGraph::decode(&bad.encode_to_vec(), &session.state()).is_err(),
+            "change {change}"
+        );
+    }
+}

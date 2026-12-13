@@ -84,6 +84,10 @@ use crate::{
     task,
 };
 
+mod writers;
+pub use writers::{ChartRun, ChartWriter, FirstDraw};
+use writers::{History, Writer};
+
 /// The version of a graph's file, which a reader checks before it reads the rest.
 pub const FILE_VERSION: u32 = 5;
 
@@ -657,7 +661,12 @@ struct Travel<'a> {
 impl Travel<'_> {
     /// The bytes of `plan` when it travels, with the tables of the file, `used`, and the tables
     /// that the plan scans, by their positions among the graph's.
-    async fn of(&self, plan: &LogicalPlan, used: &[usize]) -> Result<(Vec<u8>, Vec<usize>)> {
+    async fn of(
+        &self,
+        plan: &LogicalPlan,
+        used: &[usize],
+        deferred: bool,
+    ) -> Result<(Vec<u8>, Vec<usize>)> {
         let mut with_plan = used.to_vec();
         for table in tables_of(plan, self.tables)? {
             if !with_plan.contains(&table) {
@@ -675,7 +684,13 @@ impl Travel<'_> {
         let bytes = codec.encode(plan)?;
         // The reader's check: the plan decodes, optimizes, and plans in the graph's session, for
         // a state that tests the selections' columns and the first values of the variables.
-        let decoded = for_any_state(codec.decode(&bytes, &self.context)?, self.fields)?;
+        let decoded = codec.decode(&bytes, &self.context)?;
+        // Physical planning can fold a failing scalar in an inactive branch.
+        // The decoder checks the plan schema and slot types without executing it.
+        if deferred {
+            return Ok((bytes, with_plan));
+        }
+        let decoded = for_any_state(decoded, self.fields)?;
         let decoded = with_params(decoded, |id| self.bound.contains(id), &self.first)?;
         let state = self.state;
         state
@@ -711,18 +726,24 @@ struct Value {
     previous: Option<String>,
     /// The events since the last tick of the statement of a value with a schedule.
     new_events: Option<NewEvents>,
-    /// The name of the option of a schedule whose plan the value is of, as `every`. Such a
-    /// value is no value of a variable: `name` is the name of the variable or of the table of
-    /// its statement, no plan reads its placeholder, and a run computes it only where the
-    /// schedule of the statement asks for it.
-    option: Option<&'static str>,
+    /// Auxiliary scalar plans run only when the owning producer asks for them.
+    auxiliary: Option<Auxiliary>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Auxiliary {
+    Schedule(&'static str),
+    Writer,
 }
 
 impl Value {
     /// The value in a message: the value of its variable, or the option of its statement.
     fn label(&self) -> String {
-        match self.option {
-            Some(option) => format!("the option `{option}` of `{}`", self.name),
+        match self.auxiliary {
+            Some(Auxiliary::Writer) => format!("an input of writer `{}`", self.name),
+            Some(Auxiliary::Schedule(option)) => {
+                format!("the option `{option}` of `{}`", self.name)
+            }
             None => format!("the value of `{}`", self.name),
         }
     }
@@ -780,6 +801,10 @@ enum Every {
 /// tick changed what a chart reads, until a run or the next tick takes them.
 #[derive(Default)]
 struct Held {
+    first: Option<FirstDraw>,
+    generation: u64,
+    accepted: History,
+    delivered: Option<Inputs>,
     installed: HashMap<usize, Vec<crate::key::NodeKey>>,
     started: bool,
     log: usize,
@@ -796,7 +821,9 @@ struct Held {
 /// clauses of each selection, by its name, the values of the variables, and the store's count
 /// of the changes of its sources when the tick's statements ended, before the tick wrote its
 /// rows of the log.
+#[derive(Clone)]
 struct Ticked {
+    history: History,
     clauses: BTreeMap<String, Vec<u64>>,
     variables: BTreeMap<String, ScalarValue>,
     changes: u64,
@@ -821,6 +848,7 @@ fn fingerprints(clauses: &BTreeMap<String, Vec<Clause>>) -> BTreeMap<String, Vec
 /// its variable, in the order of the values.
 #[derive(Default)]
 struct Walked {
+    history: History,
     changed: bool,
     rows: Vec<(String, ScalarValue)>,
 }
@@ -1096,6 +1124,8 @@ struct Inspection {
 /// the sources are not, and it encodes as a file. Clones share the graph.
 #[derive(Clone)]
 pub struct ChartGraph {
+    writers: Vec<Writer>,
+    serial: Arc<futures::lock::Mutex<()>>,
     graph: Option<QueryGraph>,
     charts: Vec<Chart>,
     selections: Vec<ChartSelection>,
@@ -1289,6 +1319,8 @@ impl ChartGraph {
             store: store.clone(),
             events,
             held: Arc::default(),
+            writers: Vec::new(),
+            serial: Arc::default(),
             inspection: None,
         })
     }
@@ -1380,7 +1412,7 @@ impl ChartGraph {
                 schedule,
                 previous,
                 new_events,
-                option: None,
+                auxiliary: None,
             });
             plans.push(plan);
         }
@@ -1395,7 +1427,7 @@ impl ChartGraph {
                 schedule: None,
                 previous: None,
                 new_events: None,
-                option: Some(option),
+                auxiliary: Some(Auxiliary::Schedule(option)),
             });
             plans.push(plan);
         }
@@ -1436,7 +1468,7 @@ impl ChartGraph {
         let states = states(&self.selections);
         // The values that a caller gave the graph, before which the tables stand.
         let given = (self.values.iter())
-            .filter(|value| value.option.is_none())
+            .filter(|value| value.auxiliary.is_none())
             .count();
         for table in tables {
             let after = self.tables.last().map_or(0, |before| before.values);
@@ -1487,7 +1519,7 @@ impl ChartGraph {
                     schedule: None,
                     previous: None,
                     new_events: None,
-                    option: Some(option),
+                    auxiliary: Some(Auxiliary::Schedule(option)),
                 });
                 options.push(plan);
                 Ok(position)
@@ -1599,7 +1631,11 @@ impl ChartGraph {
         let Some(events) = &self.events else {
             return plan_err!("a graph without a log of events takes no frame");
         };
-        task::detached(events.clone().push(frames)).await?
+        let changed = task::detached(events.clone().push(frames)).await??;
+        if self.has_writers() {
+            self.invalidate();
+        }
+        Ok(changed)
     }
 
     /// Gives the fronts of the plans `of` the values `params` of a run, before the run computes
@@ -1718,7 +1754,7 @@ impl ChartGraph {
         };
         // The values as a caller gives them: the new graph takes the plans of the options
         // from the schedules.
-        let given = (self.values.iter().zip(values)).filter(|(value, _)| value.option.is_none());
+        let given = (self.values.iter().zip(values)).filter(|(value, _)| value.auxiliary.is_none());
         let chart_values = given
             .map(|(value, plan)| {
                 let schedule = match (value.schedule, &value.first) {
@@ -1771,7 +1807,26 @@ impl ChartGraph {
         if !tables.is_empty() {
             graph = graph.with_tables(tables)?;
         }
-        graph.bake_live(session, log).await
+        let writers = self
+            .writers
+            .iter()
+            .map(|writer| {
+                Ok(ChartWriter {
+                    recipe: writer.recipe.clone(),
+                    guarded: writer.guarded,
+                    inputs: values[writer.first_input..writer.end()]
+                        .iter()
+                        .map(over)
+                        .collect::<Result<_>>()?,
+                    values_before: writer.values_before,
+                    tables_before: writer.tables_before,
+                })
+            })
+            .collect::<Result<_>>()?;
+        graph
+            .with_writers(writers, FirstDraw::default())?
+            .bake_live(session, log)
+            .await
     }
 
     /// The tables that the graph holds between the ticks of its statements on a schedule, as
@@ -1815,6 +1870,7 @@ impl ChartGraph {
                 .map(|t| t.rows.previous()),
         );
         let mut live_tables = Vec::new();
+        let mut writers = self.writers.clone();
         let mut live_plans = Vec::new();
         for (index, (table, plan)) in self.tables.iter().zip(scheduled).enumerate() {
             let reads_log = self
@@ -1833,10 +1889,20 @@ impl ChartGraph {
                             })
                     })
                 });
+            for (writer, original) in writers.iter_mut().zip(&self.writers) {
+                if original.tables_before == index {
+                    writer.tables_before = live_tables.len();
+                }
+            }
             if dynamic {
                 moving.push(table.rows.now());
                 live_tables.push(table.clone());
                 live_plans.push(plan.clone());
+            }
+        }
+        for (writer, original) in writers.iter_mut().zip(&self.writers) {
+            if original.tables_before == self.tables.len() {
+                writer.tables_before = live_tables.len();
             }
         }
         let scheduled = &live_plans;
@@ -1877,12 +1943,31 @@ impl ChartGraph {
             })
             .collect();
         for (position, value) in self.values.iter().enumerate() {
-            if value.schedule.is_some() || value.option.is_some() {
+            if value.schedule.is_some() || value.auxiliary.is_some() {
                 follows[nodes.tops[plans.len() + position]] = true;
             }
         }
         for position in 0..scheduled.len() {
             follows[nodes.tops[plans.len() + values.len() + position]] = true;
+        }
+        // Writer plans travel even if their guard is initially false. Retain
+        // every expression below them and snapshot only the fixed source scans.
+        let first_writer = writers.first().map_or(values.len(), |w| w.first_input);
+        let lazy = plans.len() + first_writer..plans.len() + values.len();
+        let mut deferred = vec![false; count];
+        for &top in &nodes.tops[lazy.clone()] {
+            deferred[top] = true;
+        }
+        for i in (0..count).rev() {
+            if deferred[i] {
+                let node = &nodes.nodes[i];
+                if !matches!(node.plan, LogicalPlan::TableScan(_)) {
+                    follows[i] = true;
+                }
+                for &input in &node.inputs {
+                    deferred[input] = true;
+                }
+            }
         }
         // The parameters that a node reads and that no run binds, whose values its plan holds.
         let constant = |node: &QueryNode| {
@@ -1904,6 +1989,13 @@ impl ChartGraph {
         for index in (0..count).rev() {
             let node = &nodes.nodes[index];
             if !reached[index] || !follows[index] {
+                continue;
+            }
+            if deferred[index] {
+                for &input in &node.inputs {
+                    reached[input] = true;
+                    columns[input].extend(0..nodes.nodes[input].plan.schema().fields().len());
+                }
                 continue;
             }
             let shared: Vec<&String> = (node.reads.params.iter())
@@ -1953,7 +2045,7 @@ impl ChartGraph {
             .filter(|index| reached[*index] && !follows[*index])
             .map(|index| (index, columns[index].clone()))
             .collect();
-        let resolved = resolve(&cut, &inputs, &extra).await?;
+        let resolved = resolve(&cut, &inputs, &extra, lazy.clone()).await?;
         let bake = Bake {
             nodes: &nodes,
             follows,
@@ -1969,6 +2061,12 @@ impl ChartGraph {
         let mut firsts = Vec::with_capacity(values.len());
         for (position, top) in nodes.tops.iter().enumerate() {
             let node = &nodes.nodes[*top];
+            if lazy.contains(&position) {
+                let plan = with_params(bake.assemble(*top, &mut tables)?, constant(node), params)?;
+                firsts.push(ScalarValue::try_from(plan.schema().field(0).data_type())?);
+                baked_values.push(Some(plan));
+                continue;
+            }
             let Some(first) = &bake.results[*top] else {
                 return internal_err!("the bake of a graph has no result of the plan {position}");
             };
@@ -2021,6 +2119,7 @@ impl ChartGraph {
             baked_values,
             live_tables,
             baked_scheduled,
+            writers,
             log,
         )
     }
@@ -2046,6 +2145,7 @@ impl ChartGraph {
         value_plans: Vec<Option<LogicalPlan>>,
         mut scheduled: Vec<Table>,
         scheduled_plans: Vec<Option<LogicalPlan>>,
+        writers: Vec<Writer>,
         log: Option<EventLog>,
     ) -> Result<Self> {
         let store = ResultStore::new(STORE);
@@ -2107,9 +2207,12 @@ impl ChartGraph {
             store,
             events: None,
             held: Arc::default(),
+            writers: Vec::new(),
+            serial: Arc::default(),
             inspection: None,
         };
         // The log stays for the statements that read the events since their last tick.
+        graph.writers = writers;
         let read = !graph.new_events().is_empty();
         graph.events = events.filter(|events| read || !events.plans.is_empty());
         graph.seed()?;
@@ -2180,7 +2283,7 @@ impl ChartGraph {
             };
             if let (Some(index), Some(graph)) = (chart.plan, &self.graph) {
                 // The tables of a chart whose plan does not travel stay out of the file.
-                match travel.of(&plans[index], &used).await {
+                match travel.of(&plans[index], &used,false).await {
                     Ok((bytes, with_chart)) => {
                         file.plan = Some(bytes);
                         used = with_chart;
@@ -2228,10 +2331,19 @@ impl ChartGraph {
                 }),
             };
             if let (Some(plan), Some(graph)) = (plan, &value.graph) {
-                match travel.of(plan, &used).await {
+                match travel
+                    .of(plan, &used, value.auxiliary == Some(Auxiliary::Writer))
+                    .await
+                {
                     Ok((bytes, with_value)) => {
                         file.plan = Some(bytes);
                         used = with_value;
+                    }
+                    Err(error) if value.auxiliary == Some(Auxiliary::Writer) => {
+                        return Err(invalid(format!(
+                            "cannot encode writer {}: {error}",
+                            value.name
+                        )))
                     }
                     Err(error) => warnings.push(format!(
                         "{} reads {} and does not follow it from the graph's file: {error}",
@@ -2263,7 +2375,7 @@ impl ChartGraph {
                 enabled: table.schedule.enabled.map(|position| position as u32),
             };
             if let Some(plan) = plan {
-                match travel.of(plan, &used).await {
+                match travel.of(plan, &used,false).await {
                     Ok((bytes, with_table)) => {
                         file.plan = Some(bytes);
                         used = with_table;
@@ -2316,6 +2428,11 @@ impl ChartGraph {
                 None => None,
             },
             scheduled,
+            writers: self
+                .writers
+                .iter()
+                .map(Writer::file)
+                .collect::<Result<_>>()?,
             new_events: new_events.len() as u32,
         };
         Ok(Encoded {
@@ -2416,7 +2533,7 @@ impl ChartGraph {
                 plan,
             });
         }
-        let selections = (file.selections.iter())
+        let selections: Vec<_> = (file.selections.iter())
             .map(|selection| ChartSelection {
                 name: selection.name.clone(),
                 placeholder: selection.placeholder.clone(),
@@ -2456,7 +2573,7 @@ impl ChartGraph {
                 }),
                 previous: schedule.and_then(|schedule| schedule.previous.clone()),
                 new_events: events_at(schedule.and_then(|schedule| schedule.new_events))?,
-                option: None,
+                auxiliary: None,
             });
             value_plans.push(match &value.plan {
                 Some(bytes) => Some(codec.decode(bytes, &context)?),
@@ -2540,11 +2657,25 @@ impl ChartGraph {
             let enabled = schedule.enabled.map(|position| ("enabled", position));
             for (option, position) in every.into_iter().chain(enabled) {
                 match values.get_mut(position) {
-                    Some(value) if value.schedule.is_none() => value.option = Some(option),
+                    Some(value) if value.schedule.is_none() => {
+                        value.auxiliary = Some(Auxiliary::Schedule(option))
+                    }
                     _ => return Err(invalid("no plan of an option at the position")),
                 }
             }
         }
+        let writers = file
+            .writers
+            .iter()
+            .map(Writer::decode)
+            .collect::<Result<Vec<_>>>()?;
+        writers::validate(
+            &writers,
+            &mut values,
+            |i| value_plans[i].as_ref(),
+            &scheduled,
+            &selections,
+        )?;
         Self::baked(
             state,
             tables,
@@ -2556,6 +2687,7 @@ impl ChartGraph {
             value_plans,
             scheduled,
             scheduled_plans,
+            writers,
             log,
         )
     }
@@ -2574,6 +2706,11 @@ impl ChartGraph {
                 let key = crate::run::table_key_at(inner, &inputs, &versions(inner))?;
                 self.held().installed.insert(index, key);
             }
+        }
+        // Chart firsts were computed with effective SQL clauses. A new
+        // session must not cache them under the empty selection key.
+        if self.has_writers() {
+            return Ok(());
         }
         if let Some(graph) = &self.graph {
             let inner = &graph.inner;
@@ -2659,22 +2796,34 @@ impl ChartGraph {
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
-    ) -> Result<Inputs> {
+    ) -> Result<(Inputs, History)> {
         let changes = self.store.changes();
-        let ticked = {
+        {
             let mut held = self.held();
-            let same = held.ticked.as_ref().is_some_and(|ticked| {
-                ticked.changes == changes
-                    && ticked.variables == *variables
-                    && ticked.clauses == fingerprints(clauses)
-            });
-            same.then(|| held.ticked.take()).flatten()
-        };
-        if let Some(ticked) = ticked {
-            return Ok(ticked.inputs);
+            if let Some(t) = held.ticked.as_ref().filter(|t| {
+                t.changes == changes
+                    && t.variables == *variables
+                    && t.clauses == fingerprints(clauses)
+            }) {
+                let pair = (t.inputs.clone(), t.history.clone());
+                if self.writers.is_empty() {
+                    held.ticked = None;
+                }
+                return Ok(pair);
+            }
         }
         let mut done = Walked::default();
-        (self.walk(clauses, variables, Pass::Hold, &mut done)).await
+        let inputs = self.walk(clauses, variables, Pass::Hold, &mut done).await?;
+        if self.has_writers() {
+            self.held().ticked = Some(Ticked {
+                clauses: fingerprints(clauses),
+                variables: variables.clone(),
+                changes: self.store.changes(),
+                inputs: inputs.clone(),
+                history: done.history.clone(),
+            });
+        }
+        Ok((inputs, done.history))
     }
 
     /// The value of the value at `position`, with the parameters `params` and the states
@@ -2726,8 +2875,12 @@ impl ChartGraph {
         pass: Pass,
         done: &mut Walked,
     ) -> Result<Inputs> {
-        let selections = self.states(clauses);
-        if self.variables.is_empty() && self.values.is_empty() && self.tables.is_empty() {
+        let mut selections = self.states(clauses);
+        if self.variables.is_empty()
+            && self.values.is_empty()
+            && self.tables.is_empty()
+            && self.writers.is_empty()
+        {
             return Ok(Inputs {
                 params: self.params.clone(),
                 selections,
@@ -2743,34 +2896,73 @@ impl ChartGraph {
         for (placeholder, value) in self.previous_values(first)? {
             params.insert(placeholder, value.into());
         }
-        let mut tables = self.tables.iter().enumerate().peekable();
+        let handoff = if first || !self.has_writers() {
+            None
+        } else {
+            self.held().first.take().filter(|_| {
+                clauses.values().all(Vec::is_empty)
+                    && self
+                        .variables
+                        .iter()
+                        .all(|v| variables.get(&v.name).is_none_or(|x| *x == v.value))
+                    && self.events.as_ref().is_none_or(|e| e.log.is_empty())
+            })
+        };
+        let mut outputs = Vec::with_capacity(self.writers.len());
+        let mut index = 0;
         let mut position = 0;
         loop {
-            // The tables whose statements stand before the value at the position.
-            while let Some((index, table)) = tables.next_if(|(_, table)| table.values <= position) {
-                if table.schedule.every == Every::OnChange {
-                    done.changed |= self.step(index, &params, &selections).await?;
-                    continue;
-                }
-                let Pass::Tick(at) = pass else {
-                    continue;
+            // A table and a writer may have the same preceding value count.
+            // The second coordinate fixes their order even for consecutive writers.
+            if let Some(w) = self
+                .writers
+                .get(outputs.len())
+                .filter(|w| w.values_before == position && w.tables_before == index)
+            {
+                let clause = match &handoff {
+                    Some(draw) => draw.outputs[outputs.len()].clone(),
+                    None => self.evaluate_writer(w, &params, &selections).await?,
                 };
-                let events = table.new_events.as_ref();
-                if (self.turn(table.schedule, events, at, &params, &selections)).await? {
-                    done.changed |= self.step(index, &params, &selections).await?;
-                    (self.renew(table.schedule, at, &params, &selections)).await?;
+                outputs.push(clause);
+                continue;
+            }
+            if let Some(table) = self
+                .tables
+                .get(index)
+                .filter(|table| table.values == position)
+            {
+                let seed = handoff.as_ref().map(|d| d.tables[index].as_slice());
+                if table.schedule.every == Every::OnChange {
+                    done.changed |= self.step(index, &params, &selections, seed).await?;
+                } else if let Pass::Tick(at) = pass {
+                    let events = table.new_events.as_ref();
+                    if self
+                        .turn(table.schedule, events, at, &params, &selections)
+                        .await?
+                    {
+                        done.changed |= self.step(index, &params, &selections, seed).await?;
+                        self.renew(table.schedule, at, &params, &selections).await?;
+                    }
                 }
+                index += 1;
+                continue;
             }
             let Some(value) = self.values.get(position) else {
                 break;
             };
-            if value.option.is_some() {
-                // The plan of an option, which the schedule of its statement computes.
+            if value.auxiliary.is_some() {
+                // Schedule options and writer inputs have already had their turn.
                 position += 1;
                 continue;
             }
             let Some(schedule) = value.schedule else {
-                let computed = self.computed(position, &params, &selections).await?;
+                let computed = match handoff
+                    .as_ref()
+                    .and_then(|draw| draw.values.get(&value.placeholder))
+                {
+                    Some(seed) => seed.clone(),
+                    None => self.computed(position, &params, &selections).await?,
+                };
                 params.insert(value.placeholder.clone(), computed.into());
                 position += 1;
                 continue;
@@ -2803,7 +2995,13 @@ impl ChartGraph {
                 };
                 let mut next = Vec::with_capacity(end - position);
                 for position in position..end {
-                    next.push(self.computed(position, &params, &selections).await?);
+                    let seeded = handoff
+                        .as_ref()
+                        .and_then(|d| d.values.get(&self.values[position].placeholder));
+                    next.push(match seeded {
+                        Some(v) => v.clone(),
+                        None => self.computed(position, &params, &selections).await?,
+                    });
                 }
                 if let (Some(events), Some(read)) = (events, read) {
                     events.set_read(read);
@@ -2823,6 +3021,12 @@ impl ChartGraph {
                 self.renew(schedule, at, &params, &selections).await?;
             }
             position = end;
+        }
+        if self.has_writers() {
+            if outputs.len() != self.writers.len() {
+                return Err(invalid("unreachable selection writer"));
+            }
+            self.publish(clauses, &mut selections, outputs, done, first);
         }
         Ok(Inputs {
             params: ParamValues::Map(params),
@@ -3041,6 +3245,7 @@ impl ChartGraph {
         index: usize,
         params: &HashMap<String, ScalarAndMetadata>,
         selections: &BTreeMap<String, SelectionState>,
+        seed: Option<&[RecordBatch]>,
     ) -> Result<bool> {
         let table = &self.tables[index];
         let Some(graph) = &table.graph else {
@@ -3065,13 +3270,16 @@ impl ChartGraph {
         } else {
             None
         };
-        let run = graph.run(&inputs).await?;
+        let changed = match seed {
+            Some(rows) => table.rows.set(rows).await?,
+            None => {
+                let run = graph.run(&inputs).await?;
+                table.rows.set(&run.batches[0]).await?
+            }
+        };
         if let (Some(events), Some(read)) = (&table.new_events, read) {
             events.set_read(read);
         }
-        // The table takes its rows before its source has a new version in the store, as the
-        // table of a front does.
-        let changed = table.rows.set(&run.batches[0]).await?;
         if let Some(key) = key {
             self.held().installed.insert(index, key);
         }
@@ -3129,7 +3337,7 @@ impl ChartGraph {
         }
         // The plans without a schedule: of the charts, and of the values that a run computes.
         let values = self.values.iter().enumerate();
-        let plain = |value: &Value| value.schedule.is_none() && value.option.is_none();
+        let plain = |value: &Value| value.schedule.is_none() && value.auxiliary.is_none();
         let computed: Vec<usize> = (values.filter(|(_, value)| plain(value)))
             .map(|(position, _)| position)
             .collect();
@@ -3270,8 +3478,9 @@ impl ChartGraph {
         // A tick that changes nothing is followed by no run, and keeps no inputs that a later
         // run would take. The rows that the tick wrote to the log are a change, which the next
         // run reads.
-        if changed {
+        if changed || self.has_writers() {
             self.held().ticked = Some(Ticked {
+                history: done.history,
                 clauses: fingerprints(clauses),
                 variables: variables.clone(),
                 changes,
@@ -3361,10 +3570,20 @@ impl ChartGraph {
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<bool> {
+        let _pass = if self.has_writers() {
+            self.invalidate();
+            Some(self.serial.lock().await)
+        } else {
+            None
+        };
         if let Some(changed) = self.start(clauses, variables, Some(at)).await? {
             return Ok(changed);
         }
         if self.idle(at) {
+            if self.has_writers() {
+                let (_, pending) = self.inputs(clauses, variables).await?;
+                return Ok(pending.differs(&self.held().accepted));
+            }
             self.held().ticked = None;
             return Ok(false);
         }
@@ -3523,6 +3742,9 @@ impl ChartGraph {
     /// what it holds. The period of a statement that takes what `kept` holds goes on from its start,
     /// on the clock of the ticks of the graph before, which is the clock of this graph's.
     pub async fn set_scheduled(&self, kept: &Scheduled) {
+        self.invalidate();
+        self.held().first = None;
+        self.held().delivered = None;
         self.held().ticked = None;
         for value in &self.values {
             let (Some(schedule), Some(kept), Some(first)) =
@@ -3581,7 +3803,11 @@ impl ChartGraph {
     /// each variable, and the first value of each value, which the graph holds.
     fn first_inputs(&self) -> Result<Inputs> {
         let selections = self.states(&BTreeMap::new());
-        if self.variables.is_empty() && self.values.is_empty() && self.tables.is_empty() {
+        if self.variables.is_empty()
+            && self.values.is_empty()
+            && self.tables.is_empty()
+            && self.writers.is_empty()
+        {
             return Ok(Inputs {
                 params: self.params.clone(),
                 selections,
@@ -3682,6 +3908,14 @@ impl ChartGraph {
         };
         let mut read = self.graph.as_ref().map(params).unwrap_or_default();
         read.extend(fronts(Of::Charts));
+        for writer in &self.writers {
+            for slot in writer.first_input..writer.end() {
+                if let Some(graph) = &self.values[slot].graph {
+                    read.extend(params(graph));
+                }
+                read.extend(fronts(Of::Value(slot)));
+            }
+        }
         for (index, table) in self.tables.iter().enumerate() {
             if table.schedule.every == Every::OnChange {
                 if let Some(graph) = &table.graph {
@@ -3699,7 +3933,7 @@ impl ChartGraph {
             // Inspection also follows a widget that drives a computed value
             // outside the charts. A widget target alone still needs no run.
             let needed = read.contains(&value.placeholder)
-                || (self.inspection.is_some() && value.option.is_none());
+                || (self.inspection.is_some() && value.auxiliary.is_none());
             if let (true, Some(graph)) = (needed, &value.graph) {
                 read.extend(params(graph));
                 read.extend(fronts(Of::Value(position)));
@@ -3749,26 +3983,45 @@ impl ChartGraph {
         variables: &BTreeMap<String, ScalarValue>,
         focus: Option<&Focus>,
     ) -> Result<Vec<Vec<RecordBatch>>> {
+        if self.has_writers() {
+            let result = self.run_candidate(clauses, variables, focus).await?;
+            if !self.accept(&result) {
+                return plan_err!("chart run superseded by newer inputs");
+            }
+            return Ok(result.batches);
+        }
         self.start(clauses, variables, None).await?;
+        if self.graph.is_none() {
+            return self.render(Inputs::default(), None).await;
+        }
+        let (inputs, _) = self.inputs(clauses, variables).await?;
+        self.render(inputs, focus).await
+    }
+
+    async fn render(
+        &self,
+        mut inputs: Inputs,
+        focus: Option<&Focus>,
+    ) -> Result<Vec<Vec<RecordBatch>>> {
         let mut batches = match &self.graph {
             Some(graph) => {
-                let focused = focus.and_then(|focus| Some((focus, self.plan_focus(focus)?)));
-                let inputs = match focused {
-                    Some((focus, plan_focus)) => {
-                        let mut clauses = clauses.clone();
-                        if let Some(written) = clauses.get_mut(&focus.selection) {
-                            *written = focus.with_cells(written);
-                        }
-                        let mut inputs = self.inputs(&clauses, variables).await?;
-                        inputs.focus = Some(plan_focus);
-                        inputs
+                if let Some((focus, plan_focus)) =
+                    focus.and_then(|focus| Some((focus, self.plan_focus(focus)?)))
+                {
+                    if let Some(state) = inputs
+                        .selections
+                        .get_mut(plan_focus.parameter.trim_start_matches('$'))
+                    {
+                        state.clauses = focus.with_cells(&state.clauses);
                     }
-                    None => self.inputs(clauses, variables).await?,
-                };
+                    inputs.focus = Some(plan_focus);
+                }
                 self.bind(Of::Charts, &inputs.params).await?;
                 let batches = graph.run(&inputs).await?.batches;
-                if let Some(inspection) = &self.inspection {
-                    *inspection.last.lock().unwrap() = Some(inputs.params);
+                if !self.has_writers() {
+                    if let Some(inspection) = &self.inspection {
+                        *inspection.last.lock().unwrap() = Some(inputs.params);
+                    }
                 }
                 batches
             }
