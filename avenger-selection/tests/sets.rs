@@ -351,6 +351,7 @@ fn a_writer_has_one_canonical_set_for_dictionary_and_plain_values() {
     use avenger_selection::{ClauseRecipe, ClauseTerm, ClauseTest};
 
     let recipe = ClauseRecipe {
+        partition: Default::default(),
         selection: "picked".into(),
         owner: "writer".into(),
         terms: vec![ClauseTerm {

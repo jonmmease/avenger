@@ -113,7 +113,7 @@ impl PlannedWriter {
         };
         if let Some(guard) = &self.plan.guard {
             if scalar(guard).await? != ScalarValue::Boolean(Some(true)) {
-                return Ok(Clause::new(&self.plan.id));
+                return Ok(self.recipe()?.clear());
             }
         }
         let mut inputs = Vec::new();
@@ -144,6 +144,7 @@ impl PlannedWriter {
             start += c.operands.len();
         }
         Ok(ClauseRecipe {
+            partition: self.plan.partition.clone(),
             selection: self.plan.selection.clone(),
             owner: self.plan.id.clone(),
             terms,
@@ -157,13 +158,32 @@ impl super::PlannedQuery {
         &self,
     ) -> impl Iterator<Item = (&PlannedWriter, Vec<super::PlannedVariable>)> {
         self.writers.iter().map(|writer| {
-            let variables = self
+            let before = self
                 .variables
                 .iter()
                 .chain(&self.later.0)
-                .take(writer.variables_before)
-                .cloned()
-                .collect();
+                .take(writer.variables_before);
+            if writer.plan.partition.is_empty() {
+                return (writer, before.cloned().collect());
+            }
+            // A panel writer rarely reads its siblings. Avoid copying and
+            // planning every preceding panel's event query for each writer.
+            // Preserve earlier assignments of the same name for numbering.
+            let mut ids: std::collections::HashSet<_> =
+                writer.plan.plans().flat_map(super::placeholders).collect();
+            let mut names = std::collections::HashSet::new();
+            let mut variables = Vec::new();
+            for variable in before.collect::<Vec<_>>().into_iter().rev() {
+                if ids.contains(&variable.id)
+                    || ids.contains(&super::previous_id(&variable.name))
+                    || names.contains(&variable.name)
+                {
+                    names.insert(variable.name.clone());
+                    ids.extend(super::placeholders(&variable.plan));
+                    variables.push(variable.clone());
+                }
+            }
+            variables.reverse();
             (writer, variables)
         })
     }

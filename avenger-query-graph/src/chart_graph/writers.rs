@@ -27,11 +27,14 @@ pub struct FirstDraw {
     pub outputs: Vec<Clause>,
 }
 
+type LastClause = (Vec<ScalarValue>, Clause);
+
 #[derive(Clone)]
 pub(super) struct Writer {
     // Each graph prepares its own operands, on first use. A false guard can
     // therefore skip even the preparation of an invalid cast.
     inputs: Arc<[OnceLock<Option<Operand>>]>,
+    last: Arc<Mutex<Option<LastClause>>>,
     pub recipe: ClauseRecipe,
     pub guarded: bool,
     pub first_input: usize,
@@ -39,8 +42,36 @@ pub(super) struct Writer {
     pub tables_before: usize,
 }
 
+fn decode_partition(bytes: &[u8]) -> Result<BTreeMap<String, avenger_scales::scalar::Scalar>> {
+    let mut partition = BTreeMap::new();
+    if !bytes.is_empty() {
+        let mut reader = StreamReader::try_new(bytes, None)?;
+        let row = reader
+            .next()
+            .transpose()?
+            .ok_or_else(|| invalid("missing panel key"))?;
+        if row.num_rows() != 1 || row.num_columns() == 0 || reader.next().is_some() {
+            return Err(invalid("expected a single panel key"));
+        }
+        for (field, value) in row.schema().fields().iter().zip(row.columns()) {
+            if field.name().is_empty()
+                || partition
+                    .insert(
+                        field.name().clone(),
+                        avenger_scales::scalar::Scalar::new(value.clone()),
+                    )
+                    .is_some()
+            {
+                return Err(invalid("invalid panel column"));
+            }
+        }
+    }
+    Ok(partition)
+}
+
 impl Writer {
     pub(super) fn reset_inputs(&mut self) {
+        self.last = Arc::default();
         self.inputs = (self.first_input..self.end())
             .map(|_| OnceLock::new())
             .collect();
@@ -78,7 +109,18 @@ impl Writer {
                 })
             })
             .collect::<Result<_>>()?;
+        let mut partition = Vec::new();
+        if !self.recipe.partition.is_empty() {
+            let row = RecordBatch::try_from_iter(
+                self.recipe
+                    .partition
+                    .iter()
+                    .map(|(name, value)| (name, value.array().clone())),
+            )?;
+            partition = batch_bytes(&row.schema(), &[row])?;
+        }
         Ok(WriterFile {
+            partition,
             selection: self.recipe.selection.clone(),
             owner: self.recipe.owner.clone(),
             values_before: self.values_before as u32,
@@ -116,11 +158,13 @@ impl Writer {
             .collect::<Result<_>>()?;
         Ok(Self {
             recipe: ClauseRecipe {
+                partition: decode_partition(&file.partition)?,
                 selection: file.selection.clone(),
                 owner: file.owner.clone(),
                 terms,
             },
             inputs: Arc::default(),
+            last: Arc::default(),
             guarded: file.guarded,
             first_input: file.first_input as usize,
             values_before: file.values_before as usize,
@@ -178,12 +222,12 @@ pub(super) fn validate<'a>(
             ));
         }
     }
-    let mut ids = BTreeSet::new();
+    let mut ids = std::collections::HashSet::new();
     let mut prior = (0, 0);
     for w in writers {
         let (v, t) = (w.values_before, w.tables_before);
         if w.recipe.owner.is_empty()
-            || !ids.insert(w.recipe.owner.to_ascii_lowercase())
+            || !ids.insert((w.recipe.owner.to_ascii_lowercase(), &w.recipe.partition))
             || !selections.iter().any(|s| s.name == w.recipe.selection)
         {
             return Err(invalid("invalid selection writer identity"));
@@ -331,6 +375,7 @@ impl ChartGraph {
         for w in writers {
             let writer = Writer {
                 inputs: Arc::default(),
+                last: Arc::default(),
                 recipe: w.recipe,
                 guarded: w.guarded,
                 values_before: w.values_before,
@@ -414,22 +459,34 @@ impl ChartGraph {
             if self.operand(writer, index, params, selections).await?
                 != ScalarValue::Boolean(Some(true))
             {
-                return Ok(Clause::new(&writer.recipe.owner));
+                return Ok(writer.recipe.clear());
             }
             index += 1;
         }
         let mut inputs = Vec::new();
         for slot in index..writer.end() {
-            inputs.push(
-                self.operand(writer, slot, params, selections)
-                    .await?
-                    .to_array()?,
-            );
+            inputs.push(self.operand(writer, slot, params, selections).await?);
         }
-        writer
+        // The guard and any volatile operands still run. An unchanged sibling
+        // can keep its typed bounds without rebuilding Arrow arrays.
+        let mut last = (!writer.recipe.partition.is_empty()).then(|| writer.last.lock().unwrap());
+        if let Some((old, clause)) = last.as_deref().and_then(Option::as_ref) {
+            if *old == inputs {
+                return Ok(clause.clone());
+            }
+        }
+        let arrays = inputs
+            .iter()
+            .map(ScalarValue::to_array)
+            .collect::<Result<Vec<_>>>()?;
+        let clause = writer
             .recipe
-            .evaluate(&inputs)
-            .map_err(|e| exec_datafusion_err!("selection SET '{}': {e}", writer.recipe.owner))
+            .evaluate(&arrays)
+            .map_err(|e| exec_datafusion_err!("selection SET '{}': {e}", writer.recipe.owner))?;
+        if let Some(ref mut cache) = last {
+            **cache = Some((inputs, clause.clone()));
+        }
+        Ok(clause)
     }
 }
 
@@ -491,7 +548,7 @@ impl ChartGraph {
     fn owns(&self, name: &str, clause: &Clause) -> bool {
         self.writers
             .iter()
-            .any(|w| w.recipe.selection == name && w.recipe.owner == clause.owner)
+            .any(|w| w.recipe.selection == name && w.recipe.owns(clause))
     }
 
     /// A view reports a complete list. Compare it with what that view saw
@@ -689,7 +746,7 @@ impl ChartGraph {
                 .iter()
                 .filter(|w| w.recipe.selection == selection.name)
                 .map(|w| &w.recipe.owner)
-                .collect::<Vec<_>>();
+                .collect::<BTreeSet<_>>();
             if owners.is_empty() {
                 continue;
             }
@@ -817,7 +874,7 @@ impl ChartGraph {
                     .get(name)
                     .is_some_and(|old| old.iter().any(|n| n.fingerprint() == c.fingerprint()))
                     || self.writers.iter().zip(&history.outputs).any(|(w, kept)| {
-                        kept.is_some() && w.recipe.selection == *name && w.recipe.owner == c.owner
+                        kept.is_some() && w.recipe.selection == *name && w.recipe.owns(c)
                     })
             });
         }

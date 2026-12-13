@@ -1,0 +1,417 @@
+//! A grouped call plans a scalar body and view once. The domain is separate
+//! from the filtered input so a brush cannot remove the panel that owns it.
+use super::{
+    component, held, initial_rows, previous_id, rows, selection, with_tables, Analysis, Every,
+    Held, Pass, Rows, ScheduledRows, StatementPlan,
+};
+use avenger_scales::scalar::Scalar;
+use avenger_sql_syntax::TextRange;
+use datafusion::{
+    arrow::datatypes::{DataType, Field},
+    catalog::TableProvider,
+    common::{
+        plan_err,
+        tree_node::{Transformed, TreeNode},
+        Column, ExprSchema, Result, ScalarValue, TableReference,
+    },
+    logical_expr::{
+        expr::Placeholder,
+        expr_rewriter::NamePreserver,
+        logical_plan::{EmptyRelation, Union},
+        BinaryExpr, Expr, LogicalPlan, LogicalPlanBuilder, Operator,
+    },
+    prelude::SessionContext,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
+
+#[derive(Clone, Debug)]
+pub(super) struct Template {
+    pub roots: Vec<usize>,
+    pub entries: BTreeSet<usize>,
+    pub keys: Vec<(String, DataType)>,
+    domain: LogicalPlan,
+    prefix: String,
+}
+
+const EVENT_KEY: &str = "$__avenger_panel_event";
+fn slot(name: String, ty: DataType) -> Expr {
+    Expr::Placeholder(Placeholder::new_with_field(
+        name,
+        Some(Arc::new(Field::new("key", ty, true))),
+    ))
+}
+
+impl Pass<'_> {
+    pub(super) fn panel_event(&self, qualifier: &TableReference) -> Option<Expr> {
+        let root = self.root_instance(self.instance?);
+        component::grouped_by(&self.instances[root].call)?;
+        let column = Expr::Column(Column::new(
+            Some(qualifier.clone()),
+            avenger_chart::events::PANEL,
+        ));
+        Some(column.eq(slot(EVENT_KEY.into(), DataType::Binary)))
+    }
+
+    pub(super) fn panel_rows(
+        &mut self,
+        roots: Vec<usize>,
+        rows: &mut Rows,
+        groups: &[(String, Option<Expr>)],
+        at: TextRange,
+    ) -> Option<Vec<Expr>> {
+        let input = rows.plan.as_ref()?;
+        let mut keys = Vec::new();
+        let mut projected = Vec::new();
+        let mut fields = Vec::new();
+        let mut predicate = None::<Expr>;
+        let prefix = format!("$__avenger_panel_{}_", self.panels.len());
+        for (index, (name, expr)) in groups.iter().enumerate() {
+            let Some(Expr::Column(c)) = expr else {
+                self.error(at,"Group a repeated component by named columns. Project computed keys before filtering");
+                return None;
+            };
+            if c.name != *name || keys.iter().any(|(n, _)| n == name) {
+                self.error(
+                    at,
+                    "A panel key needs a distinct column name carried unchanged through GROUP BY",
+                );
+                return None;
+            }
+            let ty = input.schema().data_type(c).ok()?.clone();
+            let key = slot(format!("{prefix}{index}"), ty.clone());
+            let eq = Expr::BinaryExpr(BinaryExpr::new(
+                Box::new(Expr::Column(c.clone())),
+                Operator::IsNotDistinctFrom,
+                Box::new(key.clone()),
+            ));
+            predicate = Some(match predicate {
+                Some(p) => p.and(eq),
+                None => eq,
+            });
+            fields.push(key);
+            projected.push(Expr::Column(c.clone()).alias(name));
+            keys.push((name.clone(), ty));
+        }
+        for &root in &roots {
+            if component::grouped_by(&self.instances[root].call).is_none()
+                || self
+                    .panels
+                    .iter()
+                    .any(|p| p.roots.contains(&root) && p.keys != keys)
+            {
+                self.error(
+                    at,
+                    "Calls with one component id need the same panel columns and types",
+                );
+                return None;
+            }
+        }
+        let mut base = input.clone();
+        // Only a direct selection filter may be omitted from the domain.
+        while let LogicalPlan::Filter(filter) = &base {
+            if !selection::is_read(&filter.predicate) {
+                break;
+            }
+            base = filter.input.as_ref().clone();
+        }
+        if !selection::reads(&base).is_empty() {
+            self.error(at,"Cannot infer a stable panel domain. Put the selection in its own WHERE immediately before grouping");
+            return None;
+        }
+        let domain = LogicalPlanBuilder::from(base)
+            .project(projected)
+            .and_then(|b| b.distinct())
+            .and_then(|b| b.build())
+            .map_err(|e| self.datafusion_error(at, e))
+            .ok()?;
+        *rows = rows::filter(rows.clone(), predicate?)
+            .map_err(|e| self.datafusion_error(at, e))
+            .ok()?;
+        self.panels.push(Template {
+            roots,
+            entries: Default::default(),
+            keys,
+            domain,
+            prefix,
+        });
+        Some(fields)
+    }
+}
+
+#[derive(Default)]
+struct Panel {
+    partition: BTreeMap<String, Scalar>,
+    literals: HashMap<String, ScalarValue>,
+    names: HashMap<String, String>,
+}
+
+impl Panel {
+    fn plan(&self, plan: &LogicalPlan) -> Result<LogicalPlan> {
+        let plan = held::replace_held(plan, |leaf| {
+            let Held::Rows(rows) = leaf else { return None };
+            let name = self.names.get(rows.name())?;
+            Some(Arc::new(ScheduledRows::new(
+                name.clone(),
+                rows.tick(),
+                rows.schema(),
+            )))
+        })?;
+        Ok(plan
+            .transform_up_with_subqueries(|node| {
+                let names = NamePreserver::new(&node);
+                node.map_expressions(|expr| {
+                    let name = names.save(&expr);
+                    let bound = expr.transform_up(|expr| {
+                        let Expr::Placeholder(mut p) = expr else {
+                            return Ok(Transformed::no(expr));
+                        };
+                        if let Some(v) = self.literals.get(&p.id) {
+                            return Ok(Transformed::yes(Expr::Literal(v.clone(), None)));
+                        }
+                        if let Some(name) = self.names.get(&p.id) {
+                            p.id = name.clone();
+                            return Ok(Transformed::yes(Expr::Placeholder(p)));
+                        }
+                        Ok(Transformed::no(Expr::Placeholder(p)))
+                    })?;
+                    Ok(bound.update_data(|expr| name.restore(expr)))
+                })
+            })?
+            .data)
+    }
+
+    fn statement(&self, stmt: &mut StatementPlan) -> Result<()> {
+        match stmt {
+            StatementPlan::Variable {
+                name,
+                id,
+                plan,
+                every,
+                enabled,
+                ..
+            } => {
+                *name = self.names[name].clone();
+                *id = self.names[id].clone();
+                *plan = self.plan(plan)?;
+                if let Some(Every::Plan(p)) = every {
+                    *p = self.plan(p)?
+                }
+                if let Some(p) = enabled {
+                    *p = self.plan(p)?
+                }
+            }
+            StatementPlan::Table {
+                name,
+                plan,
+                every,
+                enabled,
+                ..
+            } => {
+                *name = self.names[name].clone();
+                *plan = self.plan(plan)?;
+                if let Every::Plan(p) = every {
+                    *p = self.plan(p)?
+                }
+                if let Some(p) = enabled {
+                    *p = self.plan(p)?
+                }
+            }
+            StatementPlan::Clause(w) => {
+                w.partition = self.partition.clone();
+                for p in w
+                    .guard
+                    .iter_mut()
+                    .chain(w.conditions.iter_mut().flat_map(|c| &mut c.operands))
+                {
+                    *p = self.plan(p)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl Template {
+    async fn bind(
+        &self,
+        analysis: &Analysis,
+        tables: &crate::data::ScriptTables,
+        ctx: &SessionContext,
+    ) -> Result<Vec<Panel>> {
+        let plan = with_tables(&self.domain, tables)?;
+        if !super::placeholders(&plan).is_empty() || !super::scheduled_reads(&plan).is_empty() {
+            return plan_err!("Panel keys must come from a stable relation independent of private variables and scheduled tables");
+        }
+        let mut panels = BTreeMap::new();
+        for batch in initial_rows(ctx, plan).await? {
+            for row in 0..batch.num_rows() {
+                let mut panel = Panel::default();
+                for (i, (name, _)) in self.keys.iter().enumerate() {
+                    let value = ScalarValue::try_from_array(batch.column(i), row)?;
+                    panel
+                        .partition
+                        .insert(name.clone(), Scalar::new(value.to_array()?));
+                    panel.literals.insert(format!("{}{i}", self.prefix), value);
+                }
+                let key = avenger_chart::resolve::Identity::given(
+                    "",
+                    panel
+                        .partition
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.array().clone()))
+                        .collect(),
+                )
+                .panel_key();
+                panel
+                    .literals
+                    .insert(EVENT_KEY.into(), ScalarValue::Binary(Some(key.clone())));
+                // The suffix identifies private slots only. Clauses keep the
+                // original owner id and the full Arrow values of the key.
+                let suffix = key.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                let mut bind = |name: &str| {
+                    panel
+                        .names
+                        .insert(name.to_owned(), format!("{name}__panel_{suffix}"));
+                };
+                for stmt in &analysis.statements {
+                    if !self.entries.contains(&stmt.index) {
+                        continue;
+                    }
+                    match &stmt.plan {
+                        StatementPlan::Variable { name, id, .. } => {
+                            bind(name);
+                            bind(id);
+                            bind(&previous_id(name));
+                        }
+                        StatementPlan::Table { name, .. } => bind(name),
+                        _ => {}
+                    }
+                }
+                panels.insert(key, panel);
+            }
+        }
+        Ok(panels.into_values().collect())
+    }
+
+    fn views(&self, plan: LogicalPlan, panels: &[Panel]) -> Result<LogicalPlan> {
+        let first = format!("{}0", self.prefix);
+        let expanded = plan.transform_up_with_subqueries(|node| {
+            let LogicalPlan::Projection(p) = &node else {
+                return Ok(Transformed::no(node));
+            };
+            let Some(Expr::Alias(alias)) = p.expr.first() else {
+                return Ok(Transformed::no(node));
+            };
+            if !matches!(alias.expr.as_ref(), Expr::Placeholder(key) if key.id == first) {
+                return Ok(Transformed::no(node));
+            }
+            let schema = node.schema().clone();
+            let mut inputs = panels
+                .iter()
+                .map(|panel| panel.plan(&node).map(Arc::new))
+                .collect::<Result<Vec<_>>>()?;
+            let view = match inputs.len() {
+                0 => LogicalPlan::EmptyRelation(EmptyRelation {
+                    produce_one_row: false,
+                    schema,
+                }),
+                1 => Arc::unwrap_or_clone(inputs.pop().unwrap()),
+                _ => {
+                    // UNION strips the internal qualifier used by the next pipe.
+                    let qualifier = alias.relation.clone().expect("computed panel key");
+                    LogicalPlanBuilder::from(LogicalPlan::Union(Union { inputs, schema }))
+                        .alias(qualifier)?
+                        .build()?
+                }
+            };
+            Ok(Transformed::yes(view))
+        })?;
+        Ok(expanded.data)
+    }
+}
+
+impl Analysis {
+    pub(super) async fn expand_panels(
+        &self,
+        tables: &crate::data::ScriptTables,
+        ctx: &SessionContext,
+    ) -> Result<Self> {
+        let mut result = self.clone();
+        let mut next = self.statements.iter().map(|s| s.index).max().unwrap_or(0) + 1;
+        let mut domains = HashMap::new();
+        for template in &self.panels {
+            let panels = template.bind(self, tables, ctx).await?;
+            // Repeated uses of one id in linked cells share its state. Verify
+            // that all views bind exactly the same keys, regardless of order.
+            for &root in &template.roots {
+                let keys = panels
+                    .iter()
+                    .map(|p| p.partition.clone())
+                    .collect::<Vec<_>>();
+                if let Some(previous) = domains.insert(root, keys.clone()) {
+                    if previous != keys {
+                        return plan_err!("Calls with one component id need the same panel keys. Use distinct ids for different sets of panels");
+                    }
+                }
+            }
+            let original = std::mem::take(&mut result.statements);
+            let mut remap = vec![Vec::new(); original.len()];
+            let mut statements = Vec::new();
+            // All outputs of a tuple SET share one schedule and previous snapshot.
+            // Keep them consecutive and give the next panel a separate statement.
+            let mut start = 0;
+            for group in original.chunk_by(|a, b| a.index == b.index) {
+                if template.entries.contains(&group[0].index) {
+                    for panel in &panels {
+                        for (offset, stmt) in group.iter().enumerate() {
+                            let mut copy = stmt.clone();
+                            copy.index = next;
+                            panel.statement(&mut copy.plan)?;
+                            remap[start + offset].push(statements.len());
+                            statements.push(copy);
+                        }
+                        next += 1;
+                    }
+                } else {
+                    for (offset, mut stmt) in group.iter().cloned().enumerate() {
+                        if let StatementPlan::Query(plan) = stmt.plan {
+                            stmt.plan = StatementPlan::Query(template.views(plan, &panels)?);
+                        }
+                        remap[start + offset].push(statements.len());
+                        statements.push(stmt);
+                    }
+                }
+                start += group.len();
+            }
+            result.statements = statements;
+            result.shared = std::mem::take(&mut result.shared)
+                .into_iter()
+                .flat_map(|usage| {
+                    let Some(pos) = usage.producer else {
+                        return vec![usage];
+                    };
+                    remap[pos]
+                        .iter()
+                        .copied()
+                        .map(|i| super::SharedUse {
+                            producer: Some(i),
+                            ..usage.clone()
+                        })
+                        .collect()
+                })
+                .collect();
+            for positions in result.writer_positions.values_mut() {
+                *positions = positions
+                    .iter()
+                    .flat_map(|&i| remap[i].iter().copied())
+                    .collect();
+            }
+        }
+        result.panels.clear();
+        Ok(result)
+    }
+}

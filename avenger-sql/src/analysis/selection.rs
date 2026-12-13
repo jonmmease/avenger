@@ -198,7 +198,7 @@ impl Pass<'_> {
             self.error(range, not_a_value(&selection.name, scope.clause));
             return None;
         }
-        let excluded: Vec<_> = excluded
+        let mut excluded: Vec<_> = excluded
             .into_iter()
             .map(|(id, at)| (self.excluded_id(&id), at))
             .collect();
@@ -220,21 +220,13 @@ impl Pass<'_> {
                     .filter(|w| w.selection == selection.name && self.excludes(id, &w.owner))
                     .cloned()
                     .collect::<Vec<_>>();
-                if writers.is_empty() {
-                    self.error(
-                        *at,
-                        format!(
-                            "`exclude_own` needs the id of a writer of `{}`, found `{id}`",
-                            selection.name
-                        ),
-                    );
-                }
                 for writer in writers {
                     let Some(keys) = writer.keys else {
                         self.error(*at,format!("Cannot infer the panel of `{id}`. Group by named columns or use `exclude` to skip all panels"));
                         continue;
                     };
                     if keys.is_empty() {
+                        excluded.push((writer.owner.clone(), *at));
                         without.push(writer.owner);
                         continue;
                     }
@@ -848,6 +840,23 @@ impl Pass<'_> {
                 })
                 .collect::<Option<Vec<_>>>()
         });
+        let keys = if let Some(parent) = self.instance.and_then(|i| {
+            let root = self.root_instance(i);
+            self.panels.iter().find(|p| p.roots.contains(&root))
+        }) {
+            keys.and_then(|local| {
+                let mut all = parent.keys.clone();
+                for key in local {
+                    if all.iter().any(|(name, _)| *name == key.0) {
+                        return None;
+                    }
+                    all.push(key);
+                }
+                Some(all)
+            })
+        } else {
+            keys
+        };
         self.recorded.panels.push(PanelWriter {
             selection: selection.into(),
             owner: owner.into(),

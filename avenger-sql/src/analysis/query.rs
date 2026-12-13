@@ -833,6 +833,10 @@ impl Pass<'_> {
             exprs.push(value.alias_qualified(Some(qualifier.clone()), column.name()));
         }
         let plan = LogicalPlanBuilder::scan(qualifier.clone(), provider_as_source(provider), None)
+            .and_then(|builder| match self.panel_event(&qualifier) {
+                Some(predicate) => builder.filter(predicate),
+                None => Ok(builder),
+            })
             .and_then(|builder| match rows_of {
                 Some(predicate) => builder.filter(predicate),
                 None => Ok(builder),
@@ -1110,7 +1114,12 @@ impl Pass<'_> {
         path_range: TextRange,
     ) -> Rows {
         let schema = provider.schema();
-        let qualifier = self.qualifiers.fresh(&name);
+        // The graph codec reads a dotted qualifier as a schema and table.
+        // Keep the qualified instance name on the provider and range variable
+        // but use a single identifier for the internal scan.
+        let qualifier = self
+            .qualifiers
+            .fresh(if name.contains('.') { "_" } else { &name });
         let plan = LogicalPlanBuilder::scan(qualifier.clone(), provider_as_source(provider), None)
             .and_then(|builder| builder.build());
         let plan = match plan {
@@ -2254,6 +2263,41 @@ impl Pass<'_> {
                 }
             }
         }
+        // A repeated component evaluates a complete aggregate on the rows
+        // of each key, even when its selection leaves no rows in that panel.
+        let mut rows = rows;
+        let mut panel_items = Vec::new();
+        if !groups.is_empty() && self.instance.is_none() {
+            let roots = op
+                .aggregate_items()
+                .flat_map(|item| {
+                    item.syntax()
+                        .descendants()
+                        .filter_map(ast::CallExpr::cast)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|call| self.is_component_call(call))
+                .filter_map(|call| self.call_instance(&call))
+                .collect::<Vec<_>>();
+            if !roots.is_empty() {
+                let keys = groups
+                    .iter()
+                    .map(|g| (g.name.clone(), g.expr.clone()))
+                    .collect::<Vec<_>>();
+                match self.panel_rows(roots, &mut rows, &keys, range) {
+                    Some(fields) => {
+                        for (group, expr) in groups.drain(..).zip(fields) {
+                            panel_items.push(Item::Compute {
+                                name: group.name,
+                                definition: group.definition,
+                                expr,
+                            });
+                        }
+                    }
+                    None => return rows.fail(),
+                }
+            }
+        }
         let group_keys: Vec<Expr> = groups.iter().filter_map(|g| g.expr.clone()).collect();
         // A key that is a column of the input, as it is, keeps the column's description.
         let group_descriptions: Vec<Option<Arc<str>>> = (groups.iter())
@@ -2651,20 +2695,30 @@ impl Pass<'_> {
         }
         // The keys, by which a projection of a key under another name keeps its description.
         let aggregated = Rows::new(plan, keys, Vec::new());
+        let panel_count = panel_items.len();
+        panel_items.append(&mut projection);
+        let projection = panel_items;
         let mut rows = self.projected(aggregated, projection, false, false, range);
-        for (output, col) in groups.iter().chain(&items).zip(&mut rows.columns) {
+        for (output, col) in groups
+            .iter()
+            .chain(&items)
+            .zip(rows.columns.iter_mut().skip(panel_count))
+        {
             col.record = col.record.or(output.record);
         }
-        rows.order = (groups.iter().chain(&items).zip(&rows.columns))
-            .filter_map(|(output, col)| {
-                let (asc, nulls_first) = output.order?;
-                Some(SortExpr::new(
-                    Expr::Column(col.column.clone()),
-                    asc,
-                    nulls_first,
-                ))
-            })
-            .collect();
+        rows.order = (groups
+            .iter()
+            .chain(&items)
+            .zip(rows.columns.iter().skip(panel_count)))
+        .filter_map(|(output, col)| {
+            let (asc, nulls_first) = output.order?;
+            Some(SortExpr::new(
+                Expr::Column(col.column.clone()),
+                asc,
+                nulls_first,
+            ))
+        })
+        .collect();
         rows
     }
 }

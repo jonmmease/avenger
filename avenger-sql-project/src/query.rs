@@ -457,9 +457,11 @@ impl ChartQuery {
         let handoff = !by_position.is_empty()
             && queries.iter().all(|q| {
                 q.query.selections.values().all(|s| {
-                    s.clauses
-                        .iter()
-                        .all(|c| by_position.values().any(|(w, _)| w.plan.id == c.owner))
+                    s.clauses.iter().all(|c| {
+                        by_position
+                            .values()
+                            .any(|(w, _)| w.plan.id == c.owner && w.plan.partition == c.partition)
+                    })
                 })
             });
         let mut first_draw = FirstDraw::default();

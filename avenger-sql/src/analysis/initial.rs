@@ -53,7 +53,14 @@ fn initial(clause: &Clause) -> Result<proto::ClauseBuilder> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(proto::Clause::new(conditions).owner(&clause.owner))
+    let partition = clause
+        .partition
+        .iter()
+        .map(|(name, value)| proto::PartitionValue::new(name, Value::scalar(value.array().clone())))
+        .collect::<Vec<_>>();
+    Ok(proto::Clause::new(conditions)
+        .owner(&clause.owner)
+        .partition(partition))
 }
 
 impl PlannedQuery {
@@ -69,7 +76,9 @@ impl PlannedQuery {
                 .push(&writer.plan.id);
         }
         let mut declarations = Vec::new();
-        for (name, ids) in owners {
+        for (name, mut ids) in owners {
+            ids.sort_unstable();
+            ids.dedup();
             let state = &self.selections[name];
             let resolution = match state.resolution {
                 Resolution::Intersect => proto::SelectionResolution::Intersect,

@@ -322,8 +322,8 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
         ),
         (
             format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM penguins |> AGGREGATE click_counter(&clicks) AS chart GROUP BY species"),
-            "Component click_counter has one instance with one state, so a call in an `AGGREGATE` with `GROUP BY` would show that one instance in the chart of each group",
-            "click_counter(&clicks)",
+            "Grouping by species gives each panel a writer for `n_clicks`, but this scalar target is shared",
+            "&clicks",
         ),
     ];
     for (text, message, at) in cases {

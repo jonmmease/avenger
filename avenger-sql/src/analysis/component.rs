@@ -409,7 +409,7 @@ fn guide_axis(view: &ast::Query) -> Option<(String, TextRange)> {
 
 /// The `GROUP BY` of a pipe `AGGREGATE` that holds `call` in its items, or in a subquery of
 /// them, with more than the one group of `()`.
-fn grouped_by(call: &ast::CallExpr) -> Option<ast::GroupBy> {
+pub(super) fn grouped_by(call: &ast::CallExpr) -> Option<ast::GroupBy> {
     let range = call.syntax().text_range();
     (call.syntax().ancestors())
         .filter_map(ast::PipeAggregate::cast)
@@ -2228,8 +2228,7 @@ impl super::Pass<'_> {
         own
     }
 
-    /// The name of the temporary table that the name `name` reads: the instance's own table of
-    /// the name, in a body, or `None` for a private table of another instance.
+    /// A previous table can be read before the body reaches its declaration.
     pub(super) fn scheduled_name(&self, local: &str) -> String {
         if let Some(i) = self.instance {
             let own = own_name(&self.instances[i].id, local);
@@ -2244,6 +2243,7 @@ impl super::Pass<'_> {
         local.to_owned()
     }
 
+    /// The local name of an accessible temporary table.
     pub(super) fn read_table(&self, name: &str) -> Option<String> {
         if let Some(own) = self
             .instance
@@ -2330,21 +2330,24 @@ impl super::Pass<'_> {
             );
             return None;
         }
-        if grouped_by(call).is_some() {
-            self.report(
+        let panel_columns = self
+            .panels
+            .iter()
+            .find(|p| p.roots.contains(&instance))
+            .map(|p| p.keys.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        if grouped_by(call).is_none() && !panel_columns.is_empty() {
+            self.error(
                 range,
-                format!(
-                    "{} {} has one instance with one state, so a call in an `AGGREGATE` \
-                     with `GROUP BY` would show that one instance in the chart of each group",
-                    definition.title(),
-                    definition.name
-                ),
-            )
-            .help(format!(
-                "call the {} in an `AGGREGATE` without `GROUP BY`, where its view reads \
-                 all of the rows",
-                definition.noun()
-            ));
+                "Calls with one component id need the same panel columns and types",
+            );
+            return None;
+        }
+        if grouped_by(call).is_some() && panel_columns.is_empty() {
+            self.error(
+                range,
+                "A grouped component needs a stable set of named panel columns",
+            );
             return None;
         }
         let view = definition.view()?;
@@ -2457,6 +2460,19 @@ impl super::Pass<'_> {
             self.instance_calls.push((instance, statement, range));
         }
         let args = self.component_args(&definition, call)?;
+        if !panel_columns.is_empty() {
+            for (param, arg) in definition.params.iter().zip(&args) {
+                if param.selection || param.mode == Mode::In {
+                    continue;
+                }
+                if let Some((value, Some(marker))) = arg {
+                    let at = marker.text_range().cover(value.syntax().text_range());
+                    self.report(at,format!("Grouping by {} gives each panel a writer for `{}`, but this scalar target is shared",panel_columns.join(", "),param.name))
+                        .help("Use private state in the component or move the shared control outside the grouping");
+                    return None;
+                }
+            }
+        }
         self.check_self_filter(&definition, &args, call);
         if range != self.instances[instance].range() {
             self.later_call_targets(instance, &definition, &args, range)?;
@@ -2507,6 +2523,7 @@ impl super::Pass<'_> {
             &local,
             placement.as_deref(),
             focus(&definition),
+            &panel_columns,
         ))
     }
 

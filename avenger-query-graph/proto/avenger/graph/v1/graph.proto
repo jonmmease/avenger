@@ -238,6 +238,8 @@ message WriterFile {
   uint32 first_input = 5;
   bool guarded = 6;
   repeated TermFile terms = 7;
+  // One Arrow IPC row. Empty bytes denote an ungrouped writer.
+  bytes partition = 8;
 }
 message TermFile {
   string field = 1;

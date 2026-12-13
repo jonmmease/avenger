@@ -77,6 +77,7 @@ async fn graph(lower: Option<&str>, linked: bool) -> ChartGraph {
     .with_writers(
         vec![ChartWriter {
             recipe: ClauseRecipe {
+                partition: Default::default(),
                 selection: "brush".into(),
                 owner: "range".into(),
                 terms,

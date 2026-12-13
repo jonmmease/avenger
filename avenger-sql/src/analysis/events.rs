@@ -169,7 +169,7 @@ impl Records {
             (self.marks.iter()).any(|mark| !last.marks.iter().any(|known| known.call == mark.call));
         let facets = (self.facets.iter())
             .any(|facet| !last.facets.iter().any(|known| known.call == facet.call));
-        marks || facets
+        marks || facets || self.panels.iter().any(|w| !last.panels.contains(w))
     }
 }
 

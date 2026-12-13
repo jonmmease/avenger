@@ -645,6 +645,22 @@ impl Pass<'_> {
             let writers: Vec<&Write> = (writes.iter())
                 .filter(|write| write.selection.eq_ignore_ascii_case(&read.selection))
                 .collect();
+            for (id, at) in &read.own {
+                if !writers
+                    .iter()
+                    .any(|w| w.id.as_ref().is_some_and(|owner| self.excludes(id, owner)))
+                {
+                    let (at, msg) = self.check_span(
+                        read.instance,
+                        *at,
+                        format!(
+                            "`exclude_own` needs the id of a writer of `{}`, found `{id}`",
+                            read.selection
+                        ),
+                    );
+                    self.error(at, msg);
+                }
+            }
             let included = |write: &Write| {
                 !matches!(write.writer, Writer::Set)
                     || !read.excluded.iter().any(|(id, _)| {

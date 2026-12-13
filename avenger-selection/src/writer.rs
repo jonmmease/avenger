@@ -31,10 +31,22 @@ pub struct ClauseTerm {
 pub struct ClauseRecipe {
     pub selection: String,
     pub owner: String,
+    pub partition: BTreeMap<String, avenger_scales::scalar::Scalar>,
     pub terms: Vec<ClauseTerm>,
 }
 
 impl ClauseRecipe {
+    pub fn clear(&self) -> Clause {
+        Clause {
+            partition: self.partition.clone(),
+            ..Clause::new(&self.owner)
+        }
+    }
+
+    pub fn owns(&self, clause: &Clause) -> bool {
+        clause.owner == self.owner && clause.partition == self.partition
+    }
+
     pub fn evaluate(&self, inputs: &[ArrayRef]) -> Result<Clause> {
         let mut fields = BTreeMap::<&str, Field>::new();
         for term in &self.terms {
@@ -91,7 +103,7 @@ impl ClauseRecipe {
             .into_iter()
             .map(|(name, field)| field.finish(name))
             .collect::<Result<Vec<_>>>()?;
-        Ok(Clause::new(&self.owner).conditions(conditions))
+        Ok(self.clear().conditions(conditions))
     }
 }
 

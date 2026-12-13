@@ -27,6 +27,7 @@ mod match_recognize;
 mod model;
 mod module;
 mod nested;
+mod panels;
 mod pipe_if;
 mod print;
 mod query;
@@ -157,6 +158,7 @@ pub enum DiagnosticCode {
 /// is `None` when the last query has an error or the script has no query.
 #[derive(Clone, Debug)]
 pub struct Analysis {
+    panels: Vec<panels::Template>,
     /// Stylesheet imports in cascade order, including repeated imports.
     pub stylesheets: Vec<(String, TextRange)>,
     pub statements: Vec<Statement>,
@@ -553,6 +555,25 @@ impl Analysis {
     /// Plan outputs of one document together. Only producers are shared. Each
     /// output still reads the assignments preceding its own statement.
     pub async fn planned_statements(
+        &self,
+        ranges: &[(TextRange, Option<TextRange>)],
+        tables: &crate::data::ScriptTables,
+        ctx: &datafusion::prelude::SessionContext,
+        overrides: &Overrides,
+    ) -> datafusion::common::Result<Vec<PlannedQuery>> {
+        let expanded;
+        let analysis = if self.panels.is_empty() {
+            self
+        } else {
+            expanded = self.expand_panels(tables, ctx).await?;
+            &expanded
+        };
+        analysis
+            .bound_statements(ranges, tables, ctx, overrides)
+            .await
+    }
+
+    async fn bound_statements(
         &self,
         ranges: &[(TextRange, Option<TextRange>)],
         tables: &crate::data::ScriptTables,
@@ -2041,6 +2062,7 @@ pub fn analyze(
     let event_outcomes = pass.check_event_queries(&statements, &widget_variables);
     let event_variables = pass.row_variables();
     Analysis {
+        panels: pass.panels,
         writer_positions,
         stylesheets: stylesheet_imports(root),
         statements,
@@ -2244,6 +2266,16 @@ impl<'a> Round<'a> {
                 });
             }
         }
+        for (entry_index, entry) in entries.iter().enumerate() {
+            if let Some(i) = entry.instance() {
+                let root = pass.root_instance(i);
+                for panel in &mut pass.panels {
+                    if panel.roots.contains(&root) {
+                        panel.entries.insert(entry_index);
+                    }
+                }
+            }
+        }
         for writer in &pass.selection_writes {
             if let Some(owner) = &writer.id {
                 if !pass
@@ -2255,7 +2287,13 @@ impl<'a> Round<'a> {
                     pass.recorded.panels.push(selection::PanelWriter {
                         selection: writer.selection.clone(),
                         owner: owner.clone(),
-                        keys: Some(Vec::new()),
+                        keys: Some(
+                            pass.panels
+                                .iter()
+                                .find(|p| p.entries.contains(&writer.statement))
+                                .map(|p| p.keys.clone())
+                                .unwrap_or_default(),
+                        ),
                     });
                 }
             }
@@ -2266,6 +2304,7 @@ impl<'a> Round<'a> {
 
 /// The state of the pass over a script.
 pub(crate) struct Pass<'a> {
+    panels: Vec<panels::Template>,
     /// A project shares the generation across charts. A direct call shares it across imports.
     module_tables: crate::data::ModuleTables,
     catalog: &'a dyn Catalog,
@@ -2558,6 +2597,7 @@ impl<'a> Pass<'a> {
             facets: Vec::new(),
             written_ids: Vec::new(),
             row_variables: Vec::new(),
+            panels: Vec::new(),
             recorded: events::Records::default(),
             known: events::Records::default(),
             used_known: false,
