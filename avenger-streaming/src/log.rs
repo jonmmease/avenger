@@ -54,6 +54,15 @@ struct Inner {
     /// The runs of the fronts over the log, which the plans of equal fronts share. The log
     /// holds a run while a plan does.
     runs: Mutex<HashMap<RunKey, Weak<SharedRun>>>,
+    templates: Mutex<HashMap<String, Weak<KeyedTemplates>>>,
+}
+
+/// Event stages that differ only by a binary key can scan the same batch
+/// slot. Their match state and cursors remain in the separate runs.
+#[derive(Default)]
+pub(crate) struct KeyedTemplates {
+    pub cache: Arc<Mutex<crate::TemplateCache>>,
+    pub lease: futures::lock::Mutex<()>,
 }
 
 /// The least and the greatest value of a column over the rows of a batch, as the integer that
@@ -102,8 +111,20 @@ impl EventLog {
                 extent_columns,
                 extents: Mutex::new(Vec::new()),
                 runs: Mutex::new(HashMap::new()),
+                templates: Mutex::default(),
             }),
         })
+    }
+
+    pub(crate) fn keyed_templates(&self, session: String) -> Arc<KeyedTemplates> {
+        let mut caches = self.inner.templates.lock().unwrap();
+        caches.retain(|_, cache| cache.strong_count() > 0);
+        if let Some(cache) = caches.get(&session).and_then(Weak::upgrade) {
+            return cache;
+        }
+        let cache = Arc::new(KeyedTemplates::default());
+        caches.insert(session, Arc::downgrade(&cache));
+        cache
     }
 
     /// The columns of an event that [`EventLog::append`] takes, without `seq`.

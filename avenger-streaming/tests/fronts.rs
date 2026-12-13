@@ -1452,3 +1452,60 @@ async fn multi_consumer_latest_mixed_and_intervening_projections_match_batch() {
         proj_latest.fallbacks()
     );
 }
+
+#[tokio::test]
+async fn keyed_event_runs_share_the_stage_plan_but_keep_their_own_state() {
+    use datafusion::{
+        arrow::array::{ArrayRef, BinaryArray},
+        datasource::provider_as_source,
+        functions_aggregate::expr_fn::sum,
+        logical_expr::LogicalPlanBuilder,
+        prelude::{col, lit},
+    };
+    let physical = Arc::new(Counted::default());
+    let ctx = SessionContext::new_with_state(
+        SessionStateBuilder::new_from_existing(context().state())
+            .with_physical_optimizer_rule(physical.clone())
+            .build(),
+    );
+    let frame = |keys: Vec<Option<&[u8]>>| {
+        RecordBatch::try_from_iter([("panel", Arc::new(BinaryArray::from(keys)) as ArrayRef)])
+            .unwrap()
+    };
+    let both = frame(vec![Some(b"a"), None, Some(b"b"), Some(b"a")]);
+    let log = avenger_streaming::EventLog::new(both.schema()).unwrap();
+    let make = |key: u8| {
+        let plan = LogicalPlanBuilder::scan("events", provider_as_source(log.table()), None)
+            .unwrap()
+            .filter(col("panel").eq(lit(ScalarValue::Binary(Some(vec![key])))))
+            .unwrap()
+            .project([col("seq")])
+            .unwrap()
+            .aggregate(
+                Vec::<datafusion::logical_expr::Expr>::new(),
+                [sum(col("seq"))],
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+        (fronts, plan)
+    };
+    let (mut a, left) = make(b'a');
+    let (mut b, right) = make(b'b');
+    log.append(both).await.unwrap();
+    a.set_params(&HashMap::new()).await.unwrap();
+    let built = physical.0.swap(0, Ordering::SeqCst);
+    assert!(built > 0);
+    b.set_params(&HashMap::new()).await.unwrap();
+    log.append(frame(vec![Some(b"b")])).await.unwrap();
+    assert!(a.apply().await.unwrap().is_empty());
+    assert!(!b.apply().await.unwrap().is_empty());
+    assert_eq!(physical.0.load(Ordering::SeqCst), 0);
+    for (fronts, plan) in [(a, left), (b, right)] {
+        assert_eq!(
+            rest_rows(&ctx, fronts.rest()).await,
+            batch_rows(&ctx, &plan, None).await
+        );
+    }
+}
