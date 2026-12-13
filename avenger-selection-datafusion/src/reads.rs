@@ -41,6 +41,16 @@ pub enum Owners {
 }
 
 impl Owners {
+    /// Keep equivalent exclusions equal when the graph decides where to cut.
+    pub fn all_but(prefixes: BTreeSet<String>, mut exact: BTreeSet<String>) -> Self {
+        exact.retain(|name| {
+            !prefixes
+                .iter()
+                .any(|p| avenger_selection::owner_matches(p, name))
+        });
+        Self::AllBut { prefixes, exact }
+    }
+
     pub fn reads(&self, owner: &str) -> bool {
         match self {
             Self::Only(names) => names.contains(owner),
@@ -81,10 +91,11 @@ pub fn selection_reads(expr: &Expr, schema: &DFSchema) -> Result<Vec<SelectionRe
                     exact.extend(options.exclude_own);
                 }
             }
+            debug_assert!(!options.empty_selects_none || selected.moving.is_none());
             exact.extend(selected.moving.iter().cloned());
             reads.push(SelectionRead {
                 parameter: id.clone(),
-                owners: Owners::AllBut { prefixes, exact },
+                owners: Owners::all_but(prefixes, exact),
             });
         } else if let (Some(_), [_, Expr::Literal(owner, _), _]) = (marker(func), args.as_slice()) {
             let owner = owner.try_as_str().flatten().unwrap_or_default().to_string();

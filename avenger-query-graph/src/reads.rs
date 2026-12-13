@@ -155,7 +155,7 @@ fn union(a: &Owners, b: &Owners) -> Owners {
                 .filter(|name| !a.reads(name) && !b.reads(name))
                 .cloned()
                 .collect();
-            AllBut { prefixes, exact }
+            Owners::all_but(prefixes, exact)
         }
         (Only(a), Only(b)) => Only(a.union(b).cloned().collect()),
         (AllBut { prefixes, exact }, Only(read)) | (Only(read), AllBut { prefixes, exact }) => {
@@ -169,4 +169,18 @@ fn union(a: &Owners, b: &Owners) -> Owners {
             }
         }
     }
+}
+
+#[test]
+fn combined_reads_distinguish_subtrees_from_individual_owners() {
+    let parent = Owners::all_but(BTreeSet::from(["delay".into()]), BTreeSet::new());
+    let child = BTreeSet::from(["delay.range".to_string()]);
+    assert_eq!(
+        Owners::all_but(BTreeSet::from(["delay".into()]), child.clone()),
+        parent
+    );
+    let exact = Owners::all_but(BTreeSet::new(), child.clone());
+    assert_eq!(union(&parent, &exact), exact);
+    assert!(union(&parent, &Owners::Only(child)).reads("delay.range"));
+    assert!(exact.reads("delay.range.low"));
 }
