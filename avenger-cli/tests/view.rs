@@ -2258,7 +2258,6 @@ fn publication(outcome: Outcome) -> (Option<Outcome>, Box<avenger_chart_app::Cha
 
 #[tokio::test]
 async fn a_selected_cell_shares_a_writer_with_a_control_and_a_paged_reader() {
-    avenger_sql::analysis::enable_live_writers_for_test();
     let (_dir, root) = project();
     let path = root.join("reports/writer.av.qmd");
     let text = "```{avenger-sql}\nIMPORT MODULE avenger.controls.slider;
@@ -2304,7 +2303,6 @@ FROM one_row |> AGGREGATE slider(&n,domain => [0,5]) AS control\n```\n
 
 #[tokio::test]
 async fn a_single_chart_receives_clause_only_changes_and_keeps_a_global_clear_across_edits() {
-    avenger_sql::analysis::enable_live_writers_for_test();
     let (_dir, root) = project();
     let path = "charts/writer.av.sql";
     let source = "IMPORT MODULE avenger.controls.slider;
@@ -2385,7 +2383,6 @@ async fn a_single_chart_receives_clause_only_changes_and_keeps_a_global_clear_ac
 
 #[tokio::test]
 async fn a_paged_output_follows_a_writer_without_a_chart() {
-    avenger_sql::analysis::enable_live_writers_for_test();
     let (_dir, root) = project();
     let path = root.join("charts/rows.av.sql");
     let text = "DECLARE b SELECTION;

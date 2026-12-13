@@ -72,7 +72,6 @@ resvg = { workspace = true }
 cc = "1"
 
 [dev-dependencies]
-avenger-sql = { path = "../avenger-sql", features = ["selection-set-tests"] }
 arrow = { workspace = true }
 lsp-server = "0.7"
 lsp-types = "0.95"

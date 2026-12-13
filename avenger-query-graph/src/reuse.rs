@@ -375,6 +375,8 @@ async fn build(
             })
         })?
         .data;
+    #[cfg(test)]
+    crate::brush_trace::count(|c| c.physical += 1);
     let physical = state
         .query_planner()
         .create_physical_plan(&plan, state)

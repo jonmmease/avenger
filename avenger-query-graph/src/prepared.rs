@@ -271,6 +271,8 @@ pub(crate) fn prepared(
     let entry = match node.plans.find(&key) {
         Some(entry) => entry,
         None => {
+            #[cfg(test)]
+            crate::brush_trace::count(|c| c.prepare += 1);
             let entry = prepare(node, columns, inputs, state, &early, &late, key)?;
             node.plans.keep(entry)
         }

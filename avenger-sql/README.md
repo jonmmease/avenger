@@ -154,6 +154,32 @@ FROM penguins
 
 A constructor builds an option of a chart, and only an argument of a chart function takes it: a mark, a widget, a composition, a channel function, or another constructor in them. A constructor is named after the place that it fills, which the argument's parameter gives, so one name builds different messages in different places, as `type => point(...)` is a point scale in `scale(...)` and a point selection in `select(...)`, and `type => log(base => 2)` is a log scale where `LOG(x)` elsewhere is GoogleSQL's logarithm. An argument takes an ordinary value, the constructor named after the argument, as `scale => scale(zero => FALSE)`, or one level down, the constructor of one of that constructor's arguments, as `scale => pin(1000, position => 'low')` is short for `scale => scale(pin => pin(1000, position => 'low'))`. A constructor takes its shorthand by position, as `title('Mass', font_size => 14)` takes the text of `title => 'Mass'`, and every other argument by name. The function of a constructor returns a fragment of its message in a `BinaryView` value whose field has the extension name `avenger.chart.fragment` and the full name of the message as its extension metadata. A call of constants folds to a literal, and its errors, such as an unknown enum name, are errors at its argument. A map takes its projection by name, as `coord => geo(projection => 'mercator')` does, or with its parameters, as `coord => geo(projection => projection('conic_conformal', parallels => [33, 45]), graticule => TRUE)` does, where an array of numbers, such as `rotate => [96, 0]`, is an ordinary SQL array, and `TRUE` draws a graticule or a sphere with its defaults. The named options of a custom projection or a custom scale are a struct, as in `projection(type => custom('healpix', options => STRUCT(4 AS lobes)))`.
 
+## Write a selection from SQL
+
+Use one predicate to filter rows in one chart and change opacity in another.
+In this example, `score` belongs to each reader and `minimum` comes from the script.
+
+```sql
+DECLARE minimum INT64 DEFAULT 3;
+DECLARE picked SELECTION;
+SET picked = IF(minimum > 0, score >= minimum, NULL) OPTIONS (id = 'cutoff');
+FROM UNNEST([1, 2, 3, 4, 5]) AS score |> WHERE picked
+```
+
+The result contains 3, 4 and 5. With a minimum of 6 the clause selects no rows.
+At 0 the guard clears the clause. Any other brushes still apply.
+A chart that needs to show the full range can use `selected(picked, exclude => 'cutoff')`.
+
+Try the [slider script](../examples/selection-set/charts/threshold.av.sql)
+or the [three linked cells](../examples/selection-set/reports/threshold.av.qmd) from the repository root.
+
+```sh
+avenger view examples/selection-set/charts/threshold.av.sql
+avenger view examples/selection-set/reports/threshold.av.qmd
+```
+
+See [selection writers](SPEC.md#selection-writers) for predicates, resolution, NULLs and schedules.
+
 ## Widgets
 
 The widget functions of avenger-chart's `functions` feature are aggregates in `avenger.controls`: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox` build the chart of a widget. A widget of a selection writes a clause of the selection over a column, as a select tool (`avenger.tools.select`) of a mark does, and a widget of a variable sets the variable.

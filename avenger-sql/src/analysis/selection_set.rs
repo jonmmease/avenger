@@ -15,8 +15,6 @@ use avenger_sql_syntax::{
 use datafusion::{arrow::datatypes::DataType, common::DFSchema, logical_expr::LogicalPlan};
 use std::collections::{HashMap, HashSet};
 
-pub(super) const UNAVAILABLE: &str = "Execution of SET on a selection is not supported yet";
-
 /// Each input has its own plan so an inactive guard can skip all operands.
 /// An empty conjunction denotes a clear, distinct from an empty membership list.
 #[derive(Clone, Debug)]

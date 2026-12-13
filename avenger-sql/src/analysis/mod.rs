@@ -42,19 +42,6 @@ pub use selection::reads as selection_reads;
 mod selection_checks;
 mod selection_set;
 pub use selection_set::{ClauseCondition, ClausePlan, ClauseTest};
-#[cfg(feature = "selection-set-tests")]
-pub(crate) const WRITER_UNAVAILABLE: &str = selection_set::UNAVAILABLE;
-
-#[cfg(feature = "selection-set-tests")]
-thread_local! {
-    static TEST_WRITERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Exercise live hosts on a dedicated test thread before the public gate opens.
-#[cfg(feature = "selection-set-tests")]
-pub fn enable_live_writers_for_test() {
-    TEST_WRITERS.set(true);
-}
 mod initial;
 mod set;
 mod transforms;
@@ -227,7 +214,6 @@ pub struct Analysis {
     instance_reads: Vec<(TextRange, TextRange)>,
     /// Expanded statement positions in declaration order for each SQL-written selection.
     writer_positions: std::collections::BTreeMap<String, Vec<usize>>,
-    pub(crate) static_writers: bool,
 }
 
 /// A use of a name that the parts of a script share: the name, what the use does with it, and
@@ -1073,10 +1059,6 @@ impl Analysis {
         overrides: &Overrides,
     ) -> datafusion::common::Result<Vec<Bound>> {
         use datafusion::scalar::ScalarValue;
-        // The internal first-draw path stays opt-in until live graphs support writers.
-        if !self.static_writers && !self.writer_positions.is_empty() {
-            return datafusion::common::plan_err!("{}", selection_set::UNAVAILABLE);
-        }
         let mut values: std::collections::HashMap<String, ScalarValue> = Default::default();
         let mut variables = Vec::new();
         // The tables of the statements so far, as the plans after them read their rows.
@@ -1991,23 +1973,8 @@ pub fn analyze(
     let widget_variables = pass.check_variables();
     let event_outcomes = pass.check_event_queries(&statements, &widget_variables);
     let event_variables = pass.row_variables();
-    // Keep the syntax gated until all hosts can publish the planned clauses.
-    // Specific predicate and reader errors take precedence in check and the LSP.
-    #[cfg(feature = "selection-set-tests")]
-    let static_writers = TEST_WRITERS.get();
-    #[cfg(not(feature = "selection-set-tests"))]
-    let static_writers = false;
-    if !static_writers && pass.diagnostics.is_empty() {
-        if let Some(writer) = statements
-            .iter()
-            .find(|s| matches!(s.plan, StatementPlan::Clause(_)))
-        {
-            pass.error(writer.range, selection_set::UNAVAILABLE);
-        }
-    }
     Analysis {
         writer_positions,
-        static_writers,
         stylesheets: stylesheet_imports(root),
         statements,
         plan,

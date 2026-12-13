@@ -1,16 +1,10 @@
-//! Selection SET analysis and diagnostics. Execution is gated until binding supports writers.
+//! Selection SET analysis and diagnostics.
 mod pass;
 
 use avenger_sql::analysis::{ClauseTest, StatementPlan};
 
-// A valid predicate plans successfully but scripts must remain unavailable
-// until static and live execution agree.
 fn assert_planned(a: &avenger_sql::analysis::Analysis) {
-    assert_eq!(a.diagnostics.len(), 1, "{:?}", a.diagnostics);
-    assert_eq!(
-        a.diagnostics[0].message,
-        "Execution of SET on a selection is not supported yet"
-    );
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
     assert!(a
         .statements
         .iter()
@@ -154,14 +148,6 @@ fn a_literal_or_fix_preserves_utf8_offsets_and_reanalyzes() {
     assert_planned(&pass::analysis(&text));
 }
 
-#[tokio::test]
-async fn a_query_cannot_silently_run_without_its_writer() {
-    let a = pass::analysis("DECLARE b SELECTION; FROM t |> WHERE b; SET b = x = 2");
-    assert_planned(&a);
-    let err = a.run(&pass::session()).await.unwrap_err();
-    assert!(err.to_string().contains("Execution of SET"), "{err:?}");
-}
-
 #[test]
 fn restyles_and_filters_check_their_own_schemas() {
     for (predicate, expected) in [
@@ -204,85 +190,24 @@ fn scheduling_and_multiple_targets_are_rejected_at_the_writer() {
     assert!(a.diagnostics[0].message.contains("single target"));
 }
 
-// Exercise the actual scalar plans and matching kernels without running a script writer.
-// Restrict this cross-check to two non-null bounds, so no lowering policy lives in the test.
 #[tokio::test]
-async fn planned_endpoints_match_where_in_both_orders() {
-    use arrow::array::{AsArray, Int64Array};
-    use arrow::datatypes::Int64Type;
-    use avenger_selection::Condition;
-    let ctx = pass::session();
-    let (_, t) = pass::small();
+async fn a_later_writer_filters_like_where() {
     for p in [
         "x BETWEEN 1 AND 3",
         "1 < x AND x <= 3",
         "x >= 1 AND 3 > x",
         "x > 1 AND x < 3",
         "x BETWEEN 3 AND 1",
+        "x = CAST(NULL AS INT64)",
+        "s IN ('b', NULL)",
     ] {
-        let a = analyze(p);
-        let c = a
-            .statements
-            .iter()
-            .find_map(|s| match &s.plan {
-                StatementPlan::Clause(c) => Some(c),
-                _ => None,
-            })
-            .unwrap();
-        let ClauseTest::Lower {
-            strict: exclude_start,
-        } = c.conditions[0].test
-        else {
-            panic!()
-        };
-        let ClauseTest::Upper {
-            strict: exclude_end,
-        } = c.conditions[1].test
-        else {
-            panic!()
-        };
-        let mut ends = Vec::new();
-        for bound in &c.conditions {
-            let rows = ctx
-                .execute_logical_plan(bound.operands[0].clone())
-                .await
-                .unwrap()
-                .collect()
-                .await
-                .unwrap();
-            ends.push(rows[0].column(0).as_primitive::<Int64Type>().value(0));
-        }
-        let condition = Condition::Range {
-            column: "x".into(),
-            channel: None,
-            ends: std::sync::Arc::new(Int64Array::from(ends)),
-            exclude_start,
-            exclude_end,
-            cells: None,
-        };
-        let mask = condition.matches(&[t.column(0).clone()]).unwrap();
-        let actual: Vec<_> = t
-            .column(0)
-            .as_primitive::<Int64Type>()
-            .values()
-            .iter()
-            .copied()
-            .enumerate()
-            .filter_map(|(i, x)| mask.value(i).then_some(x))
-            .collect();
-        let expected = pass::run(&format!("FROM t |> WHERE {p} |> SELECT x |> ORDER BY x"))
+        let rows = "FROM t |> WHERE b |> SELECT x |> ORDER BY x";
+        let actual = pass::run(&format!("DECLARE b SELECTION; {rows}; SET b = {p}"))
             .await
             .unwrap();
-        let expected: Vec<_> = expected
-            .iter()
-            .flat_map(|b| {
-                b.column(0)
-                    .as_primitive::<Int64Type>()
-                    .values()
-                    .iter()
-                    .copied()
-            })
-            .collect();
+        let expected = pass::run(&rows.replace("WHERE b", &format!("WHERE {p}")))
+            .await
+            .unwrap();
         assert_eq!(actual, expected, "{p}");
     }
 }

@@ -1,4 +1,4 @@
-//! Exercise first-draw selection SET before enabling it for public callers.
+//! Compare selection writers across first draw, live graphs and decoded pages.
 use super::*;
 use crate::FileSource;
 use avenger_query_graph::chart_graph::ChartGraph;
@@ -58,8 +58,7 @@ async fn mounted(ctx: SessionContext) -> (tempfile::TempDir, LoadedProject) {
 }
 
 async fn outputs(project: &LoadedProject, text: &str) -> Result<Vec<ChartQuery>, DataFusionError> {
-    let mut chart = project.analyzed_chart(PATH, text).await?;
-    Arc::make_mut(&mut chart.script).enable_static_writers_for_test();
+    let chart = project.analyzed_chart(PATH, text).await?;
     script_errors(text, chart.script.diagnostics())?;
     let parts: Vec<_> = chart
         .script
@@ -135,7 +134,6 @@ async fn two_outputs_see_one_later_writer_and_their_own_scalar_versions() {
         FROM UNNEST([6,7,8]) AS x |> WHERE picked |> SELECT x, n AS version;
         FROM saved;
         FROM again";
-    assert!(project.run_chart(PATH, text).await.is_err());
     let queries = outputs(&project, text).await.unwrap();
     assert_eq!(queries.len(), 4);
     for (q, n) in queries[..2].iter().zip([1, 13]) {
@@ -275,6 +273,13 @@ async fn native_snapshots_preserve_changed_writers_and_global_takeover() {
             "{mode}"
         );
         assert_eq!(values(&q).await, [2]);
+
+        for graph in graphs(&project, &text).await {
+            for (state, expected) in [(&clear, &[2][..]), (&edits, &first), (&clear, &after)] {
+                let rows = graph.run(state, &Map::new(), None).await.unwrap();
+                assert_eq!(result_ids(&rows[0]), expected, "{mode}");
+            }
+        }
     }
 }
 
@@ -632,6 +637,26 @@ async fn a_computed_sample_survives_live_handoff_and_is_shared_on_later_runs() {
 }
 
 #[tokio::test]
+async fn a_volatile_operand_runs_again_on_identical_inputs() {
+    let (_root, p) = project().await;
+    let text = "DECLARE b SELECTION;
+        SET b = x > RAND();
+        FROM one_row |> SELECT 1.0 AS x |> WHERE b";
+    for graph in graphs(&p, text).await {
+        let mut samples = std::collections::HashSet::new();
+        for _ in 0..3 {
+            let run = graph
+                .run_candidate(&Map::new(), &Map::new(), None)
+                .await
+                .unwrap();
+            samples.insert(run.selections["b"][0].fingerprint());
+            assert!(graph.accept(&run));
+        }
+        assert!(samples.len() > 1);
+    }
+}
+
+#[tokio::test]
 async fn a_widget_and_two_style_readers_need_only_a_writer_in_the_page() {
     let (_root, p) = project().await;
     let text = "IMPORT MODULE avenger.controls.slider;
@@ -654,4 +679,42 @@ async fn a_widget_and_two_style_readers_need_only_a_writer_in_the_page() {
         .join("../avenger-query-graph/tests/output");
     std::fs::create_dir_all(&output).unwrap();
     std::fs::write(output.join("restyle.graph"), encoded.bytes).unwrap();
+}
+
+#[tokio::test]
+async fn crossfilter_distinguishes_clearing_from_an_empty_range() {
+    let (_root, p) = project().await;
+    // A through D in row order. Inspect the input to each histogram.
+    let text = "IMPORT MODULE avenger.controls.slider;
+        DECLARE picked SELECTION OPTIONS (resolution='intersect');
+        DECLARE step_no INT64 DEFAULT 0;
+        CREATE VIEW birds AS (
+            FROM UNNEST([1,2,3,4]) AS i
+            |> SELECT i, IF(i <= 2,4000,5000) AS grams, IF(i IN (1,3),200,215) AS mm);
+        FROM one_row |> AGGREGATE slider(&step_no, domain => [0,3]) AS control;
+        SET picked = IF(step_no IN (0,2), grams BETWEEN 3500 AND 4500 - step_no * 600, NULL) OPTIONS (id='mass');
+        SET picked = IF(step_no < 3, mm BETWEEN 190 AND 205, NULL) OPTIONS (id='fin');
+        FROM birds |> WHERE selected(picked, exclude => 'mass') |> SELECT i |> ORDER BY i;
+        FROM birds |> WHERE selected(picked, exclude => 'fin') |> SELECT i |> ORDER BY i;
+        FROM birds |> WHERE picked |> SELECT i |> ORDER BY i";
+    let all: &[i64] = &[1, 2, 3, 4];
+    for graph in graphs(&p, text).await {
+        for (step, expected) in [
+            [&[1, 3][..], &[1, 2][..], &[1][..]],
+            [&[1, 3], all, &[1, 3]],
+            [&[1, 3], &[], &[]],
+            [all, all, all],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let vars = Map::from([("step_no".into(), ScalarValue::from(step as i64))]);
+            let rows = graph.run(&Map::new(), &vars, None).await.unwrap();
+            assert_eq!(
+                rows[1..].iter().map(|b| result_ids(b)).collect::<Vec<_>>(),
+                expected,
+                "step {step}"
+            );
+        }
+    }
 }

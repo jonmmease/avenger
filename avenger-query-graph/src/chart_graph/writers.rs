@@ -1,8 +1,11 @@
 //! Selection SET producers. Their input graphs share the scalar plan machinery
 //! with schedule options, but are entered only at the writer's position.
 use super::*;
+mod operand;
 use avenger_selection::{ClauseRecipe, ClauseTerm, ClauseTest};
+use operand::Operand;
 use proto::{term_file::Test, TermFile, WriterFile};
+use std::sync::OnceLock;
 
 /// A selection writer between ordinary producers. Inputs are in recipe order,
 /// preceded by the boolean guard if present. The two prefix lengths refer to
@@ -26,6 +29,9 @@ pub struct FirstDraw {
 
 #[derive(Clone)]
 pub(super) struct Writer {
+    // Each graph prepares its own operands, on first use. A false guard can
+    // therefore skip even the preparation of an invalid cast.
+    inputs: Arc<[OnceLock<Option<Operand>>]>,
     pub recipe: ClauseRecipe,
     pub guarded: bool,
     pub first_input: usize,
@@ -34,6 +40,12 @@ pub(super) struct Writer {
 }
 
 impl Writer {
+    pub(super) fn reset_inputs(&mut self) {
+        self.inputs = (self.first_input..self.end())
+            .map(|_| OnceLock::new())
+            .collect();
+    }
+
     pub fn end(&self) -> usize {
         self.first_input
             + usize::from(self.guarded)
@@ -108,6 +120,7 @@ impl Writer {
                 owner: file.owner.clone(),
                 terms,
             },
+            inputs: Arc::default(),
             guarded: file.guarded,
             first_input: file.first_input as usize,
             values_before: file.values_before as usize,
@@ -299,6 +312,7 @@ impl ChartGraph {
         let states = states(&self.selections);
         for w in writers {
             let writer = Writer {
+                inputs: Arc::default(),
                 recipe: w.recipe,
                 guarded: w.guarded,
                 values_before: w.values_before,
@@ -336,6 +350,9 @@ impl ChartGraph {
             &self.tables,
             &self.selections,
         )?;
+        for writer in &mut self.writers {
+            writer.reset_inputs();
+        }
         if !first.outputs.is_empty() {
             if first.outputs.len() != self.writers.len() || first.tables.len() != self.tables.len()
             {
@@ -350,6 +367,25 @@ impl ChartGraph {
         !self.writers.is_empty()
     }
 
+    async fn operand(
+        &self,
+        writer: &Writer,
+        slot: usize,
+        params: &HashMap<String, ScalarAndMetadata>,
+        selections: &BTreeMap<String, SelectionState>,
+    ) -> Result<ScalarValue> {
+        let prepared = writer.inputs[slot - writer.first_input]
+            .get_or_init(|| Operand::prepare(self.values[slot].graph.as_ref()?, params));
+        if let Some(operand) = prepared {
+            if let Some(value) = operand.evaluate(params)? {
+                return Ok(value);
+            }
+        }
+        #[cfg(test)]
+        crate::brush_trace::count(|c| c.graph_inputs += 1);
+        self.computed(slot, params, selections).await
+    }
+
     pub(super) async fn evaluate_writer(
         &self,
         writer: &Writer,
@@ -358,14 +394,20 @@ impl ChartGraph {
     ) -> Result<Clause> {
         let mut index = writer.first_input;
         if writer.guarded {
-            if self.computed(index, params, selections).await? != ScalarValue::Boolean(Some(true)) {
+            if self.operand(writer, index, params, selections).await?
+                != ScalarValue::Boolean(Some(true))
+            {
                 return Ok(Clause::new(&writer.recipe.owner));
             }
             index += 1;
         }
         let mut inputs = Vec::new();
         for slot in index..writer.end() {
-            inputs.push(self.computed(slot, params, selections).await?.to_array()?);
+            inputs.push(
+                self.operand(writer, slot, params, selections)
+                    .await?
+                    .to_array()?,
+            );
         }
         writer
             .recipe

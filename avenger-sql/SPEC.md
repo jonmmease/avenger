@@ -31,7 +31,7 @@ FROM penguins
 
 - `DECLARE name [type] [DEFAULT value]` declares variables, before any other statement. `SET name = value` and `SET (a, b) = (...)` assign them, except a variable that a widget sets, which starts from its `DEFAULT` and takes no `SET`. A `DEFAULT` is computed once, when the script opens, and a `SET` is computed again when a value that it reads changes, so a `DEFAULT` that reads the events, `avenger.previous`, a variable with a `SET` on a schedule, or a table on a schedule is an error, which `DECLARE picked STRING; SET picked = (...)` avoids. A variable stands in the options of the transforms, as in `bin(x, step => width)`, also when its value is the result of a query, since the plan binds it before the query runs. A run of a query evaluates the `DECLARE` and each `SET` before the query of the variables that the query reads, and no other variable, so a `SET` after the query does not apply to it.
 - `SET name = value OPTIONS (every = 1000)` runs the `SET` on a schedule while a window of `avenger view` or a page keeps the script open: every 1000 milliseconds, first when the first period ends, or at each frame with `every = 'frame'`. What reads the variable is computed again when its value changed. The value reads what the value of any `SET` reads, and the variable itself, so `SET n = n + 1 OPTIONS (every = 1000)` counts the seconds from the `DEFAULT` of `n`, and `SET now = CURRENT_TIMESTAMP() OPTIONS (every = 'frame')` is a clock. The statement is the one `SET` of its variable and stands above every read of it. "Statements on a schedule" below describes the options `enabled` and `immediate`, a period from an expression, and a run that happens once.
-- `DECLARE name SELECTION [OPTIONS (resolution = 'global' | 'union' | 'intersect')]` declares a selection, which the select tools of charts and the widgets write and which starts empty. `'intersect'`, the default, selects a row that the clause of every writer selects, so the brushes of several charts and the widgets of a panel narrow the rows together. `'union'` selects a row that the clause of some writer selects, and `'global'` holds one clause, which a new gesture in any chart replaces. A selection's name is a `BOOL` of each row wherever the row's columns are in scope, as `WHERE brush` or `COUNTIF(brush)`, and an empty selection selects every row. `selected(brush, empty => 'none', exclude => 'scatter')` is the same test with options: `empty => 'none'` selects no row while the selection is empty, and `exclude` takes the id of a mark or of a widget, or an array of ids, whose clauses the test skips. A selection is not a value: it takes no `DEFAULT`, `SET` can't assign it, and it can't stand where a constant goes, be compared, or be computed with. A run binds the state of each selection that its query reads, natively and in a Quarto page, where a query that filters by a selection runs again in the browser, unless it calls a function that the page lacks.
+- `DECLARE name SELECTION [OPTIONS (resolution = 'global' | 'union' | 'intersect')]` declares a selection, which tools, widgets and `SET` statements can write. `'intersect'`, the default, selects a row that the clause of every writer selects, so the brushes of several charts and the widgets of a panel narrow the rows together. `'union'` selects a row that the clause of some writer selects, and `'global'` holds one clause, which the latest write replaces. A selection's name is a `BOOL` of each row wherever the row's columns are in scope, as `WHERE brush` or `COUNTIF(brush)`, and an empty selection selects every row. `selected(brush, empty => 'none', exclude => 'scatter')` is the same test with options: `empty => 'none'` selects no row while the selection is empty, and `exclude` takes the id of a mark, widget or `SET` statement, or an array of ids, whose clauses the test skips. A selection is not a value: it takes no `DEFAULT`, and it can't stand where a constant goes, be compared, or be computed with. A run binds the state of each selection that its query reads, natively and in a Quarto page, where a query that filters by a selection runs again in the browser, unless it calls a function that the page lacks.
 - Every definition in a chart script is local to that script. Give it one name without a schema prefix. Omit `TEMP` and `TEMPORARY`. Only modules declare `PUBLIC` and `PRIVATE` objects.
 - `CREATE TABLE t AS (query)` holds one result for all readers. A live chart refreshes the table when an input changes. Two readers of a random value see the same draw. `CREATE TABLE t (columns)` starts empty. A declared column list also lets the analyzer resolve a chart that its own data depends on through event fields.
 - `CREATE VIEW v AS (query)` expands the query at each read. The optimizer can push a filter into a view. A materialized table holds all its rows outside the evictable query cache and stops that pushdown. Each table or view needs a distinct name. A view takes neither a column list nor a timer.
@@ -48,6 +48,62 @@ FROM penguins
 - Query parameters are `@name`.
 - `OPTIONS (description = '...')` describes a definition, and an editor shows the description on its names: after the name of `MODULE`, a function's `RETURNS` or body, a parameter, a `DECLARE`'s type, as `DECLARE k INT64 OPTIONS (description = 'The least mass') DEFAULT 1`, and the value of `CREATE CONSTANT`. A `DECLARE` other than a selection's and a `CREATE CONSTANT` take `OPTIONS` beyond GoogleSQL. `description` is their one option, and a selection's other option is `resolution`.
 - A function's `OPTIONS (examples = [(query, result), ...])`, beyond GoogleSQL, gives examples of its calls, which `avenger docs` shows for a function of the prelude: each a query, and the rows that it returns as text, a line of the column names and a line of each row with its cells separated by ` | `.
+
+## Selection writers
+
+A script can assign a predicate to a selection. Each `SET` statement owns one clause.
+The field in the predicate names a column of the rows that read the selection.
+The other operands are scalar expressions in scope at the statement, including scalar subqueries.
+
+```sql
+DECLARE picked SELECTION;
+SET picked = grams BETWEEN 3500 AND 4500 OPTIONS (id = 'mass');
+SET picked = mm >= 190 AND mm < 206 OPTIONS (id = 'fin');
+FROM one_row |> SELECT 4000 AS grams, 200 AS mm |> WHERE picked
+```
+
+| Predicate | Effect |
+|---|---|
+| `x = v` or `v = x` | Match one value. A NULL operand matches nothing. |
+| `x IN (a, b)` or `x IN UNNEST(values_array)` | Ignore NULL elements. An empty list of candidates matches nothing. |
+| `x < v`, `x <= v`, `x > v`, `x >= v` | Compare a field and a scalar in either order. Preserve strict endpoints. |
+| `x BETWEEN lo AND hi` | Include both endpoints. A NULL or reversed bound matches nothing. |
+| `p AND q` | Require both conditions. Parentheses can group terms. The tightest bound on each side wins. |
+| `NULL` | Clear only this statement's contribution. |
+| `IF(test, predicate, NULL)` | Evaluate the predicate only when the scalar test is true. False and NULL clear this contribution. |
+
+A clause that matches no rows still participates in resolution. A clear removes the clause.
+With `intersect`, clearing `mass` leaves `fin` in effect. A separate `SET picked = NULL`
+owns a separate clause, so use a guard on the original statement to clear it.
+A reader can skip the mass constraint with `selected(picked, exclude => 'mass')`.
+If the selection has clauses and the reader skips them all, every row passes.
+`empty => 'none'` applies when the selection itself has no clauses.
+
+Use a unique, nonempty string literal without dots for `id`. IDs ignore case. An unnamed writer gets
+`set_picked` for `picked`, then `set_picked_2` and so on, skipping reserved names.
+Under `global`, a changed SQL clause can replace a native brush. An unchanged clause
+does not reclaim the selection after a gesture. When several clauses change together,
+the last writer in script order wins.
+
+A writer reads scalar and table values at its position. All output queries and mark
+restyles see the resulting selection, even in earlier cells. A variable, table or writer
+cannot depend on a selection that SQL writes in the same pass. Scalar subqueries can
+read independent native selections. To update a clause on a schedule, schedule its input.
+
+```sql
+DECLARE cutoff INT64 DEFAULT 1;
+DECLARE picked SELECTION;
+SET cutoff = MOD(cutoff, 5) + 1 OPTIONS (every = 1000);
+SET picked = score >= cutoff;
+FROM UNNEST([1, 2, 3, 4, 5]) AS score |> WHERE picked
+```
+
+Each reader needs the fields of the clauses it uses. A restyle needs those fields on
+the mark items. Operands must convert losslessly to the field type. Numeric literals
+can use any exact representation, so `3500` works for a `FLOAT64` field.
+Materialize a computed field as a named column before testing it. Use `IN` for
+alternatives on one field. Writers do not support general `OR`, negation, tuples,
+`IN` subqueries, component targets, multiple assignment or direct scheduling.
 
 ## Tables and views in modules
 
@@ -289,7 +345,7 @@ FROM penguins
 - `interactive => FALSE` lets the pointer pass through a mark to the marks under it, so a press, a click, or a hover on it hits what it covers, as the label of a button over the rectangle that takes the clicks. The mark still draws, and a mark is interactive by default.
 - `role` names the part that a mark or a composition plays, as `role => 'outliers'`. Each mark function takes it, and so do `layer`, `hconcat`, `vconcat`, their aggregates, and the facet functions. A role is not empty and holds no whitespace and no dot, and another value is an error at the call. Unlike an id, a role identifies nothing, so two marks can share one. A stylesheet selects a role as `mark[role=outliers]` or `plot[role=panels]`, and the attribute `roles` of a mark holds the roles above it and its own, so `mark[roles~=boxplot]` selects each part of a box plot. A `layer` moves the role of each chart that it overlays to the chart's marks, so the parts of a box plot keep `boxplot` among their roles inside a `layer`.
 - A channel restyles by selections without a query through a searched `CASE` or an `IF` over them, as `fill => CASE WHEN brush THEN species ELSE value('lightgray') END` or `opacity => IF(brush, value(0.9), value(0.2))`. Each condition combines selections and `selected(..., empty => 'none')` calls with `AND`, `OR`, and `NOT`, the first that selects a row gives its value, and the `ELSE` value draws the rows that none selects. The renderer tests the conditions as a reader brushes, in every chart of the script, natively and in a page. A mark that draws bins tests each bin against a range of the selection, and a bin is selected when the range covers it, so `fill => IF(picks, value('red'), value('gray'))` on a histogram draws the bars of the selected range in red. A condition that tests anything else of a row, a `selected` with `exclude`, a `CASE` without an `ELSE`, a restyle of a position, `detail`, or `order`, and another read of a selection in a channel are errors, since a restyle can't hold them: filter by the selection with `WHERE` instead.
-- The analysis checks each selection against the tools that write it, in any statement or cell of the script. A selection's fields are the columns that its tools' clauses test: the columns of a box's or a lasso's positional channels, or of the channels that `interval(channels => [...])`, `point(channels => [...])`, or `lasso(channels => [...])` names, each renamed by its channel's `selection_field`. The fields of a click without channels and of a keyed lasso are the `keys` of their mark. The column of a channel that the mark computes takes the text of its value, and a `bin` or a `timeunit` takes the text of its first argument, so a box along `x => bin(body_mass_g)` tests `body_mass_g`, the column that the bins divide, and needs no `selection_field`. When another channel of the mark draws `body_mass_g` itself, the column of the bins takes its complete text, `bin(body_mass_g)`, and the channel names its column with `selection_field`. A read over rows that lack a field is an error, and so is a restyle of a mark whose items lack one. An `exclude` id that is not the `id =>` of a mark whose tool writes the selection is an error, and a query that filters a mark's rows by the selection that the mark's own tool writes, without `exclude` of the mark, is a warning, since the mark's rows would change under the pointer.
+- The analysis checks each selection against the tools, widgets and `SET` statements that write it, in any statement or cell of the script. A selection's fields are the columns that its tools' clauses test: the columns of a box's or a lasso's positional channels, or of the channels that `interval(channels => [...])`, `point(channels => [...])`, or `lasso(channels => [...])` names, each renamed by its channel's `selection_field`. The fields of a click without channels and of a keyed lasso are the `keys` of their mark. The column of a channel that the mark computes takes the text of its value, and a `bin` or a `timeunit` takes the text of its first argument, so a box along `x => bin(body_mass_g)` tests `body_mass_g`, the column that the bins divide, and needs no `selection_field`. When another channel of the mark draws `body_mass_g` itself, the column of the bins takes its complete text, `bin(body_mass_g)`, and the channel names its column with `selection_field`. A read over rows that lack a field is an error, and so is a restyle of a mark whose items lack one. An `exclude` id that names no writer of the selection is an error, and a query that filters a mark's rows by the selection that the mark's own tool writes, without `exclude` of the mark, is a warning, since the mark's rows would change under the pointer.
 - A rule with `x` on a band scale and without `x2`, at a value of `y` without `y2`, runs across the band, as a bar does, so `layer(mark_bar(x => species, y => MAX(v)), mark_rule(x => species, y => AVG(v)))` marks the mean inside each bar. The same holds with the axes swapped, and a rule with `x` and `y` both on band scales needs `x2` or `y2`.
 - The `ORDER BY` of a mark call is the draw order of its rows, and a `WHERE` before the `AGGREGATE` selects them. The `WHERE` modifier of a mark call selects its rows alone, as `mark_symbol(x => a, y => b WHERE outlier)`, before the windows and the aggregates of its channels, so other items and other marks of the `AGGREGATE` read every row. A group whose rows the condition leaves out keeps a chart without rows. The `order` channel of a line or an area orders the rows of its path, as in `mark_line(x => x, y => y, order => step)`.
 - A channel takes aggregates, as in `mark_bar(x => species, y => COUNT(*))`: each channel without an aggregate is a key, and the call aggregates once for each group and key. A channel's column takes the text of its value, such as `COUNT(*)`, as its name and its title. Outside the body of a SQL function, a call of `AVG`, `MIN`, `MAX`, `SUM`, `COUNT`, `STDDEV`, `STDDEV_SAMP`, `STDDEV_POP`, `VARIANCE`, `VAR_SAMP`, `VAR_POP`, `PERCENTILE_CONT`, or `PERCENTILE_DISC` of a column, or of such a call, titles its channel with its wording, as "Average of body_mass_g", "Median of x" for the percentile 0.5, and "90th percentile of x" for 0.9, and wraps the title of a titled column. A call with `DISTINCT`, another clause in its arguments, or `OVER`, `COUNT(*)`, and a call of another value keep their text. An alias names a plain column, so after `AVG(x) AS m`, `y => m` is titled `m`, while the alias of a call of a titled column keeps its wrapped title. The printout of the stages writes the wordings as titles.

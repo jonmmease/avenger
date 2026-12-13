@@ -1088,6 +1088,10 @@ impl Events {
         for (owner, fronts) in fronts.iter_mut() {
             if of.holds(*owner) {
                 let tables = fronts.set_params(&params).await?;
+                #[cfg(test)]
+                if !tables.is_empty() {
+                    crate::brush_trace::count(|c| c.replay += 1);
+                }
                 self.changed(fronts, &tables);
             }
         }
@@ -2215,6 +2219,9 @@ impl ChartGraph {
         };
         // The log stays for the statements that read the events since their last tick.
         graph.writers = writers;
+        for writer in &mut graph.writers {
+            writer.reset_inputs();
+        }
         let read = !graph.new_events().is_empty();
         graph.events = events.filter(|events| read || !events.plans.is_empty());
         graph.seed()?;

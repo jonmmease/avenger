@@ -1,5 +1,7 @@
 #![doc = include_str!("../README.md")]
 
+#[cfg(test)]
+mod brush_trace;
 pub mod chart_graph;
 mod cut;
 mod dot;

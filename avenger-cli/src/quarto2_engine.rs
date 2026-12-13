@@ -682,7 +682,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_page_with_only_a_style_writer_uses_the_query_library() {
-        avenger_sql::analysis::enable_live_writers_for_test();
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("avenger.toml"), "").unwrap();
         let path = root.path().join("page.av.qmd");

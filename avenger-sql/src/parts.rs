@@ -84,17 +84,6 @@ enum Kind {
 }
 
 impl AnalyzedScript {
-    /// Exercise the static path without enabling selection SET in any host.
-    #[cfg(feature = "selection-set-tests")]
-    pub fn enable_static_writers_for_test(&mut self) {
-        let keep = |d: &Diagnostic| d.message != crate::analysis::WRITER_UNAVAILABLE;
-        self.analysis.diagnostics.retain(keep);
-        for piece in &mut self.pieces {
-            piece.errors.retain(keep);
-        }
-        self.analysis.static_writers = true;
-    }
-
     /// Analyzes the script of `parse` with the tables and the modules of `catalog`, and keeps
     /// the errors of the parse and of the analysis. The order of `DECLARE`s is a rule of a
     /// script's text that a check of the text reports, and no error of a part: the script of a
