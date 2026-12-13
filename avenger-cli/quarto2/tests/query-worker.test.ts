@@ -299,6 +299,14 @@ test("a mode change releases queued events and cancels a stale tick", async t =>
   p.listeners.pageshow({ persisted: true });
   p.wake();
   assert.equal((await p.finish()).at, 120);
+  a.view.callbacks.onFocus({ bytes: Uint8Array.of(2) });
+  await p.finish();
+  p.advance(20); // Disconnect after the deadline but before the timer fires.
+  a.disconnectedCallback();
+  const clear = await p.finish();
+  assert.equal(clear.inputs[0].bytes, undefined);
+  assert.equal(clear.at, undefined);
+  assert.equal(p.timers.size, 0);
   p.listeners.pagehide({ persisted: false });
   assert.equal(p.timers.size, 0);
   assert.deepEqual(p.errors, ["push"]);

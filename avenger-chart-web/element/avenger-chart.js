@@ -699,9 +699,10 @@ class AvengerChart extends HTMLElement {
 
   disconnectedCallback() {
     connected.delete(this);
-    if (this.group) focused(this.group, this, undefined);
     this.group?.elements.delete(this);
     if (this.group?.url && !this.group.elements.size) unschedule(this.group);
+    // Clearing focus can dispatch immediately. Stop the last view's ticks first.
+    if (this.group) focused(this.group, this, undefined);
     this.group = undefined;
     near.unobserve(this);
     far.unobserve(this);
