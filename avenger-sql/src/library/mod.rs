@@ -50,6 +50,7 @@ pub mod search;
 pub mod standard;
 mod string;
 mod string_format;
+pub(crate) mod structure;
 pub(crate) mod subquery;
 
 use std::{

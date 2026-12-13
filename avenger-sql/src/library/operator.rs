@@ -67,10 +67,21 @@ pub(super) fn operators() -> Vec<Function> {
             .form("(x: T, low: T, high: T) -> BOOL where T: ANY", |call| {
                 Ok(call.arg(0).between(call.arg(1), call.arg(2)))
             }),
-        Function::scalar("$in", "x IN (values)")
-            .form("(x: T, values: T...) -> BOOL where T: ANY", |call| {
+        Function::scalar("$in", "x IN (values)").form(
+            "(x: T, values: T...) -> BOOL where T: ANY",
+            |call| {
+                if call.var("T").contains_struct() {
+                    let list = datafusion::functions_nested::expr_fn::make_array(call.rest());
+                    return Ok(super::subquery::read_rows(
+                        list,
+                        lit_i64(0),
+                        lit_i64(i64::MAX),
+                        Some(call.arg(0)),
+                    ));
+                }
                 Ok(call.arg(0).in_list(call.rest(), false))
-            }),
+            },
+        ),
         Function::scalar("$in_array", "x IN UNNEST(array)").form(
             "(x: T, array: ARRAY<T>) -> BOOL where T: ANY",
             |call| {
@@ -95,26 +106,8 @@ pub(super) fn operators() -> Vec<Function> {
             .form("(x: BOOL) -> BOOL", |call| Ok(call.arg(0).is_true())),
         Function::scalar("$is_false", "x IS FALSE")
             .form("(x: BOOL) -> BOOL", |call| Ok(call.arg(0).is_false())),
-        Function::scalar("$is_distinct_from", "x IS DISTINCT FROM y").form(
-            "(x: T, y: T) -> BOOL where T: ANY",
-            |call| {
-                Ok(binary_expr(
-                    call.arg(0),
-                    Operator::IsDistinctFrom,
-                    call.arg(1),
-                ))
-            },
-        ),
-        Function::scalar("$is_not_distinct_from", "x IS NOT DISTINCT FROM y").form(
-            "(x: T, y: T) -> BOOL where T: ANY",
-            |call| {
-                Ok(binary_expr(
-                    call.arg(0),
-                    Operator::IsNotDistinctFrom,
-                    call.arg(1),
-                ))
-            },
-        ),
+        comparison("$is_distinct_from", Operator::IsDistinctFrom),
+        comparison("$is_not_distinct_from", Operator::IsNotDistinctFrom),
         bitwise("$bitwise_and", Operator::BitwiseAnd, "&"),
         bitwise("$bitwise_or", Operator::BitwiseOr, "|"),
         bitwise("$bitwise_xor", Operator::BitwiseXor, "^"),
@@ -325,6 +318,24 @@ fn divide() -> Function {
 
 fn comparison(name: &str, op: Operator) -> Function {
     Function::scalar(name, "x op y").form("(x: T, y: T) -> BOOL where T: ANY", move |call| {
+        if call.var("T").contains_struct() {
+            let equal = match op {
+                Operator::Eq | Operator::NotEq => {
+                    super::subquery::struct_equal(call.arg(0), call.arg(1))
+                }
+                Operator::IsDistinctFrom | Operator::IsNotDistinctFrom => {
+                    super::subquery::STRUCT_SAME.call(vec![call.arg(0), call.arg(1)])
+                }
+                _ => return Ok(binary_expr(call.arg(0), op, call.arg(1))),
+            };
+            return Ok(
+                if matches!(op, Operator::NotEq | Operator::IsDistinctFrom) {
+                    !equal
+                } else {
+                    equal
+                },
+            );
+        }
         Ok(binary_expr(call.arg(0), op, call.arg(1)))
     })
 }

@@ -41,8 +41,8 @@ use super::{
 };
 use crate::{
     library::{
-        self, context, form::supertype, operator, Arg, CallError, DatePart, DefaultWindow, ErrorAt,
-        Function, Need, Over, PlanContext, Planned, Subscript, Ty,
+        self, context, operator, structure::positional_supertype, Arg, CallError, DatePart,
+        DefaultWindow, ErrorAt, Function, Need, Over, PlanContext, Planned, Subscript, Ty,
     },
     types,
 };
@@ -362,10 +362,9 @@ impl Pass<'_> {
         }
     }
 
-    /// What resolution knows of `expr`: its type, and whether it is a literal.
-    fn observed(&self, expr: &Expr, scope: Scope) -> Option<(Ty, bool)> {
+    fn observed<'a>(&self, expr: &'a Expr, scope: Scope) -> Option<(Ty, Option<&'a Expr>)> {
         let ty = library::observed_type(expr, &self.type_of(expr, scope)?)?;
-        Some((ty, matches!(expr, Expr::Literal(..))))
+        Some((ty, Some(expr)))
     }
 
     /// `expr` cast to `ty`, when its type is another.
@@ -377,19 +376,8 @@ impl Pass<'_> {
         if library::exact(&current, ty) {
             return Some(expr);
         }
-        // A struct takes the names of the struct type field by field, as an anonymous field of
-        // `STRUCT(2, 'q')` takes the name of its place.
-        if let (DataType::Struct(fields), Ty::Struct(want)) = (&current, ty) {
-            if fields.len() == want.len() {
-                let args = (fields.iter().zip(want))
-                    .flat_map(|(field, (name, ty))| {
-                        let value = core::get_field(expr.clone(), field.name().as_str());
-                        let value = cast(value, ty.arrow());
-                        [self.string_literal(name), value]
-                    })
-                    .collect();
-                return Some(core::named_struct(args));
-            }
+        if ty.contains_struct() && current != DataType::Null {
+            return Some(library::structure::positional(expr, ty.arrow()));
         }
         Some(cast(expr, ty.arrow()))
     }
@@ -420,10 +408,10 @@ impl Pass<'_> {
         what: &str,
         scope: Scope,
     ) -> Option<(Vec<Expr>, Ty)> {
-        let observed: Vec<(Ty, bool)> = (values.iter())
+        let observed: Vec<_> = (values.iter())
             .map(|value| self.observed(value, scope))
             .collect::<Option<_>>()?;
-        let Some(ty) = supertype(&observed) else {
+        let Some(ty) = positional_supertype(&observed) else {
             let types: Vec<String> = observed.iter().map(|(ty, _)| ty.to_string()).collect();
             self.error(
                 range,
@@ -446,7 +434,12 @@ impl Pass<'_> {
     pub(crate) fn condition(&mut self, expr: &ast::Expr, scope: Scope, what: &str) -> Option<Expr> {
         let at = expr.syntax().text_range();
         let planned = self.expr(expr, scope)?;
-        self.boolean(planned, at, what, scope)
+        let predicate = self.boolean(planned, at, what, scope)?;
+        // Filters without a join can use SQL equality directly.
+        if what == "JOIN ON clause" || predicate.contains_outer() {
+            return Some(struct_join_keys(predicate, scope.schema?));
+        }
+        Some(predicate)
     }
 
     /// `expr` as a `BOOL`, for a place that takes one, such as `WHERE`, or `None` with an error at
@@ -692,6 +685,41 @@ impl Pass<'_> {
         }
     }
 
+    /// Compare a probe with each candidate (the element type for UNNEST).
+    /// Other operators keep their normal signature and coercion rules.
+    fn struct_comparison_type(
+        &self,
+        name: &str,
+        operands: &[(Expr, TextRange)],
+        scope: Scope,
+    ) -> Option<Ty> {
+        if !matches!(
+            name,
+            "$equal"
+                | "$not_equal"
+                | "$is_distinct_from"
+                | "$is_not_distinct_from"
+                | "$in"
+                | "$in_array"
+        ) {
+            return None;
+        }
+        let mut values = operands
+            .iter()
+            .map(|(e, _)| self.observed(e, scope))
+            .collect::<Option<Vec<_>>>()?;
+        if name == "$in_array" {
+            let Ty::Array(element) = &values.get(1)?.0 else {
+                return None;
+            };
+            values[1] = ((**element).clone(), None);
+        }
+        if !values.iter().any(|(ty, _)| ty.contains_struct()) {
+            return None;
+        }
+        positional_supertype(&values)
+    }
+
     /// The plan of the operator `name` of `operands`, each with its range, at `range`, through
     /// the operator's forms.
     pub(crate) fn operator(
@@ -712,6 +740,25 @@ impl Pass<'_> {
         let types: Vec<String> = (operands.iter())
             .map(|(expr, _)| self.type_name(expr, scope))
             .collect();
+        // Align field names and types before ordinary overload resolution.
+        // Keep the original types in diagnostics.
+        let operands = if let Some(ty) = self.struct_comparison_type(name, &operands, scope) {
+            let array = Ty::Array(Box::new(ty.clone()));
+            operands
+                .into_iter()
+                .enumerate()
+                .map(|(i, (expr, at))| {
+                    let target = if name == "$in_array" && i == 1 {
+                        &array
+                    } else {
+                        &ty
+                    };
+                    Some((self.coerce_to(expr, target, scope)?, at))
+                })
+                .collect::<Option<_>>()?
+        } else {
+            operands
+        };
         self.resolve(function, operands, range, scope, |error| {
             match error.no_form {
                 true => format!(
@@ -1729,7 +1776,17 @@ impl Pass<'_> {
     fn binary(&mut self, bin: &ast::BinExpr, scope: Scope) -> Option<Expr> {
         let range = bin.syntax().text_range();
         let op = bin.operator()?;
-        let operands = self.operands([bin.lhs(), bin.rhs()], scope)?;
+        let mut operands = self.operands([bin.lhs(), bin.rhs()], scope)?;
+        // Prefer the inner column's names so it remains a bare join key.
+        if op == BinaryOp::Eq
+            && operands[0].0.contains_outer()
+            && matches!(
+                self.type_of(&operands[1].0, scope),
+                Some(DataType::Struct(_))
+            )
+        {
+            operands.swap(0, 1);
+        }
         let logical = matches!(op, BinaryOp::Or | BinaryOp::And);
         if !logical
             && operands
@@ -1884,7 +1941,8 @@ impl Pass<'_> {
                 let (Some(column_ty), Some(value_ty)) = (column_ty, value_ty) else {
                     return None;
                 };
-                let Some(ty) = supertype(&[value_ty.clone(), (column_ty.clone(), false)]) else {
+                let Some(ty) = positional_supertype(&[value_ty.clone(), (column_ty.clone(), None)])
+                else {
                     self.error(
                         value_range,
                         format!(
@@ -1894,7 +1952,6 @@ impl Pass<'_> {
                     );
                     return None;
                 };
-                let value = self.coerce_to(value, &ty, scope)?;
                 if matches!(
                     scope.clause,
                     "pipe SELECT"
@@ -1911,41 +1968,50 @@ impl Pass<'_> {
                 }
                 let plan = rows.plan.as_ref()?;
                 self.check_limit(plan, range)?;
-                // A plain WHERE IN is a semi join. Within another expression
-                // (including NOT (x IN ...)) unknown must survive negation.
+                // A positive conjunct of WHERE can use a semi join. Under
+                // NOT or OR the three-valued result must survive.
                 let direct = in_expr
                     .syntax()
-                    .parent()
+                    .ancestors()
+                    .skip(1)
+                    .find(|node| {
+                        ast::ParenExpr::cast(node.clone()).is_none()
+                            && ast::BinExpr::cast(node.clone()).and_then(|b| b.operator())
+                                != Some(BinaryOp::And)
+                    })
                     .and_then(ast::PipeWhere::cast)
                     .is_some();
-                if (!direct
+                let grouped = (!direct
                     || in_expr.not_kw().is_some()
                     || matches!(plan, LogicalPlan::Limit(_))
                     || scalar_aggregate(plan).is_some())
                     && !plan.all_out_ref_exprs().is_empty()
-                    && scope.clause != "Pipe IF condition expression"
-                {
-                    self.check_correlation(rows.plan.as_ref()?, scope, range)?;
+                    && scope.clause != "Pipe IF condition expression";
+                let semi_join = direct && in_expr.not_kw().is_none() && native_key(&ty);
+                let collect = grouped || (ty.contains_struct() && !semi_join);
+                let value = if collect || ty.contains_struct() {
+                    self.conform_to(value, &ty, &ty.arrow(), scope)?
+                } else {
+                    self.coerce_to(value, &ty, scope)?
+                };
+                if collect {
+                    self.check_correlation(plan, scope, range)?;
                     let column = Expr::Column(rows.columns[0].column.clone());
-                    // Compare matching Arrow layouts, including the fields
-                    // of a struct and the elements of a list.
                     let common = ty.arrow();
-                    let column = if rows.ty(&rows.columns[0])? == common {
+                    let current = rows.ty(&rows.columns[0])?;
+                    let column = if current == common {
                         column
+                    } else if ty.contains_struct() {
+                        library::structure::positional(column, common.clone())
                     } else {
                         cast(column, common.clone())
-                    };
-                    let value = if self.type_of(&value, scope)? == common {
-                        value
-                    } else {
-                        cast(value, common)
                     };
                     let found = self.matching_rows(rows, column, Some(value), range)?;
                     return self.negated(found, in_expr.not_kw().is_some(), range, scope);
                 }
                 let mut subquery = self.subquery_of(rows, range, SubqueryKind::Membership)?;
-                if column_ty != ty {
-                    subquery = cast_subquery(subquery, ty.arrow())?;
+                if ty.contains_struct() || column_ty != ty {
+                    subquery = cast_subquery(subquery, &ty)?;
                 }
                 return Some(Expr::InSubquery(InSubquery::new(
                     Box::new(value),
@@ -2045,12 +2111,18 @@ impl Pass<'_> {
         };
         let conditions: Vec<Expr> = match operand {
             Some((operand, _)) => {
-                let mut values = vec![operand.clone()];
+                let mut values = vec![operand];
                 values.extend(conditions.iter().map(|(condition, _)| condition.clone()));
-                let (mut values, _) = self.common(values, range, "The values of CASE", scope)?;
+                let (mut values, ty) = self.common(values, range, "The values of CASE", scope)?;
                 let operand = values.remove(0);
                 (values.into_iter())
-                    .map(|value| operand.clone().eq(value))
+                    .map(|value| {
+                        if ty.contains_struct() {
+                            library::subquery::struct_equal(operand.clone(), value)
+                        } else {
+                            operand.clone().eq(value)
+                        }
+                    })
                     .collect()
             }
             None => (conditions.into_iter())
@@ -4394,13 +4466,79 @@ fn limited(name: &str, aggregate: AggregateFunction, n: Expr) -> Expr {
     array_to_string(array_slice(values, one, n, None), delimiter)
 }
 
+/// Arrow keys distinguish signed zeros and compare interval components.
+/// These need the SQL comparator, even inside a nested struct.
+fn native_key(ty: &Ty) -> bool {
+    match ty {
+        Ty::Float64 | Ty::Interval => false,
+        Ty::Array(element) => native_key(element),
+        Ty::Struct(fields) => fields.iter().all(|(_, field)| native_key(field)),
+        _ => true,
+    }
+}
+
+/// In a positive filter, expose an equality key to join planning. A
+/// struct with a null field can never compare true, even to itself. Check
+/// that on the local column alone so decorrelation can push the filter
+/// below the join. Under NOT or OR we need the full three-valued result.
+fn struct_join_keys(predicate: Expr, schema: &DFSchema) -> Expr {
+    use datafusion::logical_expr::Operator;
+    match predicate {
+        Expr::BinaryExpr(b) if b.op == Operator::And => {
+            struct_join_keys(*b.left, schema).and(struct_join_keys(*b.right, schema))
+        }
+        Expr::ScalarFunction(f) if f.name() == "$struct_equal" => {
+            let [left, right] = f.args.as_slice() else {
+                return Expr::ScalarFunction(f);
+            };
+            let column = match (left, right) {
+                (c @ Expr::Column(_), _) | (_, c @ Expr::Column(_)) => c,
+                _ => return Expr::ScalarFunction(f),
+            };
+            let ty = column
+                .get_type(schema)
+                .ok()
+                .and_then(|ty| Ty::of_arrow(&ty));
+            if !ty.as_ref().is_some_and(native_key) {
+                return Expr::ScalarFunction(f);
+            }
+            left.clone()
+                .eq(right.clone())
+                .and(library::subquery::struct_equal(
+                    column.clone(),
+                    column.clone(),
+                ))
+        }
+        other => other,
+    }
+}
+
 /// `subquery` with its one column cast to `ty`.
-fn cast_subquery(subquery: Subquery, ty: DataType) -> Option<Subquery> {
+fn cast_subquery(subquery: Subquery, ty: &Ty) -> Option<Subquery> {
     let plan = subquery.subquery.as_ref().clone();
     let column = plan.schema().columns().into_iter().next()?;
     let name = column.name.clone();
-    let plan = LogicalPlanBuilder::from(plan)
-        .project(vec![cast(Expr::Column(column), ty).alias(name)])
+    let mut builder = LogicalPlanBuilder::from(plan);
+    let column = Expr::Column(column);
+    if ty.contains_struct() {
+        // A semi join must discard candidates that cannot compare true.
+        builder = builder
+            .filter(library::subquery::struct_equal(
+                column.clone(),
+                column.clone(),
+            ))
+            .ok()?;
+    }
+    let target = ty.arrow();
+    let value = if column.get_type(builder.schema()).ok()? == target {
+        column
+    } else if ty.contains_struct() {
+        library::structure::positional(column, target)
+    } else {
+        cast(column, target)
+    };
+    let plan = builder
+        .project(vec![value.alias(name)])
         .and_then(|b| b.build())
         .ok()?;
     Some(build::subquery(plan))

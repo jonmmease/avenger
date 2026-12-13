@@ -484,9 +484,10 @@ async fn replacing_two_fields_evaluates_a_volatile_input_once() {
 }
 
 #[tokio::test]
-async fn in_unnest_keeps_unknown_results_in_a_baked_plan() {
+async fn baked_membership_and_struct_equality_keep_sql_results() {
     let text = "FROM UNNEST([1, 2]) AS x |> ORDER BY x
-        |> SELECT x NOT IN UNNEST([1, NULL]) AS excluded";
+        |> SELECT x NOT IN UNNEST([1, NULL]) AS excluded,
+            STRUCT(1 AS a, 2 AS b) = STRUCT(x AS b, 2 AS a) AS same";
     let session = pass::session();
     let query = pass::analysis(text)
         .planned_query(&Default::default(), &session, &Overrides::new())
@@ -509,4 +510,9 @@ async fn in_unnest_keeps_unknown_results_in_a_baked_plan() {
         .flat_map(|b| b.column(0).as_boolean().iter())
         .collect();
     assert_eq!(values, [Some(false), None]);
+    let same: Vec<_> = batches
+        .iter()
+        .flat_map(|b| b.column(1).as_boolean().iter())
+        .collect();
+    assert_eq!(same, [Some(true), Some(false)]);
 }
