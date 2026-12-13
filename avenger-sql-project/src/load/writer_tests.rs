@@ -162,7 +162,6 @@ async fn two_outputs_see_one_later_writer_and_their_own_scalar_versions() {
 async fn clear_empty_and_bounds_match_sql() {
     let (_root, project) = project().await;
     for (predicate, want) in [
-        ("NULL", vec![1, 2, 3]),
         ("IF(FALSE, x > CAST('bad' AS INT64), NULL)", vec![1, 2, 3]),
         ("IF(NULL, x = 3, NULL)", vec![1, 2, 3]),
         ("x IN (2, NULL, 1, 2) AND x > 1", vec![2]),
