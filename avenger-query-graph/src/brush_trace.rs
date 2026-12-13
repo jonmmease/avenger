@@ -264,7 +264,7 @@ async fn range_tool_trace() {
             let run = g.run_candidate(&empty, &vars, None).await.unwrap();
             assert!(g.accept(&run));
             let elapsed = now.elapsed();
-            let Condition::Range { ends, .. } = &run.selections["picked"][0].conditions[0] else {
+            let Condition::Range { ends, .. } = &run.selections()["picked"][0].conditions[0] else {
                 panic!()
             };
             assert_eq!(

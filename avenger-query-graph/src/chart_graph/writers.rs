@@ -500,11 +500,21 @@ impl History {
 /// A host that runs asynchronously can discard this result without publishing it.
 pub struct ChartRun {
     pub batches: Vec<Vec<RecordBatch>>,
-    /// Complete effective clauses by SQL-written selection, including clears.
-    pub selections: Clauses,
     generation: u64,
     graph: std::sync::Weak<Mutex<Held>>,
     history: History,
+}
+
+impl ChartRun {
+    /// The same effective clauses that acceptance commits, including clears.
+    pub fn selections(&self) -> &Clauses {
+        &self.history.effective
+    }
+
+    /// Take the chart rows and their corresponding selection updates together.
+    pub fn into_parts(self) -> (Vec<Vec<RecordBatch>>, Clauses) {
+        (self.batches, self.history.effective)
+    }
 }
 
 impl ChartGraph {
@@ -593,7 +603,7 @@ impl ChartGraph {
         if !self.commit(&mut held, run) {
             return false;
         }
-        for (name, effective) in &run.selections {
+        for (name, effective) in run.selections() {
             let active: Vec<_> = effective
                 .iter()
                 .filter(|c| !self.sql_owner(name, c))
@@ -789,7 +799,6 @@ impl ChartGraph {
         }
         Ok(ChartRun {
             batches,
-            selections: history.effective.clone(),
             history,
             generation,
             graph: Arc::downgrade(&self.held),

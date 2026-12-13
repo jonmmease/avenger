@@ -560,7 +560,7 @@ async fn writer_only_widget_inputs_follow_the_host() {
             })
             .collect();
         assert_eq!(ids, (n..=3).collect::<Vec<_>>());
-        assert_eq!(pass.selections["b"][0].owner, "cutoff");
+        assert_eq!(pass.selections()["b"][0].owner, "cutoff");
         assert!(graph.accept(&pass));
     }
 }

@@ -228,8 +228,9 @@ impl Interaction {
                 }
             }
             if graph.accept_into(&run, &mut self.selections) {
-                self.delivered = run.selections;
-                return Ok(run.batches);
+                let (batches, selections) = run.into_parts();
+                self.delivered = selections;
+                return Ok(batches);
             }
         }
     }

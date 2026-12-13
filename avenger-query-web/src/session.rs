@@ -288,7 +288,7 @@ impl RunInputs {
                 .map_err(|e| e.to_string())?;
             let change = ChartChange {
                 selections: run
-                    .selections
+                    .selections()
                     .iter()
                     .map(|(name, clauses)| (name.clone(), clauses.clone()))
                     .collect(),

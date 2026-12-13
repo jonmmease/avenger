@@ -148,7 +148,7 @@ async fn two_outputs_see_one_later_writer_and_their_own_scalar_versions() {
     let run = live.run_candidate(&empty, &Map::new(), None).await.unwrap();
     assert_eq!(run.batches[2], rows(&queries[2]).await);
     assert_eq!(run.batches[2], run.batches[3]);
-    assert_eq!(run.selections["picked"][0].owner, "mass");
+    assert_eq!(run.selections()["picked"][0].owner, "mass");
     assert!(live.accept(&run));
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     let (baked, decoded) = round_trip(&live).await;
@@ -455,7 +455,7 @@ async fn writer_graphs_keep_operands_lazy_and_merge_consecutive_contributions() 
             .unwrap();
         assert_eq!(result_ids(&rows.batches[0]), [2]);
         assert_eq!(
-            rows.selections["b"]
+            rows.selections()["b"]
                 .iter()
                 .map(|c| c.owner.as_str())
                 .collect::<Vec<_>>(),
@@ -546,7 +546,7 @@ async fn a_tick_can_change_only_the_clauses_of_a_constant_chart() {
         let current = graph.run_candidate(&c, &v, None).await.unwrap();
         assert_eq!(first.batches, current.batches);
         let avenger_selection::Condition::Range { ends, .. } =
-            &current.selections["b"][0].conditions[0]
+            &current.selections()["b"][0].conditions[0]
         else {
             panic!()
         };
@@ -559,7 +559,7 @@ async fn a_tick_can_change_only_the_clauses_of_a_constant_chart() {
         assert!(a.unwrap() && b.unwrap());
         let next = graph.run_candidate(&c, &v, Some(&focus)).await.unwrap();
         let avenger_selection::Condition::Range { ends, .. } =
-            &next.selections["b"][0].conditions[0]
+            &next.selections()["b"][0].conditions[0]
         else {
             panic!()
         };
@@ -675,7 +675,7 @@ async fn a_computed_sample_survives_live_handoff_and_is_shared_on_later_runs() {
         let vars = Map::from([("delta".to_owned(), ScalarValue::from(2_i64))]);
         let pass = g.run_candidate(&Map::new(), &vars, None).await.unwrap();
         let avenger_selection::Condition::Set { values, .. } =
-            &pass.selections["b"][0].conditions[0]
+            &pass.selections()["b"][0].conditions[0]
         else {
             panic!()
         };
@@ -696,7 +696,7 @@ async fn a_volatile_operand_runs_again_on_identical_inputs() {
                 .run_candidate(&Map::new(), &Map::new(), None)
                 .await
                 .unwrap();
-            samples.insert(run.selections["b"][0].fingerprint());
+            samples.insert(run.selections()["b"][0].fingerprint());
             assert!(graph.accept(&run));
         }
         assert!(samples.len() > 1);
