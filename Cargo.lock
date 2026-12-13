@@ -1536,6 +1536,7 @@ dependencies = [
  "avenger-sql",
  "avenger-sql-language",
  "avenger-sql-project",
+ "avenger-sql-syntax",
  "datafusion",
  "futures",
  "js-sys",
