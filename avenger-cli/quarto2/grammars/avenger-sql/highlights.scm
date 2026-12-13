@@ -308,6 +308,10 @@
   (path
     (name_ref) @function))
 
+(create_component_stmt
+  (path
+    (name_ref) @function))
+
 (import_stmt
   (path
     (name_ref) @namespace))
@@ -429,6 +433,7 @@
   "AS"
   "ASC"
   "AT"
+  "BEGIN"
   "BETWEEN"
   "BIGDECIMAL"
   "BIGNUMERIC"
@@ -438,6 +443,7 @@
   "CAST"
   "COLUMN"
   "COLUMNS"
+  "COMPONENT"
   "CONSTANT"
   "CORRESPONDING"
   "CREATE"
@@ -481,6 +487,7 @@
   "IN"
   "INCLUDE"
   "INNER"
+  "INOUT"
   "INTERSECT"
   "INTERVAL"
   "INTO"
@@ -510,6 +517,7 @@
   "OPTIONS"
   "OR"
   "ORDER"
+  "OUT"
   "OUTER"
   "OVER"
   "OVERWRITE"
