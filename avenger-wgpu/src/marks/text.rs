@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
@@ -48,18 +49,42 @@ impl Placement {
 /// Defer the first page's pixels until we know whether the GPU already has them.
 /// After a spill, copy eagerly so we don't keep every page's source images alive.
 #[derive(Clone)]
-enum Page {
+enum Pages {
     Pending(Vec<(Placement, Arc<RgbaImage>)>),
-    Pixels(RgbaImage),
+    Pixels(Vec<DynamicImage>),
 }
 
-impl Page {
-    fn pixels(copies: &[(Placement, Arc<RgbaImage>)], extent: Extent3d) -> RgbaImage {
-        let mut page = RgbaImage::new(extent.width, extent.height);
-        for (placement, image) in copies {
-            placement.copy(image, &mut page);
+impl Pages {
+    fn index(&self) -> usize {
+        match self {
+            Self::Pending(_) => 0,
+            Self::Pixels(pages) => pages.len() - 1,
         }
-        page
+    }
+
+    fn images(&self, extent: Extent3d) -> Cow<'_, [DynamicImage]> {
+        match self {
+            Self::Pending(copies) => {
+                let mut page = RgbaImage::new(extent.width, extent.height);
+                for (placement, image) in copies {
+                    placement.copy(image, &mut page);
+                }
+                Cow::Owned(vec![DynamicImage::ImageRgba8(page)])
+            }
+            Self::Pixels(pages) => Cow::Borrowed(pages),
+        }
+    }
+
+    fn spill(&mut self, extent: Extent3d) {
+        let next = DynamicImage::new_rgba8(extent.width, extent.height);
+        match self {
+            Self::Pending(_) => {
+                let mut pages = self.images(extent).into_owned();
+                pages.push(next);
+                *self = Self::Pixels(pages);
+            }
+            Self::Pixels(pages) => pages.push(next),
+        }
     }
 }
 
@@ -72,7 +97,7 @@ pub(crate) struct UploadedTextPage {
 
 impl UploadedTextPage {
     pub(crate) fn matches(&self, builder: &TextAtlasBuilder) -> bool {
-        let Page::Pending(copies) = &builder.next_atlas else {
+        let Pages::Pending(copies) = &builder.pages else {
             return false;
         };
         self.extent == builder.upload_extent()
@@ -93,12 +118,10 @@ impl UploadedTextPage {
 #[derive(Clone)]
 pub struct TextAtlasBuilder {
     extent: Extent3d,
-    next_atlas: Page,
+    pages: Pages,
     /// The tiles of the rasters on the current atlas page.
     next_cache: HashMap<TextRasterKey, Vec<PlacedTile>>,
-    atlases: Vec<DynamicImage>,
-    initialized: bool,
-    allocator: etagere::AtlasAllocator,
+    allocator: Option<etagere::AtlasAllocator>,
 }
 
 impl Default for TextAtlasBuilder {
@@ -110,16 +133,10 @@ impl Default for TextAtlasBuilder {
 impl TextAtlasBuilder {
     pub fn new() -> Self {
         Self {
-            extent: Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            next_atlas: Page::Pending(Vec::new()),
+            extent: Extent3d::default(),
+            pages: Pages::Pending(Vec::new()),
             next_cache: Default::default(),
-            atlases: vec![],
-            initialized: false,
-            allocator: etagere::AtlasAllocator::new(etagere::Size::new(1, 1)),
+            allocator: None,
         }
     }
 
@@ -134,18 +151,15 @@ impl TextAtlasBuilder {
         dimensions: CanvasDimensions,
         text_engine: &LabelEngine,
     ) -> Result<Vec<TextAtlasRegistration>, AvengerWgpuError> {
-        if !self.initialized {
+        // Public build() uses the full extent after any registration. Only a
+        // raster with pixels needs the allocator or a full-size GPU texture.
+        if self.extent == Extent3d::default() {
             let limits = wgpu::Limits::downlevel_webgl2_defaults();
             self.extent = Extent3d {
                 width: limits.max_texture_dimension_1d.min(DEFAULT_TEXT_ATLAS_EDGE),
                 height: limits.max_texture_dimension_2d.min(DEFAULT_TEXT_ATLAS_EDGE),
                 depth_or_array_layers: 1,
             };
-            self.allocator = etagere::AtlasAllocator::new(etagere::Size::new(
-                self.extent.width as i32,
-                self.extent.height as i32,
-            ));
-            self.initialized = true;
         }
 
         let raster = text_engine.raster(&text.label, dimensions.scale)?;
@@ -182,6 +196,10 @@ impl TextAtlasBuilder {
                 quad.push(&mut verts, &mut indices, tile);
             }
         } else if let Some(image) = &raster.image {
+            let size = etagere::Size::new(self.extent.width as i32, self.extent.height as i32);
+            let allocator = self
+                .allocator
+                .get_or_insert_with(|| etagere::AtlasAllocator::new(size));
             // A raster wider or taller than an atlas page, less its one pixel border on each
             // side, splits into tiles, each with its own allocation and quad.
             let max_tile_width = self.extent.width.saturating_sub(2).max(1);
@@ -196,31 +214,22 @@ impl TextAtlasBuilder {
                     let tile_width = max_tile_width.min(image.width() - tile_x);
                     let alloc_size =
                         etagere::Size::new((tile_width + 2) as i32, (tile_height + 2) as i32);
-                    let allocation = match self.allocator.allocate(alloc_size) {
+                    let allocation = match allocator.allocate(alloc_size) {
                         Some(allocation) => allocation,
                         None => {
                             // The page is full: commit its quads and start a new page.
                             registrations.push(TextAtlasRegistration {
-                                atlas_index: self.atlases.len(),
+                                atlas_index: self.pages.index(),
                                 verts: std::mem::take(&mut verts),
                                 indices: std::mem::take(&mut indices),
                             });
-                            let next =
-                                Page::Pixels(RgbaImage::new(self.extent.width, self.extent.height));
-                            let full = match std::mem::replace(&mut self.next_atlas, next) {
-                                Page::Pending(copies) => Page::pixels(&copies, self.extent),
-                                Page::Pixels(page) => page,
-                            };
-                            self.atlases.push(DynamicImage::ImageRgba8(full));
+                            self.pages.spill(self.extent);
                             self.next_cache.clear();
-                            self.allocator = etagere::AtlasAllocator::new(etagere::Size::new(
-                                self.extent.width as i32,
-                                self.extent.height as i32,
-                            ));
+                            *allocator = etagere::AtlasAllocator::new(size);
                             // Tiles already placed stay on the previous page, so the raster
                             // can't be cached against the new one.
                             spans_pages = !tiles.is_empty();
-                            self.allocator.allocate(alloc_size).ok_or_else(|| {
+                            allocator.allocate(alloc_size).ok_or_else(|| {
                                 AvengerWgpuError::ImageAllocationError(
                                     "Failed to allocate space for text raster entry".to_string(),
                                 )
@@ -236,9 +245,15 @@ impl TextAtlasBuilder {
                         source: [tile_x, tile_y, tile_width, tile_height],
                         destination: [atlas_x0, atlas_y0],
                     };
-                    match &mut self.next_atlas {
-                        Page::Pending(copies) => copies.push((placement, image.clone())),
-                        Page::Pixels(page) => placement.copy(image, page),
+                    match &mut self.pages {
+                        Pages::Pending(copies) => copies.push((placement, image.clone())),
+                        Pages::Pixels(pages) => {
+                            let page = pages
+                                .last_mut()
+                                .and_then(DynamicImage::as_mut_rgba8)
+                                .expect("a spilled text atlas has a current RGBA page");
+                            placement.copy(image, page);
+                        }
                     }
                     let (width, height) = (self.extent.width as f32, self.extent.height as f32);
                     let tile = PlacedTile {
@@ -266,7 +281,7 @@ impl TextAtlasBuilder {
             }
         }
         registrations.push(TextAtlasRegistration {
-            atlas_index: self.atlases.len(),
+            atlas_index: self.pages.index(),
             verts,
             indices,
         });
@@ -274,16 +289,11 @@ impl TextAtlasBuilder {
     }
 
     pub fn build(&self) -> (Extent3d, Vec<DynamicImage>) {
-        let mut images = self.atlases.clone();
-        images.push(DynamicImage::ImageRgba8(match &self.next_atlas {
-            Page::Pending(copies) => Page::pixels(copies, self.extent),
-            Page::Pixels(page) => page.clone(),
-        }));
-        (self.extent, images)
+        (self.extent, self.pages.images(self.extent).into_owned())
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        matches!(&self.next_atlas, Page::Pending(copies) if copies.is_empty())
+        matches!(&self.pages, Pages::Pending(copies) if copies.is_empty())
     }
 
     // Even a draw without text binds texture zero. Empty labels need only the placeholder.
@@ -297,24 +307,19 @@ impl TextAtlasBuilder {
 
     pub(crate) fn build_for_upload(
         &self,
-    ) -> (Extent3d, Vec<DynamicImage>, Option<UploadedTextPage>) {
+    ) -> (Extent3d, Cow<'_, [DynamicImage]>, Option<UploadedTextPage>) {
         let extent = self.upload_extent();
-        let images = if self.is_empty() {
-            vec![DynamicImage::new_rgba8(1, 1)]
-        } else {
-            self.build().1
-        };
-        let page = match &self.next_atlas {
-            Page::Pending(copies) => Some(UploadedTextPage {
+        let page = match &self.pages {
+            Pages::Pending(copies) => Some(UploadedTextPage {
                 extent,
                 copies: copies
                     .iter()
                     .map(|(place, image)| (*place, Arc::downgrade(image)))
                     .collect(),
             }),
-            Page::Pixels(_) => None,
+            Pages::Pixels(_) => None,
         };
-        (extent, images, page)
+        (extent, self.pages.images(extent), page)
     }
 }
 
@@ -410,13 +415,11 @@ mod tests {
             scale: 1.0,
         };
         let mut builder = TextAtlasBuilder {
-            initialized: true,
             extent: Extent3d {
                 width: 64,
                 height: 64,
                 depth_or_array_layers: 1,
             },
-            allocator: etagere::AtlasAllocator::new(etagere::Size::new(64, 64)),
             ..Default::default()
         };
         let instance = |text| TextInstance {
@@ -428,6 +431,12 @@ mod tests {
             use_nearest_filter: true,
         };
         builder
+            .register_text(instance(""), dimensions, &engine)
+            .unwrap();
+        assert!(builder.allocator.is_none());
+        assert_eq!(builder.build_for_upload().0, Extent3d::default());
+
+        builder
             .register_text(instance("A"), dimensions, &engine)
             .unwrap();
         let (_, first) = builder.build();
@@ -437,6 +446,7 @@ mod tests {
         let registrations = builder.register_text(label, dimensions, &engine).unwrap();
         let (_, pages, spilled) = builder.build_for_upload();
         assert!(pages.len() > 1 && spilled.is_none());
+        assert!(matches!(pages, Cow::Borrowed(_)));
         assert!(first[0]
             .pixels()
             .filter(|(_, _, p)| p[3] != 0)
