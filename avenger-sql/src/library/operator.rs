@@ -12,13 +12,10 @@
 //! - A `NUMERIC` product or quotient is computed as a `BIGNUMERIC` of 9 decimal places, and a
 //!   `BIGNUMERIC` one with fewer decimal places than 38, so its last digits can differ.
 //! - `BYTES LIKE BYTES` matches the bytes as UTF-8 text, and fails for bytes that aren't UTF-8.
-//! - `x IN UNNEST(array)` is `NULL` for an array that holds `NULL` and not `x` only when `x` is
-//!   `NULL`.
 //! - The bitwise operators of `BYTES`, and `INTERVAL * FLOAT64`, are errors.
 
 use datafusion::{
     arrow::datatypes::{DataType, IntervalUnit},
-    functions_nested::expr_fn as nested,
     logical_expr::{binary_expr, when, Expr, Operator},
 };
 
@@ -77,11 +74,19 @@ pub(super) fn operators() -> Vec<Function> {
         Function::scalar("$in_array", "x IN UNNEST(array)").form(
             "(x: T, array: ARRAY<T>) -> BOOL where T: ANY",
             |call| {
-                let (x, array) = (call.arg(0), call.arg(1));
-                Ok(
-                    when(x.clone().is_null().or(array.clone().is_null()), null())
-                        .otherwise(nested::array_has(array, x))?,
-                )
+                // A host column and an array literal can use different Arrow
+                // layouts for the same SQL type. Compare like with like.
+                let ty = call.var("T");
+                let x = cast(call.arg(0), ty.arrow());
+                let array = cast(call.arg(1), Ty::Array(Box::new(ty.clone())).arrow());
+                // UNNEST presents the whole list as rows, including null
+                // candidates. A null list presents no rows.
+                Ok(super::subquery::read_rows(
+                    array,
+                    lit_i64(0),
+                    lit_i64(i64::MAX),
+                    Some(x),
+                ))
             },
         ),
         Function::scalar("$is_null", "x IS NULL")

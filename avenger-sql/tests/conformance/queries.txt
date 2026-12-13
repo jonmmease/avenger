@@ -111,6 +111,18 @@ FROM events |> SELECT id, FORMAT_TIMESTAMP('%Y-%m-%d %H:%M', ts, 'UTC') AS text,
 FROM UNNEST(['2024-02-29', '2023-12-31']) AS s |> SELECT PARSE_DATE('%Y-%m-%d', s) AS d
 ## arrays
 FROM events |> SELECT id, ARRAY_LENGTH(tags) AS n, tags[SAFE_OFFSET(0)] AS first, 'a' IN UNNEST(tags) AS has_a, ARRAY_CONCAT(tags, ['z']) AS more
+## in-unnest-null-candidates
+FROM UNNEST([1, 2, NULL]) AS x
+|> SELECT x, 2 NOT IN UNNEST([1, NULL]) AS constant_miss, x NOT IN UNNEST([1, NULL]) AS excluded,
+    x IN UNNEST([NULL, 1]) AS included, x IN UNNEST(ARRAY<INT64>[]) AS empty_list,
+    x NOT IN UNNEST(CAST(NULL AS ARRAY<INT64>)) AS null_list
+## in-unnest-intervals
+FROM UNNEST([1, 2]) AS n
+|> SELECT n, INTERVAL n MONTH IN UNNEST([NULL, INTERVAL 30 DAY]) AS months,
+    INTERVAL 1 DAY IN UNNEST([INTERVAL 24 HOUR]) AS days
+## in-unnest-array-column
+FROM UNNEST([STRUCT(2 AS x, [1, NULL] AS ids), (1, [NULL, 1]), (NULL, []), (NULL, NULL), (2, [1])]) AS s
+|> SELECT s.x IN UNNEST(s.ids) AS included, 2 NOT IN UNNEST(s.ids) AS excluded
 ## array-literals
 FROM UNNEST([1, 2, 3]) AS x |> SELECT x, GENERATE_ARRAY(1, x) AS upto, [x, x * x] AS pair, ARRAY_REVERSE([x, 0]) AS back
 ## structs

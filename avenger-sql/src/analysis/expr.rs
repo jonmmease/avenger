@@ -191,6 +191,36 @@ fn project_scalar(
     builder.project(vec![value.alias(name)])?.build()
 }
 
+/// A LATERAL plan reads its own left input. Its references and limits
+/// belong to that join, even when the join is inside an ARRAY subquery.
+fn at_query_level(plan: &LogicalPlan, test: impl Fn(&LogicalPlan) -> bool) -> bool {
+    use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+    let result = plan.apply(|node| {
+        Ok(if matches!(node, LogicalPlan::Subquery(_)) {
+            TreeNodeRecursion::Jump
+        } else if test(node) {
+            TreeNodeRecursion::Stop
+        } else {
+            TreeNodeRecursion::Continue
+        })
+    });
+    matches!(result, Ok(TreeNodeRecursion::Stop))
+}
+
+fn correlated(plan: &LogicalPlan) -> bool {
+    at_query_level(plan, LogicalPlan::contains_outer_reference)
+}
+
+/// Only a caller using project_scalar can handle a LIMIT above a global aggregate.
+fn has_correlated_limit(plan: &LogicalPlan, allow_scalar_aggregate: bool) -> bool {
+    at_query_level(plan, |node| {
+        let LogicalPlan::Limit(limit) = node else {
+            return false;
+        };
+        correlated(&limit.input) && !(allow_scalar_aggregate && scalar_aggregate(node).is_some())
+    })
+}
+
 fn split_limit(plan: LogicalPlan) -> (LogicalPlan, Expr, Expr, Vec<SortExpr>) {
     let LogicalPlan::Limit(limit) = plan else {
         return (plan, int(0), int(i64::MAX), Vec::new());
@@ -628,7 +658,7 @@ impl Pass<'_> {
                 if let Some(read) = read {
                     return self.group_rows_array(rows, read, range);
                 }
-                self.array_subquery(rows, range)
+                self.array_subquery(rows, scope, range)
             }
         }
     }
@@ -933,16 +963,10 @@ impl Pass<'_> {
     /// limits above a global aggregate. Any other limit on correlated rows
     /// can be lost during decorrelation, or apply across all bindings.
     fn check_limit(&mut self, plan: &LogicalPlan, range: TextRange) -> Option<()> {
-        use datafusion::common::tree_node::TreeNode;
-        let buried = plan.inputs().into_iter().any(|input| {
-            input
-                .exists(|node| {
-                    Ok(matches!(node, LogicalPlan::Limit(l)
-                if !l.input.all_out_ref_exprs().is_empty()
-                    && scalar_aggregate(node).is_none()))
-                })
-                .unwrap_or(true)
-        });
+        let buried = plan
+            .inputs()
+            .into_iter()
+            .any(|input| has_correlated_limit(input, true));
         if buried {
             self.report(range, "A LIMIT on correlated rows must be the last operation of the subquery")
                 .help("move LIMIT to the end if that preserves the intended rows, or compute the limited rows per key before joining");
@@ -960,11 +984,8 @@ impl Pass<'_> {
         scope: Scope,
         range: TextRange,
     ) -> Option<()> {
-        use datafusion::{
-            common::tree_node::TreeNode,
-            logical_expr::{utils::split_conjunction, Operator},
-        };
-        if plan.all_out_ref_exprs().is_empty() {
+        use datafusion::logical_expr::{utils::split_conjunction, Operator};
+        if !correlated(plan) {
             return Some(());
         }
         if matches!(
@@ -973,10 +994,7 @@ impl Pass<'_> {
         ) {
             self.report(
                 range,
-                format!(
-                    "A correlated scalar subquery is not supported in {}",
-                    scope.clause
-                ),
+                format!("A correlated subquery is not supported in {}", scope.clause),
             )
             .help("compute the value in an earlier |> EXTEND and use its column here");
             return None;
@@ -985,24 +1003,20 @@ impl Pass<'_> {
             matches!(e, Expr::Column(_))
                 || matches!(e, Expr::Cast(c) if matches!(*c.expr, Expr::Column(_)))
         };
-        let unsupported = plan
-            .exists(|node| {
-                Ok(match node {
-                    LogicalPlan::Filter(f) => split_conjunction(&f.predicate).iter().any(|expr| {
-                        if !expr.contains_outer() {
-                            return false;
-                        }
-                        let Expr::BinaryExpr(b) = expr else {
-                            return true;
-                        };
-                        !(b.op == Operator::Eq
-                            && ((key(&b.left) && !b.right.any_column_refs())
-                                || (key(&b.right) && !b.left.any_column_refs())))
-                    }),
-                    _ => node.contains_outer_reference(),
-                })
-            })
-            .unwrap_or(true);
+        let unsupported = at_query_level(plan, |node| match node {
+            LogicalPlan::Filter(f) => split_conjunction(&f.predicate).iter().any(|expr| {
+                if !expr.contains_outer() {
+                    return false;
+                }
+                let Expr::BinaryExpr(b) = expr else {
+                    return true;
+                };
+                !(b.op == Operator::Eq
+                    && ((key(&b.left) && !b.right.any_column_refs())
+                        || (key(&b.right) && !b.left.any_column_refs())))
+            }),
+            _ => node.contains_outer_reference(),
+        });
         if unsupported {
             self.report(range, "This correlated subquery requires an equality between an inner column and an outer value")
                 .help("use a join for a range condition, or filter the outer rows with WHERE EXISTS");
@@ -1086,8 +1100,19 @@ impl Pass<'_> {
 
     /// `ARRAY(query)`: the array of the values of the query's one column, in its order, and an
     /// empty array for no rows.
-    fn array_subquery(&mut self, rows: Rows, range: TextRange) -> Option<Expr> {
+    fn array_subquery(&mut self, rows: Rows, scope: Scope, range: TextRange) -> Option<Expr> {
         let (plan, list) = self.array_values(rows, range)?;
+        // ARRAY lowers to a scalar aggregate. It needs equality keys and
+        // cannot apply a per-key limit after the join as matching_rows does.
+        self.check_correlation(&plan, scope, range)?;
+        if has_correlated_limit(&plan, false) {
+            self.report(
+                range,
+                "A correlated ARRAY subquery cannot apply LIMIT per outer row",
+            )
+            .help("rank the rows per key and filter them before collecting the array");
+            return None;
+        }
         let empty = cast(make_array(Vec::new()), list.clone());
         Some(cast(
             core::coalesce(vec![Expr::ScalarSubquery(subquery(plan)), empty]),
@@ -1136,6 +1161,22 @@ impl Pass<'_> {
         }
     }
 
+    /// An inlined argument can carry an outer column inside a subquery.
+    /// GROUP ROWS keys are resolved by join_keys in the group's own plan.
+    fn captures_outer_column(&self, expr: &Expr) -> bool {
+        use datafusion::common::tree_node::TreeNode;
+        expr.exists(|e| {
+            Ok(match e {
+                Expr::OuterReferenceColumn(_, column) => !self.is_group_key(column),
+                Expr::ScalarSubquery(s)
+                | Expr::Exists(Exists { subquery: s, .. })
+                | Expr::InSubquery(InSubquery { subquery: s, .. }) => correlated(&s.subquery),
+                _ => false,
+            })
+        })
+        .unwrap_or(true)
+    }
+
     /// The plan of a path: a range variable and its column, a column, a field of a value table,
     /// and the fields of a struct. A name that the scope lacks resolves in the scopes of the
     /// queries that enclose it, innermost first, as a correlated reference.
@@ -1163,7 +1204,10 @@ impl Pass<'_> {
                         ))
                     })
                     .unwrap_or(false);
-                if aggregate || (expr.any_column_refs() && self.capture_clause.is_some()) {
+                let caller_column = expr.any_column_refs();
+                let too_deep =
+                    (caller_column && self.outers.len() > 1) || self.captures_outer_column(&expr);
+                if aggregate || too_deep || (caller_column && self.capture_clause.is_some()) {
                     let at = path.syntax().text_range();
                     if let Some((_, range)) = self
                         .captures
@@ -1175,6 +1219,9 @@ impl Pass<'_> {
                     if aggregate {
                         self.report(at,"A function subquery cannot read an aggregate or window argument")
                             .help("compute the argument in an earlier pipe and pass its column to the function");
+                    } else if too_deep {
+                        self.report(at, "A function subquery cannot read a column more than one query level out")
+                            .help("pass a constant or move the column comparison into the first subquery");
                     } else {
                         self.error(
                             at,
@@ -1183,7 +1230,7 @@ impl Pass<'_> {
                     }
                     return None;
                 }
-                if expr.any_column_refs() {
+                if caller_column {
                     expr = outer_reference(expr, self.outers[0].schema.as_ref()).or_else(|| {
                         self.error(
                             path.syntax().text_range(),
@@ -1230,6 +1277,13 @@ impl Pass<'_> {
                             Some(expr) => Lookup::Found(expr, rest),
                             None => Lookup::Failed,
                         }
+                    } else if level_depth > 1 && outer.match_recognize.is_none() {
+                        self.report(
+                            path.syntax().text_range(),
+                            "A subquery cannot read a column more than one query level out",
+                        )
+                        .help("join the column into the immediately enclosing query first");
+                        Lookup::Failed
                     } else {
                         match outer_reference(expr, level.schema) {
                             Some(expr) => Lookup::Found(expr, rest),
@@ -1873,8 +1927,8 @@ impl Pass<'_> {
                 {
                     self.check_correlation(rows.plan.as_ref()?, scope, range)?;
                     let column = Expr::Column(rows.columns[0].column.clone());
-                    // ScalarValue equality distinguishes Arrow layouts of
-                    // the same SQL type, including within a struct or list.
+                    // Compare matching Arrow layouts, including the fields
+                    // of a struct and the elements of a list.
                     let common = ty.arrow();
                     let column = if rows.ty(&rows.columns[0])? == common {
                         column

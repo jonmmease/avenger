@@ -2181,6 +2181,8 @@ pub(crate) struct Pass<'a> {
     /// The frames of the items of the pipe `AGGREGATE`s that the pass plans, innermost last,
     /// whose subqueries read `GROUP ROWS`.
     group_rows: Vec<group_rows::Frame>,
+    /// Key qualifiers remain visible through arguments when a function hides the caller's frames.
+    caller_group_keys: Vec<String>,
     /// A hash of the text of the script, which the names of its pipe `IF`s hold: the plan of a
     /// view of another script can meet a plan of this one, and the names of their `IF`s differ.
     script: String,
@@ -2303,6 +2305,7 @@ impl<'a> Pass<'a> {
             recursions: Vec::new(),
             subqueries: 0,
             group_rows: Vec::new(),
+            caller_group_keys: Vec::new(),
             if_references: Vec::new(),
             ended_vars: Vec::new(),
         };

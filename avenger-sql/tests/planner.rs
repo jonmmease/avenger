@@ -1356,3 +1356,116 @@ async fn duplicate_scalar_rows_fail_only_for_a_matching_key() {
         assert!(err.join(" ").contains("more than one row"), "{err:?}");
     }
 }
+
+// GoogleSQL execute_query, with explicit nulls in the output. In particular,
+// constant folding must agree with the same comparison over a column.
+#[tokio::test]
+async fn in_unnest_distinguishes_an_empty_list_from_a_null_candidate() {
+    let query = "FROM UNNEST([1, 2, NULL]) AS x WITH OFFSET AS i
+        |> ORDER BY i
+        |> SELECT x IN UNNEST([NULL,1]) AS a, x NOT IN UNNEST([1,NULL]) AS b,
+            x IN UNNEST(ARRAY<INT64>[]) AS c, x NOT IN UNNEST(CAST(NULL AS ARRAY<INT64>)) AS d,
+            2 NOT IN UNNEST([1,NULL]) AS e";
+    assert_eq!(
+        json(query).await,
+        concat!(
+            r#"[{"a":true,"b":false,"c":false,"d":true,"e":null},"#,
+            r#"{"a":null,"b":null,"c":false,"d":true,"e":null},"#,
+            r#"{"a":null,"b":null,"c":false,"d":true,"e":null}]"#,
+        )
+    );
+    let query = "FROM UNNEST([STRUCT(2 AS x, [1,NULL] AS ids), (1,[NULL,1]),
+                (NULL,[]), (NULL,NULL), (2,[1])]) AS s WITH OFFSET AS i
+        |> ORDER BY i
+        |> SELECT s.x IN UNNEST(s.ids) AS a, 2 NOT IN UNNEST(s.ids) AS b";
+    assert_eq!(
+        json(query).await,
+        concat!(
+            r#"[{"a":null,"b":null},{"a":true,"b":null},{"a":false,"b":true},"#,
+            r#"{"a":false,"b":true},{"a":false,"b":true}]"#,
+        )
+    );
+    for probe in ["2", "x"] {
+        let query =
+            format!("FROM UNNEST([2]) AS x |> WHERE {probe} NOT IN UNNEST([1,NULL]) |> SELECT x");
+        assert_eq!(json(&query).await, "[]");
+    }
+}
+
+#[tokio::test]
+async fn in_unnest_uses_sql_equality() {
+    let query = "FROM UNNEST([1]) AS n |> SELECT
+        'a' IN UNNEST(['b',NULL]) AS s,
+        STRUCT(1 AS x,2 AS y) IN UNNEST([STRUCT(1 AS x,CAST(NULL AS INT64) AS y)]) AS u,
+        STRUCT(2 AS x,2 AS y) IN UNNEST([STRUCT(1 AS x,CAST(NULL AS INT64) AS y)]) AS f,
+        CAST('NaN' AS FLOAT64) IN UNNEST([CAST('NaN' AS FLOAT64)]) AS nan_match,
+        -0.0 IN UNNEST([0.0]) AS z";
+    assert_eq!(
+        json(query).await,
+        r#"[{"s":null,"u":null,"f":false,"nan_match":false,"z":true}]"#
+    );
+}
+
+#[test]
+fn unsupported_correlations_fail_during_analysis() {
+    for (sql, at, message) in [
+        ("FROM UNNEST([1,2,3]) AS n |> EXTEND [n,n+1] AS a |> SELECT ARRAY(FROM UNNEST(a) AS e |> SELECT e+1 AS v) AS arr", "a", "UNNEST"),
+        ("FROM UNNEST([STRUCT(['a','b'] AS tags)]) AS p |> WHERE EXISTS(FROM UNNEST(p.tags) AS t |> WHERE t IN UNNEST(['b'])) |> SELECT p.tags", "p.tags", "UNNEST"),
+        ("FROM t |> SELECT ARRAY(FROM u |> WHERE u.x >= t.x |> SELECT x) AS xs", "ARRAY(", "equality"),
+        ("FROM t AS a |> WHERE EXISTS(FROM u |> WHERE EXISTS(FROM t AS c |> WHERE c.x = u.x AND c.x = a.x))", "a.x", "one query level"),
+        ("FROM t |> SELECT ARRAY(FROM u |> WHERE u.x = t.x |> SELECT x |> LIMIT 1) AS xs", "ARRAY(", "LIMIT"),
+        ("FROM t |> SELECT ARRAY(FROM u |> WHERE u.x = t.x |> AGGREGATE COUNT(*) AS c |> LIMIT 1) AS xs", "ARRAY(", "LIMIT"),
+        ("CREATE FUNCTION f(v INT64) AS (EXISTS(FROM u |> WHERE EXISTS(FROM t AS c |> WHERE c.x=u.x AND c.x=v))); FROM t |> WHERE f(t.x)", "t.x", "one query level"),
+        ("CREATE FUNCTION f(v INT64) AS (EXISTS(FROM u |> WHERE u.x = v)); FROM t |> WHERE f((FROM u |> WHERE u.x = t.x |> AGGREGATE MAX(u.x)))", "(FROM u", "one query level"),
+    ] {
+        let analysis = pass::analysis(sql);
+        let d = analysis.diagnostics.first().unwrap_or_else(|| panic!("{sql}"));
+        let range = std::ops::Range::<usize>::from(d.range);
+        assert!(sql[range].starts_with(at), "{sql}: {d:?}");
+        assert!(d.message.contains(message) && d.help.is_some(), "{sql}: {d:?}");
+    }
+}
+
+#[tokio::test]
+async fn adjacent_correlations_and_local_unnests_still_run() {
+    let query = "FROM UNNEST([1,2]) AS n |> WHERE EXISTS(FROM UNNEST([1,2]) AS k
+        |> WHERE k=n AND EXISTS(FROM UNNEST([2]) AS j |> WHERE j=k)) |> SELECT n";
+    assert_eq!(json(query).await, r#"[{"n":2}]"#);
+    let query = "FROM UNNEST([1,2]) AS x |> SELECT x,
+        ARRAY(FROM UNNEST([1,2]) AS k |> WHERE k=x |> SELECT k) AS v |> ORDER BY x";
+    assert_eq!(json(query).await, r#"[{"x":1,"v":[1]},{"x":2,"v":[2]}]"#);
+}
+
+#[tokio::test]
+async fn a_lateral_join_inside_an_array_reads_its_own_left_input() {
+    for (condition, limit, want) in [
+        ("<", "", r#"[{"xs":[1]}]"#),
+        ("=", "|> LIMIT 1", r#"[{"xs":[2]}]"#),
+    ] {
+        let query = format!(
+            "FROM UNNEST([1]) AS d |> SELECT ARRAY(
+            FROM UNNEST([2]) AS t |> JOIN LATERAL (
+                FROM UNNEST([1,2]) AS u |> WHERE u {condition} t |> SELECT u AS y
+            ) ON TRUE |> SELECT y {limit}) AS xs"
+        );
+        assert_eq!(json(&query).await, want);
+    }
+    let query = "FROM UNNEST([1,2]) AS x |> CROSS JOIN UNNEST(
+        ARRAY(FROM UNNEST([1,2]) AS k |> WHERE k=x |> SELECT k)
+    ) AS y |> ORDER BY x |> SELECT x,y";
+    assert_eq!(json(query).await, r#"[{"x":1,"y":1},{"x":2,"y":2}]"#);
+}
+
+#[tokio::test]
+async fn group_keys_remain_local_in_unnest_and_function_arguments() {
+    let query = "FROM UNNEST([STRUCT([1,2] AS tags, 10 AS x)]) AS t
+        |> AGGREGATE (FROM GROUP ROWS |> SELECT x |> CROSS JOIN UNNEST(tags) AS tag
+            |> AGGREGATE COUNT(*) AS n) AS cnt GROUP BY tags";
+    assert_eq!(json(query).await, r#"[{"tags":[1,2],"cnt":2}]"#);
+    let query =
+        "CREATE FUNCTION has_key(v INT64) AS (EXISTS(FROM UNNEST([1,2]) AS u |> WHERE u=v));
+        FROM UNNEST([STRUCT(1 AS k, 10 AS x)]) AS t
+        |> AGGREGATE (FROM GROUP ROWS |> SELECT x |> WHERE has_key(k)
+            |> AGGREGATE COUNT(*) AS n) AS cnt GROUP BY k";
+    assert_eq!(json(query).await, r#"[{"k":1,"cnt":1}]"#);
+}

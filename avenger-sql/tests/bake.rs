@@ -482,3 +482,31 @@ async fn replacing_two_fields_evaluates_a_volatile_input_once() {
     .unwrap();
     assert_eq!(calls, 1, "{sent:?}");
 }
+
+#[tokio::test]
+async fn in_unnest_keeps_unknown_results_in_a_baked_plan() {
+    let text = "FROM UNNEST([1, 2]) AS x |> ORDER BY x
+        |> SELECT x NOT IN UNNEST([1, NULL]) AS excluded";
+    let session = pass::session();
+    let query = pass::analysis(text)
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await
+        .unwrap();
+    let sent = bake_plan(query.plan, &Default::default(), &session.state()).unwrap();
+    let sources = tables(&sent);
+    let codec = PlanCodec::new(Hosts::of(session.state().config()), sources.clone());
+    let bytes = codec.encode(&sent).unwrap();
+    let runner = baked_session().unwrap();
+    let decoded = PlanCodec::new(Hosts::of(runner.state().config()), sources)
+        .decode(&bytes, &runner.task_ctx())
+        .unwrap();
+    let batches = DataFrame::new(runner.state(), decoded)
+        .collect()
+        .await
+        .unwrap();
+    let values: Vec<_> = batches
+        .iter()
+        .flat_map(|b| b.column(0).as_boolean().iter())
+        .collect();
+    assert_eq!(values, [Some(false), None]);
+}
