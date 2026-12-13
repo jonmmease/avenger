@@ -460,13 +460,13 @@ async fn inspecting_a_held_table_and_the_log_preserves_the_next_run() {
 async fn the_host_clock_dates_the_chart_the_statement_and_its_set_event() {
     use avenger_query_graph::{
         chart_graph::{ChartSchedule, ChartValue},
-        Replay,
+        ReplayClock,
     };
     use avenger_streaming::EventLog;
     use datafusion::prelude::SessionContext;
 
     let time = |second| chrono::DateTime::from_timestamp(second, 0).unwrap();
-    let replay = Replay::new(time(1), 7);
+    let replay = ReplayClock::new(time(1));
     let ctx = SessionContext::new_with_config(replay.config());
     avenger_sql::register(&ctx).unwrap();
     let log = EventLog::new(avenger_chart::events::schema()).unwrap();

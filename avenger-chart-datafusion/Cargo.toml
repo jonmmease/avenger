@@ -15,7 +15,6 @@ datafusion-expr = { workspace = true }
 datafusion-proto = { workspace = true }
 datafusion-proto-common = { workspace = true }
 prost = { workspace = true }
-rand_chacha = "0.9"
 chrono = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

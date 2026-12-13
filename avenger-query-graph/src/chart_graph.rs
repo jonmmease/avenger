@@ -1940,7 +1940,7 @@ impl ChartGraph {
             .filter(|index| reached[*index] && !follows[*index])
             .map(|index| (index, columns[index].clone()))
             .collect();
-        let resolved = resolve(&cut, &inputs, &extra, crate::replay::Part::Charts).await?;
+        let resolved = resolve(&cut, &inputs, &extra).await?;
         let bake = Bake {
             nodes: &nodes,
             follows,
@@ -2680,8 +2680,7 @@ impl ChartGraph {
                     ..Inputs::default()
                 };
                 self.bind(Of::Value(position), &inputs.params).await?;
-                let run =
-                    crate::run::run(graph, &inputs, crate::replay::Part::Value(position)).await?;
+                let run = graph.run(&inputs).await?;
                 let schema = graph.inner.plans[0].schema();
                 first_value(&run.batches[0], schema.as_arrow())
             }
@@ -3052,7 +3051,7 @@ impl ChartGraph {
         } else {
             None
         };
-        let run = crate::run::run(graph, &inputs, crate::replay::Part::Table(index)).await?;
+        let run = graph.run(&inputs).await?;
         if let (Some(events), Some(read)) = (&table.new_events, read) {
             events.set_read(read);
         }
@@ -3145,13 +3144,11 @@ impl ChartGraph {
     /// the name of its variable, as one frame at the time of the call, while a plan of the
     /// graph reads the events. Returns whether a table that the plans read changed.
     async fn write_rows(&self, rows: Vec<(String, ScalarValue)>) -> Result<bool> {
-        if rows.is_empty()
-            || self.events.is_none()
-            || (!self.reads_events() && crate::Replay::of(self.state()).is_none())
-        {
+        let clock = crate::ReplayClock::of(self.state());
+        if rows.is_empty() || self.events.is_none() || (!self.reads_events() && clock.is_none()) {
             return Ok(false);
         }
-        let now = match crate::Replay::of(self.state()) {
+        let now = match clock {
             Some(replay) => replay.time().timestamp_micros(),
             None => SystemTime::now()
                 .duration_since(UNIX_EPOCH)

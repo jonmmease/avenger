@@ -53,7 +53,7 @@ use std::time::Duration;
 
 use avenger_chart::results::QueryResult;
 use avenger_query_graph::chart_graph::{ChartGraph, NextTick, Scheduled};
-use avenger_query_graph::Replay;
+use avenger_query_graph::ReplayClock;
 use avenger_sql_project::{
     charts_to_run, connected_queries,
     qmd::{OutlineItem, Qmd},
@@ -253,10 +253,10 @@ impl Session {
         .await
     }
 
-    /// Open with the replay clock and seed already installed for the first run.
+    /// Open with the replay clock installed for the first run.
     pub async fn open_replay(
         chart: &str,
-        replay: &Arc<Replay>,
+        replay: &Arc<ReplayClock>,
     ) -> Result<(Session, Outcome), String> {
         Self::open_with(
             chart,
@@ -299,7 +299,7 @@ impl Session {
         variables: BTreeMap<String, ScalarValue>,
         scheduled: Scheduled,
         events: Option<EventLog>,
-        replay: Option<&Arc<Replay>>,
+        replay: Option<&Arc<ReplayClock>>,
     ) -> Result<(Session, Outcome), String> {
         let loaded = match single {
             true => load(chart).await.map(|target| (target, false)),

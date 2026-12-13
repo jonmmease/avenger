@@ -1330,7 +1330,7 @@ async fn click_on(chart: &avenger_chart::Chart, origin: &str) -> arrow::array::R
 /// leave only USA, instead of the two rows that either input alone would leave.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replay_pass_uses_the_clock_and_combines_the_gesture_with_the_frame() {
-    use avenger_query_graph::Replay;
+    use avenger_query_graph::ReplayClock;
     use avenger_selection::{Clause, Condition};
     use std::sync::Arc;
     let (_dir, root) = project();
@@ -1346,7 +1346,7 @@ async fn a_replay_pass_uses_the_clock_and_combines_the_gesture_with_the_frame() 
     );
     let path = root.join("charts/pass.av.sql");
     std::fs::write(&path, text).unwrap();
-    let replay = Replay::new("1970-01-01T00:00:01Z".parse().unwrap(), 7);
+    let replay = ReplayClock::new("1970-01-01T00:00:01Z".parse().unwrap());
     let (mut session, first) = Session::open_replay(path.to_str().unwrap(), &replay)
         .await
         .unwrap();

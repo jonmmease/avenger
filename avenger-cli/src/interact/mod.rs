@@ -1,4 +1,4 @@
-//! Deterministic, offscreen playback of chart input.
+//! Offscreen playback of scripted chart input.
 
 mod cursor;
 mod encoder;
@@ -9,7 +9,7 @@ mod script;
 mod video;
 
 use crate::{parse_size, render};
-use avenger_query_graph::Replay;
+use avenger_query_graph::ReplayClock;
 use avenger_sql_project::ChartQuery;
 use chrono::{DateTime, Utc};
 use host::Host;
@@ -50,9 +50,6 @@ pub(crate) struct Options {
     /// Start of frame zero in UTC.
     #[arg(long, default_value = "2026-01-01T00:00:00Z")]
     start: String,
-    /// Seed of RAND().
-    #[arg(long, default_value_t = 0)]
-    seed: u64,
     /// Initial level of playback logging.
     #[arg(long, value_enum, default_value = "off")]
     log: Log,
@@ -207,7 +204,7 @@ async fn play_script(
 ) -> Result<u8, String> {
     let recording = options.video.record.is_some();
     let stream = options.script() == "-";
-    let clock = Replay::new(start, options.seed);
+    let clock = ReplayClock::new(start);
     let target = options.target();
     let host = match Host::open(target, clock, &render, json).await {
         Ok(host) => host,

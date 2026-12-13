@@ -288,7 +288,6 @@ impl Plan {
 /// cut that the plan scans, and its waits for the computations of those results, which it holds
 /// until it finishes.
 struct Job {
-    seed: Option<crate::replay::Seed>,
     plan: Plan,
     inputs: Vec<Option<KeptFuture>>,
     _waiting: Vec<Waiting>,
@@ -421,8 +420,8 @@ impl States {
     fn start(inner: &GraphInner) -> Arc<Self> {
         let mut session = inner.state.clone();
         session.mark_start_execution();
-        if let Some(replay) = crate::Replay::of(&session) {
-            session.execution_props_mut().query_execution_start_time = Some(replay.time());
+        if let Some(clock) = crate::ReplayClock::of(&session) {
+            session.execution_props_mut().query_execution_start_time = Some(clock.time());
         }
         let mut small = inner.small.clone();
         *small.execution_props_mut() = session.execution_props().clone();
@@ -528,12 +527,10 @@ async fn compute(
     }
     let (physical, batches) = match (job.plan, reuse_mode) {
         (Plan::Prepared(prepared), Some(small)) => {
-            reuse::reused(prepared, &results, state, small, job.seed).await?
+            reuse::reused(prepared, &results, state, small).await?
         }
-        (Plan::Prepared(prepared), None) => {
-            fresh(prepared.bind()?, &results, state, job.seed).await?
-        }
-        (Plan::Optimized(plan), _) => fresh(plan, &results, state, job.seed).await?,
+        (Plan::Prepared(prepared), None) => fresh(prepared.bind()?, &results, state).await?,
+        (Plan::Optimized(plan), _) => fresh(plan, &results, state).await?,
     };
     // One partition gives the rows in an order that a reader can depend on, and the plan can
     // declare which order it is.
@@ -568,10 +565,7 @@ pub(crate) async fn fresh(
     plan: LogicalPlan,
     results: &[Option<Arc<Kept>>],
     state: &SessionState,
-    seed: Option<crate::replay::Seed>,
 ) -> Result<(Arc<dyn ExecutionPlan>, Vec<RecordBatch>)> {
-    let seeded = seed.map(|seed| crate::replay::seeded(state, seed));
-    let state = seeded.as_ref().unwrap_or(state);
     let plan = with_results(plan, results)?;
     let physical = (state.query_planner())
         .create_physical_plan(&plan, state)
@@ -684,12 +678,8 @@ pub(crate) struct Resolved {
     pub results: Vec<Option<Arc<Kept>>>,
 }
 
-pub(crate) async fn run(
-    graph: &QueryGraph,
-    inputs: &Inputs,
-    part: crate::replay::Part,
-) -> Result<Run> {
-    let resolved = resolve(graph, inputs, &[], part).await?;
+pub(crate) async fn run(graph: &QueryGraph, inputs: &Inputs) -> Result<Run> {
+    let resolved = resolve(graph, inputs, &[]).await?;
     let nodes = &resolved.nodes;
     let batches = (nodes.tops.iter())
         .map(|top| {
@@ -717,7 +707,6 @@ pub(crate) async fn resolve(
     graph: &QueryGraph,
     inputs: &Inputs,
     extra: &[(usize, BTreeSet<usize>)],
-    part: crate::replay::Part,
 ) -> Result<Resolved> {
     let inner = &graph.inner;
     let read: BTreeSet<usize> = (inner.direct.nodes.iter())
@@ -915,11 +904,6 @@ pub(crate) async fn resolve(
                 .collect();
         }
         let _ = sender.send(Job {
-            seed: if node.reads.volatile {
-                crate::Replay::of(&inner.state).map(|replay| replay.stream(part, index))
-            } else {
-                None
-            },
             plan,
             inputs: job_inputs,
             _waiting: job_waiting,

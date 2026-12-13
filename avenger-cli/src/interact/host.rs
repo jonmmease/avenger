@@ -9,7 +9,7 @@ use crate::{
 use avenger_app::app::AvengerApp;
 use avenger_chart::{events::frame, results::QueryResult, Chart};
 use avenger_chart_app::{ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates, Layout};
-use avenger_query_graph::Replay;
+use avenger_query_graph::ReplayClock;
 use avenger_scenegraph::scene_graph::SceneGraph;
 use avenger_style::Cascade;
 use std::{
@@ -86,7 +86,7 @@ pub(super) struct Host {
     pub input: usize,
     pub renderer: Renderer,
     pub driver: Driver,
-    pub clock: Arc<Replay>,
+    pub clock: Arc<ReplayClock>,
     pub origin: Instant,
     reports: Arc<Mutex<Reports>>,
     timeout: Duration,
@@ -119,7 +119,7 @@ fn results(outcome: Outcome) -> Result<(Option<String>, Results), String> {
 impl Host {
     pub async fn open(
         target: &str,
-        clock: Arc<Replay>,
+        clock: Arc<ReplayClock>,
         options: &render::Options,
         json: bool,
     ) -> Result<Self, String> {

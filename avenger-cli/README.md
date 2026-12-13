@@ -142,9 +142,11 @@ show variables
 ```
 
 ```sh
-avenger interact examples/quarto-events/reports/events.av.qmd:826 --script bird.txt --seed 7
-avenger interact examples/quarto-events/reports/events.av.qmd:826 --script bird.txt --seed 7 --record bird.mp4 --video-scale 2
+avenger interact examples/quarto-events/reports/events.av.qmd:826 --script bird.txt
+avenger interact examples/quarto-events/reports/events.av.qmd:826 --script bird.txt --record bird.mp4 --video-scale 2
 ```
+
+The bird game calls `RAND()` to place each opening. The same script can encounter different pipes on each run.
 
 Each line sends input, asks for a report, or controls playback. Blank lines and comments starting with `#` are ignored. Join single-frame inputs with `;` to deliver them together. Quoted text and the SQL after `show query` keep their own punctuation.
 
@@ -182,7 +184,7 @@ scroll 300 200 2             # Zoom in two notches at (300, 200)
 scroll 300 200 -3 over 1s    # Zoom out three notches over one second
 ```
 
-Frame zero starts at `2026-01-01T00:00:00Z` and runs without input. Change the start with `--start`, the default 120 ticks per second with `--fps`, and the default random seed of 0 with `--seed`. A tap takes two ticks. Reports and screenshots take no ticks.
+Frame zero starts at `2026-01-01T00:00:00Z` and runs without input. Change the start with `--start` and the default 120 ticks per second with `--fps`. A tap takes two ticks. Reports and screenshots take no ticks.
 
 A step's `time` marks the start of its frame. In `show query`, `CURRENT_TIMESTAMP()` reads the start of the last completed frame. A report's `time` counts elapsed seconds through the end of that frame. At `--fps 100`, frame zero starts at `--start` and the first report shows 0.01 seconds. After `wait 10f`, SQL reads 0.10 seconds past `--start` and the report shows 0.11 seconds.
 

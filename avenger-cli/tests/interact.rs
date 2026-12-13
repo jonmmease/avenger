@@ -409,7 +409,7 @@ CREATE TABLE live AS (FROM measurements.points |> SELECT x, x + k AS y, r);";
         format!("{inspect}\nwait 1f\n{inspect}"),
     )
     .unwrap();
-    let run = |target: &str, seed: &str| {
+    for target in ["sample.av.sql", "sample.av.qmd#fig-sample"] {
         let out = interact()
             .current_dir(root)
             .arg(target)
@@ -417,8 +417,6 @@ CREATE TABLE live AS (FROM measurements.points |> SELECT x, x + k AS y, r);";
                 "--script",
                 "steps.txt",
                 "--json",
-                "--seed",
-                seed,
                 "--start",
                 "2000-01-01T00:00:00Z",
             ])
@@ -446,12 +444,7 @@ CREATE TABLE live AS (FROM measurements.points |> SELECT x, x + k AS y, r);";
                 assert_eq!(frame[2]["rows"][i]["y"], i + 2 + tick);
             }
         }
-        replies[1]["rows"][0]["r"].as_f64().unwrap()
-    };
-    for target in ["sample.av.sql", "sample.av.qmd#fig-sample"] {
-        let r = run(target, "7");
-        assert_eq!(r, run(target, "7"));
-        assert_ne!(r, run(target, "8"));
+        assert!(replies[1]["rows"][0]["r"].is_number());
     }
 }
 
@@ -547,34 +540,41 @@ FROM UNNEST([1, 2, 3]) AS n |> AGGREGATE mark_symbol(x => n, y => c + p) AS char
 }
 
 #[test]
-fn the_bird_table_and_event_log_are_live_and_repeatable() {
+fn the_bird_table_and_event_log_are_live() {
     let dir = tempdir().unwrap();
     let script = dir.path().join("steps.txt");
-    fs::write(&script,"key Space\nwait 50ms\nshow variable phase\nshow query FROM bird |> SELECT foot, head\nshow query FROM avenger.events |> AGGREGATE COUNT(*) AS n\nshow query FROM pipes |> ORDER BY edge").unwrap();
-    let run = || {
-        let out = interact()
-            .args([
-                "../examples/quarto-events/reports/events.av.qmd:826",
-                "--seed",
-                "7",
-                "--script",
-            ])
-            .arg(&script)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap()
-    };
-    let first = run();
+    fs::write(
+        &script,
+        "key Space
+wait 50ms
+show variable phase
+show query FROM bird |> SELECT foot, head
+show query FROM avenger.events |> AGGREGATE COUNT(*) AS n
+show query FROM pipes |> ORDER BY edge",
+    )
+    .unwrap();
+    let out = interact()
+        .args([
+            "../examples/quarto-events/reports/events.av.qmd:826",
+            "--json",
+            "--script",
+        ])
+        .arg(&script)
+        .output()
+        .unwrap();
     assert!(
-        first.contains("phase = 'playing'") && first.contains("foot") && first.contains("middle"),
-        "{first}"
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(first, run());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut reports = json_lines(&stdout);
+    assert_eq!(reports.next().unwrap()["variables"]["phase"], "playing");
+    let bird = reports.next().unwrap();
+    let row = &bird["rows"][0];
+    assert!(row["head"].as_f64().unwrap() > row["foot"].as_f64().unwrap());
+    assert!(reports.next().unwrap()["rows"][0]["n"].as_u64().unwrap() > 0);
+    assert!(reports.next().unwrap()["rows"][0]["middle"].is_number());
 }
 
 #[test]

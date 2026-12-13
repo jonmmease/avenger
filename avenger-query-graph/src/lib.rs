@@ -23,6 +23,6 @@ mod store;
 mod task;
 
 pub use graph::{QueryGraph, QueryNode};
-pub use replay::Replay;
+pub use replay::ReplayClock;
 pub use run::{Inputs, Outcome, Output, Run, RunKey};
 pub use store::{ResultStore, SourceOptions, StoreConfig};
