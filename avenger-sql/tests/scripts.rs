@@ -2013,3 +2013,52 @@ async fn a_held_value_table_preserves_struct_fields() {
     let text=table("CREATE TABLE words AS (FROM UNNEST([STRUCT(7 AS level, TRUE AS shown)]) |> WHERE shown); FROM words |> SELECT level").await;
     assert_eq!(values(&text), ["7"]);
 }
+
+#[tokio::test]
+async fn table_parameters_bind_a_schema_by_name() {
+    let f="CREATE TABLE FUNCTION f(k INT64, q TABLE<x FLOAT64, y STRING>, n INT64 DEFAULT 1) AS (FROM q);";
+    for call in [
+        "FROM t |> SELECT s AS y, x AS z, x AS X, s AS z |> CALL f(3)",
+        "FROM f(3, (FROM t |> SELECT s AS y, x AS X), n => 2)",
+        "FROM f(q => (FROM t |> SELECT s AS y, x AS X), k => 1)",
+    ] {
+        let sql = format!("{f} {call}");
+        let batches = pass::run(&sql).await.unwrap();
+        let schema = batches[0].schema();
+        assert_eq!(schema.fields().len(), 2);
+        assert_eq!(schema.field(0).name(), "x");
+        assert_eq!(
+            schema.field(0).data_type(),
+            &datafusion::arrow::datatypes::DataType::Float64
+        );
+        assert_eq!(schema.field(1).name(), "y");
+    }
+    for (query, reason) in [
+        ("x", "Required column y"),
+        ("x, s AS y, x AS X", "duplicate"),
+        ("s AS x, s AS y", "requires FLOAT64"),
+    ] {
+        let err = error(&format!("{f} FROM t |> SELECT {query} |> CALL f(3)"));
+        assert!(err.contains(reason), "{err}");
+    }
+    assert!(error(&format!(
+        "{} FROM t |> SELECT s AS y, x, s AS z |> CALL f(3)",
+        f.replace("FROM q", "FROM q |> SELECT z")
+    ))
+    .contains("z"));
+}
+
+#[test]
+fn an_empty_array_preserves_its_declared_type_after_inlining() {
+    for (ty, other) in [("INT64", "['a']"), ("STRING", "[1]")] {
+        for signature in [
+            format!("f() RETURNS ARRAY<{ty}> AS ([])"),
+            format!("f(a ARRAY<{ty}> DEFAULT []) AS (a)"),
+        ] {
+            let err = error(&format!(
+                "CREATE FUNCTION {signature}; FROM one_row |> SELECT IFNULL(f(), {other})"
+            ));
+            assert!(err.contains("IFNULL"), "{err}");
+        }
+    }
+}

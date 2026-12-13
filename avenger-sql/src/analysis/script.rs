@@ -266,7 +266,7 @@ pub(crate) enum ParamTy {
     /// `ANY TYPE`, which takes the type of its argument.
     Any,
     /// `ANY TABLE` or `TABLE<...>`, a table of a table function.
-    Table,
+    Table(Option<Vec<(String, Ty)>>),
 }
 
 #[derive(Clone, Debug)]
@@ -560,7 +560,7 @@ impl Pass<'_> {
         let want = Ty::of_arrow(ty)?;
         let found = self
             .type_of(&expr, scope)
-            .and_then(|ty| Ty::of_arrow(&ty))?;
+            .and_then(|ty| crate::library::observed_type(&expr, &ty))?;
         let literal = matches!(expr, Expr::Literal(..));
         if coercion(&found, literal, &want).is_none() {
             self.error(range, format!("Expected type {want}; found {found}"));
@@ -1986,7 +1986,34 @@ impl Pass<'_> {
                     }
                 },
                 Some(ast::ParamType::AnyType(_)) => ParamTy::Any,
-                Some(ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_)) => ParamTy::Table,
+                Some(ast::ParamType::AnyTable(_)) => ParamTy::Table(None),
+                Some(ast::ParamType::TableType(table)) => {
+                    let mut fields: Vec<(String, Ty)> = Vec::new();
+                    for field in table.struct_fields() {
+                        let Some(name) = field.name().and_then(|n| n.text()) else {
+                            self.error(
+                                field.syntax().text_range(),
+                                "A table parameter requires named columns",
+                            );
+                            return None;
+                        };
+                        if fields
+                            .iter()
+                            .any(|(known, _)| known.eq_ignore_ascii_case(&name))
+                        {
+                            self.error(
+                                field.syntax().text_range(),
+                                format!("Duplicate column {name} in table parameter {param_name}"),
+                            );
+                            return None;
+                        }
+                        let ty = types::arrow_type(&field.ty()?)
+                            .map_err(|e| self.error(e.range, e.message))
+                            .ok()?;
+                        fields.push((name, Ty::of_arrow(&ty)?));
+                    }
+                    ParamTy::Table(Some(fields))
+                }
                 None => return None,
             };
             let default = match parameter.expr() {
@@ -2148,7 +2175,7 @@ impl Pass<'_> {
                 let ty = match &param.ty {
                     ParamTy::Value(ty) => Some(ty.arrow()),
                     ParamTy::Any => None,
-                    ParamTy::Table => return None,
+                    ParamTy::Table(_) => return None,
                 };
                 Some(super::model::Column {
                     name: param.name.clone(),
@@ -2192,7 +2219,7 @@ impl Pass<'_> {
         let typed: Option<Vec<(String, DataType)>> = (function.params.iter())
             .map(|param| match &param.ty {
                 ParamTy::Value(ty) => Some((param.name.clone(), ty.arrow())),
-                ParamTy::Any | ParamTy::Table => None,
+                ParamTy::Any | ParamTy::Table(_) => None,
             })
             .collect();
         if let Some(typed) = typed {
@@ -2741,7 +2768,7 @@ impl Pass<'_> {
         };
         let found = self
             .type_of(&planned, scope)
-            .and_then(|ty| Ty::of_arrow(&ty))?;
+            .and_then(|ty| crate::library::observed_type(&planned, &ty))?;
         if coercion(&found, matches!(planned, Expr::Literal(..)), returns).is_none() {
             self.error(
                 expr.syntax().text_range(),
@@ -2840,7 +2867,7 @@ impl Pass<'_> {
             ParamTy::Value(want) => {
                 let found = self
                     .type_of(&value, scope)
-                    .and_then(|ty| Ty::of_arrow(&ty))?;
+                    .and_then(|ty| crate::library::observed_type(&value, &ty))?;
                 if coercion(&found, true, want).is_none() {
                     self.error(
                         range,
@@ -2854,7 +2881,7 @@ impl Pass<'_> {
             }
             ParamTy::Any => Some(value),
             // The validation pass reports the default of a table.
-            ParamTy::Table => None,
+            ParamTy::Table(_) => None,
         }
     }
 
@@ -2876,7 +2903,7 @@ impl Pass<'_> {
                 );
                 return None;
             }
-            ParamTy::Table => {
+            ParamTy::Table(_) => {
                 self.error(
                     at,
                     "Option values belongs to a parameter of a value, not of a table",
@@ -2964,6 +2991,16 @@ impl Pass<'_> {
                         "No matching signature for function {}: it takes {} arguments",
                         function.name,
                         function.params.len()
+                    ),
+                );
+                return None;
+            }
+            if bound[index].is_some() {
+                self.error(
+                    at,
+                    format!(
+                        "Argument {} of {} was supplied twice",
+                        function.params[index].name, function.name
                     ),
                 );
                 return None;
@@ -3242,7 +3279,7 @@ impl Pass<'_> {
             };
             let found = self
                 .type_of(&value, scope)
-                .and_then(|ty| Ty::of_arrow(&ty))?;
+                .and_then(|ty| crate::library::observed_type(&value, &ty))?;
             types.push(found.to_string());
             let value = match &param.ty {
                 ParamTy::Value(want) => {
@@ -3259,7 +3296,7 @@ impl Pass<'_> {
                     self.coerce_to(value, want, scope)?
                 }
                 ParamTy::Any => value,
-                ParamTy::Table => {
+                ParamTy::Table(_) => {
                     self.error(at, format!("{} takes no table", function.name));
                     return None;
                 }
@@ -3412,9 +3449,68 @@ impl Pass<'_> {
         self.call_table_function(function, &path, None, arguments, source.alias(), range)
     }
 
+    /// A typed table parameter exposes just the declared columns, in declaration
+    /// order. Matching is by name, even if the caller supplies duplicate extras.
+    fn table_argument(
+        &mut self,
+        rows: Rows,
+        fields: &[(String, Ty)],
+        param: &str,
+        at: TextRange,
+    ) -> Option<Rows> {
+        let mut items = Vec::new();
+        let mut metadata = Vec::new();
+        for (name, want) in fields {
+            let mut candidates = rows
+                .columns
+                .iter()
+                .filter(|c| c.name.eq_ignore_ascii_case(name));
+            let Some(col) = candidates.next() else {
+                self.error(
+                    at,
+                    format!("Required column {name} not found in table argument {param}"),
+                );
+                return None;
+            };
+            if candidates.next().is_some() {
+                self.error(
+                    at,
+                    format!("Table argument {param} has duplicate columns named {name}"),
+                );
+                return None;
+            }
+            let found = Ty::of_arrow(&rows.ty(col)?)?;
+            if coercion(&found, false, want).is_none() {
+                self.error(
+                    at,
+                    format!(
+                        "Column {name} of table argument {param} requires {want}, found {found}"
+                    ),
+                );
+                return None;
+            }
+            let expr = self.coerce_to(
+                Expr::Column(col.column.clone()),
+                want,
+                Scope::of(&rows, "table argument"),
+            )?;
+            metadata.push((col.description.clone(), col.record));
+            items.push(super::rows::Item::Compute {
+                name: name.clone(),
+                expr,
+                definition: col.definition,
+            });
+        }
+        let mut rows = self.projected(rows, items, false, false, at);
+        for (column, (description, record)) in rows.columns.iter_mut().zip(metadata) {
+            column.description = description;
+            column.record = record;
+        }
+        Some(rows)
+    }
+
     /// The rows of a call of the table function `function`, named by `path`, with `arguments`,
-    /// and in a pipe `CALL`, with `input`, the pipe input, as its first argument, which binds its
-    /// first parameter, a table.
+    /// and in a pipe `CALL`, with `input`, the pipe input, which binds the first table parameter.
     pub(super) fn call_table_function(
         &mut self,
         function: TempFunction,
@@ -3440,6 +3536,7 @@ impl Pass<'_> {
         self.planned_bodies.extend(function.definition);
         // The arguments: values, which read only the script's variables, and tables.
         enum Value {
+            Syntax(ast::Expr),
             Expr(Expr),
             Table(Rows),
         }
@@ -3451,7 +3548,7 @@ impl Pass<'_> {
         let input = match input {
             Some(input) => {
                 let Some(index) =
-                    (function.params.iter()).position(|p| matches!(p.ty, ParamTy::Table))
+                    (function.params.iter()).position(|p| matches!(p.ty, ParamTy::Table(_)))
                 else {
                     self.error(
                         path.syntax().text_range(),
@@ -3478,14 +3575,7 @@ impl Pass<'_> {
             let value = match value {
                 Some(Ok(expr)) => {
                     strings.push((at, super::expr::string_literal(&expr)));
-                    let empty = DFSchema::empty();
-                    match self.expr(
-                        &expr,
-                        Scope::constant(&empty, "a table function's argument"),
-                    ) {
-                        Some(expr) => Value::Expr(expr),
-                        None => return failed,
-                    }
+                    Value::Syntax(expr)
                 }
                 Some(Err(table)) => {
                     let Some(table_names) = table.names() else {
@@ -3503,7 +3593,8 @@ impl Pass<'_> {
         }
         if let Some((index, input)) = input {
             let positional = args.iter().take_while(|(name, ..)| name.is_none()).count();
-            args.insert(index.min(positional), (None, Value::Table(input), range));
+            let name = (index > positional).then(|| function.params[index].name.clone());
+            args.insert(index.min(positional), (name, Value::Table(input), range));
         }
         // Bind by index, since `Value` doesn't clone cheaply.
         let indexed: Vec<(Option<String>, usize, TextRange)> = (args.iter().enumerate())
@@ -3529,13 +3620,50 @@ impl Pass<'_> {
                 ),
             };
             let given = at != range;
+            // Only the bound parameter decides whether (FROM ...) is a
+            // scalar subquery or a relation, including named arguments.
+            let value = match (value, &param.ty) {
+                (Value::Syntax(ast::Expr::SubqueryExpr(q)), ParamTy::Table(_)) => {
+                    let Some(query) = q.paren_query().and_then(|p| p.query()) else {
+                        return failed;
+                    };
+                    let saved = std::mem::take(&mut self.outers);
+                    let rows = self.query(&query);
+                    self.outers = saved;
+                    if rows.plan.is_none() {
+                        return failed;
+                    }
+                    Value::Table(rows)
+                }
+                (Value::Syntax(expr), _) => {
+                    let empty = DFSchema::empty();
+                    let Some(v) = self.expr(
+                        &expr,
+                        Scope::constant(&empty, "a table function's argument"),
+                    ) else {
+                        return failed;
+                    };
+                    Value::Expr(v)
+                }
+                (other, _) => other,
+            };
             match (value, &param.ty) {
-                (Value::Table(rows), ParamTy::Table) => tables.push(WithName {
-                    name: param.name.clone(),
-                    definition: at,
-                    rows,
-                    recursion: None,
-                }),
+                (Value::Table(rows), ParamTy::Table(fields)) => {
+                    let rows = if let Some(fields) = fields {
+                        let Some(rows) = self.table_argument(rows, fields, &param.name, at) else {
+                            return failed;
+                        };
+                        rows
+                    } else {
+                        rows
+                    };
+                    tables.push(WithName {
+                        name: param.name.clone(),
+                        definition: at,
+                        rows,
+                        recursion: None,
+                    });
+                }
                 (Value::Expr(expr), ParamTy::Value(want)) => {
                     let empty = DFSchema::empty();
                     let scope = Scope::constant(&empty, "a table function's argument");

@@ -319,6 +319,9 @@ impl Pass<'_> {
     /// `expr` cast to `ty`, when its type is another.
     pub(crate) fn coerce_to(&self, expr: Expr, ty: &Ty, scope: Scope) -> Option<Expr> {
         let current = self.type_of(&expr, scope)?;
+        if let Some(empty) = library::typed_empty(&expr, ty) {
+            return Some(empty);
+        }
         if library::exact(&current, ty) {
             return Some(expr);
         }

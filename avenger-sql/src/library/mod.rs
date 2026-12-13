@@ -1386,6 +1386,24 @@ pub(crate) fn observed_type(expr: &Expr, ty: &DataType) -> Option<Ty> {
     Ty::of_arrow(ty)
 }
 
+/// Give a bare [] the same representation as an explicitly typed empty
+/// array. A list literal alone would be inferred as untyped again on inlining.
+pub(crate) fn typed_empty(expr: &Expr, want: &Ty) -> Option<Expr> {
+    if !matches!(want, Ty::Array(_)) {
+        return None;
+    }
+    let Expr::Literal(ScalarValue::List(list), _) = expr else {
+        return None;
+    };
+    use datafusion::arrow::array::Array;
+    (list.len() == 1 && !list.is_null(0) && list.value_length(0) == 0).then(|| {
+        cast(
+            datafusion::functions_nested::expr_fn::make_array(Vec::new()),
+            want.arrow(),
+        )
+    })
+}
+
 /// The empty array literal `[]`, an `ARRAY<INT64>`, which [`observed_type`] sees as an array of
 /// any type.
 pub(crate) fn empty_array() -> Expr {
@@ -1485,6 +1503,9 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
         return Ok(expr);
     };
     let current = expr.get_type(context.schema)?;
+    if let Some(empty) = typed_empty(&expr, &ty) {
+        return Ok(empty);
+    }
     if exact(&current, &ty) {
         return Ok(expr);
     }

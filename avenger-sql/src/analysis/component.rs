@@ -1955,6 +1955,11 @@ impl super::Pass<'_> {
                     }
                     // An argument of ANY TYPE keeps its own type.
                     match &param.ty {
+                        Some(ty)
+                            if matches!(ty, datafusion::arrow::datatypes::DataType::List(_)) =>
+                        {
+                            self.value_of_type(planned, ty, at, scope)?
+                        }
                         Some(ty) => datafusion::logical_expr::cast(planned, ty.clone()),
                         None => planned,
                     }
@@ -2541,7 +2546,7 @@ impl super::Pass<'_> {
             let want = Ty::of_arrow(ty)?;
             let found = self
                 .type_of(&planned, arg_scope)
-                .and_then(|ty| Ty::of_arrow(&ty))?;
+                .and_then(|ty| crate::library::observed_type(&planned, &ty))?;
             if crate::library::form::coercion(
                 &found,
                 matches!(planned, datafusion::logical_expr::Expr::Literal(..)),
