@@ -22,17 +22,6 @@ impl Checker<'_> {
     /// Checks the fields of the initial clauses of each selection.
     pub(super) fn initial_clauses(&self) -> Result<()> {
         for (index, selection) in self.chart.message.selections.iter().enumerate() {
-            if self.chart.message.version == crate::codec::LEGACY_VERSION
-                && (!selection.external_owners.is_empty()
-                    || selection.initial.iter().flat_map(|c| &c.conditions).any(
-                        |c| matches!(&c.kind, Some(condition::Kind::Range(r)) if r.exclude_start),
-                    ))
-            {
-                return Err(fail(
-                    format!("selections[{index}]"),
-                    "external owners and strict lower bounds require version 9",
-                ));
-            }
             for (position, clause) in selection.initial.iter().enumerate() {
                 (self.values)
                     .clause(clause, &format!("selections[{index}].initial[{position}]"))?;

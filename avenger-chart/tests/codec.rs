@@ -160,15 +160,8 @@ fn a_compressed_stream_fails() {
 }
 
 #[test]
-fn native_version_eight_still_decodes_and_unknown_versions_fail() {
+fn a_chart_of_another_version_does_not_decode() {
     let mut message = chart(plot(vec![symbols(0)]));
-    message.version = 8;
-    let legacy = Chart::from_parts(message.clone(), vec![points()], vec![]).unwrap();
-    let decoded = Chart::from_bytes(legacy.to_bytes().unwrap()).unwrap();
-    assert_eq!(decoded.message().version, 8);
-    message.version = 0;
-    let error = Chart::from_parts(message.clone(), vec![points()], vec![]).unwrap_err();
-    assert!(matches!(error, ChartError::NotAChart(_)), "{error}");
     message.version = FORMAT_VERSION + 1;
     let error = Chart::from_parts(message, vec![points()], vec![]).unwrap_err();
     assert!(
@@ -179,6 +172,8 @@ fn native_version_eight_still_decodes_and_unknown_versions_fail() {
 
 #[test]
 fn bytes_that_are_not_a_chart_fail() {
+    // An empty protobuf has the default version but no chart root.
+    assert!(Chart::from_bytes(Vec::<u8>::new()).is_err());
     let error = Chart::from_bytes(vec![0xff, 0xff, 0xff]).unwrap_err();
     assert!(matches!(error, ChartError::NotAChart(_)), "{error}");
 }

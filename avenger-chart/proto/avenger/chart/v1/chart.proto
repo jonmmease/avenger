@@ -94,16 +94,8 @@ import "avenger/chart/v1/widget.proto";
 // widgets of that plot. The outer sizes and the paddings of the charts that combine do not carry over,
 // because they belong to the canvas of a whole chart.
 message Chart {
-  // The format version. Writers use 9. Readers also accept 8 for older charts. This
-  // field keeps its number in every version. Bytes that are not a chart decode with version 0, or
-  // fail to decode, so the version also identifies chart bytes in a column that lost its extension
-  // name.
-  //
-  // A change that a reader of an older version would read wrongly or not at all gives a new
-  // version: a new field that changes how a chart draws, a new member of a oneof, or a new value of
-  // an enum. So a reader of version 1 rejects a oneof that holds a member that these files do not
-  // declare, which it decodes as an unset oneof, and an enum value that these files do not
-  // declare.
+  // Charts and fragments use the same format version. Readers require an exact match.
+  // Version 0 is the protobuf default, so the version alone cannot identify chart bytes.
   uint32 version = 1;
   // The data tables of the chart, and the `table` of a layer refers to a table by its position in
   // this list. Layers can share one entry or refer to equal copies of a table.

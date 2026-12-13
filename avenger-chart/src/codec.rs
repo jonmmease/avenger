@@ -24,10 +24,8 @@ use prost::{
 
 use crate::{proto, Chart, ChartError};
 
-/// New charts and fragments use version 9 so older readers reject strict lower
-/// bounds and external writers. Version 8 decodes with both features absent.
-pub const FORMAT_VERSION: u32 = 9;
-pub(crate) const LEGACY_VERSION: u32 = 8;
+/// The format version that this crate reads and writes.
+pub const FORMAT_VERSION: u32 = 0;
 
 /// The alignment of the IPC stream of each table and of the values from the start of a chart,
 /// which the IPC writer also uses for the buffers inside a stream.
@@ -47,7 +45,8 @@ impl Chart {
     ///
     /// A `Vec<u8>` or a `Bytes` converts without a copy. When the bytes do not start at a multiple
     /// of 64 bytes, the chart is copied one time into an aligned buffer, and its tables and values
-    /// decode in place there. It fails for bytes that are not a chart, for an unsupported format version, and for a chart that breaks a rule of the format.
+    /// decode in place there. It fails for bytes that are not a chart, for a format version other than
+    /// [`FORMAT_VERSION`], and for a chart that breaks a rule of the format.
     pub fn from_bytes(bytes: impl Into<Bytes>) -> Result<Self, ChartError> {
         let bytes = aligned(bytes.into());
         let message = proto::Chart::decode(bytes)

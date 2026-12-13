@@ -40,14 +40,8 @@ fn fail(path: impl Into<String>, reason: impl Into<String>) -> ChartError {
 /// Checks `chart` against the rules of the format that each of its messages decides alone.
 pub(crate) fn check(chart: &Chart) -> Result<()> {
     let message = &chart.message;
-    match message.version {
-        FORMAT_VERSION | crate::codec::LEGACY_VERSION => {}
-        0 => {
-            return Err(ChartError::NotAChart(
-                "its format version is 0, which no chart has".to_string(),
-            ))
-        }
-        version => return Err(ChartError::UnsupportedVersion(version)),
+    if message.version != FORMAT_VERSION {
+        return Err(ChartError::UnsupportedVersion(message.version));
     }
     if !message.tables.is_empty() || message.values.is_some() {
         return Err(fail(

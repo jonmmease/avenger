@@ -4,7 +4,7 @@ The avenger chart format and its reader. A chart is a protobuf message of packag
 
 ## The format
 
-New charts and fragments, including changes and focus messages, use version 9. Version 8 readers would otherwise treat an exclusive lower bound as inclusive or lose an external writer. Readers accept version 8 with inclusive lower bounds and no external declarations. Reading and writing an existing version 8 chart preserves its version. The query graph format is unchanged at this stage.
+Charts and fragments, including change and focus messages, use format version 0. The reader rejects any other version.
 
 The `.proto` files are in `proto/avenger/chart/v1/`, and their comments are the specification of the format. [VEGA-LITE.md](VEGA-LITE.md) maps the names of Vega-Lite and Altair to the format's fields and to the forms of avenger-sql, with the concepts of Avenger that Vega-Lite doesn't have. The comment of `Chart` in `chart.proto` holds the rules that apply to every message. prost generates the messages of the `proto` module from the files, with the comments as their documentation, and build.rs generates a builder for each message beside it, so a producer in Rust builds a chart with the builders, and a producer in another language generates its own messages from the same files.
 

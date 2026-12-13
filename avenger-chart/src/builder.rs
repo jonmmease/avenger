@@ -411,14 +411,11 @@ pub(crate) fn from_fragment<M>(fragment: &proto::Fragment) -> Result<Builder<M>,
 where
     M: VisitValues + prost::Message + prost::Name + Default,
 {
-    if !matches!(
-        fragment.version,
-        FORMAT_VERSION | crate::codec::LEGACY_VERSION
-    ) {
+    if fragment.version != FORMAT_VERSION {
         return Err(ChartError::invalid(
             "version",
             format!(
-                "the fragment has version {}, and this reader reads versions 8 and {FORMAT_VERSION}",
+                "the fragment has version {}, and this reader reads version {FORMAT_VERSION}",
                 fragment.version
             ),
         ));
