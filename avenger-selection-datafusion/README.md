@@ -123,7 +123,7 @@ A shared node between the filter and the aggregate is made again in the cells su
 
 - A gridded range with the focus's grid.
 - A polygon with cells on the focus's grids of both of its columns.
-- A set whose columns are value keys of the focus.
+- An exact range or a set whose columns are value keys of the focus. Exact ranges use the same endpoint casts and comparisons as a direct filter.
 
 When the rollups cannot answer, for example after a resize, run the direct plan. For every state that the guard accepts, the prepared plan returns the same rows as the direct plan. Only the rounding of floating-point aggregates can differ, because the rollup adds the rows in another order.
 

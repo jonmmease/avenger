@@ -17,8 +17,7 @@ pub struct Focus {
 }
 
 /// A dimension of a focused selection: a column that its conditions check, and the grid of its
-/// cells for a box that selects whole cells, or `None` for a column of a set, such as a key of a
-/// point selection.
+/// cells for a box that selects whole cells, or `None` for an exact range or a set over the observed values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FocusDimension {
     pub column: String,
@@ -26,17 +25,17 @@ pub struct FocusDimension {
 }
 
 /// Whether cells of the rows by `dimensions` answer `state` for the moves of the clauses of
-/// `owner`: the owner has no clause, or each of its conditions checks only the dimensions, a
-/// range with cells of the grid of its column, a polygon with cells of the grids of both of its
+/// `owner`: the owner has no clause, or each of its conditions checks only the dimensions, an exact
+/// range on value keys, a range with cells of the grid of its column, a polygon with cells of the grids of both of its
 /// columns, and a set of columns without a grid, and the selection resolves by intersection.
 pub fn focus_serves(owner: &str, dimensions: &[FocusDimension], state: &SelectionState) -> bool {
-    let mut moving = (state.clauses.iter())
-        .filter(|clause| clause.owner == owner)
-        .peekable();
-    if moving.peek().is_none() {
+    let moving = state.clauses.iter().filter(|clause| clause.owner == owner);
+    // A host can warm a native focus before the first contribution.
+    if moving.clone().next().is_none() {
         return true;
     }
-    if state.resolution != Resolution::Intersect {
+    if state.resolution != Resolution::Intersect || moving.clone().any(|c| !c.partition.is_empty())
+    {
         return false;
     }
     let dimension = |column: &str| dimensions.iter().find(|d| d.column == column);
@@ -48,6 +47,11 @@ pub fn focus_serves(owner: &str, dimensions: &[FocusDimension], state: &Selectio
     moving
         .flat_map(|clause| clause.conditions.iter())
         .all(|condition| match condition {
+            Condition::Range {
+                column,
+                cells: None,
+                ..
+            } => dimension(column).is_some_and(|d| d.grid.is_none()),
             Condition::Range {
                 exclude_start: false,
                 exclude_end: false,

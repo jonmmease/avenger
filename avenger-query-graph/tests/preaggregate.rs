@@ -590,6 +590,22 @@ FROM flights
         )])
     }
 
+    #[tokio::test]
+    async fn exact_endpoints_reuse_the_same_summary() {
+        let ctx = super::context();
+        let (graph, plans) = super::graph(&ctx, &[super::EXAMPLE]).await;
+        let mut focus = super::focus(1.);
+        focus.dimensions[0].grid = None;
+        for (low, outcome) in [(10., "computed"), (20., "hit")] {
+            let state = avenger_selection::SelectionState::new(
+                avenger_selection::Resolution::Intersect,
+                clauses(low, 40.).remove("brush").unwrap(),
+            );
+            let input = super::gesture(2023, state, Some(focus.clone()));
+            assert_eq!(super::run(&ctx, &graph, &plans, &input).await[2], outcome);
+        }
+    }
+
     /// The rows of the one chart of `graph` for `clauses` and `focus`.
     async fn chart_rows(
         graph: &ChartGraph,

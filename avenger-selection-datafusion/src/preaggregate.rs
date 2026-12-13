@@ -3,7 +3,7 @@
 //! states by the query's groups and a key for each dimension of the moving selection, and skips
 //! the moving owner's clauses. The rollup keeps the keys that the moving clauses cover and merges
 //! their states. The rewrite is exact because the moving selection's membership depends only on
-//! the keys: the cell of a gridded range or a lasso, or the values of a set's columns.
+//! the keys: the cell of a gridded range or a lasso, or the observed values for an exact range or set.
 //!
 //! The rewritten query reads the moving clauses only above each cells subplan, so a caller that
 //! keeps the results of subplans computes the cells once and reruns only the rollups when the
@@ -35,7 +35,7 @@ use datafusion::{
 };
 
 use crate::{
-    functions::{InKeys, PixelCell, SelectedFunction},
+    functions::{InKeys, KeyKind, PixelCell, SelectedFunction},
     lower::{fold_options, is_selected, Options},
 };
 
@@ -184,7 +184,19 @@ fn rollup(
         fields.push(lit(dimension.column.as_str()));
         fields.push(column(groups + index));
     }
-    let in_keys = Arc::new(ScalarUDF::from(InKeys::new())).call(vec![
+    let kinds = focus
+        .dimensions
+        .iter()
+        .map(|d| {
+            let kind = if d.grid.is_some() {
+                KeyKind::Pixel
+            } else {
+                KeyKind::Value
+            };
+            (d.column.clone(), kind)
+        })
+        .collect();
+    let in_keys = Arc::new(ScalarUDF::from(InKeys::new(kinds))).call(vec![
         parameter,
         lit(focus.owner.as_str()),
         datafusion::functions::core::expr_fn::named_struct(fields),

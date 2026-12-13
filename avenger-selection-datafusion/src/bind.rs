@@ -90,9 +90,9 @@ fn bind(
         return Ok(Transformed::yes(call.lower(schema)?));
     }
     match (marker(func), args.as_slice()) {
-        (Some(_), [_, Expr::Literal(owner, _), keys]) => {
+        (Some(marker), [_, Expr::Literal(owner, _), keys]) => {
             let clauses = owners_clauses(state, owner.try_as_str().flatten());
-            let function = ScalarUDF::from(InKeys::of_clauses(&clauses, &keys.get_type(schema)?)?);
+            let function = ScalarUDF::from(marker.bind(&clauses, &keys.get_type(schema)?)?);
             Ok(Transformed::yes(function.call(vec![keys.clone()])))
         }
         _ => Ok(Transformed::no(expr)),

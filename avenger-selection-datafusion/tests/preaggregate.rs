@@ -823,3 +823,136 @@ async fn pairs_of_a_grouped_chart_match() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn exact_value_rollups_keep_ends_and_nulls_across_changes() {
+    let ctx = context();
+    let mut focus = delay_focus();
+    focus.dimensions[0].grid = None;
+    let sql = "SELECT carrier, count(*) AS n, sum(id) AS total FROM flights WHERE selected($s) GROUP BY carrier";
+    let (direct, rolled, summary) = prepared(&ctx, sql, &focus).await;
+    let mut last = None;
+    for (a, b, strict_low, strict_high) in [
+        (Some(1.), Some(8.), false, false),
+        (Some(1.), Some(8.), true, true),
+        (Some(1.), Some(1.), false, false),
+        (Some(1.), None, false, false),
+        (None, Some(1.), false, true),
+        (None, None, false, false),
+    ] {
+        let state = SelectionState::new(
+            Resolution::Intersect,
+            vec![Clause::new("delay").condition(Condition::Range {
+                column: "delay".into(),
+                channel: None,
+                ends: Arc::new(Float64Array::from(vec![a, b])),
+                exclude_start: strict_low,
+                exclude_end: strict_high,
+                cells: None,
+            })],
+        );
+        assert!(focus.serves(&state));
+        assert_eq!(
+            rows(&ctx, rolled.clone(), &state).await,
+            rows(&ctx, direct.clone(), &state).await
+        );
+        let cells = bind(summary.cells().clone(), &state);
+        if let Some(previous) = last.replace(cells.clone()) {
+            assert_eq!(previous, cells);
+        }
+    }
+    assert!(!focus.serves(&delay_state(10., 50.)));
+}
+
+#[tokio::test]
+async fn exact_integer_values_are_not_pixel_indices() {
+    let ctx = context();
+    let focus = Focus {
+        parameter: "$s".into(),
+        owner: "pick".into(),
+        dimensions: vec![FocusDimension {
+            column: "id".into(),
+            grid: None,
+        }],
+    };
+    let (direct, rolled, _) = prepared(
+        &ctx,
+        "SELECT count(*) AS n, sum(id) AS total FROM flights WHERE selected($s)",
+        &focus,
+    )
+    .await;
+    for condition in [
+        Some(exact("id", 10., 20.)),
+        Some(Condition::values(
+            "id",
+            None,
+            Arc::new(Int64Array::from(vec![10, 20])),
+        )),
+        Some(Condition::values(
+            "id",
+            None,
+            Arc::new(Int64Array::from(Vec::<i64>::new())),
+        )),
+        None,
+    ] {
+        let state = SelectionState::new(
+            Resolution::Intersect,
+            condition
+                .into_iter()
+                .map(|c| Clause::new("pick").condition(c))
+                .collect(),
+        );
+        assert!(focus.serves(&state));
+        assert_eq!(
+            rows(&ctx, rolled.clone(), &state).await,
+            rows(&ctx, direct.clone(), &state).await
+        );
+    }
+    assert!(!focus.serves(&SelectionState::new(
+        Resolution::Union,
+        vec![Clause::new("pick").condition(exact("id", 10., 20.))]
+    )));
+}
+
+#[tokio::test]
+async fn float_grouping_preserves_arrow_range_order() {
+    let ctx = context();
+    let values = [
+        -0.,
+        0.,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NAN,
+        f64::from_bits(f64::NAN.to_bits() + 1),
+        -f64::NAN,
+    ];
+    let batch = RecordBatch::try_from_iter([
+        (
+            "id",
+            Arc::new(Int64Array::from_iter_values(1..=values.len() as i64)) as ArrayRef,
+        ),
+        ("delay", Arc::new(Float64Array::from(values.to_vec()))),
+    ])
+    .unwrap();
+    ctx.register_batch("edges", batch).unwrap();
+    let mut focus = delay_focus();
+    focus.dimensions[0].grid = None;
+    let (direct, rolled, _) = prepared(
+        &ctx,
+        "SELECT count(*) AS n, sum(id) AS total FROM edges WHERE selected($s)",
+        &focus,
+    )
+    .await;
+    for value in values {
+        let state = SelectionState::new(
+            Resolution::Intersect,
+            vec![Clause::new("delay").condition(exact("delay", value, value))],
+        );
+        assert_eq!(
+            rows(&ctx, rolled.clone(), &state).await,
+            rows(&ctx, direct.clone(), &state).await,
+            "{:x}",
+            value.to_bits()
+        );
+    }
+}
