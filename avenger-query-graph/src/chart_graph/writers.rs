@@ -730,7 +730,8 @@ impl ChartGraph {
     // clauses. The caller can update styles without replacing the chart bytes.
     pub(super) fn declare_writers(&self, batches: &mut [Vec<RecordBatch>]) -> Result<()> {
         use avenger_chart::{
-            charts_from_arrow, charts_to_arrow, proto as chart, results::is_chart_field, Decode,
+            proto as chart,
+            results::{is_chart_field, with_external_writers},
         };
         let mut declarations = Vec::new();
         for selection in &self.selections {
@@ -761,18 +762,7 @@ impl ChartGraph {
                 if !is_chart_field(field) {
                     continue;
                 }
-                let result = charts_from_arrow(col.as_ref(), Decode::Auto)
-                    .and_then(|charts| {
-                        let charts = charts
-                            .into_iter()
-                            .map(|chart| {
-                                chart
-                                    .map(|c| c.with_external_writers(declarations.clone()))
-                                    .transpose()
-                            })
-                            .collect::<std::result::Result<Vec<_>, _>>()?;
-                        charts_to_arrow(charts.iter().map(Option::as_ref))
-                    })
+                let result = with_external_writers(col.as_ref(), &declarations)
                     .map_err(|e| exec_datafusion_err!("{e}"))?;
                 *col = Arc::new(result);
             }

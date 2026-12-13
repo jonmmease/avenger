@@ -4,12 +4,27 @@
 
 use std::collections::BTreeMap;
 
-use crate::{charts_from_arrow, Chart, ChartError, Decode, EXTENSION_NAME};
+use crate::{charts_from_arrow, charts_to_arrow, proto, Chart, ChartError, Decode, EXTENSION_NAME};
 use arrow::{
-    array::{Array, RecordBatch},
+    array::{Array, BinaryViewArray, RecordBatch},
     datatypes::{Field, SchemaRef},
     util::display::array_value_to_string,
 };
+
+/// Attach external selection writers to a chart column, preserving null rows.
+/// Static results supply initial clauses. Live graphs deliver clauses separately.
+pub fn with_external_writers(
+    column: &dyn Array,
+    writers: &[proto::SelectionBuilder],
+) -> Result<BinaryViewArray, ChartError> {
+    let mut charts = charts_from_arrow(column, Decode::Auto)?;
+    for chart in &mut charts {
+        if let Some(value) = chart.take() {
+            *chart = Some(value.with_external_writers(writers.iter().cloned())?);
+        }
+    }
+    charts_to_arrow(charts.iter().map(Option::as_ref))
+}
 
 /// How a host shows a result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

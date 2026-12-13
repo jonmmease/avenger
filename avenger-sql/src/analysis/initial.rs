@@ -2,7 +2,9 @@
 //! A live graph uses the original plan and delivers subsequent clauses separately.
 use super::PlannedQuery;
 use avenger_chart::{
-    builder::Value, charts_from_arrow, charts_to_arrow, proto, results::is_chart_field, Decode,
+    builder::Value,
+    proto,
+    results::{is_chart_field, with_external_writers},
 };
 use avenger_selection::{Clause, Condition, Resolution};
 use datafusion::{
@@ -107,18 +109,7 @@ impl PlannedQuery {
                     ColumnarValue::Array(array) => array.len(),
                     _ => 1,
                 })?;
-                let charts = charts_from_arrow(input.as_ref(), Decode::Auto)
-                    .and_then(|charts| {
-                        let charts = charts
-                            .into_iter()
-                            .map(|chart| {
-                                chart
-                                    .map(|c| c.with_external_writers(declarations.clone()))
-                                    .transpose()
-                            })
-                            .collect::<std::result::Result<Vec<_>, _>>()?;
-                        charts_to_arrow(charts.iter().map(Option::as_ref))
-                    })
+                let charts = with_external_writers(input.as_ref(), &declarations)
                     .map_err(|e| DataFusionError::Execution(e.to_string()))?;
                 Ok(ColumnarValue::Array(Arc::new(charts) as ArrayRef))
             }),
