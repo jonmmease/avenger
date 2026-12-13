@@ -130,7 +130,7 @@ impl ChartAppState {
         let slider = matches!(value, WidgetValue::Number(_) | WidgetValue::Range(_));
         let modes = match &written {
             Some(Written::Selection(name)) => {
-                self.touch(name);
+                self.mark_written(name);
                 None
             }
             Some(Written::Variable(name)) => {
@@ -139,6 +139,26 @@ impl ChartAppState {
             }
             None => Some(on(self)).filter(|after| *after != before),
         };
+        if let Some(hint) = match &widget.target {
+            avenger_chart_eval::WidgetTarget::Selection { selection, column } => {
+                Some(avenger_chart::proto::WidgetHint {
+                    owner: widget.id.clone(),
+                    selection: selection.clone(),
+                    column: column.clone(),
+                    ..Default::default()
+                })
+            }
+            avenger_chart_eval::WidgetTarget::Variable { variable, .. } => {
+                Some(avenger_chart::proto::WidgetHint {
+                    owner: widget.id.clone(),
+                    variable: variable.clone(),
+                    ..Default::default()
+                })
+            }
+            avenger_chart_eval::WidgetTarget::Modes => None,
+        } {
+            self.widget_write(hint);
+        }
         let turned = modes.is_some();
         self.report(ChartChange {
             settled: settled || !slider,

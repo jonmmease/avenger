@@ -162,6 +162,7 @@ pub struct Session {
 /// Native inputs and the last accepted delivery survive a reload.
 #[derive(Default, Clone)]
 struct Interaction {
+    widget: Option<avenger_chart::proto::WidgetHint>,
     selections: BTreeMap<String, Vec<Clause>>,
     variables: BTreeMap<String, ScalarValue>,
     writers: WriterSnapshot,
@@ -180,6 +181,10 @@ impl Interaction {
     ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
         let mut selections = BTreeSet::new();
         let mut variables = BTreeSet::new();
+        self.widget = match changes.as_slice() {
+            [(_, change)] => change.single_widget().cloned(),
+            _ => None,
+        };
         for (id, change) in changes {
             for (name, clauses) in change.selections {
                 self.resync |= self.delivered.contains_key(&name);
@@ -210,11 +215,23 @@ impl Interaction {
         focus: Option<&Focus>,
     ) -> datafusion::common::Result<Vec<Vec<RecordBatch>>> {
         if !graph.has_writers() {
-            return graph.run(&self.selections, &self.variables, focus).await;
+            return graph
+                .run_with_widget(
+                    &self.selections,
+                    &self.variables,
+                    focus,
+                    self.widget.take().as_ref(),
+                )
+                .await;
         }
         loop {
             let run = graph
-                .run_candidate(&self.selections, &self.variables, focus)
+                .candidate_with_widget(
+                    &self.selections,
+                    &self.variables,
+                    focus,
+                    self.widget.take().as_ref(),
+                )
                 .await?;
             // Take gestures that arrived on the window thread during the run
             // before accepting its winner. A retry reuses the tick.

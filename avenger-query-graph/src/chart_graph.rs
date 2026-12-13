@@ -4095,8 +4095,21 @@ impl ChartGraph {
         variables: &BTreeMap<String, ScalarValue>,
         focus: Option<&Focus>,
     ) -> Result<Vec<Vec<RecordBatch>>> {
+        self.run_with_widget(clauses, variables, focus, None).await
+    }
+
+    /// Run with optional provenance for this gesture only.
+    pub async fn run_with_widget(
+        &self,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+        variables: &BTreeMap<String, ScalarValue>,
+        focus: Option<&Focus>,
+        widget: Option<&avenger_chart::proto::WidgetHint>,
+    ) -> Result<Vec<Vec<RecordBatch>>> {
         if self.has_writers() {
-            let result = self.run_candidate(clauses, variables, focus).await?;
+            let result = self
+                .candidate_with_widget(clauses, variables, focus, widget)
+                .await?;
             if !self.accept(&result) {
                 return plan_err!("chart run superseded by newer inputs");
             }
@@ -4104,16 +4117,35 @@ impl ChartGraph {
         }
         self.start(clauses, variables, None).await?;
         if self.graph.is_none() {
-            return self.render(Inputs::default(), None).await;
+            return self.render(Inputs::default(), None, None).await;
         }
         let (inputs, _) = self.inputs(clauses, variables).await?;
-        self.render(inputs, focus).await
+        self.render(inputs, focus, self.widget_focus(widget)).await
+    }
+
+    fn widget_focus(
+        &self,
+        widget: Option<&avenger_chart::proto::WidgetHint>,
+    ) -> Option<preaggregate::Focus> {
+        let w = widget?;
+        if w.owner.is_empty() || w.column.is_empty() || !w.variable.is_empty() {
+            return None;
+        }
+        self.plan_focus(&Focus {
+            selection: w.selection.clone(),
+            owner: w.owner.clone(),
+            dimensions: vec![avenger_selection::FocusDimension {
+                column: w.column.clone(),
+                grid: None,
+            }],
+        })
     }
 
     async fn render(
         &self,
         mut inputs: Inputs,
         focus: Option<&Focus>,
+        automatic: Option<preaggregate::Focus>,
     ) -> Result<Vec<Vec<RecordBatch>>> {
         let mut batches = match &self.graph {
             Some(graph) => {
@@ -4129,7 +4161,11 @@ impl ChartGraph {
                     inputs.focus = Some(plan_focus);
                 }
                 self.bind(Of::Charts, &inputs.params).await?;
-                let batches = graph.run(&inputs).await?.batches;
+                let batches = match automatic {
+                    Some(candidate) => graph.run_automatic(&mut inputs, candidate).await?,
+                    None => graph.run(&inputs).await?,
+                }
+                .batches;
                 if !self.has_writers() {
                     if let Some(inspection) = &self.inspection {
                         *inspection.last.lock().unwrap() = Some(inputs.params);

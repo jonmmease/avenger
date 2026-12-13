@@ -194,6 +194,23 @@ async fn a_drag_of_a_slider_writes_its_clause_and_settles_at_its_end() {
         .iter()
         .all(|change| !change.settled));
     assert!(changes.last().unwrap().settled);
+    for change in &changes {
+        let message = change.to_message().unwrap();
+        let decoded = ChartChange::from_message(&message).unwrap();
+        let hint = decoded
+            .single_widget()
+            .unwrap_or_else(|| panic!("missing hint {change:?} -> {decoded:?}"));
+        assert_eq!(
+            (&*hint.selection, &*hint.owner, &*hint.column),
+            ("filter", "weight", "weight")
+        );
+    }
+    assert!(
+        ChartChange::from_message(&ChartChange::default().to_message().unwrap())
+            .unwrap()
+            .widget
+            .is_none()
+    );
     // The thumb moved.
     let thumb = rect_center(&scene(&app, false), "thumb").unwrap();
     assert!(thumb[0] > from[0] + 10.0, "{thumb:?} {from:?}");

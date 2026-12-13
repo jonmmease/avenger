@@ -22,6 +22,7 @@ use datafusion_common::ScalarValue;
 /// A document's graph with what its runs read: the clauses and the values that the changes of
 /// its views wrote, and the latest focus of its views.
 pub struct GraphSession {
+    widget: std::cell::Cell<Option<Option<avenger_chart::proto::WidgetHint>>>,
     graph: ChartGraph,
     revision: u64,
     clauses: BTreeMap<String, Vec<Clause>>,
@@ -37,6 +38,7 @@ pub struct GraphSession {
 /// What a run reads, as [`GraphSession::inputs`] gives it, so a run does not hold the session
 /// while it waits.
 pub struct RunInputs {
+    widget: Option<avenger_chart::proto::WidgetHint>,
     graph: ChartGraph,
     revision: u64,
     clauses: BTreeMap<String, Vec<Clause>>,
@@ -75,6 +77,7 @@ impl GraphSession {
             revision: 0,
             clauses: BTreeMap::new(),
             variables: BTreeMap::new(),
+            widget: Default::default(),
             focus: None,
         })
     }
@@ -169,6 +172,7 @@ impl GraphSession {
     pub fn change_from(&mut self, view: u32, bytes: Vec<u8>) -> Result<bool, String> {
         let message = ChangeMessage::from_bytes(bytes).map_err(|error| error.to_string())?;
         let change = ChartChange::from_message(&message).map_err(|error| error.to_string())?;
+        let widget = change.single_widget().cloned();
         let mut read = false;
         for (name, written) in change.selections {
             let written = match self.focus().filter(|focus| focus.selection == name) {
@@ -188,6 +192,11 @@ impl GraphSession {
             }
         }
         if read {
+            let pending = match self.widget.take() {
+                Some(prior) if prior != widget => None,
+                _ => widget,
+            };
+            self.widget.set(Some(pending));
             self.revision = self.revision.wrapping_add(1);
             self.graph.invalidate();
         }
@@ -228,6 +237,7 @@ impl GraphSession {
             graph: self.graph.clone(),
             clauses: self.clauses.clone(),
             variables: self.variables.clone(),
+            widget: self.widget.take().flatten(),
             focus: self.focus().cloned(),
         }
     }
@@ -283,7 +293,12 @@ impl RunInputs {
         let outputs = if self.graph.has_writers() {
             let mut run = self
                 .graph
-                .run_candidate(&self.clauses, &self.variables, self.focus.as_ref())
+                .candidate_with_widget(
+                    &self.clauses,
+                    &self.variables,
+                    self.focus.as_ref(),
+                    self.widget.as_ref(),
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             let change = ChartChange {
@@ -301,7 +316,12 @@ impl RunInputs {
             outputs
         } else {
             self.graph
-                .run(&self.clauses, &self.variables, self.focus.as_ref())
+                .run_with_widget(
+                    &self.clauses,
+                    &self.variables,
+                    self.focus.as_ref(),
+                    self.widget.as_ref(),
+                )
                 .await
                 .map_err(|e| e.to_string())?
         };

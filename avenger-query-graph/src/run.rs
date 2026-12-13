@@ -1,6 +1,8 @@
 //! Runs: the keys of a graph's nodes for a run's inputs, the resolution of the nodes from the top
 //! down, and the computation of the misses.
 
+pub(crate) mod automatic;
+
 use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet, HashMap},

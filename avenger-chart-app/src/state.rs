@@ -37,6 +37,8 @@ use crate::{
 /// selections that its scales read, so a host can load the data of the next chart with one query.
 #[derive(Clone, Debug, Default)]
 pub struct ChartChange {
+    /// The single widget responsible for this input, when known.
+    pub widget: Option<proto::WidgetHint>,
     /// The domain that each scale a navigation moved shows when the navigation settles: the domain
     /// of the scale's view, or its fitted domain after a double click returned it home.
     pub domains: Vec<(ScaleIdentity, ArrayRef)>,
@@ -56,6 +58,16 @@ pub struct ChartChange {
 }
 
 impl ChartChange {
+    /// Ignore hints on restores and compound writes, including hand-built messages.
+    pub fn single_widget(&self) -> Option<&proto::WidgetHint> {
+        let hint = self.widget.as_ref()?;
+        match (self.selections.as_slice(), self.variables.as_slice()) {
+            ([(name, _)], []) if *name == hint.selection && hint.variable.is_empty() => Some(hint),
+            ([], [(name, _)]) if *name == hint.variable && hint.selection.is_empty() => Some(hint),
+            _ => None,
+        }
+    }
+
     /// The clauses of the selection `name`, when the gesture wrote it.
     pub fn selection(&self, name: &str) -> Option<&[Clause]> {
         (self.selections.iter())
@@ -93,6 +105,15 @@ impl ChartChange {
             .selections(selections)
             .variables(variables)
             .settled(self.settled);
+        if let Some(w) = &self.widget {
+            builder = builder.widget(
+                proto::WidgetHint::builder()
+                    .owner(w.owner.clone())
+                    .selection(w.selection.clone())
+                    .column(w.column.clone())
+                    .variable(w.variable.clone()),
+            );
+        }
         if let Some(modes) = &self.modes {
             builder = builder.modes(proto::ModesOn::builder().names(modes.clone()));
         }
@@ -138,6 +159,7 @@ impl ChartChange {
             selections,
             variables,
             modes: change.modes.as_ref().map(|modes| modes.names.clone()),
+            widget: change.widget.clone(),
             settled: change.settled,
         })
     }
@@ -406,6 +428,8 @@ pub struct ChartAppState {
     pub(crate) focused: Option<SelectionFocus>,
     /// The selections written since the last report, in the order of their first writes.
     written: Vec<String>,
+    // Outer None means no pending input. Some(None) means ambiguous.
+    pending_widget: Option<Option<proto::WidgetHint>>,
     /// The variables that widgets set since the last report, in the order of their first writes.
     set: Vec<String>,
     /// Monotonic time of the current input or wake.
@@ -459,6 +483,7 @@ impl ChartAppState {
             on_focus,
             focused: None,
             written: Vec::new(),
+            pending_widget: None,
             set: Vec::new(),
             now: Instant::now(),
             reported: None,
@@ -673,9 +698,23 @@ impl ChartAppState {
     /// Holds the selection `name` in the next report, such as a selection that a navigation
     /// wrote before it settled.
     pub(crate) fn touch(&mut self, name: &str) {
+        self.pending_widget = Some(None);
+        self.mark_written(name);
+    }
+
+    pub(crate) fn mark_written(&mut self, name: &str) {
         if !self.written.iter().any(|written| written == name) {
             self.written.push(name.to_string());
         }
+    }
+
+    // A generic settle can flush a throttled write. Only a new write
+    // can conflict with the widget that originated it.
+    pub(crate) fn widget_write(&mut self, hint: proto::WidgetHint) {
+        self.pending_widget = Some(match self.pending_widget.take() {
+            None => Some(hint),
+            Some(prior) => prior.filter(|prior| *prior == hint),
+        });
     }
 
     /// Holds the variable `name` in the next report, after a widget set it.
@@ -770,6 +809,7 @@ impl ChartAppState {
                 Some((name, value))
             })
             .collect();
+        change.widget = self.pending_widget.take().flatten();
         if change.is_empty() {
             return;
         }

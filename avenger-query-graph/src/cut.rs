@@ -223,9 +223,9 @@ impl Kept {
 
 /// A kept result as a table, with the schema of the cut's scan.
 #[derive(Debug)]
-struct KeptTable {
+pub(crate) struct KeptTable {
     schema: SchemaRef,
-    kept: Arc<Kept>,
+    pub(crate) kept: Arc<Kept>,
     /// The names of the columns of the node's output, for a table of a baked graph, whose scan of a
     /// column that the table does not hold names the column.
     names: Option<Vec<String>>,

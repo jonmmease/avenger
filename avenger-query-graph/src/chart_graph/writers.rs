@@ -346,6 +346,47 @@ pub(super) fn validate<'a>(
 }
 
 impl ChartGraph {
+    // Compare published contributions with the last accepted render. A failed or
+    // superseded render must never become the baseline for a subsequent move.
+    fn changed_writer(&self, next: &History) -> Option<preaggregate::Focus> {
+        let held = self.held();
+        let prior = &held.accepted;
+        if prior.outputs.len() != self.writers.len() {
+            return None;
+        }
+        let mut changed = self.writers.iter().filter(|writer| {
+            let recipe = &writer.recipe;
+            let contribution = |history: &History| {
+                history
+                    .effective
+                    .get(&recipe.selection)
+                    .into_iter()
+                    .flatten()
+                    .find(|c| recipe.owns(&recipe.selection, c))
+                    .map(Clause::fingerprint)
+            };
+            contribution(next) != contribution(prior)
+        });
+        let recipe = &changed.next()?.recipe;
+        let column = &recipe.terms.first()?.field;
+        if changed.next().is_some()
+            || !recipe.partition.is_empty()
+            || recipe.terms.iter().any(|t| t.field != *column)
+        {
+            return None;
+        }
+        self.plan_focus(&Focus {
+            selection: recipe.selection.clone(),
+            owner: recipe.owner.clone(),
+            dimensions: vec![avenger_selection::FocusDimension {
+                column: column.clone(),
+                grid: None,
+            }],
+        })
+    }
+}
+
+impl ChartGraph {
     /// Attach ordered writers after assembling the graph's ordinary values and tables.
     pub fn with_writers(mut self, writers: Vec<ChartWriter>, first: FirstDraw) -> Result<Self> {
         if writers.is_empty() {
@@ -721,7 +762,7 @@ impl ChartGraph {
                 .cloned()
         };
         if let Some(inputs) = snapshot {
-            self.render(inputs, Some(focus)).await?;
+            self.render(inputs, Some(focus), None).await?;
         }
         Ok(())
     }
@@ -779,11 +820,26 @@ impl ChartGraph {
         variables: &BTreeMap<String, ScalarValue>,
         focus: Option<&Focus>,
     ) -> Result<ChartRun> {
+        self.candidate_with_widget(clauses, variables, focus, None)
+            .await
+    }
+
+    /// Like run_candidate, with the widget responsible for this change if known.
+    pub async fn candidate_with_widget(
+        &self,
+        clauses: &Clauses,
+        variables: &BTreeMap<String, ScalarValue>,
+        focus: Option<&Focus>,
+        widget: Option<&avenger_chart::proto::WidgetHint>,
+    ) -> Result<ChartRun> {
         let generation = self.invalidate();
         let _pass = self.serial.lock().await;
         self.start(clauses, variables, None).await?;
         let (inputs, history) = self.inputs(clauses, variables).await?;
-        let mut batches = self.render(inputs, focus).await?;
+        let automatic = self
+            .widget_focus(widget)
+            .or_else(|| self.changed_writer(&history));
+        let mut batches = self.render(inputs, focus, automatic).await?;
         if self.has_writers() {
             self.declare_writers(&mut batches)?;
         }

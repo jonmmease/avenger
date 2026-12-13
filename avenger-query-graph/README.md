@@ -220,3 +220,9 @@ Each node is bound and optimized apart from the others, so a filter that reads a
 Each graph shares a table result across readers. A table without a timer runs on its first pass. It runs again when its parameters, selections or scanned providers change. It publishes new rows before advancing its provider version. The graph keeps the rows outside the result cache, so eviction cannot redraw a random value. A timed table also retains its previous rows.
 
 Baking computes static tables and saves the columns that surviving plans use. A live table travels as a plan. The graph evaluates tables in statement order among the computed values. A view expands into its readers and lets filters reach the underlying sources.
+
+## Automatic preaggregation
+
+A single SQL selection writer or a widget can move an exact filter without a pixel grid. The chart graph compares the writer's effective clause with the last accepted render. A widget can instead send its target with its change. A missing hint leaves ordinary queries usable. The hint never changes a selection or goes into a baked graph.
+
+The first move runs directly. A second move with the same source and stationary filters can build aggregate states by observed value and reader group. The graph samples at most 16,384 rows already in memory and estimates build size separately using the full row count. Small tables, nearly unique pairs, variable-width states and unsupported plans stay direct. If a speculative build fails, only the reader retries. A change to a stationary filter or source starts a new decision.

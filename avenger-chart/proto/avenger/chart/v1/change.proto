@@ -30,6 +30,16 @@ message ChartChange {
   bool settled = 4;
   // Each variable that the change writes, keyed by name, with its value.
   repeated VariableValue variables = 5;
+  // Optional provenance for one widget write. Never part of restored state.
+  WidgetHint widget = 6;
+}
+
+// A performance hint only. The actual selection still decides membership.
+message WidgetHint {
+  string owner = 1;
+  string selection = 2;
+  string column = 3;
+  string variable = 4;
 }
 
 // The domain of one scale.

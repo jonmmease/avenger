@@ -73,6 +73,8 @@ pub(crate) struct GraphInner {
     /// The plans as `compile` took them, which a focus prepares.
     pub plans: Vec<LogicalPlan>,
     pub direct: Arc<Nodes>,
+    /// Recent automatic choices, including summaries that did not fit.
+    pub trials: Mutex<Vec<crate::run::automatic::Trial>>,
     /// The nodes of the latest foci: the variant of each, or the nodes of the direct plans for a
     /// focus that has cells that are no node.
     pub variants: Mutex<Vec<(Focus, Arc<Nodes>)>>,
@@ -184,6 +186,7 @@ impl QueryGraph {
                 cut_scans,
                 plans,
                 direct,
+                trials: Mutex::new(Vec::new()),
                 variants: Mutex::new(Vec::new()),
                 store,
             }),
