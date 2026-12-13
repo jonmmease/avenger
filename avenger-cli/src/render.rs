@@ -241,7 +241,8 @@ pub(crate) struct Renderer {
     pub(crate) extra: Option<Sheet>,
     pub(crate) images: ImageCache,
     runtime: tokio::runtime::Handle,
-    warnings: Mutex<BTreeMap<String, String>>,
+    // Keep the URL after delivering its warning so later frames stay quiet.
+    warnings: Mutex<BTreeMap<String, Option<String>>>,
 }
 
 impl Renderer {
@@ -260,24 +261,49 @@ impl Renderer {
         })
     }
 
+    /// Wait for all resources, including map tiles. Report failures only for
+    /// external image marks, while the cache still holds the requested images.
+    /// A timeout stops the renderer's refresh loop, but the scene can still draw.
+    pub(crate) fn wait_for_images<'a>(
+        &self,
+        urls: &[&str],
+        marks: impl IntoIterator<Item = &'a str>,
+        timeout: Duration,
+    ) -> bool {
+        let result = self.images.wait(urls, timeout);
+        for url in marks {
+            if let Some(reason) = self.images.failure(url) {
+                self.warn(url, &reason);
+            } else if let Err(error) = &result {
+                if error.pending.iter().any(|item| item == url) {
+                    self.warn(url, &format!("timed out after {timeout:?}"));
+                }
+            }
+        }
+        result.is_ok()
+    }
+
     /// A URL can occur in several cells or schemes, or fail differently on retry.
     fn warn(&self, url: &str, reason: &str) {
         self.warnings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(url.to_owned())
-            .or_insert_with(|| crate::images::warning(url, reason));
+            .or_insert_with(|| Some(crate::images::warning(url, reason)));
     }
 
     /// The image mark warnings since the last call, once per URL.
     pub(crate) fn warnings(&self) -> Vec<String> {
-        std::mem::take(&mut *self.warnings.lock().unwrap_or_else(PoisonError::into_inner))
-            .into_values()
+        self.warnings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values_mut()
+            .filter_map(Option::take)
             .collect()
     }
 
     /// Prints the warnings of the charts' images to the standard error.
-    fn print_warnings(&self) {
+    pub(crate) fn print_warnings(&self) {
         for warning in self.warnings() {
             eprintln!("warning: {warning}");
         }
@@ -1360,23 +1386,11 @@ async fn chart_marks(
             break;
         }
         let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
-        // Keep the lease through inspection. Tiles also need time to load, but only
-        // images named by marks produce individual warnings.
-        let result = renderer.images.wait(&refs, options.timeout);
-        for url in app
+        let marks = app
             .scenes()
             .iter()
-            .flat_map(|scene| scene.external_image_mark_urls())
-        {
-            if let Some(reason) = renderer.images.failure(url) {
-                renderer.warn(url, &reason);
-            } else if let Err(timeout) = &result {
-                if timeout.pending.iter().any(|pending| pending == url) {
-                    renderer.warn(url, &format!("timed out after {:?}", options.timeout));
-                }
-            }
-        }
-        if result.is_err() {
+            .flat_map(|scene| scene.external_image_mark_urls());
+        if !renderer.wait_for_images(&refs, marks, options.timeout) {
             break;
         }
         waited.extend(urls);

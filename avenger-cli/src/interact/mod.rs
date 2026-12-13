@@ -209,7 +209,7 @@ async fn play_script(
     let stream = options.script() == "-";
     let clock = Replay::new(start, options.seed);
     let target = options.target();
-    let host = match Host::open(target, clock, &render).await {
+    let host = match Host::open(target, clock, &render, json).await {
         Ok(host) => host,
         Err(e) => {
             let file = target.split(['#', ':']).next().unwrap_or_default();
@@ -348,9 +348,8 @@ fn diagnostic_with_help(
     help: Option<String>,
     as_json: bool,
 ) {
-    use crate::report::{Output, Report, Severity};
+    use crate::report::{Report, Severity};
     let path = std::path::Path::new(if path == "-" { "<stdin>" } else { path });
-    let output = Output::new(as_json);
     let word = error
         .split('"')
         .nth(1)
@@ -373,13 +372,18 @@ fn diagnostic_with_help(
         range.end.line = line;
     }
     if as_json {
-        let mut value = output.diagnostic_values(vec![report]).pop().unwrap();
-        value["version"] = json!(1);
-        value["kind"] = json!("diagnostic");
-        println!("{value}");
+        json_diagnostic(report);
     } else {
-        output.write_diagnostics(&mut io::stderr(), vec![report]);
+        crate::report::Output::new(false).write_diagnostics(&mut io::stderr(), vec![report]);
     }
+}
+
+fn json_diagnostic(report: crate::report::Report) {
+    let output = crate::report::Output::new(true);
+    let mut value = output.diagnostic_values(vec![report]).pop().unwrap();
+    value["version"] = json!(1);
+    value["kind"] = json!("diagnostic");
+    println!("{value}");
 }
 
 struct Player<'a> {
@@ -760,7 +764,7 @@ impl Player<'_> {
             }
             Step::Shot(path) => {
                 let path = std::path::Path::new(path);
-                let scene = self.host.scene()?;
+                let scene = self.host.scene();
                 let bytes = render::draw(
                     &scene,
                     render::Format::of(path)?,

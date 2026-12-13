@@ -169,6 +169,8 @@ Use `shot chart.png` for a simple path. For spaces, `#` or semicolons, use a JSO
 
 PNG snapshots and video frames use the CPU by default, so you can run the whole session without a display or GPU. Add `--wgpu` to use a WGPU adapter for both. SVG and PDF snapshots are unaffected. Recording still requires a video encoder.
 
+Snapshots and recordings use the project's image root. If a local or remote image mark fails to load or exceeds `--timeout`, playback continues and the output may omit the image. The first failure for each URL produces a warning on standard error. With `--json`, look for a `diagnostic` on standard output with `severity` set to `warning`, the chart path and a null `range`. Warnings leave the exit status unchanged.
+
 A timed move requires a known pointer position, even for `over 1f`. Use `move X Y` to set the starting point at startup or after `leave`. A `click`, `dblclick` or `scroll` also sets the position.
 
 Use `--size 800x500` for a fixed canvas. Measure positions from its top left in logical pixels. A PNG shot always has one pixel per logical pixel. To drag, send `move 120 80`, `down`, `move 300 200 over 1s`, and `up` on successive lines. Use `move 120 80; down` to move and press in a single frame. The button can be `left` (default), `middle` or `right`. Add `+shift`, `+ctrl`, `+alt` or `+meta` to a button, wheel or key line. Hold a modifier across several lines with `keydown Shift` and `keyup Shift`.

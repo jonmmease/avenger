@@ -3,6 +3,7 @@
 use super::{input::Driver, script::Input};
 use crate::{
     render::{self, Renderer},
+    report::{Report, Severity},
     view::{Outcome, Section, Session},
 };
 use avenger_app::app::AvengerApp;
@@ -89,6 +90,7 @@ pub(super) struct Host {
     pub origin: Instant,
     reports: Arc<Mutex<Reports>>,
     timeout: Duration,
+    json: bool,
 }
 
 type Results = Vec<(String, Arc<QueryResult>)>;
@@ -119,6 +121,7 @@ impl Host {
         target: &str,
         clock: Arc<Replay>,
         options: &render::Options,
+        json: bool,
     ) -> Result<Self, String> {
         let (mut session, outcome) = Session::open_replay(target, &clock).await?;
         let (opened, results) = results(outcome)?;
@@ -241,6 +244,7 @@ impl Host {
             reports,
             driver: Driver::default(),
             timeout: options.timeout,
+            json,
         })
     }
 
@@ -310,14 +314,26 @@ impl Host {
         Ok(changed)
     }
 
-    pub fn scene(&self) -> Result<SceneGraph, String> {
+    pub fn scene(&self) -> SceneGraph {
         let scene = self.target().scene();
         let urls = scene.image_urls();
         if !urls.is_empty() {
-            if let Err(error) = self.renderer.images.wait(&urls, self.timeout) {
-                eprintln!("warning: {} pending images", error.pending.len());
+            self.renderer
+                .wait_for_images(&urls, scene.external_image_mark_urls(), self.timeout);
+            if self.json {
+                for message in self.renderer.warnings() {
+                    let report = Report::file(
+                        &self.session.target().file,
+                        Severity::Warning,
+                        message,
+                        "interact",
+                    );
+                    super::json_diagnostic(report);
+                }
+            } else {
+                self.renderer.print_warnings();
             }
         }
-        Ok(scene)
+        scene
     }
 }

@@ -226,7 +226,7 @@ impl Recorder {
                 .as_ref()
                 .is_some_and(|s| s.matches(app.scenes(), &cues))
             {
-                let mut scene = host.scene()?;
+                let mut scene = host.scene();
                 cues.decorate(&mut scene);
                 let mut image = self.raster.rgba(&scene, &host.renderer.engine).await?;
                 if let Some(([x, y], icon)) = pointer {

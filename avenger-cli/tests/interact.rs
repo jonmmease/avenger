@@ -368,6 +368,94 @@ show query FROM bird |> SELECT foot, head",
 }
 
 #[test]
+fn inspection_reuses_module_rows_and_follows_the_live_table_in_scripts_and_cells() {
+    let dir = project();
+    let root = dir.path();
+    fs::create_dir(root.join("modules")).unwrap();
+    fs::write(
+        root.join("modules/measurements.av.sql"),
+        "MODULE measurements;
+CREATE PUBLIC TABLE points AS (
+    FROM UNNEST([1, 2, 3]) AS x
+    |> SELECT x, RAND() AS r, UNIX_MICROS(CURRENT_TIMESTAMP()) AS stamp
+);",
+    )
+    .unwrap();
+    let setup = "IMPORT MODULE measurements;
+DECLARE k INT64 DEFAULT 0;
+SET k = k + 1 OPTIONS (every = 'frame');
+CREATE TABLE live AS (FROM measurements.points |> SELECT x, x + k AS y, r);";
+    let chart =
+        "FROM live |> ORDER BY x |> AGGREGATE mark_symbol(x => x, y => y, size => r) AS chart";
+    fs::write(root.join("sample.av.sql"), format!("{setup}\n{chart}")).unwrap();
+    // The selected cell gets its import and live table from an earlier cell.
+    fs::write(
+        root.join("sample.av.qmd"),
+        format!(
+            "```{{avenger-sql}}
+{setup}
+```
+
+```{{avenger-sql}}
+#| label: fig-sample
+{chart}
+```"
+        ),
+    )
+    .unwrap();
+    let inspect = "show rows\nshow query FROM measurements.points |> ORDER BY x\nshow query FROM live |> ORDER BY x";
+    fs::write(
+        root.join("steps.txt"),
+        format!("{inspect}\nwait 1f\n{inspect}"),
+    )
+    .unwrap();
+    let run = |target: &str, seed: &str| {
+        let out = interact()
+            .current_dir(root)
+            .arg(target)
+            .args([
+                "--script",
+                "steps.txt",
+                "--json",
+                "--seed",
+                seed,
+                "--start",
+                "2000-01-01T00:00:00Z",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(out.status.success(), "{target}: {stdout}");
+        let replies: Vec<_> = json_lines(&stdout).collect();
+        assert_eq!(replies.len(), 7, "{stdout}");
+        assert_eq!(
+            replies[1]["rows"], replies[4]["rows"],
+            "the module table stays fixed"
+        );
+        for (tick, frame) in replies.chunks_exact(3).enumerate() {
+            assert_eq!(
+                frame[0]["rows"], frame[2]["rows"],
+                "inspection matches the marks"
+            );
+            let points = frame[1]["rows"].as_array().unwrap();
+            assert_eq!(points.len(), 3);
+            for (i, point) in points.iter().enumerate() {
+                assert_eq!(point["stamp"], 946684800000000_i64);
+                assert_eq!(point["x"], i + 1);
+                assert_eq!(frame[2]["rows"][i]["r"], point["r"]);
+                assert_eq!(frame[2]["rows"][i]["y"], i + 2 + tick);
+            }
+        }
+        replies[1]["rows"][0]["r"].as_f64().unwrap()
+    };
+    for target in ["sample.av.sql", "sample.av.qmd#fig-sample"] {
+        let r = run(target, "7");
+        assert_eq!(r, run(target, "7"));
+        assert_ne!(r, run(target, "8"));
+    }
+}
+
+#[test]
 fn inspections_follow_a_widget_even_when_no_rows_read_its_value() {
     let dir = project();
     fs::write(
@@ -679,6 +767,53 @@ fn playback_still_requires_a_target_and_script() {
     }
 }
 
+const MISSING_IMAGE: &str = "FROM UNNEST([1, 2, 3]) AS x
+|> AGGREGATE mark_image(x => x, y => x, image => 'logos/gone.png', width => 24, height => 24) AS chart";
+
+#[test]
+fn a_missing_image_warns_once_across_shots_without_failing_playback() {
+    let dir = project();
+    let root = dir.path();
+    fs::write(
+        root.join("avenger.toml"),
+        "[images]\nroot = 'assets/photos'\n",
+    )
+    .unwrap();
+    fs::write(root.join("chart.av.sql"), MISSING_IMAGE).unwrap();
+    fs::write(
+        root.join("steps.txt"),
+        "shot first.png\nshot second.svg\nshot third.pdf",
+    )
+    .unwrap();
+    let mut cmd = interact();
+    cmd.current_dir(root)
+        .args(["chart.av.sql", "--script", "steps.txt"]);
+    let message = "the image 'logos/gone.png' does not draw: no file 'assets/photos/logos/gone.png' in the project";
+    let out = cmd.output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!("warning: {message}\n")
+    );
+    let out = cmd.arg("--json").output().unwrap();
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let replies: Vec<_> = json_lines(&stdout).collect();
+    assert_eq!(replies.len(), 5, "{stdout}");
+    let warning = &replies[0];
+    assert_eq!(warning["kind"], "diagnostic");
+    assert_eq!(warning["severity"], "warning");
+    assert_eq!(warning["path"], "chart.av.sql");
+    assert_eq!(warning["message"], message);
+    assert!(warning["range"].is_null());
+    for reply in &replies[1..4] {
+        assert_eq!(reply["request"], "shot");
+        assert!(root.join(reply["path"].as_str().unwrap()).is_file());
+    }
+    assert_eq!(replies[4]["status"], 0);
+}
+
 // Exceed WGPU's default texture width without needing a GPU on the test host.
 #[test]
 fn png_shots_use_the_cpu_unless_wgpu_is_requested() {
@@ -794,6 +929,8 @@ fn only_completed_playback_publishes_a_recording() {
     )
     .unwrap();
     fs::set_permissions(&writer, fs::Permissions::from_mode(0o700)).unwrap();
+    // A recording with no shots still checks image marks, even on frame zero.
+    fs::write(root.join("missing.av.sql"), MISSING_IMAGE).unwrap();
     fs::write(root.join("demo.av.sql"), SIMPLE).unwrap();
     fs::write(
         root.join("fail.av.sql"),
@@ -805,6 +942,13 @@ FROM UNNEST([1, 2]) AS n |> AGGREGATE mark_symbol(x => n, y => c) AS chart",
     let movie = root.join("movie.mp4");
     for (target, script, steps, status, publish) in [
         ("demo.av.sql", "steps.txt", "wait 3f", 0, true),
+        (
+            "missing.av.sql",
+            "steps.txt",
+            "move 10 10\nmove 80 80 over 12f",
+            0,
+            true,
+        ),
         (
             "demo.av.sql",
             "steps.txt",
@@ -845,6 +989,15 @@ FROM UNNEST([1, 2]) AS n |> AGGREGATE mark_symbol(x => n, y => c) AS chart",
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert_eq!(out.status.code(), Some(status), "{steps}: {stdout}");
         let replies: Vec<Value> = json_lines(&stdout).collect();
+        if target == "missing.av.sql" {
+            assert_eq!(replies.len(), 3, "{stdout}");
+            assert_eq!(replies[0]["severity"], "warning");
+            assert!(replies[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("images/logos/gone.png"));
+            assert_eq!(replies[1]["kind"], "video");
+        }
         assert_eq!(replies.last().unwrap()["status"], status);
         assert_eq!(
             replies.iter().any(|v| v["kind"] == "video"),

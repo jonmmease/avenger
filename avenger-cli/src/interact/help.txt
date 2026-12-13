@@ -140,6 +140,11 @@ Rendering
   SVG and PDF snapshots are unaffected. Video still needs an encoder
   (see Recording below).
 
+  If an image mark fails to load or times out, playback continues and the
+  output may omit the image. Each URL warns once per session on stderr
+  or, with --json, as a diagnostic with severity "warning" and range null.
+  Warnings do not change the exit status.
+
 Query pages
   show rows and show query preview up to 10 rows. End with |> LIMIT N
   in show query to choose a page size. Add OFFSET M to skip M rows. Use a
