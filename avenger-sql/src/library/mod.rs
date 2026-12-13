@@ -1379,8 +1379,8 @@ pub(crate) fn columnar(
         .iter()
         .all(|arg| matches!(arg, ColumnarValue::Scalar(_)))
     {
-        true => Ok(ColumnarValue::Scalar(ScalarValue::try_from_array(&out, 0)?)),
-        false => Ok(ColumnarValue::Array(out)),
+        true if !out.is_empty() => Ok(ColumnarValue::Scalar(ScalarValue::try_from_array(&out, 0)?)),
+        _ => Ok(ColumnarValue::Array(out)),
     }
 }
 

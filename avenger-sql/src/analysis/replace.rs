@@ -6,7 +6,7 @@ use super::{
     Pass,
 };
 use crate::{
-    library::replace::{udf, Path},
+    library::replace::{replacement_type, udf, Path},
     types,
 };
 use avenger_sql_syntax::{
@@ -138,10 +138,11 @@ impl Pass<'_> {
             let value = arg.expr()?;
             let expr = self.expr(&value, scope)?;
             let expr = self.value_of_type(expr, field_ty, value.syntax().text_range(), scope)?;
-            let expr = if self.type_of(&expr, scope)?.eq(field_ty) {
+            let field_ty = replacement_type(field_ty);
+            let expr = if self.type_of(&expr, scope)? == field_ty {
                 expr
             } else {
-                cast(expr, field_ty.clone())
+                cast(expr, field_ty)
             };
             args.push(expr);
             paths.push(Path { fields });

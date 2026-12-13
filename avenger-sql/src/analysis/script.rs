@@ -3226,6 +3226,13 @@ impl Pass<'_> {
         for argument in call.arg_list().iter().flat_map(|list| list.arguments()) {
             let at = argument.syntax().text_range();
             let (name, expr) = match &argument {
+                ast::Argument::Arg(arg) if arg.replacement_path().is_some() => {
+                    self.error(
+                        at,
+                        "AS field.path requires the built-in REPLACE_FIELDS function",
+                    );
+                    return None;
+                }
                 ast::Argument::Arg(arg) => (None, arg.expr()),
                 ast::Argument::NamedArg(arg) => (arg.name_ref().and_then(|n| n.text()), arg.expr()),
                 _ => {
@@ -3408,7 +3415,29 @@ impl Pass<'_> {
         self.capture_clause = saved_clause;
         self.captures = saved_captures;
         if let Some((index, at)) = std::mem::replace(&mut self.capture_error, saved_error) {
-            if let Some(diagnostic) = self.diagnostics.get_mut(index) {
+            // A forwarded parameter has a range in the enclosing function,
+            // possibly in a different module. Translate at each call boundary.
+            let forwarded = call
+                .arg_list()
+                .into_iter()
+                .flat_map(|list| list.arguments())
+                .find(|arg| arg.syntax().text_range() == at)
+                .and_then(|arg| match arg {
+                    ast::Argument::Arg(arg) => arg.expr(),
+                    ast::Argument::NamedArg(arg) => arg.expr(),
+                    _ => None,
+                })
+                .and_then(|expr| match expr {
+                    ast::Expr::PathExpr(path) => path.path()?.name_refs().next()?.text(),
+                    _ => None,
+                });
+            if let Some((_, caller)) = self.captures.iter().find(|(param, _)| {
+                forwarded
+                    .as_ref()
+                    .is_some_and(|name| param.eq_ignore_ascii_case(name))
+            }) {
+                self.capture_error = Some((index, *caller));
+            } else if let Some(diagnostic) = self.diagnostics.get_mut(index) {
                 diagnostic.range = at;
             }
         }
@@ -4454,6 +4483,7 @@ impl Pass<'_> {
             State::Waiting => {
                 self.pending[index].state = State::Resolving;
                 self.resolving.push(index);
+                let field_bases = self.model.field_bases.len();
                 let (names, operators, calls, places, errors, reads) = (
                     self.model.names.len(),
                     self.model.operators.len(),
@@ -4468,6 +4498,7 @@ impl Pass<'_> {
                     // The text of a standard function is no part of the script: its errors go to
                     // the read, as `In stack: `, and the model keeps none of its names.
                     self.model.names.truncate(names);
+                    self.model.field_bases.truncate(field_bases);
                     self.model.operators.truncate(operators);
                     self.model.calls.truncate(calls);
                     self.model.places.truncate(places);

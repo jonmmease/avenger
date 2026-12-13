@@ -268,6 +268,11 @@ impl ScalarUDFImpl for ReadRows {
             },
             common::ScalarValue,
         };
+        if args.number_rows == 0 {
+            return Ok(ColumnarValue::Array(
+                datafusion::arrow::array::new_empty_array(args.return_field.data_type()),
+            ));
+        }
         let arrays = ColumnarValue::values_to_arrays(&args.args)?;
         let groups = arrays[0].as_list::<i32>();
         let skip = arrays[1].as_primitive::<Int64Type>();
@@ -389,7 +394,26 @@ fn sql_equal(
         return Ok(None);
     }
     Ok(match (left, right) {
+        (ScalarValue::Float32(a), ScalarValue::Float32(b)) => Some(a == b),
         (ScalarValue::Float64(a), ScalarValue::Float64(b)) => Some(a == b),
+        (ScalarValue::List(a), ScalarValue::List(b)) => {
+            let (a, b) = (a.value(0), b.value(0));
+            if a.len() != b.len() {
+                return Ok(Some(false));
+            }
+            let mut result = Some(true);
+            for i in 0..a.len() {
+                match sql_equal(
+                    &ScalarValue::try_from_array(&a, i)?,
+                    &ScalarValue::try_from_array(&b, i)?,
+                )? {
+                    Some(false) => return Ok(Some(false)),
+                    None => result = None,
+                    Some(true) => {}
+                }
+            }
+            result
+        }
         (ScalarValue::Struct(a), ScalarValue::Struct(b)) => {
             let mut result = Some(true);
             for (x, y) in a.columns().iter().zip(b.columns()) {

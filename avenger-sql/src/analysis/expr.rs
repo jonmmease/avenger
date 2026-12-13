@@ -79,6 +79,37 @@ fn scalar_aggregate(plan: &LogicalPlan) -> Option<(&LogicalPlan, Vec<&LogicalPla
     Some((base, steps))
 }
 
+/// The decorrelator appends the inner keys by name. Keep the value
+/// distinct from those keys even when an input uses a quoted internal name.
+fn private_name(plan: &LogicalPlan, base: &str) -> String {
+    fn used(plan: &LogicalPlan, name: &str) -> bool {
+        plan.schema()
+            .fields()
+            .iter()
+            .any(|field| field.name() == name)
+            || plan.inputs().into_iter().any(|p| used(p, name))
+    }
+    let mut name = base.to_owned();
+    while used(plan, &name) {
+        name.push('_');
+    }
+    name
+}
+
+/// LIMIT normally validates a bound once its placeholder is bound. Keep
+/// that check when rewriting a per-key limit as a scalar expression.
+fn checked_bound(n: Expr) -> Expr {
+    if matches!(n, Expr::Literal(ScalarValue::Int64(Some(0..)), _)) {
+        return n;
+    }
+    library::error::error_when(
+        n.clone().is_null().or(n.clone().lt(int(0))),
+        n,
+        "LIMIT and OFFSET take a non-negative integer",
+        Vec::new(),
+    )
+}
+
 /// DataFusion cannot pull a correlation through LIMIT, and a filter it pulls
 /// above the join can still name the aggregate's old qualifier. Keep the one
 /// row instead, with a predicate that says whether to return its value.
@@ -89,18 +120,9 @@ fn project_scalar(
     steps: Vec<&LogicalPlan>,
     value: Expr,
 ) -> datafusion::common::Result<LogicalPlan> {
-    use datafusion::{
-        common::tree_node::TreeNode,
-        logical_expr::{col, lit, when},
-    };
+    use datafusion::logical_expr::{col, lit, when};
 
-    // DataFusion adds the inner join keys to the scalar projection by name.
-    // If COUNT(*) AS id hides the key id, the join compares against the count.
-    let mut name = "$scalar".to_owned();
-    while plan.exists(|node| Ok(node.schema().fields().iter().any(|f| f.name() == &name)))? {
-        name.push('_');
-    }
-
+    let name = private_name(plan, "$scalar");
     let mut builder = LogicalPlanBuilder::from(plan.clone());
     let mut keep: Option<Expr> = None;
     for step in steps {
@@ -112,9 +134,9 @@ fn project_scalar(
                     .fetch
                     .as_deref()
                     .cloned()
-                    .map_or(lit(true), |n| n.gt(int(0)));
+                    .map_or(lit(true), |n| checked_bound(n).gt(int(0)));
                 if let Some(skip) = l.skip.as_deref() {
-                    pass = pass.and(skip.clone().eq(int(0)));
+                    pass = pass.and(checked_bound(skip.clone()).eq(int(0)));
                 }
                 pass
             }
@@ -179,8 +201,8 @@ fn split_limit(plan: LogicalPlan) -> (LogicalPlan, Expr, Expr, Vec<SortExpr>) {
     };
     (
         input,
-        limit.skip.map_or(int(0), |e| *e),
-        limit.fetch.map_or(int(i64::MAX), |e| *e),
+        limit.skip.map_or(int(0), |e| checked_bound(*e)),
+        limit.fetch.map_or(int(i64::MAX), |e| checked_bound(*e)),
         order,
     )
 }
@@ -520,7 +542,13 @@ impl Pass<'_> {
                 self.check_correlation(plan, scope, range)?;
                 if !plan.all_out_ref_exprs().is_empty() && scalar_aggregate(plan).is_none() {
                     let column = Expr::Column(rows.columns[0].column.clone());
-                    return self.matching_rows(rows, column, None, range);
+                    let chart = crate::functions::composition::is_chart(plan.schema().field(0));
+                    let value = self.matching_rows(rows, column, None, range)?;
+                    return Some(if chart {
+                        library::subquery::chart(value)
+                    } else {
+                        value
+                    });
                 }
                 let subquery = self.subquery_of(rows, range, SubqueryKind::Scalar)?;
                 // A query over no row gives NULL, and DataFusion takes the nullability of a
@@ -549,7 +577,7 @@ impl Pass<'_> {
                 let correlated = !plan.all_out_ref_exprs().is_empty();
                 if matches!(
                     scope.clause,
-                    ARGUMENT | "pipe ORDER BY clause" | "JOIN ON clause"
+                    ARGUMENT | WHERE_MODIFIER | "pipe ORDER BY clause" | "JOIN ON clause"
                 ) {
                     self.report(
                         range,
@@ -579,8 +607,9 @@ impl Pass<'_> {
                     self.check_correlation(plan, scope, range)?;
                     let (input, skip, fetch, _) = split_limit(rows.plan?);
                     let count = datafusion::functions_aggregate::count::count_all().unalias();
+                    let name = private_name(&input, "$exists");
                     let plan = LogicalPlanBuilder::from(input)
-                        .aggregate(Vec::<Expr>::new(), vec![count.alias("$exists")])
+                        .aggregate(Vec::<Expr>::new(), vec![count.alias(name)])
                         .and_then(|b| b.build())
                         .map_err(|e| self.datafusion_error(range, e))
                         .ok()?;
@@ -860,16 +889,19 @@ impl Pass<'_> {
         let built = match (kind, rows.columns.as_slice()) {
             // EXISTS reads whether the query has rows, through a projection of a constant, as
             // DataFusion's decorrelation expects.
-            (SubqueryKind::Exists, _) => LogicalPlanBuilder::from(plan)
-                .project(vec![int(1).alias("$exists")])
-                .and_then(|b| b.build()),
+            (SubqueryKind::Exists, _) => {
+                let name = private_name(&plan, "$exists");
+                LogicalPlanBuilder::from(plan)
+                    .project(vec![int(1).alias(name)])
+                    .and_then(|b| b.build())
+            }
             (kind, [col]) => {
                 let column = Expr::Column(col.column.clone());
                 // Leave a scalar aggregate visible to DataFusion's decorrelator. Wrapping
                 // COUNT in first_value would change its empty-input value from zero to NULL.
                 let correlated = !plan.all_out_ref_exprs().is_empty();
                 let column = if correlated && matches!(kind, SubqueryKind::Membership) {
-                    column.alias("$candidate")
+                    column.alias(private_name(&plan, "$candidate"))
                 } else {
                     column
                 };
@@ -937,7 +969,7 @@ impl Pass<'_> {
         }
         if matches!(
             scope.clause,
-            ARGUMENT | "pipe ORDER BY clause" | "JOIN ON clause"
+            ARGUMENT | WHERE_MODIFIER | "pipe ORDER BY clause" | "JOIN ON clause"
         ) {
             self.report(
                 range,
@@ -1007,22 +1039,25 @@ impl Pass<'_> {
             // Keep constant state per key. Check cardinality only after the
             // join: duplicates on keys no outer row uses must not fail.
             use datafusion::functions_aggregate::{count::count_all, first_last::first_value};
+            let n = private_name(&plan, "$n");
+            let first = private_name(&plan, "$value");
+            let single = private_name(&plan, "$single");
             let plan = LogicalPlanBuilder::from(plan)
                 .aggregate(
                     Vec::<Expr>::new(),
                     vec![
-                        count_all().unalias().alias("$n"),
-                        first_value(value, vec![]).alias("$value"),
+                        count_all().unalias().alias(&n),
+                        first_value(value, vec![]).alias(&first),
                     ],
                 )
                 .and_then(|b| {
                     b.project(vec![core::named_struct(vec![
                         self.string_literal("n"),
-                        datafusion::logical_expr::col("$n"),
+                        datafusion::logical_expr::col(&n),
                         self.string_literal("value"),
-                        datafusion::logical_expr::col("$value"),
+                        datafusion::logical_expr::col(&first),
                     ])
-                    .alias("$single")])
+                    .alias(single)])
                 })
                 .and_then(|b| b.build())
                 .map_err(|e| self.datafusion_error(range, e))
@@ -1040,8 +1075,9 @@ impl Pass<'_> {
             order,
             None,
         ));
+        let name = private_name(&plan, "$matches");
         let result = LogicalPlanBuilder::from(plan)
-            .aggregate(Vec::<Expr>::new(), vec![values.alias("$matches")])
+            .aggregate(Vec::<Expr>::new(), vec![values.alias(name)])
             .and_then(|b| b.build());
         let plan = result.map_err(|e| self.datafusion_error(range, e)).ok()?;
         let list = Expr::ScalarSubquery(subquery(plan));
@@ -1812,6 +1848,7 @@ impl Pass<'_> {
                         | "pipe SET"
                         | "pipe ORDER BY clause"
                         | "JOIN ON clause"
+                        | WHERE_MODIFIER
                         | ARGUMENT
                 ) {
                     self.report(range, "IN and NOT IN subqueries are supported only in filters")
@@ -1836,10 +1873,18 @@ impl Pass<'_> {
                 {
                     self.check_correlation(rows.plan.as_ref()?, scope, range)?;
                     let column = Expr::Column(rows.columns[0].column.clone());
-                    let column = if column_ty == ty {
+                    // ScalarValue equality distinguishes Arrow layouts of
+                    // the same SQL type, including within a struct or list.
+                    let common = ty.arrow();
+                    let column = if rows.ty(&rows.columns[0])? == common {
                         column
                     } else {
-                        cast(column, ty.arrow())
+                        cast(column, common.clone())
+                    };
+                    let value = if self.type_of(&value, scope)? == common {
+                        value
+                    } else {
+                        cast(value, common)
                     };
                     let found = self.matching_rows(rows, column, Some(value), range)?;
                     return self.negated(found, in_expr.not_kw().is_some(), range, scope);

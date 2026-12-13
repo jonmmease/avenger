@@ -53,6 +53,26 @@ pub(crate) fn udf(paths: Vec<Path>) -> ScalarUDF {
     })
 }
 
+/// A replacement may contain nulls even if the original Arrow struct
+/// came from a provider that guaranteed non-null children.
+pub(crate) fn replacement_type(ty: &DataType) -> DataType {
+    let DataType::Struct(fields) = ty else {
+        return ty.clone();
+    };
+    DataType::Struct(
+        fields
+            .iter()
+            .map(|field| {
+                field
+                    .as_ref()
+                    .clone()
+                    .with_data_type(replacement_type(field.data_type()))
+                    .with_nullable(true)
+            })
+            .collect(),
+    )
+}
+
 /// Only the replaced leaf can gain nulls. Keep field metadata, including the
 /// extension names of any chart or fragment fields.
 fn result_type(ty: &DataType, path: &[u32]) -> Result<DataType> {
@@ -65,7 +85,9 @@ fn result_type(ty: &DataType, path: &[u32]) -> Result<DataType> {
     };
     let mut updated = field.as_ref().clone();
     if rest.is_empty() {
-        updated = updated.with_nullable(true);
+        updated = updated
+            .with_data_type(replacement_type(field.data_type()))
+            .with_nullable(true);
     } else {
         updated = updated.with_data_type(result_type(field.data_type(), rest)?);
     }
@@ -133,6 +155,11 @@ impl ScalarUDFImpl for Replace {
         ))
     }
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        if args.number_rows == 0 {
+            return Ok(ColumnarValue::Array(
+                datafusion::arrow::array::new_empty_array(args.return_field.data_type()),
+            ));
+        }
         let arrays = ColumnarValue::values_to_arrays(&args.args)?;
         let root = arrays[0].as_struct();
         let mut result = Arc::clone(&arrays[0]);

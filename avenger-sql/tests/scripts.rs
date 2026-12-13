@@ -2067,6 +2067,10 @@ fn an_empty_array_preserves_its_declared_type_after_inlining() {
 fn unsupported_subqueries_point_to_their_use() {
     for (sql, frag) in [
         ("FROM t |> WHERE EXISTS(FROM u |> WHERE u.x = t.x |> LIMIT 1 OFFSET 1 |> SELECT x)", "EXISTS("),
+        ("FROM t |> ORDER BY EXISTS(FROM u |> WHERE u.x=t.x)", "EXISTS("),
+        ("FROM t |> JOIN u ON EXISTS(FROM one_row |> WHERE t.x=1)", "EXISTS("),
+        ("FROM t |> AGGREGATE SUM(x WHERE x IN (FROM u |> SELECT x)) AS v", "x IN"),
+        ("CREATE FUNCTION f(e INT64) AS (EXISTS(FROM u |> WHERE x=e)); CREATE FUNCTION g(k INT64) AS (f(k)); FROM t |> AGGREGATE g(MAX(x)) AS v", "MAX(x)"),
         ("FROM t |> EXTEND EXISTS(FROM u |> WHERE u.x < t.x) AS hit", "EXISTS("),
         ("FROM t |> SELECT x NOT IN (FROM u |> SELECT x) AS hit", "x NOT IN"),
         ("FROM t |> AGGREGATE SUM((FROM u |> WHERE u.x=t.x |> AGGREGATE COUNT(*))) AS v", "(FROM"),
@@ -2120,6 +2124,11 @@ async fn replace_fields_preserves_structs_and_checks_paths() {
 fn replace_fields_reports_the_bad_path_or_value() {
     for (expr, want) in [
         ("REPLACE_FIELDS(1, 1 AS a)", "STRUCT"),
+        ("REPLACE_FIELDS(NULL, 1 AS a)", "STRUCT"),
+        (
+            "REPLACE_FIELDS(STRUCT(1 AS a, 2 AS a), 3 AS a)",
+            "ambiguous",
+        ),
         ("REPLACE_FIELDS(STRUCT(1 AS a), 1)", "AS field"),
         ("REPLACE_FIELDS(STRUCT(1 AS a), 1 AS a, 1 AS A)", "overlap"),
         (
@@ -2146,4 +2155,80 @@ async fn table_queries_bind_independently_of_a_pipe_input() {
         let sql = format!("{function} {call}");
         assert_eq!(values(&table(&sql).await), ["3"]);
     }
+}
+
+#[tokio::test]
+async fn rewritten_limits_validate_bound_values() {
+    for bound in ["-1", "NULL"] {
+        for condition in [
+            "EXISTS(FROM u |> WHERE u.x=t.x |> LIMIT 1 OFFSET k)",
+            "x NOT IN (FROM u |> WHERE u.x=t.x |> SELECT x |> LIMIT k)",
+            "(FROM u |> WHERE u.x=t.x |> AGGREGATE COUNT(*) AS n |> LIMIT k) = 0",
+        ] {
+            let sql = format!("DECLARE k INT64 DEFAULT {bound}; FROM t |> WHERE {condition}");
+            let errors = pass::run(&sql).await.unwrap_err().join(" ");
+            assert!(errors.contains("non-negative integer"), "{sql}: {errors}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_window_parameter_can_cross_a_subquery_outside_its_window_call() {
+    let sql = "CREATE FUNCTION h(e INT64) OVER w AS (
+          SUM(e) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+          + (FROM UNNEST([1,2]) AS id |> WHERE id=e |> AGGREGATE COUNT(*) AS c));
+          FROM UNNEST([1,3]) AS n |> SELECT h(n) OVER () AS v |> ORDER BY v";
+    assert_eq!(values(&table(sql).await), ["4", "5"]);
+}
+
+#[tokio::test]
+async fn scalar_cardinality_checks_keep_the_chart_extension() {
+    for limit in ["", " |> LIMIT 1"] {
+        let sql = format!("CREATE TABLE plots AS (
+            FROM UNNEST([1,2]) AS x |> AGGREGATE mark_text(text => CAST(x AS STRING)) AS chart GROUP BY x);
+            FROM UNNEST([1,2]) AS n |> SELECT (FROM plots |> WHERE x=n |> SELECT chart{limit}) AS c");
+        let batches = pass::run(&sql).await.unwrap();
+        assert_eq!(
+            batches[0]
+                .schema()
+                .field(0)
+                .metadata()
+                .get("ARROW:extension:name")
+                .map(String::as_str),
+            Some(avenger_chart::EXTENSION_NAME)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_replacement_respects_null_children_and_empty_inputs() {
+    let sql = "FROM one_row |> SELECT REPLACE_FIELDS(STRUCT(STRUCT(1 AS x) AS b),
+          STRUCT(CAST(NULL AS INT64) AS x) AS b).b.x IS NULL AS missing";
+    assert_eq!(values(&table(sql).await), ["true"]);
+    let sql = "FROM one_row |> WHERE FALSE |> SELECT REPLACE_FIELDS(
+        STRUCT(CAST(NULL AS STRUCT<c INT64>) AS b), 1 AS b.c)";
+    let rows = pass::run(sql).await.unwrap();
+    assert!(rows.iter().all(|batch| batch.num_rows() == 0));
+    let sql = "CREATE FUNCTION replace_fields(x INT64, y INT64) AS (x+y);
+        FROM one_row |> SELECT replace_fields(1,2 AS a)";
+    assert!(error(sql).contains("built-in REPLACE_FIELDS"));
+}
+
+#[tokio::test]
+async fn membership_compares_contents_including_nested_nulls() {
+    for (probe, candidate) in [
+        ("[1,NULL]", "[1,NULL]"),
+        ("STRUCT(1 AS k,NULL AS v)", "STRUCT(1 AS k, NULL AS v)"),
+        ("0.0", "-0.0"),
+        ("'hello'", "'hello'"),
+    ] {
+        let sql = format!(
+            "FROM UNNEST([1,1,3]) AS n |> WHERE {probe} NOT IN
+            (FROM UNNEST([1,2]) AS id |> WHERE id=n |> SELECT {candidate})"
+        );
+        assert_eq!(values(&table(&sql).await), ["3"], "{sql}");
+    }
+    let sql = "FROM UNNEST([1,3]) AS n |> SELECT n AS x
+        |> SET x = IF(EXISTS(FROM UNNEST([1,2]) AS id |> WHERE id=x),5,6) |> ORDER BY x";
+    assert_eq!(values(&table(sql).await), ["5", "6"]);
 }

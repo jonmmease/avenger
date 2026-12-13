@@ -1958,7 +1958,11 @@ impl super::Pass<'_> {
                         Some(ty)
                             if matches!(ty, datafusion::arrow::datatypes::DataType::List(_)) =>
                         {
-                            self.value_of_type(planned, ty, at, scope)?
+                            let Some(value) = self.value_of_type(planned, ty, at, scope) else {
+                                ok = false;
+                                continue;
+                            };
+                            value
                         }
                         Some(ty) => datafusion::logical_expr::cast(planned, ty.clone()),
                         None => planned,
