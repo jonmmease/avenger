@@ -24,9 +24,6 @@ impl Wheel {
     }
 }
 
-/// The pixels of one wheel notch, which the navigation tool zooms by one step.
-const NOTCH: f64 = 100.0;
-
 /// The lines of a page, for a wheel that scrolls by pages.
 const PAGE_LINES: f32 = 10.0;
 
@@ -34,12 +31,12 @@ const PAGE_LINES: f32 = 10.0;
 /// and 2 for pages. The DOM's deltas grow as the page scrolls down, and the window event's grow
 /// as the content moves down, as winit's do.
 pub fn wheel(delta_x: f64, delta_y: f64, delta_mode: u32) -> WindowEvent {
+    // Subtract from zero so a stationary axis is positive zero in SQL.
+    let (x, y) = (0.0 - delta_x, 0.0 - delta_y);
     let delta = match delta_mode {
-        1 => MouseScrollDelta::LineDelta(-delta_x as f32, -delta_y as f32),
-        2 => {
-            MouseScrollDelta::LineDelta(-delta_x as f32 * PAGE_LINES, -delta_y as f32 * PAGE_LINES)
-        }
-        _ => MouseScrollDelta::PixelDelta(-delta_x, -delta_y),
+        1 => MouseScrollDelta::LineDelta(x as f32, y as f32),
+        2 => MouseScrollDelta::LineDelta(x as f32 * PAGE_LINES, y as f32 * PAGE_LINES),
+        _ => MouseScrollDelta::PixelDelta(x, y),
     };
     WindowEvent::MouseWheel(WindowMouseWheel { delta })
 }
@@ -210,7 +207,10 @@ impl Touches {
             let notches =
                 (f64::from(next.distance) / f64::from(pinch.distance)).ln() / 1.2_f64.ln();
             events.push(WindowEvent::MouseWheel(WindowMouseWheel {
-                delta: MouseScrollDelta::PixelDelta(0.0, notches * NOTCH),
+                delta: MouseScrollDelta::PixelDelta(
+                    0.0,
+                    notches * MouseScrollDelta::PIXELS_PER_NOTCH,
+                ),
             }));
         }
         events

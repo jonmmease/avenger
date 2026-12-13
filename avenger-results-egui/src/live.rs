@@ -112,14 +112,9 @@ pub struct LiveChart {
     /// Whether the app's waker asked for a refresh.
     refresh: Arc<AtomicBool>,
     id: egui::Id,
-    /// Whether the pointer is over the chart, as the app last heard.
-    hovered: bool,
-    /// The buttons pressed over the chart and not yet released, which hold the pointer's events
-    /// for the chart until their release.
-    pressed: Vec<MouseButton>,
+    input: ChartInput,
     /// Whether the window had the focus at the last frame.
     window_focused: bool,
-    modifiers: egui::Modifiers,
     cursor: CursorIcon,
     /// The events of the view, which take the rows that the app captures.
     events: Events,
@@ -214,10 +209,8 @@ impl LiveChart {
             _images: cache,
             refresh,
             id,
-            hovered: false,
-            pressed: Vec::new(),
+            input: ChartInput::default(),
             window_focused: true,
-            modifiers: egui::Modifiers::NONE,
             events: events.clone(),
             capturing: false,
         })
@@ -351,7 +344,9 @@ impl LiveChart {
         let focused = response.has_focus();
         // The chart hears keys while it has the focus, or while the pointer is over it and no
         // other widget has the focus.
-        let keyboard = focused || (self.hovered && ui.memory(|memory| memory.focused().is_none()));
+        let on_top = response.hovered();
+        let keyboard = focused
+            || (on_top && self.input.hovered && ui.memory(|memory| memory.focused().is_none()));
         // The app starts or stops its capture at the refresh of this frame.
         let capture = self.events.capture();
         if capture != self.capturing {
@@ -361,21 +356,23 @@ impl LiveChart {
         self.resize(ui, rect, state, runtime);
         // A press or a wheel over a widget on top of the chart, such as a cell's expand button
         // or row edge, is the widget's, not the chart's.
-        let on_top = response.hovered();
         let had_focus = self.app.state().kept_keys().focused;
-        let events = self.events(ui, rect, keyboard, on_top);
-        let mut tab_pressed = None;
-        for event in &events {
-            if let WindowEvent::KeyboardInput(input) = event {
-                if input.state == avenger_eventstream::window::ElementState::Pressed
-                    && input.key == Key::Named(NamedKey::Tab)
-                {
-                    tab_pressed = Some(self.modifiers.shift);
-                }
-            }
+        let frame = self.events(ui, rect, keyboard, on_top);
+        for event in &frame.events {
             self.update(event, runtime);
         }
-        self.keep_keys(ui, &response, keyboard, had_focus, tab_pressed, runtime);
+        // The key release may go to a different widget or window.
+        if !self.window_focused || !self.input.listening(keyboard, on_top) {
+            self.clear_modifiers();
+        }
+        self.keep_keys(
+            ui,
+            &response,
+            keyboard,
+            had_focus,
+            frame.tab_pressed,
+            runtime,
+        );
         // A chart that arrived as this frame started prepares in about the time that the frame
         // takes to come here, so without the wait it shows a frame late or not at all.
         #[cfg(not(target_arch = "wasm32"))]
@@ -408,7 +405,7 @@ impl LiveChart {
             self.texture.uv(),
             egui::Color32::WHITE,
         );
-        if self.hovered || !self.pressed.is_empty() {
+        if self.input.hovered || !self.input.pressed.is_empty() {
             ui.ctx().set_cursor_icon(input::cursor(self.cursor));
         }
         focused
@@ -486,6 +483,11 @@ impl LiveChart {
         self.dirty = true;
     }
 
+    fn clear_modifiers(&mut self) {
+        self.input.modifiers = egui::Modifiers::NONE;
+        self.app.set_modifiers(Default::default());
+    }
+
     /// The avenger events of this frame's egui input.
     fn events(
         &mut self,
@@ -493,23 +495,111 @@ impl LiveChart {
         rect: egui::Rect,
         keyboard: bool,
         on_top: bool,
-    ) -> Vec<WindowEvent> {
-        let mut events = Vec::new();
+    ) -> InputFrame {
         let (raw, modifiers, window_focused) =
             ui.input(|input| (input.events.clone(), input.modifiers, input.focused));
-        // The window that loses the focus ends the presses and the focus of the chart, as a
-        // canvas that a page blurs does.
-        if self.window_focused && !window_focused {
-            self.pressed.clear();
-            events.push(WindowEvent::WindowFocused(false));
-        }
+        let lost_focus = self.window_focused && !window_focused;
         self.window_focused = window_focused;
-        if keyboard || self.hovered {
-            for event in input::modifier_events(self.modifiers, modifiers) {
-                events.push(event);
-            }
-            self.modifiers = modifiers;
+        if lost_focus {
+            self.input.pressed.clear();
+            self.clear_modifiers();
         }
+        let modifiers = if window_focused {
+            modifiers
+        } else {
+            egui::Modifiers::NONE
+        };
+        let takes_wheel = on_top && self.takes_wheel();
+        let mut frame = self
+            .input
+            .translate(raw, modifiers, rect, keyboard, on_top, takes_wheel);
+        if lost_focus {
+            frame.events.insert(0, WindowEvent::WindowFocused(false));
+        }
+        if frame.copy {
+            let text = self.app.copy_text();
+            if !text.is_empty() {
+                ui.ctx().copy_text(text.to_string());
+            }
+        }
+        if self.input.hovered && takes_wheel {
+            // The scroll of egui under the pointer is the chart's: the table under a live cell
+            // and the column around a chart do not scroll with the chart's wheel. egui spreads
+            // a turn of the wheel over the frames after it, so each frame clears its part.
+            ui.input_mut(|input| {
+                input.smooth_scroll_delta = egui::Vec2::ZERO;
+                input.raw_scroll_delta = egui::Vec2::ZERO;
+            });
+        }
+        frame
+    }
+
+    fn update(&mut self, event: &WindowEvent, runtime: &Exec) -> Changes {
+        let changes = runtime.block_on(self.app.update(event, Instant::now()));
+        self.apply(&changes);
+        changes
+    }
+
+    fn apply(&mut self, changes: &Changes) {
+        if !changes.scenes.is_empty() || changes.redraw {
+            self.dirty = true;
+        }
+        if let Some(cursor) = changes.cursor {
+            self.cursor = cursor;
+        }
+    }
+}
+
+/// The state the chart keeps between frames of egui input.
+#[derive(Default)]
+struct ChartInput {
+    /// Whether the pointer is over the chart, as the app last heard.
+    hovered: bool,
+    /// The buttons pressed over the chart and not yet released, which hold the pointer's events
+    /// for the chart until their release.
+    pressed: Vec<MouseButton>,
+    modifiers: egui::Modifiers,
+}
+
+struct InputFrame {
+    events: Vec<WindowEvent>,
+    tab_pressed: Option<bool>,
+    copy: bool,
+}
+
+impl ChartInput {
+    fn listening(&self, keyboard: bool, on_top: bool) -> bool {
+        keyboard || (self.hovered && on_top) || !self.pressed.is_empty()
+    }
+
+    // Only accepted inputs can set modifiers. Moves carry no snapshot, so leading moves
+    // use the first accepted snapshot, or the frame's when there is none.
+    fn sync(&mut self, events: &mut Vec<WindowEvent>, next: egui::Modifiers) {
+        if self.modifiers != next {
+            let leading_moves = events.iter().all(|event| {
+                matches!(
+                    event,
+                    WindowEvent::CursorEntered | WindowEvent::CursorMoved(_)
+                )
+            });
+            let at = if leading_moves { 0 } else { events.len() };
+            events.splice(at..at, input::modifier_events(self.modifiers, next));
+            self.modifiers = next;
+        }
+    }
+
+    fn translate(
+        &mut self,
+        raw: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
+        rect: egui::Rect,
+        keyboard: bool,
+        on_top: bool,
+        takes_wheel: bool,
+    ) -> InputFrame {
+        let mut events = Vec::new();
+        let mut tab_pressed = None;
+        let mut copy = false;
         let local = |position: egui::Pos2| position - rect.min;
         for event in raw {
             match event {
@@ -537,14 +627,16 @@ impl LiveChart {
                     pos,
                     button,
                     pressed,
-                    ..
+                    modifiers: at_input,
                 } => {
                     let button = input::button(button);
                     if pressed && on_top && rect.contains(pos) {
+                        self.sync(&mut events, at_input);
                         self.pressed.push(button);
                         events.push(input::cursor_moved(local(pos)));
                         events.push(input::mouse_input(button, true));
                     } else if !pressed && self.pressed.contains(&button) {
+                        self.sync(&mut events, at_input);
                         self.pressed.retain(|held| *held != button);
                         events.push(input::cursor_moved(local(pos)));
                         events.push(input::mouse_input(button, false));
@@ -554,13 +646,26 @@ impl LiveChart {
                         }
                     }
                 }
-                egui::Event::MouseWheel { unit, delta, .. }
-                    if self.hovered && on_top && self.takes_wheel() =>
-                {
+                egui::Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers: at_input,
+                } if self.hovered && takes_wheel => {
+                    self.sync(&mut events, at_input);
                     events.push(input::wheel(unit, delta));
                 }
-                egui::Event::Key { key, pressed, .. } if keyboard => {
+                egui::Event::Key {
+                    key,
+                    pressed,
+                    modifiers: at_input,
+                    ..
+                } if keyboard => {
+                    // Character keys carry the modifiers of the Text event that follows.
+                    self.sync(&mut events, at_input);
                     if let Some(named) = input::named_key(key) {
+                        if pressed && named == NamedKey::Tab {
+                            tab_pressed = Some(at_input.shift);
+                        }
                         events.push(input::key_event(Key::Named(named), pressed, None));
                     }
                 }
@@ -580,38 +685,122 @@ impl LiveChart {
                     events.push(WindowEvent::Paste(text));
                 }
                 egui::Event::Copy | egui::Event::Cut if keyboard => {
-                    let text = self.app.copy_text();
-                    if !text.is_empty() {
-                        ui.ctx().copy_text(text.to_string());
-                    }
+                    copy = true;
                 }
                 _ => {}
             }
         }
-        if self.hovered && on_top && self.takes_wheel() {
-            // The scroll of egui under the pointer is the chart's: the table under a live cell
-            // and the column around a chart do not scroll with the chart's wheel. egui spreads
-            // a turn of the wheel over the frames after it, so each frame clears its part.
-            ui.input_mut(|input| {
-                input.smooth_scroll_delta = egui::Vec2::ZERO;
-                input.raw_scroll_delta = egui::Vec2::ZERO;
-            });
+        if self.listening(keyboard, on_top) {
+            self.sync(&mut events, modifiers);
         }
-        events
+        InputFrame {
+            events,
+            tab_pressed,
+            copy,
+        }
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    use egui::{Event, Modifiers};
+
+    fn turn(modifiers: Modifiers) -> Event {
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(25.0, -50.0),
+            modifiers,
+        }
     }
 
-    fn update(&mut self, event: &WindowEvent, runtime: &Exec) -> Changes {
-        let changes = runtime.block_on(self.app.update(event, Instant::now()));
-        self.apply(&changes);
-        changes
+    fn key(key: egui::Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        }
     }
 
-    fn apply(&mut self, changes: &Changes) {
-        if !changes.scenes.is_empty() || changes.redraw {
-            self.dirty = true;
-        }
-        if let Some(cursor) = changes.cursor {
-            self.cursor = cursor;
-        }
+    fn shift(pressed: bool) -> WindowEvent {
+        input::key_event(Key::Named(NamedKey::Shift), pressed, None)
+    }
+
+    const RECT: egui::Rect = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(100., 100.));
+
+    #[test]
+    fn a_shift_between_wheel_inputs_only_modifies_the_second() {
+        let mut input = ChartInput::default();
+        let raw = vec![
+            Event::PointerMoved(egui::Pos2::ZERO),
+            turn(Modifiers::NONE),
+            turn(Modifiers::SHIFT),
+        ];
+        let frame = input.translate(raw, Modifiers::SHIFT, RECT, false, true, true);
+        let scroll = input::wheel(egui::MouseWheelUnit::Point, egui::vec2(25.0, -50.0));
+        assert_eq!(
+            frame.events,
+            [
+                WindowEvent::CursorEntered,
+                input::cursor_moved(egui::Vec2::ZERO),
+                scroll.clone(),
+                shift(true),
+                scroll.clone(),
+            ]
+        );
+        let held = vec![turn(Modifiers::SHIFT)];
+        assert_eq!(
+            input
+                .translate(held, Modifiers::SHIFT, RECT, true, true, true)
+                .events,
+            [scroll]
+        );
+    }
+
+    #[test]
+    fn a_chart_ignores_modifiers_of_other_widgets_and_the_scrolling_column() {
+        let mut input = ChartInput::default();
+        let raw = vec![
+            Event::PointerButton {
+                pos: egui::pos2(-10.0, -10.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::SHIFT,
+            },
+            Event::PointerMoved(egui::Pos2::ZERO),
+            key(egui::Key::A),
+            Event::Text("A".into()),
+            turn(Modifiers::SHIFT),
+        ];
+        let frame = input.translate(raw, Modifiers::NONE, RECT, false, true, false);
+        assert_eq!(
+            frame.events,
+            [
+                WindowEvent::CursorEntered,
+                input::cursor_moved(egui::Vec2::ZERO)
+            ]
+        );
+        let covered = vec![turn(Modifiers::SHIFT)];
+        assert!(input
+            .translate(covered, Modifiers::SHIFT, RECT, false, false, false)
+            .events
+            .is_empty());
+    }
+
+    #[test]
+    fn shift_tab_does_not_modify_earlier_text() {
+        let raw = vec![Event::Text("a".into()), key(egui::Key::Tab)];
+        let frame = ChartInput::default().translate(raw, Modifiers::NONE, RECT, true, true, true);
+        assert_eq!(frame.tab_pressed, Some(true));
+        assert_eq!(
+            &frame.events[2..],
+            [
+                shift(true),
+                input::key_event(Key::Named(NamedKey::Tab), true, None),
+                shift(false),
+            ]
+        );
     }
 }

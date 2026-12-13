@@ -208,12 +208,34 @@ FROM one_row
 | `shift`, `alt`, `ctrl`, `meta` | `BOOL` | Whether the modifier key is down |
 | `consumed` | `BOOL` | Whether a tool of the chart consumed the input |
 | `px`, `py` | `FLOAT64` | The position of the pointer, in pixels from the top-left corner of the chart |
+| `wheel_x` | `FLOAT64` | Horizontal wheel travel in notches, positive when content moves right |
+| `wheel_y` | `FLOAT64` | Vertical wheel travel in notches, positive when content moves down |
 | `mark_id` | `STRING` | The `id` of the mark under the pointer |
 | `mark_type` | `STRING` | The name of the mark function that drew the instance under the pointer, as `mark_symbol` |
 | `mark_role` | `STRING` | The roles from the root of the chart down to the mark under the pointer, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role |
 | `instance` | `INT64` | The index of the instance under the pointer among the instances of its mark |
 | `focused` | `STRING` | The `id` of the focusable component instance or of the widget that has the keyboard focus before the event, or after the move in a row of the type `focus` or `blur`, or `NULL` |
 | `variable` | `STRING` | The name of the variable that a row of the type `set` gives a new value, as "The rows of a variable" describes |
+
+A wheel row gives both amounts, with zero on an axis that did not move. Other rows give `NULL` for both. One line or 100 logical pixels is one notch. Sum the amounts to measure travel. A host can combine consecutive wheel inputs with the same modifiers before it takes the rows.
+
+This chart shows fewer points as you scroll up. It starts at a zoom of 1 and ignores Shift-scroll. Try it as a single chart in `avenger view`, or focus the canvas on an interactive page before scrolling. A native column keeps the wheel for scrolling the column unless the chart has active navigation.
+
+```sql
+DECLARE zoom FLOAT64;
+
+SET zoom = (
+  FROM avenger.events
+  |> WHERE type = 'mouse_wheel' AND NOT shift
+  |> AGGREGATE POW(1.2, IFNULL(SUM(wheel_y), 0.0)) AS zoom
+);
+
+FROM UNNEST(GENERATE_ARRAY(1, 100)) AS t
+|> WHERE t <= 100 / zoom
+|> AGGREGATE mark_line(x => t, y => t * t) AS chart
+```
+
+A pinch on a page contributes vertical notches. Built-in navigation adds both axes and limits each input to two notches in either direction. The query above uses the full vertical travel.
 
 A mark with an `id` has a field of its name in three struct columns of the table, `keys`, `inverted`, and `domain`, and a facet with an `id` has one in the struct column `facet`:
 

@@ -890,9 +890,10 @@ async fn a_row_holds_the_domains_of_the_scales_of_each_layer_that_a_zoom_changes
     let mut app = capturing(chart).await;
     let fitted = domains(&app, 0);
     let at = center(&app, 0);
-    send(&mut app, [moved(at), wheel(2.0)]).await;
+    send(&mut app, [moved(at), wheel(5.0)]).await;
     let zoomed = domains(&app, 0);
-    assert_ne!(zoomed, fitted);
+    let span = |(lo, hi): (f64, f64)| hi - lo;
+    assert!((span(fitted[0]) / span(zoomed[0]) - 1.2_f64.powi(2)).abs() < 1e-6);
     // The layer's own scales follow the zoom, as the plot's do.
     let layer = &app.state().plots()[0].layers[0];
     let x = layer
@@ -912,7 +913,61 @@ async fn a_row_holds_the_domains_of_the_scales_of_each_layer_that_a_zoom_changes
         assert_eq!(row.domain_marks, texts(&[Some("points")]));
         assert_eq!(row.domain_texts.len(), 2);
     }
+    assert_eq!(rows[1].wheel_y, Some(5.0));
     assert_eq!(domain_of(&rows[1], 0, 0), [fitted[0].0, fitted[0].1]);
     assert_eq!(domain_of(&rows[2], 0, 0), [zoomed[0].0, zoomed[0].1]);
     assert_eq!(domain_of(&rows[2], 0, 1), [zoomed[1].0, zoomed[1].1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wheel_travel_sums_until_a_move_take_or_modifier_change() {
+    use avenger_eventstream::window::{MouseScrollDelta, WindowMouseWheel};
+    let chart = Chart::builder(Plot::cartesian([points(cars())]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let at = center(&app, 0);
+    let pixels = |x, y| {
+        WindowEvent::MouseWheel(WindowMouseWheel {
+            delta: MouseScrollDelta::PixelDelta(x, y),
+        })
+    };
+    send(
+        &mut app,
+        [
+            moved(at),
+            wheel(3.5),
+            pixels(-50.0, -25.0),
+            wheel(1.0),
+            moved([-1.0, -1.0]),
+            wheel(-1.0),
+            pixels(0.0, 100.0),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    assert_eq!(
+        types_of(&rows),
+        [
+            types::CURSOR_MOVED,
+            types::MOUSE_WHEEL,
+            types::CURSOR_MOVED,
+            types::MOUSE_WHEEL
+        ]
+    );
+    let amounts = |row: &Event| (row.wheel_x, row.wheel_y);
+    assert_eq!(amounts(&rows[0]), (None, None));
+    assert_eq!(amounts(&rows[1]), (Some(-0.5), Some(4.25)));
+    assert_eq!(amounts(&rows[3]), (Some(0.0), Some(0.0)));
+    assert!(rows[3].plot_marks.is_empty());
+    send(&mut app, [pixels(25.0, -75.0)]).await;
+    app.set_modifiers(avenger_eventstream::scene::ModifiersState {
+        shift: true,
+        ..Default::default()
+    });
+    send(&mut app, [wheel(1.0)]).await;
+    let next = events(&mut app);
+    assert_eq!(types_of(&next), [types::MOUSE_WHEEL, types::MOUSE_WHEEL]);
+    assert_eq!(amounts(&next[0]), (Some(0.25), Some(-0.75)));
+    assert!(next[1].shift);
 }

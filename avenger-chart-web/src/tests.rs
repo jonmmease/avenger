@@ -99,10 +99,16 @@ fn wheel_deltas_point_as_winit_deltas_do() {
         WindowEvent::MouseWheel(WindowMouseWheel { delta }) => delta,
         other => panic!("a wheel event, got {other:?}"),
     };
+    assert_eq!(delta(input::wheel(25.0, -50.0, 0)).notches(), [-0.25, 0.5]);
+    assert_eq!(delta(input::wheel(-1.5, 2.0, 1)).notches(), [1.5, -2.0]);
+    assert_eq!(delta(input::wheel(1.0, -1.0, 2)).notches(), [-10.0, 10.0]);
+    for mode in 0..=2 {
+        assert!(delta(input::wheel(0.0, 1.0, mode)).notches()[0].is_sign_positive());
+    }
     // A notch of a mouse wheel scrolls the page down by 100 pixels, which zooms out one step.
     assert_eq!(
         delta(input::wheel(0.0, 100.0, 0)),
-        MouseScrollDelta::PixelDelta(-0.0, -100.0)
+        MouseScrollDelta::PixelDelta(0.0, -100.0)
     );
     assert_eq!(
         delta(input::wheel(0.0, -3.0, 1)),

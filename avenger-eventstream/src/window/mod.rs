@@ -191,6 +191,19 @@ pub enum MouseScrollDelta {
     PixelDelta(f64, f64),
 }
 
+impl MouseScrollDelta {
+    /// One wheel line in logical pixels.
+    pub const PIXELS_PER_NOTCH: f64 = 100.0;
+
+    /// Horizontal and vertical travel in notches. Positive deltas move content right and down.
+    pub fn notches(self) -> [f64; 2] {
+        match self {
+            Self::LineDelta(x, y) => [f64::from(x), f64::from(y)],
+            Self::PixelDelta(x, y) => [x / Self::PIXELS_PER_NOTCH, y / Self::PIXELS_PER_NOTCH],
+        }
+    }
+}
+
 /// Event for file system changes
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowFileChangedEvent {

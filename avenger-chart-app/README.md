@@ -69,6 +69,11 @@ makes the batch that the log of the document takes:
   release, when the press and the release have one target in the chart's scene. A move replaces
   the move directly before it among the rows that the host has not taken, so a host that takes
   the rows once in a frame gets one move for the frame.
+- Consecutive wheel rows with the same modifiers combine until the host takes the rows.
+  The latest row keeps the sum of each axis and whether any input was consumed. Tools still
+  see every input. Both `wheel_x` and `wheel_y` give signed notches (one line or 100 logical
+  pixels, positive right and down) on wheel rows and are absent on all other rows.
+  Hosts constructing `Event` literals can use `..Event::default()` for absent fields.
 - `ts` is the time of the input in microseconds since the Unix epoch, on the clock of the app.
   `px` and `py` are the position of the pointer in logical pixels from the top left corner of the
   chart. `button` is `left`, `right`, `middle`, `back`, `forward`, or `other`, and `key` is the

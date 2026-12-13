@@ -6174,3 +6174,45 @@ async fn a_file_change_refreshes_only_tables_that_read_the_changed_rows() {
         ScalarValue::from(3_i64)
     );
 }
+
+#[tokio::test]
+async fn wheel_travel_accumulates_live_and_in_a_baked_graph() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "DECLARE dy FLOAT64 DEFAULT 0.0;
+                SET dy = (FROM avenger.new_events
+                          |> AGGREGATE IFNULL(SUM(wheel_y), 0.0)) OPTIONS (every = 500);
+                FROM avenger.events
+                |> WHERE type = 'mouse_wheel' AND NOT shift
+                |> AGGREGATE IFNULL(SUM(wheel_x), 0.0) AS total
+                |> SELECT CAST(4 * total AS INT64) AS quarters, CAST(4 * dy AS INT64) AS recent";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let expected = |row| table("quarters,recent", &[row]);
+    for graph in three_graphs(&queries).await {
+        assert_eq!(first_rows(&graph).await, expected("0,0"));
+        tick(&graph, 0).await;
+        for (at, x, y, shift, before, after) in [
+            (500, -0.5, 1.0, false, "-2,0", "-2,4"),
+            (1000, 1.0, 0.5, true, "-2,4", "-2,2"),
+            (1500, 0.25, -0.25, false, "-1,2", "-1,-1"),
+        ] {
+            graph
+                .push(frame(&[Event {
+                    ty: types::MOUSE_WHEEL.into(),
+                    wheel_x: Some(x),
+                    wheel_y: Some(y),
+                    shift,
+                    ..Default::default()
+                }]))
+                .await
+                .unwrap();
+            assert_eq!(first_rows(&graph).await, expected(before));
+            tick(&graph, at).await;
+            assert_eq!(first_rows(&graph).await, expected(after));
+        }
+        tick(&graph, 2000).await;
+        assert_eq!(first_rows(&graph).await, expected("-1,0"));
+        assert_eq!(graph.batch_plans(), []);
+        assert!(graph.fallbacks().is_empty());
+    }
+}
