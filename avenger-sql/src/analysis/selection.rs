@@ -192,7 +192,7 @@ impl Pass<'_> {
         scope: Scope,
         empty: Option<&str>,
         excluded: Vec<(String, TextRange)>,
-        own: Vec<(String, TextRange)>,
+        partition_ids: Vec<(String, TextRange)>,
     ) -> Option<Expr> {
         if !has_rows(&scope) {
             self.error(range, not_a_value(&selection.name, scope.clause));
@@ -203,16 +203,16 @@ impl Pass<'_> {
             .map(|(id, at)| (self.excluded_id(&id), at))
             .collect();
         let mut without: Vec<_> = excluded.iter().map(|(id, _)| id.clone()).collect();
-        let own: Vec<_> = own
+        let partition_ids: Vec<_> = partition_ids
             .into_iter()
             .map(|(id, at)| (self.excluded_id(&id), at))
             .collect();
         let mut owners = Vec::new();
         let mut partition = None;
-        if !own.is_empty() {
+        if !partition_ids.is_empty() {
             self.used_known = true;
             let mut schema = None;
-            for (id, at) in &own {
+            for (id, at) in &partition_ids {
                 let writers = self
                     .known
                     .panels
@@ -233,7 +233,7 @@ impl Pass<'_> {
                     if schema.as_ref().is_some_and(|known| known != &keys) {
                         self.error(
                             *at,
-                            "The writers in `exclude_own` need the same panel columns and types",
+                            "The writers in `exclude_partition` need the same panel columns and types",
                         );
                         continue;
                     }
@@ -254,7 +254,7 @@ impl Pass<'_> {
                                     args.push(Expr::Column(col.column.clone()));
                                 }
                                 _ => {
-                                    self.report(*at, format!("`exclude_own` for `{id}` needs one panel column `{name}` of type {}",crate::types::googlesql_name(ty)))
+                                    self.report(*at, format!("`exclude_partition` for `{id}` needs one panel column `{name}` of type {}",crate::types::googlesql_name(ty)))
                                         .help("Carry the panel columns through the input or use `exclude` to skip every panel");
                                     return None;
                                 }
@@ -286,7 +286,7 @@ impl Pass<'_> {
             columns: Some(columns),
             restyle: false,
             excluded,
-            own,
+            partition_ids,
             statement: self.statement,
             instance: self.instance,
         });
@@ -337,7 +337,7 @@ impl Pass<'_> {
         };
         let mut empty = None;
         let mut excluded = Vec::new();
-        let mut own = Vec::new();
+        let mut partition_ids = Vec::new();
         for (param, value, at) in &args.named {
             match param.as_str() {
                 "empty" => {
@@ -353,9 +353,9 @@ impl Pass<'_> {
                         }
                     }
                 }
-                "exclude" | "exclude_own" => {
+                "exclude" | "exclude_partition" => {
                     match ids(value) {
-                        Some(ids) if param == "exclude_own" => own = ids,
+                        Some(ids) if param == "exclude_partition" => partition_ids = ids,
                         Some(ids) => excluded = ids,
                         None => {
                             self.error(
@@ -371,14 +371,21 @@ impl Pass<'_> {
                     self.error(
                         *at,
                         format!(
-                            "`selected` takes the options `empty`, `exclude` and `exclude_own`, not `{other}`"
+                            "`selected` takes the options `empty`, `exclude` and `exclude_partition`, not `{other}`"
                         ),
                     );
                     return None;
                 }
             }
         }
-        self.read_selection(&selection, range, scope, empty.as_deref(), excluded, own)
+        self.read_selection(
+            &selection,
+            range,
+            scope,
+            empty.as_deref(),
+            excluded,
+            partition_ids,
+        )
     }
 }
 
@@ -702,7 +709,7 @@ fn predicate(when: &Expr) -> Result<avenger_chart::proto::Predicate, String> {
             if literal(5).is_some() || literal(1).is_some() {
                 return Err(
                     "a restyle tests every clause of its selections, so its `selected` takes no \
-                     `exclude` or `exclude_own`. Use a query filter instead"
+                     `exclude` or `exclude_partition`. Use a query filter instead"
                         .into(),
                 );
             }

@@ -970,12 +970,12 @@ async fn category_toggles_use_the_local_bar_key_and_keep_the_other_instance() {
 
 const FACETED: &str = "IMPORT MODULE filters.*;
     DECLARE picked SELECTION OPTIONS (resolution = 'intersect');
-    FROM birds |> WHERE selected(picked, exclude_own => 'mass')
+    FROM birds |> WHERE selected(picked, exclude_partition => 'mass')
     |> AGGREGATE mark_symbol(x=>x(grams, scale=>scale(domain=>[3000,5500])), y=>bird,
         tools=>[range_brush(&picked,grams,id=>'mass')]) AS chart GROUP BY island
     |> AGGREGATE facet_wrap(chart,island) AS chart;
     FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird;
-    FROM birds |> WHERE selected(picked,exclude_own=>'mass') |> SELECT bird |> ORDER BY bird";
+    FROM birds |> WHERE selected(picked,exclude_partition=>'mass') |> SELECT bird |> ORDER BY bird";
 
 #[tokio::test]
 async fn panel_keys_are_stable_and_order_the_combined_rows_before_limit() {
@@ -1007,11 +1007,11 @@ async fn grouped_range_tools_keep_their_siblings_on_live_and_decoded_graphs() {
             FROM GROUP ROWS |> AGGREGATE mark_symbol(x=>xval,y=>xval,
                 tools=>[range_brush(&sel,xval,id=>'brush')]) AS chart;
         END;
-        FROM birds |> WHERE selected(picked,exclude_own=>'mass')
+        FROM birds |> WHERE selected(picked,exclude_partition=>'mass')
         |> AGGREGATE plot_range(&picked,grams,id=>'mass') AS chart GROUP BY island
         |> AGGREGATE facet_wrap(chart,island) AS chart;
         FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird;
-        FROM birds |> WHERE selected(picked,exclude_own=>'mass.brush') |> SELECT bird |> ORDER BY bird";
+        FROM birds |> WHERE selected(picked,exclude_partition=>'mass.brush') |> SELECT bird |> ORDER BY bird";
     for (script, probe) in [(FACETED, "mass.probe"), (nested, "mass.brush.probe")] {
         for graph in graphs(&p, script).await {
             let first = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
@@ -1071,7 +1071,7 @@ async fn grouped_range_cost() {
         let sql=format!("IMPORT MODULE filters.*;
             DECLARE picked SELECTION;
             FROM UNNEST([{panels}]) AS island CROSS JOIN UNNEST([2.0,5.0,8.0]) AS grams
-            |> WHERE selected(picked,exclude_own=>'mass')
+            |> WHERE selected(picked,exclude_partition=>'mass')
             |> AGGREGATE mark_symbol(x=>grams,y=>grams,tools=>[range_brush(&picked,grams,id=>'mass')]) AS chart GROUP BY island
             |> AGGREGATE facet_wrap(chart,island) AS chart;
             FROM UNNEST([2.0,5.0,8.0]) AS grams |> WHERE picked |> SELECT CAST(grams AS INT64) AS bird |> ORDER BY bird");
@@ -1201,7 +1201,7 @@ async fn grouped_ranges_distinguish_parents_nulls_and_global_replacement() {
     let p = filters_project().await;
     let source = "FROM UNNEST([3,2,1]) AS i CROSS JOIN UNNEST([2.0,5.0,8.0]) AS grams
         |> SELECT i, grams, IF(i=3,2,1) AS region, IF(i=2,CAST(NULL AS INT64),1) AS island";
-    let own = "selected(picked,exclude_own=>['mass.range'])";
+    let by_partition = "selected(picked,exclude_partition=>['mass.range'])";
     for (resolution, panels, detail) in [
         ("intersect", vec![15, 18, 22, 25, 35], vec![5, 5, 5]),
         (
@@ -1217,11 +1217,11 @@ async fn grouped_ranges_distinguish_parents_nulls_and_global_replacement() {
     ] {
         let sql=format!("IMPORT MODULE filters.*;
             DECLARE picked SELECTION OPTIONS (resolution='{resolution}');
-            {source} |> WHERE {own}
+            {source} |> WHERE {by_partition}
             |> AGGREGATE mark_symbol(x=>grams,y=>grams,tools=>[range_brush(&picked,grams,id=>'mass')]) AS chart GROUP BY region,island
             |> AGGREGATE facet_column(chart,island) AS chart GROUP BY region
             |> AGGREGATE facet_row(chart,region) AS chart;
-            {source} |> WHERE {own} |> SELECT 10*i + CAST(grams AS INT64) AS bird |> ORDER BY bird;
+            {source} |> WHERE {by_partition} |> SELECT 10*i + CAST(grams AS INT64) AS bird |> ORDER BY bird;
             {source} |> SELECT grams |> WHERE picked |> SELECT CAST(grams AS INT64) AS bird |> ORDER BY bird;
             {source} |> WHERE selected(picked,exclude=>'mass') |> SELECT i");
         for graph in graphs(&p, &sql).await {

@@ -1254,8 +1254,8 @@ async fn a_panel_filter_reads_sibling_clauses_even_before_its_writer() {
             vec![only("Biscoe", -1.), only("Dream", -2.)],
         ),
     )];
-    let own = script("selected(picked, exclude_own => ['mass'])");
-    assert_eq!(value(&own, &states).await, "0");
+    let by_partition = script("selected(picked, exclude_partition => ['mass'])");
+    assert_eq!(value(&by_partition, &states).await, "0");
     assert_eq!(
         value(&script("selected(picked, exclude => 'mass')"), &states).await,
         "344"
@@ -1264,8 +1264,8 @@ async fn a_panel_filter_reads_sibling_clauses_even_before_its_writer() {
         "picked",
         SelectionState::new(Resolution::Intersect, vec![only("Dream", -1.)]),
     )];
-    assert_eq!(value(&own, &one).await, "124");
-    let missing = own.replacen(
+    assert_eq!(value(&by_partition, &one).await, "124");
+    let missing = by_partition.replacen(
         "FROM penguins |> WHERE",
         "FROM penguins |> SELECT body_mass_g |> WHERE",
         1,

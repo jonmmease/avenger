@@ -104,7 +104,8 @@ pub(super) struct Read {
     pub restyle: bool,
     /// The ids of `exclude`, each with its range.
     pub excluded: Vec<(String, TextRange)>,
-    pub own: Vec<(String, TextRange)>,
+    /// The writer ids whose clauses are skipped only for the matching partition.
+    pub partition_ids: Vec<(String, TextRange)>,
     pub statement: usize,
     /// The instance whose body or view reads the selection, as the instances of a component plan
     /// one body.
@@ -645,7 +646,7 @@ impl Pass<'_> {
             let writers: Vec<&Write> = (writes.iter())
                 .filter(|write| write.selection.eq_ignore_ascii_case(&read.selection))
                 .collect();
-            for (id, at) in &read.own {
+            for (id, at) in &read.partition_ids {
                 if !writers
                     .iter()
                     .any(|w| w.id.as_ref().is_some_and(|owner| self.excludes(id, owner)))
@@ -654,7 +655,7 @@ impl Pass<'_> {
                         read.instance,
                         *at,
                         format!(
-                            "`exclude_own` needs the id of a writer of `{}`, found `{id}`",
+                            "`exclude_partition` needs the id of a writer of `{}`, found `{id}`",
                             read.selection
                         ),
                     );
@@ -800,12 +801,16 @@ impl Pass<'_> {
                     && query_of(tree, write.mark) == pipeline
             };
             for write in writers.iter().filter(filters) {
-                let skipped = read.excluded.iter().chain(&read.own).any(|(id, _)| {
-                    write
-                        .id
-                        .as_deref()
-                        .is_some_and(|owner| self.excludes(id, owner))
-                });
+                let skipped = read
+                    .excluded
+                    .iter()
+                    .chain(&read.partition_ids)
+                    .any(|(id, _)| {
+                        write
+                            .id
+                            .as_deref()
+                            .is_some_and(|owner| self.excludes(id, owner))
+                    });
                 if skipped {
                     continue;
                 }

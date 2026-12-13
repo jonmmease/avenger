@@ -42,4 +42,4 @@ See [two histograms that filter each other](component-writers.md) for a four-row
 avenger view reports/panels.av.qmd
 ```
 
-Drag from 3,300 to 4,200 grams on Biscoe. Dream shows bird 2. Drag from 3,800 to 5,100 grams on Dream. Biscoe shows bird 3. The detail chart shows bird 2, which passes both filters. Each plot uses `exclude_own` to skip only its own brush. Double-click Biscoe to clear its brush. Dream now shows both of its birds.
+Drag from 3,300 to 4,200 grams on Biscoe. Dream shows bird 2. Drag from 3,800 to 5,100 grams on Dream. Biscoe shows bird 3. The detail chart shows bird 2, which passes both filters. Each plot uses `exclude_partition` to skip only its own brush. Double-click Biscoe to clear its brush. Dream now shows both of its birds.

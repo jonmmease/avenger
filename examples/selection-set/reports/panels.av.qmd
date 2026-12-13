@@ -9,7 +9,7 @@ IMPORT MODULE filters.*;
 DECLARE picked SELECTION OPTIONS (resolution = 'intersect');
 
 FROM birds
-|> WHERE selected(picked, exclude_own => 'mass')
+|> WHERE selected(picked, exclude_partition => 'mass')
 |> AGGREGATE mark_symbol(
      x => x(grams, scale => scale(domain => [3000.0, 5500.0])),
      y => bird,

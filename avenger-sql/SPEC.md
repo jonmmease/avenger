@@ -501,13 +501,13 @@ The call with `id => 'mass'` owns `mass.range`. Inside that instance, `exclude =
 
 #### Repeat a brush by panel
 
-In [the island example](../examples/selection-set/reports/panels.av.qmd), each island has a mass brush. Both brushes contribute to `picked`. A row on Dream should ignore the Dream brush and still satisfy the Biscoe brush. Use `selected(picked, exclude_own => 'mass')` in the `WHERE` before `GROUP BY island`.
+In [the island example](../examples/selection-set/reports/panels.av.qmd), each island has a mass brush. Both brushes contribute to `picked`. A row on Dream should ignore the Dream brush and still satisfy the Biscoe brush. Use `selected(picked, exclude_partition => 'mass')` in the `WHERE` before `GROUP BY island`.
 
 | Filter | Clauses the row must satisfy for an intersect selection |
 |---|---|
 | `WHERE picked` | Every active brush, even in a detail query without `island` |
 | `WHERE selected(picked, exclude => 'mass')` | Every writer outside `mass` |
-| `WHERE selected(picked, exclude_own => 'mass')` | Writers outside `mass` and the mass brushes on other islands |
+| `WHERE selected(picked, exclude_partition => 'mass')` | Writers outside `mass` and the mass brushes on other islands |
 
 Both options accept an id or an array of ids. A component id includes its private parts. An ungrouped writer contributes at most one clause, so both options skip it. The query infers panel columns from the writer. Keep those columns in scope with their original names and types. The key identifies the clause to skip. It adds no condition on the rows. Use exclusions in a query filter. A mark restyle tests the complete selection.
 

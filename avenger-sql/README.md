@@ -171,7 +171,7 @@ At 0 the `IF` guard clears the cutoff. Any other brushes still apply.
 Each `SET` owns a separate clause. The analyzer rejects `SET picked = NULL`
 because a new statement cannot clear another statement's clause.
 The script evaluates inputs before it publishes clauses. Even an earlier chart reads the result.
-A chart that needs to show the full range can use `selected(picked, exclude => 'cutoff')`. In a [faceted chart](../examples/selection-set/reports/panels.av.qmd), use `exclude_own => 'mass'` to ignore just the current panel's brush.
+A chart that needs to show the full range can use `selected(picked, exclude => 'cutoff')`. In a [faceted chart](../examples/selection-set/reports/panels.av.qmd), use `exclude_partition => 'mass'` to ignore just the current panel's brush.
 
 Try the [slider script](../examples/selection-set/charts/threshold.av.sql)
 or the [three linked cells](../examples/selection-set/reports/threshold.av.qmd) from the repository root.
