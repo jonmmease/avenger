@@ -5,7 +5,7 @@ use avenger_selection::Resolution;
 use avenger_selection_datafusion::buckets::Cuts;
 use datafusion::{
     arrow::{
-        array::{new_null_array, ArrayRef},
+        array::{new_null_array, ArrayRef, UInt64Array},
         datatypes::DataType,
         row::{RowConverter, SortField},
     },
@@ -22,6 +22,7 @@ pub(crate) struct Trial {
     cuts: Option<Cuts>,
     keys: Vec<NodeKey>,
     stage: Stage,
+    epoch: u64,
 }
 #[derive(Clone, Copy)]
 enum Stage {
@@ -33,16 +34,17 @@ enum Stage {
 impl QueryGraph {
     pub(crate) async fn run_automatic(
         &self,
-        inputs: &mut Inputs,
+        inputs: &Inputs,
         focus: Focus,
         rail: Option<&Cuts>,
     ) -> Result<Run> {
+        // Check TTLs once, before using versions to admit a cached summary.
+        check_sources(&self.inner).await?;
         // Prefer observed values. Try a fixed rail when they do not compress.
         for cuts in std::iter::once(None).chain(rail.map(Some)) {
             let Some((keys, nodes)) = self.admit(inputs, &focus, cuts).await else {
                 continue;
             };
-            inputs.focus = Some(focus.clone());
             let result = run_variant(self, inputs, Some(nodes)).await;
             let success = result.as_ref().is_ok_and(|run| {
                 run.nodes
@@ -70,8 +72,7 @@ impl QueryGraph {
             // discarded. Retry only the readers, with the same producer inputs.
             break;
         }
-        inputs.focus = None;
-        self.run(inputs).await
+        run_variant(self, inputs, None).await
     }
 
     async fn admit(
@@ -88,6 +89,17 @@ impl QueryGraph {
             return None;
         }
         let inner = &self.inner;
+        // Avoid compiling a declined variant again as the user alternates
+        // between more controls than the variant cache holds.
+        let epoch = inner.store.changes();
+        if lock(&inner.trials).iter().any(|t| {
+            t.focus == *focus
+                && t.cuts.as_ref() == cuts
+                && t.epoch == epoch
+                && matches!(t.stage, Stage::Declined)
+        }) {
+            return None;
+        }
         let nodes = self.variant(focus, cuts).ok()?;
         let cells: Vec<_> = nodes.nodes.iter().filter(|n| n.cells).collect();
         if cells.is_empty()
@@ -115,11 +127,14 @@ impl QueryGraph {
                 .iter()
                 .position(|t| t.focus == *focus && t.cuts.as_ref() == cuts)
                 .map(|i| trials.remove(i));
-            let previous = previous.filter(|t| t.keys == keys).map(|t| t.stage);
-            if trials.len() == 4 {
+            let previous = previous
+                .filter(|t| t.keys == keys && t.epoch == epoch)
+                .map(|t| t.stage);
+            if trials.len() == 16 {
                 trials.remove(0);
             }
             trials.push(Trial {
+                epoch,
                 focus: focus.clone(),
                 cuts: cuts.cloned(),
                 keys: keys.clone(),
@@ -245,13 +260,31 @@ async fn estimate(
     }
     // Budget for hash entries, parallel local and final groups and the
     // state payload. Never use a sample as the upper bound on group count.
-    let width = cell
-        .plan
-        .schema()
-        .fields()
-        .iter()
-        .try_fold(0usize, |n, f| Some(n + width(f.data_type())?))?;
-    let bound = rows.checked_mul(96 + 2 * width)?;
+    let mut width = 0usize;
+    for (i, field) in cell.plan.schema().fields().iter().enumerate() {
+        let bytes = match field.data_type() {
+            // A plain string key cannot retain more payload than the input.
+            // Decline computed strings, dictionaries and variable-width states.
+            DataType::Utf8 | DataType::LargeUtf8 => {
+                let Expr::Column(column) = groups.get(i)?.clone().unalias() else {
+                    return None;
+                };
+                let index = schema.index_of_column(&column).ok()?;
+                let pos = indices.iter().position(|&j| j == index)?;
+                let bytes = batches.iter().try_fold(0usize, |n, b| {
+                    let a = b.column(pos);
+                    if a.data_type() != field.data_type() {
+                        return None;
+                    }
+                    n.checked_add(a.get_buffer_memory_size())
+                })?;
+                bytes.div_ceil(rows) + 16
+            }
+            ty => fixed_width(ty)?,
+        };
+        width = width.checked_add(bytes)?;
+    }
+    let bound = rows.checked_mul(96usize.checked_add(2usize.checked_mul(width)?)?)?;
     if bound > inner.store.config().budget.min(256 << 20) {
         return None;
     }
@@ -267,12 +300,34 @@ async fn estimate(
         .ok()?;
     let converter = RowConverter::new(fields).ok()?;
     let mut seen = std::collections::HashSet::new();
-    let mut remaining = SAMPLE;
+    let sample_schema = Arc::new(datafusion::arrow::datatypes::Schema::new(
+        schema
+            .fields()
+            .iter()
+            .map(|f| f.as_ref().clone().with_nullable(true))
+            .collect::<Vec<_>>(),
+    ));
+    // Spread the sample over the source. A sorted prefix may contain
+    // only repeated values even when the rest are distinct.
+    let mut offset = 0;
+    let mut next = 0;
     for batch in batches {
-        let n = remaining.min(batch.num_rows());
+        let end = offset + batch.num_rows();
+        let mut positions = Vec::new();
+        while next < SAMPLE {
+            let pos = ((next as u64 * rows as u64) / SAMPLE as u64) as usize;
+            if pos >= end {
+                break;
+            }
+            positions.push((pos - offset) as u64);
+            next += 1;
+        }
+        offset = end;
+        let n = positions.len();
         if n == 0 {
             continue;
         }
+        let take = UInt64Array::from(positions);
         let arrays = schema
             .fields()
             .iter()
@@ -281,13 +336,12 @@ async fn estimate(
                 if !columns.contains(&i) {
                     return Some(new_null_array(f.data_type(), n));
                 }
-                let a = batch
-                    .column(indices.iter().position(|&j| j == i)?)
-                    .slice(0, n);
+                let source = batch.column(indices.iter().position(|&j| j == i)?);
+                let a = datafusion::arrow::compute::take(source, &take, None).ok()?;
                 datafusion::arrow::compute::cast(&a, f.data_type()).ok()
             })
             .collect::<Option<Vec<ArrayRef>>>()?;
-        let sample = RecordBatch::try_new(Arc::new(schema.as_arrow().clone()), arrays).ok()?;
+        let sample = RecordBatch::try_new(sample_schema.clone(), arrays).ok()?;
         let keys = exprs
             .iter()
             .map(|e| e.evaluate(&sample)?.into_array(n))
@@ -295,21 +349,17 @@ async fn estimate(
             .ok()?;
         let encoded = converter.convert_columns(&keys).ok()?;
         seen.extend(encoded.iter().map(|row| row.owned()));
-        remaining -= n;
-        if remaining == 0 {
-            break;
-        }
     }
     let estimated = seen.len().checked_mul(rows)? / SAMPLE;
     (estimated < rows * 2 / 3 && estimated * (width + 16) < inner.store.config().max_result)
         .then_some(bound)
 }
 
-fn width(t: &DataType) -> Option<usize> {
+fn fixed_width(t: &DataType) -> Option<usize> {
     match t {
         DataType::Struct(fields) => fields
             .iter()
-            .try_fold(1usize, |n, f| Some(n + width(f.data_type())?)),
+            .try_fold(1usize, |n, f| Some(n + fixed_width(f.data_type())?)),
         DataType::Boolean => Some(2),
         _ => t.primitive_width().map(|w| w + 1),
     }

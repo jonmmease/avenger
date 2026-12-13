@@ -56,6 +56,8 @@ impl Drop for GraphInner {
     }
 }
 
+type Variant = (Focus, Option<Cuts>, Arc<Nodes>);
+
 pub(crate) struct GraphInner {
     pub id: GraphId,
     pub store: ResultStore,
@@ -78,7 +80,7 @@ pub(crate) struct GraphInner {
     pub trials: Mutex<Vec<crate::run::automatic::Trial>>,
     /// The nodes of the latest foci: the variant of each, or the nodes of the direct plans for a
     /// focus that has cells that are no node.
-    pub variants: Mutex<Vec<(Focus, Option<Cuts>, Arc<Nodes>)>>,
+    pub variants: Mutex<Vec<Variant>>,
 }
 
 /// The nodes of a graph's direct plans or of a variant, in an order where each node follows the

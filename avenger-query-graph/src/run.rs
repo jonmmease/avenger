@@ -681,7 +681,17 @@ pub(crate) struct Resolved {
     pub results: Vec<Option<Arc<Kept>>>,
 }
 
+async fn check_sources(inner: &GraphInner) -> Result<()> {
+    let read: BTreeSet<usize> = (inner.direct.nodes.iter())
+        .flat_map(|node| node.sources.iter().map(|(_, provider)| address(provider)))
+        .collect();
+    sources::check(&inner.store, &read.into_iter().collect::<Vec<_>>()).await?;
+
+    Ok(())
+}
+
 pub(crate) async fn run(graph: &QueryGraph, inputs: &Inputs) -> Result<Run> {
+    check_sources(&graph.inner).await?;
     run_variant(graph, inputs, None).await
 }
 
@@ -720,6 +730,7 @@ pub(crate) async fn resolve(
     extra: &[(usize, BTreeSet<usize>)],
     deferred: std::ops::Range<usize>,
 ) -> Result<Resolved> {
+    check_sources(&graph.inner).await?;
     resolve_variant(graph, inputs, extra, deferred, None).await
 }
 
@@ -731,11 +742,6 @@ async fn resolve_variant(
     variant: Option<Arc<Nodes>>,
 ) -> Result<Resolved> {
     let inner = &graph.inner;
-    let read: BTreeSet<usize> = (inner.direct.nodes.iter())
-        .flat_map(|node| node.sources.iter().map(|(_, provider)| address(provider)))
-        .collect();
-    sources::check(&inner.store, &read.into_iter().collect::<Vec<_>>()).await?;
-
     let nodes: Arc<Nodes> = if let Some(variant) = variant {
         variant
     } else {

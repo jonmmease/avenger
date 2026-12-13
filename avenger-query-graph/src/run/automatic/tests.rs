@@ -2,6 +2,7 @@ use super::*;
 use crate::{chart_graph::*, StoreConfig};
 use avenger_chart::proto::WidgetHint;
 use avenger_selection::{Clause, ClauseRecipe, ClauseTerm, ClauseTest, Condition};
+use avenger_selection_datafusion::buckets::Comparison;
 use datafusion::{
     arrow::array::{AsArray, Int64Array},
     arrow::datatypes::Int64Type,
@@ -31,7 +32,12 @@ async fn fixture(rows: i64, cardinality: i64, writer: bool, decoded: bool) -> Ch
     };
     ctx.register_batch(
         "points",
-        RecordBatch::try_from_iter([("x", x), ("g", g)]).unwrap(),
+        RecordBatch::try_from_iter_with_nullable([
+            ("x", x, false),
+            ("g", g, false),
+            ("unused", col(3), false),
+        ])
+        .unwrap(),
     )
     .unwrap();
     let plan = async |sql: &str| ctx.sql(sql).await.unwrap().into_unoptimized_plan();
@@ -115,7 +121,8 @@ async fn run(g: &ChartGraph, lo: i64, writer: bool, hint: Option<&WidgetHint>) -
     if writer {
         vars.insert("lo".into(), ScalarValue::from(lo));
     } else {
-        let clause = Clause::new("component.range").condition(Condition::Range {
+        let owner = hint.map_or("component.range", |w| w.owner.as_str());
+        let clause = Clause::new(owner).condition(Condition::Range {
             column: "x".into(),
             channel: None,
             ends: Arc::new(Int64Array::from(vec![Some(lo), None])),
@@ -319,5 +326,127 @@ async fn a_variable_slider_uses_the_writer_comparison_and_clears() {
             run(&g, 4321, true, None).await,
             run(&direct, 4321, false, None).await
         );
+    }
+}
+
+#[tokio::test]
+async fn a_source_change_restarts_admission_and_eviction_stops_retries() {
+    let g = fixture(100_000, 100, false, false).await;
+    let graph = g.graph().unwrap();
+    let store = &graph.inner.store;
+    for lo in [1, 2] {
+        run(&g, lo, false, Some(&widget())).await;
+    }
+    assert!(built(&g));
+    store.table_changed("points");
+    run(&g, 3, false, Some(&widget())).await;
+    assert!(!built(&g));
+    run(&g, 4, false, Some(&widget())).await;
+    assert!(built(&g));
+    let key = lock(&graph.inner.trials)[0].keys[0].clone();
+    {
+        let mut state = store.state();
+        let removed = state.entries.remove(&key).unwrap();
+        state.bytes -= removed.kept.bytes;
+    }
+    for lo in [5, 6, 7] {
+        run(&g, lo, false, Some(&widget())).await;
+        assert!(!built(&g));
+        assert!(!store.state().entries.contains_key(&key));
+    }
+}
+
+#[tokio::test]
+async fn alternating_five_rejected_controls_does_not_rotate_the_variant_cache() {
+    let g = fixture(100_000, 100_000, false, false).await;
+    let graph = g.graph().unwrap();
+    let controls: Vec<_> = (0..5)
+        .map(|i| WidgetHint {
+            owner: format!("filter.{i}"),
+            ..widget()
+        })
+        .collect();
+    let mut previous = Vec::new();
+    for pass in 0..3 {
+        for (i, hint) in controls.iter().enumerate() {
+            run(&g, pass * 5 + i as i64, false, Some(hint)).await;
+        }
+        if pass == 1 {
+            previous = lock(&graph.inner.variants).clone();
+        }
+    }
+    let variants = lock(&graph.inner.variants);
+    assert_eq!(variants.len(), 4);
+    assert!(variants
+        .iter()
+        .zip(previous)
+        .all(|(current, before)| Arc::ptr_eq(&current.2, &before.2)));
+    assert!(!built(&g));
+}
+
+#[tokio::test]
+async fn a_checkbox_can_reuse_plain_string_keys() {
+    let mut ctx = SessionContext::new();
+    avenger_selection_datafusion::register(&mut ctx).unwrap();
+    let labels = datafusion::arrow::array::StringArray::from_iter_values((0..100_000).map(|i| {
+        if i % 4 == 0 {
+            "first"
+        } else {
+            "other"
+        }
+    }));
+    ctx.register_batch(
+        "labels",
+        RecordBatch::try_from_iter([("label", Arc::new(labels) as ArrayRef)]).unwrap(),
+    )
+    .unwrap();
+    let plan = ctx
+        .sql("SELECT count(*) FROM labels WHERE selected($s)")
+        .await
+        .unwrap()
+        .into_unoptimized_plan();
+    let graph = ResultStore::new(StoreConfig {
+        budget: 64 << 20,
+        max_result: 16 << 20,
+    })
+    .compile(&ctx.state(), vec![plan])
+    .unwrap();
+    let focus = avenger_selection_datafusion::preaggregate::Focus {
+        parameter: "$s".into(),
+        owner: "checkbox".into(),
+        dimensions: vec![avenger_selection::FocusDimension {
+            column: "label".into(),
+            grid: None,
+        }],
+    };
+    for (label, n) in [("first", 25000), ("other", 75000), ("missing", 0)] {
+        let clause = Clause::new("checkbox").condition(Condition::values(
+            "label",
+            None,
+            Arc::new(datafusion::arrow::array::StringArray::from(vec![label])),
+        ));
+        let mut inputs = Inputs::default();
+        inputs.selections.insert(
+            "s".into(),
+            SelectionState::new(Resolution::Intersect, vec![clause]),
+        );
+        let run = graph
+            .run_automatic(&inputs, focus.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            run.batches[0][0]
+                .column(0)
+                .as_primitive::<Int64Type>()
+                .value(0),
+            n
+        );
+        if n == 0 {
+            assert!(run
+                .nodes
+                .iter()
+                .zip(run.outcomes.iter())
+                .any(|(node, result)| node.cells && matches!(result, Outcome::Hit(_))));
+        }
     }
 }

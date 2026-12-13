@@ -4180,7 +4180,7 @@ impl ChartGraph {
                 let batches = match automatic {
                     Some((candidate, cuts)) => {
                         graph
-                            .run_automatic(&mut inputs, candidate, cuts.as_ref())
+                            .run_automatic(&inputs, candidate, cuts.as_ref())
                             .await?
                     }
                     None => graph.run(&inputs).await?,
