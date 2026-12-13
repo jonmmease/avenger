@@ -167,8 +167,9 @@ FROM UNNEST([1, 2, 3, 4, 5]) AS score |> WHERE picked
 ```
 
 The result contains 3, 4 and 5. With a minimum of 6 the clause selects no rows.
-At 0 the guard clears the clause. Any other brushes still apply.
-Each `SET` owns a separate clause. A later `SET picked = NULL` cannot clear the cutoff.
+At 0 the `IF` guard clears the cutoff. Any other brushes still apply.
+Each `SET` owns a separate clause. The analyzer rejects `SET picked = NULL`
+because a new statement cannot clear another statement's clause.
 The script evaluates inputs before it publishes clauses. Even an earlier chart reads the result.
 A chart that needs to show the full range can use `selected(picked, exclude => 'cutoff')`.
 

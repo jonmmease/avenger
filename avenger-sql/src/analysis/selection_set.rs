@@ -16,7 +16,7 @@ use datafusion::{arrow::datatypes::DataType, common::DFSchema, logical_expr::Log
 use std::collections::{HashMap, HashSet};
 
 /// Each input has its own plan so an inactive guard can skip all operands.
-/// An empty conjunction denotes a clear, distinct from an empty membership list.
+/// A false or NULL guard clears this writer's clause.
 #[derive(Clone, Debug)]
 pub struct ClausePlan {
     pub selection: String,
@@ -238,6 +238,17 @@ impl Pass<'_> {
             conditions: vec![],
         };
         let mut rhs = unparen(set.expr()?)?;
+        if null(&rhs) {
+            self.report(
+                rhs.syntax().text_range(),
+                format!(
+                    "SET {} = NULL cannot clear another selection writer",
+                    selection.name
+                ),
+            )
+            .help("Use IF(condition, predicate, NULL) in the SET that owns the clause");
+            return None;
+        }
         if let ast::Expr::CallExpr(call) = &rhs {
             if matches!(call.path()?.names()?.as_slice(), [name] if name.eq_ignore_ascii_case("if"))
             {
@@ -267,9 +278,7 @@ impl Pass<'_> {
                 rhs = predicate.clone();
             }
         }
-        if !null(&rhs) || plan.guard.is_some() {
-            self.conjunct(rhs, &mut plan.conditions)?;
-        }
+        self.conjunct(rhs, &mut plan.conditions)?;
         let mut fields: Vec<String> = Vec::new();
 
         for c in &mut plan.conditions {
@@ -497,7 +506,7 @@ impl Pass<'_> {
                 None
             }
             _ => {
-                self.report(range, "SET of a selection requires a supported predicate or NULL")
+                self.report(range, "SET of a selection requires a supported predicate")
                     .help("Use a field comparison, BETWEEN or IN, combined with AND. Only the outer IF(guard, predicate, NULL) may guard a predicate");
                 None
             }

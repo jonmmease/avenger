@@ -70,12 +70,14 @@ FROM one_row |> SELECT 4000 AS grams, 200 AS mm |> WHERE picked
 | `x < v`, `x <= v`, `x > v`, `x >= v` | Compare a field and a scalar in either order. Preserve strict endpoints. |
 | `x BETWEEN lo AND hi` | Include both endpoints. A NULL or reversed bound matches nothing. |
 | `p AND q` | Require both conditions. Parentheses can group terms. The tightest bound on each side wins. |
-| `NULL` | Clear only this statement's contribution. |
 | `IF(test, predicate, NULL)` | Evaluate the predicate only when the scalar test is true. False and NULL clear this contribution. |
 
-A clause that matches no rows still participates in resolution. A clear removes the clause.
-With `intersect`, clearing `mass` leaves `fin` in effect. A separate `SET picked = NULL`
-owns a separate clause, so use a guard on the original statement to clear it.
+Each `SET` can clear only its own clause. The analyzer rejects `SET picked = NULL`.
+To clear the mass filter when `enabled` is false or NULL, use
+`SET picked = IF(enabled, grams BETWEEN 3500 AND 4500, NULL) OPTIONS (id = 'mass')`
+in place of the original `mass` statement. With `intersect`, the `fin` filter still applies.
+The comparison in `SET picked = grams = NULL` keeps the clause active and matches no rows.
+
 A reader can skip the mass constraint with `selected(picked, exclude => 'mass')`.
 If the selection has clauses and the reader skips them all, every row passes.
 `empty => 'none'` applies when the selection itself has no clauses.

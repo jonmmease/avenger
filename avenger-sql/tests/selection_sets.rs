@@ -46,7 +46,6 @@ fn normalized_comparisons_keep_both_strictness_flags() {
 #[test]
 fn scalars_are_planned_in_the_statement_scope() {
     for p in [
-        "NULL",
         "s = 'a'",
         "'a' = s",
         "x IN (1, NULL, 2)",
@@ -76,7 +75,7 @@ fn ids_are_stable_and_known_to_earlier_readers() {
     let a = pass::analysis(
         "DECLARE b SELECTION; DECLARE n INT64 DEFAULT 1;
         FROM t |> WHERE selected(b, exclude => 'SET_B_2');
-        SET b = x > n; SET b = s = 'a' OPTIONS (id = 'SET_b'); SET b = NULL;",
+        SET b = x > n; SET b = s = 'a' OPTIONS (id = 'SET_b'); SET b = x < 10;",
     );
     assert_planned(&a);
     let ids: Vec<_> = a
@@ -91,6 +90,41 @@ fn ids_are_stable_and_known_to_earlier_readers() {
     let query = a.plan.as_ref().unwrap().display_indent().to_string();
     assert!(query.contains("set_b_2"), "{query}");
     assert_eq!(a.selections[0].fields.as_ref().unwrap(), &["x", "s"]);
+}
+
+#[test]
+fn a_standalone_null_cannot_clear_a_selection_writer() {
+    for rhs in ["NULL", "x > 1; SET b = (NULL) OPTIONS (id = 'other')"] {
+        let a = analyze(rhs);
+        let [error] = a.diagnostics.as_slice() else {
+            panic!("{rhs}: {:?}", a.diagnostics);
+        };
+        assert_eq!(
+            error.message,
+            "SET b = NULL cannot clear another selection writer"
+        );
+        assert!(error
+            .help
+            .as_deref()
+            .unwrap()
+            .contains("IF(condition, predicate, NULL)"));
+    }
+}
+
+#[tokio::test]
+async fn a_false_guard_clears_the_clause_and_a_null_operand_matches_no_rows() {
+    let script = "DECLARE n INT64 DEFAULT 1; DECLARE b SELECTION;
+        SET n = NULL;
+        SET b = IF(n IS NOT NULL, x > n, NULL);
+        FROM t |> WHERE b |> ORDER BY x";
+    assert_eq!(
+        pass::run(script).await.unwrap(),
+        pass::run("FROM t |> ORDER BY x").await.unwrap()
+    );
+    let rows = pass::run("DECLARE b SELECTION; SET b = x = NULL; FROM t |> WHERE b")
+        .await
+        .unwrap();
+    assert!(rows.iter().all(|batch| batch.num_rows() == 0));
 }
 
 #[test]
@@ -122,7 +156,7 @@ fn invalid_predicates_get_targeted_diagnostics() {
         ("x = 1 OPTIONS (id = 3)", "literal"),
         ("x = 1 OPTIONS (every = 1000)", "only the id"),
         (
-            "x = 1 OPTIONS (id = 'A'); SET b = NULL OPTIONS (id = 'a')",
+            "x = 1 OPTIONS (id = 'A'); SET b = x = 2 OPTIONS (id = 'a')",
             "names a selection SET",
         ),
     ] {

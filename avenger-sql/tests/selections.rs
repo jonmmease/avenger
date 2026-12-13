@@ -129,7 +129,7 @@ fn a_misuse_of_a_selection_is_an_error_at_its_place() {
         ),
         (
             "DECLARE b SELECTION;\nSET b = 1;\nFROM penguins",
-            "SET of a selection requires a supported predicate or NULL",
+            "SET of a selection requires a supported predicate",
             "1",
         ),
         (
