@@ -2232,3 +2232,26 @@ async fn membership_compares_contents_including_nested_nulls() {
         |> SET x = IF(EXISTS(FROM UNNEST([1,2]) AS id |> WHERE id=x),5,6) |> ORDER BY x";
     assert_eq!(values(&table(sql).await), ["5", "6"]);
 }
+
+#[test]
+fn inlining_does_not_repeat_the_field_ranges_of_a_replacement() {
+    let f = "CREATE FUNCTION update_x(v INT64) AS (REPLACE_FIELDS(STRUCT(0 AS x), v AS x));";
+    let fields = |query: &str| {
+        let analysis = pass::analysis(&format!("{f} FROM one_row |> SELECT {query}"));
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        analysis
+            .model
+            .field_bases
+            .iter()
+            .map(|f| f.range)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        fields("1 AS n"),
+        fields("update_x(1) AS n, update_x(2) AS m")
+    );
+}

@@ -4695,6 +4695,7 @@ impl Pass<'_> {
         range: TextRange,
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
+        let field_bases = self.model.field_bases.len();
         let (names, operators, calls, places, errors, reads) = (
             self.model.names.len(),
             self.model.operators.len(),
@@ -4726,6 +4727,7 @@ impl Pass<'_> {
                 }
             }
         }
+        self.model.field_bases.truncate(field_bases);
         self.model.operators.truncate(operators);
         self.model.calls.truncate(calls);
         self.model.places.truncate(places);
