@@ -14,6 +14,41 @@ const NUMBERS: &str = "INT64 | NUMERIC | BIGNUMERIC | FLOAT64";
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
+        Function::scalar("GENERATE_UUID","Returns a new lowercase random version 4 UUID for every row.")
+            .form("() -> STRING", |_| Ok(f::uuid())).safe(),
+        Function::scalar("FARM_FINGERPRINT","Returns the signed 64-bit FarmHash fingerprint of the bytes of a value.")
+            .param("value","Bytes, or a string encoded as UTF-8.")
+            .form("(value: STRING) -> INT64", |call| Ok(super::bytes::FINGERPRINT.call(vec![call.arg(0)])))
+            .form("(value: BYTES) -> INT64", |call| Ok(super::bytes::FINGERPRINT.call(vec![call.arg(0)])))
+            .safe().example("FARM_FINGERPRINT('hello world')","6381520714923946011"),
+        Function::scalar("PI","Returns the ratio of the circumference of a circle to its diameter.")
+            .form("() -> FLOAT64", |_| Ok(lit_f64(std::f64::consts::PI))).safe(),
+        Function::scalar("PI_NUMERIC","Returns π rounded to nine decimal places.")
+            .form("() -> NUMERIC", |_| Ok(lit(datafusion::common::ScalarValue::Decimal128(Some(3_141_592_654),38,9)))).safe(),
+        Function::scalar("PI_BIGNUMERIC","Returns π rounded to 38 decimal places.")
+            .form("() -> BIGNUMERIC", |_| Ok(lit(datafusion::common::ScalarValue::Decimal256(Some("314159265358979323846264338327950288420".parse().unwrap()),76,38)))).safe(),
+        Function::scalar("ATAN2","Returns the angle in radians from the positive x axis to the point (x, y).")
+            .param("y","The vertical coordinate.").param("x","The horizontal coordinate.")
+            .form("(y: FLOAT64, x: FLOAT64) -> FLOAT64", |call| Ok(f::atan2(call.arg(0),call.arg(1)))).safe()
+            .example("ATAN2(0, 1)","0.0"),
+        trig("SIN", "Returns the sine of a number.", f::sin),
+        trig("COS", "Returns the cosine of a number.", f::cos),
+        trig("TAN", "Returns the tangent of a number.", f::tan),
+        trig("ASIN", "Returns the inverse sine of a number.", f::asin),
+        trig("ACOS", "Returns the inverse cosine of a number.", f::acos),
+        trig("ATAN", "Returns the inverse tangent of a number.", f::atan),
+        trig("SEC", "Returns the secant of a number.", f::cos),
+        trig("CSC", "Returns the cosecant of a number.", f::sin),
+        trig("COT", "Returns the cotangent of a number.", f::tan),
+        trig("SINH", "Returns the hyperbolic sine of a number.", f::sinh),
+        trig("COSH", "Returns the hyperbolic cosine of a number.", f::cosh),
+        trig("TANH", "Returns the hyperbolic tangent of a number.", f::tanh),
+        trig("ASINH", "Returns the inverse hyperbolic sine of a number.", f::asinh),
+        trig("ACOSH", "Returns the inverse hyperbolic cosine of a number.", f::acosh),
+        trig("ATANH", "Returns the inverse hyperbolic tangent of a number.", f::atanh),
+        trig("SECH", "Returns the hyperbolic secant of a number.", f::cosh),
+        trig("CSCH", "Returns the hyperbolic cosecant of a number.", f::sinh),
+        trig("COTH", "Returns the hyperbolic cotangent of a number.", f::tanh),
         Function::scalar("ABS", "Returns the absolute value of a number.")
             .param("x", "The number.")
             .form(&format!("(x: T) -> T where T: {NUMBERS}"), |call| {
@@ -352,4 +387,46 @@ fn divide(call: &Call, x: Expr, op: Operator, y: Expr) -> Expr {
         false => y,
     };
     datafusion::logical_expr::binary_expr(x, op, y)
+}
+
+/// Inverse functions have a domain check only for finite inputs. Reciprocal
+/// functions use the raw denominator so SECH and CSCH can return zero even
+/// when the corresponding direct function would overflow.
+fn trig(name: &'static str, summary: &str, kernel: fn(Expr) -> Expr) -> Function {
+    let function = Function::scalar(name, summary)
+        .param("x", "The argument. Circular angles are in radians.")
+        .form("(x: FLOAT64) -> FLOAT64", move |call| {
+            let x = call.arg(0);
+            let abs = f::abs(x.clone());
+            let finite = abs.clone().lt(lit_f64(f64::INFINITY));
+            let raw = kernel(x.clone());
+            let value = match name {
+                "SEC" | "CSC" | "COT" | "SECH" | "CSCH" | "COTH" => lit_f64(1.) / raw,
+                _ => raw,
+            };
+            let invalid = match name {
+                "ASIN" | "ACOS" => abs.gt(lit_f64(1.)),
+                "ACOSH" => x.clone().lt(lit_f64(1.)),
+                "ATANH" => abs.gt_eq(lit_f64(1.)),
+                "COSH" | "SINH" | "CSC" | "SEC" | "COT" | "COTH" | "CSCH" | "SECH" => {
+                    f::abs(value.clone()).eq(lit_f64(f64::INFINITY))
+                }
+                _ => return Ok(value),
+            };
+            Ok(guard(
+                call,
+                finite.and(invalid),
+                value,
+                &format!("{name} argument out of range: {{}}"),
+                vec![x],
+            ))
+        })
+        .safe();
+    match name {
+        "SIN" => function.example("SIN(0)", "0.0"),
+        "COS" => function.example("COS(0)", "1.0"),
+        "ASIN" => function.example("SAFE.ASIN(2)", "NULL"),
+        "SECH" => function.example("SECH(1000)", "0.0"),
+        _ => function,
+    }
 }

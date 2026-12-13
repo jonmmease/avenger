@@ -973,3 +973,75 @@ fn a_path_that_starts_with_avenger_reads_only_the_standard_library() {
         assert!(usize::from(name.range.end()) <= text.len(), "{name:?}");
     }
 }
+
+#[tokio::test]
+async fn trig_domains_and_ieee_limits() {
+    use datafusion::arrow::array::Array;
+    for op in [
+        "ASIN(2)",
+        "ACOS(-2)",
+        "ACOSH(0)",
+        "ATANH(1)",
+        "CSC(0)",
+        "COT(0)",
+        "CSCH(0)",
+        "COTH(0)",
+        "COSH(1000)",
+        "SINH(1000)",
+    ] {
+        assert!(pass::value(op).await.is_err(), "{op}");
+        assert!(
+            pass::value(&format!("SAFE.{op}")).await.unwrap().is_null(0),
+            "{op}"
+        );
+    }
+    for x in [-1.0_f64, -0., 0., 1.] {
+        for y in [-1.0_f64, -0., 0., 1.] {
+            let array = pass::value(&format!("ATAN2({y:?}, {x:?})")).await.unwrap();
+            let found = array
+                .as_any()
+                .downcast_ref::<datafusion::arrow::array::Float64Array>()
+                .unwrap()
+                .value(0);
+            assert_eq!(found.to_bits(), y.atan2(x).to_bits(), "{x} {y}");
+        }
+    }
+    for op in [
+        "SAFE.ASIN(CAST('+inf' AS FLOAT64))",
+        "SIN(CAST('-inf' AS FLOAT64))",
+        "ATANH(CAST('NaN' AS FLOAT64))",
+    ] {
+        let a = pass::value(op).await.unwrap();
+        assert!(
+            a.as_any()
+                .downcast_ref::<datafusion::arrow::array::Float64Array>()
+                .unwrap()
+                .value(0)
+                .is_nan(),
+            "{op}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn uuids_are_v4_and_fresh_until_materialized() {
+    let q = "FROM t |> SELECT GENERATE_UUID() AS a, SAFE.GENERATE_UUID() AS b";
+    let valid =
+        regex::Regex::new("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+            .unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..2 {
+        for batch in pass::run(q).await.unwrap() {
+            for col in batch.columns() {
+                for row in 0..batch.num_rows() {
+                    let s = pass::values::cell(col, row);
+                    assert!(valid.is_match(&s), "{s}");
+                    assert!(seen.insert(s));
+                }
+            }
+        }
+    }
+    assert_eq!(seen.len(), 12);
+    let text=pass::table_text("CREATE TABLE ids AS (FROM t |> SELECT x, GENERATE_UUID() AS id); FROM ids AS a JOIN ids AS b ON a.id=b.id |> AGGREGATE COUNT(*) AS n").await;
+    assert!(text.contains("| 3 |"), "{text}");
+}

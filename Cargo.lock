@@ -1464,6 +1464,7 @@ dependencies = [
  "avenger-typst-label",
  "chrono",
  "datafusion",
+ "farmhash2",
  "futures",
  "glob",
  "prost",
@@ -3950,6 +3951,12 @@ dependencies = [
  "rand_distr",
  "tokio",
 ]
+
+[[package]]
+name = "farmhash2"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c08c4e203d1ec89aa6b1c81b7c14ef14f1a985e2eee5e452c5c1abf66ccee9d2"
 
 [[package]]
 name = "fast-srgb8"

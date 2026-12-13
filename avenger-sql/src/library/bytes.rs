@@ -133,3 +133,39 @@ impl ScalarUDFImpl for BytesBitwise {
         super::columnar(out, &args.args)
     }
 }
+
+/// GoogleSQL uses the stable Fingerprint64 algorithm, with the same bits
+/// interpreted as a signed integer for both STRING and BYTES.
+pub(super) static FINGERPRINT: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+    Arc::new(ScalarUDF::new_from_impl(Fingerprint {
+        signature: Signature::any(1, Volatility::Immutable),
+    }))
+});
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Fingerprint {
+    signature: Signature,
+}
+
+impl ScalarUDFImpl for Fingerprint {
+    fn name(&self) -> &str {
+        "$farm_fingerprint"
+    }
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+    fn return_type(&self, _: &[DataType]) -> Result<DataType> {
+        Ok(DataType::Int64)
+    }
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let input = args.args[0].clone().into_array(args.number_rows)?;
+        let bytes = cast(&input, &DataType::Binary)?;
+        let out = datafusion::arrow::array::Int64Array::from_iter(
+            bytes
+                .as_binary::<i32>()
+                .iter()
+                .map(|v| v.map(|b| farmhash2::fingerprint64(b) as i64)),
+        );
+        super::columnar(Arc::new(out), &args.args)
+    }
+}

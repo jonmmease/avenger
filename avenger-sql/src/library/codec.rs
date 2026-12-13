@@ -113,11 +113,12 @@ impl State {
 }
 
 /// The library's functions without state.
-fn stateless() -> [Arc<ScalarUDF>; 15] {
+fn stateless() -> [Arc<ScalarUDF>; 16] {
     [
         Arc::new(string_format::FORMAT.clone()),
         string::INITCAP.clone(),
         bytes::BYTES_BITWISE.clone(),
+        bytes::FINGERPRINT.clone(),
         like::LIKE_UNNEST.clone(),
         error::ERROR_WHEN.clone(),
         interval::MAKE.clone(),
