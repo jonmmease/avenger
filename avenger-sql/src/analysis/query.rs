@@ -2462,6 +2462,10 @@ impl Pass<'_> {
             if let Some(expr) = &item.expr {
                 if find_aggregate_exprs([expr]).is_empty()
                     && !lifted(expr)
+                    && !frame
+                        .field_only_calls
+                        .iter()
+                        .any(|call| item.range.contains_range(*call))
                     && reported.insert(item.range)
                 {
                     self.error(
@@ -2548,14 +2552,14 @@ impl Pass<'_> {
                 vec![Expr::GroupingSet(GroupingSet::GroupingSets(sets))]
             }
         };
-        // An aggregate of no groups and no aggregates beside branches counts the rows, for one row
-        // that the branches join.
-        let planned_aggregates = match (aggregates.is_empty(), group_exprs.is_empty()) {
-            (true, true) if !branches.is_empty() || group_alias.is_some() => {
+        // When every item is a branch, a GROUP ROWS subquery or a field-only
+        // component, keep one output row even if the input is empty.
+        let planned_aggregates =
+            if aggregates.is_empty() && group_exprs.is_empty() && !items.is_empty() {
                 vec![count_all().alias("__rows")]
-            }
-            _ => aggregates.clone(),
-        };
+            } else {
+                aggregates.clone()
+            };
         let plan = LogicalPlanBuilder::from(plan)
             .aggregate(group_exprs.clone(), planned_aggregates)
             .and_then(|b| b.build());

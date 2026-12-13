@@ -1075,54 +1075,10 @@ impl super::Pass<'_> {
                 .find(|node| node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE)
         };
         let view_rows = view.as_ref().and_then(|view| reads_rows(view.syntax()));
-        // A field-only tool can draw without reading GROUP ROWS. A reference
-        // inside a subquery can instead name one of the subquery's own columns.
-        let mut row = None;
-        for param in params.iter().filter(|p| p.row) {
-            let field = statements.iter().find_map(|stmt| {
-                let ast::Stmt::SetStmt(set) = stmt else {
-                    return None;
-                };
-                let target = set.name_ref()?.text()?;
-                if !params
-                    .iter()
-                    .any(|p| p.selection && p.name.eq_ignore_ascii_case(&target))
-                {
-                    return None;
-                }
-                set.expr()?
-                    .syntax()
-                    .descendants()
-                    .filter_map(ast::Expr::cast)
-                    .find_map(|expr| {
-                        let (name, at) = super::selection::single_name(&expr)?;
-                        (name.eq_ignore_ascii_case(&param.name)
-                            && !expr
-                                .syntax()
-                                .ancestors()
-                                .take_while(|n| n != set.syntax())
-                                .any(|n| ast::Query::can_cast(n.kind())))
-                        .then_some(at)
-                    })
-            });
-            if let Some(at) = field.filter(|_| !param.column) {
-                self.report(
-                    at,
-                    format!(
-                        "Selection field `{}` requires a COLUMN parameter",
-                        param.name
-                    ),
-                )
-                .help(format!(
-                    "Add COLUMN after the type of `{}` in the {noun} definition",
-                    param.name
-                ));
-                return;
-            }
-            if view_rows.is_some() || field.is_none() {
-                row.get_or_insert(param);
-            }
-        }
+        // COLUMN can identify a selection field without reading any rows.
+        let row = params
+            .iter()
+            .find(|p| p.row && (view_rows.is_some() || !p.column));
         match (row, &view_rows) {
             (Some(param), None) => {
                 let at = (view.as_ref()).map_or(definition, |view| view.syntax().text_range());
@@ -1133,7 +1089,7 @@ impl super::Pass<'_> {
                         param.name
                     ),
                 )
-                .help("start the view with `FROM GROUP ROWS`, or make each parameter `NOT AGGREGATE`, a value of the call");
+                .help("start the view with `FROM GROUP ROWS`, use `COLUMN` for a selection field, or use `NOT AGGREGATE` for a single value");
                 return;
             }
             (None, Some(source)) => {
@@ -1484,13 +1440,14 @@ impl super::Pass<'_> {
         at
     }
 
-    /// The component whose row parameter is `name`, when the pass plans the body of an instance
-    /// of it: a name that only the view reads, through `GROUP ROWS`.
-    pub(super) fn row_param_component(&self, name: &str) -> Option<String> {
-        let component = self.instance_component(self.instance?)?;
-        (component.params.iter())
-            .any(|param| param.row && param.name.eq_ignore_ascii_case(name))
-            .then(|| component.name.clone())
+    /// A row parameter of the current component or tool.
+    pub(super) fn row_param(&self, name: &str) -> Option<(&Component, &ComponentParam)> {
+        let component = self.instances[self.instance?].definition.as_ref()?;
+        let param = component
+            .params
+            .iter()
+            .find(|p| p.row && p.name.eq_ignore_ascii_case(name))?;
+        Some((component, param))
     }
 
     /// The component or tool of `instance`, which its head finds: one that the script defines
@@ -2763,6 +2720,11 @@ impl super::Pass<'_> {
         }
         self.bindings[instance].as_mut()?.fields = fields;
         if !definition.reads_rows {
+            // A field-only component still supplies one chart per group. A tool
+            // belongs to its host mark, which supplies the aggregate itself.
+            if !definition.is_tool {
+                self.group_rows.last_mut()?.field_only_calls.push(range);
+            }
             return self.scalar_view(definition, instance, bound, range);
         }
         let rows = self.begin_body_rows(view.syntax(), columns, scope, None)?;

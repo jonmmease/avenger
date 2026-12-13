@@ -2509,13 +2509,39 @@ fn column_parameters_require_named_sources_even_without_a_selection() {
     }
 }
 
+#[tokio::test]
+async fn only_ordinary_row_parameters_require_group_rows() {
+    let sql = "CREATE COMPONENT c(v INT64 COLUMN) BEGIN
+        FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart;
+        END; FROM t |> WHERE FALSE |> AGGREGATE c(x) AS chart";
+    chart(sql).await;
+    let extra = sql.replace("c(x) AS chart", "c(x) AS chart, 1 AS n");
+    assert!(pass::errors(&extra)
+        .iter()
+        .any(|(msg, at)| msg.contains("non-aggregate") && at == "1 AS n"));
+    let mixed = sql
+        .replace("v INT64 COLUMN", "v INT64 COLUMN, w INT64")
+        .replace("c(x)", "c(x, x)");
+    let errors = pass::errors(&mixed);
+    assert!(
+        errors
+            .iter()
+            .any(|(msg, _)| msg.contains("row parameter `w`")),
+        "{errors:?}"
+    );
+}
+
 #[test]
 fn selection_fields_require_column_in_the_definition_and_each_forwarder() {
     let inner = "CREATE COMPONENT inner_plot(INOUT sel SELECTION, v ANY TYPE COLUMN) BEGIN
         SET sel = v = 2;
         FROM GROUP ROWS |> AGGREGATE mark_symbol(x=>v) AS chart;
         END;";
-    let errors = pass::errors(&inner.replace(" COLUMN", ""));
+    let plain = inner.replace(" COLUMN", "");
+    assert!(pass::errors(&plain).is_empty());
+    let errors = pass::errors(&format!(
+        "DECLARE picked SELECTION; {plain} FROM t |> AGGREGATE inner_plot(&picked, x) AS chart"
+    ));
     assert!(
         errors
             .iter()

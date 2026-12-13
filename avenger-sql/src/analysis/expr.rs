@@ -1404,11 +1404,11 @@ impl Pass<'_> {
                     ));
                 return None;
             }
-            if let Some(component) = self.row_param_component(&first) {
+            if let Some((component, _)) = self.row_param(&first) {
                 self.report(
                     refs[0].syntax().text_range(),
                     format!(
-                        "`{first}` is a row parameter of component {component}, a column of the rows of the call, which only the view reads, through GROUP ROWS"
+                        "`{first}` is a row parameter of {} {}, a column of the rows of the call, which only the view reads, through GROUP ROWS", component.noun(), component.name
                     ),
                 )
                 .help(format!(

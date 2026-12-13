@@ -381,10 +381,10 @@ impl Pass<'_> {
         self.value_plan(value, at)
     }
 
-    fn selection_field_name(&mut self, expr: &ast::Expr) -> Option<String> {
+    fn selection_field_name(&mut self, expr: &ast::Expr) -> Option<(String, TextRange)> {
         let (name, at) = single_name(expr)?;
-        if self.row_param_component(&name).is_some() {
-            return Some(name);
+        if self.row_param(&name).is_some() {
+            return Some((name, at));
         }
         if (self.instance.is_none() && self.declared(&name))
             || self.param_arg(&name).is_some()
@@ -402,7 +402,7 @@ impl Pass<'_> {
         {
             return None;
         }
-        Some(name)
+        Some((name, at))
     }
 
     fn field_error(&mut self, expr: &ast::Expr) {
@@ -416,20 +416,35 @@ impl Pass<'_> {
     fn conjunct(&mut self, expr: ast::Expr, out: &mut Vec<ClauseCondition>) -> Option<()> {
         let expr = unparen(expr)?;
         let range = expr.syntax().text_range();
-        let mut push = |this: &mut Self, field: String, test, values: Vec<ast::Expr>| {
-            let operands = values
-                .iter()
-                .map(|e| this.selection_operand(e, false))
-                .collect::<Option<Vec<_>>>()?;
-            out.push(ClauseCondition {
-                field,
-                range,
-                test,
-                operands,
-                data_type: None,
-            });
-            Some(())
-        };
+        let mut push =
+            |this: &mut Self, (field, at): (String, TextRange), test, values: Vec<ast::Expr>| {
+                if let Some((component, param)) = this.row_param(&field).filter(|(_, p)| !p.column)
+                {
+                    let help = format!(
+                        "Add COLUMN after the type of `{}` in the {} definition",
+                        param.name,
+                        component.noun()
+                    );
+                    this.report(
+                        at,
+                        format!("Selection field `{field}` requires a COLUMN parameter"),
+                    )
+                    .help(help);
+                    return None;
+                }
+                let operands = values
+                    .iter()
+                    .map(|e| this.selection_operand(e, false))
+                    .collect::<Option<Vec<_>>>()?;
+                out.push(ClauseCondition {
+                    field,
+                    range,
+                    test,
+                    operands,
+                    data_type: None,
+                });
+                Some(())
+            };
         match &expr {
             ast::Expr::BinExpr(bin) => {
                 let (lhs, rhs) = (unparen(bin.lhs()?)?, unparen(bin.rhs()?)?);

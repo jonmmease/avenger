@@ -505,7 +505,7 @@ A component or tool declares which arguments must identify columns. The call use
 | `v FLOAT64 COLUMN` | A named column such as `grams` | The local column `v` and the caller's field name and type for selection predicates |
 | `v FLOAT64 NOT AGGREGATE` | One value for the call | A value available to each statement |
 
-In `SET sel = v BETWEEN lo AND hi OPTIONS (id = 'range')`, declare `v` with `COLUMN`. The modifier also works with `ANY TYPE`. If another component forwards a row parameter to `v`, declare that parameter with `COLUMN` too. The selection tests the original field even when each component uses a different local name. Guards and bounds can use private variables and `NOT AGGREGATE` parameters. They cannot use row values.
+In `SET sel = v BETWEEN lo AND hi OPTIONS (id = 'range')`, declare `v` with `COLUMN`. The analyzer checks this requirement when it analyzes the body at a call. The modifier also works with `ANY TYPE`. If another component forwards a row parameter to `v`, declare that parameter with `COLUMN` too. The selection tests the original field even when each component uses a different local name. Guards and bounds can use private variables and `NOT AGGREGATE` parameters. They cannot use row values.
 
 To filter on a computed value, name it in a shared view, for example with `|> EXTEND grams / 1000.0 AS kg`. Pass `kg` to the writer and keep it in the queries that read the selection. Each call of the same instance must supply the same column name and type. Give the call a different instance ID to write a filter on another column.
 
@@ -568,7 +568,7 @@ FROM penguins
 
 `CREATE TOOL` defines a tool, whose view draws over the plot of its host. A tool is called only in `tools => [...]` on a mark or a `layer` (alongside built-in plot tools such as `navigate()`, `tooltip()`, and `select(...)`), and the marks of its view stand on the host plot's scales and fit none of them: they add nothing to a domain, a default title, a default zero, or the edges of bins. So a tool adds a decoration or an editor to a chart, and the chart keeps its scales:
 
-A tool or component whose row parameters only identify fields in selection predicates can draw from `one_row`. It still takes its arguments in an `AGGREGATE`. The tool can keep writing a filter when no rows reach the plot. For example, [range_brush](../examples/selection-set/modules/filters.av.sql) takes a `FLOAT64` column because numeric pointer positions in `inverted` have that type. The [host plots](../examples/selection-set/reports/ranges.av.qmd) supply fixed domains so users can drag across an empty plot.
+An ordinary row parameter requires `FROM GROUP ROWS` in the view. If every row parameter has `COLUMN`, the view can omit `FROM GROUP ROWS` and draw from `one_row`. It still takes its arguments in an `AGGREGATE`. The tool can keep writing a filter when no rows reach the plot. For example, [range_brush](../examples/selection-set/modules/filters.av.sql) takes a `FLOAT64` column because numeric pointer positions in `inverted` have that type. The [host plots](../examples/selection-set/reports/ranges.av.qmd) supply fixed domains so users can drag across an empty plot.
 
 ```sql
 IMPORT MODULE fixture.*;
