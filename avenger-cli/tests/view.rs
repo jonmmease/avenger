@@ -2015,7 +2015,6 @@ async fn measure_the_moves_of_a_brush_in_a_window() {
             .unwrap();
         let data = "LOAD DATA OVERWRITE readings\n\
                     FROM FILES (format = 'PARQUET', uris = ['readings.parquet']);\n";
-        std::fs::write(root.join("data/readings.av.sql"), data).unwrap();
         let histogram = |column: &str| {
             format!(
                 "FROM readings\n|> WHERE selected(brush, exclude => '{column}')\n\
@@ -2025,7 +2024,7 @@ async fn measure_the_moves_of_a_brush_in_a_window() {
             )
         };
         let text = format!(
-            "DECLARE brush SELECTION;\nIMPORT MODULE avenger.tools.*;\n{}{}{}",
+            "DECLARE brush SELECTION;\nIMPORT MODULE avenger.tools.*;\n{data}{}{}{}",
             histogram("first"),
             histogram("second"),
             histogram("third"),
