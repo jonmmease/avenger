@@ -11,7 +11,7 @@ async function page(t, { framed = true, next = undefined } = {}) {
   const posts = [], replies = [], calls = [], errors = [], listeners = {};
   const timers = new Map(), frames = new Map();
   let Chart, worker, time = 100, id = 0;
-  const options = { framed, next, output: 1, fail: "", holdCreate: undefined };
+  const options = { framed, next, output: 1, fail: "", holdCreate: undefined, creates: 0 };
   class Graph {
     constructor(bytes) {
       if (!bytes[0]) throw Error("bad file");
@@ -48,10 +48,15 @@ async function page(t, { framed = true, next = undefined } = {}) {
       this.callbacks = callbacks;
     }
     static async create(_, bytes, callbacks) {
+      options.creates++;
       await options.holdCreate;
+      if (options.fail === "create") throw Error("no GPU");
       return new View(bytes, callbacks);
     }
-    setChart(bytes) { this.charts.push(bytes[0]); }
+    setChart(bytes) {
+      if (options.fail === "view") throw Error("invalid chart");
+      this.charts.push(bytes[0]);
+    }
     setState(bytes) { this.value = bytes[0]; }
     state() { return Uint8Array.of(0); }
     free() {}
@@ -349,12 +354,89 @@ test("a host chart draws immediately while graph opening is stalled", async t =>
   el.setChart(Uint8Array.of(9));
   await turn();
   assert.deepEqual(el.view.charts, [9]);
+  el.view.callbacks.onEvents(Uint8Array.of(4));
   await p.finish("open");
   assert.deepEqual(el.view.charts, [9]);
   p.frame();
   p.options.output = 2;
   await p.finish();
   assert.deepEqual(el.view.charts, [9, 2]);
+  assert.ok(p.calls.some(([op]) => op === "push"));
+  el.disconnectedCallback();
+  el.approach();
+  p.animation();
+  await turn();
+  assert.deepEqual(el.view.charts, [2]);
+  p.frame();
+  assert.equal(p.posts.length, 1);
+});
+
+test("a host override supersedes queued input until a later change, even off screen", async t => {
+  const p = await page(t, { framed: false });
+  const el = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  change(el, 1);
+  change(el, 2);
+  el.setChart(Uint8Array.of(9));
+  p.options.output = 2;
+  await p.finish();
+  p.options.output = 3;
+  await p.finish();
+  assert.deepEqual(el.view.charts, [1, 9]);
+  change(el, 3);
+  el.leave();
+  p.options.output = 4;
+  await p.finish();
+  el.approach();
+  // Finish the two animation callbacks of the previous mount.
+  p.animation();
+  await turn();
+  p.animation();
+  await turn();
+  assert.deepEqual(el.view.charts, [4]);
+});
+
+test("only one canvas starts while the host replaces an inline chart", async t => {
+  const p = await page(t);
+  let release;
+  p.options.holdCreate = new Promise(resolve => { release = resolve; });
+  const el = p.mount(null);
+  await turn();
+  el.setChart(Uint8Array.of(1));
+  await turn();
+  el.setChart(Uint8Array.of(2));
+  await turn();
+  assert.equal(p.options.creates, 1);
+  release();
+  await turn();
+  assert.deepEqual(el.view.charts, [2]);
+});
+
+test("a rejected replacement preserves pending state and a failed create waits for remount", async t => {
+  const p = await page(t);
+  let release;
+  p.options.holdCreate = new Promise(resolve => { release = resolve; });
+  const el = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  el.setState(Uint8Array.of(5));
+  p.frame();
+  p.options.output = 2;
+  await p.finish();
+  p.options.fail = "view";
+  release();
+  await turn();
+  assert.equal(el.view.value, 5);
+  assert.deepEqual(p.errors, ["view"]);
+  p.options.fail = "create";
+  const peer = p.mount();
+  await turn();
+  assert.ok(!peer.view);
+  p.frame();
+  p.options.output = 3;
+  await p.finish();
+  assert.equal(p.options.creates, 2);
 });
 
 test("overload closes the stalled session after its active pass", async t => {
