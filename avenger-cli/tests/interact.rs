@@ -1430,6 +1430,37 @@ show selection picked",
 }
 
 #[test]
+fn a_grouped_brush_needs_a_facet_to_route_its_events() {
+    let dir = project();
+    let path = dir.path().join("rows.av.sql");
+    let module = include_str!("../../examples/selection-set/modules/filters.av.sql");
+    fs::create_dir(dir.path().join("modules")).unwrap();
+    fs::write(dir.path().join("modules/filters.av.sql"), module).unwrap();
+    fs::write(
+        &path,
+        "IMPORT MODULE filters.*;
+        DECLARE picked SELECTION;
+        FROM birds |> AGGREGATE mark_symbol(x=>grams, y=>bird,
+            tools=>[range_brush(&picked,grams,id=>'mass')]) AS chart GROUP BY island",
+    )
+    .unwrap();
+    let script = dir.path().join("input.txt");
+    fs::write(&script, "show charts\n").unwrap();
+    let out = interact()
+        .arg(path)
+        .args(["--chart", "1", "--json", "--script"])
+        .arg(script)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains("mass") && text.contains("facet") && text.contains("island"),
+        "{text}"
+    );
+}
+
+#[test]
 fn two_brushes_share_a_mark_id_but_clear_independently() {
     let dir = project();
     let script = dir.path().join("panels.txt");
