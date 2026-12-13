@@ -1,6 +1,9 @@
 //! Run cargo test --release -p avenger-query-graph --lib brush_trace -- --ignored --nocapture.
-//! The graph tasks share the test's single Tokio thread.
-use crate::{chart_graph::*, ResultStore, StoreConfig};
+use crate::{
+    chart_graph::*,
+    instrumentation::{measure_work, Counts},
+    ResultStore, StoreConfig,
+};
 use avenger_selection::{Clause, ClauseRecipe, ClauseTerm, ClauseTest, Condition, Resolution};
 use datafusion::{
     arrow::{
@@ -11,33 +14,10 @@ use datafusion::{
     prelude::{SessionConfig, SessionContext},
 };
 use std::{
-    cell::Cell,
     collections::{BTreeMap, HashMap},
     sync::Arc,
     time::{Duration, Instant},
 };
-
-#[derive(Debug, Copy, Clone, Default)]
-pub(crate) struct Counts {
-    pub prepare: usize,
-    pub physical: usize,
-    pub execute: usize,
-    pub replay: usize,
-    pub expressions: usize,
-    pub evaluations: usize,
-    pub graph_inputs: usize,
-}
-thread_local! {
-    static COUNTS: Cell<Counts> = Cell::default();
-}
-
-pub(crate) fn count(f: impl FnOnce(&mut Counts)) {
-    COUNTS.with(|c| {
-        let mut n = c.get();
-        f(&mut n);
-        c.set(n);
-    });
-}
 
 async fn graph(lower: Option<&str>, linked: bool) -> ChartGraph {
     let mut ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
@@ -130,22 +110,22 @@ async fn a_conditional_bound_reuses_its_expression() {
         true,
     )
     .await;
-    COUNTS.with(Cell::take);
-    for lo in [0i64, 2] {
-        let vars = BTreeMap::from([("lo".into(), ScalarValue::from(lo))]);
-        let rows = g.run(&BTreeMap::new(), &vars, None).await.unwrap();
-        assert_eq!(
-            rows[0].iter().map(RecordBatch::num_rows).sum::<usize>(),
-            if lo == 0 { 999 } else { 1000 }
-        );
-    }
-    let counts = COUNTS.with(Cell::get);
+    let (_, counts) = measure_work(async {
+        for lo in [0i64, 2] {
+            let vars = BTreeMap::from([("lo".into(), ScalarValue::from(lo))]);
+            let rows = g.run(&BTreeMap::new(), &vars, None).await.unwrap();
+            assert_eq!(
+                rows[0].iter().map(RecordBatch::num_rows).sum::<usize>(),
+                if lo == 0 { 999 } else { 1000 }
+            );
+        }
+    })
+    .await;
     assert_eq!(counts.expressions, 2);
     assert_eq!(counts.graph_inputs, 0);
 }
 
-async fn trace(script: bool, linked: bool) -> Counts {
-    COUNTS.with(Cell::take);
+async fn run_brush(script: bool, linked: bool) -> (Duration, Vec<Duration>) {
     let start = Instant::now();
     let g = graph(script.then_some("SELECT CAST($lo AS BIGINT)"), linked).await;
     let mut times = Vec::new();
@@ -187,21 +167,27 @@ async fn trace(script: bool, linked: bool) -> Counts {
         let vars = BTreeMap::from([("lo".into(), ScalarValue::from(300i64 * 313))]);
         g.run(&BTreeMap::new(), &vars, None).await.unwrap();
     }
-    times.sort();
-    let counts = COUNTS.with(Cell::get);
     let fallbacks = g.fallbacks();
+    assert!(fallbacks.is_empty(), "{fallbacks:?}");
+    (cold, times)
+}
+
+async fn trace(script: bool, linked: bool) -> Counts {
+    let ((cold, mut times), counts) = measure_work(run_brush(script, linked)).await;
+    times.sort();
     eprintln!(
-        "script={script} linked={linked} cold={cold:?} median={:?} p95={:?} {counts:?} fallbacks={fallbacks:?}",
+        "script={script} linked={linked} cold={cold:?} median={:?} p95={:?} {counts:?}",
         times[149], times[284]
     );
-    assert!(fallbacks.is_empty());
     assert_eq!(counts.replay, 0);
     assert_eq!(counts.graph_inputs, 0);
     if script {
         assert_eq!(counts.expressions, 2);
         assert_eq!(counts.evaluations, 602);
     }
-    if !linked {
+    if linked {
+        assert!(counts.prepare > 0 && counts.physical > 0 && counts.execute > 0);
+    } else {
         assert_eq!((counts.prepare, counts.physical, counts.execute), (0, 0, 0));
     }
     counts

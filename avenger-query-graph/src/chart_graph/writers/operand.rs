@@ -92,8 +92,7 @@ impl Operand {
         if expr.data_type(&schema).ok()? != *p.schema.field(0).data_type() {
             return None;
         }
-        #[cfg(test)]
-        crate::brush_trace::count(|c| c.expressions += 1);
+        count_work!(expressions);
         Some(Self::Expression {
             expr,
             schema,
@@ -135,8 +134,7 @@ impl Operand {
                     &datafusion::arrow::record_batch::RecordBatchOptions::new()
                         .with_row_count(Some(1)),
                 )?;
-                #[cfg(test)]
-                crate::brush_trace::count(|c| c.evaluations += 1);
+                count_work!(evaluations);
                 let value = match expr.evaluate(&row)? {
                     ColumnarValue::Scalar(s) => s,
                     ColumnarValue::Array(a) => ScalarValue::try_from_array(&a, 0)?,

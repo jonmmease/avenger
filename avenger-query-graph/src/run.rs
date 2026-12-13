@@ -525,8 +525,7 @@ async fn compute(
             reuse_mode = Some(false);
         }
     }
-    #[cfg(test)]
-    crate::brush_trace::count(|c| c.execute += 1);
+    count_work!(execute);
     let (physical, batches) = match (job.plan, reuse_mode) {
         (Plan::Prepared(prepared), Some(small)) => {
             reuse::reused(prepared, &results, state, small).await?
@@ -569,8 +568,7 @@ pub(crate) async fn fresh(
     state: &SessionState,
 ) -> Result<(Arc<dyn ExecutionPlan>, Vec<RecordBatch>)> {
     let plan = with_results(plan, results)?;
-    #[cfg(test)]
-    crate::brush_trace::count(|c| c.physical += 1);
+    count_work!(physical);
     let physical = (state.query_planner())
         .create_physical_plan(&plan, state)
         .await?;

@@ -399,8 +399,7 @@ impl ChartGraph {
                 return Ok(value);
             }
         }
-        #[cfg(test)]
-        crate::brush_trace::count(|c| c.graph_inputs += 1);
+        count_work!(graph_inputs);
         self.computed(slot, params, selections).await
     }
 

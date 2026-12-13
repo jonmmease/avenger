@@ -1101,10 +1101,7 @@ impl Events {
         for (owner, fronts) in fronts.iter_mut() {
             if of.holds(*owner) {
                 let tables = fronts.set_params(&params).await?;
-                #[cfg(test)]
-                if !tables.is_empty() {
-                    crate::brush_trace::count(|c| c.replay += 1);
-                }
+                count_work!(replay, if !tables.is_empty());
                 self.changed(fronts, &tables);
             }
         }
