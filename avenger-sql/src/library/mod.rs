@@ -33,6 +33,7 @@ mod conditional;
 pub mod context;
 mod datetime;
 mod datetime_format;
+pub(crate) mod decimal;
 mod encoding;
 pub(crate) mod error;
 pub mod form;

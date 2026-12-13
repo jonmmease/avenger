@@ -1563,3 +1563,13 @@ fn membership_converts_only_literals_and_reports_the_bad_element() {
         .iter()
         .any(|(msg, at)| msg.contains("Invalid DATE") && at == "'2025-02-30'"));
 }
+
+#[test]
+fn decimal_membership_validates_each_literal_even_for_null_probes() {
+    for token in ["1e40", "1e400"] {
+        let sql = format!("FROM t |> WHERE CAST(NULL AS NUMERIC) NOT IN UNNEST([0.0,{token}])");
+        assert!(pass::errors(&sql)
+            .iter()
+            .any(|(msg, at)| msg.contains("NUMERIC") && at == token));
+    }
+}

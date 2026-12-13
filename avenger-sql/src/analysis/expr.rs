@@ -1917,6 +1917,23 @@ impl Pass<'_> {
             return Some(());
         };
         let temporal = |t: &Ty| matches!(t, Ty::Date | Ty::Time | Ty::Datetime | Ty::Timestamp);
+        let decimal = |t: &Ty| matches!(t, Ty::Numeric | Ty::BigNumeric);
+        if decimal(&element) && left_type == Ty::Float64 {
+            if let Some((literal, negative)) = number_token(probe.clone()) {
+                if let Some(token) = literal.float() {
+                    let Some(value) =
+                        library::decimal::from_token(token.text(), negative, &element)
+                    else {
+                        self.error(
+                            left.1,
+                            format!("Invalid {element} literal: {}", probe.syntax()),
+                        );
+                        return None;
+                    };
+                    left.0 = Expr::Literal(value, None);
+                }
+            }
+        }
         if temporal(&element) && left_type == Ty::String {
             if let ast::Expr::Literal(lit) = unparen(probe)? {
                 left.0 = self.literal_as(
@@ -1928,13 +1945,56 @@ impl Pass<'_> {
                 )?;
             }
         }
-        if !temporal(&left_type) || *element != Ty::String {
+        let floats = decimal(&left_type) && *element == Ty::Float64;
+        if !floats && !(temporal(&left_type) && *element == Ty::String) {
             return Some(());
         }
         let ast::Expr::ArrayExpr(array) = unparen(array)? else {
             return Some(());
         };
         if array.ty().is_some() {
+            return Some(());
+        }
+        if floats {
+            // Infer the array's own element type first. An explicit cast or a
+            // nonliteral anywhere in the array fixes that type for the call.
+            let values = array
+                .exprs()
+                .map(|e| {
+                    let at = e.syntax().text_range();
+                    if let ast::Expr::Literal(lit) = unparen(e.clone())? {
+                        if lit.kind() == Some(LiteralKind::Null) {
+                            return Some((None, at));
+                        }
+                    }
+                    let (lit, neg) = number_token(e)?;
+                    let value = lit
+                        .float_value()
+                        .or_else(|| lit.int_value().map(|i| i as f64))?;
+                    Some((Some(if neg { -value } else { value }), at))
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(values) = values {
+                let mut converted = Vec::new();
+                for (x, at) in values {
+                    let value = match x {
+                        Some(x) => library::decimal::from_float(x, &left_type),
+                        None => ScalarValue::try_from(&left_type.arrow()).ok(),
+                    };
+                    let Some(value) = value else {
+                        self.error(at, format!("Invalid {left_type} literal in array"));
+                        return None;
+                    };
+                    converted.push(value);
+                }
+                right.0 = Expr::Literal(
+                    ScalarValue::List(ScalarValue::new_list_nullable(
+                        &converted,
+                        &left_type.arrow(),
+                    )),
+                    None,
+                );
+            }
             return Some(());
         }
         let literals = array
@@ -4820,6 +4880,20 @@ fn string_literals(expr: &ast::Expr) -> Vec<TextRange> {
             .collect(),
         expr => string_literal(expr).into_iter().collect(),
     }
+}
+
+fn number_token(expr: ast::Expr) -> Option<(ast::Literal, bool)> {
+    let (expr, negative) = match unparen(expr)? {
+        ast::Expr::PrefixExpr(p) => match p.operator()? {
+            PrefixOp::Plus | PrefixOp::Neg => (unparen(p.expr()?)?, p.operator()? == PrefixOp::Neg),
+            _ => return None,
+        },
+        e => (e, false),
+    };
+    let ast::Expr::Literal(lit) = expr else {
+        return None;
+    };
+    matches!(lit.kind()?, LiteralKind::Float | LiteralKind::Int).then_some((lit, negative))
 }
 
 fn unparen(mut expr: ast::Expr) -> Option<ast::Expr> {
