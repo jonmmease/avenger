@@ -75,9 +75,9 @@
 // When the document has statements on a schedule, the elements of its graph tick it while one
 // of them is in the page: each tick gives the graph the time of the page, and the graph runs the
 // statements that are due at that time. While the graph wants a tick at each frame, as for a
-// statement of each frame, each frame that the page draws has one pass, which runs after the
-// frame and nowhere else: the frames of events that waited, the tick, and one run of the graph,
-// whose charts the next frame draws. Otherwise the page ticks the graph at the time that the
+// statement of each frame, the page signals the worker after drawing. While a pass runs,
+// further signals coalesce. The next pass takes all waiting events, ticks once and runs
+// the graph if needed. The page delivers changed outputs to the views on receipt. Otherwise the page ticks the graph at the time that the
 // graph names.
 // Graphs run in avenger-query-web's library, whose module holds this library's exports too. With
 // avenger-chart-web's own library, an element of a graph draws nothing, and the page warns once.
@@ -93,6 +93,7 @@ const CHART_TYPE = "application/vnd.avenger.chart+base64";
 let config;
 /** The library, once it loads. */
 let library;
+let compiled;
 /** Whether the page warned that its library runs no graphs. */
 let graphless = false;
 
@@ -103,6 +104,8 @@ let graphless = false;
  * - `glue`: the URL of wasm-bindgen's module of the library, `avenger_chart_web.js`, or
  *   `avenger_query_web.js` for a page whose elements draw from graphs.
  * - `wasm`: the URL of the library's WebAssembly module, `.wasm`, or `.wasm.gz` as gzip.
+ * - `worker`: the same-origin module worker URL for graphs. Defaults to avenger-query-worker.js
+ *   beside this module, with the same version query.
  * - `fonts`: the URLs of the font files, the faces that `avenger-fonts` bundles first, in their
  *   order, then the page's own; a URL that ends in `.gz` is gzip.
  * - `imageBaseUrl`: directory URL for relative image paths. The `image-base-url` attribute
@@ -136,8 +139,9 @@ export function start(options) {
 async function fetchBody(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`cannot load ${url}: status ${response.status}`);
-  if (!new URL(url, document.baseURI).pathname.endsWith(".gz")) return response.body;
-  return response.body.pipeThrough(new DecompressionStream("gzip"));
+  const body = response.body ?? new Blob([await response.arrayBuffer()]).stream();
+  if (!new URL(url, document.baseURI).pathname.endsWith(".gz")) return body;
+  return body.pipeThrough(new DecompressionStream("gzip"));
 }
 
 async function load() {
@@ -146,7 +150,13 @@ async function load() {
   const wasm = new Response(await fetchBody(config.wasm), {
     headers: { "Content-Type": "application/wasm" },
   });
-  await glue.default({ module_or_path: wasm });
+  if (glue.ChartGraph) {
+    // Compile once. The worker instantiates the same module with its own heap.
+    compiled = WebAssembly.compileStreaming && wasm.body
+      ? await WebAssembly.compileStreaming(wasm)
+      : await WebAssembly.compile(await wasm.arrayBuffer());
+  }
+  await glue.default({ module_or_path: compiled ?? wasm });
   const fonts = await Promise.all(
     config.fonts.map(async (url) => new Uint8Array(await new Response(await fetchBody(url)).arrayBuffer())),
   );
@@ -189,264 +199,348 @@ function frame() {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-/**
- * The groups of the page, whose elements share their selections and their variables: the elements
- * of one graph, by the URL of its file, and the elements that name one `group`, by its name. Each
- * holds its elements, the last change of each selection, and the last change of each variable. A
- * graph's group also holds its decoded graph and the charts of its last run once it loads,
- * whether a run or a push is in progress or a run is due again, the frames of events that wait
- * for the graph, whether a tick waits for it, the time of its latest tick, what stops the ticks
- * of its schedules while they run, and whether the page runs one pass in each of its frames, as
- * it does while the graph wants a tick at each frame.
- */
+// A document has one worker. Each resolved graph URL has one session. IDs
+// never repeat, so a session ID also identifies its generation.
 const groups = new Map();
+const ready = new Set();
+const version = 1;
+let worker;
+let active;
+let stopped;
+let suspended = false;
+let nextId = 1;
+let nextFocus = 1;
+// Order host overrides against input capture, including work that has not
+// reached the worker yet. Request sequence numbers only order dispatches.
+let inputOrder = 0;
 
-/** The group of the key `key`, which `element` joins. */
 function join(key, element) {
   let group = groups.get(key);
   if (!group) {
-    group = {
-      elements: new Set(),
-      graph: undefined,
-      charts: [],
-      selections: new Map(),
-      variables: new Map(),
-      running: false,
-      again: false,
-      warm: false,
-      frames: [],
-      tick: false,
-      ticked: undefined,
-      stop: undefined,
-      framed: false,
-    };
+    group = { elements: new Set(), selections: new Map(), variables: new Map() };
     groups.set(key, group);
   }
   group.elements.add(element);
   return group;
 }
 
-/** The group of the graph that `element` names, which it joins, and which loads on first use. */
+function report(group, phase, recoverable, elements = group.elements) {
+  const message = "graph " + phase + " failed";
+  console.warn("avenger-chart: " + message);
+  const url = new URL(group.url);
+  const graph = url.protocol === "http:" || url.protocol === "https:" ? url.pathname : url.protocol;
+  for (const element of [...elements]) {
+    element.dispatchEvent(new CustomEvent("avenger-graph-error", {
+      bubbles: true, detail: { graph, phase, message, recoverable },
+    }));
+  }
+}
+
+function fail(group, phase) {
+  if (group.failed) return;
+  group.failed = phase;
+  group.fetch.abort();
+  group.reject(Error("graph " + phase + " failed"));
+  unschedule(group);
+  group.inputs = [];
+  group.frames = [];
+  group.bytes = undefined;
+  ready.delete(group);
+  if (group.open && !stopped) enqueue(group); // close after the active request
+  if (phase !== "teardown") report(group, phase, false);
+}
+
+function stop(phase) {
+  if (stopped) return;
+  stopped = phase;
+  worker?.terminate();
+  active = undefined;
+  ready.clear();
+  for (const group of groups.values()) if (group.url) fail(group, phase);
+}
+
+function send(group, request, transfers = []) {
+  request.version = version;
+  if (group) {
+    request.id = group.id;
+    request.sequence = ++group.sequence;
+  }
+  active = { group, request, order: group?.order };
+  try {
+    worker.postMessage(request, transfers);
+  } catch {
+    stop("post");
+  }
+}
+
+function startWorker() {
+  if (worker || stopped) return;
+  try {
+    const url = new URL("./avenger-query-worker.js", import.meta.url);
+    url.search = new URL(import.meta.url).search;
+    worker = new Worker(config.worker ? new URL(config.worker, document.baseURI) : url, { type: "module" });
+    worker.onmessage = ({ data }) => receive(data);
+    worker.onerror = () => stop("worker");
+    worker.onmessageerror = () => stop("message");
+    send(undefined, { kind: "init", module: compiled, glue: new URL(config.glue, document.baseURI).href });
+  } catch {
+    stop("init");
+  }
+  window.addEventListener("pagehide", (event) => {
+    if (!event.persisted) return stop("teardown");
+    suspended = true;
+    for (const group of groups.values()) {
+      if (!group.url) continue;
+      cancelWake(group);
+      group.tick = false;
+    }
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    suspended = false;
+    for (const group of groups.values()) if (group.url) schedule(group);
+    dispatch();
+  });
+}
+
 function graphOf(element) {
   const url = new URL(element.getAttribute("graph"), config.graphs ?? document.baseURI).href;
-  const group = join(`graph ${url}`, element);
-  group.loaded ??= (async () => {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`cannot load ${url}: status ${response.status}`);
-    group.graph = new library.ChartGraph(new Uint8Array(await response.arrayBuffer()));
-    group.charts = await group.graph.run();
-  })();
-  // The schedules of the graph tick while an element of the page shows it.
-  group.loaded.then(
-    () => schedule(group),
-    () => {},
-  );
+  const group = join("graph " + url, element);
+  if (!group.url) {
+    Object.assign(group, {
+      url, id: nextId++, sequence: 0, revision: 0, charts: [], inputs: [], frames: [],
+      order: 0, updated: [],
+      queuedBytes: 0, fetch: new AbortController(),
+    });
+    group.loaded = new Promise((resolve, reject) => Object.assign(group, { resolve, reject }));
+    startWorker();
+    if (stopped) fail(group, stopped);
+    else fetch(url, { signal: group.fetch.signal })
+      .then((response) => {
+        if (!response.ok) throw Error("graph status " + response.status);
+        return response.arrayBuffer();
+      })
+      .then((buffer) => {
+        if (group.failed) return;
+        group.bytes = new Uint8Array(buffer);
+        enqueue(group);
+      })
+      .catch(() => fail(group, "fetch"));
+  } else if (group.failed) {
+    report(group, group.failed, false, [element]);
+  } else if (group.elements.size === 1) {
+    schedule(group);
+  }
   return group;
 }
 
-/**
- * Starts the ticks of `group`'s graph, or sets its next tick, as the graph wants its ticks now,
- * for its statements with `OPTIONS (every = ...)`, unless no element shows the graph. A tick
- * gives the graph the time of the page, `performance.now()`, and the graph runs the statements
- * that are due at that time. What the graph wants can change with a tick, so this runs again
- * after each one.
- *
- * While the graph wants a tick at each frame, each frame that the page draws has one pass, and
- * nothing else gives the graph an event or a tick: the frames of events wait for the pass, and a
- * period of milliseconds ends at the first frame at or after its time. The pass runs in a task
- * of its own after the frame, and not in the frame: the views draw the charts of a pass in the
- * next frame, so each frame draws one chart, where a pass in the frame draws its chart in that
- * frame or in none, by turns.
- *
- * Otherwise a timer ticks the graph at the time that it names, the earliest end of a period,
- * and about a frame after the tick before at the earliest, as for a period shorter than a frame
- * and for a tick that failed. The graph keeps the times of its periods, so a tick that runs
- * late does not delay the ticks after it, and a tick that the page missed is not made up.
- */
-function schedule(group) {
-  if (!group.graph || !group.elements.size) return;
-  const framed = group.graph.ticksEachFrame;
-  // The passes of the frames go on.
-  if (framed && group.framed && group.stop) return;
-  group.stop?.();
-  group.stop = undefined;
-  group.framed = framed;
-  const tick = () => {
-    group.tick = true;
-    drain(group);
-  };
-  if (framed) {
-    let request;
-    let task;
-    const step = () => {
-      request = requestAnimationFrame(step);
-      clearTimeout(task);
-      task = setTimeout(tick, 0);
-    };
-    request = requestAnimationFrame(step);
-    group.stop = () => {
-      cancelAnimationFrame(request);
-      clearTimeout(task);
-    };
-    return;
-  }
-  const next = group.graph.nextTick;
-  if (next === undefined) return;
-  const now = performance.now();
-  const floor = group.ticked === undefined ? now : group.ticked + 16;
-  // A timer of a part of a millisecond can end before its time, where no period has ended.
-  const timer = setTimeout(tick, Math.ceil(Math.max(next, floor) - now));
-  group.stop = () => clearTimeout(timer);
+function cancelWake(group) {
+  if (group.animation !== undefined) cancelAnimationFrame(group.animation);
+  group.animation = undefined;
+  cancelTask(group);
 }
 
-/**
- * Stops the ticks of `group`'s graph, as when its last element leaves the page, and drops the
- * frames of events and the tick that waited for a pass.
- */
+function cancelTask(group) {
+  clearTimeout(group.task);
+  group.task = undefined;
+}
+
 function unschedule(group) {
-  group.stop?.();
-  group.stop = undefined;
+  cancelWake(group);
   group.tick = false;
-  if (group.framed) group.frames.length = 0;
-  group.framed = false;
+  if (group.framed) discardFrames(group);
 }
 
-/**
- * Gives `group`'s graph the tick that waits, at the time of the page, after the frames of events
- * that waited, and tells whether a statement gave its variable another value or its table other
- * rows. The caller holds the group's run. The next tick follows what the graph wants after
- * this one, also after a tick that failed.
- */
-async function takeTicks(group) {
-  if (!group.tick) return false;
-  group.tick = false;
-  group.ticked = performance.now();
-  try {
-    return await group.graph.tick(group.ticked);
-  } catch (error) {
-    console.warn("avenger-chart: the graph did not run its schedules", error);
-    return false;
-  } finally {
-    schedule(group);
+function discardFrames(group) {
+  for (const frame of group.frames) group.queuedBytes -= frame.byteLength;
+  group.frames = [];
+}
+
+function deadline(group) {
+  return Math.max(group.next ?? Infinity, group.ticked === undefined ? 0 : group.ticked + 16);
+}
+
+// The frame callback arms a task after rendering. Several frames of a slow
+// pass collapse to one signal. No input or time is frozen until dispatch.
+function schedule(group) {
+  if (!group.open || !group.elements.size || group.failed || suspended) return;
+  if (group.framed) {
+    if (group.animation !== undefined) return;
+    const frame = () => {
+      group.animation = requestAnimationFrame(frame);
+      if (group.task === undefined) arm(group, 0);
+    };
+    group.animation = requestAnimationFrame(frame);
+  } else if (group.next !== undefined && group.task === undefined && !group.tick &&
+             !(active?.group === group && active.request.at !== undefined)) {
+    arm(group, Math.max(0, Math.ceil(deadline(group) - performance.now())));
   }
 }
 
-/**
- * Gives a change of `from`'s selections and variables to the other elements of its group, which
- * restyle by the selections and show the values of the variables in their widgets, keeps it for
- * the elements that draw their first views later, and runs the group's graph again when the
- * change writes a selection or sets a variable that the graph reads.
- */
+function arm(group, delay) {
+  const task = setTimeout(() => {
+    if (task !== group.task) return;
+    group.task = undefined;
+    if (!group.framed && performance.now() < deadline(group)) return schedule(group);
+    group.order = ++inputOrder;
+    group.tick = true;
+    enqueue(group);
+  }, delay);
+  group.task = task;
+}
+
+function eligible(group) {
+  if (group.failed) return group.open;
+  if (!group.open) return !!group.bytes;
+  return group.inputs.length || group.tick || (!group.framed && group.frames.length);
+}
+
+function enqueue(group) {
+  // Only put an active group back at the tail after it acknowledges its pass.
+  if (!stopped && group !== active?.group && eligible(group)) ready.add(group);
+  dispatch();
+}
+
+function dispatch() {
+  if (active || stopped || suspended) return;
+  for (const group of ready) {
+    ready.delete(group);
+    if (!eligible(group)) continue;
+    if (group.failed) return send(group, { kind: "close" });
+    if (!group.open) {
+      const bytes = group.bytes;
+      group.bytes = undefined;
+      return send(group, { kind: "open", bytes }, [bytes.buffer]);
+    }
+    const now = performance.now();
+    const due = group.tick || (!group.framed && group.elements.size && now >= deadline(group));
+    const inputs = group.inputs.splice(0);
+    const frames = !group.framed || due ? group.frames.splice(0) : [];
+    if (due) {
+      if (!group.tick) group.order = ++inputOrder;
+      group.tick = false;
+      group.ticked = now;
+      // An earlier tick may be pending between this frame's callback and
+      // its task. Consume both together and signal again on the next frame.
+      cancelTask(group);
+    }
+    const transfers = [];
+    for (const { bytes } of inputs) if (bytes) transfers.push(bytes.buffer);
+    for (const frame of frames) transfers.push(frame.buffer);
+    for (const buffer of transfers) group.queuedBytes -= buffer.byteLength;
+    return send(group, { kind: "step", inputs, frames, at: due ? now : undefined }, transfers);
+  }
+}
+
+function receive(reply) {
+  if (stopped) return;
+  if (reply?.fatal) return stop(reply.fatal === "init" ? "init" : "worker");
+  if (!active || reply?.version !== version) return stop("protocol");
+  const { group, request, order } = active;
+  if (reply.id !== request.id || reply.sequence !== request.sequence || reply.kind !== request.kind) {
+    return stop("protocol");
+  }
+  active = undefined;
+  if (!group) return dispatch();
+  if (reply.failed || reply.kind === "close") {
+    group.open = false;
+    if (reply.failed) fail(group, reply.failed);
+    return dispatch();
+  }
+  const opening = reply.kind === "open";
+  group.open = true;
+  if (group.failed) return enqueue(group);
+  const outputs = reply.outputs ?? [];
+  if ((opening && (!Array.isArray(reply.outputs) || typeof reply.readsEvents !== "boolean")) ||
+      !Array.isArray(outputs) || reply.revision !== group.revision + Number(outputs.length > 0) ||
+      typeof reply.framed !== "boolean" || !(reply.next === undefined || Number.isFinite(reply.next)) ||
+      !Array.isArray(reply.warnings)) {
+    return fail(group, "protocol");
+  }
+  const slots = new Set();
+  for (const item of outputs) {
+    if (!Array.isArray(item)) return fail(group, "protocol");
+    const [index, chart] = item;
+    if (!Number.isInteger(index) || index < 0 || slots.has(index) ||
+        (opening ? index !== slots.size : index >= group.charts.length) ||
+        !(chart === null || chart instanceof Uint8Array)) return fail(group, "protocol");
+    slots.add(index);
+  }
+  for (const [index, chart] of outputs) {
+    group.charts[index] = chart;
+    if (!opening) group.updated[index] = order;
+  }
+  group.revision = reply.revision;
+  if (opening || group.framed !== reply.framed || group.next !== reply.next) {
+    cancelWake(group);
+    group.tick = false;
+    group.framed = reply.framed;
+    group.next = reply.next;
+  }
+  if (opening) {
+    group.readsEvents = reply.readsEvents;
+    if (!group.readsEvents) discardFrames(group);
+    group.resolve();
+  }
+  schedule(group);
+  enqueue(group);
+  // The view already schedules its draw. Hand off the new chart in this
+  // task, even if input arrived meanwhile or a sibling is still preparing.
+  if (!opening && slots.size) {
+    for (const element of [...group.elements]) {
+      const index = element.output();
+      if (element.group !== group || !slots.has(index) || order <= element.override) continue;
+      const bytes = group.charts[index];
+      if (!bytes) continue;
+      if (!element.view) {
+        if (element.wanted && element.waitingForChart) element.approach();
+        if (element.creating) element.replacement = bytes;
+        continue;
+      }
+      applyChart(element, bytes);
+    }
+  }
+  for (const phase of reply.warnings) report(group, phase, true);
+}
+
+function applyChart(element, bytes) {
+  try {
+    element.view.setChart(bytes);
+  } catch {
+    report(element.group, "view", true, [element]);
+  }
+}
+
+// Retain ordering, including clears and multi-name changes. Limit the backlog
+// of a stalled worker, never the number of events in a valid pass.
+function queue(group, bytes, input) {
+  if (group.failed) return;
+  group.queuedBytes += bytes?.byteLength ?? 0;
+  if (group.queuedBytes > 64 * 1024 * 1024 || group.inputs.length + group.frames.length >= 65536) {
+    return fail(group, "overflow");
+  }
+  group.order = ++inputOrder;
+  const copy = bytes?.slice();
+  if (input) group.inputs.push({ ...input, bytes: copy });
+  else group.frames.push(copy);
+  enqueue(group);
+}
+
 function changed(group, from, change) {
-  // The last change of each selection and of each variable.
-  for (const name of change.selections) group.selections.set(name, change.bytes);
-  for (const name of change.variables) group.variables.set(name, change.bytes);
+  const bytes = change.bytes.slice();
+  for (const name of change.selections) group.selections.set(name, bytes);
+  for (const name of change.variables) group.variables.set(name, bytes);
   for (const other of group.elements) {
-    if (other !== from) other.setState(change.bytes, { modes: false, views: false });
+    if (other !== from && other.view) other.view.setState(bytes, { modes: false, views: false });
   }
-  const wrote = change.selections.length || change.variables.length;
-  if (group.graph && wrote && group.graph.change(change.bytes)) rerun(group);
+  if (group.url && (change.selections.length || change.variables.length)) queue(group, bytes, {});
 }
 
-/** The number of the next element that tells a graph its focus. */
-let nextFocus = 1;
-
-/**
- * Tells the graph of `group` the focus of `from`, the bytes of the focus message of its view, or
- * `undefined` for an element whose view went away. The graph keeps the latest focus, and only the
- * element that holds it clears it, so the report that the pointer left one element does not clear
- * the focus of the element that it entered. A new focus whose selection the graph reads runs the
- * graph once, which aggregates the rows that its queries filter by the selection into the cells
- * that the next runs read.
- */
 function focused(group, from, bytes) {
-  if (!group.graph) return;
-  if (bytes === undefined && from.focusKey === undefined) return;
-  from.focusKey ??= nextFocus++;
-  try {
-    if (group.graph.focus(from.focusKey, bytes)) warm(group);
-  } catch (error) {
-    console.warn("avenger-chart: the graph did not take a focus", error);
-  }
-}
-
-/**
- * Runs `group`'s graph for its new focus, which changes no chart, so the run gives the elements
- * nothing. While a run is in progress, the run waits for it.
- */
-async function warm(group) {
-  if (group.running) {
-    group.warm = true;
-    return;
-  }
-  group.running = true;
-  try {
-    await group.graph.run();
-  } catch (error) {
-    console.warn("avenger-chart: the graph did not run", error);
-  } finally {
-    group.running = false;
-  }
-  if (group.again) rerun(group);
-  else if (!group.framed) drain(group);
-}
-
-/**
- * Gives the frames of events that wait in `group` to its graph, in their order and together, so
- * the graph's queries take their rows once, and tells whether one of them changed a table that
- * the queries read. The frames that arrive meanwhile follow, together too. The caller holds the
- * group's run.
- */
-async function takeFrames(group) {
-  let changed = false;
-  while (group.frames.length) {
-    try {
-      changed = (await group.graph.push(group.frames.splice(0))) || changed;
-    } catch (error) {
-      // The graph can hold the frames before the one that it refused, so it runs again.
-      changed = true;
-      console.warn("avenger-chart: the graph did not take frames of events", error);
-    }
-  }
-  return changed;
-}
-
-/**
- * Gives `group`'s graph the frames that wait and then the ticks that wait, unless a run or a
- * push is in progress, and runs the graph again when a frame changed a table that its queries
- * read or a tick changed a value. The run or the push in progress takes them when it ends, or,
- * in a group with one pass in each frame, they wait for the pass of the next frame. This is
- * that pass.
- */
-async function drain(group) {
-  if (group.running || (!group.frames.length && !group.tick)) return;
-  group.running = true;
-  let changed = false;
-  try {
-    changed = await takeFrames(group);
-    changed = (await takeTicks(group)) || changed;
-  } finally {
-    group.running = false;
-  }
-  if (changed || group.again) rerun(group);
-  else {
-    if (group.warm) {
-      group.warm = false;
-      warm(group);
-    }
-    // What arrived meanwhile, in a group without a pass in each frame, which has no later pass
-    // to wait for.
-    if (!group.framed && (group.frames.length || group.tick)) drain(group);
-  }
-}
-
-/**
- * Gives the frame `bytes` of the events of an element's view to the graph of `group`, after the
- * frames that wait: at once, or, in a group with one pass in each frame, in that pass.
- */
-function pushed(group, bytes) {
-  group.frames.push(bytes);
-  if (!group.framed) drain(group);
+  if (!group.url || (bytes === undefined && from.focusKey === undefined)) return;
+  const view = from.focusKey ?? nextFocus++;
+  from.focusKey = bytes === undefined ? undefined : view;
+  queue(group, bytes, { view });
 }
 
 /**
@@ -461,58 +555,6 @@ function applyGroup(view, group) {
   for (const [name, bytes] of group.variables) {
     view.setState(bytes, { selections: false, variables: [name], modes: false, views: false });
   }
-}
-
-/**
- * Runs `group`'s graph, once more for each change that arrives meanwhile, for the frames of
- * events that arrive meanwhile and change a table that it reads, and for the ticks that arrive
- * meanwhile and change a value, and gives each element whose chart changed its new chart. In a
- * group with one pass in each frame, the frames and the ticks that arrive meanwhile wait for
- * the next pass. An element keeps the values of its widgets across the new chart, so a chart
- * that holds a widget beside the marks that read its variable keeps the widget's gesture.
- */
-async function rerun(group) {
-  if (group.running) {
-    group.again = true;
-    return;
-  }
-  group.running = true;
-  try {
-    do {
-      group.again = false;
-      const charts = await group.graph.run();
-      for (const element of group.elements) {
-        const index = Number(element.getAttribute("output") ?? 0);
-        const bytes = charts[index];
-        if (bytes && !same(bytes, group.charts[index])) element.setChart(bytes);
-      }
-      group.charts = charts;
-      if (!group.framed) {
-        if (await takeFrames(group)) group.again = true;
-        if (await takeTicks(group)) group.again = true;
-      }
-    } while (group.again);
-  } catch (error) {
-    console.warn("avenger-chart: the graph did not run", error);
-  } finally {
-    group.running = false;
-  }
-  // A focus that arrived during the runs, which ran with it, has its cells unless the last run
-  // started before it.
-  if (group.warm) {
-    group.warm = false;
-    warm(group);
-  }
-  // What arrived during a run that failed, in a group without a pass in each frame: the tick
-  // of the graph's one timer, which sets the next one, must not wait for an event.
-  if (!group.framed && (group.frames.length || group.tick)) drain(group);
-}
-
-/** Whether the byte arrays `a` and `b` hold the same bytes. */
-function same(a, b) {
-  if (!a || !b || a.length !== b.length) return false;
-  for (let at = 0; at < a.length; at++) if (a[at] !== b[at]) return false;
-  return true;
 }
 
 /**
@@ -550,6 +592,8 @@ class AvengerChart extends HTMLElement {
     this.view = undefined;
     this.canvas = undefined;
     this.creating = undefined;
+    this.mount = 0;
+    this.override = 0;
     /** Whether the element is near the screen, as the observers last said. */
     this.near = false;
     /** Whether the element wants a view: near the screen, and on the present slide of a deck. */
@@ -655,9 +699,10 @@ class AvengerChart extends HTMLElement {
 
   disconnectedCallback() {
     connected.delete(this);
-    if (this.group) focused(this.group, this, undefined);
     this.group?.elements.delete(this);
-    if (this.group && !this.group.elements.size) unschedule(this.group);
+    if (this.group?.url && !this.group.elements.size) unschedule(this.group);
+    // Clearing focus can dispatch immediately. Stop the last view's ticks first.
+    if (this.group) focused(this.group, this, undefined);
     this.group = undefined;
     near.unobserve(this);
     far.unobserve(this);
@@ -694,15 +739,20 @@ class AvengerChart extends HTMLElement {
   approach() {
     this.wanted = true;
     if (this.view || this.creating) return;
-    this.creating = this.create().finally(() => {
+    const mount = this.mount;
+    this.waitingForChart = false;
+    this.replacement = undefined;
+    this.creating = this.create(mount).finally(() => {
       this.creating = undefined;
+      this.replacement = undefined;
+      if (mount !== this.mount && this.wanted) this.approach();
     });
   }
 
   /** The bytes of the element's chart: its own, or the chart of its output of its graph. */
   async chartBytes() {
     const script = this.querySelector(`script[type="${CHART_TYPE}"]`);
-    if (script) {
+    if (script && (script !== this.hostScript || !library.ChartGraph || !this.hasAttribute("graph"))) {
       // An element with its own bytes shares its selections with the elements of its `group`.
       if (!this.hasAttribute("graph") && this.hasAttribute("group")) {
         this.group ??= join(`group ${this.getAttribute("group")}`, this);
@@ -718,11 +768,28 @@ class AvengerChart extends HTMLElement {
       return undefined;
     }
     this.group ??= graphOf(this);
-    await this.group.loaded;
-    return this.group.charts[Number(this.getAttribute("output") ?? 0)] ?? undefined;
+    const group = this.group;
+    // Keep an explicit chart across remounts until a later input changes
+    // this slot. The inline script itself belongs to the host.
+    if (script && !(group.updated[this.output()] > this.override)) {
+      group.loaded.catch(() => {}); // graph errors already reach the element
+      return decodeBase64(script.textContent);
+    }
+    if (!group.open) {
+      try {
+        await Promise.race([group.loaded, new Promise(resolve => { this.cancelLoad = resolve; })]);
+      } finally {
+        this.cancelLoad = undefined;
+      }
+    }
+    return group.charts[this.output()] ?? undefined;
   }
 
-  async create() {
+  output() {
+    return Number(this.getAttribute("output") ?? 0);
+  }
+
+  async create(mount = this.mount) {
     let bytes;
     try {
       bytes = await this.chartBytes();
@@ -730,7 +797,13 @@ class AvengerChart extends HTMLElement {
       console.warn("avenger-chart: the chart did not load", error);
       return;
     }
-    if (!bytes) return;
+    if (mount !== this.mount || !this.wanted || !this.isConnected) return;
+    if (!bytes) {
+      this.waitingForChart = true;
+      return;
+    }
+    const group = this.group;
+    const current = () => mount === this.mount && this.group === group && this.isConnected;
     const schemes = config.colorSchemes;
     const transparent = schemes.length > 1;
     const canvas = document.createElement("canvas");
@@ -767,21 +840,26 @@ class AvengerChart extends HTMLElement {
         // chart that needs more width than the element has takes that width, and the element
         // scrolls.
         onLayout: ({ height, minWidth }) => {
+          if (!current()) return;
           canvas.style.width = minWidth === undefined ? "100%" : `max(100%, ${Math.ceil(minWidth)}px)`;
           if (fills || height === undefined) return;
           this.laidOut = height;
           canvas.style.height = `${height}px`;
         },
         onChange: (change) => {
+          if (!current()) return;
           if (this.group) changed(this.group, this, change);
           this.dispatchEvent(new CustomEvent("avenger-change", { detail: change, bubbles: true }));
         },
         onFocus: (focus) => {
+          if (!current()) return;
           if (this.group) focused(this.group, this, focus.bytes);
           this.dispatchEvent(new CustomEvent("avenger-focus", { detail: focus, bubbles: true }));
         },
-        // The view captures its events only for a graph that reads them.
-        onEvents: this.group?.graph?.readsEvents ? (frame) => pushed(this.group, frame) : undefined,
+        // A host chart can draw before open tells us whether to keep events.
+        onEvents: group?.url && group.readsEvents !== false ? (frame) => {
+          if (current() && group.readsEvents !== false) queue(group, frame);
+        } : undefined,
       });
     } catch (error) {
       canvas.remove();
@@ -790,7 +868,7 @@ class AvengerChart extends HTMLElement {
       return;
     }
     // The element left the screen, or the page, while its view was created.
-    if (!this.wanted || !this.isConnected) {
+    if (!this.wanted || !current()) {
       view.free();
       canvas.remove();
       this.reserve();
@@ -801,9 +879,11 @@ class AvengerChart extends HTMLElement {
     // The state of the last view, and the calls since, apply before the first frame shows. A first
     // view starts from the selections and the variables of its group, which changed before the
     // element joined it.
+    if (this.replacement && this.replacement !== bytes) applyChart(this, this.replacement);
+    if (!current()) return;
     try {
       if (this.saved) view.setState(this.saved);
-      else if (this.group) applyGroup(view, this.group);
+      if (group) applyGroup(view, group);
       for (const call of this.pending) apply(view, call);
     } catch (error) {
       console.warn("avenger-chart: the saved state did not apply", error);
@@ -823,6 +903,8 @@ class AvengerChart extends HTMLElement {
   }
 
   leave() {
+    this.mount++;
+    this.cancelLoad?.();
     this.wanted = false;
     if (!this.view) return;
     // A view that has not drawn may not have applied the saved state and the calls yet, so they
@@ -865,6 +947,12 @@ class AvengerChart extends HTMLElement {
   setChart(bytes, options) {
     // The view checks the bytes and the options first, so an error leaves the element as it was.
     this.view?.setChart(bytes, options);
+    this.override = inputOrder;
+    if (!this.view && this.creating) {
+      this.mount++;
+      // An explicit chart can draw even if the worker never finishes opening.
+      this.cancelLoad?.();
+    }
     let script = this.querySelector(`script[type="${CHART_TYPE}"]`);
     if (!script) {
       script = document.createElement("script");
@@ -872,6 +960,8 @@ class AvengerChart extends HTMLElement {
       this.append(script);
     }
     script.textContent = encodeBase64(bytes);
+    this.hostScript = script;
+    if (this.wanted && !this.view) this.approach();
     if (options?.selections === "reset") {
       this.saved = undefined;
       this.pending = this.pending.filter((call) => !call.state && call.clear === undefined);
