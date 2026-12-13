@@ -209,6 +209,8 @@
 (named_type
   (name_ref) @type.builtin)
 
+(replacement_path (path (name_ref) @property))
+
 (field_expr
   (name_ref) @property)
 
