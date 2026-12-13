@@ -1,6 +1,7 @@
 //! The math functions.
 
 use datafusion::{
+    common::ScalarValue,
     functions::expr_fn as f,
     logical_expr::{lit, Expr, Operator},
 };
@@ -14,23 +15,33 @@ const NUMBERS: &str = "INT64 | NUMERIC | BIGNUMERIC | FLOAT64";
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
-        Function::scalar("GENERATE_UUID","Returns a new lowercase random version 4 UUID for every row.")
-            .form("() -> STRING", |_| Ok(f::uuid())).safe(),
-        Function::scalar("FARM_FINGERPRINT","Returns the signed 64-bit FarmHash fingerprint of the bytes of a value.")
-            .param("value","Bytes, or a string encoded as UTF-8.")
+        Function::scalar("GENERATE_UUID", "Returns a new lowercase random version 4 UUID for every row.")
+            .form("() -> STRING", |_| Ok(f::uuid()))
+            .safe(),
+        Function::scalar("FARM_FINGERPRINT", "Returns the signed 64-bit FarmHash fingerprint of the bytes of a value.")
+            .param("value", "Bytes, or a string encoded as UTF-8.")
             .form("(value: STRING) -> INT64", |call| Ok(super::bytes::FINGERPRINT.call(vec![call.arg(0)])))
             .form("(value: BYTES) -> INT64", |call| Ok(super::bytes::FINGERPRINT.call(vec![call.arg(0)])))
-            .safe().example("FARM_FINGERPRINT('hello world')","6381520714923946011"),
-        Function::scalar("PI","Returns the ratio of the circumference of a circle to its diameter.")
-            .form("() -> FLOAT64", |_| Ok(lit_f64(std::f64::consts::PI))).safe(),
-        Function::scalar("PI_NUMERIC","Returns π rounded to nine decimal places.")
-            .form("() -> NUMERIC", |_| Ok(lit(datafusion::common::ScalarValue::Decimal128(Some(3_141_592_654),38,9)))).safe(),
-        Function::scalar("PI_BIGNUMERIC","Returns π rounded to 38 decimal places.")
-            .form("() -> BIGNUMERIC", |_| Ok(lit(datafusion::common::ScalarValue::Decimal256(Some("314159265358979323846264338327950288420".parse().unwrap()),76,38)))).safe(),
-        Function::scalar("ATAN2","Returns the angle in radians from the positive x axis to the point (x, y).")
-            .param("y","The vertical coordinate.").param("x","The horizontal coordinate.")
-            .form("(y: FLOAT64, x: FLOAT64) -> FLOAT64", |call| Ok(f::atan2(call.arg(0),call.arg(1)))).safe()
-            .example("ATAN2(0, 1)","0.0"),
+            .safe()
+            .example("FARM_FINGERPRINT('hello world')", "6381520714923946011"),
+        Function::scalar("PI", "Returns the ratio of the circumference of a circle to its diameter.")
+            .form("() -> FLOAT64", |_| Ok(lit_f64(std::f64::consts::PI)))
+            .safe(),
+        Function::scalar("PI_NUMERIC", "Returns π rounded to nine decimal places.")
+            .form("() -> NUMERIC", |_| Ok(lit(ScalarValue::Decimal128(Some(3_141_592_654), 38, 9))))
+            .safe(),
+        Function::scalar("PI_BIGNUMERIC", "Returns π rounded to 38 decimal places.")
+            .form("() -> BIGNUMERIC", |_| {
+                let digits = "314159265358979323846264338327950288420".parse().unwrap();
+                Ok(lit(ScalarValue::Decimal256(Some(digits), 76, 38)))
+            })
+            .safe(),
+        Function::scalar("ATAN2", "Returns the angle in radians from the positive x axis to the point (x, y).")
+            .param("y", "The vertical coordinate.")
+            .param("x", "The horizontal coordinate.")
+            .form("(y: FLOAT64, x: FLOAT64) -> FLOAT64", |call| Ok(f::atan2(call.arg(0), call.arg(1))))
+            .safe()
+            .example("ATAN2(0, 1)", "0.0"),
         trig("SIN", "Returns the sine of a number.", f::sin),
         trig("COS", "Returns the cosine of a number.", f::cos),
         trig("TAN", "Returns the tangent of a number.", f::tan),
