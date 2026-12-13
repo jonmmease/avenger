@@ -43,7 +43,9 @@ impl Cuts {
         }
         let mut cuts = Vec::new();
         for i in 0..=n {
-            let t = (low + i as f64 * step).min(high);
+            // Integer readers lose the sign of zero. Publish only +0 cuts.
+            // An actual -0 endpoint then fails the bitwise guard for every reader.
+            let t = (low + i as f64 * step).min(high) + 0.;
             if matches!(mode, AtLeast | Below | Range | EqualBin) {
                 cuts.push((t.to_bits(), false));
             }
@@ -51,7 +53,7 @@ impl Cuts {
                 cuts.push((t.to_bits(), true));
             }
             if mode == EqualBin {
-                cuts.push(((t + step).to_bits(), false));
+                cuts.push(((t + step + 0.).to_bits(), false));
             }
         }
         cuts.sort_by(|a, b| {
@@ -183,4 +185,31 @@ impl ScalarUDFImpl for Bucket {
         );
         Ok(ColumnarValue::Array(Arc::new(keys)))
     }
+}
+
+#[test]
+fn cuts_preserve_the_direct_readers_conversion() {
+    use Comparison::*;
+    let cuts = Cuts::new([-1., -0.], 2., AtMost).unwrap();
+    assert!(cuts.supports(&DataType::Int32));
+    assert_eq!(cuts.key(0.), 1);
+    let invalid = Condition::Range {
+        column: "x".into(),
+        channel: None,
+        ends: Arc::new(datafusion::arrow::array::Float64Array::from(vec![
+            None,
+            Some(-0.),
+        ])),
+        exclude_start: false,
+        exclude_end: false,
+        cells: None,
+    };
+    assert!(cuts.translate(&invalid).is_none());
+    let halves = Cuts::new([-1., 0.5], 0.5, Range).unwrap();
+    assert!(!halves.supports(&DataType::Int64));
+    assert!(halves.supports(&DataType::Float32));
+    let large = Cuts::new([2147483647., 2147483649.], 1., Above).unwrap();
+    assert!(!large.supports(&DataType::Float32));
+    assert!(!large.supports(&DataType::Int32));
+    assert!(large.supports(&DataType::Int64));
 }

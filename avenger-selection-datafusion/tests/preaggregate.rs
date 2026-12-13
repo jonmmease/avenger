@@ -732,6 +732,7 @@ async fn the_guard_rejects_states_that_the_rollup_cannot_serve() {
         Resolution::Union,
         vec![Clause::new("delay").condition(gridded("delay", delay_grid(), 10.0, 50.0))],
     );
+    assert!(bind_selections(plan, &[("s", &union)]).is_err());
     assert!(!serves(union));
 }
 

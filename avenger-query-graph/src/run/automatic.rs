@@ -57,7 +57,7 @@ impl QueryGraph {
             });
             if let Some(entry) = lock(&self.inner.trials)
                 .iter_mut()
-                .find(|t| t.focus == focus && t.keys == keys)
+                .find(|t| t.focus == focus && t.cuts.as_ref() == cuts && t.keys == keys)
             {
                 entry.stage = if success {
                     Stage::Built

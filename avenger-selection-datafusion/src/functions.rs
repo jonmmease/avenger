@@ -356,6 +356,9 @@ impl InKeys {
         for condition in clauses.iter().flat_map(|clause| &clause.conditions) {
             if let Condition::Range { column, .. } = condition {
                 if let Some(KeyKind::Bucket(cuts)) = self.kinds.get(column) {
+                    if key_type(column)? != DataType::Int64 {
+                        return plan_err!("comparison buckets require integer keys");
+                    }
                     let Some(bucket) = cuts.translate(condition) else {
                         return plan_err!("range is outside the comparison boundaries");
                     };
