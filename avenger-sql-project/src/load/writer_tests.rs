@@ -990,8 +990,7 @@ async fn panel_keys_are_stable_and_order_the_combined_rows_before_limit() {
     let volatile = sql.replace("MOD(bird, 3)", "RAND()");
     let err = outputs(&p, &volatile)
         .await
-        .err()
-        .expect("volatile panel key");
+        .expect_err("volatile panel key");
     assert!(err.to_string().contains("stable relation"), "{err}");
 }
 
