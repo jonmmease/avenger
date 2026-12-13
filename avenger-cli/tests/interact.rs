@@ -1354,3 +1354,34 @@ show query FROM ({source} |> LIMIT 12) |> ORDER BY n"
     assert_eq!(replies[2]["rows"][11]["n"], 12);
     assert_eq!(replies[3]["rows"][0]["n"], 11);
 }
+
+#[test]
+fn the_first_click_reaches_a_selection_operand_after_the_initial_draw() {
+    let dir = project();
+    let target = dir.path().join("clicks.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(&target,"DECLARE picked SELECTION;
+        SET picked = x <= (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));
+        FROM UNNEST([1,2,3]) AS x
+        |> AGGREGATE mark_symbol(x => x, y => x, opacity => IF(picked, value(1.0), value(0.2))) AS chart").unwrap();
+    fs::write(
+        &script,
+        "click 120 80\nshow selection picked\nshow query FROM UNNEST([1,2,3]) AS x |> WHERE picked",
+    )
+    .unwrap();
+    let output = interact()
+        .arg(target)
+        .arg("--script")
+        .arg(script)
+        .args(["--size", "320x200", "--json"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{text}");
+    let replies = json_lines(&text).collect::<Vec<_>>();
+    assert_eq!(
+        replies[0]["selections"]["picked"],
+        serde_json::json!(["x <= 1"])
+    );
+    assert_eq!(replies[1]["rows"], serde_json::json!([{"x":1}]));
+}

@@ -2846,6 +2846,24 @@ impl ChartGraph {
         Ok((inputs, done.history))
     }
 
+    /// A first-draw value skips execution, but its event front must still
+    /// receive its parameters. Otherwise the first push has no listener.
+    async fn bind_seed(
+        &self,
+        position: usize,
+        params: &HashMap<String, ScalarAndMetadata>,
+    ) -> Result<()> {
+        let of = Of::Value(position);
+        if self
+            .events
+            .as_ref()
+            .is_some_and(|e| e.plans.iter().any(|p| of.holds(p.owner)))
+        {
+            self.bind(of, &ParamValues::Map(params.clone())).await?;
+        }
+        Ok(())
+    }
+
     /// The value of the value at `position`, with the parameters `params` and the states
     /// `selections` of the selections: of its plan, or its first value when it has no plan.
     async fn computed(
@@ -2940,7 +2958,18 @@ impl ChartGraph {
                 .filter(|w| w.values_before == position && w.tables_before == index)
             {
                 let clause = match &handoff {
-                    Some(draw) => draw.outputs[outputs.len()].clone(),
+                    Some(draw) => {
+                        let output = &draw.outputs[outputs.len()];
+                        let end = if w.guarded && output.conditions.is_empty() {
+                            w.first_input + 1
+                        } else {
+                            w.end()
+                        };
+                        for slot in w.first_input..end {
+                            self.bind_seed(slot, &params).await?;
+                        }
+                        output.clone()
+                    }
                     None => self.evaluate_writer(w, &params, &selections).await?,
                 };
                 outputs.push(clause);
@@ -2980,7 +3009,10 @@ impl ChartGraph {
                     .as_ref()
                     .and_then(|draw| draw.values.get(&value.placeholder))
                 {
-                    Some(seed) => seed.clone(),
+                    Some(seed) => {
+                        self.bind_seed(position, &params).await?;
+                        seed.clone()
+                    }
                     None => self.computed(position, &params, &selections).await?,
                 };
                 params.insert(value.placeholder.clone(), computed.into());
@@ -3019,7 +3051,10 @@ impl ChartGraph {
                         .as_ref()
                         .and_then(|d| d.values.get(&self.values[position].placeholder));
                     next.push(match seeded {
-                        Some(v) => v.clone(),
+                        Some(v) => {
+                            self.bind_seed(position, &params).await?;
+                            v.clone()
+                        }
                         None => self.computed(position, &params, &selections).await?,
                     });
                 }
