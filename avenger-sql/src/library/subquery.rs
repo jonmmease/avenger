@@ -224,3 +224,94 @@ impl ScalarUDFImpl for Component {
         Ok(ColumnarValue::Array(Arc::new(array)))
     }
 }
+
+/// Read a correlated group after the join. A missing group is an empty
+/// relation, while a null element is a real row. The distinction matters
+/// for both NOT IN and scalar cardinality.
+pub(crate) fn read_rows(list: Expr, skip: Expr, fetch: Expr, probe: Option<Expr>) -> Expr {
+    let mut args = vec![list, skip, fetch];
+    args.extend(probe);
+    READ_ROWS.call(args)
+}
+
+pub(super) static READ_ROWS: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+    Arc::new(ScalarUDF::new_from_impl(ReadRows {
+        signature: Signature::variadic_any(Volatility::Immutable),
+    }))
+});
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct ReadRows {
+    signature: Signature,
+}
+
+impl ScalarUDFImpl for ReadRows {
+    fn name(&self) -> &str {
+        "$read_rows"
+    }
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+    fn return_type(&self, types: &[DataType]) -> Result<DataType> {
+        match types {
+            [DataType::List(f), _, _] => Ok(f.data_type().clone()),
+            [DataType::List(_), _, _, _] => Ok(DataType::Boolean),
+            _ => datafusion::common::plan_err!("expected an array of subquery rows"),
+        }
+    }
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        use datafusion::{
+            arrow::{
+                array::{Array, AsArray, BooleanArray, UInt32Array},
+                compute::take,
+                datatypes::Int64Type,
+            },
+            common::ScalarValue,
+        };
+        let arrays = ColumnarValue::values_to_arrays(&args.args)?;
+        let groups = arrays[0].as_list::<i32>();
+        let skip = arrays[1].as_primitive::<Int64Type>();
+        let fetch = arrays[2].as_primitive::<Int64Type>();
+        let bounds = |i: usize| {
+            let end = groups.value_offsets()[i + 1] as usize;
+            let start = if groups.is_null(i) {
+                end
+            } else {
+                groups.value_offsets()[i] as usize
+            };
+            let start = start.saturating_add(skip.value(i) as usize).min(end);
+            start..end.min(start.saturating_add(fetch.value(i) as usize))
+        };
+        if let Some(probes) = arrays.get(3) {
+            let mut out = BooleanArray::builder(groups.len());
+            for i in 0..groups.len() {
+                let probe = ScalarValue::try_from_array(probes, i)?;
+                let mut result = Some(false);
+                for j in bounds(i) {
+                    if probe.is_null() || groups.values().is_null(j) {
+                        result = None;
+                    } else if probe == ScalarValue::try_from_array(groups.values(), j)? {
+                        result = Some(true);
+                        break;
+                    }
+                }
+                out.append_option(result);
+            }
+            return super::columnar(Arc::new(out.finish()), &args.args);
+        }
+        let mut indices = UInt32Array::builder(groups.len());
+        for i in 0..groups.len() {
+            let rows = bounds(i);
+            match rows.len() {
+                0 => indices.append_null(),
+                1 => indices.append_value(rows.start as u32),
+                _ => {
+                    return datafusion::common::exec_err!(
+                        "Scalar subquery produced more than one row"
+                    )
+                }
+            }
+        }
+        super::columnar(take(groups.values(), &indices.finish(), None)?, &args.args)
+    }
+}
