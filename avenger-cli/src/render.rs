@@ -1578,6 +1578,71 @@ async fn table_scene(
     })
 }
 
+/// A PNG export uses this once. A recording keeps it for every sampled frame.
+pub(crate) enum Rasterizer {
+    Cpu(avenger_png::PngRenderer),
+    Wgpu(Box<PngCanvas>),
+}
+
+impl Rasterizer {
+    pub(crate) async fn new(
+        dimensions: CanvasDimensions,
+        options: &Options,
+        renderer: &Renderer,
+    ) -> Result<Self, String> {
+        let background = (!options.transparent).then(|| options.color_scheme.background_rgba());
+        let images: Arc<dyn ImageResolver> = Arc::new(renderer.images.clone());
+        if !options.wgpu {
+            return Ok(Self::Cpu(
+                avenger_png::PngRenderer::new()
+                    .with_options(avenger_png::PngRenderOptions {
+                        scale: dimensions.scale,
+                        background,
+                        allow_unready_images: true,
+                    })
+                    .with_images(images),
+            ));
+        }
+        // PngCanvas requests WGPU's default native limits. Reject invalid
+        // extents before texture creation can trigger a validation panic.
+        let limit = avenger_wgpu::wgpu::Limits::default().max_texture_dimension_2d;
+        let width = dimensions.to_physical_width();
+        let height = dimensions.to_physical_height();
+        if !(1..=limit).contains(&width) || !(1..=limit).contains(&height) {
+            return Err(format!(
+                "invalid WGPU PNG size {width}x{height}, each side must be 1 to {limit} pixels"
+            ));
+        }
+        let config = CanvasConfig {
+            images: Some(images),
+            ..Default::default()
+        };
+        let mut canvas = PngCanvas::new(dimensions, config).await.map_err(|e| {
+            format!("cannot initialize WGPU ({e}), omit `--wgpu` to render on the CPU")
+        })?;
+        canvas.set_background(background.unwrap_or([0.0; 4]));
+        Ok(Self::Wgpu(Box::new(canvas)))
+    }
+
+    pub(crate) async fn rgba(
+        &mut self,
+        scene: &SceneGraph,
+        engine: &LabelEngine,
+    ) -> Result<image::RgbaImage, String> {
+        match self {
+            Self::Cpu(cpu) => {
+                let frame = cpu.render_rgba(scene, engine).map_err(|e| e.to_string())?;
+                image::RgbaImage::from_raw(frame.width, frame.height, frame.data)
+                    .ok_or_else(|| "invalid CPU frame buffer".into())
+            }
+            Self::Wgpu(canvas) => {
+                canvas.set_scene(scene, engine).map_err(|e| e.to_string())?;
+                canvas.render().await.map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
 /// The bytes of `scene` drawn in `format`, on the background of the color scheme, or on a
 /// transparent one.
 pub(crate) async fn draw(
@@ -1587,50 +1652,26 @@ pub(crate) async fn draw(
     renderer: &Renderer,
 ) -> Result<Vec<u8>, String> {
     let background = (!options.transparent).then(|| options.color_scheme.background_rgba());
-    let images: Arc<dyn ImageResolver> = Arc::new(renderer.images.clone());
+    let images = || Arc::new(renderer.images.clone());
     match format {
-        Format::Png if options.wgpu => {
+        Format::Png => {
             let dimensions = CanvasDimensions {
                 size: [scene.width, scene.height],
                 scale: options.scale,
             };
-            // PngCanvas requests WGPU's default native limits. Reject invalid
-            // extents before texture creation can trigger a validation panic.
-            let limit = avenger_wgpu::wgpu::Limits::default().max_texture_dimension_2d;
-            let width = dimensions.to_physical_width();
-            let height = dimensions.to_physical_height();
-            if !(1..=limit).contains(&width) || !(1..=limit).contains(&height) {
-                return Err(format!(
-                    "invalid WGPU PNG size {width}x{height}, each side must be 1 to {limit} pixels"
-                ));
+            let mut raster = Rasterizer::new(dimensions, options, renderer).await?;
+            if let Rasterizer::Cpu(cpu) = &raster {
+                return cpu
+                    .render_scene_graph(scene, &renderer.engine)
+                    .map_err(|e| e.to_string());
             }
-            let config = CanvasConfig {
-                images: Some(images),
-                ..Default::default()
-            };
-            let mut canvas = PngCanvas::new(dimensions, config).await.map_err(|e| {
-                format!("cannot initialize WGPU ({e}), omit `--wgpu` to render on the CPU")
-            })?;
-            canvas.set_background(background.unwrap_or([0.0; 4]));
-            canvas
-                .set_scene(scene, &renderer.engine)
-                .map_err(|e| e.to_string())?;
-            let image = canvas.render().await.map_err(|e| e.to_string())?;
+            let image = raster.rgba(scene, &renderer.engine).await?;
             let mut bytes = std::io::Cursor::new(Vec::new());
             image
                 .write_to(&mut bytes, image::ImageFormat::Png)
                 .map_err(|e| e.to_string())?;
             Ok(bytes.into_inner())
         }
-        Format::Png => avenger_png::PngRenderer::new()
-            .with_options(avenger_png::PngRenderOptions {
-                scale: options.scale,
-                background,
-                allow_unready_images: true,
-            })
-            .with_images(images)
-            .render_scene_graph(scene, &renderer.engine)
-            .map_err(|e| e.to_string()),
         Format::Svg => {
             let svg = avenger_svg::SvgRenderer::new()
                 .with_options(avenger_svg::SvgRenderOptions {
@@ -1638,7 +1679,7 @@ pub(crate) async fn draw(
                     allow_unready_images: true,
                     ..Default::default()
                 })
-                .with_images(images)
+                .with_images(images())
                 .render_scene_graph(scene, &renderer.engine)
                 .map_err(|e| e.to_string())?;
             Ok(svg.into_bytes())
@@ -1648,7 +1689,7 @@ pub(crate) async fn draw(
                 background,
                 allow_unready_images: true,
             })
-            .with_images(images)
+            .with_images(images())
             .render_scene_graph(scene, &renderer.engine)
             .map_err(|e| e.to_string()),
     }

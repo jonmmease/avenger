@@ -1,6 +1,7 @@
 //! Sample the last completed tick at each presentation time. The input
 //! history advances even on ticks between samples, so a quick tap is visible.
 use super::{cursor::Cursor, encoder::Encoder, host::Host, input::Driver, Video};
+use crate::render::{Options, Rasterizer};
 use avenger_color::ColorOrGradient::Color;
 use avenger_common::{
     canvas::CanvasDimensions,
@@ -13,7 +14,6 @@ use avenger_scenegraph::{
     scene_graph::SceneGraph,
 };
 use avenger_style::ColorScheme;
-use avenger_wgpu::canvas::{Canvas, CanvasConfig, PngCanvas};
 use std::{
     collections::{hash_map::Entry, HashMap},
     sync::Arc,
@@ -163,7 +163,7 @@ impl Sample {
 }
 
 pub(super) struct Recorder {
-    canvas: PngCanvas,
+    raster: Rasterizer,
     encoder: Encoder,
     history: History,
     cursors: HashMap<CursorIcon, Cursor>,
@@ -179,7 +179,7 @@ fn samples(tick: u64, fps: u32, rate: u32) -> u64 {
 }
 
 impl Recorder {
-    pub async fn open(host: &Host, video: &Video, scheme: ColorScheme) -> Result<Self, String> {
+    pub async fn open(host: &Host, video: &Video, options: &Options) -> Result<Self, String> {
         let rate = video.video_fps;
         let scale = video.video_scale;
         let dimensions = CanvasDimensions {
@@ -193,21 +193,14 @@ impl Recorder {
         if w == 0 || h == 0 || w > 16384 || h > 16384 {
             return Err(format!("invalid recording size {w}x{h}"));
         }
-        let config = CanvasConfig {
-            images: Some(Arc::new(host.renderer.images.clone())),
-            ..Default::default()
-        };
-        let mut canvas = PngCanvas::new(dimensions, config)
-            .await
-            .map_err(|e| format!("recording requires a GPU: {e}"))?;
-        canvas.set_background(scheme.background_rgba());
+        let raster = Rasterizer::new(dimensions, options, &host.renderer).await?;
         let encoder = Encoder::open(video, w, h)?;
         Ok(Self {
-            canvas,
+            raster,
             encoder,
             history: History::default(),
             cursors: HashMap::new(),
-            scheme,
+            scheme: options.color_scheme,
             last: None,
             scale,
             rate,
@@ -235,10 +228,7 @@ impl Recorder {
             {
                 let mut scene = host.scene()?;
                 cues.decorate(&mut scene);
-                self.canvas
-                    .set_scene(&scene, &host.renderer.engine)
-                    .map_err(|e| e.to_string())?;
-                let mut image = self.canvas.render().await.map_err(|e| e.to_string())?;
+                let mut image = self.raster.rgba(&scene, &host.renderer.engine).await?;
                 if let Some(([x, y], icon)) = pointer {
                     let cursor = match self.cursors.entry(icon) {
                         Entry::Occupied(entry) => entry.into_mut(),

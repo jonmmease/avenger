@@ -35,6 +35,9 @@ pub(crate) struct Options {
     /// Print the Android cursor artwork license and exit.
     #[arg(long, exclusive = true)]
     cursor_license: bool,
+    /// Use WGPU for PNG snapshots and video frames. The default is CPU rendering.
+    #[arg(long)]
+    wgpu: bool,
     /// Logical input size, WxH.
     #[arg(long)]
     size: Option<String>,
@@ -127,6 +130,7 @@ pub(crate) fn run(options: Options, json: bool) -> ExitCode {
         let render = render::Options {
             size,
             scale: 1.,
+            wgpu: options.wgpu,
             color_scheme: if options.color_scheme == "dark" {
                 avenger_style::ColorScheme::Dark
             } else {
@@ -238,9 +242,8 @@ async fn play_script(
         return Ok(1);
     }
     if recording {
-        player.recorder = Some(
-            video::Recorder::open(&player.host, &options.video, player.render.color_scheme).await?,
-        );
+        player.recorder =
+            Some(video::Recorder::open(&player.host, &options.video, &player.render).await?);
     }
     if let Err(e) = player.frame(None, &[], 0, 1, &[]).await {
         if player.record_failed {

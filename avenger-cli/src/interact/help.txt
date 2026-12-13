@@ -134,9 +134,11 @@ Inspect the current session
     shot chart.png
     shot "frame #1; mid-drag.svg"
 
-GPU requirements
-  Script playback, state inspection and SVG or PDF snapshots need no GPU.
-  PNG snapshots and video recording require a GPU.
+Rendering
+  PNG snapshots and video frames use the CPU by default. No GPU or
+  display is required. Add --wgpu to use a WGPU adapter for both.
+  SVG and PDF snapshots are unaffected. Video still needs an encoder
+  (see Recording below).
 
 Query pages
   show rows and show query preview up to 10 rows. End with |> LIMIT N
@@ -188,10 +190,12 @@ Recording
 
   --video-fps and --video-scale require --record.
   Scale must be positive and at most 16. Each video dimension must be
-  between 1 and 16384 pixels after scaling.
+  between 1 and 16384 pixels after scaling. The CPU renderer supports
+  up to 67,108,864 pixels per frame. WGPU supports up to 8192 per side.
   A PNG has one pixel per logical pixel. Use --video-scale 2 for double
   resolution with the same coordinates. Only video includes the cursor,
   click rings and key labels. Use wait 700ms at the end to let cues fade.
-  Plain MP4 and MOV use AVFoundation on macOS.
+  Plain MP4 and MOV use AVFoundation on macOS. If its encoder is
+  unavailable, use --ffmpeg PATH to select a software encoder.
   Other platforms and formats use ffmpeg. Passing --ffmpeg or output
   arguments after -- also selects ffmpeg.

@@ -167,7 +167,7 @@ Each line sends input, asks for a report, or controls playback. Blank lines and 
 
 Use `shot chart.png` for a simple path. For spaces, `#` or semicolons, use a JSON string as in `shot "frame #1; mid-drag.svg"`. Quoted paths use the same escapes as `type`.
 
-You can play scripts, inspect state and save SVG or PDF snapshots without a GPU. **PNG snapshots and video recording require a GPU.**
+PNG snapshots and video frames use the CPU by default, so you can run the whole session without a display or GPU. Add `--wgpu` to use a WGPU adapter for both. SVG and PDF snapshots are unaffected. Recording still requires a video encoder.
 
 A timed move requires a known pointer position, even for `over 1f`. Use `move X Y` to set the starting point at startup or after `leave`. A `click`, `dblclick` or `scroll` also sets the position.
 
@@ -205,7 +205,7 @@ A recording replaces its destination only when playback finishes and encoding su
 
 Recordings use [Android Open Source Project cursors](src/interact/cursors/NOTICE) on every platform. The cursor follows the chart tool and scales with the video. Use `--color-scheme light` (the default) for a black cursor with a white outline, or `--color-scheme dark` for a white cursor with a black outline. To read the artwork credits and Apache 2.0 license, run `avenger interact --cursor-license`.
 
-Both `--video-fps` and `--video-scale` require `--record`. Use `--video-fps` to change the default 30 samples per second. `--video-scale 2` doubles both video dimensions while preserving the chart's input coordinates. The scale must be positive and at most 16, with each scaled dimension between 1 and 16384 pixels. Only the recording shows the cursor, expanding click rings and key labels. End with `wait 700ms` to let them fade. On macOS, MP4 and MOV use native H.264 encoding. Other formats and platforms require ffmpeg. Use `--ffmpeg PATH` to choose an executable, or supply custom output arguments after `--`, for example `--record out.webm -- -c:v libvpx-vp9 -crf 40 -b:v 0`. Both options force ffmpeg. Recording reads the offscreen chart directly and needs no desktop capture permission.
+Both `--video-fps` and `--video-scale` require `--record`. Use `--video-fps` to change the default 30 samples per second. `--video-scale 2` doubles both video dimensions while preserving the chart's input coordinates. The scale must be positive and at most 16, with each scaled dimension between 1 and 16384 pixels. CPU frames support up to 67,108,864 pixels total. WGPU frames support up to 8192 pixels per side. Only the recording shows the cursor, expanding click rings and key labels. End with `wait 700ms` to let them fade. On macOS, MP4 and MOV use native H.264 encoding. Other formats and platforms require ffmpeg. Use `--ffmpeg PATH` to choose an executable, or supply custom output arguments after `--`, for example `--record out.webm -- -c:v libvpx-vp9 -crf 40 -b:v 0`. Both options force ffmpeg. Recording reads the offscreen chart directly and needs no desktop capture permission.
 
 ## Output
 

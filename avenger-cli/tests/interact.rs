@@ -592,8 +592,8 @@ fn short_help_points_to_the_full_interaction_reference() {
         "scroll 300 200 2",
         "scroll 300 200 -3 over 1s",
         "two notches per event",
-        "SVG or PDF snapshots need no GPU",
-        "PNG snapshots and video recording require a GPU",
+        "PNG snapshots and video frames use the CPU by default",
+        "--wgpu to use a WGPU adapter",
         "--video-fps and --video-scale require --record",
         "show query FROM avenger.events |> ORDER BY seq |> LIMIT 25 OFFSET 25",
         "truncated",
@@ -679,6 +679,106 @@ fn playback_still_requires_a_target_and_script() {
     }
 }
 
+// Exceed WGPU's default texture width without needing a GPU on the test host.
+#[test]
+fn png_shots_use_the_cpu_unless_wgpu_is_requested() {
+    let dir = project();
+    let root = dir.path();
+    fs::write(root.join("demo.av.sql"), SIMPLE).unwrap();
+    fs::write(root.join("steps.txt"), "shot wide.png").unwrap();
+    let mut cmd = interact();
+    cmd.current_dir(root)
+        .args(["demo.av.sql", "--script", "steps.txt", "--size", "9000x128"]);
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        image::image_dimensions(root.join("wide.png")).unwrap(),
+        (9000, 128)
+    );
+
+    let out = cmd.arg("--wgpu").output().unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(error.contains("invalid WGPU PNG size"), "{error}");
+
+    // Vector snapshots still work in the same kind of session.
+    fs::write(root.join("steps.txt"), "shot wide.svg\nshot wide.pdf").unwrap();
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cpu_recording_scales_frames_and_keeps_the_cursor_out_of_snapshots() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = project();
+    let root = dir.path();
+    fs::create_dir(root.join("images")).unwrap();
+    let red = [255u8, 0, 0, 255];
+    image::RgbaImage::from_pixel(8, 8, image::Rgba(red))
+        .save(root.join("images/logo.png"))
+        .unwrap();
+    fs::write(root.join("demo.av.sql"),
+        "FROM UNNEST([STRUCT(1 AS x, 1 AS y)])
+         |> AGGREGATE mark_image(x => x, y => y, image => 'logo.png', width => 24, height => 24) AS chart"
+    ).unwrap();
+    fs::write(
+        root.join("steps.txt"),
+        "shot before.png\nmove 10 10\nshot after.png\nwait 1f",
+    )
+    .unwrap();
+    // Save ffmpeg's raw input so the test can compare frames without a codec.
+    let writer = root.join("writer");
+    fs::write(&writer, "#!/bin/sh\nfor path do :; done\ncat > \"$path\"\n").unwrap();
+    fs::set_permissions(&writer, fs::Permissions::from_mode(0o700)).unwrap();
+    let record = |size: &str, path: &str, extra: &[&str]| {
+        interact()
+            .current_dir(root)
+            .args(["demo.av.sql", "--script", "steps.txt", "--fps", "30"])
+            .args(["--size", size, "--record", path, "--video-scale", "2"])
+            .arg("--ffmpeg")
+            .arg(&writer)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let out = record("180x120", "frames.rgba", &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let before = root.join("before.png");
+    let shot = image::open(&before).unwrap().to_rgba8();
+    assert_eq!(shot.dimensions(), (180, 120));
+    assert!(shot.pixels().any(|px| px.0 == red));
+    assert!(fs::read(before).unwrap() == fs::read(root.join("after.png")).unwrap());
+
+    let pixels = fs::read(root.join("frames.rgba")).unwrap();
+    let frame_size = 360 * 240 * 4;
+    assert_eq!(pixels.len(), 3 * frame_size);
+    let frames: Vec<_> = pixels.chunks_exact(frame_size).collect();
+    assert!(frames[0].chunks_exact(4).any(|px| px == red));
+    assert!(frames[0] != frames[1]);
+    assert!(frames[1] == frames[2]);
+
+    // Scaling takes the video beyond WGPU's texture limit.
+    let out = record("4500x120", "wide.rgba", &["--wgpu"]);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(error.contains("invalid WGPU PNG size 9000x240"), "{error}");
+    assert!(!root.join("wide.rgba").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn only_completed_playback_publishes_a_recording() {
@@ -743,10 +843,6 @@ FROM UNNEST([1, 2]) AS n |> AGGREGATE mark_symbol(x => n, y => c) AS chart",
             .output()
             .unwrap();
         let stdout = String::from_utf8(out.stdout).unwrap();
-        if stdout.contains("recording requires a GPU") {
-            eprintln!("Skipping video checks without a wgpu adapter: {stdout}");
-            return;
-        }
         assert_eq!(out.status.code(), Some(status), "{steps}: {stdout}");
         let replies: Vec<Value> = json_lines(&stdout).collect();
         assert_eq!(replies.last().unwrap()["status"], status);
