@@ -257,7 +257,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
         ),
         (
             "CREATE COMPONENT tabled() BEGIN CREATE TABLE t OPTIONS (every = INTERVAL 1 SECOND) AS (FROM UNNEST([1]) AS x); FROM t |> AGGREGATE mark_bar(x => x, y => x) AS chart; END".to_string(),
-            "avenger-sql takes no temporary table with a schedule in the body of a component yet",
+            "A private table with a schedule needs a column list for its previous rows",
             "CREATE TABLE t OPTIONS (every = INTERVAL 1 SECOND) AS (FROM UNNEST([1]) AS x)",
         ),
         (
@@ -2632,4 +2632,32 @@ async fn excluding_a_component_stops_at_the_dot_and_excluding_all_differs_from_e
     assert!(pass::errors(&sql.replace("'MASS'", "'set_sel'"))
         .iter()
         .any(|(msg, _)| msg.contains("does not name")));
+}
+
+#[tokio::test]
+async fn repeated_components_bind_their_own_previous_tables() {
+    let sql = "CREATE COMPONENT counter(step INT64 NOT AGGREGATE)
+        BEGIN
+          CREATE TABLE counts (n INT64) OPTIONS (every = 'frame') AS (
+             FROM avenger.previous.counts |> AGGREGATE IFNULL(MAX(n),0) + step AS n
+          );
+          FROM counts |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart;
+        END;
+        FROM one_row |> SELECT hconcat(counter(2, id => 'fast'), counter(1, id => 'slow')) AS chart";
+    let analysis = pass::analysis(sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let names: Vec<_> = analysis
+        .statements
+        .iter()
+        .filter_map(|s| match &s.plan {
+            StatementPlan::Table { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["fast.counts", "slow.counts"]);
+    chart(sql).await;
 }

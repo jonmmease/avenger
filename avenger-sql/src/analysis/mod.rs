@@ -400,11 +400,14 @@ pub(crate) struct ScheduledTable {
 /// The temporary tables with a schedule of `stmts`, from their column lists, before the pass:
 /// a statement above a table reads the rows of its tick before, and each round of the pass
 /// reads the same columns. The first table of a name is the table of the name.
-fn scheduled_tables(stmts: &[ast::Stmt]) -> Vec<ScheduledTable> {
+fn scheduled_tables(
+    entries: &[component::Entry],
+    instances: &[component::Instance],
+) -> Vec<ScheduledTable> {
     use avenger_sql_syntax::ast::CreateStmt;
     let mut tables: Vec<ScheduledTable> = Vec::new();
-    for (statement, stmt) in stmts.iter().enumerate() {
-        let ast::Stmt::CreateTableStmt(create) = stmt else {
+    for (statement, entry) in entries.iter().enumerate() {
+        let Some(ast::Stmt::CreateTableStmt(create)) = entry.statement() else {
             continue;
         };
         if !(create.options()).is_some_and(|options| script::names_every(options.syntax())) {
@@ -416,7 +419,11 @@ fn scheduled_tables(stmts: &[ast::Stmt]) -> Vec<ScheduledTable> {
         let Some(names) = path.names() else {
             continue;
         };
-        let name = names.join(".");
+        let local = names.join(".");
+        let name = match entry.instance() {
+            Some(i) => component::own_name(&instances[i].id, &local),
+            None => local,
+        };
         if tables
             .iter()
             .any(|table| table.name.eq_ignore_ascii_case(&name))
@@ -2105,7 +2112,6 @@ impl<'a> Round<'a> {
             return round;
         };
         let pass = &mut round.pass;
-        pass.scheduled = scheduled_tables(stmts);
         round.data = DataScript::new(stmts);
         round.data.local = true;
         // The statements of the loop: the script's, and the heads and the bodies of the
@@ -2119,14 +2125,7 @@ impl<'a> Round<'a> {
             Some(module) => component::module_callables(module, &modules, library),
         };
         let (instances, entries) = component::instances(stmts, &callables, &scope);
-        // A table with a schedule is at the entry of its statement.
-        let script_entries: Vec<usize> = (entries.iter().enumerate())
-            .filter(|(_, entry)| matches!(entry, component::Entry::Script(_)))
-            .map(|(index, _)| index)
-            .collect();
-        for table in &mut pass.scheduled {
-            table.statement = script_entries[table.statement];
-        }
+        pass.scheduled = scheduled_tables(&entries, &instances);
         pass.written_ids = component::written_ids(stmts, &instances, &entries, library);
         pass.bindings = vec![None; instances.len()];
         pass.selection_set_ids = selection_set::Ids::reserve(stmts, &instances);

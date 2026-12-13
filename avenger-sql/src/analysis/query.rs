@@ -563,7 +563,7 @@ impl Pass<'_> {
         if names.len() < 3 || !same_path(&names[..2], &super::PREVIOUS.map(String::from)) {
             return None;
         }
-        let wanted = names[2..].join(".");
+        let wanted = self.scheduled_name(&names[2..].join("."));
         let found = (self.scheduled.iter())
             .find(|table| table.name.eq_ignore_ascii_case(&wanted))
             .cloned();
@@ -637,7 +637,7 @@ impl Pass<'_> {
         }
         // A table with a schedule that no temporary table of the statements above names: the
         // read stands in the query of the table, or above its statement.
-        let wanted = names.join(".");
+        let wanted = self.scheduled_name(&names.join("."));
         let scheduled = (self.scheduled.iter())
             .find(|table| table.name.eq_ignore_ascii_case(&wanted))
             .cloned();

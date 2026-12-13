@@ -685,7 +685,7 @@ pub(super) struct RowField {
 }
 
 /// The name of the instance's own variable or table for the name `local` of its body.
-fn own_name(id: &str, local: &str) -> String {
+pub(super) fn own_name(id: &str, local: &str) -> String {
     format!("{id}.{local}")
 }
 
@@ -1131,14 +1131,18 @@ impl super::Pass<'_> {
             .help("the other statements of a body run once for each instance, above the statement of the call, where no rows of the call exist");
             return;
         }
-        // A table of a body belongs to its instance, with a name of its own. A table with a
-        // schedule and a function of a body would too.
         let defined = (statements.iter()).find_map(|stmt| match stmt {
             ast::Stmt::CreateTableStmt(create)
-                if (create.options())
-                    .is_some_and(|options| super::script::names_every(options.syntax())) =>
+                if create.column_list().is_none()
+                    && create
+                        .options()
+                        .is_some_and(|o| super::script::names_every(o.syntax())) =>
             {
-                Some((create.syntax().text_range(), "table with a schedule"))
+                self.error(
+                    create.syntax().text_range(),
+                    "A private table with a schedule needs a column list for its previous rows",
+                );
+                None
             }
             ast::Stmt::CreateFunctionStmt(create) => {
                 Some((create.syntax().text_range(), "function"))
@@ -2226,6 +2230,20 @@ impl super::Pass<'_> {
 
     /// The name of the temporary table that the name `name` reads: the instance's own table of
     /// the name, in a body, or `None` for a private table of another instance.
+    pub(super) fn scheduled_name(&self, local: &str) -> String {
+        if let Some(i) = self.instance {
+            let own = own_name(&self.instances[i].id, local);
+            if self
+                .scheduled
+                .iter()
+                .any(|t| t.name.eq_ignore_ascii_case(&own))
+            {
+                return own;
+            }
+        }
+        local.to_owned()
+    }
+
     pub(super) fn read_table(&self, name: &str) -> Option<String> {
         if let Some(own) = self
             .instance
