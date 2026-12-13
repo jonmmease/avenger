@@ -47,8 +47,12 @@ such as an avenger-image `ImageCache`.
   draw stay.
 - **Status**: `image_status` reports the images that are pending and the ones that failed, as of
   the last frame. `frame_stats` reports whether the last frame installed its scene, whether it
-  built its buffers and atlases again, which it does only after an install or a resize, the
+  prepared its mark buffers again, which it does only after an install or a resize, the
   bytes of image textures that it uploaded, and the bytes that their arrays hold.
+- **Text textures**. Each layer reuses its uploaded text atlas when the same label rasters
+  occupy the same places on a single page. Labels can move or rotate without an upload.
+  A change to the pixels or their packing rebuilds the page. An atlas that spans several
+  pages uploads again on each install. The image texture byte counts exclude text.
 - **Image textures**: image marks and mesh images draw from texture arrays that stay on the GPU from
   scene to scene, one set for each image size, with a layer for each image. An image keeps its
   layer, found by the identity of its pixels' `Arc`, while it's alive and no scene needs the layer,

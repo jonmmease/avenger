@@ -125,9 +125,8 @@ pub trait Canvas {
 
     fn get_multi_renderer(&mut self) -> &mut MultiMarkRenderer;
 
-    /// The text atlas shared by every multi-renderer on this canvas. Glyphs are
-    /// registered into it during the set_scene mark walk, and it is built + uploaded
-    /// once per frame at render time.
+    /// Register labels here during scene installation. At draw time the renderer
+    /// can reuse an uploaded single page with the same rasters in the same places.
     fn text_atlas_builder(&mut self) -> &mut TextAtlasBuilder;
 
     fn get_instanced_renderer(&mut self, fingerprint: u64) -> Option<Arc<InstancedMarkRenderer>>;
@@ -781,7 +780,96 @@ impl Canvas for PngCanvas {
 
 #[cfg(test)]
 mod tests {
-    use super::unpremultiply;
+    use super::*;
+
+    // Concurrent first lookups in the shared bundled engine can rasterize the same
+    // label twice. Give each test its own memo when checking allocation identity.
+    fn text_engine() -> LabelEngine {
+        LabelEngine::new(avenger_typst_label::EngineOptions {
+            fonts: avenger_typst_label::bundled_font_options(),
+        })
+    }
+
+    fn score(text: &str, x: f32) -> SceneGraph {
+        SceneGraph {
+            width: 120.0,
+            height: 50.0,
+            origin: [0.0, 0.0],
+            marks: vec![SceneTextMark {
+                text: text.to_string().into(),
+                x: x.into(),
+                y: 32.0.into(),
+                font_size: 20.0.into(),
+                ..Default::default()
+            }
+            .into()],
+        }
+    }
+
+    fn text_canvas() -> PngCanvas {
+        pollster::block_on(PngCanvas::new(
+            CanvasDimensions {
+                size: [120.0, 50.0],
+                scale: 1.0,
+            },
+            Default::default(),
+        ))
+        .unwrap()
+    }
+
+    fn bindings(canvas: &mut PngCanvas, index: usize) -> Arc<Vec<wgpu::BindGroup>> {
+        canvas.layers.cores[index].text_bind_groups(&canvas.device, &canvas.queue)
+    }
+
+    #[test]
+    fn text_atlas_reuses_the_last_upload_with_new_vertices() {
+        let mut canvas = text_canvas();
+        let engine = text_engine();
+        canvas.set_scene(&score("0", 10.0), &engine).unwrap();
+        let original = pollster::block_on(canvas.render()).unwrap();
+        let zero = bindings(&mut canvas, 0);
+        // An intervening install never drawn must not replace the upload.
+        let moved = score("0", 60.0);
+        let changed = score("1", 60.0);
+        canvas.set_scene(&changed, &engine).unwrap();
+        canvas.set_scene(&moved, &engine).unwrap();
+        let moved_pixels = pollster::block_on(canvas.render()).unwrap();
+        assert!(Arc::ptr_eq(&zero, &bindings(&mut canvas, 0)));
+        assert_ne!(original, moved_pixels);
+
+        canvas.set_scene(&changed, &engine).unwrap();
+        let one_pixels = pollster::block_on(canvas.render()).unwrap();
+        let one = bindings(&mut canvas, 0);
+        assert!(!Arc::ptr_eq(&zero, &one));
+        assert_ne!(moved_pixels, one_pixels);
+
+        // An independent engine may have different fonts even with equal label keys.
+        canvas.set_scene(&changed, &text_engine()).unwrap();
+        pollster::block_on(canvas.render()).unwrap();
+        assert!(!Arc::ptr_eq(&one, &bindings(&mut canvas, 0)));
+        for (scene, pixels) in [(moved, moved_pixels), (changed, one_pixels)] {
+            let previous = Arc::downgrade(&bindings(&mut canvas, 0));
+            canvas.clear_mark_renderer();
+            assert!(previous.upgrade().is_none());
+            canvas.set_scene(&scene, &engine).unwrap();
+            assert_eq!(pixels, pollster::block_on(canvas.render()).unwrap());
+        }
+    }
+
+    #[test]
+    fn text_atlas_releases_an_empty_overlay_without_another_draw() {
+        let mut canvas = text_canvas();
+        let engine = text_engine();
+        let mut scene = score("0", 10.0);
+        canvas.set_layer(1, &scene, &engine).unwrap();
+        pollster::block_on(canvas.render()).unwrap();
+        let overlay = Arc::downgrade(&bindings(&mut canvas, 1));
+
+        // Empty upper layers skip encoding, so the install must release the texture.
+        scene.marks.clear();
+        canvas.set_layer(1, &scene, &engine).unwrap();
+        assert!(overlay.upgrade().is_none());
+    }
 
     #[test]
     fn a_premultiplied_pixel_takes_its_straight_color_and_opaque_ones_stay() {

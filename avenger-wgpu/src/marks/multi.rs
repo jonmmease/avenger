@@ -2133,6 +2133,14 @@ fn upload_texture(
         label: Some("diffuse_texture"),
         view_formats: &[],
     });
+    let converted;
+    let pixels = match image.as_rgba8() {
+        Some(rgba) => rgba,
+        None => {
+            converted = image.to_rgba8();
+            &converted
+        }
+    };
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture: &texture,
@@ -2140,7 +2148,7 @@ fn upload_texture(
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
         },
-        image.to_rgba8().as_raw(),
+        pixels.as_raw(),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(4 * image.width()),
