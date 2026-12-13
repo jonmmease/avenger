@@ -43,6 +43,7 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
             scopes: match component.is_empty() {
                 true => vec![],
                 false => vec![proto::Scope {
+                    panel_columns: vec![],
                     id: component.to_string(),
                     kind: proto::ScopeKind::Component as i32,
                 }],
@@ -70,6 +71,7 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
     for bad_id in ["", "a.b", "a b"] {
         let bad = proto::CartesianLayer {
             scopes: vec![proto::Scope {
+                panel_columns: vec![],
                 id: bad_id.to_string(),
                 kind: proto::ScopeKind::Tool as i32,
             }],
@@ -83,6 +85,7 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
     }
     let bad_kind = proto::CartesianLayer {
         scopes: vec![proto::Scope {
+            panel_columns: vec![],
             id: "mean".to_string(),
             kind: 99,
         }],
@@ -319,10 +322,17 @@ fn an_initial_clause_names_a_plot_that_selects_its_selection() {
     );
     let mut partitioned = external.clone();
     partitioned.0.selections[0].initial[0].partition = vec![value("panel", 0)];
-    invalid(
-        partitioned,
-        "selections[0].initial[0]",
-        "external owner has no partition",
+    let mut sibling = partitioned.0.selections[0].initial[0].clone();
+    sibling.partition = vec![value("panel", 1)];
+    partitioned.0.selections[0].initial.push(sibling);
+    let joined = read(partitioned).unwrap();
+    assert_eq!(
+        joined.selections()[0]
+            .initial
+            .iter()
+            .filter(|c| c.owner == "z")
+            .count(),
+        2
     );
     external.0.selections[1].initial[0] = clause("a", 2);
     invalid(

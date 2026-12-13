@@ -995,8 +995,8 @@ struct Events {
     log: EventLog,
     store: ResultStore,
     fronts: Arc<futures::lock::Mutex<Vec<(Owner, Fronts)>>>,
-    fallbacks: Vec<Fallbacks>,
-    plans: Vec<EventPlan>,
+    fallbacks: Arc<Vec<Fallbacks>>,
+    plans: Arc<Vec<EventPlan>>,
 }
 
 impl Events {
@@ -1005,8 +1005,8 @@ impl Events {
             log,
             store,
             fronts: Arc::default(),
-            fallbacks: Vec::new(),
-            plans: Vec::new(),
+            fallbacks: Arc::default(),
+            plans: Arc::default(),
         }
     }
 
@@ -1032,8 +1032,8 @@ impl Events {
         };
         let fronts = Fronts::new(&ctx, self.log.clone(), plan, &param)?;
         let rest = fronts.rest().clone();
-        self.fallbacks.push(fronts.fallback_reader());
-        self.plans.push(EventPlan {
+        Arc::make_mut(&mut self.fallbacks).push(fronts.fallback_reader());
+        Arc::make_mut(&mut self.plans).push(EventPlan {
             owner,
             mode: fronts.mode(),
             reads: fronts.reads(),
@@ -1602,7 +1602,7 @@ impl ChartGraph {
     /// reasons: such a plan runs over every event of the log after each frame, where the fronts
     /// of a plan that splits read the events of the frame.
     pub fn batch_plans(&self) -> Vec<BatchPlan> {
-        let plans = self.events.iter().flat_map(|events| &events.plans);
+        let plans = self.events.iter().flat_map(|events| events.plans.iter());
         plans
             .filter_map(|plan| {
                 let Mode::Batch(reasons) = &plan.mode else {
@@ -1646,6 +1646,28 @@ impl ChartGraph {
     pub async fn push_frames(&self, frames: Vec<RecordBatch>) -> Result<bool> {
         let Some(events) = &self.events else {
             return plan_err!("a graph without a log of events takes no frame");
+        };
+        // Graphs baked before panel routing have no private panel column.
+        let expected = events.log.input_schema();
+        let frames = if expected
+            .field_with_name(avenger_chart::events::PANEL)
+            .is_err()
+        {
+            frames
+                .into_iter()
+                .map(|frame| {
+                    if frame.num_columns() == expected.fields().len() + 1
+                        && frame.schema().field(frame.num_columns() - 1).name()
+                            == avenger_chart::events::PANEL
+                    {
+                        frame.project(&(0..expected.fields().len()).collect::<Vec<_>>())
+                    } else {
+                        Ok(frame)
+                    }
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            frames
         };
         let changed = task::detached(events.clone().push(frames)).await??;
         if self.has_writers() {
@@ -1892,7 +1914,7 @@ impl ChartGraph {
             let reads_log = self
                 .events
                 .iter()
-                .flat_map(|events| &events.plans)
+                .flat_map(|events| events.plans.iter())
                 .any(|p| Of::Table(index).holds(p.owner));
             let dynamic = table.schedule.every != Every::OnChange
                 || reads_log
@@ -2280,7 +2302,7 @@ impl ChartGraph {
         let reads = |graph: &QueryGraph, top: usize, owner: Owner| {
             let inner = &graph.inner;
             let node = &inner.direct.nodes[inner.direct.tops[top]];
-            let plans = self.events.iter().flat_map(|events| &events.plans);
+            let plans = self.events.iter().flat_map(|events| events.plans.iter());
             let events = plans.clone().any(|plan| plan.owner == owner);
             (node.reads.selections.keys())
                 .chain(node.reads.params.iter())
@@ -2875,12 +2897,30 @@ impl ChartGraph {
         let value = &self.values[position];
         match (&value.graph, &value.first) {
             (Some(graph), _) => {
+                // A private scalar usually reads only its own inputs. Copying
+                // every earlier panel into each run makes a move quadratic.
+                let of = Of::Value(position);
+                let nodes = &graph.inner.direct.nodes;
+                let names = nodes
+                    .iter()
+                    .flat_map(|n| n.reads.params.iter())
+                    .map(|id| id.trim_start_matches('$'));
+                let fronts = self
+                    .events
+                    .iter()
+                    .flat_map(|events| events.plans.iter())
+                    .filter(|plan| of.holds(plan.owner))
+                    .flat_map(|plan| plan.reads.iter().map(String::as_str));
+                let bound = names
+                    .chain(fronts)
+                    .filter_map(|name| Some((name.to_owned(), params.get(name)?.clone())))
+                    .collect();
                 let inputs = Inputs {
-                    params: ParamValues::Map(params.clone()),
+                    params: ParamValues::Map(bound),
                     selections: selections.clone(),
                     ..Inputs::default()
                 };
-                self.bind(Of::Value(position), &inputs.params).await?;
+                self.bind(of, &inputs.params).await?;
                 let run = graph.run(&inputs).await?;
                 let schema = graph.inner.plans[0].schema();
                 first_value(&run.batches[0], schema.as_arrow())
@@ -3408,7 +3448,7 @@ impl ChartGraph {
                     .any(|(_, source)| tables.iter().any(|table| Arc::ptr_eq(source, table)))
         });
         // The fronts of a plan read parameters that the rest of the plan can leave out.
-        let fronts = self.events.iter().flat_map(|events| &events.plans);
+        let fronts = self.events.iter().flat_map(|events| events.plans.iter());
         let mut fronts = fronts.filter(|plan| match plan.owner {
             Owner::Chart(_) => true,
             Owner::Value(position) => computed.contains(&position),
@@ -3973,7 +4013,7 @@ impl ChartGraph {
         };
         // The fronts of a plan read parameters that the rest of the plan can leave out.
         let fronts = |of: Of| {
-            let plans = self.events.iter().flat_map(|events| &events.plans);
+            let plans = self.events.iter().flat_map(|events| events.plans.iter());
             plans
                 .filter(move |plan| of.holds(plan.owner))
                 .flat_map(|plan| plan.reads.iter().cloned())

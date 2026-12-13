@@ -131,6 +131,9 @@ fn texts() -> DataType {
     DataType::new_list(DataType::Utf8, true)
 }
 
+/// Internal event routing key. Omitted from the columns visible in SQL.
+pub const PANEL: &str = "__avenger_panel";
+
 /// The columns of the rows of a frame of events, without `seq`.
 pub fn schema() -> SchemaRef {
     let text = |name: &str| Field::new(name, DataType::Utf8, true);
@@ -165,6 +168,7 @@ pub fn schema() -> SchemaRef {
         list(DOMAIN_MARKS),
         Field::new(DOMAIN_TEXTS, DataType::new_list(texts(), true), true),
         text(VALUE_TEXT),
+        Field::new(PANEL, DataType::Binary, true),
     ]))
 }
 
@@ -192,6 +196,7 @@ pub struct Event {
     pub mark_role: Option<String>,
     pub instance: Option<i64>,
     pub focused: Option<String>,
+    pub panel: Option<Vec<u8>>,
     pub variable: Option<String>,
     /// The values of [`PLOT_MARKS`], [`PLOT_FACETS`], [`KEY_TEXTS`], [`FACET_TEXTS`],
     /// [`INVERTED_TEXTS`], [`DOMAIN_MARKS`], and [`DOMAIN_TEXTS`].
@@ -270,6 +275,9 @@ pub fn frame(events: &[Event]) -> RecordBatch {
             Arc::new(builder.finish())
         },
         text(&|event| event.value_text.as_deref()),
+        Arc::new(arrow::array::BinaryArray::from_iter(
+            events.iter().map(|e| e.panel.as_deref()),
+        )),
     ];
     RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema")
 }

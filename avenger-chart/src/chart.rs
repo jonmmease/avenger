@@ -239,7 +239,17 @@ impl Chart {
     /// and whose views of other instances are its private parts. Its layers take no focus, as the
     /// instance decides with [`Chart::focusable`] and [`Chart::own_focus_ring`] after, so the
     /// instance that holds the others decides for all.
-    pub fn with_scope(mut self, id: &str, kind: proto::ScopeKind) -> Self {
+    pub fn with_scope(self, id: &str, kind: proto::ScopeKind) -> Self {
+        self.with_panel_scope(id, kind, &[])
+    }
+
+    /// A repeated component is identified by its scope and the enclosing facet keys.
+    pub fn with_panel_scope(
+        mut self,
+        id: &str,
+        kind: proto::ScopeKind,
+        columns: &[String],
+    ) -> Self {
         use proto::node::Node;
         let qualify = |existing: &mut String| {
             if !existing.is_empty() {
@@ -247,6 +257,7 @@ impl Chart {
             }
         };
         let scope = proto::Scope {
+            panel_columns: columns.to_vec(),
             id: id.to_string(),
             kind: kind as i32,
         };
@@ -284,14 +295,21 @@ impl Chart {
     /// The ids of the instances of components and tools whose views hold the layers of the chart,
     /// each the outermost scope, as `range` for a layer of its part `range.lo`.
     pub fn instances(&self) -> std::collections::BTreeSet<String> {
+        self.shared_instances(None)
+    }
+
+    pub(crate) fn shared_instances(&self, key: Option<&str>) -> std::collections::BTreeSet<String> {
         use std::collections::BTreeSet;
         fn add_id(found: &mut BTreeSet<String>, id: &str) {
             if !id.is_empty() {
                 found.insert(id.to_string());
             }
         }
-        fn add_scopes(found: &mut BTreeSet<String>, scopes: &[proto::Scope]) {
-            if let Some(outer) = scopes.first() {
+        fn add_scopes(found: &mut BTreeSet<String>, scopes: &[proto::Scope], key: Option<&str>) {
+            if let Some(outer) = scopes
+                .first()
+                .filter(|s| !s.panel_columns.iter().any(|c| Some(c.as_str()) == key))
+            {
                 add_id(found, &outer.id);
             }
         }
@@ -300,32 +318,31 @@ impl Chart {
                 add_id(found, outer);
             }
         }
-        fn plot(each: &proto::Plot, found: &mut BTreeSet<String>) {
+        fn plot(each: &proto::Plot, found: &mut BTreeSet<String>, key: Option<&str>) {
             use proto::plot::Coord;
             match &each.coord {
-                Some(Coord::Cartesian(cartesian)) => {
-                    (cartesian.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes))
-                }
+                Some(Coord::Cartesian(cartesian)) => (cartesian.layers.iter())
+                    .for_each(|layer| add_scopes(found, &layer.scopes, key)),
                 Some(Coord::Polar(polar)) => {
-                    (polar.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes))
+                    (polar.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes, key))
                 }
                 Some(Coord::Geo(geo)) => {
-                    (geo.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes))
+                    (geo.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes, key))
                 }
                 None => {}
             }
             (each.widgets.iter()).for_each(|w| widget(w, found));
-            (each.guides.iter()).for_each(|guide| plot(guide, found));
+            (each.guides.iter()).for_each(|guide| plot(guide, found, key));
         }
-        fn node(each: &proto::Node, found: &mut BTreeSet<String>) {
+        fn node(each: &proto::Node, found: &mut BTreeSet<String>, key: Option<&str>) {
             use proto::node::Node;
             match &each.node {
-                Some(Node::Plot(each)) => plot(each, found),
+                Some(Node::Plot(each)) => plot(each, found, key),
                 Some(Node::Concat(concat)) => {
-                    (concat.children.iter()).for_each(|child| node(child, found))
+                    (concat.children.iter()).for_each(|child| node(child, found, key))
                 }
                 Some(Node::Wrap(wrap)) => {
-                    (wrap.children.iter()).for_each(|child| node(child, found))
+                    (wrap.children.iter()).for_each(|child| node(child, found, key))
                 }
                 Some(Node::Widget(leaf)) => {
                     if let Some(w) = leaf.widget.as_ref() {
@@ -337,7 +354,7 @@ impl Chart {
         }
         let mut found = BTreeSet::new();
         if let Some(root) = self.message.root.as_ref() {
-            node(root, &mut found);
+            node(root, &mut found, key);
         }
         found
     }

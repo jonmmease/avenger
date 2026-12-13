@@ -23,6 +23,8 @@ message Scope {
   string id = 1;
   // Whether the enclosing definition is a component or a tool.
   ScopeKind kind = 2;
+  // Facet columns that distinguish calls of this instance.
+  repeated string panel_columns = 3;
 }
 
 // The kind of an enclosing scope on a layer.

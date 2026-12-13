@@ -118,6 +118,9 @@ pub struct EvaluatedLayer {
     pub component: String,
     /// Whether that instance takes the keyboard focus.
     pub focusable: bool,
+    /// A repeated call owns a separate instance in each panel. A component
+    /// whose own view draws a facet keeps a single focus stop.
+    pub repeated: bool,
     /// The ring that surrounds the layer's plot while that instance has visible focus, from the
     /// outline of its `component`: `None` for a layer of no focusable instance, of a view that
     /// draws its own ring, or with an outline of no width.
@@ -807,6 +810,11 @@ impl ChartEvaluator {
                         .unwrap_or_default()
                         .to_string(),
                     focusable: layer.layer.focusable(),
+                    repeated: layer
+                        .layer
+                        .scopes()
+                        .first()
+                        .is_some_and(|s| !s.panel_columns.is_empty()),
                     focus_ring: (self.nodes.components[index])
                         .filter(|_| layer.layer.focusable() && !layer.layer.own_focus_ring())
                         .map(|node| focus_ring(&styles[node], &own_widget_style(styles)))

@@ -30,8 +30,8 @@ pub(crate) struct Capture {
     on: bool,
     /// The rows that the host has not taken.
     rows: Vec<Event>,
-    /// The plot of the press that the pointer holds, by its index, for a press on a plot.
-    press: Option<usize>,
+    /// The plot of the press, by identity so a layout change can reorder the panels.
+    press: Option<avenger_chart::resolve::Identity>,
     /// Whether the pointer is over the chart, as the last input of the pointer tells.
     over: bool,
     /// The keyboard focus after the last inputs, before the widgets tool moves it for the next.
@@ -55,7 +55,11 @@ impl Capture {
     /// Combine adjacent moves or wheel inputs before the host takes them. Keep the latest
     /// hit and position. Tools have already handled each input separately.
     fn push(&mut self, mut row: Event) {
-        if let Some(last) = self.rows.last_mut().filter(|last| last.ty == row.ty) {
+        if let Some(last) = self
+            .rows
+            .last_mut()
+            .filter(|last| last.ty == row.ty && last.panel == row.panel)
+        {
             match row.ty.as_str() {
                 types::CURSOR_MOVED => {}
                 types::MOUSE_WHEEL
@@ -115,9 +119,13 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     for input in others.chain(inputs.inputs.iter().filter(click)) {
         match &input.event {
             SceneGraphEvent::CursorLeft => state.capture.over = false,
-            SceneGraphEvent::MouseDown(_)
-            | SceneGraphEvent::CursorMoved(_)
-            | SceneGraphEvent::MouseWheel(_) => state.capture.over = true,
+            SceneGraphEvent::MouseDown(_) => {
+                state.capture.press = None;
+                state.capture.over = true;
+            }
+            SceneGraphEvent::CursorMoved(_) | SceneGraphEvent::MouseWheel(_) => {
+                state.capture.over = true
+            }
             SceneGraphEvent::MouseUp(_) | SceneGraphEvent::MouseCancel(_) => released = true,
             _ => {}
         }
@@ -128,8 +136,12 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 // whose private parts can stand in plots of their own.
                 let key = [types::KEY_PRESS, types::KEY_RELEASE].contains(&row.ty.as_str());
                 if let (true, Some(KeyboardFocus::Instance(id))) = (key, &before) {
+                    row.panel = id.panel.clone();
                     let layers = |plot: &&EvaluatedPlot| {
-                        (plot.layers.iter()).any(|layer| layer.component == *id)
+                        id.panel
+                            .as_ref()
+                            .is_none_or(|key| plot.identity.panel_key() == *key)
+                            && (plot.layers.iter()).any(|layer| layer.component == id.id)
                     };
                     let mut plots = state.plots.iter().filter(layers).peekable();
                     if plots.peek().is_some() {
@@ -142,7 +154,8 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                     }
                 }
                 if matches!(input.event, SceneGraphEvent::MouseDown(_)) {
-                    state.capture.press = plot;
+                    state.capture.press = plot.map(|index| state.plots[index].identity.clone());
+                    released = false;
                 }
                 row.focused = focused;
                 state.capture.push(row);
@@ -278,14 +291,21 @@ fn move_focus(
 }
 
 /// Writes a `focus` or a `blur` row of the instance `id`, while the host asks for the rows.
-fn focus_row(state: &mut ChartAppState, ty: &str, id: String, key: Option<String>, ts: i64) {
+fn focus_row(
+    state: &mut ChartAppState,
+    ty: &str,
+    id: focus::Instance,
+    key: Option<String>,
+    ts: i64,
+) {
     if state.capture.on {
         let focused = focus::focused_id(state);
         state.capture.push(Event {
             ts,
             ty: ty.to_string(),
             key,
-            mark_id: Some(id),
+            mark_id: Some(id.id),
+            panel: id.panel,
             focused,
             ..Default::default()
         });
@@ -366,6 +386,9 @@ fn row(
         event.wheel_x = Some(x);
         event.wheel_y = Some(y);
     }
+    if let Some(press) = &state.capture.press {
+        event.panel = Some(press.panel_key());
+    }
     let Some(at) = at else {
         return Some((event, None));
     };
@@ -379,7 +402,15 @@ fn row(
         (plots.iter())
             .rposition(|plot| (plot.layers.iter()).any(|layer| layer.marks.contains(&hit.name)))
     };
-    let held = state.capture.press.filter(|index| *index < plots.len());
+    let held = state
+        .capture
+        .press
+        .as_ref()
+        .and_then(|pressed| plots.iter().position(|plot| &plot.identity == pressed));
+    // A removed panel cannot pass the rest of its gesture to its neighbour.
+    if state.capture.press.is_some() && held.is_none() {
+        return Some((event, None));
+    }
     let Some(index) = held.or_else(drawing).or_else(|| plot_under(state, at)) else {
         return Some((event, None));
     };
@@ -391,6 +422,7 @@ fn row(
         (at[1] - top).clamp(0.0, height),
     ];
     let id = |identity: &avenger_chart::resolve::Identity| identity.given_id().map(String::from);
+    event.panel = Some(plot.identity.panel_key());
     event.plot_marks = plot
         .layers
         .iter()

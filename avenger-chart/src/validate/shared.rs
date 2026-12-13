@@ -263,9 +263,8 @@ impl Checker<'_> {
                     (None, None)
                         if external[selection.name.as_str()].contains(clause.owner.as_str()) =>
                     {
-                        if !clause.partition.is_empty() {
-                            return Err(fail(&path, "an external owner has no partition"));
-                        }
+                        // The writer can live in another chart. Its panel need not
+                        // be a panel of the chart that reads it.
                     }
                     (None, None) => {
                         return Err(fail(

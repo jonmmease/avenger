@@ -13,41 +13,58 @@ pub(crate) enum KeyboardFocus {
     /// A widget, by its slot in the widgets tool.
     Widget(WidgetFocus),
     /// A focusable instance of a component, by its id.
-    Instance(String),
+    Instance(Instance),
 }
 
-/// The ids of the focusable instances of `plots`, in the order of the chart's composition, each
-/// once: an instance of a grouped call or of several cells is one stop.
-pub(crate) fn stops(plots: &[EvaluatedPlot]) -> Vec<String> {
-    let mut stops: Vec<String> = Vec::new();
-    let layers = plots.iter().flat_map(|plot| &plot.layers);
-    for layer in layers.filter(|layer| layer.focusable) {
-        if !stops.contains(&layer.component) {
-            stops.push(layer.component.clone());
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Instance {
+    pub id: String,
+    pub panel: Option<Vec<u8>>,
+}
+
+/// One stop per component and panel, in composition order.
+pub(crate) fn stops(plots: &[EvaluatedPlot]) -> Vec<Instance> {
+    let mut stops = Vec::new();
+    for plot in plots {
+        for layer in plot.layers.iter().filter(|layer| layer.focusable) {
+            let target = Instance {
+                id: layer.component.clone(),
+                panel: layer.repeated.then(|| plot.identity.panel_key()),
+            };
+            if !stops.contains(&target) {
+                stops.push(target);
+            }
         }
     }
     stops
 }
 
-/// The focusable instance whose marks draw the mark `name`, or whose layer is in the plot at
-/// `plot`, for a press there.
 pub(crate) fn instance_at(
     plots: &[EvaluatedPlot],
     name: Option<&str>,
     plot: Option<usize>,
-) -> Option<String> {
-    let focusable = |layer: &&avenger_chart_eval::EvaluatedLayer| layer.focusable;
+) -> Option<Instance> {
     let drawing = name.and_then(|name| {
-        let layers = plots.iter().flat_map(|plot| &plot.layers);
-        (layers.filter(focusable)).find(|layer| layer.marks.iter().any(|mark| mark == name))
+        plots
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| plot.is_none_or(|at| at == *i))
+            .find_map(|(_, p)| {
+                p.layers
+                    .iter()
+                    .find(|l| l.focusable && l.marks.iter().any(|m| m == name))
+                    .map(|l| (p, l))
+            })
     });
     let holding = || {
-        let plot = plots.get(plot?)?;
-        plot.layers.iter().find(focusable)
+        let p = plots.get(plot?)?;
+        Some((p, p.layers.iter().find(|l| l.focusable)?))
     };
-    drawing
-        .or_else(holding)
-        .map(|layer| layer.component.clone())
+    let (plot, layer) = drawing.or_else(holding)?;
+    Some(Instance {
+        id: layer.component.clone(),
+        panel: layer.repeated.then(|| plot.identity.panel_key()),
+    })
 }
 
 /// The id of what has the focus: the instance's id, or the widget's id.
@@ -58,7 +75,7 @@ pub(crate) fn focused_id(state: &ChartAppState) -> Option<String> {
 /// The id of what `focus` holds: the instance's id, or the widget's id.
 pub(crate) fn id_of(state: &ChartAppState, focus: &KeyboardFocus) -> Option<String> {
     match focus {
-        KeyboardFocus::Instance(id) => Some(id.clone()),
+        KeyboardFocus::Instance(id) => Some(id.id.clone()),
         KeyboardFocus::Widget(focus) => state.slot_widget_id(focus.widget),
     }
 }

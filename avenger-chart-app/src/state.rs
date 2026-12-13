@@ -431,7 +431,7 @@ pub struct ChartAppState {
     /// was pressed while it had the focus.
     pub(crate) visible: bool,
     /// The focusable instances of the last evaluation, in the order of the Tab key.
-    pub(crate) stops: Vec<String>,
+    pub(crate) stops: Vec<crate::focus::Instance>,
 }
 
 impl ChartAppState {

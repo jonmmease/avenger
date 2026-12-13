@@ -105,6 +105,11 @@ impl Identity {
         format!("{}[{}]", self.label(), values.join(", "))
     }
 
+    /// Grouped component events carry the typed panel key independently of the mark id.
+    pub fn panel_key(&self) -> Vec<u8> {
+        Self::given("", self.partition.clone()).key()
+    }
+
     /// The key of the identity, equal exactly for equal identities.
     pub(crate) fn key(&self) -> Vec<u8> {
         // An id and a path differ in their first byte, so they never share a key.
