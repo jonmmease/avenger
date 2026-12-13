@@ -10,10 +10,10 @@ quarto-events/reports/events.av.qmd
   233:5: events: fast: In range_stepper: In knob: MATCH_RECOGNIZE front, keeps every match
   234:5: events: fast: In stepper: In knob: MATCH_RECOGNIZE front, keeps every match
   424:19: events: fast: In box_annotator: MATCH_RECOGNIZE front, keeps every match
-  451:10: events: fast: MATCH_RECOGNIZE front, keeps every match
-  529:10: events: fast: MATCH_RECOGNIZE front, keeps every match
-  667:10: events: fast: MATCH_RECOGNIZE front, the rest keeps the latest match
-  739:10: events: fast: AGGREGATE front, reads `since` as a bound
+  454:10: events: fast: MATCH_RECOGNIZE front, keeps every match
+  528:10: events: fast: MATCH_RECOGNIZE front, keeps every match
+  666:10: events: fast: MATCH_RECOGNIZE front, the rest keeps the latest match
+  738:10: events: fast: AGGREGATE front, reads `since` as a bound
   graph of 13 queries, reads the events: true
 counts
   reads: fast 13
