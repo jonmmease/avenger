@@ -25,6 +25,12 @@ use super::DatePart;
 const NANOS_PER_MICRO: i64 = 1_000;
 const NANOS_PER_DAY: i64 = 86_400_000_000_000;
 
+/// GoogleSQL compares intervals with 30 days per month and 24 hours per day.
+pub(super) fn comparison_nanos(value: IntervalMonthDayNano) -> i128 {
+    let days = i128::from(value.months) * 30 + i128::from(value.days);
+    days * i128::from(NANOS_PER_DAY) + i128::from(value.nanoseconds)
+}
+
 /// Whether `INTERVAL count part` takes the part `part`.
 pub(crate) fn takes(part: DatePart) -> bool {
     unit(part).is_some()

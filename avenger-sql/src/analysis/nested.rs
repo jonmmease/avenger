@@ -443,6 +443,17 @@ impl Pass<'_> {
         let elements: Vec<Option<Ty>> = (arrays.iter())
             .map(|(expr, _, at)| {
                 let expr = expr.as_ref()?;
+                // A lateral UNNEST reads ordinary columns from its left input.
+                // An outer reference here would survive decorrelation.
+                use datafusion::common::tree_node::TreeNode;
+                let reads_outer = expr.exists(|e| Ok(matches!(e,
+                    Expr::OuterReferenceColumn(_, column) if !self.is_group_key(column)
+                ))).unwrap_or(true);
+                if reads_outer {
+                    self.report(*at, "UNNEST in a subquery cannot read an outer column")
+                        .help("use CROSS JOIN UNNEST in the outer query, or LEFT JOIN UNNEST to keep rows with empty arrays");
+                    return None;
+                }
                 let ty = self
                     .type_of(expr, Scope::of(&base, "UNNEST"))
                     .and_then(|ty| Ty::of_arrow(&ty));

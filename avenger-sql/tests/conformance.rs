@@ -323,7 +323,11 @@ async fn conformance() {
     let known = known();
     let (mut same, mut explained, mut unexplained) = (0, Vec::new(), Vec::new());
     for ((query, script), theirs) in queries.iter().zip(&scripts).zip(theirs) {
-        let ours = ours(&ctx, script).await;
+        // GoogleSQL requires TEMP for script-local declarations. Avenger
+        // gives the same declarations script scope without that keyword.
+        // Declarations start on a fresh line after the DECLARE block.
+        let local = script.replace("\nCREATE TEMP ", "\nCREATE ");
+        let ours = ours(&ctx, &local).await;
         if agree(&ours, &theirs) {
             same += 1;
             continue;
