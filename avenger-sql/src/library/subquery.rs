@@ -279,8 +279,13 @@ impl ScalarUDFImpl for ReadRows {
             } else {
                 groups.value_offsets()[i] as usize
             };
-            let start = start.saturating_add(skip.value(i) as usize).min(end);
-            start..end.min(start.saturating_add(fetch.value(i) as usize))
+            let start = start
+                .saturating_add(usize::try_from(skip.value(i)).unwrap_or(usize::MAX))
+                .min(end);
+            start
+                ..end.min(
+                    start.saturating_add(usize::try_from(fetch.value(i)).unwrap_or(usize::MAX)),
+                )
         };
         if let Some(probes) = arrays.get(3) {
             let mut out = BooleanArray::builder(groups.len());

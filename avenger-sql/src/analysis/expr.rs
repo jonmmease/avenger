@@ -516,6 +516,7 @@ impl Pass<'_> {
                     return self.group_rows_value(rows, read, range);
                 }
                 let plan = rows.plan.as_ref()?;
+                self.check_limit(plan, range)?;
                 self.check_correlation(plan, scope, range)?;
                 if !plan.all_out_ref_exprs().is_empty() && scalar_aggregate(plan).is_none() {
                     let column = Expr::Column(rows.columns[0].column.clone());
@@ -557,7 +558,19 @@ impl Pass<'_> {
                     .help("compute EXISTS in an earlier |> EXTEND and use that column here");
                     return None;
                 }
+                self.check_limit(plan, range)?;
                 let projected = matches!(scope.clause, "pipe EXTEND" | "pipe SELECT" | "pipe SET");
+                // A global aggregate has one row even when the join finds
+                // no key. A filter or limit above it can still discard that row.
+                if correlated && scope.clause != "Pipe IF condition expression" {
+                    if let Some((input, steps)) = scalar_aggregate(plan) {
+                        self.check_correlation(plan, scope, range)?;
+                        let plan = project_scalar(input, steps, int(1))
+                            .map_err(|e| self.datafusion_error(range, e))
+                            .ok()?;
+                        return Some(Expr::ScalarSubquery(subquery(plan)).is_not_null());
+                    }
+                }
                 if projected
                     || correlated
                         && matches!(plan, LogicalPlan::Limit(_))
@@ -884,6 +897,28 @@ impl Pass<'_> {
         Some(subquery(plan))
     }
 
+    /// split_limit can remove the final limit. project_scalar also handles
+    /// limits above a global aggregate. Any other limit on correlated rows
+    /// can be lost during decorrelation, or apply across all bindings.
+    fn check_limit(&mut self, plan: &LogicalPlan, range: TextRange) -> Option<()> {
+        use datafusion::common::tree_node::TreeNode;
+        let buried = plan.inputs().into_iter().any(|input| {
+            input
+                .exists(|node| {
+                    Ok(matches!(node, LogicalPlan::Limit(l)
+                if !l.input.all_out_ref_exprs().is_empty()
+                    && scalar_aggregate(node).is_none()))
+                })
+                .unwrap_or(true)
+        });
+        if buried {
+            self.report(range, "A LIMIT on correlated rows must be the last operation of the subquery")
+                .help("move LIMIT to the end if that preserves the intended rows, or compute the limited rows per key before joining");
+            return None;
+        }
+        Some(())
+    }
+
     /// DataFusion can group by the inner key of an equality, including a
     /// cast of that key. A range predicate is legal in a filter EXISTS,
     /// which uses a semi join and never reaches this check.
@@ -954,6 +989,20 @@ impl Pass<'_> {
         range: TextRange,
     ) -> Option<Expr> {
         let plan = rows.plan?;
+        if probe.is_some() {
+            if let Some((input, steps)) = scalar_aggregate(&plan) {
+                // A one-element list containing NULL is distinct from no row.
+                let plan = project_scalar(input, steps, make_array(vec![value]))
+                    .map_err(|e| self.datafusion_error(range, e))
+                    .ok()?;
+                return Some(library::subquery::read_rows(
+                    Expr::ScalarSubquery(subquery(plan)),
+                    int(0),
+                    int(1),
+                    probe,
+                ));
+            }
+        }
         if probe.is_none() && !matches!(plan, LogicalPlan::Limit(_)) {
             // Keep constant state per key. Check cardinality only after the
             // join: duplicates on keys no outer row uses must not fail.
@@ -1769,8 +1818,20 @@ impl Pass<'_> {
                         .help("use |> WHERE to filter on membership, or use IN UNNEST with an array of values");
                     return None;
                 }
-                if (in_expr.not_kw().is_some() || matches!(rows.plan, Some(LogicalPlan::Limit(_))))
-                    && !rows.plan.as_ref()?.all_out_ref_exprs().is_empty()
+                let plan = rows.plan.as_ref()?;
+                self.check_limit(plan, range)?;
+                // A plain WHERE IN is a semi join. Within another expression
+                // (including NOT (x IN ...)) unknown must survive negation.
+                let direct = in_expr
+                    .syntax()
+                    .parent()
+                    .and_then(ast::PipeWhere::cast)
+                    .is_some();
+                if (!direct
+                    || in_expr.not_kw().is_some()
+                    || matches!(plan, LogicalPlan::Limit(_))
+                    || scalar_aggregate(plan).is_some())
+                    && !plan.all_out_ref_exprs().is_empty()
                     && scope.clause != "Pipe IF condition expression"
                 {
                     self.check_correlation(rows.plan.as_ref()?, scope, range)?;

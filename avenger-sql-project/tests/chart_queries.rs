@@ -1877,6 +1877,33 @@ const PLACES: &[Place] = &[
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
+        "nullable membership with a correlated candidate set",
+        "DECLARE least FLOAT64",
+        ["5", "24"],
+        "slider(&least, km)",
+        "IMPORT MODULE travel.*; FROM trips |> WHERE name NOT IN (FROM trips AS other \
+         |> WHERE other.zone = trips.zone AND other.km >= least |> SELECT other.name AS n) \
+         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "a scalar with one row per key",
+        "DECLARE least FLOAT64",
+        ["5", "24"],
+        "slider(&least, km)",
+        "IMPORT MODULE travel.*; FROM trips |> WHERE (FROM trips AS other \
+         |> WHERE other.name = trips.name |> SELECT other.km AS k) >= least \
+         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "a projected existence test with an offset",
+        "DECLARE least FLOAT64",
+        ["5", "24"],
+        "slider(&least, km)",
+        "IMPORT MODULE travel.*; FROM trips |> EXTEND EXISTS(FROM trips AS other \
+         |> WHERE other.zone = trips.zone AND other.km >= least |> LIMIT 1 OFFSET 1) AS enough |> WHERE enough \
+         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
         "the values of a range slider",
         "DECLARE span STRUCT<low FLOAT64, high FLOAT64>",
         ["(2, 20)", "(10, 14)"],
