@@ -9,35 +9,8 @@ use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 
-/// A copy of the fixture project in a temporary directory, by its canonical root.
-fn project() -> (tempfile::TempDir, PathBuf) {
-    fn walk(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let path = entry.unwrap().path();
-            let target = to.join(path.file_name().unwrap());
-            match path.is_dir() {
-                true => walk(&path, &target),
-                false => drop(std::fs::copy(&path, &target).unwrap()),
-            }
-        }
-    }
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-sql-project/tests/projects/vega");
-    let directory = tempfile::tempdir().unwrap();
-    // A local Quarto render may have left graphs and a runtime in the fixture.
-    // Copy only project inputs so tests can observe what this run publishes.
-    for folder in ["charts", "data", "modules", "reports", "styles"] {
-        walk(&fixture.join(folder), &directory.path().join(folder));
-    }
-    std::fs::copy(
-        fixture.join("avenger.toml"),
-        directory.path().join("avenger.toml"),
-    )
-    .unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    (directory, root)
-}
+mod common;
+use common::project;
 
 /// The exit status and the response of `avenger quarto2-engine` to `request`.
 fn engine(request: &Value) -> (i32, Value) {

@@ -9,33 +9,12 @@ use std::time::Duration;
 use avenger_chart::results::Shape;
 use avenger_cli::view::{Column, Outcome, Section, Session};
 
+mod common;
+
 /// A copy of the fixture project in a temporary directory, by its canonical root, with a
 /// document of one labeled cell.
 fn project() -> (tempfile::TempDir, PathBuf) {
-    fn walk(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let path = entry.unwrap().path();
-            let target = to.join(path.file_name().unwrap());
-            match path.is_dir() {
-                true => walk(&path, &target),
-                false => drop(std::fs::copy(&path, &target).unwrap()),
-            }
-        }
-    }
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-sql-project/tests/projects/vega");
-    let directory = tempfile::tempdir().unwrap();
-    // A local Quarto render may have left graphs and a runtime in the fixture.
-    // Copy only project inputs so tests can observe what this run publishes.
-    for folder in ["charts", "data", "modules", "reports", "styles"] {
-        walk(&fixture.join(folder), &directory.path().join(folder));
-    }
-    std::fs::copy(
-        fixture.join("avenger.toml"),
-        directory.path().join("avenger.toml"),
-    )
-    .unwrap();
+    let (directory, root) = common::project();
     std::fs::write(
         directory.path().join("charts/steps-summaries.av.sql"),
         r#"IMPORT MODULE vega_datasets;
@@ -67,7 +46,6 @@ CREATE VIEW wet_days AS (
 CREATE TABLE seattle_weather AS FROM vega_datasets.seattle_weather;"#,
     )
     .unwrap();
-    let root = directory.path().canonicalize().unwrap();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     std::fs::write(root.join("reports/overview.av.qmd"), REPORT).unwrap();
     (directory, root)

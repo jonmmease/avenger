@@ -2,29 +2,11 @@
 //! text and JSON output and its exit statuses, a stylesheet's errors, `--run`, the project requirement,
 //! and `fmt`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-/// A copy of the fixture project in a temporary directory, by its canonical root.
-fn project() -> (tempfile::TempDir, PathBuf) {
-    fn walk(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let path = entry.unwrap().path();
-            let target = to.join(path.file_name().unwrap());
-            match path.is_dir() {
-                true => walk(&path, &target),
-                false => drop(std::fs::copy(&path, &target).unwrap()),
-            }
-        }
-    }
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-sql-project/tests/projects/vega");
-    let directory = tempfile::tempdir().unwrap();
-    walk(&fixture, directory.path());
-    let root = directory.path().canonicalize().unwrap();
-    (directory, root)
-}
+mod common;
+use common::project;
 
 /// The exit status, standard output, and standard error of `avenger` with `args` in `directory`.
 fn avenger(directory: &Path, args: &[&str]) -> (i32, String, String) {

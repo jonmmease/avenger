@@ -5,7 +5,7 @@
 //! standard input and output, and the cells of Quarto documents. The ignored test `lsp_latency`
 //! times edits in a generated project.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
@@ -28,26 +28,8 @@ use serde_json::{json, Value};
 const SUMMARIES: &str = "modules/summaries.av.sql";
 const ORIGINS: &str = "charts/origins.av.sql";
 
-/// A copy of the fixture project in a temporary directory, by its canonical root.
-fn project() -> (tempfile::TempDir, PathBuf) {
-    fn walk(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let path = entry.unwrap().path();
-            let target = to.join(path.file_name().unwrap());
-            match path.is_dir() {
-                true => walk(&path, &target),
-                false => drop(std::fs::copy(&path, &target).unwrap()),
-            }
-        }
-    }
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-sql-project/tests/projects/vega");
-    let directory = tempfile::tempdir().unwrap();
-    walk(&fixture, directory.path());
-    let root = directory.path().canonicalize().unwrap();
-    (directory, root)
-}
+mod common;
+use common::project;
 
 /// A client of a server that runs in a thread.
 struct Client {
