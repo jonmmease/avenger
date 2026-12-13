@@ -831,3 +831,22 @@ FROM flights
         }
     }
 }
+
+#[tokio::test]
+async fn moving_a_parent_keeps_a_later_child_filter_in_the_cells() {
+    let ctx = context();
+    let (graph, plans) = graph(&ctx, &[EXAMPLE]).await;
+    let input = |start, child| {
+        let mut filters = vec![("delay", gridded("delay", &grid(4.), start, 120.))];
+        if child {
+            filters.push(("delay.range", gridded("delay", &grid(4.), 156., 204.)));
+        }
+        gesture(2023, state(filters), Some(focus(4.)))
+    };
+    run(&ctx, &graph, &plans, &input(40., false)).await;
+    let activated = run(&ctx, &graph, &plans, &input(40., true)).await;
+    assert_eq!(activated[2], "computed");
+    let moved = run(&ctx, &graph, &plans, &input(60., true)).await;
+    assert_eq!(moved[2], "hit");
+    run(&ctx, &graph, &plans, &input(60., false)).await;
+}

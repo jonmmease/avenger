@@ -14,7 +14,7 @@
 //! reuse it for another focus or for the direct plan. Only the rounding of floating-point
 //! aggregates can differ, because the rollup adds the rows in another order.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use avenger_datafusion_aggregate_state::{merge, state, Family};
 use avenger_datafusion_shared::{as_shared, transform_down_shared};
@@ -23,7 +23,7 @@ use datafusion::{
     common::{
         plan_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
-        Column, Result, ScalarValue,
+        Column, Result,
     },
     logical_expr::{
         expr::{AggregateFunction, AggregateFunctionParams, ScalarFunction},
@@ -35,7 +35,7 @@ use datafusion::{
 };
 
 use crate::{
-    functions::{InKeys, PixelCell, SELECTED_PARAMETERS},
+    functions::{InKeys, PixelCell, SelectedFunction},
     lower::{fold_options, is_selected, Options},
 };
 
@@ -600,30 +600,18 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
 
     // The cells plan: the site's call skips the moving owner, and the aggregate groups by the keys
     // as well and keeps states.
-    let mut args = moving_call(&filter.predicate, focus)
-        .expect("a site has a call")
-        .to_vec();
-    let skipped: BTreeSet<String> = (options.without.iter().cloned())
-        .chain([focus.owner.clone()])
-        .collect();
-    args.resize(SELECTED_PARAMETERS.len(), lit(ScalarValue::Null));
-    let owners: Vec<ScalarValue> = skipped
-        .into_iter()
-        .map(|o| ScalarValue::Utf8(Some(o)))
-        .collect();
-    args[5] = lit(ScalarValue::List(ScalarValue::new_list_nullable(
-        &owners,
-        &datafusion::arrow::datatypes::DataType::Utf8,
-    )));
-    let parameter = args[0].clone();
+    let parameter = moving_call(&filter.predicate, focus).expect("a site has a call")[0].clone();
+    let mut fixed_selection = SelectedFunction::new();
+    fixed_selection.moving = Some(focus.owner.clone());
+    let fixed_selection = Arc::new(ScalarUDF::from(fixed_selection));
     let predicate = filter.predicate.clone().transform(|expr| match &expr {
         Expr::ScalarFunction(ScalarFunction { func, args: old })
             if is_selected(func)
                 && matches!(old.first(), Some(Expr::Placeholder(p)) if p.id == focus.parameter) =>
         {
             Ok(Transformed::yes(Expr::ScalarFunction(ScalarFunction {
-                func: func.clone(),
-                args: args.clone(),
+                func: fixed_selection.clone(),
+                args: old.clone(),
             })))
         }
         _ => Ok(Transformed::no(expr)),

@@ -88,7 +88,7 @@ The `preaggregate` module rewrites a query before a selection moves, so that a m
 
 ### Caching the cells
 
-The cells subplan skips the moving owner's clauses with `without`, so it is the same for every position of the moving clause. A caller that keeps the results of subplans computes the cells once, from `Preaggregation::cells`, and reruns only the rollups on each move. `selection_reads` shows where to cut the plan: the cells subplan reads every owner except the moving one, and the rollup's `in_keys` call reads only the moving owner. Cut the bound plan before you optimize it, because the optimizer moves the rollup's filter into the cells subplan.
+The cells subplan skips only the moving owner's clauses. For example, moving `delay` keeps the filter from `delay.range`. An explicit `without` still skips an owner and its descendants. A caller that keeps the results of subplans computes the cells once, from `Preaggregation::cells`, and reruns only the rollups on each move. `selection_reads` shows where to cut the plan: the cells subplan reads every owner except the moving one, and the rollup's `in_keys` call reads only the moving owner. Cut the bound plan before you optimize it, because the optimizer moves the rollup's filter into the cells subplan.
 
 The rollup returns the rows of the aggregate that it replaces, `Preaggregation::aggregate`. A caller can therefore keep the rollup's result under the aggregate's key and reuse it for another focus or for the direct plan.
 

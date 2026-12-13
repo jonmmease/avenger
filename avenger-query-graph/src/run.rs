@@ -37,7 +37,6 @@ use crate::{
     graph::{GraphInner, Nodes, QueryGraph, QueryNode},
     key::{address, resolution_code, KeyParts, NodeKey, SelectionKey},
     prepared::{self, Prepared},
-    reads::reads_owner,
     reuse, sources,
     store::{lock, Abort, Computed, Flight, FlightResult, ResultStore},
 };
@@ -206,7 +205,7 @@ pub(crate) fn selection_key(
 ) -> Result<SelectionKey> {
     let state = selection_state(inputs, parameter)?;
     let clauses: Vec<u64> = (state.clauses.iter())
-        .filter(|clause| reads_owner(owners, &clause.owner))
+        .filter(|clause| owners.reads(&clause.owner))
         .map(|clause| clause.fingerprint())
         .collect();
     // A test that keeps no clause selects every row, whatever the resolution.

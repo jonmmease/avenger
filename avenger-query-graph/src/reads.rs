@@ -129,39 +129,44 @@ impl Reads {
 /// The owners that two reads of one selection read together.
 fn union(a: &Owners, b: &Owners) -> Owners {
     use avenger_selection::owner_matches;
+    use Owners::{AllBut, Only};
     match (a, b) {
-        (Owners::AllBut(a), Owners::AllBut(b)) => {
-            let mut both = BTreeSet::new();
-            for x in a {
-                if b.iter().any(|y| owner_matches(y, x)) {
-                    both.insert(x.clone());
-                }
-            }
-            for y in b {
-                if a.iter().any(|x| owner_matches(x, y)) {
-                    both.insert(y.clone());
-                }
-            }
-            Owners::AllBut(both)
-        }
-        (Owners::Only(a), Owners::Only(b)) => Owners::Only(a.union(b).cloned().collect()),
-        (Owners::AllBut(skipped), Owners::Only(read))
-        | (Owners::Only(read), Owners::AllBut(skipped)) => Owners::AllBut(
-            skipped
-                .iter()
-                .filter(|x| !read.iter().any(|r| owner_matches(x, r)))
+        (
+            AllBut {
+                prefixes: left,
+                exact: l,
+            },
+            AllBut {
+                prefixes: right,
+                exact: r,
+            },
+        ) => {
+            let covered = |name: &str, prefixes: &BTreeSet<String>| {
+                prefixes.iter().any(|p| owner_matches(p, name))
+            };
+            // A name stays excluded only when both reads skip it.
+            let prefixes = left
+                .union(right)
+                .filter(|p| covered(p, left) && covered(p, right))
                 .cloned()
-                .collect(),
-        ),
-    }
-}
-
-/// Whether `owners` reads the clauses of `owner`.
-pub(crate) fn reads_owner(owners: &Owners, owner: &str) -> bool {
-    match owners {
-        Owners::AllBut(skipped) => !skipped
-            .iter()
-            .any(|excluded| avenger_selection::owner_matches(excluded, owner)),
-        Owners::Only(read) => read.contains(owner),
+                .collect();
+            let exact = l
+                .union(r)
+                .filter(|name| !a.reads(name) && !b.reads(name))
+                .cloned()
+                .collect();
+            AllBut { prefixes, exact }
+        }
+        (Only(a), Only(b)) => Only(a.union(b).cloned().collect()),
+        (AllBut { prefixes, exact }, Only(read)) | (Only(read), AllBut { prefixes, exact }) => {
+            AllBut {
+                prefixes: prefixes
+                    .iter()
+                    .filter(|p| !read.iter().any(|r| owner_matches(p, r)))
+                    .cloned()
+                    .collect(),
+                exact: exact.difference(read).cloned().collect(),
+            }
+        }
     }
 }

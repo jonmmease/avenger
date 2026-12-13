@@ -42,6 +42,8 @@ pub(crate) fn external(
 /// to a filter, so the function itself never runs.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(crate) struct SelectedFunction {
+    // Internal to a cells plan. Public "without" still skips descendants.
+    pub(crate) moving: Option<String>,
     signature: Signature,
 }
 
@@ -50,7 +52,10 @@ impl SelectedFunction {
         let signature = Signature::user_defined(Volatility::Immutable)
             .with_parameter_names(SELECTED_PARAMETERS.to_vec())
             .expect("a user-defined signature takes parameter names");
-        Self { signature }
+        Self {
+            signature,
+            moving: None,
+        }
     }
 }
 

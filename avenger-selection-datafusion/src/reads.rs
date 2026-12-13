@@ -17,7 +17,7 @@ use datafusion::{
 
 use crate::{
     bind::marker,
-    lower::{fold_options, is_selected, Options},
+    lower::{fold_options, selected_function, Options},
 };
 
 /// The clauses of one selection that a call reads.
@@ -32,9 +32,26 @@ pub struct SelectionRead {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Owners {
     /// The clauses of every owner but these.
-    AllBut(BTreeSet<String>),
+    AllBut {
+        prefixes: BTreeSet<String>,
+        exact: BTreeSet<String>,
+    },
     /// The clauses of these owners alone.
     Only(BTreeSet<String>),
+}
+
+impl Owners {
+    pub fn reads(&self, owner: &str) -> bool {
+        match self {
+            Self::Only(names) => names.contains(owner),
+            Self::AllBut { prefixes, exact } => {
+                !exact.contains(owner)
+                    && !prefixes
+                        .iter()
+                        .any(|p| avenger_selection::owner_matches(p, owner))
+            }
+        }
+    }
 }
 
 /// What `expr`, an expression over the rows of `schema` in an unbound plan, reads of the states of
@@ -54,18 +71,20 @@ pub fn selection_reads(expr: &Expr, schema: &DFSchema) -> Result<Vec<SelectionRe
         let Some(Expr::Placeholder(Placeholder { id, .. })) = args.first() else {
             return Ok(TreeNodeRecursion::Continue);
         };
-        if is_selected(func) {
+        if let Some(selected) = selected_function(func) {
             let options = Options::parse(&fold_options(args, schema)?)?.selected;
-            let mut skipped: BTreeSet<String> = options.without.iter().cloned().collect();
-            if !options.faceted {
-                skipped.extend(options.exclude_own.iter().cloned());
+            let mut prefixes = BTreeSet::new();
+            let mut exact = BTreeSet::new();
+            if !options.empty_selects_none {
+                prefixes.extend(options.without);
+                if !options.faceted {
+                    exact.extend(options.exclude_own);
+                }
             }
-            if options.empty_selects_none {
-                skipped.clear();
-            }
+            exact.extend(selected.moving.iter().cloned());
             reads.push(SelectionRead {
                 parameter: id.clone(),
-                owners: Owners::AllBut(skipped),
+                owners: Owners::AllBut { prefixes, exact },
             });
         } else if let (Some(_), [_, Expr::Literal(owner, _), _]) = (marker(func), args.as_slice()) {
             let owner = owner.try_as_str().flatten().unwrap_or_default().to_string();

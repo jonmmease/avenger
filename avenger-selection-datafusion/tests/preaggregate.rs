@@ -582,7 +582,10 @@ async fn the_cells_subplan_does_not_read_the_moving_clause() {
         reads,
         [
             read(Owners::Only(delay.clone())),
-            read(Owners::AllBut(delay))
+            read(Owners::AllBut {
+                exact: delay,
+                prefixes: Default::default()
+            })
         ]
     );
     let (near, far) = (delay_state(10.0, 50.0), delay_state(80.0, 200.0));
@@ -616,18 +619,33 @@ async fn calls_read_the_clauses_that_they_keep() {
         }
     };
     let owners = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
-    assert_eq!(reads("").await, Owners::AllBut(owners(&[])));
+    assert_eq!(
+        reads("").await,
+        Owners::AllBut {
+            exact: owners(&[]),
+            prefixes: owners(&[])
+        }
+    );
     assert_eq!(
         reads(", exclude_own => true, owner => 'a'").await,
-        Owners::AllBut(owners(&["a"]))
+        Owners::AllBut {
+            exact: owners(&["a"]),
+            prefixes: owners(&[])
+        }
     );
     assert_eq!(
         reads(", true, 'a', named_struct('carrier', carrier), NULL, ['b']").await,
-        Owners::AllBut(owners(&["b"]))
+        Owners::AllBut {
+            exact: owners(&[]),
+            prefixes: owners(&["b"])
+        }
     );
     assert_eq!(
         reads(", NULL, NULL, NULL, 'none', ['b']").await,
-        Owners::AllBut(owners(&[]))
+        Owners::AllBut {
+            exact: owners(&[]),
+            prefixes: owners(&[])
+        }
     );
 }
 

@@ -19,8 +19,17 @@ fn owners(owners: &Owners) -> String {
         names.iter().cloned().collect::<Vec<_>>().join(", ")
     };
     match owners {
-        Owners::AllBut(skipped) if skipped.is_empty() => "every owner".to_string(),
-        Owners::AllBut(skipped) => format!("every owner but {}", list(skipped)),
+        Owners::AllBut { prefixes, exact } if prefixes.is_empty() && exact.is_empty() => {
+            "every owner".to_string()
+        }
+        Owners::AllBut { prefixes, exact } => {
+            let names = exact
+                .iter()
+                .cloned()
+                .chain(prefixes.iter().map(|p| format!("{p}.*")))
+                .collect::<Vec<_>>();
+            format!("every owner but {}", names.join(", "))
+        }
         Owners::Only(read) => format!("only {}", list(read)),
     }
 }

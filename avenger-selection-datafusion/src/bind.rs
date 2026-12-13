@@ -81,8 +81,12 @@ fn bind(
     let Some(state) = state else {
         return Ok(Transformed::no(expr));
     };
-    if is_selected(func) {
-        let call = Call::new((*state).clone(), &fold_options(args, schema)?)?;
+    if let Some(selected) = crate::lower::selected_function(func) {
+        let mut state = (*state).clone();
+        if let Some(owner) = &selected.moving {
+            state.clauses.retain(|c| &c.owner != owner);
+        }
+        let call = Call::new(state, &fold_options(args, schema)?)?;
         return Ok(Transformed::yes(call.lower(schema)?));
     }
     match (marker(func), args.as_slice()) {

@@ -32,7 +32,11 @@ pub(crate) fn fold_options(args: &[Expr], schema: &DFSchema) -> Result<Vec<Expr>
 
 /// Whether `func` is `selected`.
 pub(crate) fn is_selected(func: &ScalarUDF) -> bool {
-    (func.inner().as_ref() as &dyn Any).is::<SelectedFunction>()
+    selected_function(func).is_some()
+}
+
+pub(crate) fn selected_function(func: &ScalarUDF) -> Option<&SelectedFunction> {
+    (func.inner().as_ref() as &dyn Any).downcast_ref::<SelectedFunction>()
 }
 
 /// The arguments of a `selected` call whose state is bound.
