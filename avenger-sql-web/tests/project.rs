@@ -174,3 +174,49 @@ async fn a_project_runs_natively() {
 async fn a_project_runs_in_a_browser() {
     a_project_builds_its_charts_and_answers_an_editor().await;
 }
+
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+async fn language_reads_schemas_without_data() {
+    use avenger_sql_project::{FileSource, ProjectFiles};
+    use avenger_sql_web::project::Queries;
+
+    let mut text = files();
+    for (name, bytes) in &mut text {
+        if name.starts_with("data/") {
+            bytes.clear();
+        }
+    }
+    let language = SqlProject::language("sales", text).await.unwrap();
+    let invalid = BARS.replace("region", "missing");
+    language.set_text(CHART, invalid.clone()).await.unwrap();
+    assert!(language.charts(CHART).await.is_err());
+    let data = FileSource::embedded("sales", files()).await.unwrap();
+    let queries = Queries::open(ProjectFiles::open(data).await.unwrap())
+        .await
+        .unwrap();
+    let schemas = queries.schemas().await.unwrap();
+    language.apply_schemas(&schemas).unwrap();
+    assert!(language.apply_schemas(&schemas).unwrap().is_empty());
+    assert!(language
+        .diagnostics(CHART)
+        .iter()
+        .any(|d| d.message.contains("missing")));
+    language.set_text(CHART, BARS.into()).await.unwrap();
+    assert!(language.diagnostics(CHART).is_empty());
+    assert_eq!(queries.charts(CHART, BARS).await.unwrap().len(), 1);
+    let module = "modules/sources.av.sql";
+    let changed = language
+        .text(module)
+        .unwrap()
+        .replace("sales.csv", "missing.csv");
+    language.set_text(module, changed.clone()).await.unwrap();
+    queries.update(module, changed).await.unwrap();
+    language
+        .apply_schemas(&queries.schemas().await.unwrap())
+        .unwrap();
+    assert!(language
+        .diagnostics(module)
+        .iter()
+        .any(|d| d.message.contains("missing.csv")));
+}
