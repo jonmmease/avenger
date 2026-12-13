@@ -22,7 +22,7 @@ use crate::{
     marks::{
         instanced_mark::{InstancedMarkPipeline, InstancedMarkRenderer},
         multi::{MultiMarkRenderResources, MultiMarkRenderer},
-        text::TextAtlasBuilder,
+        text::{TextAtlasBuilder, UploadedTextPage},
     },
     offscreen::OffscreenTarget,
     target::{AvengerRenderTarget, PassTarget, WHITE_CLEAR},
@@ -94,7 +94,7 @@ pub struct FrameStats {
     /// Whether the renderer installed a scene for the frame: a new scene, the scene again after
     /// a resize, or the scene again because an image resource's answer changed.
     pub installed: bool,
-    /// Whether the frame built and uploaded the multi-marks' buffers and atlases, which it does
+    /// Whether the frame prepared the multi-marks' buffers and other resources, which it does
     /// only after an install or when its target's size changes.
     pub prepared: bool,
     /// The bytes of image textures that the frame uploaded. An image uploads when it
@@ -272,6 +272,19 @@ impl Canvas for RendererCanvasAdapter<'_> {
     }
 }
 
+/// The last text upload for one renderer. Only single pages can survive a new install.
+struct TextBindings {
+    groups: Arc<Vec<BindGroup>>,
+    page: Option<UploadedTextPage>,
+    current: bool,
+}
+
+impl TextBindings {
+    fn matches(&self, builder: &TextAtlasBuilder) -> bool {
+        self.page.as_ref().is_some_and(|page| page.matches(builder))
+    }
+}
+
 /// Surface-independent renderer state shared by host canvases.
 pub(crate) struct AvengerRendererCore {
     dimensions: CanvasDimensions,
@@ -295,9 +308,8 @@ pub(crate) struct AvengerRendererCore {
     /// resize or when an image resource's answer changes.
     scene: Option<(Arc<SceneGraph>, LabelEngine)>,
     scene_dirty: bool,
-    // Text atlas shared by all multi-renderers; built and uploaded after each install.
     text_atlas_builder: TextAtlasBuilder,
-    text_bind_groups: Option<Arc<Vec<BindGroup>>>,
+    text_bind_groups: Option<TextBindings>,
     images: Option<Arc<dyn ImageResolver>>,
     /// The installed scene's image resources, in the scene's order.
     image_urls: Vec<String>,
@@ -427,6 +439,15 @@ impl AvengerRendererCore {
     pub(crate) fn finish_scene(&mut self) {
         self.scene_dirty = false;
         self.previous_instanced_renderers.clear();
+        // Empty upper layers may never encode another frame. Release their old page now.
+        if self.text_atlas_builder.is_empty()
+            && self
+                .text_bind_groups
+                .as_ref()
+                .is_some_and(|bindings| !bindings.matches(&self.text_atlas_builder))
+        {
+            self.text_bind_groups = None;
+        }
     }
 
     /// Installs a scene, drawing its text with the engine that measured it.
@@ -481,34 +502,48 @@ impl AvengerRendererCore {
         &mut self.shared_multi
     }
 
-    /// The text atlas, to register text in. Its bind groups no longer hold every glyph, so the
-    /// next frame builds them again.
+    /// A mutable borrow may add more labels, even after a draw. Recheck the uploaded
+    /// page on the next draw, once all registrations are in.
     pub(crate) fn text_atlas_builder_mut(&mut self) -> &mut TextAtlasBuilder {
-        self.text_bind_groups = None;
+        if let Some(bindings) = &mut self.text_bind_groups {
+            if bindings.page.is_some() {
+                bindings.current = false;
+            } else {
+                self.text_bind_groups = None;
+            }
+        }
         &mut self.text_atlas_builder
     }
 
-    /// The text atlas's bind groups, built and uploaded once after each install.
     pub(crate) fn text_bind_groups(
         &mut self,
         device: &Device,
         queue: &Queue,
     ) -> Arc<Vec<BindGroup>> {
-        let resources = &self.multi_render_resources;
         let builder = &self.text_atlas_builder;
-        self.text_bind_groups
-            .get_or_insert_with(|| {
-                let (text_atlas_size, text_atlas_images) = builder.build();
-                Arc::new(MultiMarkRenderer::make_texture_bind_groups(
-                    device,
-                    queue,
-                    resources.text_layout(),
-                    text_atlas_size,
-                    &text_atlas_images,
-                    &[wgpu::FilterMode::Linear, wgpu::FilterMode::Nearest],
-                ))
-            })
-            .clone()
+        if let Some(bindings) = &mut self.text_bind_groups {
+            if bindings.current || bindings.matches(builder) {
+                bindings.current = true;
+                return bindings.groups.clone();
+            }
+        }
+
+        self.text_bind_groups = None;
+        let (extent, images, page) = builder.build_for_upload();
+        let groups = Arc::new(MultiMarkRenderer::make_texture_bind_groups(
+            device,
+            queue,
+            self.multi_render_resources.text_layout(),
+            extent,
+            &images,
+            &[wgpu::FilterMode::Linear, wgpu::FilterMode::Nearest],
+        ));
+        self.text_bind_groups = Some(TextBindings {
+            groups: groups.clone(),
+            page,
+            current: true,
+        });
+        groups
     }
 
     /// Apply the target's load operation, such as the clear to the background color.
@@ -738,6 +773,7 @@ impl AvengerRendererCore {
     /// the resolver can let them go and later frames ask for nothing.
     pub(crate) fn clear_mark_renderer(&mut self) {
         self.reset_marks();
+        self.text_bind_groups = None;
         self.image_urls.clear();
         self.answers = Arc::default();
         self._lease = ImageLease::default();
@@ -753,8 +789,7 @@ impl AvengerRendererCore {
         self.shared_multi.reset_for_frame(self.dimensions);
         self.run_start = 0;
         self.marks.clear();
-        self.text_atlas_builder.reset();
-        self.text_bind_groups = None;
+        self.text_atlas_builder_mut().reset();
     }
 
     /// Draw a canvas resize frame: its outline and resize handles.
@@ -916,6 +951,9 @@ mod text_raster_tests {
     #[test]
     fn text_atlas_builder_tiles_entry_wider_than_atlas() {
         let mut builder = TextAtlasBuilder::new();
+        let engine = avenger_typst_label::LabelEngine::new(avenger_typst_label::EngineOptions {
+            fonts: avenger_typst_label::bundled_font_options(),
+        });
 
         // Long single-line title at scale 2.0 rasterizes wider than the atlas
         // page (1024px); previously this failed allocation with
@@ -947,7 +985,7 @@ mod text_raster_tests {
         };
 
         let registrations = builder
-            .register_text(instance.clone(), dimensions, &bundled_label_engine())
+            .register_text(instance.clone(), dimensions, &engine)
             .expect("oversized text raster entry should tile instead of failing allocation");
 
         // Collect quads as (x0, x1) spans; the oversized entry must split into
@@ -972,16 +1010,35 @@ mod text_raster_tests {
             );
         }
 
+        // Even a tiled label can fit on one page and reuse it after a new install.
+        let (_, _, page) = builder.build_for_upload();
+        let page = page.expect("the title fits on one page");
+        let mut moved = instance.clone();
+        moved.position[0] += 30.0;
+        moved.angle = 15.0;
+        builder.reset();
+        builder.register_text(moved, dimensions, &engine).unwrap();
+        assert!(page.matches(&builder));
+
         // Re-registering the same text must hit the atlas cache and produce the
         // same tiling.
         let cached_registrations = builder
-            .register_text(instance, dimensions, &bundled_label_engine())
+            .register_text(instance.clone(), dimensions, &engine)
             .expect("cached oversized entry should register");
         let cached_quads: usize = cached_registrations
             .iter()
             .map(|registration| registration.verts.len() / 4)
             .sum();
         assert_eq!(cached_quads, spans.len());
+        assert!(page.matches(&builder));
+
+        builder.reset();
+        let resized = CanvasDimensions {
+            scale: 1.0,
+            ..dimensions
+        };
+        builder.register_text(instance, resized, &engine).unwrap();
+        assert!(!page.matches(&builder));
     }
 }
 
