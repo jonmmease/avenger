@@ -18,6 +18,7 @@ pub use condition::{Condition, PreparedCondition};
 pub use error::SelectionError;
 pub use focus::{focus_serves, Focus, FocusDimension};
 pub use grid::{CellSpan, PixelGrid, PolygonCells};
+pub use hash::same_clauses;
 pub use predicate::{Predicate, Resolution, Selected};
 pub use selected::{owner_matches, PreparedPredicate, SelectedOptions};
 pub use state::SelectionState;

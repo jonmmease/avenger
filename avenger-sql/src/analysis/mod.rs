@@ -1624,12 +1624,7 @@ impl PlannedQuery {
         };
         let mut next = state.clone();
         next.replace_native(clauses.iter().filter(|c| !sql(c)), sql);
-        if state
-            .clauses
-            .iter()
-            .map(|c| c.fingerprint())
-            .eq(next.clauses.iter().map(|c| c.fingerprint()))
-        {
+        if avenger_selection::same_clauses(&state.clauses, &next.clauses) {
             return false;
         }
         *state = next;

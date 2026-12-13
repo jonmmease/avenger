@@ -246,11 +246,9 @@ impl Interaction {
         let resync = std::mem::take(&mut self.resync);
         let mut change = ChartChange::default();
         for (name, clauses) in &self.delivered {
-            let same = before.get(name).is_some_and(|old| {
-                old.iter()
-                    .map(Clause::fingerprint)
-                    .eq(clauses.iter().map(Clause::fingerprint))
-            });
+            let same = before
+                .get(name)
+                .is_some_and(|old| avenger_selection::same_clauses(old, clauses));
             if reload || resync || !same {
                 change.selections.push((name.clone(), clauses.clone()));
             }

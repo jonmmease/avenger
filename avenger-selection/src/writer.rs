@@ -43,8 +43,15 @@ impl ClauseRecipe {
         }
     }
 
-    pub fn owns(&self, clause: &Clause) -> bool {
-        clause.owner == self.owner && clause.partition == self.partition
+    /// A host snapshot may still contain a panel that no longer exists.
+    /// SQL reserves the owner ID across all panels of this selection.
+    pub fn reserves(&self, selection: &str, owner: &str) -> bool {
+        self.selection == selection && self.owner == owner
+    }
+
+    /// Restore only a contribution from this exact panel.
+    pub fn owns(&self, selection: &str, clause: &Clause) -> bool {
+        self.reserves(selection, &clause.owner) && self.partition == clause.partition
     }
 
     pub fn evaluate(&self, inputs: &[ArrayRef]) -> Result<Clause> {

@@ -246,6 +246,31 @@ async fn values(q: &ChartQuery) -> Vec<i64> {
 }
 
 #[tokio::test]
+async fn a_stale_sql_clause_from_a_removed_panel_cannot_become_a_native_brush() {
+    let (_root, project) = project().await;
+    let text = "DECLARE b SELECTION OPTIONS (resolution = 'union');
+        SET b = x = 2 OPTIONS (id = 'sql');
+        FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x |> ORDER BY x";
+    // A view still has the old panel after the writer lost its grouping.
+    let stale = brush("sql", "x", 3).partition("island", "Dream");
+    let incoming = vec![stale, brush("native", "x", 1)];
+    let snapshot = Map::from([("b".to_owned(), incoming.clone())]);
+    let q = outputs(&project, text).await.unwrap().pop().unwrap();
+    assert_eq!(
+        values(&q.with_clauses(&snapshot).await.unwrap()).await,
+        [1, 2]
+    );
+    for graph in graphs(&project, text).await {
+        let mut native = Vec::new();
+        assert!(graph.gesture(1, "b", incoming.clone(), &mut native));
+        assert_eq!(native.len(), 1);
+        assert_eq!(native[0].owner, "native");
+        let rows = graph.run(&snapshot, &Map::new(), None).await.unwrap();
+        assert_eq!(result_ids(&rows[0]), [1, 2]);
+    }
+}
+
+#[tokio::test]
 async fn native_snapshots_preserve_changed_writers_and_global_takeover() {
     let (_root, project) = project().await;
     for (mode, first, after) in [

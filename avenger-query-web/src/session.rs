@@ -345,8 +345,7 @@ impl RunInputs {
 /// owner, column, and ends.
 fn with_held_cells(mut written: Vec<Clause>, held: &[Clause]) -> Vec<Clause> {
     for clause in &mut written {
-        let before = (held.iter())
-            .find(|held| held.owner == clause.owner && held.partition == clause.partition);
+        let before = (held.iter()).find(|held| held.same_writer(clause));
         let Some(before) = before else {
             continue;
         };

@@ -456,11 +456,11 @@ impl ChartQuery {
         // A query edited by a host already has a different native snapshot.
         let handoff = !by_position.is_empty()
             && queries.iter().all(|q| {
-                q.query.selections.values().all(|s| {
+                q.query.selections.iter().all(|(name, s)| {
                     s.clauses.iter().all(|c| {
                         by_position
                             .values()
-                            .any(|(w, _)| w.plan.id == c.owner && w.plan.partition == c.partition)
+                            .any(|(w, _)| w.plan.selection == *name && w.output.same_writer(c))
                     })
                 })
             });

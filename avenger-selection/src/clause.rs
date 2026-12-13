@@ -70,6 +70,11 @@ impl Clause {
         }
     }
 
+    /// A writer's contribution is specific to its panel within a selection.
+    pub fn same_writer(&self, other: &Self) -> bool {
+        self.owner == other.owner && self.partition == other.partition
+    }
+
     /// A partition value of the owner: its own values and those of its ancestors name it, with
     /// its id.
     pub fn partition(mut self, column: impl Into<String>, value: impl Into<Scalar>) -> Self {

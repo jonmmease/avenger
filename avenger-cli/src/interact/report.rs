@@ -337,11 +337,10 @@ impl Snapshot {
                 .selections
                 .iter()
                 .filter(|(k, v)| {
-                    previous.selections.get(*k).is_none_or(|old| {
-                        !old.iter()
-                            .map(Clause::fingerprint)
-                            .eq(v.iter().map(Clause::fingerprint))
-                    })
+                    previous
+                        .selections
+                        .get(*k)
+                        .is_none_or(|old| !avenger_selection::same_clauses(old, v))
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),

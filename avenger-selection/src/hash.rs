@@ -18,6 +18,13 @@ pub(crate) fn hasher() -> impl Hasher {
     STATE.build_hasher()
 }
 
+/// Compare ordered selection snapshots by their clause fingerprints.
+pub fn same_clauses(a: &[Clause], b: &[Clause]) -> bool {
+    a.iter()
+        .map(Clause::fingerprint)
+        .eq(b.iter().map(Clause::fingerprint))
+}
+
 impl Clause {
     /// A fingerprint of the clause's owner, partition values, and conditions.
     pub fn fingerprint(&self) -> u64 {

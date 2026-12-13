@@ -496,12 +496,6 @@ impl History {
     }
 }
 
-fn same(a: &[Clause], b: &[Clause]) -> bool {
-    a.iter()
-        .map(Clause::fingerprint)
-        .eq(b.iter().map(Clause::fingerprint))
-}
-
 /// The chart rows and the effective selection updates belong to the same pass.
 /// A host that runs asynchronously can discard this result without publishing it.
 pub struct ChartRun {
@@ -535,10 +529,10 @@ impl ChartGraph {
         self.writers.iter().map(|w| w.recipe.selection.as_str())
     }
 
-    fn owns(&self, name: &str, clause: &Clause) -> bool {
+    fn sql_owner(&self, name: &str, clause: &Clause) -> bool {
         self.writers
             .iter()
-            .any(|w| w.recipe.selection == name && w.recipe.owns(clause))
+            .any(|w| w.recipe.reserves(name, &clause.owner))
     }
 
     /// A view reports a complete list. Compare it with what that view saw
@@ -564,7 +558,7 @@ impl ChartGraph {
         let mut held = self.held();
         let written: Vec<_> = written
             .into_iter()
-            .filter(|c| !self.owns(name, c))
+            .filter(|c| !self.sql_owner(name, c))
             .collect();
         let previous = held
             .reported
@@ -573,11 +567,10 @@ impl ChartGraph {
             .as_ref()
             .or_else(|| held.accepted.effective.get(name));
         let before = before.map(Vec::as_slice).unwrap_or_default();
-        let matches = |a: &Clause, b: &Clause| a.owner == b.owner && a.partition == b.partition;
         let mut next = SelectionState::new(resolution, native.clone());
         for old in before {
-            if !self.owns(name, old) && !written.iter().any(|c| matches(c, old)) {
-                next.clauses.retain(|c| !matches(c, old));
+            if !self.sql_owner(name, old) && !written.iter().any(|c| c.same_writer(old)) {
+                next.clauses.retain(|c| !c.same_writer(old));
             }
         }
         for clause in written {
@@ -588,7 +581,7 @@ impl ChartGraph {
                 next.write(clause);
             }
         }
-        let changed = !same(native, &next.clauses);
+        let changed = !avenger_selection::same_clauses(native, &next.clauses);
         *native = next.clauses;
         changed
     }
@@ -603,7 +596,7 @@ impl ChartGraph {
         for (name, effective) in &run.selections {
             let active: Vec<_> = effective
                 .iter()
-                .filter(|c| !self.owns(name, c))
+                .filter(|c| !self.sql_owner(name, c))
                 .cloned()
                 .collect();
             native.insert(name.clone(), active.clone());
@@ -654,7 +647,7 @@ impl ChartGraph {
         let history = &mut done.history;
         for selection in &self.selections {
             let name = &selection.name;
-            let owns = |c: &Clause| self.owns(name, c);
+            let owns = |c: &Clause| self.sql_owner(name, c);
             if !self.writers.iter().any(|w| w.recipe.selection == *name) {
                 continue;
             }
@@ -674,7 +667,7 @@ impl ChartGraph {
             if prior
                 .native
                 .get(name)
-                .is_none_or(|before| !same(before, &native))
+                .is_none_or(|before| !avenger_selection::same_clauses(before, &native))
             {
                 state.replace_native(&native, owns);
             }
@@ -863,9 +856,11 @@ impl ChartGraph {
                     .native
                     .get(name)
                     .is_some_and(|old| old.iter().any(|n| n.fingerprint() == c.fingerprint()))
-                    || self.writers.iter().zip(&history.outputs).any(|(w, kept)| {
-                        kept.is_some() && w.recipe.selection == *name && w.recipe.owns(c)
-                    })
+                    || self
+                        .writers
+                        .iter()
+                        .zip(&history.outputs)
+                        .any(|(w, kept)| kept.is_some() && w.recipe.owns(name, c))
             });
         }
         self.held().accepted = history;
