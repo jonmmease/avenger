@@ -160,6 +160,24 @@ pub(super) fn validate<'a>(
         .filter(|s| writers.iter().any(|w| w.recipe.selection == s.name))
         .map(|s| id(&s.placeholder))
         .collect::<BTreeSet<_>>();
+    // A producer runs before publication. Its first result cannot depend
+    // on these clauses, including in a graph supplied by a Rust caller.
+    for graph in tables
+        .iter()
+        .filter_map(|t| t.graph.as_ref())
+        .chain(values[..next].iter().filter_map(|v| v.graph.as_ref()))
+    {
+        if graph.inner.direct.nodes.iter().any(|node| {
+            node.reads
+                .selections
+                .keys()
+                .any(|key| written.contains(key))
+        }) {
+            return Err(invalid(
+                "producer reads a selection before its writers publish",
+            ));
+        }
+    }
     let mut ids = BTreeSet::new();
     let mut prior = (0, 0);
     for w in writers {
@@ -612,10 +630,7 @@ impl ChartGraph {
                 .get(name)
                 .is_none_or(|before| !same(before, &native))
             {
-                state.clauses.retain(owns);
-                for clause in &native {
-                    state.write(clause.clone());
-                }
+                state.replace_native(&native, owns);
             }
             history.native.insert(name.clone(), native);
             states.insert(selection.placeholder.clone(), state);

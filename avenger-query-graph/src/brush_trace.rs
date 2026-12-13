@@ -39,7 +39,7 @@ pub(crate) fn count(f: impl FnOnce(&mut Counts)) {
     });
 }
 
-async fn graph(script: bool, linked: bool) -> ChartGraph {
+async fn graph(lower: Option<&str>, linked: bool) -> ChartGraph {
     let mut ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
     avenger_selection_datafusion::register(&mut ctx).unwrap();
     let x = Arc::new(Int64Array::from_iter_values(0..100_000)) as ArrayRef;
@@ -69,9 +69,7 @@ async fn graph(script: bool, linked: bool) -> ChartGraph {
         None,
     )
     .unwrap();
-    if !script {
-        return g;
-    }
+    let Some(lower) = lower else { return g };
     let terms = [
         ClauseTest::Lower { strict: false },
         ClauseTest::Upper { strict: false },
@@ -102,7 +100,7 @@ async fn graph(script: bool, linked: bool) -> ChartGraph {
                 terms,
             },
             inputs: vec![
-                plan("SELECT CAST($lo AS BIGINT)").await,
+                plan(lower).await,
                 plan("SELECT CAST($lo AS BIGINT) + 999").await,
             ],
             guarded: false,
@@ -125,10 +123,31 @@ fn exact(lo: i64) -> Clause {
     }])
 }
 
+#[tokio::test]
+async fn a_conditional_bound_reuses_its_expression() {
+    let g = graph(
+        Some("SELECT CASE WHEN CAST($lo AS BIGINT) > 0 THEN CAST($lo AS BIGINT) ELSE 1 END"),
+        true,
+    )
+    .await;
+    COUNTS.with(Cell::take);
+    for lo in [0i64, 2] {
+        let vars = BTreeMap::from([("lo".into(), ScalarValue::from(lo))]);
+        let rows = g.run(&BTreeMap::new(), &vars, None).await.unwrap();
+        assert_eq!(
+            rows[0].iter().map(RecordBatch::num_rows).sum::<usize>(),
+            if lo == 0 { 999 } else { 1000 }
+        );
+    }
+    let counts = COUNTS.with(Cell::get);
+    assert_eq!(counts.expressions, 2);
+    assert_eq!(counts.graph_inputs, 0);
+}
+
 async fn trace(script: bool, linked: bool) -> Counts {
     COUNTS.with(Cell::take);
     let start = Instant::now();
-    let g = graph(script, linked).await;
+    let g = graph(script.then_some("SELECT CAST($lo AS BIGINT)"), linked).await;
     let mut times = Vec::new();
     let mut cold = Duration::ZERO;
     for i in 0..=300 {

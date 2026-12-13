@@ -28,6 +28,19 @@ impl SelectionState {
         }
     }
 
+    /// Replace the native clauses in an accepted snapshot. Preserve the SQL
+    /// owners unless a new global contribution displaces them.
+    pub fn replace_native<'a>(
+        &mut self,
+        native: impl IntoIterator<Item = &'a Clause>,
+        sql: impl Fn(&Clause) -> bool,
+    ) {
+        self.clauses.retain(sql);
+        for clause in native {
+            self.write(clause.clone());
+        }
+    }
+
     /// A state of `resolution` with `clauses`.
     pub fn new(resolution: Resolution, clauses: Vec<Clause>) -> Self {
         Self {

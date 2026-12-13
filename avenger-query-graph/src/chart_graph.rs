@@ -832,6 +832,19 @@ struct Ticked {
     inputs: Inputs,
 }
 
+impl Ticked {
+    fn matches(
+        &self,
+        changes: u64,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+        variables: &BTreeMap<String, ScalarValue>,
+    ) -> bool {
+        self.changes == changes
+            && self.variables == *variables
+            && self.clauses == fingerprints(clauses)
+    }
+}
+
 /// The fingerprints of the clauses of each selection of `clauses`, by its name.
 fn fingerprints(clauses: &BTreeMap<String, Vec<Clause>>) -> BTreeMap<String, Vec<u64>> {
     (clauses.iter())
@@ -2810,11 +2823,11 @@ impl ChartGraph {
         let changes = self.store.changes();
         {
             let mut held = self.held();
-            if let Some(t) = held.ticked.as_ref().filter(|t| {
-                t.changes == changes
-                    && t.variables == *variables
-                    && t.clauses == fingerprints(clauses)
-            }) {
+            if let Some(t) = held
+                .ticked
+                .as_ref()
+                .filter(|t| t.matches(changes, clauses, variables))
+            {
                 let pair = (t.inputs.clone(), t.history.clone());
                 if self.writers.is_empty() {
                     held.ticked = None;
@@ -3581,8 +3594,22 @@ impl ChartGraph {
         variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<bool> {
         let _pass = if self.has_writers() {
+            let pass = self.serial.lock().await;
+            // An idle poll of the very same inputs must not supersede a
+            // candidate that the host has yet to accept.
+            if self.idle(at) {
+                let changes = self.store.changes();
+                let held = self.held();
+                if let Some(t) = held
+                    .ticked
+                    .as_ref()
+                    .filter(|t| t.matches(changes, clauses, variables))
+                {
+                    return Ok(t.history.differs(&held.accepted));
+                }
+            }
             self.invalidate();
-            Some(self.serial.lock().await)
+            Some(pass)
         } else {
             None
         };

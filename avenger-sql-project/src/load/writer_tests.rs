@@ -334,10 +334,16 @@ async fn a_widget_can_reach_an_earlier_output_only_through_a_guard() {
         DECLARE least INT64 DEFAULT 1;
         IMPORT MODULE avenger.controls.slider;
         FROM one_row |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;
-        FROM UNNEST([1,2]) AS x |> WHERE picked;
+        CREATE VIEW v AS (FROM UNNEST([1,2]) AS x |> WHERE picked);
+        FROM v;
         SET picked = IF(least > 0, x = 1, NULL)";
     let q = outputs(&project, text).await.unwrap();
+    assert_eq!(values(&q[1]).await, [1]);
     assert!(q[1].variable_reads().contains("least"));
+    assert!(q[1]
+        .shared_names()
+        .reads
+        .contains(&crate::SharedName::Selection("picked".into())));
     let names = q.iter().map(|q| Some(q.shared_names())).collect::<Vec<_>>();
     assert_eq!(crate::connected_queries(&names, 0), [0, 1]);
 }
@@ -382,6 +388,9 @@ async fn reader_schemas_and_exclusions_apply_at_the_site_of_the_read() {
     let (_root, project) = project().await;
     for (predicate, field) in [
         ("weight >= 3500", "3500.0 AS weight"),
+        ("weight IN UNNEST([-1, 2])", "2.0 AS weight"),
+        ("weight >= 2", "NUMERIC '2' AS weight"),
+        ("weight >= 1 AND WEIGHT < 3", "2 AS weight"),
         ("kind IN ('a','b','a')", "'b' AS kind"),
         ("d > DATE '2019-12-31'", "DATE '2020-01-01' AS d"),
     ] {
@@ -391,6 +400,14 @@ async fn reader_schemas_and_exclusions_apply_at_the_site_of_the_read() {
     let text = "DECLARE b SELECTION; SET b = other = 1 OPTIONS (id = 'mine');
         FROM UNNEST([7]) AS x |> WHERE selected(b, exclude => 'mine')";
     assert_eq!(ids(&project, text).await, [7]);
+    assert_eq!(
+        ids(
+            &project,
+            &text.replace("other = 1", "other >= 1 AND other <= 2.5")
+        )
+        .await,
+        [7]
+    );
     assert!(outputs(
         &project,
         &text.replace("selected(b, exclude => 'mine')", "b")
@@ -599,11 +616,17 @@ async fn unchanged_ticks_retain_a_pending_clause_only_delivery() {
         }
         let result = graph.run_candidate(&native, &vars, None).await.unwrap();
         assert_eq!(result.batches, first);
+        assert!(graph
+            .tick(Duration::from_millis(2), &native, &vars)
+            .await
+            .unwrap());
         assert!(graph.accept(&result));
+        let unchanged = graph.run_candidate(&native, &vars, None).await.unwrap();
         assert!(!graph
             .tick(Duration::from_millis(2), &native, &vars)
             .await
             .unwrap());
+        assert!(graph.accept(&unchanged));
     }
 }
 

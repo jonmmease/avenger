@@ -8,7 +8,7 @@ type Sample = (Vec<ScalarValue>, ScalarValue);
 
 pub(super) enum Operand {
     Literal(ScalarValue),
-    Parameter(String),
+    Parameter(String, DataType),
     Expression {
         expr: Arc<dyn PhysicalExpr>,
         schema: SchemaRef,
@@ -33,7 +33,12 @@ impl Operand {
         }
         match expr {
             Expr::Literal(v, _) => return Some(Self::Literal(v.clone())),
-            Expr::Placeholder(p) => return Some(Self::Parameter(p.id.strip_prefix('$')?.into())),
+            Expr::Placeholder(param) => {
+                return Some(Self::Parameter(
+                    param.id.strip_prefix('$')?.into(),
+                    p.schema.field(0).data_type().clone(),
+                ))
+            }
             _ => {}
         }
 
@@ -64,6 +69,13 @@ impl Operand {
                     | Expr::Not(_)
                     | Expr::InList(_)
                     | Expr::Between(_)
+                    | Expr::Case(_)
+                    | Expr::IsTrue(_)
+                    | Expr::IsFalse(_)
+                    | Expr::IsUnknown(_)
+                    | Expr::IsNotTrue(_)
+                    | Expr::IsNotFalse(_)
+                    | Expr::IsNotUnknown(_)
                     | Expr::IsNull(_)
                     | Expr::IsNotNull(_) => {}
                     Expr::ScalarFunction(f)
@@ -92,7 +104,10 @@ impl Operand {
     pub(super) fn evaluate(&self, params: &Params) -> Result<Option<ScalarValue>> {
         match self {
             Self::Literal(v) => Ok(Some(v.clone())),
-            Self::Parameter(id) => Ok(params.get(id).map(|p| p.value.clone())),
+            Self::Parameter(id, ty) => Ok(params
+                .get(id)
+                .filter(|p| p.value.data_type() == *ty)
+                .map(|p| p.value.clone())),
             Self::Expression { expr, schema, last } => {
                 let mut inputs = Vec::with_capacity(schema.fields().len());
                 for field in schema.fields() {

@@ -1577,23 +1577,17 @@ impl PlannedQuery {
                 .iter()
                 .any(|w| w.plan.selection == name && w.plan.id == c.owner)
         };
-        let native = clauses.iter().filter(|c| !sql(c));
-        let mut next = Vec::new();
-        if state.resolution != avenger_selection::Resolution::Global
-            || native.clone().next().is_none()
-        {
-            next.extend(state.clauses.iter().filter(|c| sql(c)).cloned());
-        }
-        next.extend(native.cloned());
+        let mut next = state.clone();
+        next.replace_native(clauses.iter().filter(|c| !sql(c)), sql);
         if state
             .clauses
             .iter()
             .map(|c| c.fingerprint())
-            .eq(next.iter().map(|c| c.fingerprint()))
+            .eq(next.clauses.iter().map(|c| c.fingerprint()))
         {
             return false;
         }
-        state.clauses = next;
+        *state = next;
         true
     }
 
