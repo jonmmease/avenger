@@ -7,7 +7,7 @@ use image::RgbaImage;
 use super::bounds::TextBounds;
 use super::engine::CompiledLabel;
 use super::memo::TextRasterKey;
-use crate::typst_render::{RasterError, RasterOptions, rasterize};
+use crate::typst_render::{RasterError, RasterOptions, rasterize_bounded};
 
 /// A label rasterized at a scale.
 #[derive(Debug, Clone)]
@@ -30,12 +30,13 @@ pub(crate) fn raster(
     font_size: f32,
     scale: f32,
     key: TextRasterKey,
+    max_pixels: u64,
 ) -> Result<TextRaster, RasterError> {
     let (bounds, top) = label.placed(font_size);
     if label.source.is_empty() {
         return Ok(TextRaster { key, bounds, image: None, x: 0.0, y: 0.0 });
     }
-    let raster = rasterize(label, &RasterOptions { scale })?;
+    let raster = rasterize_bounded(label, &RasterOptions { scale }, max_pixels)?;
     let image =
         RgbaImage::from_vec(raster.image.width, raster.image.height, raster.image.data)
             .expect("a label raster's data matches its size");

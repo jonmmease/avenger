@@ -45,6 +45,12 @@ jobs:
             --exclude avenger-wgpu
       - name: Verify layout example measurements
         run: cargo test --release -p avenger-layout-gallery --example chart_grid --locked
+      - name: Check standalone CPU PNG exports
+        run: |
+          cargo check --locked --release -p avenger-png --lib
+          cargo tree --locked -p avenger-png -e normal --prefix none > "$RUNNER_TEMP/png-tree"
+          if grep -E '^(wgpu|egui|resvg|reqwest) ' "$RUNNER_TEMP/png-tree"; then exit 1; fi
+          test "$(awk '/^tiny-skia(-path)? / {print $2}' "$RUNNER_TEMP/png-tree" | sort -u)" = v0.12.0
       - name: Check and test layout without diagnostics
         run: |
           cargo clippy --release --locked -p avenger-layout --all-targets

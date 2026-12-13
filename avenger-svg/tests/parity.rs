@@ -12,10 +12,7 @@ fn renderer() -> SvgRenderer {
 #[test]
 fn svg_parity_scenes_render_expected_coverage() {
     let engine = avenger_typst_label::bundled_label_engine();
-    for case in parity::cases()
-        .into_iter()
-        .filter(|case| case.resvg_reference)
-    {
+    for case in parity::cases() {
         let svg = renderer().render_scene_graph(&case.scene, &engine).unwrap();
         case.assert_image(&raster::svg_to_png(&svg, 2.0), None, 3);
     }

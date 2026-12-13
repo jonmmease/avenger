@@ -12,7 +12,17 @@ use crate::render::fill::{contours_to_path, resolve_contours};
 
 /// The path's dashes. Each subpath starts the pattern over.
 pub fn dash_path(path: &Path, stroke_dash: &[f32]) -> Path {
-    dashed_geometry(path, stroke_dash).0
+    let mut remaining = usize::MAX;
+    dash_path_bounded(path, stroke_dash, &mut remaining).unwrap_or_else(|_| Path::new())
+}
+
+/// Expand dashes while charging each dash or gap against a shared work limit.
+pub fn dash_path_bounded(
+    path: &Path,
+    stroke_dash: &[f32],
+    remaining: &mut usize,
+) -> Result<Path, TessellationError> {
+    Ok(dashed_geometry(path, stroke_dash, remaining)?.0)
 }
 
 /// The lengths of a dash pattern that dashing uses: the finite, non-negative ones. `None` when
@@ -28,12 +38,15 @@ pub fn dash_pattern(stroke_dash: &[f32]) -> Option<Vec<f32>> {
 
 /// The path's dashes, and the position and direction of each zero-length dash, which orient its
 /// square cap.
-pub(crate) fn dashed_geometry(
+type DashedGeometry = (Path, Vec<(lyon_path::math::Point, lyon_path::math::Vector)>);
+
+fn dashed_geometry(
     path: &Path,
     stroke_dash: &[f32],
-) -> (Path, Vec<(lyon_path::math::Point, lyon_path::math::Vector)>) {
+    remaining: &mut usize,
+) -> Result<DashedGeometry, TessellationError> {
     let Some(pattern) = dash_pattern(stroke_dash) else {
-        return (path.clone(), Vec::new());
+        return Ok((path.clone(), Vec::new()));
     };
     let mut output = Path::builder();
     let mut caps = Vec::new();
@@ -58,6 +71,11 @@ pub(crate) fn dashed_geometry(
             while start < length {
                 let amount = pattern[index % pattern.len()];
                 let end = (start + amount).min(length);
+                // A positive increment can round back to start on long paths.
+                if *remaining == 0 || !length.is_finite() || (amount > 0.0 && end <= start) {
+                    return Err(lyon_tessellation::GeometryBuilderError::TooManyVertices.into());
+                }
+                *remaining -= 1;
                 if index % 2 == 0 {
                     if amount == 0.0 {
                         let sample = sampler.sample(start);
@@ -112,7 +130,7 @@ pub(crate) fn dashed_geometry(
             }
         }
     }
-    (output.build(), caps)
+    Ok((output.build(), caps))
 }
 
 /// Build one nonzero-filled outline of a variable-width round stroke.
@@ -250,11 +268,24 @@ pub fn stroke_outline(
     cap: StrokeCap,
     join: StrokeJoin,
 ) -> Result<Path, TessellationError> {
+    let mut remaining = usize::MAX;
+    stroke_outline_bounded(centerline, dash, width, cap, join, &mut remaining)
+}
+
+/// Like [stroke_outline], with a budget for expanding dashes across contours.
+pub fn stroke_outline_bounded(
+    centerline: &Path,
+    dash: Option<&[f32]>,
+    width: f32,
+    cap: StrokeCap,
+    join: StrokeJoin,
+    remaining: &mut usize,
+) -> Result<Path, TessellationError> {
     if width <= 0.0 {
         return Ok(Path::new());
     }
     let (path, mut caps) = match dash {
-        Some(dash) => dashed_geometry(centerline, dash),
+        Some(dash) => dashed_geometry(centerline, dash, remaining)?,
         None => (centerline.clone(), Vec::new()),
     };
     caps.extend(
@@ -429,5 +460,17 @@ mod tests {
         path.iter()
             .filter(|event| matches!(event, Event::Begin { .. }))
             .count()
+    }
+
+    #[test]
+    fn dash_budget_counts_zero_lengths_and_gaps() {
+        let mut b = Path::builder();
+        b.begin(lyon_path::math::point(0., 0.));
+        b.line_to(lyon_path::math::point(10., 0.));
+        b.end(false);
+        let path = b.build();
+        assert!(dash_path_bounded(&path, &[0., 2.], &mut 9).is_err());
+        assert!(dash_path_bounded(&path, &[0., 2.], &mut 10).is_ok());
+        assert!(dash_path_bounded(&path, &[1., 1e-30], &mut 20).is_err());
     }
 }

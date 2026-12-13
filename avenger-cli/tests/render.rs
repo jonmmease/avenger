@@ -3,7 +3,6 @@
 //! table of charts and
 //! `--chart`, a table of text and an empty one, a cell of a Quarto document by number and by
 //! label, `--all`, and the errors that stop a render.
-//! PNG needs a wgpu adapter, and its tests pass without one after saying so.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -169,15 +168,11 @@ fn a_chart_of_widgets_renders_at_its_natural_size() {
     // The image of the panel holds the drawing of its widgets on the background.
     let args = ["render", "charts/controls.av.sql", "-o", "controls.png"];
     let (status, _, stderr) = avenger(&root, &args);
-    if status != 0 && stderr.contains("without a GPU") {
-        eprintln!("no wgpu adapter, so no PNG: {stderr}");
-        return;
-    }
     assert_eq!(status, 0, "{stderr}");
     let image = image::open(root.join("controls.png")).unwrap().to_rgba8();
     assert_eq!(
         [image.width() as f32, image.height() as f32],
-        [controls[0].ceil(), controls[1].ceil()]
+        [controls[0].trunc(), controls[1].trunc()]
     );
     let background = image.get_pixel(0, image.height() - 1).0;
     let drawn = (image.pixels().filter(|pixel| pixel.0 != background)).count();
@@ -212,25 +207,19 @@ IMPORT MODULE vega_datasets; FROM vega_datasets.cars
 "
         )
     };
-    let render = |name: &str, text: String| -> Option<image::RgbaImage> {
+    let render = |name: &str, text: String| -> image::RgbaImage {
         std::fs::write(root.join(format!("charts/{name}.av.sql")), text).unwrap();
         let chart = format!("charts/{name}.av.sql");
         let output = format!("{name}.png");
         let args = ["render", &chart, "-o", &output, "--size", "640x320"];
         let (status, _, stderr) = avenger(&root, &args);
-        if status != 0 && stderr.contains("without a GPU") {
-            eprintln!("no wgpu adapter, so no PNG: {stderr}");
-            return None;
-        }
         assert_eq!(status, 0, "{name}: {stderr}");
-        Some(image::open(root.join(&output)).unwrap().to_rgba8())
+        image::open(root.join(&output)).unwrap().to_rgba8()
     };
-    let Some(ten) = render("ten", script(10, "TRUE")) else {
-        return;
-    };
-    let again = render("again", script(10, "TRUE")).unwrap();
-    let forty = render("forty", script(40, "TRUE")).unwrap();
-    let light = render("light", script(10, "FALSE")).unwrap();
+    let ten = render("ten", script(10, "TRUE"));
+    let again = render("again", script(10, "TRUE"));
+    let forty = render("forty", script(40, "TRUE"));
+    let light = render("light", script(10, "FALSE"));
     assert_eq!(ten.dimensions(), (640, 320));
     // The pixels that differ between two images, in the left half, which holds the panel of the
     // widgets, and in the right half, which holds bars.
@@ -268,10 +257,6 @@ fn a_png_takes_the_scale_and_the_background_of_the_color_scheme() {
         "dark",
     ];
     let (status, _, stderr) = avenger(&root, &args);
-    if status != 0 && stderr.contains("without a GPU") {
-        eprintln!("no wgpu adapter, so no PNG: {stderr}");
-        return;
-    }
     assert_eq!(status, 0, "{stderr}");
     avenger(
         &root,
@@ -690,10 +675,6 @@ fn an_image_mark_draws_from_the_image_root() {
 
     // The PNG shows the pixels of the file.
     let (status, _, stderr) = avenger(&root, &["render", "charts/logo.av.sql", "-o", "logo.png"]);
-    if status != 0 && stderr.contains("without a GPU") {
-        eprintln!("no wgpu adapter, so no PNG: {stderr}");
-        return;
-    }
     assert!(status == 0 && stderr.is_empty(), "{stderr}");
     let drawn = image::open(root.join("logo.png")).unwrap().to_rgba8();
     assert!(drawn.pixels().any(|pixel| *pixel == red));
@@ -736,4 +717,138 @@ fn failed_http_images_warn_once_across_charts_without_failing_render() {
     assert_eq!(stderr.matches("warning: the image").count(), 1, "{stderr}");
     assert!(stderr.contains(&url) && stderr.contains("404"), "{stderr}");
     server.join().unwrap();
+}
+
+#[test]
+fn png_scale_is_validated_before_rendering() {
+    let (_directory, root) = project();
+    for bad in ["0", "-1", "NaN", "inf"] {
+        for (target, out) in [("--all", "batch"), ("charts/origins.av.sql", "bad.png")] {
+            let (status, _, stderr) = avenger(
+                &root,
+                &["render", target, "-o", out, &format!("--scale={bad}")],
+            );
+            assert_eq!(status, 2, "{stderr}");
+            assert!(stderr.contains("PNG scale"), "{stderr}");
+            assert!(!root.join(out).exists());
+        }
+    }
+    let (status, _, stderr) = avenger(
+        &root,
+        &[
+            "render",
+            "charts/origins.av.sql",
+            "-o",
+            "fractional.png",
+            "--size",
+            "200.5x70.5",
+            "--scale",
+            "1.5",
+        ],
+    );
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(
+        image::image_dimensions(root.join("fractional.png")).unwrap(),
+        (300, 105)
+    );
+}
+
+#[test]
+fn batch_png_includes_chart_tables_and_continues_after_a_failure() {
+    let (_directory, root) = project();
+    let batch = |dir: &str| avenger(&root, &["render", "--all", "-o", dir]);
+    let (status, stdout, stderr) = batch("all");
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(stdout.lines().count(), 9);
+    for path in stdout.lines() {
+        image::open(root.join(path)).unwrap();
+    }
+    let table = "charts-by-origin.av.sql.png";
+    let expected = std::fs::read(root.join("all").join(table)).unwrap();
+    std::fs::write(root.join("charts/bad.av.sql"), "FROM missing_table\n").unwrap();
+    let (status, _, stderr) = batch("partial");
+    assert_eq!(status, 1, "{stderr}");
+    assert!(!root.join("partial/charts-bad.av.sql.png").exists());
+    assert_eq!(
+        std::fs::read(root.join("partial").join(table)).unwrap(),
+        expected
+    );
+}
+
+/// A wide, shallow page fits the CPU surface limit but exceeds WGPU's default
+/// texture width. Both paths can be checked without initializing an adapter.
+#[test]
+fn wgpu_is_opt_in_and_png_only() {
+    let (_directory, root) = project();
+    let chart = "charts/origins.av.sql";
+    let args = ["render", chart, "-o", "wide.png", "--size", "9000x128"];
+    let (status, _, stderr) = avenger(&root, &args);
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(
+        image::image_dimensions(root.join("wide.png")).unwrap(),
+        (9000, 128)
+    );
+
+    let (status, _, stderr) = avenger(
+        &root,
+        &[
+            "render",
+            chart,
+            "-o",
+            "large.png",
+            "--size",
+            "9000x128",
+            "--wgpu",
+        ],
+    );
+    assert_eq!(status, 2, "{stderr}");
+    assert!(stderr.contains("invalid WGPU PNG size"), "{stderr}");
+    assert!(!root.join("large.png").exists());
+
+    for args in [
+        &["render", chart, "-o", "plot.svg", "--wgpu"][..],
+        &[
+            "render", "--all", "-o", "batch", "--format", "pdf", "--wgpu",
+        ],
+    ] {
+        let (status, _, stderr) = avenger(&root, args);
+        assert_eq!(status, 2, "{stderr}");
+        assert!(stderr.contains("`--wgpu` requires PNG"), "{stderr}");
+        assert!(!root.join(args[3]).exists());
+    }
+}
+
+/// Run separately on machines with an adapter. The default CPU tests always run.
+#[test]
+#[ignore = "requires a WGPU adapter"]
+fn wgpu_png_exports_a_chart_and_a_batch() {
+    let (_directory, root) = project();
+    let (status, _, stderr) = avenger(
+        &root,
+        &[
+            "render",
+            "charts/origins.av.sql",
+            "-o",
+            "dark.png",
+            "--wgpu",
+            "--size",
+            "320x180",
+            "--scale",
+            "1.5",
+            "--color-scheme",
+            "dark",
+        ],
+    );
+    assert_eq!(status, 0, "{stderr}");
+    let image = image::open(root.join("dark.png")).unwrap().to_rgba8();
+    assert_eq!(image.dimensions(), (480, 270));
+    assert_eq!(image.get_pixel(0, 269).0, [30, 30, 30, 255]);
+    assert!(image.pixels().any(|pixel| pixel.0 != [30, 30, 30, 255]));
+
+    let (status, stdout, stderr) = avenger(&root, &["render", "--all", "--wgpu", "-o", "batch"]);
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(stdout.lines().count(), 9);
+    for path in stdout.lines() {
+        image::open(root.join(path)).unwrap();
+    }
 }

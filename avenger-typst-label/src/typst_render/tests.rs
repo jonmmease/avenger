@@ -131,3 +131,30 @@ fn nothing_to_draw_is_one_transparent_pixel() {
     assert_eq!(raster.image.data, [0, 0, 0, 0]);
     assert_eq!((raster.logical_width, raster.logical_height), (48.0, 20.0));
 }
+
+#[test]
+fn bounds_include_margins_before_allocating() {
+    for (scale, limit) in [(1., 40 * 4), (1e30, u64::MAX)] {
+        assert!(matches!(
+            rasterize_items_bounded(SIZE, &[rule(4., None)], scale, limit),
+            Err(RasterError::TooLarge { .. })
+        ));
+    }
+}
+
+#[test]
+fn bitmap_glyph_dimensions_are_checked_before_resize() {
+    let mut canvas = tiny_skia::Pixmap::new(2, 2).unwrap();
+    let draw = |canvas: &mut tiny_skia::Pixmap, width, height| {
+        render_image(
+            canvas,
+            tiny_skia::Transform::identity(),
+            &DynamicImage::new_rgba8(width, height),
+            SIZE,
+            4,
+        )
+    };
+    draw(&mut canvas, 0, 1).unwrap();
+    draw(&mut canvas, 1, 0).unwrap();
+    assert!(matches!(draw(&mut canvas, 1, 1), Err(RasterError::TooLarge { .. })));
+}

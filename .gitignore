@@ -2,6 +2,7 @@
 /.idea
 /avenger-wgpu/tests/output/
 /avenger-svg/tests/output/
+/avenger-png/tests/output/
 /avenger-guides/tests/output/
 /avenger-layout-gallery/tests/output/
 /avenger-pdf/tests/output/

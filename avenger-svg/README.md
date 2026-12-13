@@ -70,7 +70,7 @@ embedded fonts because resvg doesn't load CSS web fonts, and compares it with
 `tests/baselines/gallery.png`. It writes its image to the ignored `tests/output/gallery.png`, and
 copying that file over the baseline accepts a change.
 
-The parity scenes check the shared rendering semantics. `avenger-wgpu`'s `test_svg_parity` compares
-WGPU's image of each scene with resvg's image of its SVG, and writes both to
-`avenger-wgpu/tests/output/parity`. resvg ignores a radial gradient's starting radius, so the
-radial scenes compare in a browser.
+The SVG parity test checks all shared scenes with resvg, including gradients with a nonzero
+starting radius. The WGPU test checks each scene's sample colors and compares whole images
+where the fixture sets `resvg_reference`. It writes SVGs and WGPU images to
+`avenger-wgpu/tests/output/parity` for browser comparisons.

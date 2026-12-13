@@ -72,15 +72,47 @@ pub fn rasterize(
     label: &CompiledLabel,
     options: &RasterOptions,
 ) -> Result<RasterImage, RasterError> {
-    let items = svg_items(label, &SvgOptions::default()).items;
-    rasterize_items(label.frame.size, &items, options.scale)
+    rasterize_bounded(label, options, u64::MAX)
 }
 
-/// Rasterizes drawing items, at `scale` pixels per point.
+pub(crate) fn rasterize_bounded(
+    label: &CompiledLabel,
+    options: &RasterOptions,
+    max_pixels: u64,
+) -> Result<RasterImage, RasterError> {
+    let items = svg_items(label, &SvgOptions::default()).items;
+    rasterize_items_bounded(label.frame.size, &items, options.scale, max_pixels)
+}
+
+pub(crate) fn check_size(
+    width: u32,
+    height: u32,
+    max_pixels: u64,
+) -> Result<(), RasterError> {
+    if width > i32::MAX as u32 / 4
+        || height > i32::MAX as u32
+        || u64::from(width) * u64::from(height) > max_pixels
+    {
+        return Err(RasterError::TooLarge { width, height });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn rasterize_items(
     size: Size,
     items: &[SvgItem],
     scale: f32,
+) -> Result<RasterImage, RasterError> {
+    rasterize_items_bounded(size, items, scale, u64::MAX)
+}
+
+/// Rasterizes drawing items, at `scale` pixels per point.
+fn rasterize_items_bounded(
+    size: Size,
+    items: &[SvgItem],
+    scale: f32,
+    max_pixels: u64,
 ) -> Result<RasterImage, RasterError> {
     if !(scale.is_finite() && scale > 0.0) {
         return Err(RasterError::InvalidScale(scale));
@@ -111,18 +143,33 @@ fn rasterize_items(
         origin_y: 0.0,
     };
     if draws.is_empty() || bounds.is_empty() {
+        check_size(1, 1, max_pixels)?;
         return Ok(empty);
     }
 
     // A pixel of margin around the drawn items.
-    let left = (bounds.left * scale).floor() as i32 - 1;
-    let top = (bounds.top * scale).floor() as i32 - 1;
-    let right = (bounds.right * scale).ceil() as i32 + 1;
-    let bottom = (bounds.bottom * scale).ceil() as i32 + 1;
-    let width = (right - left).max(1) as u32;
-    let height = (bottom - top).max(1) as u32;
-    let mut pixmap = tiny_skia::Pixmap::new(width, height)
-        .ok_or(RasterError::TooLarge { width, height })?;
+    let left = (bounds.left * scale).floor();
+    let top = (bounds.top * scale).floor();
+    let right = (bounds.right * scale).ceil();
+    let bottom = (bounds.bottom * scale).ceil();
+    if [left, top, right, bottom]
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() >= i32::MAX as f32)
+    {
+        return Err(RasterError::TooLarge { width: u32::MAX, height: u32::MAX });
+    }
+    let width = (right as i64 - left as i64 + 2).max(1) as u32;
+    let height = (bottom as i64 - top as i64 + 2).max(1) as u32;
+    check_size(width, height, max_pixels)?;
+    let (left, top) = (left as i32 - 1, top as i32 - 1);
+    let error = RasterError::TooLarge { width, height };
+    let size_px = tiny_skia::IntSize::from_wh(width, height).ok_or(error.clone())?;
+    let len = usize::try_from(u64::from(width) * u64::from(height) * 4)
+        .map_err(|_| error.clone())?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(len).map_err(|_| error.clone())?;
+    data.resize(len, 0);
+    let mut pixmap = tiny_skia::Pixmap::from_vec(data, size_px).ok_or(error)?;
 
     // From the label's coordinates to the pixmap's.
     let canvas = tiny_skia::Transform::from_scale(scale, scale)
@@ -151,7 +198,7 @@ fn rasterize_items(
             }
             Draw::Image { image, item } => {
                 let ts = canvas.pre_concat(sk_transform(item.transform));
-                render_image(&mut pixmap, ts, image, item.size);
+                render_image(&mut pixmap, ts, image, item.size, max_pixels)?;
             }
         }
     }
@@ -212,7 +259,11 @@ fn render_image(
     ts: tiny_skia::Transform,
     image: &DynamicImage,
     size: Size,
-) -> Option<()> {
+    max_pixels: u64,
+) -> Result<(), RasterError> {
+    if image.width() == 0 || image.height() == 0 {
+        return Ok(());
+    }
     let view_width = size.x;
     let view_height = size.y;
 
@@ -231,10 +282,19 @@ fn render_image(
     });
 
     let aspect = (image.width() as f32) / (image.height() as f32);
-    let w = (scale_x * view_width.max(aspect * view_height)).ceil() as u32;
-    let h = ((w as f32) / aspect).ceil() as u32;
+    let w = (scale_x * view_width.max(aspect * view_height)).ceil();
+    let h = (w / aspect).ceil();
+    if !w.is_finite() || !h.is_finite() || w > i32::MAX as f32 || h > i32::MAX as f32 {
+        return Err(RasterError::TooLarge { width: u32::MAX, height: u32::MAX });
+    }
+    let (w, h) = (w as u32, h as u32);
 
-    let pixmap = build_texture(image, w, h)?;
+    check_size(w, h, max_pixels)?;
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let pixmap = build_texture(image, w, h)
+        .ok_or(RasterError::TooLarge { width: w, height: h })?;
     let paint_scale_x = view_width / pixmap.width() as f32;
     let paint_scale_y = view_height / pixmap.height() as f32;
 
@@ -249,10 +309,10 @@ fn render_image(
         ..Default::default()
     };
 
-    let rect = tiny_skia::Rect::from_xywh(0.0, 0.0, view_width, view_height)?;
-    canvas.fill_rect(rect, &paint, ts, None);
-
-    Some(())
+    if let Some(rect) = tiny_skia::Rect::from_xywh(0.0, 0.0, view_width, view_height) {
+        canvas.fill_rect(rect, &paint, ts, None);
+    }
+    Ok(())
 }
 
 /// Prepare a texture for an image at a scaled size.

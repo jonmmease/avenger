@@ -84,6 +84,29 @@ pub struct SceneMeshImageMark {
     pub zindex: Option<i32>,
 }
 
+/// Failures while rasterizing a mesh for a bounded viewport.
+#[derive(Debug, thiserror::Error)]
+pub enum MeshRasterError {
+    #[error("mesh coordinates exceed the rasterizer's range")]
+    Geometry,
+    #[error("invalid mesh image data")]
+    Image,
+    #[error("could not allocate a mesh layer")]
+    Allocation,
+}
+
+fn layer_buffer(width: usize, height: usize) -> Result<Vec<u8>, MeshRasterError> {
+    let len = width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(MeshRasterError::Allocation)?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(len)
+        .map_err(|_| MeshRasterError::Allocation)?;
+    data.resize(len, 0);
+    Ok(data)
+}
+
 impl SceneMeshImageMark {
     /// Bounding box of the valid instances' meshes as `[min_x, min_y, max_x, max_y]` in the
     /// coordinate space of `origin`. `None` when no instance has a valid mesh.
@@ -114,50 +137,107 @@ impl SceneMeshImageMark {
         scale: f32,
         resolved: &dyn Fn(&str) -> Option<Arc<RgbaImage>>,
     ) -> Option<(RgbaImage, [f32; 4])> {
-        let instances: Vec<(&MeshImage, Arc<RgbaImage>)> = self
-            .instances
-            .iter()
-            .filter(|instance| instance.is_valid())
-            .filter_map(|instance| {
-                let image = instance.image.pixels(resolved)?;
-                image.has_pixels().then_some((instance, image))
-            })
-            .collect();
-        if instances.is_empty() || origin.iter().any(|value| !value.is_finite()) {
-            return None;
-        }
-        let [min_x, min_y, max_x, max_y] = instances
-            .iter()
-            .filter_map(|(instance, _)| instance.bounds(origin))
-            .reduce(|[a0, a1, a2, a3], [b0, b1, b2, b3]| {
-                [a0.min(b0), a1.min(b1), a2.max(b2), a3.max(b3)]
-            })?;
-        if ![min_x, min_y, max_x, max_y]
-            .iter()
-            .all(|value| value.is_finite())
-            || max_x <= min_x
-            || max_y <= min_y
-        {
-            return None;
-        }
-        let mut scale = if scale.is_finite() && scale > 0.0 {
+        let scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
             1.0
         };
-        // The image's first pixel on the grid, and its size in pixels.
+        self.rasterize_impl(origin, scale, resolved, None)
+            .ok()
+            .flatten()
+    }
+
+    /// Rasterize only the visible scene rectangle [left, top, right, bottom],
+    /// preserving texture coordinates and adding a pixel of margin when it fits.
+    pub fn rasterize_in_viewport(
+        &self,
+        origin: [f32; 2],
+        scale: f32,
+        resolved: &dyn Fn(&str) -> Option<Arc<RgbaImage>>,
+        viewport: [f32; 4],
+    ) -> Result<Option<(RgbaImage, [f32; 4])>, MeshRasterError> {
+        self.rasterize_impl(origin, scale, resolved, Some(viewport))
+    }
+
+    fn rasterize_impl(
+        &self,
+        origin: [f32; 2],
+        mut scale: f32,
+        resolved: &dyn Fn(&str) -> Option<Arc<RgbaImage>>,
+        viewport: Option<[f32; 4]>,
+    ) -> Result<Option<(RgbaImage, [f32; 4])>, MeshRasterError> {
+        use MeshRasterError::Geometry;
+        if !scale.is_finite() || scale <= 0.0 || origin.iter().any(|v| !v.is_finite()) {
+            return Err(Geometry);
+        }
+        let mut instances = Vec::new();
+        for instance in self.instances.iter().filter(|instance| instance.is_valid()) {
+            let Some(image) = instance.image.pixels(resolved) else {
+                continue;
+            };
+            if image.has_pixels() {
+                instances.push((instance, image));
+            } else if viewport.is_some()
+                && !(image.width == 0 && image.height == 0 && image.data.is_empty())
+            {
+                return Err(MeshRasterError::Image);
+            }
+        }
+        let Some([mut min_x, mut min_y, mut max_x, mut max_y]) = instances
+            .iter()
+            .filter_map(|(instance, _)| instance.bounds(origin))
+            .reduce(|[a0, a1, a2, a3], [b0, b1, b2, b3]| {
+                [a0.min(b0), a1.min(b1), a2.max(b2), a3.max(b3)]
+            })
+        else {
+            return Ok(None);
+        };
+        if [min_x, min_y, max_x, max_y]
+            .iter()
+            .any(|v| !(v * scale).is_finite())
+        {
+            return Err(Geometry);
+        }
+        let [mesh_left, mesh_top, mesh_right, mesh_bottom] = [min_x, min_y, max_x, max_y];
+        if let Some(view) = viewport {
+            if view.iter().any(|v| !v.is_finite()) {
+                return Err(Geometry);
+            }
+            min_x = min_x.max(view[0]);
+            min_y = min_y.max(view[1]);
+            max_x = max_x.min(view[2]);
+            max_y = max_y.min(view[3]);
+        }
+        if max_x <= min_x || max_y <= min_y {
+            return Ok(None);
+        }
+        // Choose resolution from the visible extent alone. Sampling margins
+        // must never cause an otherwise full-resolution mesh to be halved.
         let canvas = |scale: f32| {
-            let [left, top] = [(min_x * scale).floor(), (min_y * scale).floor()];
-            let width = ((max_x * scale).ceil() - left).max(1.0) as usize;
-            let height = ((max_y * scale).ceil() - top).max(1.0) as usize;
+            let axis = |min: f32, max: f32, start: f32, end: f32| {
+                let left = (min * scale).floor();
+                let right = (max * scale).ceil();
+                let padded_left = (left - 1.).max((start * scale).floor());
+                let padded_right = (right + 1.).min((end * scale).ceil());
+                if viewport.is_some() && padded_right - padded_left <= MAX_CANVAS as f32 {
+                    (padded_left, (padded_right - padded_left).max(1.) as usize)
+                } else {
+                    (left, (right - left).max(1.) as usize)
+                }
+            };
+            let (left, width) = axis(min_x, max_x, mesh_left, mesh_right);
+            let (top, height) = axis(min_y, max_y, mesh_top, mesh_bottom);
             (left, top, width, height)
         };
         let (mut left, mut top, mut out_width, mut out_height) = canvas(scale);
         while out_width > MAX_CANVAS || out_height > MAX_CANVAS {
             scale /= 2.0;
+            if scale <= 0.0 {
+                return Err(Geometry);
+            }
             (left, top, out_width, out_height) = canvas(scale);
         }
-        let mut data = vec![0u8; out_width * out_height * 4];
+        let mut data = layer_buffer(out_width, out_height)?;
 
         for (instance, image) in instances {
             let source = image.as_ref();
@@ -166,6 +246,13 @@ impl SceneMeshImageMark {
             // into the layer, but composite once.
             let pixel =
                 |p: &[f32; 2], axis: usize, offset: f32| (p[axis] + origin[axis]) * scale - offset;
+            if instance
+                .positions
+                .iter()
+                .any(|p| !pixel(p, 0, left).is_finite() || !pixel(p, 1, top).is_finite())
+            {
+                return Err(Geometry);
+            }
             let bound = |axis: usize, offset: f32, limit: usize| {
                 let (min, max) = instance.positions.iter().fold(
                     (f32::INFINITY, f32::NEG_INFINITY),
@@ -180,7 +267,7 @@ impl SceneMeshImageMark {
             let (layer_x, layer_x_end) = bound(0, left, out_width);
             let (layer_y, layer_y_end) = bound(1, top, out_height);
             let layer_width = layer_x_end - layer_x;
-            let mut layer = vec![0u8; layer_width * (layer_y_end - layer_y) * 4];
+            let mut layer = layer_buffer(layer_width, layer_y_end - layer_y)?;
             for triangle in instance.indices.chunks_exact(3) {
                 let [a, b, c] = [
                     triangle[0] as usize,
@@ -195,6 +282,9 @@ impl SceneMeshImageMark {
                 };
                 let (pa, pb, pc) = (pos(a), pos(b), pos(c));
                 let area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pc[0] - pa[0]) * (pb[1] - pa[1]);
+                if !area.is_finite() {
+                    return Err(Geometry);
+                }
                 if area.abs() < f32::EPSILON {
                     continue;
                 }
@@ -213,6 +303,9 @@ impl SceneMeshImageMark {
                             - (pa[0] - p[0]) * (pc[1] - p[1]))
                             / area;
                         let w_c = 1.0 - w_a - w_b;
+                        if !w_c.is_finite() {
+                            return Err(Geometry);
+                        }
                         // Small negative tolerance keeps shared triangle edges
                         // free of dropout from floating-point rounding.
                         const EDGE_TOLERANCE: f32 = -1e-4;
@@ -222,6 +315,9 @@ impl SceneMeshImageMark {
                         let uvs = &instance.uvs;
                         let u = w_a * uvs[a][0] + w_b * uvs[b][0] + w_c * uvs[c][0];
                         let v = w_a * uvs[a][1] + w_b * uvs[b][1] + w_c * uvs[c][1];
+                        if !u.is_finite() || !v.is_finite() {
+                            return Err(Geometry);
+                        }
                         let rgba = if self.smooth {
                             sample_bilinear(source, u, v)
                         } else {
@@ -241,7 +337,7 @@ impl SceneMeshImageMark {
             }
         }
 
-        Some((
+        Ok(Some((
             RgbaImage {
                 width: out_width as u32,
                 height: out_height as u32,
@@ -253,7 +349,7 @@ impl SceneMeshImageMark {
                 (left + out_width as f32) / scale,
                 (top + out_height as f32) / scale,
             ],
-        ))
+        )))
     }
 }
 
@@ -571,5 +667,33 @@ mod tests {
         assert!(resource(None)
             .rasterize([0.0, 0.0], 1.0, &|_| None)
             .is_none());
+    }
+
+    #[test]
+    fn viewport_bounds_large_mesh_and_keeps_uvs() {
+        let mut mark = quad_mark();
+        mark.instances[0].positions = vec![[0., 0.], [8192., 0.], [8192., 8192.], [0., 8192.]];
+        let (image, bounds) = mark
+            .rasterize_in_viewport([-6000., -6000.], 1., &|_| None, [0., 0., 10., 10.])
+            .unwrap()
+            .unwrap();
+        assert_eq!(bounds, [-1., -1., 11., 11.]);
+        assert_eq!((image.width, image.height), (12, 12));
+        assert_eq!(image.data, [255; 12 * 12 * 4]);
+        mark.instances[0].positions[1][0] = f32::MAX;
+        assert!(mark
+            .rasterize_in_viewport([0.; 2], 1., &|_| None, [0., 0., 10., 10.])
+            .is_err());
+    }
+    #[test]
+    fn viewport_margin_never_reduces_resolution() {
+        let mut mark = quad_mark();
+        mark.instances[0].positions = vec![[-10., 0.], [8202., 0.], [8202., 4.], [-10., 4.]];
+        let (image, bounds) = mark
+            .rasterize_in_viewport([0.; 2], 1., &|_| None, [0., 0., 8192., 4.])
+            .unwrap()
+            .unwrap();
+        assert_eq!((image.width, image.height), (8192, 4));
+        assert_eq!(bounds, [0., 0., 8192., 4.]);
     }
 }

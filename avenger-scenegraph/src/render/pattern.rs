@@ -131,6 +131,16 @@ pub fn build_layered_pattern_geometry(
     pattern: &PatternFill,
     context: &PatternRenderContext<'_>,
 ) -> Result<Option<LayeredPatternGeometry>, PatternValidationError> {
+    let mut remaining = usize::MAX;
+    build_layered_pattern_geometry_bounded(pattern, context, &mut remaining)
+}
+
+/// Build the same coverage, charging stripe, dash and lattice candidates before iteration.
+pub fn build_layered_pattern_geometry_bounded(
+    pattern: &PatternFill,
+    context: &PatternRenderContext<'_>,
+    remaining: &mut usize,
+) -> Result<Option<LayeredPatternGeometry>, PatternValidationError> {
     if pattern.layers.is_empty() || context.host_bounds.is_empty() {
         return Ok(None);
     }
@@ -148,10 +158,22 @@ pub fn build_layered_pattern_geometry(
         let mut primitives = Vec::new();
         match &layer.kind {
             PatternLayerKind::Stripe(stripe) => {
-                append_stripe_layer(&mut primitives, stripe, origin, context.host_bounds);
+                append_stripe_layer(
+                    &mut primitives,
+                    stripe,
+                    origin,
+                    context.host_bounds,
+                    remaining,
+                )?;
             }
             PatternLayerKind::Symbol(symbol) => {
-                append_symbol_layer(&mut primitives, symbol, origin, context.host_bounds);
+                append_symbol_layer(
+                    &mut primitives,
+                    symbol,
+                    origin,
+                    context.host_bounds,
+                    remaining,
+                )?;
             }
         }
 
@@ -231,12 +253,32 @@ fn average_gradient_color(gradient: &Gradient) -> Option<[f32; 4]> {
     Some(color)
 }
 
+fn index(value: f32) -> Result<i32, PatternValidationError> {
+    if !value.is_finite() || value as f64 <= i32::MIN as f64 || value as f64 >= i32::MAX as f64 {
+        return Err(PatternValidationError::TooComplex);
+    }
+    Ok(value as i32)
+}
+
+fn count(first: i32, last: i32) -> u64 {
+    (last as i64 - first as i64 + 1).max(0) as u64
+}
+
+fn charge(remaining: &mut usize, count: u64) -> Result<(), PatternValidationError> {
+    let count = usize::try_from(count).map_err(|_| PatternValidationError::TooComplex)?;
+    *remaining = remaining
+        .checked_sub(count)
+        .ok_or(PatternValidationError::TooComplex)?;
+    Ok(())
+}
+
 fn append_stripe_layer(
     primitives: &mut Vec<PatternCoveragePrimitive>,
     layer: &StripeLayer,
     origin: [f32; 2],
     bounds: PatternRect,
-) {
+    remaining: &mut usize,
+) -> Result<(), PatternValidationError> {
     let theta = layer.angle.to_radians();
     let d = [theta.cos(), theta.sin()];
     let n = [-theta.sin(), theta.cos()];
@@ -248,13 +290,35 @@ fn append_stripe_layer(
     let t_start = min_d - half_width;
     let t_end = max_d + half_width;
 
-    let k_start = ((min_n - half_width - layer.phase) / layer.spacing).ceil() as i32;
-    let k_end = ((max_n + half_width - layer.phase) / layer.spacing).floor() as i32;
+    let k_start = index(((min_n - half_width - layer.phase) / layer.spacing).ceil())?;
+    let k_end = index(((max_n + half_width - layer.phase) / layer.spacing).floor())?;
 
+    if !t_start.is_finite() || !t_end.is_finite() {
+        return Err(PatternValidationError::TooComplex);
+    }
+    let stripes = count(k_start, k_end);
+    charge(remaining, stripes)?;
+    // Every stripe spans the same projected interval. Check the full product
+    // before allocating any of this layer's paths.
+    let dashed = if let Some(dash) = &layer.dash {
+        let period = dash.length + dash.gap;
+        if !period.is_finite() {
+            return Err(PatternValidationError::TooComplex);
+        }
+        let first = index(((t_start - dash.phase) / period).floor())?;
+        let last = index(((t_end - dash.phase) / period).ceil())?;
+        let candidates = stripes
+            .checked_mul(count(first, last))
+            .ok_or(PatternValidationError::TooComplex)?;
+        charge(remaining, candidates)?;
+        Some((dash, first..=last))
+    } else {
+        None
+    };
     for k in k_start..=k_end {
         let stripe_offset = layer.phase + k as f32 * layer.spacing;
 
-        if let Some(dash) = &layer.dash {
+        if let Some((dash, range)) = &dashed {
             append_dashed_stripe(
                 primitives,
                 origin,
@@ -265,7 +329,8 @@ fn append_stripe_layer(
                 t_start,
                 t_end,
                 dash,
-            );
+                range.clone(),
+            )?;
         } else {
             append_stripe_quad(
                 primitives,
@@ -276,9 +341,10 @@ fn append_stripe_layer(
                 half_width,
                 t_start,
                 t_end,
-            );
+            )?;
         }
     }
+    Ok(())
 }
 
 fn append_symbol_layer(
@@ -286,7 +352,8 @@ fn append_symbol_layer(
     layer: &SymbolLayer,
     origin: [f32; 2],
     bounds: PatternRect,
-) {
+    remaining: &mut usize,
+) -> Result<(), PatternValidationError> {
     let scale = layer.symbol.size.sqrt();
     let transform =
         PathTransform::scale(scale, scale).then_rotate(Angle::degrees(layer.symbol.rotation));
@@ -314,7 +381,11 @@ fn append_symbol_layer(
         u_dir[1] * layer.lattice.u_phase + v_dir[1] * layer.lattice.v_phase,
     ];
     let (min_i, max_i, min_j, max_j) =
-        lattice_index_ranges(expanded_bounds, origin, offset, u_vec, v_vec, det);
+        lattice_index_ranges(expanded_bounds, origin, offset, u_vec, v_vec, det)?;
+    let candidates = count(min_i, max_i)
+        .checked_mul(count(min_j, max_j))
+        .ok_or(PatternValidationError::TooComplex)?;
+    charge(remaining, candidates)?;
 
     for i in min_i..=max_i {
         for j in min_j..=max_j {
@@ -322,6 +393,9 @@ fn append_symbol_layer(
                 origin[0] + offset[0] + i as f32 * u_vec[0] + j as f32 * v_vec[0],
                 origin[1] + offset[1] + i as f32 * u_vec[1] + j as f32 * v_vec[1],
             ];
+            if !position.iter().all(|v| v.is_finite()) {
+                return Err(PatternValidationError::TooComplex);
+            }
             let path = symbol_path
                 .clone()
                 .transformed(&PathTransform::translation(position[0], position[1]));
@@ -333,6 +407,7 @@ fn append_symbol_layer(
             });
         }
     }
+    Ok(())
 }
 
 fn direction(angle_degrees: f32) -> [f32; 2] {
@@ -347,7 +422,7 @@ fn lattice_index_ranges(
     u_vec: [f32; 2],
     v_vec: [f32; 2],
     det: f32,
-) -> (i32, i32, i32, i32) {
+) -> Result<(i32, i32, i32, i32), PatternValidationError> {
     let mut min_i = f32::INFINITY;
     let mut max_i = f32::NEG_INFINITY;
     let mut min_j = f32::INFINITY;
@@ -360,18 +435,21 @@ fn lattice_index_ranges(
         ];
         let i = cross(q, v_vec) / det;
         let j = cross(u_vec, q) / det;
+        if !i.is_finite() || !j.is_finite() {
+            return Err(PatternValidationError::TooComplex);
+        }
         min_i = min_i.min(i);
         max_i = max_i.max(i);
         min_j = min_j.min(j);
         max_j = max_j.max(j);
     }
 
-    (
-        min_i.floor() as i32 - 1,
-        max_i.ceil() as i32 + 1,
-        min_j.floor() as i32 - 1,
-        max_j.ceil() as i32 + 1,
-    )
+    Ok((
+        index(min_i.floor())? - 1,
+        index(max_i.ceil())? + 1,
+        index(min_j.floor())? - 1,
+        index(max_j.ceil())? + 1,
+    ))
 }
 
 #[allow(
@@ -388,14 +466,15 @@ fn append_dashed_stripe(
     t_start: f32,
     t_end: f32,
     dash: &StripeDash,
-) {
+    range: std::ops::RangeInclusive<i32>,
+) -> Result<(), PatternValidationError> {
     let period = dash.length + dash.gap;
-    let j_start = ((t_start - dash.phase) / period).floor() as i32;
-    let j_end = ((t_end - dash.phase) / period).ceil() as i32;
-
-    for j in j_start..=j_end {
+    for j in range {
         let start = dash.phase + j as f32 * period;
         let end = start + dash.length;
+        if !start.is_finite() || !end.is_finite() {
+            return Err(PatternValidationError::TooComplex);
+        }
         let clipped_start = start.max(t_start);
         let clipped_end = end.min(t_end);
 
@@ -409,9 +488,10 @@ fn append_dashed_stripe(
                 half_width,
                 clipped_start,
                 clipped_end,
-            );
+            )?;
         }
     }
+    Ok(())
 }
 
 #[allow(
@@ -427,12 +507,15 @@ fn append_stripe_quad(
     half_width: f32,
     t_start: f32,
     t_end: f32,
-) {
+) -> Result<(), PatternValidationError> {
     let p0 = stripe_point(origin, d, n, t_start, stripe_offset - half_width);
     let p1 = stripe_point(origin, d, n, t_end, stripe_offset - half_width);
     let p2 = stripe_point(origin, d, n, t_end, stripe_offset + half_width);
     let p3 = stripe_point(origin, d, n, t_start, stripe_offset + half_width);
 
+    if ![p0, p1, p2, p3].iter().flatten().all(|v| v.is_finite()) {
+        return Err(PatternValidationError::TooComplex);
+    }
     let mut builder = Path::builder();
     builder.begin(point(p0[0], p0[1]));
     builder.line_to(point(p1[0], p1[1]));
@@ -440,6 +523,7 @@ fn append_stripe_quad(
     builder.line_to(point(p3[0], p3[1]));
     builder.close();
     primitives.push(PatternCoveragePrimitive::Filled(builder.build()));
+    Ok(())
 }
 
 fn stripe_point(origin: [f32; 2], d: [f32; 2], n: [f32; 2], t: f32, s: f32) -> [f32; 2] {
@@ -455,6 +539,9 @@ fn projection_range(corners: &[[f32; 2]; 4], origin: [f32; 2], axis: [f32; 2]) -
 
     for corner in corners {
         let projection = dot(axis, [corner[0] - origin[0], corner[1] - origin[1]]);
+        if !projection.is_finite() {
+            return (f32::NAN, f32::NAN);
+        }
         min = min.min(projection);
         max = max.max(projection);
     }
@@ -653,5 +740,36 @@ mod tests {
         );
 
         assert_eq!(ink, [1.0, 1.0, 1.0, 0.18]);
+    }
+
+    #[test]
+    fn bounded_geometry_charges_dashes_and_rejects_extreme_ranges() {
+        let host = ColorOrGradient::Color([1.; 4]);
+        let ctx = context(PatternRect::new(0., 0., 20., 20.), &host, &[]);
+        let mut stripe = StripeLayer::new(0., 10., 2.);
+        let mut remaining = 4;
+        build_layered_pattern_geometry_bounded(
+            &stripe_pattern(stripe.clone()),
+            &ctx,
+            &mut remaining,
+        )
+        .unwrap();
+        assert_eq!(remaining, 1);
+        stripe.dash = Some(StripeDash {
+            length: 1.,
+            gap: 1.,
+            phase: 0.,
+        });
+        for spacing in [10., 1e-30] {
+            stripe.spacing = spacing;
+            assert!(matches!(
+                build_layered_pattern_geometry_bounded(
+                    &stripe_pattern(stripe.clone()),
+                    &ctx,
+                    &mut 5
+                ),
+                Err(PatternValidationError::TooComplex)
+            ));
+        }
     }
 }
