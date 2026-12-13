@@ -78,8 +78,10 @@ BEGIN
     |> AGGREGATE mark_symbol(x => 0.0, y => 0.0, interactive => FALSE, id => 'probe') AS probe
   ) CROSS JOIN (
     FROM one_row |> WHERE lo IS NOT NULL
+    -- Pass the bounds as columns so each drag update can reuse the mark's plan.
+    |> SELECT lo AS band_lo, hi AS band_hi
     |> AGGREGATE mark_rect(
-         x => lo, x2 => hi, y => value(0), y2 => value(1),
+         x => band_lo, x2 => band_hi, y => value(0), y2 => value(1),
          fill => '#467595', fill_opacity => 0.2, interactive => FALSE
        ) AS band
   )

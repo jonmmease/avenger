@@ -304,6 +304,12 @@ async fn range_tool_trace() {
         assert_eq!(counts.replay, 0);
         assert_eq!(idle.physical, 0);
         assert_eq!(counts.graph_inputs, 0);
+        // The band reads its bounds as columns, so moving it needs no new
+        // preparation. The baked host still scans a KeptTable, which rules
+        // out physical reuse in tables_in_memory.
+        if matches!(name, "producer" | "host") {
+            assert_eq!(counts.prepare, 0, "warm {name} preparations");
+        }
         if name == "producer" {
             assert_eq!(counts.physical, 0);
         }
