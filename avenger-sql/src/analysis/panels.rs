@@ -11,7 +11,7 @@ use datafusion::{
     catalog::TableProvider,
     common::{
         plan_err,
-        tree_node::{Transformed, TreeNode},
+        tree_node::{Transformed, TreeNode, TreeNodeRecursion},
         Column, ExprSchema, Result, ScalarValue, TableReference,
     },
     logical_expr::{
@@ -246,6 +246,16 @@ impl Template {
         if !super::placeholders(&plan).is_empty() || !super::scheduled_reads(&plan).is_empty() {
             return plan_err!("Panel keys must come from a stable relation independent of private variables and scheduled tables");
         }
+        // The domain and the per-panel filters read the source separately.
+        // A volatile key could give each read a different set of panels.
+        plan.apply_with_subqueries(|node| {
+            node.apply_expressions(|expr| {
+                if expr.is_volatile() {
+                    return plan_err!("Panel keys must come from a stable relation. Materialize volatile expressions in a table before grouping");
+                }
+                Ok(TreeNodeRecursion::Continue)
+            })
+        })?;
         let mut panels = BTreeMap::new();
         for batch in initial_rows(ctx, plan).await? {
             for row in 0..batch.num_rows() {

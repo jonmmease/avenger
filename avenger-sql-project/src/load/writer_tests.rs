@@ -978,6 +978,24 @@ const FACETED: &str = "IMPORT MODULE filters.*;
     FROM birds |> WHERE selected(picked,exclude_own=>'mass') |> SELECT bird |> ORDER BY bird";
 
 #[tokio::test]
+async fn panel_keys_are_stable_and_order_the_combined_rows_before_limit() {
+    let p = filters_project().await;
+    let sql = "IMPORT MODULE filters.*;
+        DECLARE picked SELECTION;
+        FROM birds |> SELECT bird, grams, MOD(bird, 3) AS panel
+        |> AGGREGATE mark_symbol(x=>grams, y=>bird,
+            tools=>[range_brush(&picked,grams,id=>'mass')]) AS chart GROUP BY panel DESC
+        |> LIMIT 2 |> SELECT panel";
+    assert_eq!(ids(&p, sql).await, [2, 1]);
+    let volatile = sql.replace("MOD(bird, 3)", "RAND()");
+    let err = outputs(&p, &volatile)
+        .await
+        .err()
+        .expect("volatile panel key");
+    assert!(err.to_string().contains("stable relation"), "{err}");
+}
+
+#[tokio::test]
 async fn grouped_range_tools_keep_their_siblings_on_live_and_decoded_graphs() {
     use avenger_chart::events::{frame, Event};
     use datafusion::arrow::array::StringViewArray;

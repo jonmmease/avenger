@@ -2266,7 +2266,7 @@ impl Pass<'_> {
         // A repeated component evaluates a complete aggregate on the rows
         // of each key, even when its selection leaves no rows in that panel.
         let mut rows = rows;
-        let mut panel_items = Vec::new();
+        let mut panel_fields = Vec::new();
         if !groups.is_empty() && self.instance.is_none() {
             let roots = op
                 .aggregate_items()
@@ -2280,24 +2280,28 @@ impl Pass<'_> {
                 .filter_map(|call| self.call_instance(&call))
                 .collect::<Vec<_>>();
             if !roots.is_empty() {
+                if grouping {
+                    self.report(
+                        group_by.as_ref().expect("grouping item").syntax().text_range(),
+                        "Repeated components and tools do not support ROLLUP, CUBE or GROUPING SETS",
+                    )
+                    .help("Group by named panel columns and compute totals in a separate query");
+                    return rows.fail();
+                }
                 let keys = groups
                     .iter()
                     .map(|g| (g.name.clone(), g.expr.clone()))
                     .collect::<Vec<_>>();
-                match self.panel_rows(roots, &mut rows, &keys, range) {
-                    Some(fields) => {
-                        for (group, expr) in groups.drain(..).zip(fields) {
-                            panel_items.push(Item::Compute {
-                                name: group.name,
-                                definition: group.definition,
-                                expr,
-                            });
-                        }
-                    }
-                    None => return rows.fail(),
-                }
+                let Some(fields) = self.panel_rows(roots, &mut rows, &keys, range) else {
+                    return rows.fail();
+                };
+                panel_fields = fields;
             }
         }
+        // Each panel runs an ungrouped aggregate. Its key still belongs to
+        // the output, including any ordering applied after joining the panels.
+        let output_groups = groups;
+        let groups = &output_groups[panel_fields.len()..];
         let group_keys: Vec<Expr> = groups.iter().filter_map(|g| g.expr.clone()).collect();
         // A key that is a column of the input, as it is, keeps the column's description.
         let group_descriptions: Vec<Option<Arc<str>>> = (groups.iter())
@@ -2442,7 +2446,7 @@ impl Pass<'_> {
                 })
             })
         };
-        let names: Vec<Col> = (groups.iter().chain(&items))
+        let names: Vec<Col> = (output_groups.iter().chain(&items))
             .map(|output| Col {
                 name: output.name.clone(),
                 column: Column::from_name(output.name.clone()),
@@ -2468,7 +2472,7 @@ impl Pass<'_> {
                 }
             }
         }
-        let all = groups
+        let all = output_groups
             .iter()
             .chain(&items)
             .all(|output| output.expr.is_some());
@@ -2609,7 +2613,7 @@ impl Pass<'_> {
             };
         }
         if !branches.is_empty() {
-            self.record_lifted(op, range, &groups, &items, &branches);
+            self.record_lifted(op, range, &output_groups, &items, &branches);
         }
         let output: Vec<Column> = (plan.schema().columns().into_iter())
             .filter(|column| column.name != Aggregate::INTERNAL_GROUPING_ID)
@@ -2622,7 +2626,15 @@ impl Pass<'_> {
                 return failed();
             }
         };
-        let mut projection = Vec::new();
+        let mut projection: Vec<_> = output_groups
+            .iter()
+            .zip(panel_fields)
+            .map(|(group, expr)| Item::Compute {
+                name: group.name.clone(),
+                definition: group.definition,
+                expr,
+            })
+            .collect();
         let mut keys = Vec::new();
         for (number, group) in groups.iter().enumerate() {
             let expr = group.expr.as_ref().expect("a group");
@@ -2695,30 +2707,22 @@ impl Pass<'_> {
         }
         // The keys, by which a projection of a key under another name keeps its description.
         let aggregated = Rows::new(plan, keys, Vec::new());
-        let panel_count = panel_items.len();
-        panel_items.append(&mut projection);
-        let projection = panel_items;
         let mut rows = self.projected(aggregated, projection, false, false, range);
-        for (output, col) in groups
-            .iter()
-            .chain(&items)
-            .zip(rows.columns.iter_mut().skip(panel_count))
-        {
+        let outputs = output_groups.iter().chain(&items);
+        for (output, col) in outputs.clone().zip(&mut rows.columns) {
             col.record = col.record.or(output.record);
         }
-        rows.order = (groups
-            .iter()
-            .chain(&items)
-            .zip(rows.columns.iter().skip(panel_count)))
-        .filter_map(|(output, col)| {
-            let (asc, nulls_first) = output.order?;
-            Some(SortExpr::new(
-                Expr::Column(col.column.clone()),
-                asc,
-                nulls_first,
-            ))
-        })
-        .collect();
+        rows.order = outputs
+            .zip(&rows.columns)
+            .filter_map(|(output, col)| {
+                let (asc, nulls_first) = output.order?;
+                Some(SortExpr::new(
+                    Expr::Column(col.column.clone()),
+                    asc,
+                    nulls_first,
+                ))
+            })
+            .collect();
         rows
     }
 }

@@ -2524,6 +2524,24 @@ async fn a_field_only_tool_needs_no_input_rows_and_checks_the_source_even_withou
     }
 }
 
+#[test]
+fn a_repeated_tool_requires_one_set_of_panel_keys() {
+    for grouping in ["ROLLUP(x)", "CUBE(x)", "GROUPING SETS ((x), ())"] {
+        let sql = format!(
+            "DECLARE picked SELECTION; {FIELD_TOOL}
+            FROM t |> AGGREGATE mark_symbol(x => x,
+              tools => [threshold(&picked, x, 2)]) AS chart GROUP BY {grouping}"
+        );
+        let errors = pass::errors(&sql);
+        assert!(
+            errors
+                .iter()
+                .any(|(msg, _)| msg.contains("do not support ROLLUP")),
+            "{grouping}: {errors:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn nested_writers_forward_the_field_and_reserve_their_owner_before_the_first_read() {
     let catalog = pass::catalog().with_module(
