@@ -1385,3 +1385,46 @@ fn the_first_click_reaches_a_selection_operand_after_the_initial_draw() {
     );
     assert_eq!(replies[1]["rows"], serde_json::json!([{"x":1}]));
 }
+
+#[test]
+fn escape_cancels_the_focused_range_preview_and_double_click_clears_it() {
+    let dir = project();
+    let script = dir.path().join("steps.txt");
+    fs::write(
+        &script,
+        "move 205 90
+down
+move 80 90
+up
+show selection picked
+move 234 85
+down
+move 370 85
+show selection picked
+key Escape
+up
+show selection picked
+show query FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird
+dblclick 170 75
+show selection picked",
+    )
+    .unwrap();
+    let out = interact()
+        .arg("../examples/selection-set/reports/ranges.av.qmd#1")
+        .arg("--script")
+        .arg(script)
+        .args(["--size", "420x190", "--json"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{text}");
+    let replies = json_lines(&text).collect::<Vec<_>>();
+    let clauses = |at: usize| &replies[at]["selections"]["picked"];
+    assert_ne!(clauses(0), clauses(1));
+    assert_eq!(clauses(0), clauses(2));
+    assert_eq!(
+        replies[3]["rows"],
+        serde_json::json!([{"bird":1},{"bird":2}])
+    );
+    assert_eq!(clauses(4), &serde_json::json!([]));
+}

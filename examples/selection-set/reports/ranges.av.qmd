@@ -1,0 +1,31 @@
+---
+title: Filter birds by mass and flipper length
+---
+
+Drag across a plot to filter the other plot. Press Escape to cancel a drag. Double-click to clear that range.
+
+```{avenger-sql}
+IMPORT MODULE filters.*;
+DECLARE picked SELECTION OPTIONS (resolution = 'intersect');
+
+FROM birds |> WHERE selected(picked, exclude => 'mass')
+|> AGGREGATE mark_symbol(
+     x => x(grams, scale => scale(domain => [3000, 5500])), y => bird,
+     size => 90, height => 140,
+     tools => [range_brush(&picked, grams, id => 'mass')]
+   ) AS chart
+```
+
+```{avenger-sql}
+FROM birds |> WHERE selected(picked, exclude => 'fin')
+|> AGGREGATE mark_symbol(
+     x => x(mm, scale => scale(domain => [180, 230])), y => bird,
+     size => 90, height => 140,
+     tools => [range_brush(&picked, mm, id => 'fin')]
+   ) AS chart
+```
+
+```{avenger-sql}
+FROM birds |> WHERE picked
+|> AGGREGATE mark_text(x => grams, y => mm, text => CAST(bird AS STRING), height => 140) AS chart
+```

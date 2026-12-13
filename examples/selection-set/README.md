@@ -1,4 +1,6 @@
-# Filter by score
+# Write filters in SQL
+
+## Filter by score
 
 Move **Minimum score** to 5. Only the point at 5 stays at full opacity.
 At 6 no point qualifies. At 0 the slider clears its filter and all five points return to full opacity.
@@ -23,6 +25,13 @@ avenger quarto2-init
 q2 preview reports/threshold.av.qmd
 ```
 
-## Two filters on one selection
+## Share a selection between two controls
 
-[Two histograms that filter each other](component-writers.md) shows how to check the rows that each filter keeps. It also describes the proposed syntax for moving the filters into a reusable component or tool.
+Click a species and an island in the first example, or drag across the two axes in the second. Each plot applies the other plot's filter. The detail view applies both.
+
+```sh
+avenger view charts/categories.av.sql
+avenger view reports/ranges.av.qmd
+```
+
+See [two histograms that filter each other](component-writers.md) for a four-row check and [the filters module](modules/filters.av.sql) for the component and tool definitions.

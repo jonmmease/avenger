@@ -39,9 +39,7 @@ Reset the defaults before each run. The table lists the birds for which each col
 
 The reversed mass range still filters out every bird. Turning off the mass filter removes its clause. Only the original `SET` can clear that clause.
 
-## Proposed component syntax
-
-The current analyzer accepts selection `SET` only at script scope. The following proposal moves both predicates into one component.
+## Put the filter in a component
 
 Keep the declarations and the `birds` view above. Replace the two `SET` statements and the final query with the following code.
 
@@ -70,14 +68,31 @@ FROM birds
 FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird
 ```
 
-In the first call, `v` names the field `grams` in the predicate. In the second, it names `mm`. The component would keep its filter even when the other filter leaves the histogram empty. The view uses the values of `v` from `GROUP ROWS` to draw the bars.
+In the first call, `v` names the field `grams` in the predicate. In the second, it names `mm`. The component keeps its filter even when the other filter leaves the histogram empty. The view uses the values of `v` from `GROUP ROWS` to draw the bars.
 
-The proposed calls write `mass.range` and `fin.range` to the same selection. A caller can skip just the first clause with `exclude => 'mass.range'` or all clauses from that instance with `exclude => 'mass'`. Inside the component, the local name is `range`. Reusing an instance ID in another cell shares that instance's state and requires the same target, field and scalar arguments.
+The calls write `mass.range` and `fin.range` to the same selection. A caller can skip just the first clause with `exclude => 'mass.range'` or all clauses from that instance with `exclude => 'mass'`. Inside the component, the local name is `range`. Reusing an instance ID in another cell shares that instance's state and requires the same target, field and scalar arguments.
 
-## Proposed range tool
+## Drag a range
 
-A plot could use the same filter in a tool attached to a mark in `AGGREGATE`. The host plot would set a fixed scale domain so the axis stays in place when the other filter removes rows.
+Open [the range report](reports/ranges.av.qmd) with `avenger view reports/ranges.av.qmd`.
+Drag across 3,300 to 4,200 grams. The second plot and the labels below it keep birds 1 and 2.
+Now drag from 205 to 195 mm in the second plot. The first plot shows birds 1 and 3, and the label below the plots shows bird 1.
+Double-click the first plot. The flipper filter still holds, so the labels show birds 1 and 3.
 
-A numeric drag returns floating-point bounds. For a tool that uses these bounds directly, project `CAST(grams AS FLOAT64) AS weight` in the shared view. Pass `tools => [range_brush(&picked, weight, id => 'mass')]` to the mark and keep `weight` in each reader that uses the mass filter.
+The [range tool](modules/filters.av.sql) reads the pointer in data units through `inverted.probe.x`.
+An invisible mark with no rows gives the tool access to the host scale. Each plot sets its own domain, so the tool keeps working when a filter removes every point.
+The tool draws a band from its private bounds. Press Escape during a drag to restore the preceding range.
 
-A drag would set private bounds, and a double-click would clear that instance's clause. The tool could draw its overlay from those bounds alone. It would only need the name and type of `weight` to write the filter, even if the plot had no visible marks.
+Numeric pointer positions have type `FLOAT64`. For an integer column, project `CAST(grams AS FLOAT64) AS weight` in a shared view.
+Pass `tools => [range_brush(&picked, weight, id => 'mass')]` in the host's `AGGREGATE` and keep `weight` in every reader that applies the mass filter.
+Passing `grams / 1000` directly would leave readers without a column name. Give the expression an alias first.
+
+## Toggle categories
+
+Open [the category chart](charts/categories.av.sql) with `avenger view charts/categories.av.sql`.
+Click Adelie, then Dream. Only the Adelie point on Dream stays at full opacity. Click Gentoo to add it, then click Dream again to clear the island filter.
+
+Each picker counts clicks on its own `bars` mark by `keys.bars.category`. An odd count keeps the key in that picker's array.
+The species picker tests `species` and the island picker tests `island`.
+The bars show the private choices because each bar has just one of those fields.
+The points carry both fields and can use `picked` directly to show the intersection.
