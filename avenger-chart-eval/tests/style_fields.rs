@@ -679,7 +679,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "own_focus_ring",
         ],
     ),
-    ("Scope", &["id", "kind"]),
+    ("Scope", &["id", "kind", "panel_columns"]),
     (
         "Resolve",
         &[
