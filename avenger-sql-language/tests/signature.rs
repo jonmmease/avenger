@@ -277,3 +277,9 @@ fn a_component_shows_the_modes_of_its_parameters_and_its_target_is_an_argument()
     assert!(at("tally(&cl$0)").unwrap().starts_with("OUT n"));
     assert!(at("tally(&clicks, $0)").unwrap().starts_with("color"));
 }
+
+#[test]
+fn replace_fields_shows_the_target_syntax() {
+    let help = help("FROM penguins |> SELECT REPLACE_FIELDS(STRUCT(1 AS x), $02 AS x)").unwrap();
+    assert_eq!(active(&help.signatures[0]), Some("value AS field.path"));
+}

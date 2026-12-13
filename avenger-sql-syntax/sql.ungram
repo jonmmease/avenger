@@ -1017,7 +1017,11 @@ Argument =
 /// A value argument. `&` marks the variable or the selection that the call writes, as the
 /// target of a widget.
 Arg =
-  '&'? Expr
+  '&'? Expr ReplacementPath?
+
+/// The target of a replacement in REPLACE_FIELDS.
+ReplacementPath =
+  'as' Path
 
 /// `name => value`, or `name => &target`
 NamedArg =

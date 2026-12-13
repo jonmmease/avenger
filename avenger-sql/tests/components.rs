@@ -2416,3 +2416,20 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
         ]
     );
 }
+
+#[tokio::test]
+async fn component_inputs_give_an_empty_array_its_element_type() {
+    for ty in ["STRING", "BYTES", "STRUCT<age INT64>"] {
+        for (options, source, op, arg) in [
+            ("", "GROUP ROWS", "AGGREGATE", "[]"),
+            ("NOT AGGREGATE", "one_row", "SELECT", "[]"),
+            ("DEFAULT [] NOT AGGREGATE", "one_row", "SELECT", ""),
+        ] {
+            let sql = format!("CREATE COMPONENT show_len(xs ARRAY<{ty}> {options}) BEGIN
+                FROM {source} |> AGGREGATE mark_text(text => CAST(ARRAY_LENGTH(xs) AS STRING)) AS chart;
+                END;
+                FROM one_row |> {op} show_len({arg}) AS chart");
+            chart(&sql).await;
+        }
+    }
+}

@@ -1346,3 +1346,13 @@ async fn a_scalar_subquery_over_no_row_is_null_also_of_an_expression_that_is_nev
     let query = "FROM one_row |> SELECT IFNULL((FROM t |> WHERE x = 1 |> SELECT 'a'), 'b') AS v";
     assert_eq!(one_column(query).await, ["a"]);
 }
+
+#[tokio::test]
+async fn duplicate_scalar_rows_fail_only_for_a_matching_key() {
+    for value in ["id", "CAST(NULL AS INT64)"] {
+        let sql=format!("FROM UNNEST([1,3]) AS n |> EXTEND (FROM UNNEST([1,1,3]) AS id |> WHERE id=n |> SELECT {value} AS x) AS v");
+        assert!(errors(&sql).is_empty());
+        let err = run(&sql).await.unwrap_err();
+        assert!(err.join(" ").contains("more than one row"), "{err:?}");
+    }
+}

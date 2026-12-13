@@ -245,3 +245,11 @@ fn the_target_that_a_call_marks_is_written() {
         .collect();
     assert_eq!(written, ["least"]);
 }
+
+#[test]
+fn replacement_paths_are_fields() {
+    let sql = "FROM t |> SELECT REPLACE_FIELDS(s, 1 AS parent.child)";
+    for field in ["parent", "child"] {
+        assert_eq!(class_of(sql, field), (name(NameRole::Field), false));
+    }
+}

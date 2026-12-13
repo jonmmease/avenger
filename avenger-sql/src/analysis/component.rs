@@ -1955,6 +1955,15 @@ impl super::Pass<'_> {
                     }
                     // An argument of ANY TYPE keeps its own type.
                     match &param.ty {
+                        Some(ty)
+                            if matches!(ty, datafusion::arrow::datatypes::DataType::List(_)) =>
+                        {
+                            let Some(value) = self.value_of_type(planned, ty, at, scope) else {
+                                ok = false;
+                                continue;
+                            };
+                            value
+                        }
                         Some(ty) => datafusion::logical_expr::cast(planned, ty.clone()),
                         None => planned,
                     }
@@ -2471,7 +2480,7 @@ impl super::Pass<'_> {
             );
             return None;
         }
-        let subquery = self.subquery_of(rows, range, false)?;
+        let subquery = self.subquery_of(rows, range, super::expr::SubqueryKind::Scalar)?;
         let chart = crate::library::subquery::chart(Expr::ScalarSubquery(subquery));
         Some(crate::library::subquery::component(
             chart,
@@ -2541,7 +2550,7 @@ impl super::Pass<'_> {
             let want = Ty::of_arrow(ty)?;
             let found = self
                 .type_of(&planned, arg_scope)
-                .and_then(|ty| Ty::of_arrow(&ty))?;
+                .and_then(|ty| crate::library::observed_type(&planned, &ty))?;
             if crate::library::form::coercion(
                 &found,
                 matches!(planned, datafusion::logical_expr::Expr::Literal(..)),

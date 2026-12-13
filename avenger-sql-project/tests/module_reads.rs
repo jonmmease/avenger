@@ -45,3 +45,35 @@ async fn two_readers_share_a_generation_and_reload_updates_the_chain() {
     assert_eq!(reload.charts, ["one.av.sql", "two.av.sql"]);
     assert!(read(&p, "one.av.sql").await.contains("29"));
 }
+
+#[tokio::test]
+async fn imported_functions_capture_columns_and_bind_tables_by_name() {
+    let root = tempfile::tempdir().unwrap();
+    let sql = "IMPORT MODULE sample;
+        FROM sample.keep((FROM UNNEST([1,3]) AS n |> SELECT 0 AS extra, n AS K))
+        |> WHERE sample.seen(k)";
+    for (path, text) in [
+        ("avenger.toml", "[project]\nname='test'\nformat=1"),
+        (
+            "modules/sample.av.sql",
+            "MODULE sample;
+         CREATE PUBLIC FUNCTION seen(e INT64) AS (EXISTS(FROM UNNEST([1,2]) AS id |> WHERE id=e));
+         CREATE PUBLIC TABLE FUNCTION keep(q TABLE<k INT64>) AS (FROM q);",
+        ),
+        ("one.av.sql", sql),
+    ] {
+        let file = root.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let files = ProjectFiles::open(FileSource::directory(root.path()).unwrap())
+        .await
+        .unwrap();
+    let project = LoadedProject::load(files, SessionContext::new())
+        .await
+        .unwrap();
+    let frame = project.run_chart("one.av.sql", sql).await.unwrap();
+    let batches = frame.collect().await.unwrap();
+    let table = pretty_format_batches(&batches).unwrap().to_string();
+    assert_eq!(table, "+---+\n| k |\n+---+\n| 1 |\n+---+");
+}

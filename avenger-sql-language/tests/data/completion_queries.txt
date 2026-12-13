@@ -217,8 +217,8 @@ googlesql_pipe_5b
 FROM arrays |> LEFT JOIN UNNEST(xs) AS x |> SELECT k, x
 googlesql_pipe_5b
 FROM arrays |> JOIN UNNEST(xs) AS x ON x > 1 |> SELECT k, x
-googlesql_pipe_5b
-FROM arrays |> SELECT k, (FROM UNNEST(xs) AS x |> AGGREGATE SUM(x)) AS total
+googlesql_pipe_5c
+FROM UNNEST([1, 3]) AS n |> EXTEND (FROM UNNEST([1, 1, 2]) AS id |> WHERE id = n |> AGGREGATE COUNT(*) AS c) AS v
 googlesql_pipe_5b
 FROM t, LATERAL (FROM u |> WHERE u.x <= t.x |> AGGREGATE COUNT(*) AS n) |> SELECT x, n
 googlesql_pipe_5b

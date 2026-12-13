@@ -6,6 +6,7 @@ description = "GoogleSQL pipe queries that build avenger charts, planned onto Da
 readme = "README.md"
 
 [dependencies]
+farmhash2 = "1.1.5"
 async-trait = { workspace = true }
 avenger-chart = { path = "../avenger-chart", features = ["functions"] }
 avenger-chart-datafusion = { path = "../avenger-chart-datafusion" }

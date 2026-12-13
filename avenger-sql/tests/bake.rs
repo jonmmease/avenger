@@ -455,3 +455,30 @@ FROM upto(k) |> SELECT x, lagged(x, k) OVER (ORDER BY x) AS y";
     let error = run(3).await.unwrap_err().to_string();
     assert!(error.contains("`n` takes one of 1, 2"), "{error}");
 }
+
+#[tokio::test]
+async fn replacing_two_fields_evaluates_a_volatile_input_once() {
+    use datafusion::{common::tree_node::TreeNode, logical_expr::Expr};
+    let text = "FROM t |> SELECT REPLACE_FIELDS(
+        STRUCT(GENERATE_UUID() AS id, x AS a, x AS b), x + 1 AS a, x + 2 AS b) AS updated";
+    let session = pass::session();
+    let query = pass::analysis(text)
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await
+        .unwrap();
+    let sent = bake_plan(query.plan, &Default::default(), &session.state()).unwrap();
+    let mut calls = 0;
+    sent.apply_with_subqueries(|node| {
+        for expr in node.expressions() {
+            expr.apply(|e| {
+                if matches!(e, Expr::ScalarFunction(call) if call.name() == "uuid") {
+                    calls += 1;
+                }
+                Ok(TreeNodeRecursion::Continue)
+            })?;
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })
+    .unwrap();
+    assert_eq!(calls, 1, "{sent:?}");
+}

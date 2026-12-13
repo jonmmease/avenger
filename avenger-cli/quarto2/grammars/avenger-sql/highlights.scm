@@ -209,6 +209,8 @@
 (named_type
   (name_ref) @type.builtin)
 
+(replacement_path (path (name_ref) @property))
+
 (field_expr
   (name_ref) @property)
 
@@ -303,6 +305,10 @@
     (name_ref) @function))
 
 (create_function_stmt
+  (path
+    (name_ref) @function))
+
+(create_component_stmt
   (path
     (name_ref) @function))
 
@@ -427,6 +433,7 @@
   "AS"
   "ASC"
   "AT"
+  "BEGIN"
   "BETWEEN"
   "BIGDECIMAL"
   "BIGNUMERIC"
@@ -436,6 +443,7 @@
   "CAST"
   "COLUMN"
   "COLUMNS"
+  "COMPONENT"
   "CONSTANT"
   "CORRESPONDING"
   "CREATE"
@@ -479,6 +487,7 @@
   "IN"
   "INCLUDE"
   "INNER"
+  "INOUT"
   "INTERSECT"
   "INTERVAL"
   "INTO"
@@ -508,6 +517,7 @@
   "OPTIONS"
   "OR"
   "ORDER"
+  "OUT"
   "OUTER"
   "OVER"
   "OVERWRITE"

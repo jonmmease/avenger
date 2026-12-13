@@ -861,6 +861,12 @@ impl Parser<'_> {
         // The marker of a target, which an expression never starts with.
         self.eat(AMP);
         self.expr();
+        if self.keyword_at(0, "AS") {
+            let path = self.start();
+            self.bump_keyword();
+            self.path(NameRole::Field);
+            path.complete(self, REPLACEMENT_PATH);
+        }
         marker.complete(self, ARG);
     }
 

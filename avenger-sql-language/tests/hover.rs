@@ -670,3 +670,13 @@ fn hover_on_a_read_of_the_events_tells_how_the_read_runs() {
     );
     assert!(warning.help.is_some(), "{warning:?}");
 }
+
+#[test]
+fn hover_on_a_replacement_path_shows_the_input_field_type() {
+    let doc =
+        document("FROM penguins |> SELECT REPLACE_FIELDS(STRUCT(1 AS n_items), 2 AS n_items)");
+    let (_, field) = hover(&doc, "n_items", 1).unwrap();
+    assert!(field.contains("INT64"), "{field}");
+    let (_, call) = hover(&doc, "REPLACE_FIELDS", 0).unwrap();
+    assert!(call.contains("field.path"), "{call}");
+}

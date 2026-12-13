@@ -151,3 +151,10 @@ IS_NAN(CAST('NaN' AS FLOAT64))	true
 IS_NAN(2.5)	false
 IF(2 > 1, 'ok', ERROR('no'))	"ok"
 SAFE.ERROR('no')	null
+SIN(0)	0
+COS(0)	1
+SAFE.ASIN(2)	null
+SECH(1000)	0
+ATAN2(0, 1)	0
+FARM_FINGERPRINT('hello world')	"6381520714923946011"
+REPLACE_FIELDS(STRUCT(1 AS a), 2 AS a).a	"2"

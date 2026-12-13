@@ -45,6 +45,7 @@ pub(crate) mod percentile;
 pub(crate) mod random;
 mod re2;
 mod reference;
+pub(crate) mod replace;
 pub mod search;
 pub mod standard;
 mod string;
@@ -929,6 +930,16 @@ impl Function {
     /// The forms under the name `name`, as a constructor's call writes it, each with the ranges of
     /// its arguments.
     pub fn signatures_named(&self, name: &str) -> Vec<Label> {
+        if self.name == "REPLACE_FIELDS" {
+            let input = "input: STRUCT";
+            let value = "value AS field.path";
+            let i = name.len() + 1;
+            let j = i + input.len() + 2;
+            return vec![Label {
+                text: format!("{name}({input}, {value}, ...) -> STRUCT"),
+                args: vec![i..i + input.len(), j..j + value.len()],
+            }];
+        }
         self.forms
             .iter()
             .map(|form| form.signature.label(name))
@@ -1368,8 +1379,8 @@ pub(crate) fn columnar(
         .iter()
         .all(|arg| matches!(arg, ColumnarValue::Scalar(_)))
     {
-        true => Ok(ColumnarValue::Scalar(ScalarValue::try_from_array(&out, 0)?)),
-        false => Ok(ColumnarValue::Array(out)),
+        true if !out.is_empty() => Ok(ColumnarValue::Scalar(ScalarValue::try_from_array(&out, 0)?)),
+        _ => Ok(ColumnarValue::Array(out)),
     }
 }
 
@@ -1384,6 +1395,24 @@ pub(crate) fn observed_type(expr: &Expr, ty: &DataType) -> Option<Ty> {
         }
     }
     Ty::of_arrow(ty)
+}
+
+/// Give a bare [] the same representation as an explicitly typed empty
+/// array. A list literal alone would be inferred as untyped again on inlining.
+pub(crate) fn typed_empty(expr: &Expr, want: &Ty) -> Option<Expr> {
+    if !matches!(want, Ty::Array(_)) {
+        return None;
+    }
+    let Expr::Literal(ScalarValue::List(list), _) = expr else {
+        return None;
+    };
+    use datafusion::arrow::array::Array;
+    (list.len() == 1 && !list.is_null(0) && list.value_length(0) == 0).then(|| {
+        cast(
+            datafusion::functions_nested::expr_fn::make_array(Vec::new()),
+            want.arrow(),
+        )
+    })
 }
 
 /// The empty array literal `[]`, an `ARRAY<INT64>`, which [`observed_type`] sees as an array of
@@ -1485,6 +1514,9 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
         return Ok(expr);
     };
     let current = expr.get_type(context.schema)?;
+    if let Some(empty) = typed_empty(&expr, &ty) {
+        return Ok(empty);
+    }
     if exact(&current, &ty) {
         return Ok(expr);
     }
@@ -1662,6 +1694,7 @@ impl Library {
             .chain(datetime::functions())
             .chain(match_recognize::functions())
             .chain(math::functions())
+            .chain([replace::function()])
             .chain(string::functions())
             .chain(avenger::functions())
             .chain(standard::functions())

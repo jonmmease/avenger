@@ -252,3 +252,10 @@ fn snapshots_of_the_style() {
         common::assert_text_baseline(name, &format(text, *role));
     }
 }
+
+#[test]
+fn replacement_paths_format_like_fields() {
+    let sql = "from t |> select REPLACE_FIELDS(s,1 as parent.child, 2 as a)";
+    check(sql, Role::Script);
+    assert!(format(sql, Role::Script).contains("1 AS parent.child"));
+}
