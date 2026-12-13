@@ -781,8 +781,6 @@ enum Every {
 #[derive(Default)]
 struct Held {
     installed: HashMap<usize, Vec<crate::key::NodeKey>>,
-    /// Parameters of the last successful chart run. Reading them never walks statements.
-    last: Option<ParamValues>,
     started: bool,
     log: usize,
     enabled: BTreeSet<usize>,
@@ -1080,6 +1078,18 @@ fn scalars(params: &ParamValues) -> HashMap<String, ScalarValue> {
     }
 }
 
+/// The final binding of a script variable at the point being inspected.
+pub enum InspectionBinding {
+    Constant(ScalarValue),
+    /// A graph parameter without the leading dollar sign.
+    Parameter(String),
+}
+
+struct Inspection {
+    bindings: BTreeMap<String, InspectionBinding>,
+    last: Mutex<Option<ParamValues>>,
+}
+
 /// The charts of one document as one graph, which returns the rows of each chart for the clauses
 /// of the document's selections and the values of the variables that its widgets set. A live
 /// graph reads the sources of its plans. A baked graph reads its own tables, so it runs where
@@ -1101,6 +1111,8 @@ pub struct ChartGraph {
     events: Option<Events>,
     /// The values of the statements on a schedule, which the clones share.
     held: Arc<Mutex<Held>>,
+    /// Only hosts that inspect live variables keep the bindings of the last successful run.
+    inspection: Option<Arc<Inspection>>,
 }
 
 /// `plan` with its subqueries as joins, by the rules of DataFusion's optimizer that rewrite them
@@ -1277,6 +1289,7 @@ impl ChartGraph {
             store: store.clone(),
             events,
             held: Arc::default(),
+            inspection: None,
         })
     }
 
@@ -2094,6 +2107,7 @@ impl ChartGraph {
             store,
             events: None,
             held: Arc::default(),
+            inspection: None,
         };
         // The log stays for the statements that read the events since their last tick.
         let read = !graph.new_events().is_empty();
@@ -3373,27 +3387,39 @@ impl ChartGraph {
             .collect()
     }
 
-    /// Current variable values by script name. A report must not evaluate a volatile
-    /// statement a second time or consume the next run's tick.
-    pub fn current_values(&self) -> BTreeMap<String, ScalarValue> {
-        let held = self.held();
-        let params = scalars(held.last.as_ref().unwrap_or(&self.params));
+    /// Keep the parameters of successful runs for read-only inspection. A graph
+    /// without this option retains no snapshot. Baked graphs start without it.
+    pub fn with_inspection(mut self, bindings: BTreeMap<String, InspectionBinding>) -> Self {
+        self.inspection = Some(Arc::new(Inspection {
+            bindings,
+            last: Mutex::new(None),
+        }));
+        self
+    }
+
+    /// Read the final bindings without evaluating statements or consuming a tick.
+    /// Returns None without inspection or before the first successful run.
+    pub fn current_values(&self) -> Option<BTreeMap<String, ScalarValue>> {
+        let inspection = self.inspection.as_ref()?;
+        let last = inspection.last.lock().unwrap();
+        let last = last.as_ref()?;
         let mut values = BTreeMap::new();
-        for value in self.values.iter().filter(|value| value.option.is_none()) {
-            if let Some(current) = held
-                .values
-                .get(&value.placeholder)
-                .or_else(|| params.get(&value.placeholder))
-                .or(value.first.as_ref())
-            {
-                values.insert(value.name.clone(), current.clone());
-            }
+        for (name, binding) in &inspection.bindings {
+            let value = match binding {
+                InspectionBinding::Constant(value) => value,
+                InspectionBinding::Parameter(key) => {
+                    let ParamValues::Map(params) = last else {
+                        continue;
+                    };
+                    let Some(current) = params.get(key) else {
+                        continue;
+                    };
+                    &current.value
+                }
+            };
+            values.insert(name.clone(), value.clone());
         }
-        for variable in &self.variables {
-            let current = params.get(&variable.placeholder).unwrap_or(&variable.value);
-            values.insert(variable.name.clone(), current.clone());
-        }
-        values
+        Some(values)
     }
 
     /// The providers of a scheduled table for a query planned after opening this graph.
@@ -3418,9 +3444,9 @@ impl ChartGraph {
         clauses: &BTreeMap<String, Vec<Clause>>,
     ) -> Result<Vec<RecordBatch>> {
         let params = self
-            .held()
-            .last
-            .clone()
+            .inspection
+            .as_ref()
+            .and_then(|inspection| inspection.last.lock().unwrap().clone())
             .unwrap_or_else(|| self.params.clone());
         let inputs = Inputs {
             params,
@@ -3670,7 +3696,11 @@ impl ChartGraph {
             if value.schedule.is_some() {
                 continue;
             }
-            if let (true, Some(graph)) = (read.contains(&value.placeholder), &value.graph) {
+            // Inspection also follows a widget that drives a computed value
+            // outside the charts. A widget target alone still needs no run.
+            let needed = read.contains(&value.placeholder)
+                || (self.inspection.is_some() && value.option.is_none());
+            if let (true, Some(graph)) = (needed, &value.graph) {
                 read.extend(params(graph));
                 read.extend(fronts(Of::Value(position)));
             }
@@ -3737,8 +3767,8 @@ impl ChartGraph {
                 };
                 self.bind(Of::Charts, &inputs.params).await?;
                 let batches = graph.run(&inputs).await?.batches;
-                if !self.values.is_empty() || !self.variables.is_empty() {
-                    self.held().last = Some(inputs.params);
+                if let Some(inspection) = &self.inspection {
+                    *inspection.last.lock().unwrap() = Some(inputs.params);
                 }
                 batches
             }

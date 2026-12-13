@@ -16,7 +16,10 @@ mod style;
 pub mod watch;
 
 pub use live::{charts_to_run, Analysis, LoadState, Loader};
-pub use load::{Change, ChartError, FileReaders, FilesReload, LoadedProject, Part, TableChange};
+pub use load::{
+    Change, ChartError, FileReaders, FilesReload, InspectVariables, LoadedProject, Part,
+    TableChange,
+};
 pub use manifest::{
     DataSection, ImagesSection, Manifest, ManifestError, ModulesSection, ProjectSection, Role,
     StyleSection, DOCUMENT_SUFFIX, FORMAT, MANIFEST, SCRIPT_SUFFIX,

@@ -148,14 +148,6 @@ impl ChartQuery {
         })
     }
 
-    /// Initial bindings, including constants folded away before graph construction.
-    pub fn initial_values(&self) -> impl Iterator<Item = (&str, &datafusion::scalar::ScalarValue)> {
-        self.query
-            .variables
-            .iter()
-            .map(|v| (v.name.as_str(), &v.value))
-    }
-
     /// Bind a new query to the frame's values and the live scheduled table providers.
     /// The event provider already belongs to the loader that planned both queries.
     pub fn inspection_plan(
@@ -421,6 +413,10 @@ impl ChartQuery {
             .map(|variable| (variable.name.as_str(), &variable.data_type))
             .collect();
         let state = first.ctx.state();
+        let mut inspection = state
+            .config()
+            .get_extension::<crate::InspectVariables>()
+            .map(|_| std::collections::BTreeMap::new());
         // Each query holds only its reachable tables. Merge the slices by
         // expanded statement position so linked outputs share a single producer.
         let mut rows: Vec<(&str, TableRows)> = Vec::new();
@@ -694,11 +690,36 @@ impl ChartQuery {
             // A query that does not read the variable of a widget holds it only as the target
             // of its widgets, which show the first value.
             let reads = |name: &str| query.query.variable_reads.contains(name);
-            let (bound, computed) = walk(&query.query.variables, &reads, &mut variables)?;
+            let (mut bound, computed) = walk(
+                &query.query.variables,
+                &|name| inspection.is_some() || reads(name),
+                &mut variables,
+            )?;
+            let mut inspected = BTreeSet::new();
+            if let Some(bindings) = &mut inspection {
+                use avenger_query_graph::chart_graph::InspectionBinding;
+                // The walk leaves the final binding of each name in the binding map. Earlier
+                // assignments can still be dependencies of another expression.
+                for variable in &query.query.variables {
+                    let binding = match &bound[&variable.id] {
+                        Bound::Value(value) => InspectionBinding::Constant(value.clone()),
+                        Bound::Placeholder(key) => {
+                            inspected.insert(key.clone());
+                            InspectionBinding::Parameter(key.clone())
+                        }
+                    };
+                    bindings.insert(variable.name.clone(), binding);
+                    // Keep a widget-only target fixed in the chart itself.
+                    if set.contains_key(variable.name.as_str()) && !reads(&variable.name) {
+                        bound.insert(variable.id.clone(), Bound::Value(variable.value.clone()));
+                    }
+                }
+            }
             let plan = bake_plan(query.query.plan.clone(), &bound, &state)?;
             let plan = held(plan, None)?;
-            // The values that the plan reads, and the values that those read, join the graph.
-            join_read(&mut values, computed, variable_placeholders(&plan))?;
+            let mut read = variable_placeholders(&plan);
+            read.append(&mut inspected);
+            join_read(&mut values, computed, read)?;
             plans.push(plan);
         }
         // A live graph reads the files of its tables as they are at each run.
@@ -707,7 +728,7 @@ impl ChartQuery {
         for plan in plans.iter().chain(value_plans).chain(table_plans) {
             check_files(&first.store, plan)?;
         }
-        ChartGraph::new(
+        let graph = ChartGraph::new(
             &first.store,
             &state,
             plans,
@@ -716,7 +737,11 @@ impl ChartQuery {
             Some(&first.events),
         )?
         .with_variables(variables, values)?
-        .with_tables(tables)
+        .with_tables(tables)?;
+        Ok(match inspection {
+            Some(bindings) => graph.with_inspection(bindings),
+            None => graph,
+        })
     }
 
     /// The graph of the query's plan, whose listing tables a run checks before it reuses a result

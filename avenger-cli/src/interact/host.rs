@@ -123,27 +123,8 @@ impl Host {
         options: &render::Options,
         json: bool,
     ) -> Result<Self, String> {
-        let (mut session, outcome) = Session::open_replay(target, &clock).await?;
+        let (session, outcome) = Session::open_replay(target, &clock).await?;
         let (opened, results) = results(outcome)?;
-        // A standalone chart can declare a value only an inspection reads.
-        // Keep those initial values without overriding the graph's bindings.
-        let source = session.target();
-        if source.document.is_none() && source.statement.is_none() {
-            let values = source
-                .loader
-                .chart_variables(
-                    &source.path,
-                    &source.text,
-                    &avenger_sql::analysis::Overrides::new(),
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            if let Some(initial) = &mut session.initial {
-                for (name, value) in values {
-                    initial.entry(name).or_insert(value);
-                }
-            }
-        }
         let renderer = Renderer::new(options, &session.target().files)?;
         let sheets = session.stylesheet().sheet.iter().chain(&renderer.extra);
         let cascade: Arc<Cascade> =

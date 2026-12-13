@@ -126,8 +126,8 @@ pub enum Section {
 /// runs run with them.
 pub struct Session {
     chart: String,
-    /// Only replay sessions collect the initial values for inspection.
-    pub(crate) initial: Option<BTreeMap<String, ScalarValue>>,
+    /// A replay starts the schedules at frame zero before the first chart run.
+    replay: bool,
     target: Target,
     /// The clauses of each selection that a chart's brush wrote, which every run keeps, through
     /// the edits of the chart's files.
@@ -305,7 +305,11 @@ impl Session {
             true => load(chart).await.map(|target| (target, false)),
             false => {
                 let ctx = match replay {
-                    Some(replay) => SessionContext::new_with_config(replay.config()),
+                    Some(replay) => SessionContext::new_with_config(
+                        replay
+                            .config()
+                            .with_extension(Arc::new(avenger_sql_project::InspectVariables)),
+                    ),
                     None => SessionContext::new(),
                 };
                 load_for_window(chart, ctx).await
@@ -321,7 +325,7 @@ impl Session {
         }
         let mut session = Session {
             chart: chart.to_string(),
-            initial: replay.map(|_| BTreeMap::new()),
+            replay: replay.is_some(),
             target,
             selections,
             variables,
@@ -737,13 +741,6 @@ impl Session {
             self.column = None;
             return outcome(&self.target, Planned::Query(query)).await;
         }
-        if let Some(initial) = &mut self.initial {
-            initial.extend(
-                query
-                    .initial_values()
-                    .map(|(k, v)| (k.to_string(), v.clone())),
-            );
-        }
         let graph = match query.chart_graph() {
             Ok(graph) => graph,
             Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
@@ -771,7 +768,7 @@ impl Session {
         graph.set_scheduled(&self.scheduled).await;
         // Replay opens on frame zero. Give the first tick its time before run()
         // can start the schedules without a time, so periods start at zero too.
-        if self.initial.is_some() {
+        if self.replay {
             graph
                 .tick(Duration::ZERO, &self.selections, &self.variables)
                 .await
@@ -829,15 +826,6 @@ impl Session {
         let mut live = None;
         let mut charted = Vec::with_capacity(queries.len());
         if !queries.is_empty() {
-            if let Some(initial) = &mut self.initial {
-                for query in &queries {
-                    initial.extend(
-                        query
-                            .initial_values()
-                            .map(|(k, v)| (k.to_string(), v.clone())),
-                    );
-                }
-            }
             let graph = match ChartQuery::chart_graph_of(&queries) {
                 Ok(graph) => graph,
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),

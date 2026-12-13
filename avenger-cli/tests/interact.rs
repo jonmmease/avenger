@@ -449,12 +449,59 @@ CREATE TABLE live AS (FROM measurements.points |> SELECT x, x + k AS y, r);";
 }
 
 #[test]
+fn inspection_tracks_the_last_assignment_even_when_only_inspection_reads_it() {
+    let dir = project();
+    let source = "DECLARE c INT64 DEFAULT 0;
+DECLARE hidden, x, earlier INT64;
+SET c = c + 1 OPTIONS (every = 'frame');
+SET hidden = c + 100;
+SET x = c + 200;
+SET earlier = x;
+SET x = 11;
+FROM UNNEST([1, 2]) AS n |> AGGREGATE mark_symbol(x => n + x, y => earlier) AS chart";
+    fs::write(dir.path().join("state.av.sql"), source).unwrap();
+    fs::write(dir.path().join("state.av.qmd"), format!(
+        "```{{avenger-sql}}\n#| label: fig-state\n{source}\n```\n\n```{{avenger-sql}}\nDECLARE unrelated INT64 DEFAULT 5;\nFROM UNNEST([1]) AS n |> AGGREGATE mark_symbol(x => n, y => unrelated) AS chart\n```"
+    )).unwrap();
+    fs::write(
+        dir.path().join("steps.txt"),
+        "repeat 2
+show variables
+show query FROM UNNEST([1]) |> SELECT c, hidden, x, earlier
+wait 3f
+end",
+    )
+    .unwrap();
+    for target in ["state.av.sql", "state.av.qmd#fig-state"] {
+        let out = interact()
+            .current_dir(dir.path())
+            .args([target, "--json", "--script", "steps.txt"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{stdout} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut reports = json_lines(&stdout);
+        for c in [1, 4] {
+            let expected = serde_json::json!({"c":c, "hidden":c+100, "x":11, "earlier":c+200});
+            assert_eq!(reports.next().unwrap()["variables"], expected, "{stdout}");
+            assert_eq!(reports.next().unwrap()["rows"][0], expected, "{stdout}");
+        }
+    }
+}
+
+#[test]
 fn inspections_follow_a_widget_even_when_no_rows_read_its_value() {
     let dir = project();
     fs::write(
         dir.path().join("slider.av.sql"),
         "DECLARE bins INT64 DEFAULT 20;
+DECLARE doubled INT64;
 IMPORT MODULE avenger.controls.*;
+SET doubled = 2 * bins;
 FROM UNNEST([1]) |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls;",
     )
     .unwrap();
@@ -467,7 +514,7 @@ down
 move 345 29
 up
 show variable bins
-show query FROM UNNEST([1]) |> SELECT bins AS seen",
+show query FROM UNNEST([1]) |> SELECT bins AS seen, doubled",
     )
     .unwrap();
     let out = interact()
@@ -490,7 +537,9 @@ show query FROM UNNEST([1]) |> SELECT bins AS seen",
     assert_eq!(drag["variables"]["bins"], 45, "{stdout}");
     let mut reports = replies.iter().filter(|r| r["kind"] == "report").skip(1);
     assert_eq!(reports.next().unwrap()["variables"]["bins"], 45);
-    assert_eq!(reports.next().unwrap()["rows"][0]["seen"], 45);
+    let report = reports.next().unwrap();
+    assert_eq!(report["rows"][0]["seen"], 45);
+    assert_eq!(report["rows"][0]["doubled"], 90);
 }
 
 #[test]

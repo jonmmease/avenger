@@ -190,6 +190,8 @@ A step's `time` marks the start of its frame. In `show query`, `CURRENT_TIMESTAM
 
 Use a positive whole number followed by `f` to advance an exact number of simulation ticks with `wait`, `move`, or `scroll`. At `--fps 60`, both `wait 30f` and `move 300 200 over 30f` take half a second regardless of `--video-fps`. Durations in milliseconds or seconds round up to whole ticks.
 
+`show variables` and `show query` use the last assignment to each variable before the chart query. They include variables in the script or selected cell even when the chart does not draw them. Reading a value does not advance the clock or run its `SET` again.
+
 A layered chart can have several data tables. `show rows [N]` previews only the first table of chart `N` (the input chart by default). In the bird example above, `show rows` returns the sky's single row, `far = 100`. Use `show query FROM bird |> SELECT foot, head` to inspect the bird's position or `show query FROM pipes |> ORDER BY edge` to inspect the pipes.
 
 `show rows` and `show query` preview up to 10 rows. To choose a different page size, end `show query` with `|> LIMIT N`. For stable pages, order by a unique key and use `OFFSET` before sending more input. For example, these requests read up to 25 events each from the same point in time.

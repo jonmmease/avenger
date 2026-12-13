@@ -314,8 +314,7 @@ impl Snapshot {
     pub fn of(host: &Host) -> Self {
         let mut state = Self::default();
         if let Some(graph) = host.session.graph() {
-            state.variables = host.session.initial.clone().unwrap_or_default();
-            state.variables.extend(graph.current_values());
+            state.variables = graph.current_values().unwrap_or_default();
             for name in graph.selections() {
                 state.selections.insert(name.to_string(), Vec::new());
             }
