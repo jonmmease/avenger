@@ -233,11 +233,19 @@ impl GraphSession {
     /// What a run reads now: the clauses, the values, and the latest focus.
     pub fn inputs(&self) -> RunInputs {
         RunInputs {
+            widget: self.widget.take().flatten(),
+            ..self.warm_inputs()
+        }
+    }
+
+    /// Warming a plot must not consume a queued slider change.
+    pub(crate) fn warm_inputs(&self) -> RunInputs {
+        RunInputs {
             revision: self.revision,
             graph: self.graph.clone(),
             clauses: self.clauses.clone(),
             variables: self.variables.clone(),
-            widget: self.widget.take().flatten(),
+            widget: None,
             focus: self.focus().cloned(),
         }
     }

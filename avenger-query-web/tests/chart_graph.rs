@@ -576,17 +576,22 @@ async fn a_page_publishes_only_current_results_even_when_no_chart_bytes_change()
     let message = |change: ChartChange| change.to_message().unwrap().to_bytes().unwrap().to_vec();
     let slider = |n| {
         message(ChartChange {
+            widget: Some(avenger_chart::proto::WidgetHint {
+                variable: "n".into(),
+                owner: "minimum".into(),
+                step: 1.,
+                high: 10.,
+                ..Default::default()
+            }),
             variables: vec![("n".into(), Arc::new(Int64Array::from(vec![n])))],
             ..Default::default()
         })
     };
     let read = |run: &PageRun| {
         let message = avenger_chart::ChangeMessage::from_bytes(run.state.clone().unwrap()).unwrap();
-        ChartChange::from_message(&message)
-            .unwrap()
-            .selections
-            .remove(0)
-            .1
+        let mut change = ChartChange::from_message(&message).unwrap();
+        assert!(change.widget.is_none());
+        change.selections.remove(0).1
     };
     assert!(page.reads().contains("b"));
     let first = page.inputs().run().await.unwrap();

@@ -82,7 +82,7 @@ async fn the_example_gestures_rerun_only_the_rollup() {
     let ctx = context();
     let (graph, plans) = graph(&ctx, &[EXAMPLE]).await;
     let focused = Some(focus(4.0));
-    let empty = SelectionState::default;
+    let empty = || state(vec![]);
     // The direct plan has the scan, the year filter, and the brush filter with the aggregate.
     assert_eq!(graph.nodes(None).unwrap().len(), 3);
     // The variant has the scan, the year filter, the cells, and the rollup.
@@ -249,14 +249,8 @@ async fn the_cells_below_a_hit_compute_with_every_column_of_their_rollup() {
             &[("brush", brush)],
         )
     };
-    run(&ctx, &graph, &plans, &at(SelectionState::default(), None)).await;
-    let enters = run(
-        &ctx,
-        &graph,
-        &plans,
-        &at(SelectionState::default(), Some(focus(4.0))),
-    )
-    .await;
+    run(&ctx, &graph, &plans, &at(state(vec![]), None)).await;
+    let enters = run(&ctx, &graph, &plans, &at(state(vec![]), Some(focus(4.0)))).await;
     assert_eq!(enters.last(), Some(&"hit"));
     assert!(
         enters.contains(&"computed"),
@@ -309,7 +303,7 @@ fn hover(focused: bool) -> Inputs {
     };
     Inputs {
         focus: focused.then_some(keys),
-        ..inputs(&[], &[("brush", SelectionState::default())])
+        ..inputs(&[], &[("brush", state(vec![]))])
     }
 }
 

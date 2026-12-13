@@ -181,10 +181,13 @@ impl Interaction {
     ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
         let mut selections = BTreeSet::new();
         let mut variables = BTreeSet::new();
-        self.widget = match changes.as_slice() {
-            [(_, change)] => change.single_widget().cloned(),
-            _ => None,
-        };
+        self.widget = changes.first().and_then(|(id, first)| {
+            let hint = first.single_widget()?;
+            changes
+                .iter()
+                .all(|(other, c)| id == other && c.single_widget() == Some(hint))
+                .then(|| hint.clone())
+        });
         for (id, change) in changes {
             for (name, clauses) in change.selections {
                 self.resync |= self.delivered.contains_key(&name);
@@ -634,6 +637,7 @@ impl Session {
         } else {
             None
         };
+        self.inputs.widget = None;
         self.inputs.publish(&before, result, false)
     }
 
@@ -819,6 +823,7 @@ impl Session {
     /// describes. A graph that does not build fails the run.
     pub async fn run(&mut self) -> Outcome {
         let before = self.inputs.delivered.clone();
+        self.inputs.widget = None;
         let outcome = self.reload().await;
         if !matches!(outcome, Outcome::Failed(_))
             && !self.graph().is_some_and(ChartGraph::has_writers)

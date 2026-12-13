@@ -139,54 +139,7 @@ impl ChartAppState {
             }
             None => Some(on(self)).filter(|after| *after != before),
         };
-        if let Some(mut hint) = match &widget.target {
-            avenger_chart_eval::WidgetTarget::Selection { selection, column } => {
-                Some(avenger_chart::proto::WidgetHint {
-                    owner: widget.id.clone(),
-                    selection: selection.clone(),
-                    column: column.clone(),
-                    ..Default::default()
-                })
-            }
-            avenger_chart_eval::WidgetTarget::Variable { variable, .. } => {
-                Some(avenger_chart::proto::WidgetHint {
-                    owner: widget.id.clone(),
-                    variable: variable.clone(),
-                    ..Default::default()
-                })
-            }
-            avenger_chart_eval::WidgetTarget::Modes => None,
-        } {
-            if widget.fixed_rail {
-                use avenger_chart::proto::SliderComparison as Mode;
-                use avenger_chart_eval::{SliderComparison, WidgetSpec};
-                match &widget.spec {
-                    WidgetSpec::Slider {
-                        domain,
-                        step: Some(step),
-                        comparison,
-                        ..
-                    } => {
-                        [hint.low, hint.high] = *domain;
-                        hint.step = *step;
-                        hint.comparison = match comparison {
-                            SliderComparison::AtLeast => Mode::AtLeast,
-                            SliderComparison::AtMost => Mode::AtMost,
-                            SliderComparison::Equal => Mode::Equal,
-                        } as i32;
-                    }
-                    WidgetSpec::RangeSlider {
-                        domain,
-                        step: Some(step),
-                        ..
-                    } => {
-                        [hint.low, hint.high] = *domain;
-                        hint.step = *step;
-                        hint.range_slider = true;
-                    }
-                    _ => {}
-                }
-            }
+        if let Some(hint) = written.as_ref().and_then(|_| widget_hint(&widget)) {
             self.widget_write(hint);
         }
         let turned = modes.is_some();
@@ -204,6 +157,52 @@ impl ChartAppState {
             (false, _) => Rebuild::scene(CHART_SCENE),
         }
     }
+}
+
+fn widget_hint(widget: &EvaluatedWidget) -> Option<avenger_chart::proto::WidgetHint> {
+    use avenger_chart::proto::{SliderComparison as Mode, WidgetHint};
+    use avenger_chart_eval::{SliderComparison, WidgetSpec, WidgetTarget};
+    let mut hint = WidgetHint {
+        owner: widget.id.clone(),
+        ..Default::default()
+    };
+    match &widget.target {
+        WidgetTarget::Selection { selection, column } => {
+            hint.selection = selection.clone();
+            hint.column = column.clone();
+        }
+        WidgetTarget::Variable { variable, .. } => hint.variable = variable.clone(),
+        WidgetTarget::Modes => return None,
+    }
+    if widget.fixed_rail {
+        match &widget.spec {
+            WidgetSpec::Slider {
+                domain,
+                step: Some(step),
+                comparison,
+                ..
+            } => {
+                [hint.low, hint.high] = *domain;
+                hint.step = *step;
+                hint.comparison = match comparison {
+                    SliderComparison::AtLeast => Mode::AtLeast,
+                    SliderComparison::AtMost => Mode::AtMost,
+                    SliderComparison::Equal => Mode::Equal,
+                } as i32;
+            }
+            WidgetSpec::RangeSlider {
+                domain,
+                step: Some(step),
+                ..
+            } => {
+                [hint.low, hint.high] = *domain;
+                hint.step = *step;
+                hint.range_slider = true;
+            }
+            _ => {}
+        }
+    }
+    Some(hint)
 }
 
 /// A slot of the tool: the drawing at its position.

@@ -37,10 +37,6 @@ pub fn focus_serves(owner: &str, dimensions: &[FocusDimension], state: &Selectio
         return false;
     }
     let moving = state.clauses.iter().filter(|clause| clause.owner == owner);
-    // A host can warm a native focus before the first contribution.
-    if state.clauses.is_empty() && dimensions.iter().all(|d| d.grid.is_some()) {
-        return true;
-    }
     if state.resolution != Resolution::Intersect || moving.clone().any(|c| !c.partition.is_empty())
     {
         return false;

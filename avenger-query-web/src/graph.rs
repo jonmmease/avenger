@@ -143,7 +143,7 @@ impl ChartGraph {
     }
 
     pub fn warm(&self) -> Promise {
-        let inputs = self.session.borrow().inputs();
+        let inputs = self.session.borrow().warm_inputs();
         future_to_promise(async move {
             inputs.warm().await.map_err(|error| JsError::new(&error))?;
             Ok(JsValue::UNDEFINED)

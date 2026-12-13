@@ -892,9 +892,14 @@ impl ChartGraph {
         let _pass = self.serial.lock().await;
         self.start(clauses, variables, None).await?;
         let (inputs, history) = self.inputs(clauses, variables).await?;
-        let automatic = self
-            .widget_focus(widget)
-            .or_else(|| self.changed_writer(&history, widget));
+        let automatic = self.widget_focus(widget).or_else(|| {
+            // A keyboard widget can move under a resting pointer. With
+            // no widget, preserve a native brush and its dependent SETs.
+            if focus.is_some() && widget.is_none() {
+                return None;
+            }
+            self.changed_writer(&history, widget)
+        });
         let mut batches = self.render(inputs, focus, automatic).await?;
         if self.has_writers() {
             self.declare_writers(&mut batches)?;
