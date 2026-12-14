@@ -170,6 +170,9 @@ struct Interaction {
     // the graph's native inputs and accepted output unchanged.
     resync: bool,
     pending: Option<crossbeam_channel::Receiver<super::Batch>>,
+    // A candidate was overtaken by a complete batch. Force its replacement
+    // even if applying that batch leaves all values unchanged.
+    deferred: bool,
 }
 
 impl Interaction {
@@ -208,33 +211,43 @@ impl Interaction {
         &mut self,
         graph: &ChartGraph,
         focus: Option<&Focus>,
-    ) -> datafusion::common::Result<Vec<Vec<RecordBatch>>> {
+        first: bool,
+    ) -> datafusion::common::Result<Option<Vec<Vec<RecordBatch>>>> {
+        let retry = std::mem::take(&mut self.deferred);
         if !graph.has_writers() {
-            return graph.run(&self.selections, &self.variables, focus).await;
+            return graph
+                .run(&self.selections, &self.variables, focus)
+                .await
+                .map(Some);
         }
         loop {
             let run = graph
                 .run_candidate(&self.selections, &self.variables, focus)
                 .await?;
-            // Take gestures that arrived on the window thread during the run
-            // before accepting its winner. A retry reuses the tick.
-            if let Some(pending) = self
-                .pending
-                .as_ref()
-                .filter(|_| !graph.has_input_statements() && !graph.reads_events())
-            {
-                let changes: Vec<_> = pending.try_iter().flat_map(|batch| batch.changes).collect();
-                if !changes.is_empty() {
-                    self.gestures(Some(graph), changes)
-                        .map_err(datafusion::common::DataFusionError::Execution)?;
-                    graph.invalidate();
-                    continue;
+            if let Some(pending) = &self.pending {
+                if graph.has_input_statements() || graph.reads_events() {
+                    // The next pass owns the whole gesture and its frame range.
+                    // Yield once so continuous pointer motion cannot starve drawing.
+                    if !first && !retry && !pending.is_empty() {
+                        graph.invalidate();
+                        self.deferred = true;
+                        return Ok(None);
+                    }
+                } else {
+                    let changes: Vec<_> =
+                        pending.try_iter().flat_map(|batch| batch.changes).collect();
+                    if !changes.is_empty() {
+                        self.gestures(Some(graph), changes)
+                            .map_err(datafusion::common::DataFusionError::Execution)?;
+                        graph.invalidate();
+                        continue;
+                    }
                 }
             }
             if graph.accept_into(&run, &mut self.selections) {
                 let (batches, selections) = run.into_parts();
                 self.delivered = selections;
-                return Ok(batches);
+                return Ok(Some(batches));
             }
         }
     }
@@ -512,7 +525,7 @@ impl Session {
         self.inputs.pending = Some(pending);
     }
 
-    /// The live graph of the last run: of its column, or of its one result.
+    /// The live graph of the last run, in the column or its one result.
     pub(crate) fn graph(&self) -> Option<&ChartGraph> {
         let live = match &self.column {
             Some(shown) => shown.live.as_ref(),
@@ -596,7 +609,7 @@ impl Session {
             Ok(names) => names,
             Err(error) => return Some(Outcome::Failed(vec![error])),
         };
-        let mut changed = false;
+        let mut changed = self.inputs.deferred;
         if let Some(graph) = graph {
             // The frames that waited for the pass are one push, which the graph's queries take once.
             let input = graph.has_input_statements()
@@ -624,6 +637,9 @@ impl Session {
         } else {
             None
         };
+        if self.inputs.deferred && result.is_none() {
+            return None;
+        }
         self.inputs.publish(&before, result, false)
     }
 
@@ -638,16 +654,21 @@ impl Session {
         pushed: bool,
     ) -> Option<Outcome> {
         let mut shown = self.column.take()?;
+        let retry = self.inputs.deferred;
         let mut sections = Vec::new();
         if let Some(live) =
             (shown.live.as_ref()).filter(|live| pushed || live.follows(selections, variables))
         {
             let ran = match self
                 .inputs
-                .render(&live.graph, self.focus.as_ref().map(|(_, f)| f))
+                .render(&live.graph, self.focus.as_ref().map(|(_, f)| f), false)
                 .await
             {
-                Ok(ran) => ran,
+                Ok(Some(ran)) => ran,
+                Ok(None) => {
+                    self.column = Some(shown);
+                    return None;
+                }
                 Err(error) => {
                     self.column = Some(shown);
                     return Some(Outcome::Failed(failed(self.target.failure(error))));
@@ -665,7 +686,8 @@ impl Session {
             }
         }
         for tabled in &shown.tables {
-            let reads = !selections.is_disjoint(&tabled.reads)
+            let reads = retry
+                || !selections.is_disjoint(&tabled.reads)
                 || !variables.is_disjoint(&tabled.variable_reads);
             if reads {
                 let section = self.tabled(&tabled.unit, None).await;
@@ -698,10 +720,10 @@ impl Session {
         let (live, schema) = self.live.as_ref()?;
         let mut outputs = match self
             .inputs
-            .render(&live.graph, self.focus.as_ref().map(|(_, f)| f))
+            .render(&live.graph, self.focus.as_ref().map(|(_, f)| f), first)
             .await
         {
-            Ok(rows) => rows,
+            Ok(rows) => rows?,
             Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),
         };
         if let Some((_, page)) = live.pages.first() {
@@ -993,10 +1015,10 @@ impl Session {
             }
             let ran = match self
                 .inputs
-                .render(&graph, self.focus.as_ref().map(|(_, f)| f))
+                .render(&graph, self.focus.as_ref().map(|(_, f)| f), true)
                 .await
             {
-                Ok(ran) => ran,
+                Ok(ran) => ran.expect("the initial render always delivers its rows"),
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
             };
             for ((query, place), rows) in queries.iter().zip(&places).zip(ran) {
@@ -1339,5 +1361,64 @@ impl RowSource for FrameRows {
                 .map(|batch| batch.map_err(|error| error.to_string()))
                 .boxed_local())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_pending_widget_report_supersedes_the_candidate_without_repeating_the_update() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("avenger.toml"), "").unwrap();
+        std::fs::create_dir(dir.path().join("charts")).unwrap();
+        let path = dir.path().join("charts/writer.av.sql");
+        let sql = "IMPORT MODULE avenger.controls.slider;
+            DECLARE b SELECTION;
+            DECLARE n INT64 DEFAULT 1;
+            DECLARE runs INT64 DEFAULT 0;
+            SET runs = avenger.previous.runs + n;
+            SET b = x >= runs OPTIONS (id = 'cutoff');
+            FROM UNNEST([1,2,3]) AS x
+            |> AGGREGATE
+                mark_symbol(x => x, y => x, opacity => IF(b, value(1.0), value(0.1))) AS chart,
+                slider(&n, domain => [0,5]) AS control";
+        std::fs::write(&path, sql).unwrap();
+        let (mut session, first) = Session::open_single(path.to_str().unwrap()).await.unwrap();
+        if let Outcome::Failed(errors) = first {
+            panic!("{errors:?}");
+        }
+        let (send, pending) = crossbeam_channel::unbounded();
+        session.listen(pending.clone());
+        let change = |n: i64| ChartChange {
+            variables: vec![(
+                "n".into(),
+                Arc::new(arrow::array::Int64Array::from(vec![n])),
+            )],
+            settled: true,
+            ..Default::default()
+        };
+        send.send(super::super::Batch {
+            changes: vec![(1, change(3))],
+            frames: vec![],
+        })
+        .unwrap();
+        assert!(session.gestured(vec![change(2)]).await.is_none());
+        assert!(session.inputs.deferred);
+        assert_eq!(
+            session.graph().unwrap().scheduled_values()["runs"],
+            ScalarValue::from(3_i64)
+        );
+        let batch = pending.try_recv().unwrap();
+        assert!(session
+            .pass_from(batch.changes, vec![], None)
+            .await
+            .is_some());
+        assert!(!session.inputs.deferred);
+        assert_eq!(
+            session.graph().unwrap().scheduled_values()["runs"],
+            ScalarValue::from(6_i64)
+        );
     }
 }
