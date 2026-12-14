@@ -1216,3 +1216,13 @@ async fn a_set_that_reads_its_own_variable_in_a_read_of_the_events_runs_with_a_c
         .unwrap_or_else(|errors| panic!("{errors:?}"));
     pass::run_delivery(script, &[event("click", None, &[], &[], &[])]).await;
 }
+
+#[test]
+fn canvas_events_have_float_positions_even_for_integer_and_constant_inputs() {
+    let sql = "FROM UNNEST([1,2]) AS i |> AGGREGATE mark_canvas_symbol(x => i, y => 10, id => 'ball', keys => ['i']) AS chart;
+        FROM NEW_EVENTS(avenger.events) |> SELECT keys.ball, inverted.ball";
+    assert_eq!(
+        columns(sql),
+        ["ball {i: Int64}", "ball {x: Float64, y: Float64}"]
+    );
+}
