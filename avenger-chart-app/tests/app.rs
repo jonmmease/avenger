@@ -2057,3 +2057,27 @@ async fn the_preferences_of_the_reader_reach_the_app() {
     app.refresh().await;
     assert_eq!(app.state().preferences(), &dark);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gutter_click_leaves_the_canvas_selection_alone() {
+    let ball = CanvasLayer::symbol(
+        cars().slice(0, 1),
+        SymbolMark::builder().filled(true).size(100.),
+    )
+    .id("ball")
+    .keys(["origin"])
+    .tools([Select::point("brush", PointSelect::builder())]);
+    let plot = CanvasPlot::new([ball]).options(Canvas::builder().view_box([100., 100.]));
+    let chart = Chart::builder(Plot::canvas(plot).width(600.).height(300.))
+        .selections([Selection::new("brush", SelectionResolution::Union)])
+        .build()
+        .unwrap();
+    let (mut app, _, _) = app(chart).await;
+    let [x, y, _, _] = app.state().plots()[0].rect;
+    click_at(&mut app, [x + 300., y + 150.]).await;
+    assert_eq!(brush(&app).len(), 1);
+    click_at(&mut app, [x + 50., y + 150.]).await;
+    assert_eq!(brush(&app).len(), 1);
+    click_at(&mut app, [x + 200., y + 150.]).await;
+    assert!(brush(&app).is_empty());
+}
