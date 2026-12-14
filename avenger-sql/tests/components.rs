@@ -2755,3 +2755,21 @@ async fn repeated_components_bind_their_own_previous_tables() {
     assert_eq!(names, ["fast.counts", "slow.counts"]);
     chart(sql).await;
 }
+
+#[tokio::test]
+async fn grouped_components_share_the_filtered_input_only_within_one_panel() {
+    let sql = "CREATE COMPONENT dots(v INT64) BEGIN
+          FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart;
+        END;
+        FROM UNNEST([1, 2, 3]) AS i |> EXTEND MOD(i, 2) AS k
+        |> AGGREGATE dots(i) AS chart, COUNT(*) AS n, SUM(i) AS total GROUP BY k
+        |> SELECT k, n, total";
+    assert_eq!(
+        pass::rows(sql).await,
+        pass::rows(
+            "FROM UNNEST([1, 2, 3]) AS i
+            |> AGGREGATE COUNT(*) AS n, SUM(i) AS total GROUP BY MOD(i, 2) AS k"
+        )
+        .await
+    );
+}
