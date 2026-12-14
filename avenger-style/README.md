@@ -159,6 +159,8 @@ The initial values of the table hold on every node except these, where they depe
 
 `aspect-ratio: auto` keeps a plot's natural aspect: the aspect of what a geo plot's projection fits, and none for a Cartesian plot. `none` keeps no aspect. A polar plot keeps the shape of its sector, whatever its `aspect-ratio`.
 
+On plots, `min-width` and `min-height` constrain the drawing area inside the guides. A fixed size takes precedence over either bound. When style rules combine to give a minimum above the maximum, the minimum wins.
+
 On marks, `stroke-linecap` styles the ends of the lines and outlines of line, area, path, shape, and rule marks and of polar bars and rects on the canvas route, and `stroke-linejoin` styles their corners, which a Cartesian rule does not have. `pad-angle` pads the sectors of polar bars and rects. A number of `line-height` multiplies the font size of a text, and `max-width` is the most width of a text mark without a `width` channel. `band-position` places a mark in a band where its encoding does not.
 
 <!-- properties -->
@@ -216,6 +218,8 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `font-family` | `<family-name>#` | `sans-serif` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
 | `font-style` | `normal \| italic` | `normal` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `label`, `widget`, `readout` |
 | `line-height` | `normal \| <number [0,∞]> \| <length [0,∞]>` | `normal` | yes | `chart`, `plot`, `mark`, `axis`, `legend`, `facet`, `graticule`, `title`, `subtitle`, `label` |
+| `min-width` | `<length [0,∞]> \| none` | `none` | no | `plot` |
+| `min-height` | `<length [0,∞]> \| none` | `none` | no | `plot` |
 | `max-width` | `<length [0,∞]> \| none` | `none` | no | `plot`, `mark`, `title`, `subtitle`, `label` |
 | `max-height` | `<length [0,∞]> \| none` | `none` | no | `plot` |
 | `max-lines` | `<integer [1,∞]> \| none` | `none` | no | `mark`, `title`, `subtitle`, `label` |

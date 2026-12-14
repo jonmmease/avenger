@@ -52,7 +52,16 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
     (
         "Plot",
         &[Element::Chart, Element::Plot],
-        &["width", "height", "max_width", "max_height"],
+        &[
+            "width",
+            "height",
+            "max_width",
+            "max_height",
+            "min_width",
+            "min_height",
+            "preferred_width",
+            "preferred_height",
+        ],
     ),
     ("Concat", &[Element::Chart, Element::Plot], &["gap"]),
     (
@@ -546,6 +555,20 @@ pub(crate) fn chart(tree: &mut Styled, node: NodeId, chart: &proto::Chart) {
 pub(crate) fn plot(tree: &mut Styled, node: NodeId, plot: &proto::Plot) {
     px(tree, node, Property::Width, plot.width);
     px(tree, node, Property::Height, plot.height);
+    px(tree, node, Property::MinWidth, plot.min_width);
+    px(tree, node, Property::MinHeight, plot.min_height);
+    px(
+        tree,
+        node,
+        Property::ContainIntrinsicWidth,
+        plot.preferred_width,
+    );
+    px(
+        tree,
+        node,
+        Property::ContainIntrinsicHeight,
+        plot.preferred_height,
+    );
     px(tree, node, Property::MaxWidth, plot.max_width);
     px(tree, node, Property::MaxHeight, plot.max_height);
     let aspect = match &plot.coord {

@@ -1062,3 +1062,47 @@ fn overlay_in_a_stack_includes_the_plot_title_and_legend() {
         out.plots[0].rect
     );
 }
+
+#[test]
+fn stacks_shrink_plot_preferences_and_flow_wraps_at_their_natural_widths() {
+    use avenger_chart::proto::{FlowPanel, Panel, Track};
+    let rails = || {
+        [(60., 160.), (40., 90.)].map(|(min, preferred)| {
+            let layer = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight"));
+            Plot::cartesian(CartesianPlot::new([layer]).no_guides())
+                .min_width(min)
+                .preferred_width(preferred)
+                .height(20.)
+        })
+    };
+    let stack = Panel::new(Direction::Row)
+        .children(rails())
+        .tracks([Track::share(2.), Track::share(1.)]);
+    let chart = Chart::builder(stack)
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let mut eval = evaluator(&chart);
+    for (width, expected) in [
+        (181., [110., 65.]),
+        (106., [60., 40.]),
+        (286., [180., 100.]),
+    ] {
+        let out = eval.evaluate(&host([width, 100.])).unwrap();
+        assert_eq!(
+            [out.plots[0].rect[2], out.plots[1].rect[2]],
+            expected,
+            "{width}"
+        );
+    }
+    let chart = Chart::builder(FlowPanel::builder().children(rails()))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    for width in [256., 255.] {
+        let out = evaluate(&chart, [width, 100.]);
+        assert_eq!(out.plots[0].rect[1] == out.plots[1].rect[1], width == 256.);
+    }
+}

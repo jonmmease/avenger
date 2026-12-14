@@ -1475,18 +1475,25 @@ impl Lowering<'_> {
         ids.order.insert(id, ids.layer);
         ids.nodes.insert(plot_ref.path.clone(), id);
         let style = self.plot_style(&plot_ref.path);
-        let mut leaf = Leaf::new().id(id);
+        // The cascade can combine bounds from different rules. Fixed dimensions
+        // take precedence, then the minimum wins over a smaller maximum.
+        let min_width = style.number(Property::MinWidth).unwrap_or_default();
+        let min_height = style.number(Property::MinHeight).unwrap_or_default();
+        let mut leaf = Leaf::new()
+            .id(id)
+            .min_width(min_width)
+            .min_height(min_height);
         if let Some(width) = style.number(Property::Width) {
             leaf = leaf.min_width(width).max_width(width);
         } else if let Some(max_width) = style.number(Property::MaxWidth) {
             leaf = leaf
-                .max_width(max_width)
+                .max_width(max_width.max(min_width))
                 .place(Direction::Horizontal, Placement::stretch(plot_align(style)));
         }
         if let Some(height) = style.number(Property::Height) {
             leaf = leaf.min_height(height).max_height(height);
         } else if let Some(max_height) = style.number(Property::MaxHeight) {
-            leaf = leaf.max_height(max_height);
+            leaf = leaf.max_height(max_height.max(min_height));
         }
         // A polar plot keeps the shape of the box around its part of the circle. Another plot
         // keeps its computed `aspect-ratio`: a ratio, none for `none`, and for `auto` its natural
@@ -1541,9 +1548,27 @@ impl Lowering<'_> {
                 size.map(Some)
             })
             .unwrap_or(self.natural[plot]);
+        // Explicit preferences override the natural step size. Default intrinsic
+        // styles still serve as a fallback for plots without a preferred size.
+        let preferred = |explicit: Option<f32>, natural: Option<f32>, property| {
+            let styled = style.number(property);
+            if explicit.is_some() {
+                styled.or(natural)
+            } else {
+                natural.or(styled)
+            }
+        };
         let intrinsic = [
-            natural[0].or(style.number(Property::ContainIntrinsicWidth)),
-            natural[1].or(style.number(Property::ContainIntrinsicHeight)),
+            preferred(
+                plot_ref.plot.preferred_width,
+                natural[0],
+                Property::ContainIntrinsicWidth,
+            ),
+            preferred(
+                plot_ref.plot.preferred_height,
+                natural[1],
+                Property::ContainIntrinsicHeight,
+            ),
         ];
         if intrinsic.iter().any(Option::is_some) {
             let [width, height] = intrinsic.map(|size| size.unwrap_or(0.0));

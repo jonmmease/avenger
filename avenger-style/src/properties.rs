@@ -261,6 +261,8 @@ properties! {
     FontFamily = "font-family", true, Syntax::FontFamilies, "sans-serif", FONTED;
     FontStyle = "font-style", true, Syntax::Keywords(&["normal", "italic"]), "normal", STYLED_TEXTS;
     LineHeight = "line-height", true, Syntax::Any(&[Syntax::Keywords(&["normal"]), Syntax::Number { min: Some(0.0), max: None }, SIZE]), "normal", &[Chart, Plot, Mark, Axis, Legend, Facet, Graticule, Title, Subtitle, Label];
+    MinWidth = "min-width", false, SIZE_OR_NONE, "none", PLOT;
+    MinHeight = "min-height", false, SIZE_OR_NONE, "none", PLOT;
     MaxWidth = "max-width", false, SIZE_OR_NONE, "none", &[Plot, Mark, Title, Subtitle, Label];
     MaxHeight = "max-height", false, SIZE_OR_NONE, "none", PLOT;
     MaxLines = "max-lines", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", TEXT_BOXES;
