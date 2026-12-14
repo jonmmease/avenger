@@ -602,6 +602,10 @@ impl MarkTemplate {
             plot.message.height = own.height;
             plot.message.max_width = own.max_width;
             plot.message.max_height = own.max_height;
+            plot.message.min_width = own.min_width;
+            plot.message.min_height = own.min_height;
+            plot.message.preferred_width = own.preferred_width;
+            plot.message.preferred_height = own.preferred_height;
         }
         let selections = (self.selections.iter())
             .map(|(name, resolution)| proto::Selection::new(name.as_str(), *resolution));

@@ -361,30 +361,24 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
             "attribution",
         )?;
     }
-    if plot.width.is_none() {
-        plot.width = pick(
-            plots.iter().map(|(path, child)| (path, child.width)),
-            "width",
-        )?;
+    macro_rules! inherit_size {
+        ($field:ident) => {
+            if plot.$field.is_none() {
+                plot.$field = pick(
+                    plots.iter().map(|(path, child)| (path, child.$field)),
+                    stringify!($field),
+                )?;
+            }
+        };
     }
-    if plot.height.is_none() {
-        plot.height = pick(
-            plots.iter().map(|(path, child)| (path, child.height)),
-            "height",
-        )?;
-    }
-    if plot.max_width.is_none() {
-        plot.max_width = pick(
-            plots.iter().map(|(path, child)| (path, child.max_width)),
-            "max_width",
-        )?;
-    }
-    if plot.max_height.is_none() {
-        plot.max_height = pick(
-            plots.iter().map(|(path, child)| (path, child.max_height)),
-            "max_height",
-        )?;
-    }
+    inherit_size!(width);
+    inherit_size!(height);
+    inherit_size!(max_width);
+    inherit_size!(max_height);
+    inherit_size!(min_width);
+    inherit_size!(min_height);
+    inherit_size!(preferred_width);
+    inherit_size!(preferred_height);
     // The plot's own sharing of a channel wins, and the overlaid plots' sharings of a channel
     // that the plot leaves unset must agree.
     let mut resolve = plot.resolve.take().unwrap_or_default();
@@ -443,6 +437,35 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
         plot.guides.extend(child.guides.iter().cloned());
     }
     // The options of the plot's own coordinate system win over those of the overlaid plots.
+    // A layer can supply just one Cartesian setting. Pick each field with
+    // its own source path so a conflict names the two layers that set it.
+    if kind == CoordKind::Cartesian && !has_options(plot.coord.as_ref()) {
+        let options = plots.iter().filter_map(|(path, child)| {
+            let Coord::Cartesian(cartesian) = child.coord.as_ref()? else {
+                return None;
+            };
+            Some((path, cartesian.options.as_ref()?))
+        });
+        if options.clone().next().is_some() {
+            let merged = proto::Cartesian {
+                aspect_ratio: pick(
+                    options.clone().map(|(path, o)| (path, o.aspect_ratio)),
+                    "options",
+                )?,
+                inset_x: pick(
+                    options.clone().map(|(path, o)| (path, o.inset_x)),
+                    "inset_x",
+                )?,
+                inset_y: pick(options.map(|(path, o)| (path, o.inset_y)), "inset_y")?,
+            };
+            let coord = plot
+                .coord
+                .get_or_insert_with(|| Coord::Cartesian(Default::default()));
+            if let Coord::Cartesian(cartesian) = coord {
+                cartesian.options = Some(merged);
+            }
+        }
+    }
     let own_options = has_options(plot.coord.as_ref());
     let mut coord = plot.coord.take();
     let mut options_path: Option<String> = None;

@@ -779,6 +779,30 @@ fn the_clauses_of_joined_selections_agree() {
 }
 
 #[test]
+fn shared_position_scales_require_matching_insets_on_that_axis() {
+    let child = |x, y| {
+        let mut node = plot(vec![symbols(0)]);
+        let Some(plot::Coord::Cartesian(c)) = plot_mut(&mut node).coord.as_mut() else {
+            panic!()
+        };
+        c.options = Some(proto::Cartesian {
+            inset_x: x,
+            inset_y: y,
+            ..Default::default()
+        });
+        node
+    };
+    let pair = |x| {
+        read(parts(
+            shared_row(vec![child(None, None), child(Some(x), Some(4.))]),
+            vec![],
+        ))
+    };
+    pair(0.).unwrap();
+    assert!(pair(7.).unwrap_err().to_string().contains("inset_x"));
+}
+
+#[test]
 fn shared_fits_merge_field_by_field() {
     let fitted = |fit: proto::Scale| {
         let mut layer = symbols(0);
@@ -919,6 +943,7 @@ fn a_reader_ignores_the_sizes_of_plots_in_a_wrap() {
         if let Some(plot::Coord::Cartesian(cartesian)) = &mut plot_mut(&mut node).coord {
             cartesian.options = Some(proto::Cartesian {
                 aspect_ratio: Some(1.5),
+                ..Default::default()
             });
         }
         node

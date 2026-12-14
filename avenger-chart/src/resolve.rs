@@ -169,6 +169,22 @@ pub struct PlotFacet {
 }
 
 impl PlotRef<'_> {
+    /// The margin reserved at each end of a Cartesian position scale.
+    pub fn inset(&self, channel: Channel) -> f32 {
+        match &self.plot.coord {
+            Some(Coord::Cartesian(plot)) => plot
+                .options
+                .as_ref()
+                .and_then(|options| match channel {
+                    Channel::X => options.inset_x,
+                    Channel::Y => options.inset_y,
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            _ => 0.,
+        }
+    }
+
     /// The facets around the plot, from the root: each concat and each wrap above it that has a
     /// facet and an `id`. A facet without an `id` is not among them.
     pub fn facets(&self) -> Vec<PlotFacet> {
@@ -1377,6 +1393,21 @@ pub(crate) fn check_groups(tree: &Tree, groups: &[ScaleGroup]) -> Result<()> {
                         ));
                     }
                     Some(_) => {}
+                }
+            }
+        }
+        if let Some(first) = plots.first() {
+            for plot in plots.iter().skip(1) {
+                if plot.inset(group.channel) != first.inset(group.channel) {
+                    return Err(ChartError::invalid(
+                        plot.path.clone(),
+                        format!(
+                            "plots `{}` and `{}` sharing a position scale must agree on inset_{}",
+                            first.path,
+                            plot.path,
+                            group.channel.field_name()
+                        ),
+                    ));
                 }
             }
         }

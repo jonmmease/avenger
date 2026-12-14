@@ -706,6 +706,10 @@ fn sizes_and_paddings_are_in_range() {
     invalid(parts, "root.plot.width", "more than 0");
 
     let mut parts = base();
+    plot_mut(&mut parts.0).preferred_height = Some(0.);
+    invalid(parts, "root.plot.preferred_height", "more than 0");
+
+    let mut parts = base();
     parts.0.padding_left = Some(-2.0);
     invalid(parts, "padding_left", "at least 0");
 
@@ -716,6 +720,7 @@ fn sizes_and_paddings_are_in_range() {
     if let Some(plot::Coord::Cartesian(cartesian)) = plot.coord.as_mut() {
         cartesian.options = Some(proto::Cartesian {
             aspect_ratio: Some(1.5),
+            ..Default::default()
         });
     }
     invalid(parts, "root.plot", "is a conflict");

@@ -784,3 +784,61 @@ async fn a_canvas_selects_by_keys_only() {
         }
     }
 }
+
+#[tokio::test]
+async fn cartesian_layers_share_range_and_plot_size_options() {
+    let result = chart(
+        "FROM t |> AGGREGATE layer(
+       mark_symbol(x => a, coord => cartesian(inset_x => 7), min_width => 60),
+       mark_symbol(y => b, coord => cartesian(inset_y => 4), preferred_height => 28),
+       preferred_width => 160, max_width => 320, min_height => 14) AS chart",
+    )
+    .await;
+    let Some(node::Node::Plot(plot)) = &result.root().node else {
+        panic!()
+    };
+    assert_eq!(
+        (plot.min_width, plot.preferred_width, plot.max_width),
+        (Some(60.), Some(160.), Some(320.))
+    );
+    assert_eq!(
+        (plot.min_height, plot.preferred_height),
+        (Some(14.), Some(28.))
+    );
+    let Some(avenger_chart::proto::plot::Coord::Cartesian(cartesian)) = &plot.coord else {
+        panic!()
+    };
+    let options = cartesian.options.as_ref().unwrap();
+    assert_eq!((options.inset_x, options.inset_y), (Some(7.), Some(4.)));
+    assert_eq!(
+        Chart::from_bytes(result.to_bytes().unwrap()).unwrap(),
+        result
+    );
+    for call in [
+        "mark_symbol(x => a, coord => cartesian(inset_x => -1))",
+        "mark_symbol(x => a, width => 50, min_width => 30)",
+        "mark_symbol(x => a, min_height => 40, max_height => 30)",
+        "mark_symbol(x => a, preferred_width => 80, max_width => 60)",
+        "layer(mark_symbol(x => a, coord => cartesian(inset_x => 1)), mark_symbol(x => a, coord => cartesian(inset_x => 2)))",
+    ] {
+        let sql=format!("FROM t |> AGGREGATE {call} AS chart");
+        assert!(run(&sql).await.is_err(),"{sql}");
+    }
+}
+
+#[tokio::test]
+async fn a_misplaced_inset_points_to_the_cartesian_options() {
+    for call in [
+        "mark_symbol(x => a, inset_x => 7)",
+        "layer(mark_symbol(x => a), inset_x => 7)",
+    ] {
+        let message = run(&format!("FROM t |> AGGREGATE {call} AS chart"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("coord => cartesian(inset_x => 7)"),
+            "{message}"
+        );
+    }
+}

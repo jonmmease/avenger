@@ -1121,6 +1121,23 @@ impl Function {
     /// rows, and the error of an option of another kind of widget names the kinds that take it.
     pub(crate) fn unknown_parameter(&self, name: &str) -> String {
         let unknown = format!("{} has no parameter named `{name}`", self.name);
+        if self.name == "layer" {
+            let option = match name.to_ascii_lowercase().as_str() {
+                "inset_x" => "coord => cartesian(inset_x => 7)",
+                "inset_y" => "coord => cartesian(inset_y => 7)",
+                "view_box" => "coord => canvas(view_box => [240, 120])",
+                "coord" => "coord => cartesian(...) or coord => canvas(...)",
+                _ => return unknown,
+            };
+            return format!("{unknown}. Set {option} on a mark inside the layer");
+        }
+        if self.family == Family::Mark
+            && matches!(name.to_ascii_lowercase().as_str(), "inset_x" | "inset_y")
+            && avenger_chart::functions::mark(&self.name)
+                .is_some_and(|mark| mark.coord == avenger_chart::CoordKind::Cartesian)
+        {
+            return format!("{unknown}. Set coord => cartesian({name} => 7)");
+        }
         if self.family == Family::Mark && name.eq_ignore_ascii_case("order") {
             return format!(
                 "{unknown}: `order` orders the path of a line or an area, and the `ORDER BY` of \

@@ -249,6 +249,40 @@ impl Checker<'_> {
         size(plot.height, &format!("{path}.height"))?;
         size(plot.max_width, &format!("{path}.max_width"))?;
         size(plot.max_height, &format!("{path}.max_height"))?;
+        for (axis, fixed, min, preferred, max) in [
+            (
+                "width",
+                plot.width,
+                plot.min_width,
+                plot.preferred_width,
+                plot.max_width,
+            ),
+            (
+                "height",
+                plot.height,
+                plot.min_height,
+                plot.preferred_height,
+                plot.max_height,
+            ),
+        ] {
+            non_negative(min.map(f64::from), &format!("{path}.min_{axis}"))?;
+            size(preferred, &format!("{path}.preferred_{axis}"))?;
+            if fixed.is_some() && (min.is_some() || preferred.is_some()) {
+                return Err(fail(
+                    path,
+                    format!("a fixed {axis} cannot have min_{axis} or preferred_{axis}"),
+                ));
+            }
+            if min.zip(max).is_some_and(|(a, b)| a > b) {
+                return Err(fail(path, format!("min_{axis} exceeds max_{axis}")));
+            }
+            if preferred.is_some_and(|p| min.is_some_and(|m| p < m) || max.is_some_and(|m| p > m)) {
+                return Err(fail(
+                    path,
+                    format!("preferred_{axis} must be between min_{axis} and max_{axis}"),
+                ));
+            }
+        }
         if let Some(attribution) = &plot.attribution {
             let path = format!("{path}.attribution");
             if matches!(
@@ -292,6 +326,14 @@ impl Checker<'_> {
             }
             Coord::Cartesian(cartesian) => {
                 if let Some(options) = &cartesian.options {
+                    non_negative(
+                        options.inset_x.map(f64::from),
+                        &format!("{coord_path}.options.inset_x"),
+                    )?;
+                    non_negative(
+                        options.inset_y.map(f64::from),
+                        &format!("{coord_path}.options.inset_y"),
+                    )?;
                     positive(
                         options.aspect_ratio.map(f64::from),
                         &format!("{coord_path}.options.aspect_ratio"),

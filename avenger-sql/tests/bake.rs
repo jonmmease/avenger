@@ -175,7 +175,8 @@ DECLARE label STRING DEFAULT 'Masses';
 IMPORT MODULE avenger.controls.*;
 FROM penguins |> AGGREGATE hconcat(
   slider(&bins, domain => [5, 50], step => 5),
-  mark_bar(x => bin(body_mass_g, maxbins => bins), y => COUNT(*), title => title(label, font_size => bins)),
+  mark_bar(x => bin(body_mass_g, maxbins => bins), y => COUNT(*), title => title(label, font_size => bins),
+    coord => cartesian(inset_x => bins), min_width => 60, preferred_width => 100 + bins),
 ) AS chart";
     let session = pass::session();
     let analysis = pass::analysis(text);
