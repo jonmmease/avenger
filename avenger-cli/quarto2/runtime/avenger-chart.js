@@ -243,7 +243,7 @@ function graphOf(element) {
   return group;
 }
 
-function update(group, slots, order, restyled, restore) {
+function update(group, slots, order, restyled, restore, activation) {
   for (const element of [...group.elements]) {
     const index = element.output();
     if (element.group !== group) continue;
@@ -254,7 +254,7 @@ function update(group, slots, order, restyled, restore) {
       if (element.creating) element.replacement = bytes;
       continue;
     }
-    if (bytes) applyChart(element, bytes);
+    if (bytes) applyChart(element, bytes, activation && activation.origin === element.inputKey ? activation.interaction : undefined);
     if (bytes || restyled || restore?.has(element.focusKey)) {
       try {
         group.session.applyState(element.view);
@@ -265,9 +265,9 @@ function update(group, slots, order, restyled, restore) {
   }
 }
 
-function applyChart(element, bytes) {
+function applyChart(element, bytes, interaction) {
   try {
-    element.view.setChart(bytes);
+    element.view.setChart(bytes, interaction === undefined ? undefined : { interaction });
   } catch {
     report(element.group, "view", true, [element]);
   }
@@ -561,6 +561,7 @@ class AvengerChart extends HTMLElement {
     const current = () => mount === this.mount && this.group === group && this.isConnected;
     const schemes = config.colorSchemes;
     const transparent = schemes.length > 1;
+    const inputKey = Symbol();
     const canvas = document.createElement("canvas");
     const [, height] = this.size();
     // The canvas takes the width of the element. In a card that fills, it takes the height of the
@@ -612,8 +613,8 @@ class AvengerChart extends HTMLElement {
           this.dispatchEvent(new CustomEvent("avenger-focus", { detail: focus, bubbles: true }));
         },
         // A host chart can draw before open tells us whether to keep events.
-        onEvents: group?.session && group.session.readsEvents !== false ? (frame) => {
-          if (current()) group.session.push(frame);
+        onEvents: group?.session && group.session.readsEvents !== false ? (frame, interaction) => {
+          if (current()) group.session.push(frame, inputKey, interaction);
         } : undefined,
       });
     } catch (error) {
@@ -631,6 +632,7 @@ class AvengerChart extends HTMLElement {
     }
     this.view = view;
     this.canvas = canvas;
+    this.inputKey = inputKey;
     // The state of the last view, and the calls since, apply before the first frame shows. A first
     // view starts from the selections and the variables of its group, which changed before the
     // element joined it.
