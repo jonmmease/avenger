@@ -1757,3 +1757,40 @@ show query FROM tasks |> SELECT description"#,
         .unwrap()
     );
 }
+
+#[test]
+fn todo_reduces_simultaneous_actions_once_per_frame() {
+    let replies = todo(
+        r#"dblclick 68 50
+type "A"
+keydown Enter; keyup Enter; keydown B; keyup B; keydown Enter; keyup Enter; move 70 18; down; up; keydown C; keyup C; keydown Enter; keyup Enter
+wait 3f
+show variable submissions
+show variable adds
+show query FROM tasks |> ORDER BY task_id |> SELECT description
+dblclick 68 82
+type "Discard"
+keydown Enter; keyup Enter; move 300 82; down; up
+wait 3f
+show variable editing
+show query FROM tasks |> ORDER BY task_id |> SELECT description
+dblclick 68 50
+type "Canceled"
+keydown Escape; keyup Escape; move 70 82; down; up; down; up
+wait 3f
+show variable editing
+show variable submissions
+show query FROM tasks |> ORDER BY task_id |> SELECT description"#,
+    );
+    assert_eq!(
+        replies,
+        *serde_json::json!([
+            {"submissions":2}, {"adds":1},
+            [{"description":"AB"},{"description":"Buy milk"},{"description":"C"}],
+            {"editing":null}, [{"description":"AB"},{"description":"C"}],
+            {"editing":null}, {"submissions":3}, [{"description":"AB"},{"description":"C"}]
+        ])
+        .as_array()
+        .unwrap()
+    );
+}
