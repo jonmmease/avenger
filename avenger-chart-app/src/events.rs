@@ -40,6 +40,18 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    /// A collapsed drawing has no pointer position. Restoring it cannot resume a drag.
+    pub(crate) fn cancel_collapsed_canvas(&mut self, plots: &[EvaluatedPlot]) {
+        if let Some(pressed) = &self.press {
+            if plots
+                .iter()
+                .any(|plot| &plot.identity == pressed && plot.input_bounds().is_none())
+            {
+                self.press = None;
+            }
+        }
+    }
+
     /// A chart update can move or remove the focused widget between inputs.
     pub(crate) fn sync_focus(&mut self, focus: &Option<KeyboardFocus>) {
         if self.seen.as_ref().is_some_and(|old| old != focus) {
@@ -351,8 +363,9 @@ fn focus_row(
 /// The plot under the pointer at `at`, the last that holds it.
 fn plot_under(state: &ChartAppState, at: [f32; 2]) -> Option<usize> {
     state.plots.iter().rposition(|plot| {
-        let [left, top, width, height] = plot.rect;
-        (left..=left + width).contains(&at[0]) && (top..=top + height).contains(&at[1])
+        plot.input_bounds().is_some_and(|[low, high]| {
+            (0..2).all(|i| (low[i]..=high[i]).contains(&(at[i] - plot.rect[i])))
+        })
     })
 }
 
@@ -452,11 +465,14 @@ fn row(
     };
     let plot = &plots[index];
     // The position in the plot. A drag that leaves the plot of its press stays at its edge.
-    let [left, top, width, height] = plot.rect;
-    let local = [
-        (at[0] - left).clamp(0.0, width),
-        (at[1] - top).clamp(0.0, height),
-    ];
+    let Some([low, high]) = plot.input_bounds() else {
+        return Some((event, None));
+    };
+    let at_plot = [at[0] - plot.rect[0], at[1] - plot.rect[1]];
+    let local = std::array::from_fn(|i| at_plot[i].clamp(low[i], high[i]));
+    if held.is_none() && plot.kind == avenger_chart::CoordKind::Canvas && local != at_plot {
+        return Some((event, None));
+    }
     let id = |identity: &avenger_chart::resolve::Identity| identity.given_id().map(String::from);
     event.panel = Some(plot.identity.panel_key());
     event.plot_marks = plot
