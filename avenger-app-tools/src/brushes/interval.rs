@@ -524,7 +524,7 @@ where
             }
             let coords = self.area_coords(app, &key, area)?;
             let pointer = local(at, area);
-            let position = coords.projection().position(pointer)?;
+            let position = coords.projection().pointer_position(pointer)?;
             coords
                 .projection()
                 .shows(position)

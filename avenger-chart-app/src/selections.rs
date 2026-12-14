@@ -229,6 +229,7 @@ fn focus_at(state: &ChartAppState, at: [f32; 2]) -> Option<SelectionFocus> {
 /// columns of the selection's scope.
 fn focus_of(state: &ChartAppState, area: &Area, kind: Form) -> Option<SelectionFocus> {
     let declared = declaration(state, area, |form| form == kind)?;
+    declared.plot.input_bounds()?;
     let mut dimensions: Vec<FocusDimension> = match kind {
         // The keys of a point selection identify single instances, a complement of lumps is no
         // set of cells, and the range of a span holds no cells, so only the channels that draw
