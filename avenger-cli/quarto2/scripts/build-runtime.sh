@@ -10,7 +10,7 @@
 # Usage: scripts/build-runtime.sh
 #
 # Rebuild after a change of one of those crates or of the chart format. The build needs wasm-pack
-# and wasm-opt, as avenger-chart-web/scripts/build.sh finds them.
+# and wasm-opt. See avenger-chart-web/README.md for tool selection.
 set -euo pipefail
 
 quarto2="$(cd "$(dirname "$0")/.." && pwd)"

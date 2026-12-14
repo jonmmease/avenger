@@ -8,7 +8,13 @@ A WebAssembly library that renders avenger chart messages in HTML canvases. A se
 avenger-chart-web/scripts/build.sh [CRATE] [OUT_DIR] [OPTIMIZE]
 ```
 
-The script builds the package of `CRATE`, this crate by default or a crate that builds on it, such as `avenger-query-web`, into the crate's `pkg/`, or `OUT_DIR`, with wasm-pack, and prints the sizes of its module and its glue. The package's files take the crate's name, such as `avenger_query_web_bg.wasm`. `OPTIMIZE` is `size`, the default, which builds with the `release-size` profile and `wasm-opt -Oz`, or `speed`, which builds with the `release-perf` profile and `wasm-opt -O3`. The runtime of the CLI's Quarto pages builds avenger-query-web for speed, since its graphs run at each interaction and at each frame of a chart that reads its events. On macOS, a crate with C code builds for wasm32 with Homebrew's LLVM, which the script uses when it is installed.
+The script uses wasm-pack to build `CRATE` (default `avenger-chart-web`) into `OUT_DIR` (default `pkg/` in the crate). It reports the raw, gzip and Brotli sizes of the Wasm module and its JavaScript glue. On macOS, the script uses Homebrew's LLVM for C dependencies when available.
+
+`OPTIMIZE` selects the Rust profile. The default, `size`, uses `release-size`. The CLI uses `speed` (`release-perf`) for `avenger-query-web` because interactive charts can run queries on every frame.
+
+Both profiles and the SQL worker build run `scripts/optimize.sh` on the output of wasm-bindgen. Set `WASM_OPT` to the path of the wasm-opt executable or put it on `PATH`. The script also checks the wasm-pack cache on macOS and Linux. It prints the wasm-opt version before compiling.
+
+We tested the two passes with Binaryen 117. The first keeps `-O3` but sets `--one-caller-inline-max-function-size=0`. This removes the extra inlining allowance for functions with one caller. Smaller function bodies reduce peak memory use when Chrome compiles the query module. The second pass uses `--merge-similar-functions` to reduce the size of the module. When you update Binaryen, check both browser memory use and frame rate.
 
 ## The element
 

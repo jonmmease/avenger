@@ -28,6 +28,6 @@ The Vega fixture uses the default roots. The editor gets the roles of `.av.sql` 
 
 ## Workers
 
-Monaco and the chart renderer run on the page. The language worker accepts edits and answers editor requests while the query worker runs previews. Both workers require a secure context or localhost. The example uses Node.js and wasm-pack to assemble the worker bundle.
+Monaco and the chart renderer run on the page. The language worker accepts edits and answers editor requests while the query worker runs previews. Both workers require a secure context or localhost. The example uses Node.js, wasm-pack and wasm-opt to assemble the worker bundle.
 
 The editor lists the project's scripts, modules and stylesheet. It leaves out the Quarto document because the example does not edit its cells.

@@ -81,7 +81,7 @@ The `<avenger-chart>` element of avenger-chart-web draws an element with a `grap
 avenger-chart-web/scripts/build.sh avenger-query-web [OUT_DIR] speed
 ```
 
-The library builds for speed, with the `release-perf` profile and `wasm-opt -O3`, since its graphs run at each interaction and at each frame of a chart that reads its events. The CLI's runtime builds it so.
+The CLI builds this library with the `release-perf` Rust profile because interactive charts can run queries on every frame. See [the web build instructions](../avenger-chart-web/README.md#build) for the wasm-opt settings.
 
 ## Tests
 

@@ -37,7 +37,7 @@ const errors = project.diagnostics("charts/revenue.av.sql");
 
 ## Browser workers
 
-Run `avenger-sql-web/scripts/build-workers.sh OUT_DIR` from the repository root with Node.js and wasm-pack installed. Serve the output over HTTPS or on localhost. The page imports the renderer from `avenger_chart_web.js` and the worker client from `sql/client.mjs`. Deploy all files together. Serve Wasm with HTTP compression to reduce transfer size.
+Run `avenger-sql-web/scripts/build-workers.sh OUT_DIR` from the repository root with Node.js, wasm-pack and wasm-opt installed. The build [optimizes both Wasm modules](../avenger-chart-web/README.md#build) before it computes the worker asset digests. Serve the output over HTTPS or on localhost. The page imports the renderer from `avenger_chart_web.js` and the worker client from `sql/client.mjs`. Deploy all files together. Serve Wasm with HTTP compression to reduce transfer size.
 
 ```js
 import { openProject } from "./sql/client.mjs";
