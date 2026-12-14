@@ -55,7 +55,7 @@ try {
       page.setDefaultTimeout(30000);
       await page.goto(base + "/probe.html");
       const result = await page.evaluate(probe, { runtime, workerName, gzip });
-      assert.deepEqual(result, [true, true, true, true, true, true]);
+      assert.deepEqual(result, [true, true, true, true, true, true, true]);
       console.log("worker ok", gzip ? "gzip streaming" : "plain bytes");
       await page.close();
     }
@@ -99,20 +99,21 @@ async function probe({ runtime, workerName, gzip }) {
         if (data.fatal || data.sequence !== sequence) reject(Error(JSON.stringify(data)));
         else resolve(data);
       };
-      worker.postMessage({ version: 1, kind, id, sequence: ++sequence, ...data },
+      worker.postMessage({ version: 2, kind, id, sequence: ++sequence, ...data },
         data.bytes ? [data.bytes.buffer] : []);
     });
   }
   await send("init", undefined, { module, glue });
   const equal = (a, b) => a === b || (a?.length === b?.length && a.every((v, i) => b[i] === v));
   const results = [];
-  for (const id of ["bars", "bins", "events", "steps", "counter"]) {
+  for (const id of ["bars", "bins", "events", "steps", "counter", "restyle"]) {
     const bytes = await get("/fixtures/" + id + ".graph");
     // The direct API is the reference for this standalone probe only.
     const graph = new lib.ChartGraph(bytes);
     const expected = await graph.run();
     const open = await send("open", id, { bytes });
     results.push(!bytes.byteLength && open.readsEvents === graph.readsEvents &&
+      equal(open.writes, graph.writes) && equal(open.state, expected.state) &&
       open.outputs?.length === expected.length && expected.every((b, i) => equal(b, open.outputs[i][1])));
     graph.free();
   }

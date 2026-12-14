@@ -19,6 +19,8 @@ async function page(t, { framed = true, next = undefined } = {}) {
     get ticksEachFrame() { return options.framed; }
     get nextTick() { return options.next; }
     get readsEvents() { return true; }
+    writes = options.writes ?? [];
+    async warm() { calls.push(["warm"]); }
     change(bytes) {
       if (options.fail === "change") throw Error("bad change");
       calls.push(["change", bytes[0]]);
@@ -38,7 +40,9 @@ async function page(t, { framed = true, next = undefined } = {}) {
     async run() {
       calls.push(["run"]);
       if (options.fail === "run") throw Error("bad run");
-      return [options.output === null ? null : Uint8Array.of(options.output)];
+      const charts = [options.output === null ? null : Uint8Array.of(options.output)];
+      if (options.state) charts.state = Uint8Array.of(options.state);
+      return charts;
     }
     free() { calls.push(["free"]); }
   }
@@ -225,6 +229,7 @@ test("a framed focus pass leaves events for the tick and errors release the work
   const focus = await p.finish();
   assert.equal(focus.at, undefined);
   assert.deepEqual(focus.frames, []);
+  assert.deepEqual(p.calls.at(-1), ["warm"]);
   p.frame();
   p.options.output = 2;
   p.options.fail = "tick";
@@ -534,6 +539,29 @@ test("standalone graphs own their inputs, linked views and update subscriptions"
   assert.throws(() => graph.change(bytes), /closed/);
   runtime.close();
   assert.ok(p.stopped());
+});
+
+test("standalone views wait for SQL state even when chart bytes stay the same", async t => {
+  const p = await page(t, { framed: false });
+  p.options.writes = ["brush"];
+  p.options.state = 1;
+  const runtime = await p.runtime();
+  const opening = runtime.openGraph(Uint8Array.of(1));
+  await p.finish("init");
+  await p.finish("open");
+  const graph = await opening;
+  const states = [];
+  graph.onUpdate(({ state }) => states.push(state[0]));
+  const source = await graph.createView({});
+  const peer = await graph.createView({});
+  change(source, 99);
+  assert.equal(peer.view.value, 1);
+  p.options.state = 2;
+  await p.finish();
+  assert.equal(peer.view.value, 2);
+  assert.deepEqual(peer.view.charts, [1]);
+  assert.deepEqual(states, [1, 2]);
+  runtime.close();
 });
 
 test("closing a runtime releases pending views and rejects pending opens", async t => {

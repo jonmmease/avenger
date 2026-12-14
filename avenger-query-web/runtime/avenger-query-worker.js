@@ -1,6 +1,6 @@
 // One module worker per runtime. A request owns the graph across every await.
-// Only chart bytes and schedule metadata cross back to the page.
-const version = 1;
+// Publish chart bytes and SQL selection state together after a successful run.
+const version = 2;
 const sessions = new Map();
 let library;
 let tail = Promise.resolve();
@@ -29,6 +29,7 @@ async function respond(request) {
       const session = { graph, charts: [], revision: 0, dirty: false };
       sessions.set(id, session);
       reply.readsEvents = graph.readsEvents;
+      reply.writes = graph.writes;
       publish(session, await graph.run(), reply);
     } else if (kind === "step") {
       await step(sessions.get(id), request, reply);
@@ -44,6 +45,7 @@ async function respond(request) {
       reply.revision = session.revision;
     }
     const transfers = (reply.outputs ?? []).flatMap(([, bytes]) => bytes ? [bytes.buffer] : []);
+    if (reply.state) transfers.push(reply.state.buffer);
     self.postMessage(reply, transfers);
   } catch (error) {
     // A trap can leave the entire instance unusable. Ordinary open errors and
@@ -67,11 +69,11 @@ function warn(reply, phase, error) {
 async function step(session, { inputs, frames, at }, reply) {
   const { graph } = session;
   let warm = false;
-  for (const { view, bytes } of inputs) {
+  for (const { view, origin, bytes } of inputs) {
     if (view === undefined) {
       // Apply every change even when an earlier change already needs a run.
       reply.phase = "change";
-      session.dirty = graph.change(bytes) || session.dirty;
+      session.dirty = graph.change(bytes, origin) || session.dirty;
       delete reply.phase;
     } else {
       try {
@@ -99,7 +101,17 @@ async function step(session, { inputs, frames, at }, reply) {
       session.dirty = true;
     }
   }
-  if (!session.dirty && !warm) return;
+  if (!session.dirty) {
+    // Warming the focus must not consume a pending SQL writer result.
+    if (warm) {
+      try {
+        await graph.warm();
+      } catch (error) {
+        warn(reply, "warm", error);
+      }
+    }
+    return;
+  }
   let charts;
   try {
     charts = await graph.run();
@@ -107,7 +119,13 @@ async function step(session, { inputs, frames, at }, reply) {
     warn(reply, "run", error);
     return;
   }
-  if (session.dirty) publish(session, charts, reply);
+  if (!charts) {
+    // A newer gesture superseded this run. Let the page supply any
+    // queued changes before retrying, without replaying events or ticks.
+    reply.retry = true;
+    return;
+  }
+  publish(session, charts, reply);
   session.dirty = false;
 }
 
@@ -122,8 +140,13 @@ function publish(session, charts, reply) {
     if (chart && before && chart.length === before.length && same(chart, before)) continue;
     reply.outputs.push([index, chart?.slice() ?? null]);
   }
+  // A SQL selection can restyle a chart without replacing its bytes.
+  const before = session.charts.state;
+  if (charts.state && (!before || before.length !== charts.state.length || !same(charts.state, before))) {
+    reply.state = charts.state.slice();
+  }
   session.charts = charts;
-  if (reply.outputs.length) session.revision++;
+  if (reply.outputs.length || reply.state) session.revision++;
 }
 
 function same(a, b) {

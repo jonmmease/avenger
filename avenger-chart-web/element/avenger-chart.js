@@ -233,7 +233,7 @@ function graphOf(element) {
   if (!group.session) {
     group.url = url;
     group.session = client.connect(url,
-      (slots, order) => update(group, slots, order),
+      (...args) => update(group, ...args),
       (phase, recoverable) => report(group, phase, recoverable));
   } else if (group.session.failed) {
     report(group, group.session.failed, false, [element]);
@@ -243,18 +243,25 @@ function graphOf(element) {
   return group;
 }
 
-function update(group, slots, order) {
+function update(group, slots, order, restyled, restore) {
   for (const element of [...group.elements]) {
     const index = element.output();
-    if (element.group !== group || !slots.has(index) || order <= element.override) continue;
-    const bytes = group.session.charts[index];
-    if (!bytes) continue;
+    if (element.group !== group) continue;
+    const bytes = slots.has(index) && order > element.override && group.session.charts[index];
     if (!element.view) {
+      if (!bytes) continue;
       if (element.wanted && element.waitingForChart) element.approach();
       if (element.creating) element.replacement = bytes;
       continue;
     }
-    applyChart(element, bytes);
+    if (bytes) applyChart(element, bytes);
+    if (bytes || restyled || restore?.has(element.focusKey)) {
+      try {
+        group.session.applyState(element.view);
+      } catch {
+        report(group, "view", true, [element]);
+      }
+    }
   }
 }
 
@@ -268,19 +275,27 @@ function applyChart(element, bytes) {
 
 function changed(group, from, change) {
   const bytes = change.bytes.slice();
-  for (const name of change.selections) group.selections.set(name, bytes);
+  // SQL-written selections are shared only after the graph merges the
+  // originating view's gesture with the other views and the SQL clauses.
+  const local = change.selections.filter(name => !group.session?.writes.has(name));
+  for (const name of local) group.selections.set(name, bytes);
   for (const name of change.variables) group.variables.set(name, bytes);
-  for (const other of group.elements) {
-    if (other !== from && other.view) other.view.setState(bytes, { modes: false, views: false });
+  if (local.length || change.variables.length) {
+    for (const other of group.elements) {
+      if (other !== from) other.view?.setState(bytes, { selections: local, modes: false, views: false });
+    }
   }
-  if (change.selections.length || change.variables.length) group.session?.change(bytes);
+  if (group.session && (change.selections.length || change.variables.length)) {
+    from.focusKey ??= nextFocus++;
+    group.session.change(bytes, from.focusKey, local.length !== change.selections.length);
+  }
 }
 
 function focused(group, from, bytes) {
-  if (!group.url || (bytes === undefined && from.focusKey === undefined)) return;
-  const view = from.focusKey ?? nextFocus++;
-  from.focusKey = bytes === undefined ? undefined : view;
-  group.session.focus(view, bytes);
+  if (!group.session || (bytes === undefined && !from.focused)) return;
+  from.focusKey ??= nextFocus++;
+  from.focused = bytes !== undefined;
+  group.session.focus(from.focusKey, bytes);
 }
 
 /**
@@ -624,6 +639,7 @@ class AvengerChart extends HTMLElement {
     try {
       if (this.saved) view.setState(this.saved);
       if (group) applyGroup(view, group);
+      group?.session?.applyState(view);
       for (const call of this.pending) apply(view, call);
     } catch (error) {
       console.warn("avenger-chart: the saved state did not apply", error);

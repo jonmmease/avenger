@@ -78,7 +78,7 @@ export async function createClient(options = {}) {
   await Promise.all(registrations);
 
   const ready = new Set();
-  const version = 1;
+  const version = 2;
   let worker;
   let active;
   let stopped;
@@ -164,7 +164,11 @@ export async function createClient(options = {}) {
       id: nextId++, sequence: 0, revision: 0, charts: [], inputs: [], frames: [],
       updated: [], enabled: true, queuedBytes: 0, fetch: new AbortController(),
       update, error,
-      change(bytes) { queue(group, bytes, {}); },
+      writes: new Set(),
+      change(bytes, origin, restore = false) { queue(group, bytes, { origin, restore }); },
+      applyState(view) {
+        if (group.state) view.setState(group.state, { variables: false, modes: false, views: false });
+      },
       focus(view, bytes) { queue(group, bytes, { view }); },
       push(frame) { if (group.readsEvents !== false) queue(group, frame); },
       setActive(enabled) {
@@ -244,7 +248,7 @@ export async function createClient(options = {}) {
   function eligible(group) {
     if (group.failed) return group.open;
     if (!group.open) return !!group.bytes;
-    return group.inputs.length || group.tick || (!group.framed && group.frames.length);
+    return group.retryOrder !== undefined || group.inputs.length || group.tick || (!group.framed && group.frames.length);
   }
 
   function enqueue(group) {
@@ -265,9 +269,10 @@ export async function createClient(options = {}) {
         return send(group, { kind: "open", bytes }, [bytes.buffer]);
       }
       const now = performance.now();
-      const due = group.tick || (!group.framed && group.enabled && now >= deadline(group));
+      const retry = group.retryOrder !== undefined;
+      const due = !retry && (group.tick || (!group.framed && group.enabled && now >= deadline(group)));
       const inputs = group.inputs.splice(0);
-      const frames = !group.framed || due ? group.frames.splice(0) : [];
+      const frames = !retry && (!group.framed || due) ? group.frames.splice(0) : [];
       if (due) {
         if (!group.tick) group.tickOrder = ++inputOrder;
         group.tick = false;
@@ -281,7 +286,7 @@ export async function createClient(options = {}) {
       for (const frame of frames) transfers.push(frame.buffer);
       for (const buffer of transfers) group.queuedBytes -= buffer.byteLength;
       // A frame held until the next tick cannot supersede a host override yet.
-      const order = Math.max(inputs.length ? group.inputOrder : 0,
+      const order = Math.max(group.retryOrder ?? 0, inputs.length ? group.inputOrder : 0,
         frames.length ? group.frameOrder : 0, due ? group.tickOrder : 0);
       return send(group, { kind: "step", inputs, frames, at: due ? now : undefined }, transfers, order);
     }
@@ -305,9 +310,13 @@ export async function createClient(options = {}) {
     const opening = reply.kind === "open";
     group.open = true;
     if (group.failed) return enqueue(group);
+    group.retryOrder = reply.retry ? order : undefined;
     const outputs = reply.outputs ?? [];
-    if ((opening && (!Array.isArray(reply.outputs) || typeof reply.readsEvents !== "boolean")) ||
-        !Array.isArray(outputs) || reply.revision !== group.revision + Number(outputs.length > 0) ||
+    const restyled = reply.state !== undefined;
+    if ((opening && (!Array.isArray(reply.outputs) || typeof reply.readsEvents !== "boolean" ||
+                     !Array.isArray(reply.writes))) ||
+        (restyled && !(reply.state instanceof Uint8Array)) ||
+        !Array.isArray(outputs) || reply.revision !== group.revision + Number(outputs.length > 0 || restyled) ||
         typeof reply.framed !== "boolean" || !(reply.next === undefined || Number.isFinite(reply.next)) ||
         !Array.isArray(reply.warnings)) {
       return fail(group, "protocol");
@@ -325,6 +334,7 @@ export async function createClient(options = {}) {
       group.charts[index] = chart;
       if (!opening) group.updated[index] = order;
     }
+    if (restyled) group.state = reply.state;
     group.revision = reply.revision;
     if (opening || group.framed !== reply.framed || group.next !== reply.next) {
       cancelWake(group);
@@ -333,6 +343,7 @@ export async function createClient(options = {}) {
       group.next = reply.next;
     }
     if (opening) {
+      group.writes = new Set(reply.writes);
       group.readsEvents = reply.readsEvents;
       if (!group.readsEvents) discardFrames(group);
       group.resolve();
@@ -340,7 +351,14 @@ export async function createClient(options = {}) {
     schedule(group);
     enqueue(group);
     // Deliver in this task. The view schedules its own draw.
-    if (!group.failed && !opening && slots.size) group.update(slots, order);
+    // A local clear can hide a SQL clause even when the graph reports no
+    // change. Restore only the views whose gestures this pass acknowledged.
+    const restore = !reply.retry && group.state && request.inputs?.some(input => input.restore)
+      ? new Set(request.inputs.filter(input => input.restore).map(input => input.origin))
+      : undefined;
+    if (!group.failed && (restyled || restore || (!opening && slots.size))) {
+      group.update(slots, order, restyled, restore);
+    }
     for (const phase of reply.warnings) {
       if (group.failed) break;
       group.error(phase, true);
@@ -433,24 +451,26 @@ function open(client, source, onError, remove) {
   function publish(listener, output) {
     // A subscriber may retain, edit or transfer the chart.
     try {
-      listener({ output, bytes: session.charts[output]?.slice() ?? null });
+      listener({ output, bytes: session.charts[output]?.slice() ?? null, state: session.state?.slice() });
     } catch (cause) {
       console.error(cause);
     }
   }
 
-  function update(slots) {
-    for (const { output, view } of views) {
+  function update(slots, order, restyled, restore) {
+    for (const { output, view, id } of views) {
+      if (!view) continue;
       const bytes = session.charts[output];
-      if (!view || !slots.has(output) || !bytes) continue;
+      const replaced = slots.has(output) && bytes;
       try {
-        view.setChart(bytes);
+        if (replaced) view.setChart(bytes);
+        if (replaced || restyled || restore?.has(id)) session.applyState(view);
       } catch {
         error("view", true);
       }
     }
     for (const listener of [...listeners]) {
-      for (const output of slots) {
+      for (const output of restyled ? session.charts.keys() : slots) {
         if (!listeners.has(listener)) break;
         publish(listener, output);
       }
@@ -465,7 +485,7 @@ function open(client, source, onError, remove) {
     const bytes = session.charts[output];
     // Reserve the high half of the u32 focus keys for managed views.
     const id = 0x80000000 + nextView++;
-    const entry = { output };
+    const entry = { output, id };
     views.add(entry);
     const live = () => views.has(entry) && !session.failed;
     function close() {
@@ -482,17 +502,20 @@ function open(client, source, onError, remove) {
           if (!live()) return;
           if (change.selections.length || change.variables.length) {
             const state = change.bytes.slice();
-            for (const name of change.selections) selections.set(name, state);
+            const local = change.selections.filter(name => !session.writes.has(name));
+            for (const name of local) selections.set(name, state);
             for (const name of change.variables) variables.set(name, state);
-            for (const other of views) {
-              if (other === entry || !other.view) continue;
-              try {
-                other.view.setState(state, { modes: false, views: false });
-              } catch {
-                error("view", true);
+            if (local.length || change.variables.length) {
+              for (const other of views) {
+                if (other === entry || !other.view) continue;
+                try {
+                  other.view.setState(state, { selections: local, modes: false, views: false });
+                } catch {
+                  error("view", true);
+                }
               }
             }
-            session.change(state);
+            session.change(state, id, local.length !== change.selections.length);
           }
           onChange?.(change);
         },
@@ -519,6 +542,7 @@ function open(client, source, onError, remove) {
       for (const [name, state] of variables) {
         view.setState(state, { selections: false, variables: [name], modes: false, views: false });
       }
+      session.applyState(view);
       // Publish the view only after catch-up. Until then this call owns it,
       // even if close() removes the pending entry.
       check();
@@ -544,7 +568,11 @@ function open(client, source, onError, remove) {
       }
       return () => listeners.delete(listener);
     },
-    change(bytes) { check(); session.change(bytes); },
+    change(bytes, view = 0) {
+      check();
+      if (!Number.isInteger(view) || view < 0 || view >= 0x80000000) throw RangeError("invalid view ID");
+      session.change(bytes, view);
+    },
     focus(view, bytes) {
       check();
       if (!Number.isInteger(view) || view < 0 || view >= 0x80000000) throw RangeError("invalid view ID");
@@ -556,6 +584,7 @@ function open(client, source, onError, remove) {
       closed = true;
       session.close();
       session.charts.length = 0;
+      session.state = undefined;
       selections.clear();
       variables.clear();
       listeners.clear();

@@ -2,16 +2,26 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 test("linked elements publish one accepted state across retries, warm-up and remount", async () => {
-  let Chart;
+  let Chart, worker;
+  // Exercise both sides of the worker protocol, including buffer transfers.
+  const query = new URL("../../../avenger-query-web/runtime/", import.meta.url);
   let events = 0;
   Object.assign(globalThis, {
+    window: { addEventListener() {} },
+    self: {
+      postMessage(data, transfer) { worker.onmessage({ data: structuredClone(data, { transfer }) }); },
+    },
+    Worker: class {
+      constructor() { worker = this; }
+      postMessage(data, transfer) { self.onmessage({ data: structuredClone(data, { transfer }) }); }
+    },
     HTMLElement: class {
       style = {};
       classList = { toggle() {} };
       getAttribute(key) { return { graph: "data:application/octet-stream;base64,AA==", output: this.index }[key] ?? null; }
       hasAttribute(key) { return this.getAttribute(key) !== null; }
       querySelector() { return null; }
-      dispatchEvent() { events++; }
+      dispatchEvent(e) { if (e.type !== "avenger-graph-error") events++; }
       append() {}
     },
     requestAnimationFrame(callback) { queueMicrotask(callback); },
@@ -29,7 +39,10 @@ test("linked elements publish one accepted state across retries, warm-up and rem
   const glue = `
     export default function init() {}
     export class ChartGraph {
+      constructor() { ChartGraph.instance = this; }
       writes = ["b"];
+      readsEvents = false;
+      ticksEachFrame = false;
       runs = 0;
       warm() { this.warmed = true; }
       focus(id, bytes) { return !!bytes; }
@@ -53,8 +66,14 @@ test("linked elements publish one accepted state across retries, warm-up and rem
         };
       }
     };`;
+  const url = "data:text/javascript," + encodeURIComponent(glue);
+  await import(new URL("avenger-query-worker.js", query));
   const { start } = await import("../../../avenger-chart-web/element/avenger-chart.js");
-  await start({ glue: "data:text/javascript," + encodeURIComponent(glue), wasm: "data:application/wasm;base64,AA==" });
+  await start({
+    runtime: new URL("avenger-query.js", query),
+    glue: url,
+    wasm: "data:application/wasm;base64,AGFzbQEAAAA=",
+  });
   async function mount(index, element = new Chart()) {
     element.index = index;
     element.isConnected = element.wanted = true;
@@ -63,12 +82,13 @@ test("linked elements publish one accepted state across retries, warm-up and rem
   }
   const control = await mount(0);
   const sibling = await mount(1);
-  const graph = control.group.graph;
+  const graph = (await import(url)).ChartGraph.instance;
   const gesture = () => control.view.options.onChange({ selections: ["b"], variables: [], bytes: Uint8Array.of(99) });
   const flush = () => new Promise(resolve => setImmediate(resolve));
   gesture();
   gesture();
   assert.deepEqual(sibling.view.changes, [1]);
+  await flush();
   graph.finish();
   await flush();
   assert.equal(graph.runs, 3);
@@ -91,6 +111,7 @@ test("linked elements publish one accepted state across retries, warm-up and rem
   graph.change = () => false;
   control.view.changes.push(0);
   gesture();
+  await flush();
   assert.equal(control.view.changes.at(-1), 4);
   assert.equal(graph.runs, 4);
 
