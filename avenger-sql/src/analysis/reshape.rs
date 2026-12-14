@@ -229,8 +229,11 @@ impl Pass<'_> {
         // Each aggregate over the rows of each value.
         let mut outputs = Vec::new();
         for ((_, name, _), typed) in values.iter().zip(&typed_values) {
-            let condition =
-                binary_expr(for_expr.clone(), Operator::IsNotDistinctFrom, typed.clone());
+            let condition = binary_expr(
+                self.order_key(for_expr.clone(), scope),
+                Operator::IsNotDistinctFrom,
+                self.order_key(typed.clone(), scope),
+            );
             for (expr, alias, _) in &aggregates {
                 let filtered = filtered(expr.clone().expect("an aggregate"), &condition);
                 let name = match alias {
@@ -246,9 +249,7 @@ impl Pass<'_> {
             .iter()
             .map(|col| Expr::Column(col.column.clone()))
             .collect();
-        let plan = LogicalPlanBuilder::from(plan)
-            .aggregate(group_exprs, aggregates.clone())
-            .and_then(|b| b.build());
+        let plan = super::intervals::aggregate(plan, group_exprs, aggregates.clone());
         let plan = match plan {
             Ok(plan) => plan,
             Err(error) => {

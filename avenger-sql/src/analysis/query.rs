@@ -1467,7 +1467,23 @@ impl Pass<'_> {
                 }
             };
             let (le, re) = (side(lk), side(rk));
-            conditions.push(le.clone().eq(re.clone()));
+            let condition = if ty.contains_interval() && !super::expr::supports_join_key(&ty) {
+                crate::library::subquery::struct_equal(le.clone(), re.clone())
+            } else if ty.contains_interval() {
+                let eq = crate::library::interval_key::key(le.clone())
+                    .eq(crate::library::interval_key::key(re.clone()));
+                if ty.contains_struct() || matches!(ty, Ty::Array(_)) {
+                    eq.and(crate::library::subquery::struct_equal(
+                        le.clone(),
+                        re.clone(),
+                    ))
+                } else {
+                    eq
+                }
+            } else {
+                le.clone().eq(re.clone())
+            };
+            conditions.push(condition);
             let key = match kind {
                 Kind::Right => (rk, re),
                 Kind::Full => {
@@ -1943,9 +1959,7 @@ impl Pass<'_> {
         let Some(plan) = projected.plan.clone() else {
             return Rows::failed(projected.columns, vars);
         };
-        let plan = LogicalPlanBuilder::from(plan)
-            .distinct()
-            .and_then(|b| b.build());
+        let plan = super::intervals::distinct(plan);
         let fallback = Rows::failed(projected.columns.clone(), vars.clone());
         self.built(
             plan.map(|plan| Rows::new(plan, projected.columns, vars)),
@@ -1993,7 +2007,10 @@ impl Pass<'_> {
                 _ => self.expr(&expr, Scope::of(&rows, "pipe ORDER BY clause").windows()),
             };
             match planned {
-                Some(expr) => keys.push(SortExpr::new(expr, asc, nulls_first)),
+                Some(expr) => {
+                    let expr = self.order_key(expr, Scope::of(&rows, "pipe ORDER BY clause"));
+                    keys.push(SortExpr::new(expr, asc, nulls_first));
+                }
                 None => ok = false,
             }
         }
@@ -2482,9 +2499,20 @@ impl Pass<'_> {
         };
         // The branches and the node of `GROUP ROWS` read one run of the input with the other
         // items.
-        let plan = match branches.is_empty() && group_alias.is_none() {
-            true => plan,
-            false => shared(plan),
+        let keys: Vec<Expr> = groups
+            .iter()
+            .map(|group| group.expr.clone().expect("a group"))
+            .collect();
+        let (plan, branch_keys) = if branches.is_empty() && group_alias.is_none() {
+            (plan, None)
+        } else {
+            match super::intervals::representatives(plan, &keys) {
+                Ok((plan, keys)) => (shared(plan), Some(keys)),
+                Err(error) => {
+                    self.datafusion_error(range, error);
+                    return failed();
+                }
+            }
         };
         let lifting_input = plan.clone();
         if group_alias.is_some() && self.correlated_group_rows(&frame, &lifting_input) {
@@ -2532,10 +2560,6 @@ impl Pass<'_> {
             .map(|item| item.expr.clone().expect("an item"))
             .collect();
         let aggregates = find_aggregate_exprs(&item_exprs);
-        // The group expressions, each once, as `group_output` adds them.
-        let keys: Vec<Expr> = (groups.iter())
-            .map(|group| group.expr.clone().expect("a group"))
-            .collect();
         // A grouping item other than an expression groups by the sets of the cross product of the
         // items' sets, and the aggregate adds a column of the grouping id after the group columns.
         let group_exprs = match (&expanded, grouping) {
@@ -2557,9 +2581,13 @@ impl Pass<'_> {
             } else {
                 aggregates.clone()
             };
-        let plan = LogicalPlanBuilder::from(plan)
-            .aggregate(group_exprs.clone(), planned_aggregates)
-            .and_then(|b| b.build());
+        let keys = branch_keys.unwrap_or(keys);
+        let physical_groups = if !grouping && expanded.is_none() {
+            keys.clone()
+        } else {
+            group_exprs.clone()
+        };
+        let plan = super::intervals::aggregate(plan, physical_groups, planned_aggregates);
         let mut plan: LogicalPlan = match plan {
             Ok(plan) => plan,
             Err(error) => {
@@ -2717,11 +2745,11 @@ impl Pass<'_> {
             .zip(&rows.columns)
             .filter_map(|(output, col)| {
                 let (asc, nulls_first) = output.order?;
-                Some(SortExpr::new(
+                let key = self.order_key(
                     Expr::Column(col.column.clone()),
-                    asc,
-                    nulls_first,
-                ))
+                    Scope::of(&rows, "pipe AGGREGATE"),
+                );
+                Some(SortExpr::new(key, asc, nulls_first))
             })
             .collect();
         rows

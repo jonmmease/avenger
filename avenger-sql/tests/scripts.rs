@@ -2275,3 +2275,13 @@ async fn membership_retains_avenger_numeric_widening_and_null_arrays() {
         );
     }
 }
+
+#[tokio::test]
+async fn discrete_percentile_orders_intervals_by_elapsed_time() {
+    let values = table(
+        "FROM UNNEST([INTERVAL 31 DAY, INTERVAL 1 MONTH]) AS d
+        |> SELECT PERCENTILE_DISC(d, 0.5) OVER () = INTERVAL 30 DAY AS v",
+    )
+    .await;
+    assert_eq!(values.matches("true").count(), 2, "{values}");
+}

@@ -22,6 +22,7 @@ mod formats;
 mod group_rows;
 mod held;
 mod highlight;
+mod intervals;
 mod lifting;
 mod locals;
 mod match_recognize;

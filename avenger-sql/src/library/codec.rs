@@ -113,7 +113,7 @@ impl State {
 }
 
 /// The library's functions without state.
-fn stateless() -> [Arc<ScalarUDF>; 27] {
+fn stateless() -> [Arc<ScalarUDF>; 28] {
     [
         Arc::new(string_format::FORMAT.clone()),
         string::INITCAP.clone(),
@@ -125,6 +125,7 @@ fn stateless() -> [Arc<ScalarUDF>; 27] {
         super::decimal::DECIMAL.clone(),
         super::decimal::SAFE_DECIMAL.clone(),
         super::interval_key::KEY.clone(),
+        super::interval_key::DISTINCT.clone(),
         super::interval_key::NULL_IF.clone(),
         super::interval_key::LEAST.clone(),
         super::interval_key::GREATEST.clone(),
@@ -220,12 +221,20 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
 /// percentile respects the `NULL`s.
 pub(crate) fn encode_udaf(udaf: &AggregateUDF) -> Option<Result<Vec<u8>>> {
     let inner = udaf.inner().as_ref() as &dyn Any;
+    if inner.is::<super::interval_extreme::Extreme>() {
+        return Some(Ok(vec![]));
+    }
     let percentile = inner.downcast_ref::<percentile::Percentile>()?;
     Some(Ok(vec![u8::from(percentile.respect_nulls)]))
 }
 
 /// The library's aggregate named `name` with the state `bytes`, when the library has one.
 pub(crate) fn decode_udaf(name: &str, bytes: &[u8]) -> Option<Result<Arc<AggregateUDF>>> {
+    if matches!(name, "$interval_min" | "$interval_max") && bytes.is_empty() {
+        return Some(Ok(super::interval_extreme::extreme(
+            name == "$interval_max",
+        )));
+    }
     let kind = percentile::Kind::of(name)?;
     Some(match bytes {
         [respect_nulls @ (0 | 1)] => Ok(percentile::udaf(kind, *respect_nulls == 1)),

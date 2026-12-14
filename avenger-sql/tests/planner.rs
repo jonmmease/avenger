@@ -1573,3 +1573,25 @@ fn decimal_membership_validates_each_literal_even_for_null_probes() {
             .any(|(msg, at)| msg.contains("NUMERIC") && at == token));
     }
 }
+
+#[test]
+fn interval_aggregates_check_the_written_window_modifiers() {
+    for f in ["ARRAY_AGG", "MIN", "MAX"] {
+        let q = format!("FROM UNNEST([INTERVAL 1 DAY]) AS d WITH OFFSET AS i |> SELECT {f}(DISTINCT d) OVER (ORDER BY i) AS v");
+        assert!(
+            pass::errors(&q)
+                .iter()
+                .any(|(msg, _)| msg.contains("DISTINCT")),
+            "{q}"
+        );
+    }
+    let q = "CREATE FUNCTION running(x INT64) OVER w AS (SUM(x) OVER (w RANGE BETWEEN 1 PRECEDING AND CURRENT ROW));
+        FROM UNNEST([INTERVAL 1 DAY]) AS d |> SELECT running(1) OVER (ORDER BY d) AS v";
+    assert!(
+        pass::errors(q)
+            .iter()
+            .any(|(msg, _)| msg.contains("numeric ORDER BY")),
+        "{:?}",
+        pass::errors(q)
+    );
+}

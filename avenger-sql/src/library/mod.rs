@@ -38,6 +38,7 @@ mod encoding;
 pub(crate) mod error;
 pub mod form;
 pub(crate) mod interval;
+pub(crate) mod interval_extreme;
 pub(crate) mod interval_key;
 mod like;
 pub(crate) mod match_recognize;

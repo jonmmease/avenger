@@ -363,6 +363,42 @@ pub(crate) fn filter(rows: Rows, predicate: Expr) -> Result<Rows> {
     };
     let windows = find_window_exprs([&predicate]);
     let plan = match windows.is_empty() {
+        true if predicate.contains_outer() => {
+            // Decorrelation groups by a bare inner column. Compute normalized
+            // interval keys below the filter and hide them from the query.
+            let output = plan
+                .schema()
+                .columns()
+                .into_iter()
+                .map(Expr::Column)
+                .collect::<Vec<_>>();
+            let mut fields = output.clone();
+            let mut keys = Vec::<(Expr, Column)>::new();
+            let predicate = predicate.transform_up(|e| {
+                if matches!(&e, Expr::ScalarFunction(f)
+                    if f.name() == "$interval_key" && matches!(f.args.first(), Some(Expr::Column(_))))
+                {
+                    if let Some((_,col)) = keys.iter().find(|(key,_)| key == &e) {
+                        return Ok(Transformed::yes(Expr::Column(col.clone())));
+                    }
+                    let name = super::expr::private_name(&plan, &format!("$iv_correlation_{}", fields.len()));
+                    let col = Column::new_unqualified(&name);
+                    fields.push(e.clone().alias(name));
+                    keys.push((e,col.clone()));
+                    return Ok(Transformed::yes(Expr::Column(col)));
+                }
+                Ok(Transformed::no(e))
+            })?.data;
+            if fields.len() > output.len() {
+                LogicalPlanBuilder::from(plan)
+                    .project(fields)?
+                    .filter(predicate)?
+                    .project(output)?
+                    .build()?
+            } else {
+                LogicalPlanBuilder::from(plan).filter(predicate)?.build()?
+            }
+        }
         true => LogicalPlanBuilder::from(plan).filter(predicate)?.build()?,
         false => {
             let input = plan.schema().columns();

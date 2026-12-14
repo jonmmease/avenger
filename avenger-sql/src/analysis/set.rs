@@ -225,8 +225,20 @@ impl Pass<'_> {
         let mut plans = plans.into_iter();
         let mut plan = plans.next().expect("the rows");
         for right in plans {
+            let intervals = plan
+                .schema()
+                .fields()
+                .iter()
+                .any(|f| crate::library::interval_key::has_interval(f.data_type()));
             let builder = LogicalPlanBuilder::from(plan);
             let combined = match (kind, all) {
+                (Kind::Union, false) if intervals => builder
+                    .union(right)
+                    .and_then(|b| b.build())
+                    .and_then(super::intervals::distinct),
+                (Kind::Intersect | Kind::Except, _) if intervals => builder
+                    .build()
+                    .and_then(|left| super::intervals::set_join(left, right, kind == Kind::Except)),
                 (Kind::Union, true) => builder.union(right).and_then(|b| b.build()),
                 (Kind::Union, false) => builder.union_distinct(right).and_then(|b| b.build()),
                 (Kind::Intersect, _) => builder
@@ -468,7 +480,17 @@ fn numbered(plan: LogicalPlan) -> datafusion::common::Result<LogicalPlan> {
     let window = super::build::window(
         WindowFunctionDefinition::WindowUDF(row_number_udwf()),
         Vec::new(),
-        columns.clone(),
+        columns
+            .iter()
+            .zip(plan.schema().fields())
+            .map(|(expr, field)| {
+                if crate::library::interval_key::has_interval(field.data_type()) {
+                    crate::library::interval_key::key(expr.clone())
+                } else {
+                    expr.clone()
+                }
+            })
+            .collect(),
         Vec::new(),
     );
     let name = window.schema_name().to_string();

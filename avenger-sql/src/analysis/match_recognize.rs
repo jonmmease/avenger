@@ -727,7 +727,11 @@ impl Pass<'_> {
                 continue;
             }
             let (asc, nulls_first) = direction(&key);
-            order.push(SortExpr::new(planned, asc, nulls_first));
+            order.push(SortExpr::new(
+                self.order_key(planned, scope),
+                asc,
+                nulls_first,
+            ));
         }
         (partition, order, ok)
     }
@@ -777,6 +781,12 @@ impl Pass<'_> {
         conditions: Vec<Expr>,
         range: TextRange,
     ) -> Option<Defined> {
+        let mut input = rows.clone();
+        let (plan, partition) = super::intervals::representatives(input.plan.take()?, partition)
+            .map_err(|e| self.datafusion_error(range, e))
+            .ok()?;
+        input.plan = Some(plan);
+        let rows = &input;
         let visible = rows.columns.len();
         let mut items: Vec<Item> = rows.columns.iter().cloned().map(Item::Carry).collect();
         for (index, expr) in partition.iter().enumerate() {

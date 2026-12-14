@@ -81,7 +81,7 @@ fn scalar_aggregate(plan: &LogicalPlan) -> Option<(&LogicalPlan, Vec<&LogicalPla
 
 /// The decorrelator appends the inner keys by name. Keep the value
 /// distinct from those keys even when an input uses a quoted internal name.
-fn private_name(plan: &LogicalPlan, base: &str) -> String {
+pub(super) fn private_name(plan: &LogicalPlan, base: &str) -> String {
     fn used(plan: &LogicalPlan, name: &str) -> bool {
         plan.schema()
             .fields()
@@ -2139,8 +2139,9 @@ impl Pass<'_> {
                     || scalar_aggregate(plan).is_some())
                     && !plan.all_out_ref_exprs().is_empty()
                     && scope.clause != "Pipe IF condition expression";
-                let semi_join = direct && in_expr.not_kw().is_none() && native_key(&ty);
-                let collect = grouped || (ty.contains_struct() && !semi_join);
+                let semi_join = direct && in_expr.not_kw().is_none() && supports_join_key(&ty);
+                let collect =
+                    grouped || ((ty.contains_struct() || ty.contains_interval()) && !semi_join);
                 let value = if collect || ty.contains_struct() {
                     self.conform_to(value, &ty, &ty.arrow(), scope)?
                 } else {
@@ -2162,9 +2163,10 @@ impl Pass<'_> {
                     return self.negated(found, in_expr.not_kw().is_some(), range, scope);
                 }
                 let mut subquery = self.subquery_of(rows, range, SubqueryKind::Membership)?;
-                if ty.contains_struct() || column_ty != ty {
+                if ty.contains_struct() || ty.contains_interval() || column_ty != ty {
                     subquery = cast_subquery(subquery, &ty)?;
                 }
+                let value = join_key(value, &ty);
                 return Some(Expr::InSubquery(InSubquery::new(
                     Box::new(value),
                     subquery,
@@ -2523,6 +2525,18 @@ impl Pass<'_> {
         Some(core::named_struct(args))
     }
 
+    /// Compare a temporary key while keeping the interval for the result.
+    pub(super) fn order_key(&self, expr: Expr, scope: Scope) -> Expr {
+        if self
+            .type_of(&expr, scope)
+            .is_some_and(|t| library::interval_key::has_interval(&t))
+        {
+            library::interval_key::key(expr)
+        } else {
+            expr
+        }
+    }
+
     /// The sort keys of an `ORDER BY` in `scope`.
     pub(crate) fn sort_keys(
         &mut self,
@@ -2534,7 +2548,7 @@ impl Pass<'_> {
             .map(|key| {
                 let expr = self.child(key.expr(), scope)?;
                 let (asc, nulls_first) = direction(&key);
-                Some(SortExpr::new(expr, asc, nulls_first))
+                Some(SortExpr::new(self.order_key(expr, scope), asc, nulls_first))
             })
             .collect();
         keys.into_iter().collect()
@@ -3783,6 +3797,36 @@ impl Pass<'_> {
             (Some(filter), Some(condition)) => Some(filter.and(condition)),
             (filter, condition) => filter.or(condition),
         };
+        let mut planned = planned;
+        let requested_distinct = distinct;
+        let mut distinct = distinct;
+        let mut distinct_intervals = false;
+        if let Planned::Aggregate { func, args, .. } = &mut planned {
+            if let Some(arg) = args.first_mut().filter(|arg| {
+                self.type_of(arg, scope)
+                    .is_some_and(|ty| library::interval_key::has_interval(&ty))
+            }) {
+                match fname.as_str() {
+                    "COUNT" if distinct => *arg = library::interval_key::key(arg.clone()),
+                    "ARRAY_AGG" if distinct => {
+                        distinct_intervals = true;
+                        distinct = false;
+                    }
+                    "MIN" | "MAX" => {
+                        *func = library::interval_extreme::extreme(fname == "MAX");
+                        distinct = false;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let deduplicate = |value| {
+            if distinct_intervals {
+                library::interval_key::DISTINCT.call(vec![value])
+            } else {
+                value
+            }
+        };
         match planned {
             Planned::Scalar(expr) => match fills {
                 // A constructor one level down, in the parameter's own constructor.
@@ -3811,7 +3855,7 @@ impl Pass<'_> {
                         null_treatment,
                     );
                     if let Expr::WindowFunction(function) = &mut window {
-                        if distinct && !function.params.order_by.is_empty() {
+                        if requested_distinct && !function.params.order_by.is_empty() {
                             self.error(
                                 range,
                                 "Window ORDER BY is not allowed if DISTINCT is specified",
@@ -3821,20 +3865,22 @@ impl Pass<'_> {
                         function.params.distinct = distinct;
                         function.params.filter = selected(filter).map(Box::new);
                     }
-                    Some(typed(window, result))
+                    Some(typed(deduplicate(window), result))
                 }
                 None => {
                     if !scope.aggregates {
                         let message = match scope.clause {
                             ARGUMENT => "Aggregations of aggregations are not allowed".to_string(),
-                            clause => format!("Aggregate function {fname} not allowed in {clause}"),
+                            clause => {
+                                format!("Aggregate function {fname} not allowed in {clause}")
+                            }
                         };
                         self.error(range, message);
                         return None;
                     }
                     let mut filter = selected(filter);
                     if let Some((max, value)) = having {
-                        let value = value?;
+                        let value = self.order_key(value?, scope);
                         let Some(groups) = scope.groups else {
                             self.error(
                                 range,
@@ -3849,7 +3895,11 @@ impl Pass<'_> {
                             false => datafusion::functions_aggregate::min_max::min_udaf(),
                         };
                         let mut extreme = Window {
-                            partition: groups.to_vec(),
+                            partition: groups
+                                .iter()
+                                .cloned()
+                                .map(|e| self.order_key(e, scope))
+                                .collect(),
                             order: Vec::new(),
                             frame: WindowFrame::new(None),
                         }
@@ -3870,7 +3920,7 @@ impl Pass<'_> {
                     let (order_by, null_treatment) = self.mr_aggregate_order(
                         fname,
                         clauses.order_by,
-                        distinct,
+                        requested_distinct,
                         order_by,
                         null_treatment,
                     );
@@ -3901,8 +3951,16 @@ impl Pass<'_> {
                         null_treatment,
                     );
                     let aggregate = match limit {
+                        Some(limit) if distinct_intervals => {
+                            datafusion::functions_nested::expr_fn::array_slice(
+                                deduplicate(Expr::AggregateFunction(aggregate)),
+                                int(1),
+                                limit?,
+                                None,
+                            )
+                        }
                         Some(limit) => limited(fname, aggregate, limit?),
-                        None => Expr::AggregateFunction(aggregate),
+                        None => deduplicate(Expr::AggregateFunction(aggregate)),
                     };
                     if marked {
                         let order: Vec<SortExpr> = match &aggregate {
@@ -4256,7 +4314,12 @@ impl Pass<'_> {
         if let Some(name) = &named {
             partition = vec![lifting::mark_window(name)];
         }
+        partition = partition
+            .into_iter()
+            .map(|e| self.order_key(e, scope))
+            .collect();
         let order = order?;
+        self.check_interval_frame(frame.as_ref(), &order, range)?;
         match order_need {
             // A window over a window of a mark call takes its default order.
             Need::Required if order.is_empty() && named.is_none() => {
@@ -4281,6 +4344,37 @@ impl Pass<'_> {
             order,
             frame,
         })
+    }
+
+    fn check_interval_frame(
+        &mut self,
+        frame: Option<&WindowFrame>,
+        order: &[SortExpr],
+        range: TextRange,
+    ) -> Option<()> {
+        if let Some(f) = frame {
+            let offset = |bound: &WindowFrameBound| {
+                matches!(
+                    bound,
+                    WindowFrameBound::Preceding(v) | WindowFrameBound::Following(v) if !v.is_null()
+                )
+            };
+            if f.units == WindowFrameUnits::Range
+                && (offset(&f.start_bound) || offset(&f.end_bound))
+                && order.iter().any(|s| {
+                    matches!(
+                        &s.expr, Expr::ScalarFunction(call) if call.name() == "$interval_key"
+                    )
+                })
+            {
+                self.error(
+                    range,
+                    "An offset RANGE frame requires a numeric ORDER BY key",
+                );
+                return None;
+            }
+        }
+        Some(())
     }
 
     /// The window of an `OVER` clause in the body of a window function, which reads the window of
@@ -4355,6 +4449,7 @@ impl Pass<'_> {
             }
             None => WindowFrame::new((!caller.order.is_empty()).then_some(false)),
         };
+        self.check_interval_frame(Some(&frame), &caller.order, range)?;
         match order_need {
             Need::Required if caller.order.is_empty() => {
                 self.error(
@@ -4635,13 +4730,13 @@ fn limited(name: &str, aggregate: AggregateFunction, n: Expr) -> Expr {
     array_to_string(array_slice(values, one, n, None), delimiter)
 }
 
-/// Arrow keys distinguish signed zeros and compare interval components.
-/// These need the SQL comparator, even inside a nested struct.
-fn native_key(ty: &Ty) -> bool {
+/// Normalizing intervals preserves floating leaves. Arrow keys distinguish
+/// signed zeros, so those still require the SQL comparator.
+pub(super) fn supports_join_key(ty: &Ty) -> bool {
     match ty {
-        Ty::Float64 | Ty::Interval => false,
-        Ty::Array(element) => native_key(element),
-        Ty::Struct(fields) => fields.iter().all(|(_, field)| native_key(field)),
+        Ty::Float64 => false,
+        Ty::Array(element) => supports_join_key(element),
+        Ty::Struct(fields) => fields.iter().all(|(_, field)| supports_join_key(field)),
         _ => true,
     }
 }
@@ -4668,11 +4763,11 @@ fn struct_join_keys(predicate: Expr, schema: &DFSchema) -> Expr {
                 .get_type(schema)
                 .ok()
                 .and_then(|ty| Ty::of_arrow(&ty));
-            if !ty.as_ref().is_some_and(native_key) {
+            let Some(ty) = ty.filter(supports_join_key) else {
                 return Expr::ScalarFunction(f);
-            }
-            left.clone()
-                .eq(right.clone())
+            };
+            join_key(left.clone(), &ty)
+                .eq(join_key(right.clone(), &ty))
                 .and(library::subquery::struct_equal(
                     column.clone(),
                     column.clone(),
@@ -4682,14 +4777,22 @@ fn struct_join_keys(predicate: Expr, schema: &DFSchema) -> Expr {
     }
 }
 
-/// `subquery` with its one column cast to `ty`.
+fn join_key(value: Expr, ty: &Ty) -> Expr {
+    if ty.contains_interval() {
+        library::interval_key::key(value)
+    } else {
+        value
+    }
+}
+
+/// `subquery` with its one column cast to `ty` and normalized for a semi join.
 fn cast_subquery(subquery: Subquery, ty: &Ty) -> Option<Subquery> {
     let plan = subquery.subquery.as_ref().clone();
     let column = plan.schema().columns().into_iter().next()?;
     let name = column.name.clone();
     let mut builder = LogicalPlanBuilder::from(plan);
     let column = Expr::Column(column);
-    if ty.contains_struct() {
+    if ty.contains_struct() || matches!(ty, Ty::Array(_)) {
         // A semi join must discard candidates that cannot compare true.
         builder = builder
             .filter(library::subquery::struct_equal(
@@ -4707,7 +4810,7 @@ fn cast_subquery(subquery: Subquery, ty: &Ty) -> Option<Subquery> {
         cast(column, target)
     };
     let plan = builder
-        .project(vec![value.alias(name)])
+        .project(vec![join_key(value, ty).alias(name)])
         .and_then(|b| b.build())
         .ok()?;
     Some(build::subquery(plan))

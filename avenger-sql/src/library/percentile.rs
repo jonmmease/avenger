@@ -291,8 +291,9 @@ fn disc(values: &ArrayRef, percentile: f64, respect_nulls: bool) -> Result<Scala
             nulls_first: true,
         },
     );
+    let keys = super::interval_key::keys(values)?;
     let field = SortField::new_with_options(
-        values.data_type().clone(),
+        keys.data_type().clone(),
         datafusion::arrow::compute::SortOptions {
             descending: false,
             nulls_first: true,
@@ -309,7 +310,7 @@ fn disc(values: &ArrayRef, percentile: f64, respect_nulls: bool) -> Result<Scala
                 vec![Arc::new(numbers) as ArrayRef, Arc::clone(values)],
             )
         }
-        _ => (vec![field], vec![Arc::clone(values)]),
+        _ => (vec![field], vec![keys]),
     };
     let rows = RowConverter::new(fields)?.convert_columns(&columns)?;
     let mut sorted: Vec<usize> = (0..values.len()).collect();

@@ -1,13 +1,13 @@
 //! Keys for grouping and ordering intervals. The original array remains the
 //! payload, so a comparison never changes a calendar calculation.
 use super::Ty;
-pub(crate) use avenger_interval::key_type;
+pub(crate) use avenger_interval::{has_interval, key_type};
 use datafusion::{
     arrow::{
-        array::{Array, ArrayRef},
+        array::{Array, ArrayRef, AsArray, ListArray},
         datatypes::DataType,
     },
-    common::Result,
+    common::{exec_err, Result},
     logical_expr::{
         ColumnarValue, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
     },
@@ -141,5 +141,59 @@ impl ScalarUDFImpl for Choose {
         arrays.push(new_null_array(args.return_field.data_type(), 1));
         let refs = arrays.iter().map(|a| a.as_ref()).collect::<Vec<_>>();
         super::columnar(interleave(&refs, &indices)?, &args.args)
+    }
+}
+
+/// Deduplicate an ordered ARRAY_AGG by comparison key, keeping the first
+/// input representation of each key and the order of the surviving rows.
+pub(crate) static DISTINCT: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+    Arc::new(ScalarUDF::new_from_impl(Distinct(Signature::any(
+        1,
+        Volatility::Immutable,
+    ))))
+});
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Distinct(Signature);
+impl ScalarUDFImpl for Distinct {
+    fn name(&self) -> &str {
+        "$interval_distinct"
+    }
+    fn signature(&self) -> &Signature {
+        &self.0
+    }
+    fn return_type(&self, types: &[DataType]) -> Result<DataType> {
+        Ok(types[0].clone())
+    }
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        use datafusion::arrow::{
+            array::UInt32Array,
+            buffer::OffsetBuffer,
+            compute::take,
+            row::{RowConverter, SortField},
+        };
+        let array = args.args[0].to_array(1)?;
+        let DataType::List(field) = array.data_type() else {
+            return exec_err!("Expected a list of intervals");
+        };
+        let list = array.as_list::<i32>();
+        let key = keys(list.values())?;
+        let converter = RowConverter::new(vec![SortField::new(key.data_type().clone())])?;
+        let rows = converter.convert_columns(&[key])?;
+        let mut seen = std::collections::HashSet::new();
+        let mut indices = Vec::new();
+        let lengths = list.value_offsets().windows(2).map(|range| {
+            seen.clear();
+            for i in range[0]..range[1] {
+                if seen.insert(rows.row(i as usize)) {
+                    indices.push(i as u32);
+                }
+            }
+            seen.len()
+        });
+        let offsets = OffsetBuffer::from_lengths(lengths);
+        let values = take(list.values(), &UInt32Array::from(indices), None)?;
+        let result = ListArray::try_new(field.clone(), offsets, values, list.nulls().cloned())?;
+        super::columnar(Arc::new(result), &args.args)
     }
 }
