@@ -240,7 +240,7 @@ fn grouped_bars_take_the_paddings_of_the_styles() {
 /// stand wider than bars of 3, and a continuous direction keeps its 200 pixels.
 #[test]
 fn a_band_scale_gives_its_plot_a_natural_length_of_its_steps() {
-    let natural = |count: usize| {
+    let natural = |count: usize, inset: f32, preference: Option<f32>| {
         let names: Vec<String> = (0..count).map(|index| format!("c{index}")).collect();
         let table = RecordBatch::try_from_iter([
             (
@@ -251,13 +251,21 @@ fn a_band_scale_gives_its_plot_a_natural_length_of_its_steps() {
         ])
         .unwrap();
         let bars = CartesianLayer::bar(table, BarMark::builder().x("name").y("value"));
-        let chart = Chart::builder(Plot::cartesian([bars])).build().unwrap();
+        let mut plot = Plot::cartesian(
+            CartesianPlot::new([bars]).options(Cartesian::builder().inset_x(inset)),
+        );
+        if let Some(width) = preference {
+            plot = plot.preferred_width(width);
+        }
+        let chart = Chart::builder(plot).build().unwrap();
         let evaluated = evaluator(&chart).evaluate(&HostInputs::default()).unwrap();
         let [_, _, width, height] = evaluated.plots[0].rect;
         (width, height)
     };
-    let (three, height) = natural(3);
-    let (forty, _) = natural(40);
+    let (three, height) = natural(3, 0., None);
+    let (forty, _) = natural(40, 0., None);
+    assert!((natural(3, 7., None).0 - three - 14.).abs() < 1.);
+    assert_eq!(natural(3, 7., Some(125.)).0, 125.);
     // A band scale of n categories spans n - 0.1 + 2 * 0.05 steps.
     assert!((three - 20.0 * 3.0).abs() < 1.0, "{three}");
     assert!((forty - 20.0 * 40.0).abs() < 1.0, "{forty}");

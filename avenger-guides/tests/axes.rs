@@ -376,3 +376,64 @@ fn point_axes_over_fitting_scales_fit_their_clip_padding() {
     // At 600 px, half a step of outer padding already holds the circle.
     assert!((first(600.0) - 100.0).abs() < 1e-3, "{}", first(600.0));
 }
+
+#[test]
+fn inset_axes_keep_ticks_inside_the_scale_and_recover_after_collapse() {
+    let categories = Arc::new(StringArray::from(vec!["A", "B", "C"])) as ArrayRef;
+    let inset = |scale| FittingScale::from(scale).with_inset(7.);
+    let engine = engine(UTC);
+    let config = config("");
+    for axis in [
+        Axis::continuous(
+            inset(LogScale::configured((1., 1000.), (0., 1.))),
+            "",
+            &config,
+            &engine,
+        ),
+        Axis::continuous(inset(dates_2024()), "", &config, &engine),
+        Axis::point(
+            inset(PointScale::configured(categories.clone(), (0., 1.))),
+            "",
+            &config,
+            &engine,
+        ),
+        Axis::band(
+            inset(BandScale::configured(categories.clone(), (0., 1.))),
+            "",
+            &config,
+            &engine,
+        ),
+    ] {
+        let axis = axis.unwrap();
+        for length in [300., 14., 13., 400.] {
+            let ticks = axis.part(AxisPart::Ticks, length);
+            let extent = axis.extent(AxisPart::Ticks, length);
+            assert_eq!(extent.overhang, [0.; 2]);
+            assert_eq!(extent.holds.contains(&14.), length <= 14.);
+            assert_eq!(extent.holds.contains(&15.), length > 14.);
+            if length <= 14. {
+                assert_eq!(extent.thickness, 0.);
+                assert!(ticks.is_none() && axis.part(AxisPart::Labels, length).is_none());
+                continue;
+            }
+            assert_eq!(
+                axis.scale(length).numeric_interval_range().unwrap(),
+                (7., f64::from(length) - 7.)
+            );
+            let group = ticks.unwrap();
+            let SceneMark::Rule(line) = &group.marks[0] else {
+                panic!()
+            };
+            assert_eq!(line.x.as_vec(1, None), [6.5]);
+            assert_eq!(line.x2.as_vec(1, None), [length - 6.5]);
+            let labels = placed_labels(&axis, length);
+            assert!(!labels.is_empty());
+            assert!(
+                labels
+                    .iter()
+                    .all(|(_, x)| (6.99..=length - 6.99).contains(x)),
+                "{labels:?}"
+            );
+        }
+    }
+}

@@ -113,7 +113,7 @@ impl EvaluatedPlot {
             return None;
         }
         let [mut low, mut high] = match self.kind {
-            CoordKind::Canvas => self.coords.projection().bounds()?,
+            CoordKind::Canvas | CoordKind::Cartesian => self.coords.projection().bounds()?,
             _ => [[0., 0.], [self.rect[2], self.rect[3]]],
         };
         if let Some(clip) = self.clip {
@@ -709,17 +709,21 @@ impl ChartEvaluator {
                 Channel::Y => rect.height,
                 _ => rect.width,
             };
-            // A view keeps its domain at every length, in the direction of the fit.
-            if let Some(view) = self.state.views.get(&index) {
-                let range = match position.fitting.direction() {
-                    Direction::Forward => (0.0, f64::from(length)),
-                    Direction::Reverse => (f64::from(length), 0.0),
-                };
-                positions[index] = Some(view.scale.clone().with_range_interval(range));
+            let range = position.fitting.pixel_range(length);
+            // Preserve the domain of a held view, including through a collapse.
+            if let Some(view) = self.state.views.get_mut(&index) {
+                let shown = view
+                    .scale
+                    .clone()
+                    .with_range_interval(range.directed(position.fitting.direction()));
+                if !range.collapsed {
+                    view.scale = shown.clone();
+                }
+                positions[index] = Some(shown);
                 continue;
             }
-            let at = position.fitting.at((0.0, f64::from(length)))?;
-            if !at.marks_fit {
+            let at = position.fitting.at_pixels(length)?;
+            if !range.collapsed && !at.marks_fit {
                 warnings.push(EvalWarning::Fit {
                     path: resolved.tree.plots[plot].path.clone(),
                     reason: format!(
@@ -790,6 +794,23 @@ impl ChartEvaluator {
             }
             let rect = rects[plot_index];
             let plot_size = [rect.width, rect.height];
+            let cartesian = avenger_coords::CartesianProjection::new(plot_size)
+                .with_insets([Channel::X, Channel::Y].map(|c| plot_ref.inset(c)));
+            let collapsed = cartesian.collapsed();
+            if collapsed {
+                for (channel, range) in [Channel::X, Channel::Y].into_iter().zip(cartesian.ranges())
+                {
+                    if range.collapsed {
+                        warnings.push(EvalWarning::Fit {
+                            path: plot_ref.path.clone(),
+                            reason: format!(
+                                "inset_{} leaves no space for the scale",
+                                channel.field_name()
+                            ),
+                        });
+                    }
+                }
+            }
             let canvas_fit = match &plot_ref.plot.coord {
                 Some(Coord::Canvas(plot)) => Some(avenger_coords::CanvasProjection::new(
                     plot_size,
@@ -823,6 +844,7 @@ impl ChartEvaluator {
                 (_, Some(fit)) => prepared
                     .geo_plots
                     .backdrop(plot_index, fit, &mut warnings)?,
+                _ if collapsed => Vec::new(),
                 _ => (prepared.guides.plots[plot_index].axes.iter())
                     .map(|axis| &prepared.guides.axes[*axis])
                     .filter(|axis| axis.grid)
@@ -870,8 +892,9 @@ impl ChartEvaluator {
                 )?;
                 // A layer whose `mark` node computes `display: none` draws nothing and has no rows to
                 // hit, and its values still fit its scales, so hiding it rescales no other layer.
-                let hidden =
-                    rows.style.is_hidden() || canvas_fit.is_some_and(|fit| fit.scale() == 0.);
+                let hidden = rows.style.is_hidden()
+                    || collapsed
+                    || canvas_fit.is_some_and(|fit| fit.scale() == 0.);
                 if let Some(reason) = marks::image_warning(&rows)?.filter(|_| !hidden) {
                     warnings.push(EvalWarning::NotDrawn {
                         path: layer.path.clone(),
@@ -934,7 +957,7 @@ impl ChartEvaluator {
                                 })
                                 .and_then(|(group, _)| positions[group].clone())
                         });
-                        PlotCoords::cartesian(plot_size, [x, y])
+                        PlotCoords::new(Arc::new(cartesian), [x, y])
                     }
                 };
                 layers.push(EvaluatedLayer {
@@ -973,7 +996,7 @@ impl ChartEvaluator {
                             .find(|(_, group)| group.channel == channel && in_plot(group))
                             .and_then(|(group, _)| positions[group].clone())
                     });
-                    PlotCoords::cartesian(plot_size, [x, y])
+                    PlotCoords::new(Arc::new(cartesian), [x, y])
                 }
             };
             // The background and the border of every plot draw its box, and a geo plot's
@@ -1568,7 +1591,7 @@ impl ChartEvaluator {
             Channel::Y => height,
             _ => width,
         };
-        Some(position.fitting.at((0.0, f64::from(length))).ok()?.scale)
+        Some(position.fitting.at_pixels(length).ok()?.scale)
     }
 
     /// The view of the scale of `channel`, `x` or `y`, of the plot at index `plot` of the
@@ -1583,8 +1606,26 @@ impl ChartEvaluator {
         plot: usize,
         channel: Channel,
     ) -> Option<&mut ConfiguredScale> {
+        self.view_mut(plot, channel, false)
+    }
+
+    // Restoring a saved domain is valid even while pointer navigation is disabled.
+    fn view_mut(
+        &mut self,
+        plot: usize,
+        channel: Channel,
+        restoring: bool,
+    ) -> Option<&mut ConfiguredScale> {
         let group = self.plot_group(plot, channel)?;
         let resolved = self.chart.resolve();
+        if !restoring {
+            let plot_ref = &resolved.tree.plots[plot];
+            let projection = avenger_coords::CartesianProjection::new(self.plot_size(plot)?)
+                .with_insets([Channel::X, Channel::Y].map(|c| plot_ref.inset(c)));
+            if projection.collapsed() {
+                return None;
+            }
+        }
         let spec_group = &resolved.scales[group];
         let viewable = spec_group.is_navigated()
             && self.kinds[group] == FitKind::Interval
@@ -1640,7 +1681,7 @@ impl ChartEvaluator {
         let Some((plot, channel)) = plot_channel else {
             return false;
         };
-        let Some(view) = self.scale_view_mut(plot, channel) else {
+        let Some(view) = self.view_mut(plot, channel, true) else {
             return false;
         };
         *view = view.clone().with_domain(domain);
@@ -1709,7 +1750,7 @@ impl ChartEvaluator {
                             Channel::Y => height,
                             _ => width,
                         };
-                        position.fitting.at((0.0, f64::from(length))).ok()?.scale
+                        position.fitting.at_pixels(length).ok()?.scale
                     }
                     (None, _) => prepared.scales.get(group)?.clone()?,
                 };
@@ -2202,6 +2243,8 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
         // The reach of the marks of a polar plot is in pixels across the plot, which its outer
         // radius takes instead.
         let along_plot = matches!(group.channel, Channel::X | Channel::Y);
+        let inset =
+            resolved.tree.plots[resolved.tree.layers[group.lead().layer].plot].inset(group.channel);
         let reversed = match group.channel {
             Channel::Y => fit::direction(group, kinds[index]) == Direction::Forward,
             _ => fit::direction(group, kinds[index]) == Direction::Reverse,
@@ -2226,7 +2269,7 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
                         && member.summary.is_none() =>
                 {
                     let sources = member_values.len() / reach.len();
-                    let (low, high) = reach::along(reach, group.channel, reversed);
+                    let (low, high) = reach::along(reach, group.channel, reversed, inset);
                     Some((low.repeat(sources), high.repeat(sources)))
                 }
                 _ => None,
@@ -2242,7 +2285,7 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
             lumps[index].as_ref(),
             polar::wraps(resolved, group),
         )?;
-        positions[index] = Some(match carried.get(&index) {
+        let mut position = match carried.get(&index) {
             Some(Carried::Position(fit, old)) => state::carry_position(
                 chart,
                 group,
@@ -2253,7 +2296,9 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
                 fit_defaults(resolved, index, kinds),
             )?,
             _ => position,
-        });
+        };
+        position.fitting = position.fitting.with_inset(inset);
+        positions[index] = Some(position);
     }
     let polars = Polars::prepare(
         &PolarInputs {
@@ -2315,6 +2360,7 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
         let Some(length) = layout::natural_length(&at.scale, step) else {
             continue;
         };
+        let length = length + 2. * position.fitting.inset();
         for member in &group.members {
             let plot = &mut natural[resolved.tree.layers[member.layer].plot][slot];
             *plot = Some(plot.map_or(length, |known: f32| known.max(length)));
