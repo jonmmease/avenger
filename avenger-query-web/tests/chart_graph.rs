@@ -301,22 +301,22 @@ async fn text_input_reports_survive_batching_in_a_saved_page() {
             .push(("attempts".into(), Arc::new(Int64Array::from(vec![n]))));
         change.to_message().unwrap().to_bytes().unwrap().to_vec()
     };
-    let initial = session.inputs().run().await.unwrap();
+    let initial = session.inputs().run().await.unwrap().charts;
     assert!(session.change(report(Some("apple"), 1)).unwrap());
-    let first = session.inputs().run().await.unwrap();
+    let first = session.inputs().run().await.unwrap().charts;
     assert_ne!(initial[1], first[1]);
     assert_ne!(initial[2], first[2]);
     assert!(session.change(report(None, 2)).unwrap());
-    let repeat = session.inputs().run().await.unwrap();
+    let repeat = session.inputs().run().await.unwrap().charts;
     assert_eq!(first[1], repeat[1]);
     assert_ne!(first[2], repeat[2]);
     session.change(report(Some("pear"), 3)).unwrap();
     session.change(report(None, 4)).unwrap();
-    let batched = session.inputs().run().await.unwrap();
+    let batched = session.inputs().run().await.unwrap().charts;
     assert_ne!(repeat[1], batched[1]);
     assert_ne!(repeat[2], batched[2]);
     session.change(report(Some("pear"), 4)).unwrap();
-    assert_eq!(batched, session.inputs().run().await.unwrap());
+    assert_eq!(batched, session.inputs().run().await.unwrap().charts);
 }
 
 /// The session of a page takes the focus of a view and its changes as the bytes that the view
