@@ -427,7 +427,7 @@ impl ChartGraph {
             }
         }
         count_work!(graph_inputs);
-        self.computed(slot, params, selections).await
+        self.computed(slot, params, selections, None).await
     }
 
     pub(super) fn retained_writer(&self, writer: &Writer) -> Clause {

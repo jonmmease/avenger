@@ -41,6 +41,7 @@ use avenger_selection::{Clause, Resolution, SelectionState};
 pub use avenger_selection::{Focus, FocusDimension};
 use avenger_selection_datafusion::preaggregate;
 use avenger_streaming::{producer::Producer, EventQueue};
+use chrono::{DateTime, Utc};
 use datafusion::{
     arrow::{
         array::{AsArray, RecordBatch},
@@ -1949,7 +1950,7 @@ impl ChartGraph {
             .filter(|index| reached[*index] && !follows[*index])
             .map(|index| (index, columns[index].clone()))
             .collect();
-        let resolved = resolve(&cut, &inputs, &extra, lazy.clone()).await?;
+        let resolved = resolve(&cut, &inputs, &extra, lazy.clone(), None).await?;
         let bake = Bake {
             nodes: &nodes,
             follows,
@@ -2934,12 +2935,13 @@ impl ChartGraph {
         position: usize,
         params: &HashMap<String, ScalarAndMetadata>,
         selections: &BTreeMap<String, SelectionState>,
+        statement_time: Option<DateTime<Utc>>,
     ) -> Result<ScalarValue> {
         let value = &self.values[position];
         match (&value.graph, &value.first) {
             (Some(graph), _) => {
                 let inputs = Self::statement_inputs(graph, params, selections);
-                let run = graph.run(&inputs).await?;
+                let run = crate::run::run(graph, &inputs, statement_time).await?;
                 let schema = graph.inner.plans[0].schema();
                 first_value(&run.batches[0], schema.as_arrow())
             }
@@ -3092,7 +3094,7 @@ impl ChartGraph {
                     .and_then(|draw| draw.values.get(&value.placeholder))
                 {
                     Some(seed) => seed.clone(),
-                    None => self.computed(position, &params, &selections).await?,
+                    None => self.computed(position, &params, &selections, None).await?,
                 };
                 params.insert(value.placeholder.clone(), computed.into());
                 position += 1;
@@ -3158,6 +3160,8 @@ impl ChartGraph {
                     Some(events) => Some(events.fill(&self.store)?),
                     None => None,
                 };
+                // All output graphs of one SET see the same CURRENT_TIMESTAMP().
+                let statement_time = (group.len() > 1).then(Utc::now);
                 let mut next = Vec::with_capacity(end - position);
                 for position in position..end {
                     let seeded = handoff
@@ -3165,7 +3169,10 @@ impl ChartGraph {
                         .and_then(|d| d.values.get(&self.values[position].placeholder));
                     next.push(match seeded {
                         Some(v) => v.clone(),
-                        None => self.computed(position, &params, &selections).await?,
+                        None => {
+                            self.computed(position, &params, &selections, statement_time)
+                                .await?
+                        }
                     });
                 }
                 let mut assigned = Vec::with_capacity(next.len());
@@ -3414,7 +3421,7 @@ impl ChartGraph {
         if self.held().enabled.contains(&schedule.statement) {
             return Ok(());
         }
-        let enabled = self.computed(position, params, selections).await?;
+        let enabled = self.computed(position, params, selections, None).await?;
         let mut held = self.held();
         if enabled == ScalarValue::Boolean(Some(true)) {
             held.armed.insert(schedule.statement);
@@ -3465,7 +3472,7 @@ impl ChartGraph {
         }
         let on = match schedule.enabled {
             Some(position) => {
-                let condition = self.computed(position, params, selections).await?;
+                let condition = self.computed(position, params, selections, None).await?;
                 condition == ScalarValue::Boolean(Some(true))
             }
             None => true,
@@ -3549,7 +3556,7 @@ impl ChartGraph {
         params: &HashMap<String, ScalarAndMetadata>,
         selections: &BTreeMap<String, SelectionState>,
     ) -> Result<Option<Duration>> {
-        let value = self.computed(position, params, selections).await?;
+        let value = self.computed(position, params, selections, None).await?;
         match value.cast_to(&DataType::Int64)? {
             ScalarValue::Int64(Some(millis)) if millis > 0 => {
                 Ok(Some(Duration::from_millis(millis as u64)))
