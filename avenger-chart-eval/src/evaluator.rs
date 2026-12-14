@@ -71,6 +71,7 @@ pub struct EvaluatedChart {
     pub plots: Vec<EvaluatedPlot>,
     /// The widgets that draw, with the rectangles of their drawings.
     pub widgets: Vec<EvaluatedWidget>,
+    pub boxes: Vec<crate::boxes::EvaluatedBox>,
     pub warnings: Vec<EvalWarning>,
 }
 
@@ -155,6 +156,7 @@ struct Prepared {
     /// The natural width and height of each plot, which a lowering after a view takes again.
     natural: Vec<[Option<f32>; 2]>,
     widgets: Vec<PreparedWidget>,
+    labels: crate::boxes::Labels,
     lowered: Lowered,
     warnings: Vec<EvalWarning>,
 }
@@ -273,25 +275,36 @@ impl PreparedChart {
                         "a geo plot without the `geo` feature".into(),
                     ));
                 }
-                // Only the finished chart has its enclosing facets. Events carry
-                // the plot's whole partition, which must match the instance key.
-                for layer in &resolved.tree.layers[plot.layers.clone()] {
-                    let Some(scope) = layer.layer.scopes().first() else {
-                        continue;
-                    };
-                    let keys = &scope.panel_columns;
-                    if !keys.is_empty()
-                        && (keys.len() != plot.partition.len()
-                            || keys.iter().any(|key| !plot.partition.contains_key(key)))
-                    {
-                        return Err(avenger_chart::ChartError::Invalid {
-                            path: plot.path.clone(),
+            }
+            // Only the finished chart has its enclosing facets. Events carry
+            // the view's whole partition, which must match the instance key.
+            let layer_views = resolved.tree.plots.iter().flat_map(|plot| {
+                resolved.tree.layers[plot.layers.clone()]
+                    .iter()
+                    .filter_map(move |layer| {
+                        Some((&plot.path, &plot.partition, layer.layer.scopes().first()?))
+                    })
+            });
+            let boxes = resolved.tree.boxes.iter().filter_map(|b| {
+                Some((
+                    &b.path,
+                    &resolved.tree.partitions[&b.path],
+                    b.node.view()?.scopes.first()?,
+                ))
+            });
+            for (path, partition, scope) in layer_views.chain(boxes) {
+                let keys = &scope.panel_columns;
+                if !keys.is_empty()
+                    && (keys.len() != partition.len()
+                        || keys.iter().any(|key| !partition.contains_key(key)))
+                {
+                    return Err(avenger_chart::ChartError::Invalid {
+                            path: path.clone(),
                             reason: format!(
                                 "Repeated instance `{}` needs a facet for each GROUP BY column ({}). Use facet_wrap, facet_row or facet_column with the original column names",
                                 scope.id, keys.join(", ")
                             ),
                         }.into());
-                    }
                 }
             }
             let kinds = (resolved.scales.iter())
@@ -545,6 +558,7 @@ impl ChartEvaluator {
         }
         if changed {
             prepared.lowered = layout::lower(&Lowering {
+                labels: &prepared.labels,
                 chart,
                 resolved: &resolved,
                 guides: &prepared.guides,
@@ -942,6 +956,16 @@ impl ChartEvaluator {
                 .labels(plot, fit, guide.labels[side].0, slot);
             marks.extend(labels.map(SceneMark::from));
         }
+        let boxes = crate::boxes::draw(
+            chart,
+            &resolved,
+            &prepared.labels,
+            &prepared.lowered,
+            &solution,
+            &self.nodes,
+            styles,
+            &mut marks,
+        );
         // Each widget that draws, in its slab or in the box of its leaf, at the value of its
         // clause or of its variable.
         let mut slots = layout::widget_slots(&prepared.widgets, &prepared.lowered, &solution);
@@ -977,6 +1001,7 @@ impl ChartEvaluator {
             },
             data,
             plots,
+            boxes,
             widgets,
             warnings,
         })
@@ -2199,7 +2224,9 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
         },
         &mut warnings,
     );
+    let labels = crate::boxes::labels(resolved, chart, nodes, styles, engine)?;
     let lowered = layout::lower(&Lowering {
+        labels: &labels,
         chart,
         resolved,
         guides: &guides,
@@ -2219,6 +2246,7 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
         geo_plots,
         natural,
         widgets,
+        labels,
         lowered,
         warnings,
     })

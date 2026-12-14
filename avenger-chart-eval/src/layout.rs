@@ -37,9 +37,9 @@ use avenger_chart::{
 };
 use avenger_guides::{axis::AxisPart, facet::FacetGuidePart, GuideSide, PartExtent};
 use avenger_layout::{
-    Column, Direction, Distribute, Edges, Gap, Layout, Leaf, Measure, Measured, Measurement,
-    Placement, Position, Rect, Row, Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag,
-    Track, Wrap,
+    Column, Direction, Distribute, Edges, Flow, Gap, Grid, GridSlot, Layout, Leaf, Measure,
+    Measured, Measurement, Overflow, Placement, Position, Rect, Row, Side, Size, Slab, SlabStack,
+    Solution, SolveOptions, Tag, Track, TrackSize, Wrap,
 };
 use avenger_scales::scales::ConfiguredScale;
 use avenger_scenegraph::marks::{group::SceneGroup, mark::SceneMark};
@@ -273,6 +273,7 @@ pub(crate) struct Lowering<'a> {
     pub(crate) guides: &'a Guides,
     pub(crate) geo_plots: &'a GeoPlots,
     pub(crate) widgets: &'a [PreparedWidget],
+    pub(crate) labels: &'a crate::boxes::Labels,
     pub(crate) nodes: &'a StyleNodes,
     pub(crate) styles: &'a ComputedStyles,
     /// The natural width and height of each plot that the discrete position scales with a `step`
@@ -371,6 +372,17 @@ fn content_tracks(chart: &Chart, resolved: &Resolved) -> HashSet<(usize, usize, 
         places: &mut Vec<&'a Place>,
     ) {
         let children = match &node.node {
+            Some(
+                Node::Panel(proto::Panel { children, .. })
+                | Node::Flow(proto::FlowPanel { children, .. }),
+            ) => {
+                places.extend(tables.place(slot));
+                children.iter()
+            }
+            Some(Node::Text(_)) => {
+                places.extend(tables.place(slot));
+                return;
+            }
             _ if widgets_alone([node]) => {
                 places.extend(tables.place(slot));
                 return;
@@ -439,6 +451,8 @@ fn node_at<'a>(chart: &'a Chart, path: &str) -> Option<&'a proto::Node> {
             .ok()?;
         node = match (&node.node, kind) {
             (Some(Node::Concat(concat)), "concat") => concat.children.get(index)?,
+            (Some(Node::Panel(p)), "panel") => p.children.get(index)?,
+            (Some(Node::Flow(p)), "flow") => p.children.get(index)?,
             (Some(Node::Wrap(wrap)), "wrap") => wrap.children.get(index)?,
             _ => return None,
         };
@@ -453,6 +467,29 @@ fn node_rules<'a>(chart: &'a Chart, path: &str) -> Option<(Option<&'a proto::Par
         Some(Node::Concat(concat)) => Some((concat.parts.as_ref(), false)),
         Some(Node::Wrap(wrap)) => Some((wrap.parts.as_ref(), true)),
         _ => None,
+    }
+}
+
+fn stack_track(track: Option<&proto::Track>) -> Track {
+    let weight = match track.and_then(|t| t.size.as_ref()) {
+        Some(track::Size::Length(px)) => return Track::px(*px),
+        Some(track::Size::Share(share)) => Some(*share),
+        None => None,
+    };
+    Track::sized(TrackSize::Preferred {
+        min: track.and_then(|t| t.min).unwrap_or_default(),
+        preferred: track.and_then(|t| t.preferred),
+        weight,
+        max: track.and_then(|t| t.max),
+    })
+}
+
+pub(crate) fn padding(style: &ComputedStyle) -> Edges {
+    Edges {
+        top: style_number(style, Property::PaddingTop),
+        bottom: style_number(style, Property::PaddingBottom),
+        left: style_number(style, Property::PaddingLeft),
+        right: style_number(style, Property::PaddingRight),
     }
 }
 
@@ -623,6 +660,29 @@ impl Lowering<'_> {
         &self.styles[self.nodes.nodes[path].plot]
     }
 
+    // Contain the child's guide overhangs and tracks inside its single slot.
+    fn stack_child(
+        &self,
+        child: &proto::Node,
+        path: &str,
+        index: usize,
+        cross: Direction,
+        ids: &mut Ids,
+    ) -> Grid<SlabId> {
+        let placement = match self.plot_style(path).keyword(Property::AlignItems) {
+            Some("center") => Placement::fit(Position::Center),
+            Some("end") => Placement::fit(Position::End),
+            Some("stretch") => Placement::stretch(Position::Start),
+            _ => Placement::fit(Position::Start),
+        };
+        let content = self.node(child, &format!("{path}.children[{index}]"), true, ids);
+        Grid::new([Track::fr(1.)], [Track::fr(1.)])
+            .child(GridSlot::new(0, 0), content)
+            .overflow_direction(Direction::Horizontal, Overflow::Contain)
+            .overflow_direction(Direction::Vertical, Overflow::Contain)
+            .place(cross, placement)
+    }
+
     /// The node in the slot `slot`, which is the root of its table when `table_root` holds.
     fn node(
         &self,
@@ -632,7 +692,98 @@ impl Lowering<'_> {
         ids: &mut Ids,
     ) -> Layout<SlabId> {
         let path = node_path(node, slot);
+        // A facet wrap hosts the strip on the child itself. Fit a standalone
+        // control to its contents. Parents allocate nested slots explicitly.
+        macro_rules! boxed {
+            ($node:expr,$fit:expr) => {{
+                let mut node = $node;
+                if slot == "root" {
+                    for direction in $fit {
+                        node = node.place(direction, Placement::fit(Position::Start));
+                    }
+                }
+                for (side, hosted) in self.host_slabs(&path, ids) {
+                    node = match hosted {
+                        Hosted::Slab(slab) => node.slab(side, slab),
+                        Hosted::Stack(stack) => node.slab_stack(side, stack),
+                    };
+                }
+                node.into()
+            }};
+        }
         match node.node.as_ref().expect("a valid node has a kind") {
+            Node::Text(_) => {
+                let size = self.labels[&path].size;
+                boxed!(
+                    Leaf::new()
+                        .id(ids.node(&path))
+                        .min_width(size.width)
+                        .min_height(size.height)
+                        .max_content(size),
+                    [Direction::Horizontal, Direction::Vertical]
+                )
+            }
+            Node::Panel(p) => {
+                let row = p.direction == proto::Direction::Row as i32;
+                let (main, cross) = if row {
+                    (Direction::Horizontal, Direction::Vertical)
+                } else {
+                    (Direction::Vertical, Direction::Horizontal)
+                };
+                let style = self.plot_style(&path);
+                let tracks = (0..p.children.len())
+                    .map(|i| stack_track(p.tracks.get(i)))
+                    .collect::<Vec<_>>();
+                let other = vec![Track::fr(1.)];
+                let mut grid = if row {
+                    Grid::new(tracks, other)
+                } else {
+                    Grid::new(other, tracks)
+                }
+                .distribute(main, Distribute::Start)
+                .id(ids.node(&path))
+                .padding(padding(style))
+                .column_gap(Gap::new(style_number(style, Property::ColumnGap)))
+                .row_gap(Gap::new(style_number(style, Property::RowGap)));
+                for (i, child) in p.children.iter().enumerate() {
+                    let cell = if row {
+                        GridSlot::new(i, 0)
+                    } else {
+                        GridSlot::new(0, i)
+                    };
+                    grid = grid.child(cell, self.stack_child(child, &path, i, cross, ids));
+                }
+                let fit_main = !p
+                    .tracks
+                    .iter()
+                    .any(|t| matches!(t.size, Some(track::Size::Share(_))));
+                let fit_cross = style.keyword(Property::AlignItems) != Some("stretch");
+                boxed!(
+                    grid,
+                    fit_main
+                        .then_some(main)
+                        .into_iter()
+                        .chain(fit_cross.then_some(cross))
+                )
+            }
+            Node::Flow(p) => {
+                let style = self.plot_style(&path);
+                let children =
+                    p.children.iter().enumerate().map(|(i, child)| {
+                        self.stack_child(child, &path, i, Direction::Vertical, ids)
+                    });
+                boxed!(
+                    Flow::new(children)
+                        .id(ids.node(&path))
+                        .padding(padding(style))
+                        .column(p.wrap == proto::FlowWrap::Column as i32)
+                        .gap(Gap::new(style_number(style, Property::ColumnGap)))
+                        .row_gap(Gap::new(style_number(style, Property::RowGap)))
+                        .rows(Track::auto())
+                        .distribute(Direction::Vertical, Distribute::Start),
+                    [Direction::Vertical]
+                )
+            }
             Node::Concat(concat) => self.concat(concat, slot, &path, table_root, ids),
             Node::Wrap(wrap) => self.wrap(wrap, &path, ids),
             Node::Plot(_) => {

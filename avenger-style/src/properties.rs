@@ -219,6 +219,7 @@ properties! {
     MaxColumns = "max-columns", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", PLOT;
     MinColumnWidth = "min-column-width", false, SIZE_OR_AUTO, "auto", PLOT;
     Align = "align", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["auto", "left", "center", "right"])]), "auto", &[Plot, Mark];
+    AlignItems = "align-items", false, Syntax::Keywords(&["start", "center", "end", "stretch"]), "start", &[Plot];
     RowGap = "row-gap", false, SIZE, "0", &[Plot, Legend];
     ColumnGap = "column-gap", false, SIZE, "0", &[Plot, Legend];
 
@@ -263,7 +264,7 @@ properties! {
     MaxWidth = "max-width", false, SIZE_OR_NONE, "none", &[Plot, Mark, Title, Subtitle, Label];
     MaxHeight = "max-height", false, SIZE_OR_NONE, "none", PLOT;
     MaxLines = "max-lines", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", TEXT_BOXES;
-    TextAlign = "text-align", false, Syntax::Keywords(&["start", "center", "end", "auto"]), "auto", &[Title, Label, Attribution];
+    TextAlign = "text-align", false, Syntax::Keywords(&["start", "center", "end", "auto"]), "auto", &[Title, Label, Attribution, Plot];
     VerticalAlign = "vertical-align", false, Syntax::Keywords(&["top", "middle", "bottom", "alphabetic", "auto"]), "auto", &[Label];
 
     // Guides.

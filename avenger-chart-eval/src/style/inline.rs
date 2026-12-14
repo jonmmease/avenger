@@ -18,6 +18,19 @@ use crate::EvalWarning;
 /// `tests/naming.rs` checks the fields' names against the parts of these elements.
 #[doc(hidden)]
 pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
+    ("Panel", &[Element::Plot], &["padding", "gap", "align"]),
+    ("FlowPanel", &[Element::Plot], &["padding", "gap", "align"]),
+    (
+        "TextBox",
+        &[Element::Plot],
+        &[
+            "text_align",
+            "font_family",
+            "font_size",
+            "font_weight",
+            "color",
+        ],
+    ),
     (
         "Chart",
         &[Element::Chart],
@@ -1198,4 +1211,50 @@ pub(crate) fn scale(
         }
         _ => {}
     }
+}
+
+pub(crate) fn stack(
+    tree: &mut Styled,
+    node: NodeId,
+    padding: Option<f32>,
+    gap: Option<f32>,
+    align: i32,
+) {
+    for prop in [
+        Property::PaddingTop,
+        Property::PaddingRight,
+        Property::PaddingBottom,
+        Property::PaddingLeft,
+    ] {
+        px(tree, node, prop, padding);
+    }
+    px(tree, node, Property::ColumnGap, gap);
+    px(tree, node, Property::RowGap, gap);
+    use proto::StackAlign::*;
+    keyword(
+        tree,
+        node,
+        Property::AlignItems,
+        match proto::StackAlign::try_from(align).unwrap_or_default() {
+            Unspecified => None,
+            Start => Some("start"),
+            Center => Some("center"),
+            End => Some("end"),
+            Stretch => Some("stretch"),
+        },
+    );
+}
+
+pub(crate) fn text_box(tree: &mut Styled, node: NodeId, p: &proto::TextBox) {
+    font(
+        tree,
+        node,
+        Font {
+            family: &p.font_family,
+            size: p.font_size,
+            weight: p.font_weight,
+            color: &p.color,
+        },
+    );
+    keyword(tree, node, Property::TextAlign, text_align(p.text_align));
 }

@@ -41,6 +41,7 @@ pub(crate) enum GuideNodes {
 /// the subtitle below the title.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeNodes {
+    pub(crate) component: Option<NodeId>,
     pub(crate) plot: NodeId,
     pub(crate) title: Option<NodeId>,
     pub(crate) subtitle: Option<NodeId>,
@@ -311,6 +312,7 @@ fn guide_plot_nodes(
         path.to_string(),
         NodeNodes {
             plot: plot_node,
+            component: None,
             title: None,
             subtitle: None,
             sphere: None,
@@ -379,6 +381,9 @@ fn composition(
             &wrap.children[..],
             wrap.facet.as_ref(),
         ),
+        Node::Panel(p) => (format!("{path}.panel"), None, &p.children[..], None),
+        Node::Flow(p) => (format!("{path}.flow"), None, &p.children[..], None),
+        Node::Text(_) => (format!("{path}.text"), None, &[][..], None),
         // An empty cell has no nodes, and a widget leaf has its `widget`, which the build adds.
         Node::Empty(_) | Node::Widget(_) => return,
     };
@@ -428,6 +433,32 @@ fn composition(
             role(tree, plot_node, &wrap.role);
             inline::wrap(tree, plot_node, wrap);
         }
+        Node::Panel(p) => {
+            tree.set_attribute(
+                plot_node,
+                "type",
+                if p.direction == proto::Direction::Row as i32 {
+                    "hstack"
+                } else {
+                    "vstack"
+                },
+            );
+            identify(tree, plot_node, &p.id, &p.classes);
+            role(tree, plot_node, &p.role);
+            inline::stack(tree, plot_node, p.padding, p.gap, p.align);
+        }
+        Node::Flow(p) => {
+            tree.set_attribute(plot_node, "type", "flow");
+            identify(tree, plot_node, &p.id, &p.classes);
+            role(tree, plot_node, &p.role);
+            inline::stack(tree, plot_node, p.padding, p.gap, p.align);
+        }
+        Node::Text(p) => {
+            tree.set_attribute(plot_node, "type", "text_box");
+            identify(tree, plot_node, &p.id, &p.classes);
+            role(tree, plot_node, &p.role);
+            inline::text_box(tree, plot_node, p);
+        }
         Node::Empty(_) | Node::Widget(_) => {
             unreachable!("an empty node and a widget leaf have no nodes here")
         }
@@ -458,9 +489,16 @@ fn composition(
         inline::facet(tree, &facet_nodes, facet);
         facets.insert(path.clone(), facet_nodes);
     }
+    let scope = kind.view().and_then(|v| v.scopes.first());
+    let component = scope.map(|scope| {
+        let node = tree.add(plot_node, Element::Component);
+        identify(tree, node, &scope.id, &[]);
+        node
+    });
     nodes.insert(
         path.clone(),
         NodeNodes {
+            component,
             plot: plot_node,
             title: title_node,
             subtitle: subtitle_node,

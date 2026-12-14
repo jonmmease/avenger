@@ -572,3 +572,195 @@ fn titles_of_compositions_run_along_their_side() {
         assert_eq!(count(&chart, [640.0, 320.0], title), 1, "{title}");
     }
 }
+
+#[test]
+fn stack_flow_reflows_at_the_padded_breakpoint() {
+    use avenger_chart::proto::{Direction, FlowPanel, FlowWrap, Panel, TextBox};
+    for wrap in [FlowWrap::Greedy, FlowWrap::Column] {
+        let items = ["a", "b", "c"].map(|name| {
+            Panel::new(Direction::Row)
+                .id(name)
+                .interactive(true)
+                .children([TextBox::new(name).min_width(60.)])
+        });
+        let chart = Chart::builder(FlowPanel::builder().children(items).wrap(wrap).padding(4.))
+            .padding_left(0.)
+            .padding_right(0.)
+            .padding_top(0.)
+            .padding_bottom(0.)
+            .build()
+            .unwrap();
+        let mut eval = evaluator(&chart);
+        for width in [200., 199., 200.] {
+            let evaluated = eval.evaluate(&host([width, 200.])).unwrap();
+            let boxes = evaluated.boxes;
+            assert_eq!(boxes.len(), 3);
+            let rects = boxes.iter().map(|b| b.rect).collect::<Vec<_>>();
+            let [x, y, w, h] = rects[0];
+            assert_eq!([x, y, w], [4., 4., 60.], "{rects:?}");
+            assert_eq!(
+                rects[1][0],
+                if width == 200. || wrap == FlowWrap::Greedy {
+                    70.
+                } else {
+                    4.
+                },
+                "{rects:?}"
+            );
+            assert_eq!(
+                rects[2][1],
+                if width == 200. {
+                    4.
+                } else if wrap == FlowWrap::Greedy {
+                    4. + h + 6.
+                } else {
+                    4. + 2. * (h + 6.)
+                },
+                "{rects:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stack_text_reserves_the_candidate_width_and_uses_the_right_edge() {
+    use avenger_chart::proto::{Direction, Panel, TextAlign, TextBox};
+    let draw = |s: &str| {
+        let chart = Chart::builder(
+            Panel::new(Direction::Row).children([
+                TextBox::new(s)
+                    .measure_over(Value::list(Arc::new(arrow::array::StringArray::from(
+                        vec!["100", "99"],
+                    ))))
+                    .text_align(TextAlign::End),
+                TextBox::new("after"),
+            ]),
+        )
+        .build()
+        .unwrap();
+        scene_text_positions(&evaluate(&chart, [400., 100.]).scene.marks)
+    };
+    let a = draw("9");
+    let b = draw("100");
+    assert_eq!(a.len(), 2);
+    assert_eq!(a[0].1, b[0].1);
+    assert_eq!(a[1].1, b[1].1);
+    assert!(draw("10000")[1].1[0] > b[1].1[0]);
+}
+
+#[test]
+fn stack_keeps_the_concats_tracks_and_legend_together_in_one_slot() {
+    use avenger_chart::proto::{Node, Panel};
+    let plot = || {
+        Plot::cartesian([CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder().x("weight").y("mpg").color("origin"),
+        )])
+        .width(100.)
+        .height(80.)
+    };
+    let pair = Concat::new(Direction::Row).children([plot(), plot()]);
+    let chart = Chart::builder(
+        Panel::new(Direction::Row).children([Node::concat(pair), Node::plot(plot())]),
+    )
+    .build()
+    .unwrap();
+    let out = evaluate(&chart, [900., 240.]);
+    assert_eq!(out.plots.len(), 3);
+    assert_eq!(
+        scene_texts(&out.scene.marks)
+            .iter()
+            .filter(|s| *s == "origin")
+            .count(),
+        2
+    );
+    let rects = out.plots.iter().map(|plot| plot.rect).collect::<Vec<_>>();
+    assert!(rects.iter().all(|r| (r[2] - 100.).abs() < 0.5), "{rects:?}");
+    assert!(
+        rects.windows(2).all(|pair| pair[0][0] + 100. < pair[1][0]),
+        "{rects:?}"
+    );
+}
+
+#[test]
+fn stack_stretch_grows_the_target_and_preserves_the_contents() {
+    use avenger_chart::proto::{Panel, StackAlign, TextBox};
+    let row = |id: &str, width| {
+        Panel::new(Direction::Row)
+            .id(id)
+            .interactive(true)
+            .children([TextBox::new(id).min_width(width), TextBox::new("end")])
+    };
+    let chart = Chart::builder(
+        Panel::new(Direction::Column)
+            .align(StackAlign::Stretch)
+            .children([row("a", 25.), row("b", 80.)]),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .build()
+    .unwrap();
+    let mut eval = evaluator(&chart);
+    for width in [240., 360.] {
+        let out = eval.evaluate(&host([width, 180.])).unwrap();
+        assert_eq!(out.boxes.len(), 2);
+        for b in out.boxes {
+            assert_eq!(b.rect[2], width);
+        }
+        let ends = scene_text_positions(&out.scene.marks)
+            .into_iter()
+            .filter(|(s, _)| s == "end")
+            .map(|(_, pos)| pos[0])
+            .collect::<Vec<_>>();
+        assert_eq!(ends, [31., 86.]);
+    }
+}
+
+#[test]
+fn stack_root_only_hits_its_measured_box() {
+    use avenger_chart::proto::{Panel, TextBox};
+    let chart = Chart::builder(
+        Panel::new(Direction::Row)
+            .padding(4.)
+            .interactive(true)
+            .id("pick")
+            .children([
+                TextBox::new("a").min_width(14.),
+                TextBox::new("b").min_width(40.),
+            ]),
+    )
+    .padding_left(0.)
+    .padding_top(0.)
+    .build()
+    .unwrap();
+    let out = evaluate(&chart, [400., 200.]);
+    let b = &out.boxes[0];
+    assert_eq!(b.rect[2], 68., "{b:?}");
+    assert!(b.contains([1., 1.]));
+    assert!(
+        !b.contains([390., 190.]) && !b.contains([5., 150.]),
+        "{b:?}"
+    );
+}
+
+#[test]
+fn stack_wrap_has_a_facet_header_on_each_label_and_target() {
+    use avenger_chart::proto::{Panel, TextBox};
+    let panels = Node::partitions(&cars_dataset(), "origin", PartitionOrder::Ascending, |_| {
+        Ok(Panel::new(Direction::Row)
+            .id("pick")
+            .interactive(true)
+            .children([TextBox::new("pick")]))
+    })
+    .unwrap();
+    let chart = Chart::builder(Wrap::builder().facet("origin").children(panels))
+        .build()
+        .unwrap();
+    let out = evaluate(&chart, [600., 180.]);
+    let labels = scene_texts(&out.scene.marks);
+    for origin in ["Europe", "Japan", "USA"] {
+        assert!(labels.iter().any(|s| s == origin), "{labels:?}");
+    }
+    assert_eq!(out.boxes.len(), 3);
+    assert_ne!(out.boxes[0].panel, out.boxes[1].panel);
+}

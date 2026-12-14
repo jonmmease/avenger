@@ -178,6 +178,7 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `max-columns` | `<integer [1,∞]> \| none` | `none` | no | `plot` |
 | `min-column-width` | `<length [0,∞]> \| auto` | `auto` | no | `plot` |
 | `align` | `true \| false \| auto \| left \| center \| right` | `auto` | no | `plot`, `mark` |
+| `align-items` | `start \| center \| end \| stretch` | `start` | no | `plot` |
 | `row-gap` | `<length [0,∞]>` | `0` | no | `plot`, `legend` |
 | `column-gap` | `<length [0,∞]>` | `0` | no | `plot`, `legend` |
 | `color` | `<color>` | `black` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `label`, `tick`, `rule`, `grid`, `widget`, `readout` |
@@ -218,7 +219,7 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `max-width` | `<length [0,∞]> \| none` | `none` | no | `plot`, `mark`, `title`, `subtitle`, `label` |
 | `max-height` | `<length [0,∞]> \| none` | `none` | no | `plot` |
 | `max-lines` | `<integer [1,∞]> \| none` | `none` | no | `mark`, `title`, `subtitle`, `label` |
-| `text-align` | `start \| center \| end \| auto` | `auto` | no | `title`, `label`, `attribution` |
+| `text-align` | `start \| center \| end \| auto` | `auto` | no | `title`, `label`, `attribution`, `plot` |
 | `vertical-align` | `top \| middle \| bottom \| alphabetic \| auto` | `auto` | no | `label` |
 | `orient` | `top \| bottom \| left \| right \| top-left \| top-right \| bottom-left \| bottom-right` | `bottom` | no | `axis`, `legend`, `facet`, `title`, `attribution`, `widget` |
 | `wrap` | `flow \| grid` | `flow` | no | `legend` |
