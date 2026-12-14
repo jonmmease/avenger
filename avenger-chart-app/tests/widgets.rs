@@ -1360,6 +1360,15 @@ async fn autofocus_picks_the_first_new_field_in_tab_order() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_click_inside_a_field_cannot_claim_another_views_opening_frame() {
+    let (mut app, _, _) = app(guess_chart(false)).await;
+    let [x, y, w, h] = app.state().widgets()[0].rect;
+    send(&mut app, click([x + w / 2., y + h / 2.])).await;
+    assert!(app.state().kept_keys().text_input);
+    assert_eq!(app.state_mut().take_interaction(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn tab_supersedes_a_delayed_focus_request() {
     let (mut app, updates, _) = app(guess_chart(false)).await;
     send(&mut app, click([1., 1.])).await;

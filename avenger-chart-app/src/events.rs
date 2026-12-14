@@ -158,6 +158,8 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
         // the reply is prepared, invalidates the earlier request.
         let editing = matches!(&before, Some(KeyboardFocus::Widget(f))
             if state.widgets().get(f.widget).is_some_and(|w| matches!(w.spec, avenger_chart_eval::WidgetSpec::TextInput { .. })));
+        let on_widget =
+            widgets.is_some_and(|widgets| matches!(input.marks.get(widgets), Some(Some(_))));
         let capture = &mut state.capture;
         let mut activate = false;
         match &input.event {
@@ -184,7 +186,11 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 // editor ignores it too. Do not deliver a second action to SQL.
                 continue;
             }
-            SceneGraphEvent::Click(_) | SceneGraphEvent::DoubleClick(_) => activate = true,
+            // A click inside a control already chose its focus. It must not
+            // claim a chart replacement from another click in this batch.
+            SceneGraphEvent::Click(_) | SceneGraphEvent::DoubleClick(_) => {
+                activate = !on_widget && input.hears.get(scene).copied().unwrap_or(false);
+            }
             SceneGraphEvent::KeyPress(key) if key.key == Key::Named(NamedKey::Enter) => {
                 activate = true
             }
@@ -226,8 +232,6 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 state.capture.push(row);
             }
         }
-        let on_widget =
-            widgets.is_some_and(|widgets| matches!(input.marks.get(widgets), Some(Some(_))));
         if on_widget && matches!(input.event, SceneGraphEvent::MouseDown(_)) {
             if let Some(id) = taken.take() {
                 focus_row(state, types::BLUR, id, None, inputs.time);
