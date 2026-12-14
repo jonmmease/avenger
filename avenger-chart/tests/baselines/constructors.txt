@@ -449,6 +449,14 @@ flex_column(chart, gap, padding, align_items, id, role, classes, interactive, ke
   classes: array of string
   interactive: Boolean
   keys: array of string
+overlay(base, foreground, relative_to, anchor, stretch, inset, dx, dy, clip)
+  relative_to: one of chart, plot
+  anchor: one of center, top_left, top, top_right, left, right, bottom_left, bottom, bottom_right
+  stretch: one of none, x, y, both
+  inset: number
+  dx: number
+  dy: number
+  clip: Boolean
 flex_wrap(chart, gap, padding, align_items, wrap_mode, id, role, classes)
   gap: number
   padding: number

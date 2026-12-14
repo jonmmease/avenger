@@ -97,6 +97,7 @@ fn node(node: &mut proto::Node, tables: &[RecordBatch], values: &[ArrayRef]) {
         Some(Node::Concat(proto::Concat { children, .. }))
         | Some(Node::Wrap(proto::Wrap { children, .. }))
         | Some(Node::Panel(proto::Panel { children, .. }))
+        | Some(Node::Overlay(proto::Anchored { children, .. }))
         | Some(Node::Flow(proto::FlowPanel { children, .. })) => {
             for child in children {
                 self::node(child, tables, values);

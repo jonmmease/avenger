@@ -32,6 +32,7 @@ impl Checker<'_> {
         let (kind, children, facet) = match node.node.as_ref() {
             Some(Node::Concat(concat)) => ("concat", &concat.children, concat.facet.as_ref()),
             Some(Node::Panel(p)) => ("panel", &p.children, None),
+            Some(Node::Overlay(p)) => ("overlay", &p.children, None),
             Some(Node::Flow(p)) => ("flow", &p.children, None),
             Some(Node::Wrap(wrap)) => ("wrap", &wrap.children, wrap.facet.as_ref()),
             _ => return Ok(()),
@@ -50,6 +51,7 @@ impl Checker<'_> {
                 Some(Node::Concat(_)) => format!("{child_path}.concat"),
                 Some(Node::Wrap(_)) => format!("{child_path}.wrap"),
                 Some(Node::Panel(_)) => format!("{child_path}.panel"),
+                Some(Node::Overlay(_)) => format!("{child_path}.overlay"),
                 Some(Node::Flow(_)) => format!("{child_path}.flow"),
                 Some(Node::Text(_)) => format!("{child_path}.text"),
                 Some(Node::Widget(_)) => format!("{child_path}.widget"),
@@ -78,7 +80,7 @@ impl Checker<'_> {
                 }
                 Some(_) => {}
             }
-            let child_sharing = match child.node.as_ref() {
+            let child_sharing = match child.base().node.as_ref() {
                 Some(Node::Plot(plot)) => Some((rules(plot.resolve.as_ref()), None)),
                 Some(Node::Concat(concat)) => Some((
                     rules(concat.resolve.as_ref()),

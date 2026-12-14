@@ -203,6 +203,7 @@ pub struct EvaluatedWidget {
     pub leaf: Option<String>,
     /// The left, top, width, and height of its drawing.
     pub rect: [f32; 4],
+    pub clip: Option<Rect>,
 }
 
 impl EvaluatedWidget {
@@ -1624,6 +1625,7 @@ pub(crate) fn widgets(
                 WidgetPlace::Guide { .. } => None,
             },
             rect: [0.0; 4],
+            clip: None,
         };
         let control = Control::new(
             &evaluated,

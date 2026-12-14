@@ -106,6 +106,26 @@ impl Checker<'_> {
                     &p.children,
                 )
             }
+            Some(Node::Overlay(p)) => {
+                let path = format!("{path}.overlay");
+                let [base, front] = p.children.as_slice() else {
+                    return Err(fail(path, "overlay needs a base and a foreground"));
+                };
+                self.values.partition(&p.partition, &path)?;
+                p.check_offsets().map_err(|why| fail(&path, why))?;
+                self.node(
+                    base,
+                    &format!("{path}.children[0]"),
+                    &scope.with(&p.partition, scope.cell),
+                )?;
+                self.node(
+                    front,
+                    &format!("{path}.children[1]"),
+                    &scope.with(&p.partition, false),
+                )?;
+                p.check_base(base).map_err(|why| fail(&path, why))?;
+                Ok(())
+            }
             Some(Node::Flow(p)) => self.box_children(
                 &format!("{path}.flow"),
                 scope,

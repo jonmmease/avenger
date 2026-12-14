@@ -39,7 +39,7 @@ use avenger_guides::{axis::AxisPart, facet::FacetGuidePart, GuideSide, PartExten
 use avenger_layout::{
     Column, Direction, Distribute, Edges, Flow, Gap, Grid, GridSlot, Layout, Leaf, Measure,
     Measured, Measurement, Overflow, Placement, Position, Rect, Row, Side, Size, Slab, SlabStack,
-    Solution, SolveOptions, Tag, Track, TrackSize, Wrap,
+    SolveOptions, Tag, Track, TrackSize, Wrap,
 };
 use avenger_scales::scales::ConfiguredScale;
 use avenger_scenegraph::marks::{group::SceneGroup, mark::SceneMark};
@@ -288,6 +288,8 @@ pub(crate) struct Lowering<'a> {
 /// each strip that keeps a floor.
 pub(crate) struct Lowered {
     pub(crate) layout: Layout<SlabId>,
+    pub(crate) overlays: Vec<crate::overlay::Foreground>,
+    pub(crate) order: HashMap<SlabId, usize>,
     pub(crate) slabs: Vec<SlabId>,
     pub(crate) nodes: HashMap<String, SlabId>,
     /// The identity of each strip that has one.
@@ -304,6 +306,9 @@ pub(crate) struct Lowered {
 /// The ids that the lowering hands out, with the tracks that take the sizes of their contents.
 #[derive(Default)]
 struct Ids {
+    overlays: Vec<crate::overlay::Foreground>,
+    order: HashMap<SlabId, usize>,
+    layer: usize,
     slabs: Vec<SlabId>,
     nodes: HashMap<String, SlabId>,
     count: usize,
@@ -317,6 +322,7 @@ struct Ids {
 
 impl Ids {
     fn slab(&mut self, id: SlabId) -> SlabId {
+        self.order.insert(id, self.layer);
         self.slabs.push(id);
         id
     }
@@ -333,6 +339,7 @@ impl Ids {
 
     fn node(&mut self, path: &str) -> SlabId {
         let id = SlabId::Node(self.count);
+        self.order.insert(id, self.layer);
         self.count += 1;
         self.nodes.insert(path.to_string(), id);
         id
@@ -379,6 +386,7 @@ fn content_tracks(chart: &Chart, resolved: &Resolved) -> HashSet<(usize, usize, 
                 places.extend(tables.place(slot));
                 children.iter()
             }
+            Some(Node::Overlay(p)) => p.children.iter(),
             Some(Node::Text(_)) => {
                 places.extend(tables.place(slot));
                 return;
@@ -418,15 +426,29 @@ fn content_tracks(chart: &Chart, resolved: &Resolved) -> HashSet<(usize, usize, 
     content
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Root {
+    Chart,
+    Foreground,
+}
+
 /// The layout of a chart.
 pub(crate) fn lower(lowering: &Lowering) -> Lowered {
     let mut ids = Ids {
         content: content_tracks(lowering.chart, lowering.resolved),
         ..Ids::default()
     };
-    let layout = lowering.node(lowering.chart.root(), "root", true, &mut ids);
+    let layout = lowering.node(
+        lowering.chart.root(),
+        "root",
+        true,
+        Some(Root::Chart),
+        &mut ids,
+    );
     Lowered {
         layout,
+        overlays: ids.overlays,
+        order: ids.order,
         slabs: ids.slabs,
         nodes: ids.nodes,
         strips: ids.strips,
@@ -452,6 +474,7 @@ fn node_at<'a>(chart: &'a Chart, path: &str) -> Option<&'a proto::Node> {
         node = match (&node.node, kind) {
             (Some(Node::Concat(concat)), "concat") => concat.children.get(index)?,
             (Some(Node::Panel(p)), "panel") => p.children.get(index)?,
+            (Some(Node::Overlay(p)), "overlay") => p.children.get(index)?,
             (Some(Node::Flow(p)), "flow") => p.children.get(index)?,
             (Some(Node::Wrap(wrap)), "wrap") => wrap.children.get(index)?,
             _ => return None,
@@ -675,7 +698,7 @@ impl Lowering<'_> {
             Some("stretch") => Placement::stretch(Position::Start),
             _ => Placement::fit(Position::Start),
         };
-        let content = self.node(child, &format!("{path}.children[{index}]"), true, ids);
+        let content = self.node(child, &format!("{path}.children[{index}]"), true, None, ids);
         Grid::new([Track::fr(1.)], [Track::fr(1.)])
             .child(GridSlot::new(0, 0), content)
             .overflow_direction(Direction::Horizontal, Overflow::Contain)
@@ -689,6 +712,7 @@ impl Lowering<'_> {
         node: &proto::Node,
         slot: &str,
         table_root: bool,
+        root: Option<Root>,
         ids: &mut Ids,
     ) -> Layout<SlabId> {
         let path = node_path(node, slot);
@@ -697,7 +721,7 @@ impl Lowering<'_> {
         macro_rules! boxed {
             ($node:expr,$fit:expr) => {{
                 let mut node = $node;
-                if slot == "root" {
+                if root == Some(Root::Chart) {
                     for direction in $fit {
                         node = node.place(direction, Placement::fit(Position::Start));
                     }
@@ -712,6 +736,29 @@ impl Lowering<'_> {
             }};
         }
         match node.node.as_ref().expect("a valid node has a kind") {
+            Node::Overlay(p) => {
+                let base_slot = format!("{path}.children[0]");
+                let base = self.node(&p.children[0], &base_slot, table_root, root, ids);
+                let id = ids.nodes[&node_path(&p.children[0], &base_slot)];
+                ids.nodes.insert(path.clone(), id);
+                // The base joins its parent's tracks. Solve the other child only after
+                // its reference box is known, before solving its own foregrounds.
+                let at = ids.overlays.len();
+                ids.layer += 1;
+                let layout = self.node(
+                    &p.children[1],
+                    &format!("{path}.children[1]"),
+                    true,
+                    Some(Root::Foreground),
+                    ids,
+                );
+                ids.layer += 1;
+                ids.overlays.insert(
+                    at,
+                    crate::overlay::Foreground::new(id, root.is_some(), p, layout),
+                );
+                base
+            }
             Node::Text(_) => {
                 let size = self.labels[&path].size;
                 boxed!(
@@ -846,6 +893,10 @@ impl Lowering<'_> {
     /// nearest first, the legends that it merges for the plots below it, and then its title, which
     /// runs along the whole side.
     fn host_slabs(&self, path: &str, ids: &mut Ids) -> Vec<(Side, Hosted)> {
+        // Descendant overlays can advance the paint order. The guides
+        // belong to their host, even when allocated after its children.
+        let next = ids.layer;
+        ids.layer = ids.order[&ids.nodes[path]];
         let mut slabs = Vec::new();
         for (index, facet) in self.guides.facets.iter().enumerate() {
             if facet.host != path {
@@ -905,6 +956,7 @@ impl Lowering<'_> {
                 Hosted::Slab(Slab::new().id(id).full()),
             ));
         }
+        ids.layer = next;
         slabs
     }
 
@@ -1005,7 +1057,13 @@ impl Lowering<'_> {
         let panel = widgets_alone(&concat.children);
         let children: Vec<Layout<SlabId>> = (concat.children.iter().enumerate())
             .map(|(index, child)| {
-                self.node(child, &format!("{path}.children[{index}]"), panel, ids)
+                self.node(
+                    child,
+                    &format!("{path}.children[{index}]"),
+                    panel,
+                    None,
+                    ids,
+                )
             })
             .collect();
         // The widget leaves of a concat with plots stand apart from the guides of the plots.
@@ -1121,7 +1179,9 @@ impl Lowering<'_> {
     fn wrap(&self, wrap: &proto::Wrap, path: &str, ids: &mut Ids) -> Layout<SlabId> {
         let id = ids.node(path);
         let children: Vec<Layout<SlabId>> = (wrap.children.iter().enumerate())
-            .map(|(index, child)| self.node(child, &format!("{path}.children[{index}]"), true, ids))
+            .map(|(index, child)| {
+                self.node(child, &format!("{path}.children[{index}]"), true, None, ids)
+            })
             .collect();
         // The rows of a wrap of widget leaves alone take the heights of their contents, from the
         // top of the wrap.
@@ -1412,6 +1472,7 @@ impl Lowering<'_> {
         // The name of the plot, which the identities of its strips hold.
         let name = plot_ref.identity.name();
         let id = SlabId::Plot(plot);
+        ids.order.insert(id, ids.layer);
         ids.nodes.insert(plot_ref.path.clone(), id);
         let style = self.plot_style(&plot_ref.path);
         let mut leaf = Leaf::new().id(id);
@@ -1872,8 +1933,8 @@ fn past_offset(slot: [f32; 4], side: GuideSide, offset: f32) -> [f32; 4] {
 pub(crate) fn draw(
     guides: &Guides,
     lowered: &Lowered,
-    solution: &Solution<SlabId>,
-) -> Vec<SceneMark> {
+    solution: &crate::overlay::Placed,
+) -> Vec<(SlabId, SceneMark)> {
     let mut drawn = HashSet::new();
     let mut marks = Vec::new();
     for id in &lowered.slabs {
@@ -1882,7 +1943,7 @@ pub(crate) fn draw(
         else {
             continue;
         };
-        if !drawn.insert(region.path.clone()) {
+        if !drawn.insert(region.path) {
             continue;
         }
         let rect = region.content;
@@ -1960,7 +2021,7 @@ pub(crate) fn draw(
             | SlabId::Widget(_)
             | SlabId::Leaf(_) => None,
         };
-        marks.extend(group.map(SceneMark::from));
+        marks.extend(group.map(|g| (*id, SceneMark::from(g))));
     }
     marks
 }
@@ -1970,7 +2031,7 @@ pub(crate) fn draw(
 pub(crate) fn widget_slots(
     widgets: &[PreparedWidget],
     lowered: &Lowered,
-    solution: &Solution<SlabId>,
+    solution: &crate::overlay::Placed,
 ) -> Vec<(usize, [f32; 4])> {
     (lowered.slabs.iter())
         .filter_map(|id| {

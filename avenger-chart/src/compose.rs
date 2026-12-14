@@ -139,6 +139,7 @@ impl NodeBuilder {
                 Some(Node::Concat(concat)) => ("concat", &mut concat.partition),
                 Some(Node::Wrap(wrap)) => ("wrap", &mut wrap.partition),
                 Some(Node::Panel(n)) => ("panel", &mut n.partition),
+                Some(Node::Overlay(n)) => ("overlay", &mut n.partition),
                 Some(Node::Flow(n)) => ("flow", &mut n.partition),
                 Some(Node::Text(n)) => ("text", &mut n.partition),
                 Some(Node::Empty(empty)) => ("empty", &mut empty.partition),

@@ -79,6 +79,11 @@ pub struct EvaluatedChart {
 /// and its layers.
 #[derive(Clone, Debug)]
 pub struct EvaluatedPlot {
+    /// A foreground plot only claims a pointer on a hit.
+    pub foreground: bool,
+    /// Drawing priority across overlay boundaries.
+    pub order: usize,
+    pub clip: Option<avenger_layout::Rect>,
     /// The name of its identity, or its node path when its node has no id, which names its group
     /// in the scene.
     pub name: String,
@@ -102,10 +107,23 @@ pub struct EvaluatedPlot {
 impl EvaluatedPlot {
     /// Plot-local bounds for pointer input. A canvas excludes its gutters.
     pub fn input_bounds(&self) -> Option<[[f32; 2]; 2]> {
-        match self.kind {
-            CoordKind::Canvas => self.coords.projection().bounds(),
-            _ => Some([[0., 0.], [self.rect[2], self.rect[3]]]),
+        let [mut low, mut high] = match self.kind {
+            CoordKind::Canvas => self.coords.projection().bounds()?,
+            _ => [[0., 0.], [self.rect[2], self.rect[3]]],
+        };
+        if let Some(clip) = self.clip {
+            for (i, (start, end)) in [(clip.x, clip.right()), (clip.y, clip.bottom())]
+                .into_iter()
+                .enumerate()
+            {
+                low[i] = low[i].max(start - self.rect[i]);
+                high[i] = high[i].min(end - self.rect[i]);
+                if low[i] >= high[i] {
+                    return None;
+                }
+            }
         }
+        Some([low, high])
     }
 }
 
@@ -612,14 +630,21 @@ impl ChartEvaluator {
             reused = false;
         }
         self.raised = (reused && self.raised) || measurer.raised;
-        let solution = measured.solution().clone();
+        let canvas = measured.solution().size();
+        let solution = crate::overlay::Placed::solve(
+            measured.solution().clone(),
+            &prepared.lowered,
+            &resolved,
+            &mut measurer,
+        )?;
         layout::grow_floors(&mut self.state.floors, &prepared.lowered, &measured);
+        let stopped = measured.solution().explanation().stopped_at_limit;
         self.measured = Some(measured);
 
         let mut warnings = self.warnings.clone();
         warnings.extend(styles.warnings().iter().cloned().map(EvalWarning::Style));
         warnings.extend(prepared.warnings.iter().cloned());
-        if solution.explanation().stopped_at_limit {
+        if stopped {
             warnings.push(EvalWarning::Fit {
                 path: "root".to_string(),
                 reason: "the layout stopped at its limit of solves, so its parts may not fit"
@@ -702,7 +727,6 @@ impl ChartEvaluator {
             }
         }
 
-        let canvas = solution.size();
         let mut marks: Vec<SceneMark> = Vec::new();
         marks.extend(backdrop(
             "background",
@@ -710,6 +734,7 @@ impl ChartEvaluator {
             [0.0, 0.0, canvas.width, canvas.height],
             true,
         ));
+        let mut parts = Vec::new();
         let mut data = SceneData::new();
         let sources = crate::convert::selection::sources(&resolved);
         let mut plots = Vec::with_capacity(resolved.tree.plots.len());
@@ -902,13 +927,19 @@ impl ChartEvaluator {
             };
             // The background and the border of every plot draw its box, and a geo plot's
             // `sphere` draws its sphere. A guide draws as a control, without a border.
-            marks.extend(backdrop(
-                &format!("{}/background", plot_ref.name),
-                &styles[self.nodes.plot(&plot_ref.path).plot],
-                [rect.x, rect.y, rect.width, rect.height],
-                plot_ref.host.is_none(),
-            ));
-            marks.push(
+            let id = SlabId::Plot(plot_index);
+            parts.extend(
+                backdrop(
+                    &format!("{}/background", plot_ref.name),
+                    &styles[self.nodes.plot(&plot_ref.path).plot],
+                    [rect.x, rect.y, rect.width, rect.height],
+                    plot_ref.host.is_none(),
+                )
+                .into_iter()
+                .map(|mark| (id, mark)),
+            );
+            parts.push((
+                id,
                 SceneGroup {
                     name: plot_ref.name.clone(),
                     origin: [rect.x + dx, rect.y + dy],
@@ -925,8 +956,11 @@ impl ChartEvaluator {
                     ..Default::default()
                 }
                 .into(),
-            );
+            ));
             plots.push(EvaluatedPlot {
+                foreground: solution.foreground(&id),
+                order: prepared.lowered.order[&id],
+                clip: solution.clip(&id),
                 name: plot_ref.name.clone(),
                 identity: plot_ref.identity.clone(),
                 kind: plot_ref.kind,
@@ -936,7 +970,7 @@ impl ChartEvaluator {
                 facets: plot_ref.facets(),
             });
         }
-        marks.extend(layout::draw(&prepared.guides, &prepared.lowered, &solution));
+        parts.extend(layout::draw(&prepared.guides, &prepared.lowered, &solution));
         // The labels of each graticule, in their slabs.
         for id in &prepared.lowered.slabs {
             let SlabId::Graticule { plot, side } = *id else {
@@ -954,7 +988,7 @@ impl ChartEvaluator {
             let labels = prepared
                 .geo_plots
                 .labels(plot, fit, guide.labels[side].0, slot);
-            marks.extend(labels.map(SceneMark::from));
+            parts.extend(labels.map(|label| (*id, SceneMark::from(label))));
         }
         let boxes = crate::boxes::draw(
             chart,
@@ -964,7 +998,7 @@ impl ChartEvaluator {
             &solution,
             &self.nodes,
             styles,
-            &mut marks,
+            &mut parts,
         );
         // Each widget that draws, in its slab or in the box of its leaf, at the value of its
         // clause or of its variable.
@@ -976,21 +1010,28 @@ impl ChartEvaluator {
             let evaluated = &prepared_widget.evaluated;
             let value = self.widget_value(evaluated);
             let (drawn, rect) = prepared_widget.draw(&self.engine, &value, slot)?;
+            let id = match prepared_widget.place {
+                crate::widgets::WidgetPlace::Leaf(_) => SlabId::Leaf(widget),
+                _ => SlabId::Widget(widget),
+            };
             if self.draws_widgets {
-                marks.push(
+                parts.push((
+                    id,
                     SceneGroup {
                         name: format!("widget {}", evaluated.id),
                         marks: drawn,
                         ..Default::default()
                     }
                     .into(),
-                );
+                ));
             }
             widgets.push(EvaluatedWidget {
                 rect,
+                clip: solution.clip(&id),
                 ..evaluated.clone()
             });
         }
+        solution.paint(&prepared.lowered, parts, &mut marks);
         self.rects = rects;
         Ok(EvaluatedChart {
             scene: SceneGraph {

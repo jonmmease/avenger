@@ -29,6 +29,7 @@ pub enum CompositionKind {
     HStack,
     VStack,
     Flow,
+    Overlay,
     HConcat,
     VConcat,
     FacetRow,
@@ -39,6 +40,9 @@ pub enum CompositionKind {
 impl CompositionKind {
     pub fn is_stack(self) -> bool {
         matches!(self, Self::HStack | Self::VStack)
+    }
+    pub fn has_aggregate(self) -> bool {
+        self != Self::Overlay
     }
 
     /// Whether the composition takes a key: the facets do.
@@ -129,6 +133,14 @@ impl Composition {
         )
     }
 
+    /// The chart UDF coexists with DataFusion's string overlay in a baked session.
+    pub fn registry_name(&self) -> &'static str {
+        match self.kind {
+            CompositionKind::Overlay => "avenger_chart_overlay",
+            _ => self.name,
+        }
+    }
+
     /// Number of hidden key expressions before the chart arguments of a scalar stack.
     pub fn key_count(&self, options: &[Option<Arg>]) -> usize {
         self.params
@@ -162,6 +174,25 @@ impl Composition {
                 ArgError::composition(format!("{}() takes the column of its key", self.name))
             })?;
             return self.facet(column, children, order, &options, syntaxes);
+        }
+        if kind == CompositionKind::Overlay {
+            let overlay =
+                generated::apply_all_overlay(proto::Anchored::builder(), &options)?.message;
+            overlay.check_offsets().map_err(ArgError::composition)?;
+            let [base, foreground] = children.as_slice() else {
+                return Err(ArgError::composition(
+                    "overlay needs a base and a foreground",
+                ));
+            };
+            let Some(base) = &base.chart else {
+                return Err(ArgError::composition("a NULL base yields SQL NULL"));
+            };
+            overlay
+                .check_base(base.root())
+                .map_err(ArgError::composition)?;
+            if foreground.chart.is_none() {
+                return Ok(base.clone());
+            }
         }
         let mut panel = self.panel(&options)?;
         if let Some(panel) = &mut panel {
@@ -254,6 +285,10 @@ impl Composition {
                     .children(charts)
                     .into()
             }
+            CompositionKind::Overlay => {
+                generated::apply_all_overlay(proto::Anchored::builder().children(charts), &options)?
+                    .into()
+            }
             CompositionKind::Flow => generated::apply_all_flex_wrap(
                 proto::FlowPanel::builder().children(charts),
                 &options,
@@ -314,6 +349,12 @@ impl Composition {
             }
             CompositionKind::Flow => {
                 generated::apply_all_flex_wrap(proto::FlowPanel::builder(), &options)?;
+            }
+            CompositionKind::Overlay => {
+                generated::apply_all_overlay(proto::Anchored::builder(), &options)?
+                    .message
+                    .check_offsets()
+                    .map_err(ArgError::composition)?;
             }
             CompositionKind::Layer => {
                 generated::apply_all_layer(proto::PlotBuilder::default(), &options)?;
@@ -480,6 +521,7 @@ fn member(node: Option<&Node>) -> &'static str {
         Some(Node::Concat(_)) => "concat",
         Some(Node::Wrap(_)) => "wrap",
         Some(Node::Panel(_)) => "panel",
+        Some(Node::Overlay(_)) => "overlay",
         Some(Node::Flow(_)) => "flow",
         Some(Node::Text(_)) => "text",
         Some(Node::Empty(_)) => "empty node",
@@ -659,6 +701,7 @@ fn partition_value(node: &proto::Node, column: &str, values: &[ArrayRef]) -> Opt
         Node::Concat(concat) => &concat.partition,
         Node::Wrap(wrap) => &wrap.partition,
         Node::Panel(n) => &n.partition,
+        Node::Overlay(n) => &n.partition,
         Node::Flow(n) => &n.partition,
         Node::Text(n) => &n.partition,
         Node::Empty(empty) => &empty.partition,
@@ -676,6 +719,7 @@ fn partition_mut(node: &mut proto::Node) -> Option<&mut Vec<PartitionValue>> {
         Node::Concat(concat) => &mut concat.partition,
         Node::Wrap(wrap) => &mut wrap.partition,
         Node::Panel(n) => &mut n.partition,
+        Node::Overlay(n) => &mut n.partition,
         Node::Flow(n) => &mut n.partition,
         Node::Text(n) => &mut n.partition,
         Node::Empty(empty) => &mut empty.partition,

@@ -382,6 +382,7 @@ fn composition(
             wrap.facet.as_ref(),
         ),
         Node::Panel(p) => (format!("{path}.panel"), None, &p.children[..], None),
+        Node::Overlay(p) => (format!("{path}.overlay"), None, &p.children[..], None),
         Node::Flow(p) => (format!("{path}.flow"), None, &p.children[..], None),
         Node::Text(_) => (format!("{path}.text"), None, &[][..], None),
         // An empty cell has no nodes, and a widget leaf has its `widget`, which the build adds.
@@ -447,6 +448,7 @@ fn composition(
             role(tree, plot_node, &p.role);
             inline::stack(tree, plot_node, p.padding, p.gap, p.align_items);
         }
+        Node::Overlay(_) => tree.set_attribute(plot_node, "type", "overlay"),
         Node::Flow(p) => {
             tree.set_attribute(plot_node, "type", "flex_wrap");
             identify(tree, plot_node, &p.id, &p.classes);

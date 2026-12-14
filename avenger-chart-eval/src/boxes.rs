@@ -15,8 +15,8 @@ use avenger_chart::{
     Chart,
 };
 use avenger_common::types::{TextAlign, TextBaseline};
-use avenger_layout::{Size, Solution};
-use avenger_scenegraph::marks::{mark::SceneMark, text::SceneTextMark};
+use avenger_layout::Size;
+use avenger_scenegraph::marks::{mark::SceneMark, rect::SceneRectMark, text::SceneTextMark};
 use avenger_style::{ComputedStyles, Property};
 use avenger_typst_label::LabelEngine;
 use std::collections::HashMap;
@@ -88,7 +88,10 @@ pub(crate) fn labels(
 /// A stack target or a focusable component view, in tree order.
 #[derive(Clone, Debug)]
 pub struct EvaluatedBox {
+    pub path: String,
     pub plots_before: usize,
+    pub order: usize,
+    pub clip: Option<avenger_layout::Rect>,
     pub rect: [f32; 4],
     pub target: Option<Identity>,
     pub panel: Vec<u8>,
@@ -103,7 +106,12 @@ pub struct EvaluatedBox {
 impl EvaluatedBox {
     pub fn contains(&self, [x, y]: [f32; 2]) -> bool {
         let [left, top, w, h] = self.rect;
-        x >= left && y >= top && x < left + w && y < top + h
+        self.clip
+            .is_none_or(|r| x >= r.x && y >= r.y && x < r.right() && y < r.bottom())
+            && x >= left
+            && y >= top
+            && x < left + w
+            && y < top + h
     }
 }
 
@@ -113,10 +121,10 @@ pub(crate) fn draw(
     resolved: &Resolved,
     labels: &Labels,
     lowered: &Lowered,
-    solution: &Solution<SlabId>,
+    solution: &crate::overlay::Placed,
     nodes: &StyleNodes,
     styles: &ComputedStyles,
-    marks: &mut Vec<SceneMark>,
+    marks: &mut Vec<(SlabId, SceneMark)>,
 ) -> Vec<EvaluatedBox> {
     let mut boxes = Vec::new();
     for item in &resolved.tree.boxes {
@@ -133,7 +141,7 @@ pub(crate) fn draw(
                 let mut mark = label.mark.clone();
                 mark.x = scalar(r.x + label.anchor * r.width);
                 mark.y = scalar(r.y + r.height * 0.5);
-                marks.push(mark.into());
+                marks.push((*id, mark.into()));
                 (None, "text_box")
             }
             Node::Panel(p) => (
@@ -144,6 +152,7 @@ pub(crate) fn draw(
                     "flex_column"
                 },
             ),
+            Node::Overlay(_) => (None, "overlay"),
             Node::Flow(_) => (None, "flex_wrap"),
             Node::Concat(_) => (None, "concat"),
             Node::Wrap(_) => (None, "wrap"),
@@ -160,20 +169,52 @@ pub(crate) fn draw(
             .filter(|ring| ring.width > 0.);
         // Exclude a surrounding facet header and spare space from the parent's
         // slot. Padding belongs to the target.
-        let pad = match item.node {
+        let mut base = item.node;
+        let mut base_path = path.clone();
+        while let Node::Overlay(p) = base {
+            base_path =
+                crate::guides::node_path(&p.children[0], &format!("{base_path}.children[0]"));
+            base = p.children[0].node.as_ref().unwrap();
+        }
+        let pad = match base {
             Node::Panel(_) | Node::Flow(_) => {
-                crate::layout::padding(&styles[nodes.nodes[path].plot])
+                crate::layout::padding(&styles[nodes.nodes[&base_path].plot])
             }
             _ => avenger_layout::Edges::default(),
         };
+        let order = lowered.order.get(id).copied().unwrap_or_default();
+        let rect = [
+            r.x - pad.left,
+            r.y - pad.top,
+            r.width + pad.left + pad.right,
+            r.height + pad.top + pad.bottom,
+        ];
+        if order > 0 && target.is_some() {
+            // The event stream only clicks when the press and release hit
+            // the same mark. Keep a button above the changing marks behind it.
+            marks.push((
+                *id,
+                SceneRectMark {
+                    name: path.clone(),
+                    x: rect[0].into(),
+                    y: rect[1].into(),
+                    width: Some(rect[2].into()),
+                    height: Some(rect[3].into()),
+                    fill: avenger_color::ColorOrGradient::Color([0.; 4]).into(),
+                    stroke_width: 0.0.into(),
+                    interactive: Some(true),
+                    zindex: Some(-2),
+                    ..Default::default()
+                }
+                .into(),
+            ));
+        }
         boxes.push(EvaluatedBox {
+            path: path.clone(),
             plots_before: item.plots_before,
-            rect: [
-                r.x - pad.left,
-                r.y - pad.top,
-                r.width + pad.left + pad.right,
-                r.height + pad.top + pad.bottom,
-            ],
+            order,
+            clip: solution.clip(id),
+            rect,
             panel: Identity::given("", resolved.tree.partitions[path].clone()).panel_key(),
             target: item
                 .target

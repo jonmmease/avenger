@@ -1668,13 +1668,21 @@ fn facets(
         Some(Node::Concat(concat)) => ("concat", &concat.children[..], concat.facet.as_ref()),
         Some(Node::Wrap(wrap)) => ("wrap", &wrap.children[..], wrap.facet.as_ref()),
         Some(Node::Panel(p)) => ("panel", &p.children[..], None),
+        Some(Node::Overlay(p)) => ("overlay", &p.children[..], None),
         Some(Node::Flow(p)) => ("flow", &p.children[..], None),
         _ => return Ok(()),
     };
     let path = format!("{path}.{kind}");
     let child_slot = |index: usize| format!("{path}.children[{index}]");
     let child_paths: Vec<String> = (children.iter().enumerate())
-        .map(|(index, child)| node_path(child, &child_slot(index)))
+        .map(|(index, mut child)| {
+            let mut slot = child_slot(index);
+            while let Some(Node::Overlay(p)) = &child.node {
+                slot.push_str(".overlay.children[0]");
+                child = &p.children[0];
+            }
+            node_path(child, &slot)
+        })
         .collect();
     if let (Some(facet), Some(nodes)) = (facet, inputs.nodes.facets.get(&path)) {
         if !inputs.styles[nodes.facet].is_hidden() {
@@ -1724,6 +1732,7 @@ pub(crate) fn node_path(node: &proto::Node, slot: &str) -> String {
         Node::Empty(_) => "empty",
         Node::Widget(_) => "widget",
         Node::Panel(_) => "panel",
+        Node::Overlay(_) => "overlay",
         Node::Flow(_) => "flow",
         Node::Text(_) => "text",
     };
@@ -1805,6 +1814,7 @@ fn node_titles(
         Node::Concat(concat) => (concat.title.as_ref(), &concat.children[..]),
         Node::Wrap(wrap) => (wrap.title.as_ref(), &wrap.children[..]),
         Node::Panel(p) => (None, &p.children[..]),
+        Node::Overlay(p) => (None, &p.children[..]),
         Node::Flow(p) => (None, &p.children[..]),
         Node::Text(_) | Node::Empty(_) | Node::Widget(_) => return Ok(()),
     };

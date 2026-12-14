@@ -21,7 +21,7 @@ struct Spec {
     doc: &'static str,
 }
 
-const SPECS: [Spec; 9] = [
+const SPECS: [Spec; 10] = [
     Spec {
         name: "layer",
         kind: "Layer",
@@ -63,6 +63,13 @@ const SPECS: [Spec; 9] = [
         node: "Panel",
         omit: &["tracks"],
         doc: "A column of independent charts, aligned at the left by default. The gap is 6 CSS pixels. Use `flex(child, grow => 1)` to let a child grow.",
+    },
+    Spec {
+        name: "overlay",
+        kind: "Overlay",
+        node: "Anchored",
+        omit: &[],
+        doc: "Draw a foreground over a base chart without changing its layout or scales. The foreground keeps its own coordinates. Pointer events pass through decoration to the base.",
     },
     Spec {
         name: "flex_wrap",

@@ -34,7 +34,7 @@ const CONTENT: &[(&str, &[&str])] = &[
     (
         "Node",
         &[
-            "plot", "concat", "wrap", "empty", "widget", "flow", "panel", "text",
+            "plot", "concat", "wrap", "empty", "widget", "flow", "panel", "text", "overlay",
         ],
     ),
     ("WidgetNode", &["widget"]),
@@ -125,6 +125,21 @@ const CONTENT: &[(&str, &[&str])] = &[
             "key_values",
             "partition",
             "view_scope",
+        ],
+    ),
+    (
+        "Anchored",
+        &[
+            "children",
+            "anchor",
+            "relative_to",
+            "stretch",
+            "inset",
+            "dx",
+            "dy",
+            "clip",
+            "view_scope",
+            "partition",
         ],
     ),
     (

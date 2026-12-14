@@ -386,9 +386,10 @@ pub fn surface() -> String {
     }
     function("text_box", &["value", "measure_over"], text_options());
     for composition in compositions() {
-        let leading: &[&str] = match composition.kind.takes_key() {
-            true => &["chart", "key"],
-            false => &["chart"],
+        let leading: &[&str] = match composition.kind {
+            CompositionKind::Overlay => &["base", "foreground"],
+            k if k.takes_key() => &["chart", "key"],
+            _ => &["chart"],
         };
         function(composition.name, leading, composition.params);
     }

@@ -55,6 +55,7 @@ pub(crate) fn widget_ids(chart: &mut Chart) {
             }
             Some(Node::Concat(concat)) => concat.children.iter_mut().for_each(visit),
             Some(Node::Panel(p)) => p.children.iter_mut().for_each(visit),
+            Some(Node::Overlay(p)) => p.children.iter_mut().for_each(visit),
             Some(Node::Flow(p)) => p.children.iter_mut().for_each(visit),
             Some(Node::Wrap(wrap)) => wrap.children.iter_mut().for_each(visit),
             Some(Node::Empty(_) | Node::Text(_)) | None => {}
@@ -204,6 +205,11 @@ fn local_node(node: &mut proto::Node, place: Place) {
                 local_node(child, Place::Root);
             }
         }
+        Node::Overlay(p) => {
+            for (index, child) in p.children.iter_mut().enumerate() {
+                local_node(child, if index == 0 { place } else { Place::Root });
+            }
+        }
         Node::Flow(p) => {
             distinct(&mut p.classes);
             for child in &mut p.children {
@@ -334,6 +340,12 @@ impl Hoist<'_> {
             Node::Widget(_) => {}
             Node::Panel(p) => self.children(
                 &format!("{path}.panel"),
+                &mut p.partition,
+                &mut p.children,
+                parent,
+            ),
+            Node::Overlay(p) => self.children(
+                &format!("{path}.overlay"),
                 &mut p.partition,
                 &mut p.children,
                 parent,

@@ -227,6 +227,7 @@ message Node {
     Panel panel = 6;
     FlowPanel flow = 7;
     TextBox text = 8;
+    Anchored overlay = 9;
   }
 }
 
@@ -521,6 +522,54 @@ message ViewScope {
   repeated Scope scopes = 1;
   bool focusable = 2;
   bool own_focus_ring = 3;
+}
+
+enum OverlayReference {
+  OVERLAY_REFERENCE_UNSPECIFIED = 0;
+  OVERLAY_REFERENCE_CHART = 1;
+  OVERLAY_REFERENCE_PLOT = 2;
+}
+
+enum OverlayAnchor {
+  OVERLAY_ANCHOR_UNSPECIFIED = 0;
+  OVERLAY_ANCHOR_CENTER = 1;
+  OVERLAY_ANCHOR_TOP_LEFT = 2;
+  OVERLAY_ANCHOR_TOP = 3;
+  OVERLAY_ANCHOR_TOP_RIGHT = 4;
+  OVERLAY_ANCHOR_LEFT = 5;
+  OVERLAY_ANCHOR_RIGHT = 6;
+  OVERLAY_ANCHOR_BOTTOM_LEFT = 7;
+  OVERLAY_ANCHOR_BOTTOM = 8;
+  OVERLAY_ANCHOR_BOTTOM_RIGHT = 9;
+}
+
+enum OverlayStretch {
+  OVERLAY_STRETCH_UNSPECIFIED = 0;
+  OVERLAY_STRETCH_NONE = 1;
+  OVERLAY_STRETCH_X = 2;
+  OVERLAY_STRETCH_Y = 3;
+  OVERLAY_STRETCH_BOTH = 4;
+}
+
+// The first child determines the layout. The second draws above it.
+message Anchored {
+  repeated Node children = 1;
+  // Anchor to the whole chart (default) or the drawing area of a single plot.
+  OverlayReference relative_to = 2;
+  // Where to align the foreground in the reference box. Defaults to center.
+  OverlayAnchor anchor = 3;
+  // Fill the inset box along neither axis (none), x, y or both.
+  OverlayStretch stretch = 4;
+  // Space inside each reference edge in CSS pixels. Defaults to zero.
+  float inset = 5;
+  // Translate to the right in CSS pixels after placement. Negative moves left.
+  float dx = 6;
+  // Translate down in CSS pixels after placement. Negative moves up.
+  float dy = 7;
+  // Clip to the original reference box. Defaults to true for plot and false for chart.
+  optional bool clip = 8;
+  repeated PartitionValue partition = 9;
+  ViewScope view_scope = 10;
 }
 
 enum StackAlign {

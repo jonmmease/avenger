@@ -575,6 +575,7 @@ fn cells(chart: &Chart, node: &proto::Node, column: &str) -> Vec<(Option<String>
                 Some(proto::node::Node::Wrap(wrap)) => (&wrap.partition, false),
                 Some(proto::node::Node::Empty(empty)) => (&empty.partition, true),
                 Some(proto::node::Node::Panel(p)) => (&p.partition, false),
+                Some(proto::node::Node::Overlay(p)) => (&p.partition, false),
                 Some(proto::node::Node::Flow(p)) => (&p.partition, false),
                 Some(proto::node::Node::Text(p)) => (&p.partition, false),
                 Some(proto::node::Node::Widget(_)) | None => panic!("a node with a partition"),

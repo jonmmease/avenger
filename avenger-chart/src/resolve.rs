@@ -549,6 +549,41 @@ impl<'a> Walk<'a> {
                 }
                 Ok(vec![partition])
             }
+            Node::Overlay(p) => {
+                let path = format!("{path}.overlay");
+                let own = self.add(inherited, &p.partition, &path)?;
+                if let Some(node) = node.node.as_ref().filter(|n| n.view().is_some()) {
+                    self.tree.boxes.push(BoxRef {
+                        path: path.clone(),
+                        node,
+                        plots_before: self.tree.plots.len(),
+                        target: None,
+                    });
+                }
+                // Base scales, partitions and unnamed identities belong to the original slot.
+                let leaves = self.node(
+                    &p.children[0],
+                    format!("{path}.children[0]"),
+                    place.clone(),
+                    &own,
+                )?;
+                let partition = common(&leaves).expect("a base has a leaf");
+                self.tree.partitions.insert(path.clone(), partition.clone());
+                self.ancestors.push(Ancestor {
+                    path: path.clone(),
+                    node: node.node.as_ref().unwrap(),
+                });
+                self.node(
+                    &p.children[1],
+                    format!("{path}.children[1]"),
+                    // Appending an outer badge keeps the base and every inner
+                    // badge at the same address, including anonymous plots.
+                    format!("{place}.overlay[{}]", p.children[0].base_and_depth().1),
+                    &partition,
+                )?;
+                self.ancestors.pop();
+                Ok(leaves)
+            }
             container => {
                 let (kind, id, children, partition, facet) = match container {
                     Node::Concat(p) => {
@@ -664,7 +699,7 @@ pub(crate) fn sharing(node: &Node, channel: Channel) -> Sharing {
         Node::Wrap(wrap) => (wrap.resolve.as_ref(), wrap.facet.is_some()),
         Node::Plot(plot) => return rule(plot.resolve.as_ref(), channel).unwrap_or(Sharing::Shared),
         Node::Empty(_) | Node::Widget(_) | Node::Text(_) => return Sharing::Shared,
-        Node::Panel(_) | Node::Flow(_) => return Sharing::Independent,
+        Node::Panel(_) | Node::Flow(_) | Node::Overlay(_) => return Sharing::Independent,
     };
     let default = match channel {
         Channel::X | Channel::Y | Channel::Theta | Channel::Radius if !facet => {
@@ -690,7 +725,7 @@ pub(crate) fn projection_sharing(node: &Node) -> Sharing {
         Node::Concat(concat) => (concat.resolve.as_ref(), concat.facet.is_some()),
         Node::Wrap(wrap) => (wrap.resolve.as_ref(), wrap.facet.is_some()),
         Node::Plot(_) | Node::Empty(_) | Node::Widget(_) | Node::Text(_) => return Sharing::Shared,
-        Node::Panel(_) | Node::Flow(_) => return Sharing::Independent,
+        Node::Panel(_) | Node::Flow(_) | Node::Overlay(_) => return Sharing::Independent,
     };
     match Sharing::try_from(resolve.map_or(0, |resolve| resolve.projection)) {
         Ok(sharing @ (Sharing::Shared | Sharing::Independent)) => sharing,
@@ -717,7 +752,10 @@ pub fn scale_channel(channel: Channel) -> Channel {
 fn family_scope<'a>(plot: &'a PlotRef) -> &'a str {
     let mut child = plot.path.as_str();
     for ancestor in plot.ancestors.iter().rev() {
-        if matches!(ancestor.node, Node::Panel(_) | Node::Flow(_)) {
+        if matches!(
+            ancestor.node,
+            Node::Panel(_) | Node::Flow(_) | Node::Overlay(_)
+        ) {
             return child;
         }
         child = &ancestor.path;

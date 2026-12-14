@@ -769,3 +769,296 @@ fn stack_wrap_has_a_facet_header_on_each_label_and_target() {
     assert_eq!(out.boxes.len(), 3);
     assert_ne!(out.boxes[0].panel, out.boxes[1].panel);
 }
+
+fn playfield() -> NodeBuilder {
+    let dot = CanvasLayer::symbol(
+        cars_dataset().slice(0, 1),
+        SymbolMark::builder()
+            .x(Encoding::direct_value(50.))
+            .y(Encoding::direct_value(25.)),
+    );
+    Plot::canvas(CanvasPlot::new([dot]).options(Canvas::builder().view_box([100., 50.]))).into()
+}
+
+fn badge() -> NodeBuilder {
+    use avenger_chart::proto::{Panel, TextBox};
+    Panel::new(Direction::Row)
+        .id("badge")
+        .interactive(true)
+        .children([TextBox::new("9").min_width(42.)])
+        .into()
+}
+
+#[test]
+fn overlay_anchors_follow_the_chart_or_the_letterboxed_plot() {
+    use avenger_chart::proto::{Anchored, OverlayAnchor::*, OverlayReference, TextBox};
+    for (anchor, x, y) in [
+        (TopLeft, 0., 0.),
+        (Top, 0.5, 0.),
+        (TopRight, 1., 0.),
+        (Left, 0., 0.5),
+        (Center, 0.5, 0.5),
+        (Unspecified, 0.5, 0.5),
+        (Right, 1., 0.5),
+        (BottomLeft, 0., 1.),
+        (Bottom, 0.5, 1.),
+        (BottomRight, 1., 1.),
+    ] {
+        let nested = Anchored::builder().children([playfield(), TextBox::new("note").into()]);
+        for relative in [OverlayReference::Chart, OverlayReference::Plot] {
+            let chart = Chart::builder(
+                Anchored::builder()
+                    .children([nested.clone().into(), badge()])
+                    .relative_to(relative)
+                    .anchor(anchor)
+                    .inset(8.)
+                    .dx(-12.)
+                    .dy(4.),
+            )
+            .padding_left(0.)
+            .padding_right(0.)
+            .padding_top(0.)
+            .padding_bottom(0.)
+            .build()
+            .unwrap();
+            let mut eval = evaluator(&chart);
+            for [width, height] in [[300., 300.], [400., 200.]] {
+                let result = eval.evaluate(&host([width, height])).unwrap();
+                let [left, top, w, h] = result.boxes[0].rect;
+                let gutter = if relative == OverlayReference::Plot {
+                    (height - width / 2.) / 2.
+                } else {
+                    0.
+                };
+                assert_eq!(w, 42.);
+                assert_eq!(left, -4. + x * (width - 16. - w));
+                assert_eq!(top, gutter + 12. + y * (height - 2. * gutter - 16. - h));
+                assert_eq!(result.plots[0].rect, [0., 0., width, height]);
+            }
+        }
+    }
+}
+
+#[test]
+fn overlay_uses_the_plot_inside_the_guides_in_each_coordinate_system() {
+    use avenger_chart::proto::{Anchored, OverlayAnchor, OverlayReference};
+    let plots = [
+        Plot::cartesian([CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder().x("weight").y("mpg").color("origin"),
+        )]),
+        Plot::polar([PolarLayer::symbol(
+            cars_dataset(),
+            PolarSymbolMark::builder().theta("weight").radius("mpg"),
+        )]),
+        #[cfg(feature = "geo")]
+        Plot::geo(GeoPlot::new(
+            Geo::new(Projection::builtin(ProjectionType::Mercator)),
+            [GeoLayer::symbol(
+                cars_dataset(),
+                GeoSymbolMark::builder().longitude("mpg").latitude("mpg"),
+            )],
+        )),
+    ];
+    for plot in plots {
+        let plot = plot.title("Measurements");
+        let size = [500., 320.];
+        let plain = evaluate(&Chart::builder(plot.clone()).build().unwrap(), size);
+        let [x, y, w, _] = plain.plots[0].rect;
+        for (relative, right, top) in [
+            (OverlayReference::Plot, x + w, y),
+            (OverlayReference::Chart, size[0], 0.),
+        ] {
+            let chart = Chart::builder(
+                Anchored::builder()
+                    .children([plot.clone().into(), badge()])
+                    .anchor(OverlayAnchor::TopRight)
+                    .relative_to(relative)
+                    .inset(8.),
+            )
+            .build()
+            .unwrap();
+            let result = evaluate(&chart, size);
+            assert_eq!(result.plots[0].rect, plain.plots[0].rect);
+            let [left, t, width, _] = result.boxes[0].rect;
+            assert!((left + width - (right - 8.)).abs() < 0.01);
+            assert!((t - (top + 8.)).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn overlay_stretches_only_the_requested_axes_and_clips_before_offsets() {
+    use avenger_chart::proto::{Anchored, OverlayReference, OverlayStretch::*};
+    for stretch in [X, Y, Both] {
+        let chart = Chart::builder(
+            Anchored::builder()
+                .children([playfield(), badge()])
+                .stretch(stretch)
+                .inset(8.),
+        )
+        .build()
+        .unwrap();
+        let result = evaluate(&chart, [300., 200.]);
+        let [_, _, w, h] = result.boxes[0].rect;
+        assert_eq!(w, if stretch == Y { 42. } else { 284. });
+        if stretch == X {
+            assert!(h < 40.)
+        } else {
+            assert_eq!(h, 184.)
+        }
+    }
+    for relative in [OverlayReference::Chart, OverlayReference::Plot] {
+        for clip in [Option::None, Some(false), Some(true)] {
+            let mut overlay = Anchored::builder()
+                .children([playfield(), badge()])
+                .relative_to(relative)
+                .anchor(avenger_chart::proto::OverlayAnchor::TopLeft)
+                .dy(-5.);
+            if let Some(c) = clip {
+                overlay = overlay.clip(c);
+            }
+            let chart = Chart::builder(overlay)
+                .padding_left(0.)
+                .padding_right(0.)
+                .padding_top(0.)
+                .padding_bottom(0.)
+                .build()
+                .unwrap();
+            let result = evaluate(&chart, [300., 300.]);
+            let b = &result.boxes[0];
+            let top = if relative == OverlayReference::Plot {
+                75.
+            } else {
+                0.
+            };
+            assert!(b.contains([10., top + 1.]));
+            assert_eq!(
+                b.contains([10., top - 1.]),
+                !clip.unwrap_or(relative == OverlayReference::Plot)
+            );
+        }
+    }
+}
+
+#[test]
+fn overlay_preserves_facet_headers_shared_scales_and_base_geometry() {
+    use avenger_chart::proto::{Anchored, OverlayReference, TextBox};
+    let draw = |decorated| {
+        let cells = Node::partitions(
+            &cars_dataset(),
+            "origin",
+            PartitionOrder::Ascending,
+            |rows| {
+                let p = Plot::cartesian([CartesianLayer::symbol(
+                    rows,
+                    SymbolMark::builder().x("weight").y("mpg").color("origin"),
+                )])
+                .title("Measurements");
+                let node: NodeBuilder = if decorated {
+                    Anchored::builder()
+                        .relative_to(OverlayReference::Plot)
+                        .children([NodeBuilder::from(p), TextBox::new("badge").into()])
+                        .into()
+                } else {
+                    p.into()
+                };
+                Ok(node)
+            },
+        )
+        .unwrap();
+        let chart = Chart::builder(Wrap::builder().facet("origin").children(cells))
+            .build()
+            .unwrap();
+        evaluate(&chart, [720., 360.])
+    };
+    let plain = draw(false);
+    let decorated = draw(true);
+    let labels = scene_texts(&decorated.scene.marks);
+    for (index, origin) in ["Europe", "Japan", "USA"].iter().enumerate() {
+        assert!(labels.iter().any(|s| s == origin));
+        assert_eq!(plain.plots[index].rect, decorated.plots[index].rect);
+        assert_eq!(plain.plots[index].identity, decorated.plots[index].identity);
+        assert_eq!(
+            plain.plots[index]
+                .coords
+                .scale(0)
+                .unwrap()
+                .numeric_interval_domain()
+                .unwrap(),
+            decorated.plots[index]
+                .coords
+                .scale(0)
+                .unwrap()
+                .numeric_interval_domain()
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn overlay_clip_applies_to_nested_paint_at_both_device_scales() {
+    use avenger_chart::proto::{Anchored, OverlayAnchor, OverlayReference, OverlayStretch};
+    let paint = Plot::canvas([CanvasLayer::rect(
+        cars_dataset().slice(0, 1),
+        CanvasRectMark::builder().fill(Encoding::direct_value("#ff0000")),
+    )]);
+    for clip in [false, true] {
+        let nested = Anchored::builder()
+            .children([playfield(), NodeBuilder::from(paint.clone())])
+            .stretch(OverlayStretch::Both)
+            .clip(false);
+        let chart = Chart::builder(
+            Anchored::builder()
+                .relative_to(OverlayReference::Plot)
+                .anchor(OverlayAnchor::TopLeft)
+                .dy(-10.)
+                .stretch(OverlayStretch::Both)
+                .children([playfield(), NodeBuilder::from(nested)])
+                .clip(clip),
+        )
+        .padding_left(0.)
+        .padding_right(0.)
+        .padding_top(0.)
+        .padding_bottom(0.)
+        .build()
+        .unwrap();
+        let out = evaluate(&chart, [100., 100.]);
+        let svg = avenger_svg::SvgRenderer::new()
+            .render_scene_graph(&out.scene, &engine())
+            .unwrap();
+        for scale in [1, 2] {
+            let image = avenger_render_fixtures::raster::svg_to_png(&svg, scale as f32);
+            let red = |y| image.get_pixel(50 * scale, y * scale).0 == [255, 0, 0, 255];
+            assert!(red(30));
+            assert_eq!(red(20), !clip);
+        }
+    }
+}
+
+#[test]
+fn overlay_in_a_stack_includes_the_plot_title_and_legend() {
+    use avenger_chart::proto::{Anchored, OverlayAnchor, Panel, TextBox};
+    let plot = Plot::cartesian([CartesianLayer::symbol(
+        cars_dataset(),
+        SymbolMark::builder().x("weight").y("mpg").color("origin"),
+    )])
+    .title("Measurements");
+    let left = Anchored::builder()
+        .children([plot.into(), badge()])
+        .anchor(OverlayAnchor::TopRight);
+    let chart = Chart::builder(
+        Panel::new(Direction::Row).children([NodeBuilder::from(left), TextBox::new("Side").into()]),
+    )
+    .build()
+    .unwrap();
+    let out = evaluate(&chart, [700., 400.]);
+    let [x, y, w, _] = out.plots[0].rect;
+    let [left, top, width, _] = out.boxes[0].rect;
+    assert!(
+        top < y && left + width > x + w,
+        "{:?} {:?}",
+        out.boxes[0].rect,
+        out.plots[0].rect
+    );
+}

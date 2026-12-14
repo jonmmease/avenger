@@ -302,7 +302,7 @@ impl Chart {
             let owns_box = !has_plot
                 || matches!(
                     node.node,
-                    Some(Node::Panel(_) | Node::Flow(_) | Node::Text(_))
+                    Some(Node::Panel(_) | Node::Flow(_) | Node::Overlay(_) | Node::Text(_))
                 );
             if let Some(view) = node.node.as_mut().and_then(Node::view_mut) {
                 if root && owns_box {
@@ -316,7 +316,7 @@ impl Chart {
             }
             root = false;
             match &mut node.node {
-                Some(Node::Plot(_)) => {}
+                Some(Node::Plot(_) | Node::Overlay(_)) => {}
                 Some(Node::Panel(p)) => qualify(&mut p.id),
                 Some(Node::Flow(p)) => qualify(&mut p.id),
                 Some(Node::Text(p)) => qualify(&mut p.id),
@@ -392,6 +392,7 @@ impl Chart {
                 Some(Node::Plot(each)) => plot(each, found, key),
                 Some(
                     Node::Panel(proto::Panel { children, .. })
+                    | Node::Overlay(proto::Anchored { children, .. })
                     | Node::Flow(proto::FlowPanel { children, .. })
                     | Node::Concat(proto::Concat { children, .. })
                     | Node::Wrap(proto::Wrap { children, .. }),
@@ -436,6 +437,9 @@ impl Chart {
             visit(node);
             match &mut node.node {
                 Some(Node::Panel(p)) => p.children.iter_mut().for_each(|child| walk(child, visit)),
+                Some(Node::Overlay(p)) => {
+                    p.children.iter_mut().for_each(|child| walk(child, visit))
+                }
                 Some(Node::Flow(p)) => p.children.iter_mut().for_each(|child| walk(child, visit)),
                 Some(Node::Concat(concat)) => {
                     (concat.children.iter_mut()).for_each(|child| walk(child, visit))
@@ -475,6 +479,7 @@ fn node_is_interactive(node: &proto::Node) -> bool {
         Some(Node::Concat(concat)) => concat.children.iter().any(node_is_interactive),
         Some(Node::Wrap(wrap)) => wrap.children.iter().any(node_is_interactive),
         Some(Node::Panel(p)) => p.interactive || p.children.iter().any(node_is_interactive),
+        Some(Node::Overlay(p)) => p.children.iter().any(node_is_interactive),
         Some(Node::Flow(p)) => p.children.iter().any(node_is_interactive),
         Some(Node::Text(_)) => false,
         Some(Node::Widget(_)) => true,
@@ -506,6 +511,7 @@ impl proto::node::Node {
     pub fn view(&self) -> Option<&proto::ViewScope> {
         match self {
             Self::Panel(p) => p.view_scope.as_ref(),
+            Self::Overlay(p) => p.view_scope.as_ref(),
             Self::Flow(p) => p.view_scope.as_ref(),
             Self::Text(p) => p.view_scope.as_ref(),
             Self::Concat(p) => p.view_scope.as_ref(),
@@ -516,11 +522,53 @@ impl proto::node::Node {
     fn view_mut(&mut self) -> Option<&mut Option<proto::ViewScope>> {
         match self {
             Self::Panel(p) => Some(&mut p.view_scope),
+            Self::Overlay(p) => Some(&mut p.view_scope),
             Self::Flow(p) => Some(&mut p.view_scope),
             Self::Text(p) => Some(&mut p.view_scope),
             Self::Concat(p) => Some(&mut p.view_scope),
             Self::Wrap(p) => Some(&mut p.view_scope),
             _ => None,
         }
+    }
+}
+
+impl proto::Node {
+    /// Follow only the base of each overlay to the node that determines layout.
+    pub(crate) fn base(&self) -> &Self {
+        self.base_and_depth().0
+    }
+
+    pub(crate) fn base_and_depth(&self) -> (&Self, usize) {
+        let mut node = self;
+        let mut depth = 0;
+        while let Some(proto::node::Node::Overlay(p)) = &node.node {
+            let Some(base) = p.children.first() else {
+                break;
+            };
+            node = base;
+            depth += 1;
+        }
+        (node, depth)
+    }
+}
+
+impl proto::Anchored {
+    pub(crate) fn check_base(&self, base: &proto::Node) -> Result<(), &'static str> {
+        if self.relative_to() == proto::OverlayReference::Plot
+            && !matches!(base.base().node, Some(proto::node::Node::Plot(_)))
+        {
+            return Err("overlay with relative_to => 'plot' needs a single plot as its base. Apply overlay to the intended plot before composing the charts");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_offsets(&self) -> Result<(), &'static str> {
+        if !self.inset.is_finite() || self.inset < 0. {
+            return Err("overlay inset must be finite and nonnegative");
+        }
+        if !self.dx.is_finite() || !self.dy.is_finite() {
+            return Err("overlay dx and dy must be finite");
+        }
+        Ok(())
     }
 }

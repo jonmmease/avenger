@@ -35,7 +35,7 @@ const STOPS: [&str; 4] = ["ValueRef", "TableRef", "Table", "Encoding"];
 /// The composition nodes, each with its structural fields: its children, its partition, what a
 /// composition sets, such as the direction of a concat, and the widgets of a plot. Their other
 /// fields are the options of the compositions.
-pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 6] = [
+pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 7] = [
     (
         "Plot",
         &[
@@ -64,6 +64,7 @@ pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 6] = [
             "view_scope",
         ],
     ),
+    ("Anchored", &["children", "partition", "view_scope"]),
     ("FlowPanel", &["children", "partition", "view_scope"]),
     (
         "TextBox",

@@ -47,6 +47,7 @@ pub fn widgets_alone<'a>(nodes: impl IntoIterator<Item = &'a proto::Node>) -> bo
     // The count of the widget leaves, and whether a plot stands among them.
     fn count(node: &proto::Node, leaves: &mut usize, plot: &mut bool) {
         match &node.node {
+            Some(Node::Overlay(p)) => count(&p.children[0], leaves, plot),
             Some(Node::Widget(_)) => *leaves += 1,
             Some(Node::Plot(_) | Node::Panel(_) | Node::Flow(_) | Node::Text(_)) => *plot = true,
             Some(Node::Concat(concat)) => {
@@ -82,6 +83,7 @@ fn tracks_of(concat: &proto::Concat) -> [usize; 2] {
 /// one of each, whatever the tracks of its own table.
 pub(crate) fn extent(node: &proto::Node) -> [usize; 2] {
     match &node.node {
+        Some(Node::Overlay(p)) => extent(&p.children[0]),
         Some(Node::Concat(concat)) if !widgets_alone(&concat.children) => tracks_of(concat),
         _ => [1, 1],
     }
@@ -219,6 +221,29 @@ fn place(
         );
     }
     match &node.node {
+        Some(Node::Overlay(p)) => {
+            place(
+                &p.children[0],
+                &format!("{path}.overlay.children[0]"),
+                table,
+                start,
+                span,
+                cell,
+                count,
+                tables,
+            )?;
+            *count += 1;
+            place(
+                &p.children[1],
+                &format!("{path}.overlay.children[1]"),
+                *count,
+                [0, 0],
+                extent(&p.children[1]),
+                false,
+                count,
+                tables,
+            )?;
+        }
         // A plot that fixes its size fixes its tracks, except in a cell of a wrap, whose sizes
         // come from the wrap.
         Some(Node::Plot(plot)) if !cell => {

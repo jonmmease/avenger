@@ -20,6 +20,7 @@ mod guides;
 mod layout;
 mod lumps;
 mod marks;
+mod overlay;
 mod polar;
 mod polyline;
 mod reach;
