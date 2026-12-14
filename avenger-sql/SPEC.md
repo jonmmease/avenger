@@ -834,7 +834,11 @@ FROM penguins |> WHERE body_mass_g > 4000
                          tools => [snap(body_mass_g, 4200)]) AS chart
 ```
 
-A component (`CREATE COMPONENT`) draws in a cell of its own (standalone or in `hconcat`/`vconcat`). Passing its call in `controls => [...]` on a mark or a `layer` draws the view in the guide area of the plot instead, as a widget in `controls => [...]` draws, on the side of the call's `orient`, or of `OPTIONS (orient = ...)`, or at the bottom. A component is not a positional argument of `layer(...)`. The guide spans the plot's length, and its thickness is the `height` of its view, or the `width` on the left and the right:
+A `CREATE COMPONENT` view can stand alone or sit beside a plot. Pass a component call in `controls => [...]` on a mark or a `layer` to place its whole view on one side of the plot. The call's `orient` overrides `OPTIONS (orient = ...)` on the definition. The default is `'bottom'`. A component can return a single plot, `hstack`, `vstack` or `flow`. The array accepts widget and component calls. To use a stack there, define a component that returns it. A component cannot be a positional argument of `layer(...)`.
+
+The [player component](../examples/canvas/modules/transport.av.sql) puts a reset button, slider and frame number in one row. The [standalone player](../examples/canvas/player.av.sql) selects `player(&frame, id => 'player')` as its chart. The [hosted player](../examples/canvas/hosted-player.av.sql) uses `controls => [player(&frame, id => 'player')]` on a bar chart.
+
+This slider takes the full width of the plot and sets its height to 40 pixels.
 
 ```sql
 IMPORT MODULE fixture.*;
@@ -874,10 +878,12 @@ FROM penguins
    ) AS chart
 ```
 
-- A view that sets its length along its side, a `width` on the top or the bottom or a `height` on the left or the right, stands at that length in the row of the plot's widgets on its side instead, after the widgets, and moves to a row farther out when the row is full, as a widget does. On a row that a thicker widget sets, the guide keeps its own thickness at the edge nearest the plot.
-- A guide stands past the `offset` of its instance from its plot, which `component { offset: 12; }` sets in the base stylesheet, as `widget { offset: 12; }` sets for widgets. The guides and the widgets of one row stand apart by the largest offset among them, so `component#mass { offset: 20; }` moves one instance farther from its plot and from its neighbors.
-- A control in `controls => [...]` draws without axes, grid lines, or a border. An `axis` on a position channel of its view is an error when the call is in `controls => [...]`.
-- The positions of a control have scales of its own, fitted to its marks, also when its call reads the column of the plot's `x`. Its other channels, as a `fill`, take the scales of its plot and fit none of them.
+- Each side keeps widgets and components in call order. A single plot without a length along its side takes a line of its own. Set `width` at the top or bottom, or `height` at the left or right, to give it a fixed length. Use `min_width` and `preferred_width` (or their height counterparts) for a flexible plot.
+- A stack or flow occupies one slot. Its children and padding determine how much room it needs. Flexible controls shrink to their minima before the next control wraps to a new line. Each line shares spare room among flexible controls. A flow can also wrap inside its slot.
+- The stylesheet sets `offset` to 12 pixels for both components and widgets. Each control sits that far from the near edge of its line. The largest offset in the line sets the gap between controls. Use `component#mass { offset: 20; }` to change the offset of one instance.
+- Hosted views omit axes, grid lines, plot borders and legends by default. A local scale can request an axis or legend explicitly, for example `x(v, axis => title('Frame'))`. The view reserves space for it. Standalone views retain their usual guides.
+- A component fits its own scales by default. Add `OPTIONS (inherit_scales = ['color', 'size'])` to its definition to read those scales from a host without changing the host's domain, palette or legend. Each requested channel matches independently and exactly. If the host supplies `color` alone, the component still fits `size` locally. A host's `fill` cannot supply `color`. Standalone calls use local scales.
+- Several host layers can share a matching scale. If they use independent scales for a requested channel, share the scale or remove that channel from `inherit_scales`. Positions always stay local. Direct encodings such as `value('red')` bypass scales.
 - A drag that starts on a control stays with the control: `inverted.<id>` gives the pointer through the control's scales, and a pointer past its edge gives the value at the edge.
 - A `layer` with only `tools` or `controls` and no marks is an error, since no plot holds them.
 - A pipe `WHERE` above the call, in its query, that reads a target of the call warns when the view reads the call's rows and the call gives no `domain`, since the filter changes the rows that the view fits as the target moves.
@@ -888,7 +894,7 @@ FROM penguins
 - The body of a focusable instance reads the key rows of `avenger.events` only while it has the focus, and its own `focus` and `blur` rows, whose `mark_id` is its `id`. A `focus` row from the Tab key has the `key` `Tab`.
 - The body of an instance without the option reads no key row and no `focus` or `blur` row, and a test of `type` against one of their types is an error, with a help that adds the option.
 - An instance is one stop of the Tab key, also when its view holds several plots.
-- While an instance has the focus from the Tab key, or from a key pressed after a press gave it the focus, the chart draws a focus ring around each plot of its view, which `component:focus-visible` or `tool:focus-visible` styles with the outline properties. `OPTIONS (focus_ring = FALSE)` draws none, for a view that draws its own ring. `focus_ring` without `focusable = TRUE` is an error.
+- While an instance has the focus from the Tab key, or from a key pressed after a press gave it the focus, the chart draws one focus ring around the outer box of a stack or flow, or around each plot in other views. The selectors `component:focus-visible` and `tool:focus-visible` style the ring with the outline properties. `OPTIONS (focus_ring = FALSE)` draws none, for a view that draws its own ring. `focus_ring` without `focusable = TRUE` is an error.
 
 A module holds `CREATE PUBLIC COMPONENT`, `CREATE PRIVATE COMPONENT`, `CREATE PUBLIC TOOL`, and `CREATE PRIVATE TOOL`. A script calls a public component or tool through an import, as `controls.toggle(...)` after `IMPORT MODULE controls`, or `toggle(...)` after `IMPORT MODULE controls.*`. The body of a module's component or tool reads the items of its module, its private functions among them, and the names that the module's imports bind, and none of the script's.
 
