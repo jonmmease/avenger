@@ -205,6 +205,8 @@ async function report(name) {
     const before = await page.evaluate(() => ({ posts, width: document.querySelector("avenger-chart canvas").width }));
     await page.setViewportSize({ width: 480, height: 1200 });
     await page.waitForFunction(width => document.querySelector("avenger-chart canvas").width < width, before.width);
+    const size = await charts.first().evaluate(c => [c.width, c.clientWidth * devicePixelRatio]);
+    assert.ok(Math.abs(size[0] - size[1]) <= 1, `unexpected drawing buffer width: ${size}`);
     // Reflow uses the labels in the chart itself, without another worker request.
     assert.equal(await page.evaluate(() => posts), before.posts);
     const hosted = charts.first();
@@ -216,13 +218,17 @@ async function report(name) {
     for (const [i, rail] of [hosted, charts.nth(1)].entries()) {
       await rail.scrollIntoViewIfNeeded();
       const { x, y, width, height } = await rail.boundingBox();
-      const previous = await page.evaluate(() => document.querySelectorAll("avenger-chart")[2].updates);
-      const line = y + (i === 0 ? height - 21 : height / 2);
-      await page.mouse.move(x + width * 0.45, line);
+      const previous = await page.evaluate(() => [...document.querySelectorAll("avenger-chart")].map(el => el.updates));
+      // At this width the hosted rail shares a row with the first checkbox.
+      const line = y + (i === 0 ? 210 : height / 2);
+      await page.mouse.move(x + width * 0.68, line);
       await page.mouse.down();
-      await page.mouse.move(x + width * 0.7, line, { steps: 4 });
+      await page.mouse.move(x + width * 0.8, line, { steps: 4 });
       await page.mouse.up();
-      await page.waitForFunction(n => document.querySelectorAll("avenger-chart")[2].updates > n, previous);
+      await page.waitForFunction(({ previous, i }) => {
+        const charts = document.querySelectorAll("avenger-chart");
+        return charts[i].updates > previous[i] && charts[2].updates > previous[2];
+      }, { previous, i });
     }
   }
   if (name === "frames") await page.waitForFunction(() => draws >= 10);
