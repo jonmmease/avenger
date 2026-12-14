@@ -127,6 +127,13 @@ impl<State: Send + Sync + 'static> Widget<State> for Checkbox<State> {
         }
     }
 
+    fn sync_focus(&self, own: &mut CheckboxState, focused: bool) -> bool {
+        if !focused {
+            own.space = false;
+        }
+        true
+    }
+
     fn view(&self, app: &State, own: &CheckboxState) -> CheckboxView {
         CheckboxView {
             checked: self.checked(app),
@@ -226,7 +233,7 @@ impl<State: Send + Sync + 'static> Widget<State> for Checkbox<State> {
         let event = match event {
             WidgetEvent::Input(event) => event,
             WidgetEvent::Blur | WidgetEvent::Cancel => {
-                own.space = false;
+                self.sync_focus(own, false);
                 return Rebuild::none();
             }
             WidgetEvent::Focus => return Rebuild::none(),

@@ -274,8 +274,9 @@ impl Host {
             cell.settle(now, self.timeout).await?;
             captured.extend(cell.app.state_mut().take_events());
         }
-        if let Some(token) = self.cells[self.input].app.state_mut().take_interaction() {
-            self.interaction = Some(token);
+        let gesture = self.cells[self.input].app.state_mut().take_interaction();
+        if gesture.is_some() && self.session.reads_events() {
+            self.interaction = gesture;
         }
         let reports = std::mem::take(&mut *self.reports.lock().unwrap());
         if !reports.foci.is_empty() {
@@ -287,11 +288,14 @@ impl Host {
             vec![frame(&captured)]
         };
         // Opening the session already ran the schedules for frame zero.
-        let at = (!elapsed.is_zero() && self.session.next_tick().is_some()).then_some(elapsed);
-        let interaction = if at.is_some() || self.session.next_tick().is_none() {
-            self.interaction.take()
+        let next = self.session.next_tick();
+        let at = (!elapsed.is_zero() && next.is_some()).then_some(elapsed);
+        let waiting =
+            matches!(next, Some(avenger_query_graph::chart_graph::NextTick::At(t)) if elapsed < t);
+        let interaction = if waiting {
+            gesture.and(self.interaction)
         } else {
-            None
+            self.interaction.take()
         };
         let mut changed = Vec::new();
         if let Some(outcome) = self.session.pass_from(reports.changes, frames, at).await {

@@ -764,6 +764,7 @@ fn follow(chart: String, sink: Sink) {
     }
     // The frames of events that wait for the next pass, in the order of their capture.
     let mut held: Vec<(u64, RecordBatch)> = Vec::new();
+    let mut pending_frames: Option<std::ops::RangeInclusive<u64>> = None;
     let (wake, wakes) = crossbeam_channel::unbounded();
     let watch_project = |session: &Session| {
         let wake = wake.clone();
@@ -784,6 +785,7 @@ fn follow(chart: String, sink: Sink) {
     while !sink.closed() {
         let wait = match watch.changed() {
             Burst::Ended(events) => {
+                pending_frames = None;
                 let paths: Vec<PathBuf> = events.iter().map(|path| canonical(path)).collect();
                 // The charts of a new version of a file lay out at the sizes of their content.
                 let root = session.watched_directory();
@@ -883,10 +885,18 @@ fn follow(chart: String, sink: Sink) {
         ticked = tick.or(ticked);
         // One pass: the frames of events go to the graph in their order, the statements that
         // are due run, and the graph runs once after them.
-        let batch = held
-            .first()
-            .zip(held.last())
-            .map(|(first, last)| first.0..=last.0);
+        // A periodic graph can take event frames before the tick that reads them.
+        if let Some((first, last)) = held.first().zip(held.last()) {
+            let start = pending_frames.as_ref().map_or(first.0, |r| *r.start());
+            pending_frames = Some(start..=last.0);
+        }
+        let batch = if tick.is_some() || next.is_none() {
+            pending_frames.take()
+        } else if !held.is_empty() {
+            pending_frames.clone()
+        } else {
+            None
+        };
         let frames = held.drain(..).map(|(_, frame)| frame).collect();
         if let Some(outcome) = runtime.block_on(session.pass_from(changes, frames, tick)) {
             let message = match batch {

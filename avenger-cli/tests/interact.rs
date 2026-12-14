@@ -1613,8 +1613,9 @@ fn todo(script: &str) -> Vec<Value> {
         include_str!("../../examples/todo/todo.av.sql"),
     )
     .unwrap();
+    fs::create_dir(dir.path().join("styles")).unwrap();
     fs::write(
-        dir.path().join("todo.css"),
+        dir.path().join("styles/main.css"),
         include_str!("../../examples/todo/styles/main.css"),
     )
     .unwrap();
@@ -1625,8 +1626,6 @@ fn todo(script: &str) -> Vec<Value> {
             "todo.av.sql",
             "--size",
             "314x102",
-            "--style",
-            "todo.css",
             "--json",
             "--script",
             "keys.txt",

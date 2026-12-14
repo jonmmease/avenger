@@ -99,6 +99,7 @@ export async function createClient(options = {}) {
     unschedule(group);
     group.inputs = [];
     group.frames = [];
+    group.activation = group.retryActivation = undefined;
     group.bytes = undefined;
     ready.delete(group);
     if (group.open && !stopped) enqueue(group); // close after the active request
@@ -123,8 +124,10 @@ export async function createClient(options = {}) {
     }
     // Keep the originating view on this side of the worker. Input-only
     // steps must not acknowledge frames held until the next scheduled tick.
-    const activation = request.frames?.length ? group.activation : group?.retryActivation;
-    if (request.frames?.length) group.activation = undefined;
+    const tick = request.at !== undefined;
+    const activation = group?.retryActivation ?? (request.frames?.length || tick ? group.activation : undefined);
+    // A periodic graph can receive the events before its next tick.
+    if (tick || (request.frames?.length && group.next === undefined)) group.activation = undefined;
     active = { group, request, order, activation };
     try {
       worker.postMessage(request, transfers);

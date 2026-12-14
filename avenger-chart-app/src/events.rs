@@ -166,7 +166,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             SceneGraphEvent::Composing(event) => {
                 capture.composing = !event.text.is_empty() && editing;
             }
-            SceneGraphEvent::Composed(_) => capture.composing = false,
+            SceneGraphEvent::Composed(_) | SceneGraphEvent::Paste(_) => capture.composing = false,
             SceneGraphEvent::MouseDown(_) | SceneGraphEvent::WindowFocused(false) => {
                 capture.composing = false;
                 capture.interaction = capture.interaction.wrapping_add(1);

@@ -1335,6 +1335,41 @@ async fn a_failed_replacement_keeps_the_mounted_editor_writable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn autofocus_selects_text_on_the_first_draw_after_a_checkbox_had_focus() {
+    let make = |open: bool| {
+        let mut fields =
+            vec![
+                Widget::checkbox(CheckboxWidget::new(WidgetTarget::variable("check"))).id("check"),
+            ];
+        if open {
+            fields.push(
+                Widget::text_input(
+                    TextInputWidget::new(WidgetTarget::variable("guess")).autofocus(true),
+                )
+                .id("editor"),
+            );
+        }
+        leaves(
+            fields,
+            vec![
+                Variable::new("check", false),
+                Variable::new("guess", "select me"),
+            ],
+        )
+    };
+    let (mut app, updates, _) = app(make(false)).await;
+    send(
+        &mut app,
+        [keypress(NamedKey::Tab), keypress(NamedKey::Enter)],
+    )
+    .await;
+    let token = app.state_mut().take_interaction().unwrap();
+    updates.send(ChartUpdate::new(make(true)).after_input(Some(token)));
+    refresh_until(&mut app, |a| a.state().widgets().len() == 2).await;
+    assert_eq!(app.copy_text(), "select me");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn autofocus_picks_the_first_new_field_in_tab_order() {
     let (mut app, updates, _) = app(guess_chart(false)).await;
     send(&mut app, click([1., 1.])).await;
@@ -1400,6 +1435,9 @@ async fn composition_keys_cannot_cancel_or_submit_an_inline_edit_in_sql() {
             keypress(Escape),
             preedit(""),
             keypress(Escape),
+            preedit("東"),
+            WindowEvent::Paste("pasted".into()),
+            keypress(Escape),
         ],
     )
     .await;
@@ -1410,5 +1448,5 @@ async fn composition_keys_cannot_cancel_or_submit_an_inline_edit_in_sql() {
         .filter(|e| e.ty == "key_press" && e.focused.as_deref() == Some("editor"))
         .map(|e| e.key.as_deref())
         .collect();
-    assert_eq!(keys, [Some("Tab"), Some("Escape")]);
+    assert_eq!(keys, [Some("Tab"), Some("Escape"), Some("Escape")]);
 }

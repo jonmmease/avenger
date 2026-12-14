@@ -388,6 +388,18 @@ impl LiveChart {
         for (_, event) in events {
             self.update(event, runtime);
         }
+        // A chart that arrived as this frame started prepares in about the time that the frame
+        // takes to come here, so without the wait it shows a frame late or not at all.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(deadline) = settle {
+            self.updates.settle(deadline);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = settle;
+        if self.refresh.swap(false, Ordering::SeqCst) {
+            let changes = runtime.block_on(self.app.refresh());
+            self.apply(&changes);
+        }
         if keyboard {
             if let Some([x, y, w, h]) = self.app.text_entry() {
                 let cursor_rect =
@@ -409,18 +421,6 @@ impl LiveChart {
             frame.tab_pressed,
             runtime,
         );
-        // A chart that arrived as this frame started prepares in about the time that the frame
-        // takes to come here, so without the wait it shows a frame late or not at all.
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(deadline) = settle {
-            self.updates.settle(deadline);
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _ = settle;
-        if self.refresh.swap(false, Ordering::SeqCst) {
-            let changes = runtime.block_on(self.app.refresh());
-            self.apply(&changes);
-        }
         // One take in each frame, so the moves of the frame make one row.
         let token = self.app.state_mut().take_interaction();
         if !response.has_focus() || !self.window_focused {

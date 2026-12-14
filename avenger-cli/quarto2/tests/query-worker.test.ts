@@ -649,3 +649,21 @@ test("restoring a page cannot focus an editor from an old frame", async t => {
   }
   assert.deepEqual(focus, [undefined, undefined]);
 });
+
+test("a periodic graph keeps an opening gesture until its first tick", async t => {
+  const p = await page(t, { framed: false, next: 120 });
+  const a = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  const focus = [];
+  a.view.setChart = (_, opts) => focus.push(opts?.interaction);
+  a.view.callbacks.onEvents(Uint8Array.of(8), 17);
+  assert.equal((await p.finish()).at, undefined);
+  for (const output of [2, 3]) {
+    p.advance(21);
+    p.options.output = output;
+    p.wake();
+    await p.finish();
+  }
+  assert.deepEqual(focus, [17, undefined]);
+});

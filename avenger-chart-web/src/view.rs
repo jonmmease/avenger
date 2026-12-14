@@ -1196,6 +1196,10 @@ fn report_foci(view: &Rc<View>) {
 /// Passes the rows of the events that the app captured in the driver's last step to the page's
 /// `onEvents`, as one frame: the bytes of an Arrow IPC stream of one batch.
 fn report_events(view: &Rc<View>) {
+    let interaction = view
+        .interaction
+        .take()
+        .map_or(JsValue::UNDEFINED, JsValue::from);
     let rows = std::mem::take(&mut *view.events.borrow_mut());
     let Some(on_events) = (view.on_events.as_ref()).filter(|_| !rows.is_empty()) else {
         return;
@@ -1209,10 +1213,6 @@ fn report_events(view: &Rc<View>) {
             return;
         }
     };
-    let interaction = view
-        .interaction
-        .take()
-        .map_or(JsValue::UNDEFINED, JsValue::from);
     if let Err(error) = on_events.call2(&JsValue::NULL, &Uint8Array::from(&bytes[..]), &interaction)
     {
         web_sys::console::error_2(

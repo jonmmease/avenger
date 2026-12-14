@@ -280,8 +280,18 @@ impl ChartUpdates {
     }
 
     pub(crate) fn initial_editors(&self, chart: &Chart) -> Editors {
-        let initial = Editors::next(chart, &Editors::default(), 0, None);
         let mut queue = self.queue();
+        // The first queued chart may predate the app. Reuse its generation
+        // for bindings that were present from the start.
+        let first = queue.commands.iter().find_map(|command| match command {
+            Command::Update {
+                chart: Some(_),
+                editors,
+                ..
+            } => Some(editors),
+            _ => None,
+        });
+        let initial = Editors::next(chart, first.unwrap_or(&Editors::default()), 0, None);
         queue.installed = initial.clone();
         if queue.next == 0 {
             queue.editors = initial.clone();
