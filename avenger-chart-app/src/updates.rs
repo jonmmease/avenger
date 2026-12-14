@@ -142,6 +142,9 @@ impl Editors {
                 Some(Node::Widget(leaf)) => leaf.widget.iter().for_each(widget),
                 Some(Node::Plot(plot)) => plot.widgets.iter().for_each(widget),
                 Some(Node::Concat(c)) => c.children.iter().for_each(|n| visit(n, widget)),
+                Some(Node::Text(_)) => {}
+                Some(Node::Panel(p)) => p.children.iter().for_each(|n| visit(n, widget)),
+                Some(Node::Flow(p)) => p.children.iter().for_each(|n| visit(n, widget)),
                 Some(Node::Wrap(w)) => w.children.iter().for_each(|n| visit(n, widget)),
                 Some(Node::Empty(_)) | None => {}
             }

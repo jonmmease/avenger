@@ -385,6 +385,7 @@ pub struct ChartAppState {
     /// The tools of the chart's plots and layers.
     declarations: Vec<Declaration>,
     pub(crate) plots: Vec<EvaluatedPlot>,
+    pub(crate) boxes: Vec<avenger_chart_eval::EvaluatedBox>,
     pub(crate) warnings: Vec<EvalWarning>,
     /// Whether the host leaves the height of the app free, so the chart lays out at the width of
     /// the app and at the height that it needs at that width.
@@ -451,6 +452,7 @@ impl ChartAppState {
             evaluator: ChartEvaluator::new(chart, cascade, engine.clone(), registry.clone())?,
             declarations,
             plots: Vec::new(),
+            boxes: Vec::new(),
             warnings: Vec::new(),
             free_height: false,
             content_size: None,

@@ -33,6 +33,8 @@ pub(crate) struct Capture {
     rows: Vec<Event>,
     /// The plot of the press, by identity so a layout change can reorder the panels.
     press: Option<avenger_chart::resolve::Identity>,
+    /// Keep the identity, including the item keys, across a reflow.
+    stack: Option<avenger_chart::resolve::Identity>,
     /// Whether the pointer is over the chart, as the last input of the pointer tells.
     over: bool,
     /// The keyboard focus after the last inputs, before the widgets tool moves it for the next.
@@ -67,6 +69,7 @@ impl Capture {
         self.on = on;
         if !on {
             self.press = None;
+            self.stack = None;
         }
     }
 
@@ -144,6 +147,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             SceneGraphEvent::CursorLeft => state.capture.over = false,
             SceneGraphEvent::MouseDown(_) => {
                 state.capture.press = None;
+                state.capture.stack = None;
                 state.capture.over = true;
             }
             SceneGraphEvent::CursorMoved(_) | SceneGraphEvent::MouseWheel(_) => {
@@ -181,7 +185,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
         }
         let focused = (before.as_ref()).and_then(|focus| focus::id_of(state, focus));
         if state.capture.on {
-            if let Some((mut row, plot)) = row(state, input, scene, tree, inputs.time) {
+            if let Some((mut row, plot)) = row(state, input, scene, tree, inputs.time, on_widget) {
                 // A key row holds the domains of every plot of the instance that has the focus,
                 // whose private parts can stand in plots of their own.
                 let key = [types::KEY_PRESS, types::KEY_RELEASE].contains(&row.ty.as_str());
@@ -204,6 +208,13 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                     }
                 }
                 if matches!(input.event, SceneGraphEvent::MouseDown(_)) {
+                    if plot.is_none() && row.mark_id.is_some() {
+                        state.capture.stack = input
+                            .event
+                            .position()
+                            .and_then(|at| stack_at(state, at))
+                            .and_then(|b| b.target.clone());
+                    }
                     state.capture.press = plot.map(|index| state.plots[index].identity.clone());
                     released = false;
                 }
@@ -230,7 +241,14 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 let hit =
                     (input.marks.get(scene).and_then(Option::as_ref)).map(|hit| hit.name.as_str());
                 let plot = plot_under(state, down.position);
-                match focus::instance_at(&state.plots, hit, plot) {
+                match focus::instance_at(&state.plots, hit, plot).or_else(|| {
+                    state
+                        .boxes
+                        .iter()
+                        .rev()
+                        .filter(|b| b.contains(down.position))
+                        .find_map(focus::component)
+                }) {
                     Some(id) => (Some(Some(KeyboardFocus::Instance(id))), None),
                     None => (Some(None), None),
                 }
@@ -269,6 +287,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     }
     if released {
         state.capture.press = None;
+        state.capture.stack = None;
     }
     state.capture.seen = Some(state.keyboard.clone());
 }
@@ -372,12 +391,21 @@ fn plot_under(state: &ChartAppState, at: [f32; 2]) -> Option<usize> {
 /// The row of `input`, with the index of its plot, or `None` for an input that makes no row:
 /// an event that the table does not hold, and a click whose press and release have two targets
 /// in the chart's scene, `scene`, whose hit-testing tree is `tree`.
+fn stack_at(state: &ChartAppState, at: [f32; 2]) -> Option<&avenger_chart_eval::EvaluatedBox> {
+    state
+        .boxes
+        .iter()
+        .rev()
+        .find(|b| b.target.is_some() && b.contains(at))
+}
+
 fn row(
     state: &ChartAppState,
     input: &Input,
     scene: usize,
     tree: &SceneGraphRTree,
     time: i64,
+    on_widget: bool,
 ) -> Option<(Event, Option<usize>)> {
     let hears = input.hears.get(scene).copied().unwrap_or(false);
     let none = ModifiersState::default();
@@ -451,6 +479,44 @@ fn row(
         (plots.iter())
             .rposition(|plot| (plot.layers.iter()).any(|layer| layer.marks.contains(&hit.name)))
     };
+    // A captured stack keeps its item through reordering. If removed, the
+    // remainder of the gesture cannot activate a different item.
+    let under = || {
+        (!on_widget && !event.consumed && drawing().is_none())
+            .then(|| stack_at(state, at))
+            .flatten()
+    };
+    // The event stream knows that both ends are on the chart background.
+    // A click also requires the same stack occurrence at both ends.
+    if matches!(
+        input.event,
+        SceneGraphEvent::Click(_) | SceneGraphEvent::DoubleClick(_)
+    ) && under().and_then(|b| b.target.as_ref()) != state.capture.stack.as_ref()
+    {
+        return None;
+    }
+    let target = if let Some(held) = &state.capture.stack {
+        let Some(b) = state.boxes.iter().find(|b| b.target.as_ref() == Some(held)) else {
+            return Some((event, None));
+        };
+        Some(b)
+    } else if state.capture.press.is_none() {
+        under()
+    } else {
+        None
+    };
+    if let Some(b) = target {
+        event.mark_id = b
+            .target
+            .as_ref()
+            .and_then(|id| id.given_id())
+            .map(String::from);
+        event.panel = Some(b.panel.clone());
+        event.mark_type = Some(b.kind.to_owned());
+        event.mark_role = (!b.role.is_empty()).then(|| b.role.clone());
+        event.key_texts = b.keys.iter().map(|value| text(value, 0)).collect();
+        return Some((event, None));
+    }
     let held = state
         .capture
         .press

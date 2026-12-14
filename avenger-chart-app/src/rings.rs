@@ -103,6 +103,13 @@ fn rings(state: &ChartAppState) -> Vec<([f32; 4], FocusRing)> {
     else {
         return Vec::new();
     };
+    if let Some(b) = state
+        .boxes
+        .iter()
+        .find(|b| crate::focus::component(b).as_ref() == Some(id))
+    {
+        return b.ring.map(|ring| (b.rect, ring)).into_iter().collect();
+    }
     (state.plots.iter())
         .filter_map(|plot| {
             if id

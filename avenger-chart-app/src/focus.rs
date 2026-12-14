@@ -22,10 +22,24 @@ pub(crate) struct Instance {
     pub panel: Option<Vec<u8>>,
 }
 
+pub(crate) fn component(b: &avenger_chart_eval::EvaluatedBox) -> Option<Instance> {
+    Some(Instance {
+        id: b.component.clone()?,
+        panel: b.repeated.then(|| b.panel.clone()),
+    })
+}
+
 /// One stop per component and panel, in composition order.
-pub(crate) fn stops(plots: &[EvaluatedPlot]) -> Vec<Instance> {
+pub(crate) fn stops(
+    plots: &[EvaluatedPlot],
+    boxes: &[avenger_chart_eval::EvaluatedBox],
+) -> Vec<Instance> {
     let mut stops = Vec::new();
-    for plot in plots {
+    let mut views = boxes.iter().peekable();
+    for (index, plot) in plots.iter().enumerate() {
+        while let Some(view) = views.next_if(|b| b.plots_before <= index) {
+            stops.extend(component(view));
+        }
         for layer in plot.layers.iter().filter(|layer| layer.focusable) {
             let target = Instance {
                 id: layer.component.clone(),
@@ -36,6 +50,7 @@ pub(crate) fn stops(plots: &[EvaluatedPlot]) -> Vec<Instance> {
             }
         }
     }
+    stops.extend(views.filter_map(component));
     stops
 }
 
