@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 avenger-chart = { path = "../avenger-chart" }
 avenger-query-web = { path = "../avenger-query-web" }
-avenger-sql = { path = "../avenger-sql", features = ["parquet", "file-schema-serde"] }
+avenger-sql = { path = "../avenger-sql", features = ["parquet"] }
 avenger-sql-syntax = { path = "../avenger-sql-syntax" }
 avenger-sql-language = { path = "../avenger-sql-language" }
 avenger-sql-project = { path = "../avenger-sql-project" }
