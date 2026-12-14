@@ -633,6 +633,14 @@ impl ChartEvaluator {
             measured = layout.measure(&options, &mut measurer)?;
             reused = false;
         }
+        // The host may pass this natural size straight back as a fixed viewport.
+        // At a fixed width the axes can reserve more space, wrapping a control
+        // onto another row. Include that row in the height we give the host.
+        if size == [None, None] && !prepared.lowered.controls.is_empty() {
+            let width = measured.solution().size().width;
+            let at_width = layout::solve_options([Some(width), None], &styles[self.nodes.chart]);
+            measured = layout.measure_reusing(&measured, &at_width, &mut measurer)?;
+        }
         self.raised = (reused && self.raised) || measurer.raised;
         let canvas = measured.solution().size();
         let solution = crate::overlay::Placed::solve(

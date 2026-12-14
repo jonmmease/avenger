@@ -1,0 +1,25 @@
+# Canvas and controls
+
+Run these commands from this directory with `avenger` on your path.
+
+```sh
+avenger view player.av.sql
+avenger view hosted-player.av.sql
+avenger view choices.av.sql
+avenger view playfield.av.sql
+```
+
+Drag the rail to choose a frame. Click Reset or press Home while the player has focus to return to zero. End jumps to 100. Both player scripts import [the same component](modules/transport.av.sql). The first uses it as a chart. The second passes its call to `controls`. The caller only supplies the variable and an ID. The component keeps the button at a fixed size, gives the rail the spare width, and reserves space for a three-digit value.
+
+In the choices example, click a square, its label or the gap between them. Each row has a single target. Its `item_id` key identifies the choice even after the flow wraps. Resize the playfield to see the difference between canvas units in a view box and CSS pixels in the surrounding layout.
+
+## Follow a signal in Quarto 2
+
+```sh
+avenger quarto2-init
+q2 render reports/signal.av.qmd
+```
+
+Open the rendered page through a local web server. The [report](reports/signal.av.qmd) has two independent players. Drag either rail and watch the points and readouts change. Hide a layer with the checkboxes under the first plot. Narrow the page to wrap the controls and check that the same layer stays hidden.
+
+To export the first chart at twice the pixel density, run `avenger render 'reports/signal.av.qmd#1' --scale 2 -o signal.png`.
