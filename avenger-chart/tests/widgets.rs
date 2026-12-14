@@ -791,7 +791,19 @@ fn text_input_copies_agree_on_effective_behavior_and_optional_bindings() {
         field(Input, Some(false), true),
     )
     .unwrap();
+    let options = |seed: Option<&str>, focus: Option<bool>| {
+        let mut widget = field(Submit, None, true);
+        let Some(proto::widget::Kind::TextInput(input)) = &mut widget.kind else {
+            unreachable!()
+        };
+        input.initial_text = seed.map(str::to_owned);
+        input.autofocus = focus;
+        widget
+    };
+    pair(options(Some(""), None), options(Some(""), Some(false))).unwrap();
     for (a, b, name) in [
+        (options(None, None), options(Some(""), None), "initial_text"),
+        (options(None, None), options(None, Some(true)), "autofocus"),
         (
             field(Input, None, true),
             field(Input, None, false),

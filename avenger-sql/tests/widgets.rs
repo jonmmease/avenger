@@ -2093,3 +2093,11 @@ fn text_input_checks_later_copies_when_the_first_mode_is_unknown() {
     );
     assert_eq!(pass::errors(&sql.replace("'input'", "'submit'")), vec![]);
 }
+
+#[tokio::test]
+async fn text_input_rejects_a_null_seed_after_binding() {
+    let error = planning_error("DECLARE q STRING DEFAULT 'old';
+        DECLARE seed STRING DEFAULT CAST(NULL AS STRING);
+        FROM one_row |> AGGREGATE text_input(&q, update => 'submit', initial_text => seed) AS chart").await;
+    assert!(error.contains("initial_text must be a non-null"), "{error}");
+}

@@ -3314,7 +3314,13 @@ impl Pass<'_> {
                             };
                         } else if param_is("initial_text") {
                             widget_call.initial_text = match &expr {
-                                Expr::Literal(lit, _) if lit.is_null() => {
+                                Expr::Literal(lit, _)
+                                    if lit.is_null()
+                                        || lit
+                                            .try_as_str()
+                                            .flatten()
+                                            .is_some_and(|text| text.contains(['\r', '\n'])) =>
+                                {
                                     self.error(
                                         value.syntax().text_range(),
                                         "initial_text must be a non-null single-line STRING",
