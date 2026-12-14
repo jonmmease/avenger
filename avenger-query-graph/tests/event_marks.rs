@@ -376,3 +376,137 @@ FROM items
     }
     assert!(changes > 20, "{changes} changes");
 }
+
+#[tokio::test]
+async fn canvas_event_positions_survive_baking_with_integer_and_constant_inputs() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    let log = EventLog::new(events::schema()).unwrap();
+    let sql = "FROM items |> AGGREGATE mark_canvas_symbol(x => id, y => 10, id => 'ball', keys => ['id']) AS chart;
+        FROM avenger.events |> WHERE mark_id = 'ball'
+        |> ORDER BY seq DESC |> LIMIT 1
+        |> SELECT keys.ball.id, inverted.ball.x, inverted.ball.y";
+    let plan = plan(sql, &log);
+    assert_eq!(plan.schema().field(1).data_type(), &DataType::Float64);
+    let live = charts(&context(), &store(), &log, vec![plan]);
+    let session = avenger_sql::bake::baked_session().unwrap().state();
+    let encoded = live.bake(&session).await.unwrap().encode().await.unwrap();
+    let decoded = ChartGraph::decode(&encoded.bytes, &session).unwrap();
+    for graph in [&live, &decoded] {
+        graph
+            .push(events::frame(&[Event {
+                ty: events::types::CLICK.into(),
+                mark_id: Some("ball".into()),
+                instance: Some(0),
+                key_texts: vec![Some("2".into())],
+                plot_marks: vec![Some("ball".into())],
+                inverted_texts: vec![Some("2.25".into()), Some("10.75".into())],
+                ..Default::default()
+            }]))
+            .await
+            .unwrap();
+        let rows = graph
+            .run(&Default::default(), &Default::default(), None)
+            .await
+            .unwrap();
+        let row = &rows[0][0];
+        assert_eq!(
+            row.column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .value(0),
+            2
+        );
+        for (index, want) in [(1, 2.25), (2, 10.75)] {
+            assert_eq!(
+                row.column(index)
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap()
+                    .value(0),
+                want
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn canvas_playfield_tracks_clicks_live_and_after_a_graph_round_trip() {
+    use avenger_chart::{charts_from_arrow, Decode};
+    use avenger_query_graph::chart_graph::ChartGraph;
+    let log = EventLog::new(events::schema()).unwrap();
+    let sql = include_str!("../../examples/canvas/playfield.av.sql");
+    use avenger_query_graph::chart_graph::{ChartTable, Period, TableRows};
+    use avenger_sql::analysis::replace_held;
+    let script = analysis(sql, &log);
+    let StatementPlan::Table {
+        name, schema, plan, ..
+    } = &script.statements[0].plan
+    else {
+        panic!("expected ball_position")
+    };
+    let rows = TableRows::new(schema.clone()).unwrap();
+    let draw = replace_held(script.plan.as_ref().unwrap(), |_| Some(rows.now())).unwrap();
+    let live = charts(&context(), &store(), &log, vec![draw])
+        .with_tables(vec![ChartTable {
+            name: name.clone(),
+            plan: plan.clone(),
+            rows,
+            statement: 0,
+            period: Period::OnChange,
+            values: 0,
+            enabled: None,
+            immediate: false,
+            new_events: None,
+        }])
+        .unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap().state();
+    let encoded = live.bake(&session).await.unwrap().encode().await.unwrap();
+    let decoded = ChartGraph::decode(&encoded.bytes, &session).unwrap();
+    for graph in [&live, &decoded] {
+        for (x, y) in [(120., 60.), (10.5, 99.25), (52., 13.)] {
+            if x != 120. {
+                graph
+                    .push(events::frame(&[Event {
+                        ty: events::types::CLICK.into(),
+                        plot_marks: vec![None, None, None, Some("ball".into())],
+                        inverted_texts: vec![
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(x.to_string()),
+                            Some(y.to_string()),
+                        ],
+                        ..Event::default()
+                    }]))
+                    .await
+                    .unwrap();
+            }
+            let run = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
+                .unwrap();
+            let charts = charts_from_arrow(run[0][0].column(0).as_ref(), Decode::Auto).unwrap();
+            let chart = charts[0].as_ref().unwrap();
+            let ball = chart
+                .tables()
+                .iter()
+                .find(|table| table.column_by_name("cx").is_some())
+                .unwrap();
+            for (name, want) in [("cx", x), ("cy", y)] {
+                assert_eq!(
+                    ball.column_by_name(name)
+                        .unwrap()
+                        .as_any()
+                        .downcast_ref::<Float64Array>()
+                        .unwrap()
+                        .value(0),
+                    want
+                );
+            }
+        }
+    }
+}

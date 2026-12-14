@@ -319,7 +319,7 @@ FROM penguins
 |> AGGREGATE mark_bar(x => species, y => n) AS chart
 ```
 
-- A mark's name is `mark_` and its kind, as Altair's methods are: `mark_bar`, `mark_line`, `mark_area`, `mark_symbol`, `mark_rule`, `mark_rect`, `mark_text`, `mark_trail`, `mark_path`, and `mark_image`, their `mark_polar_` forms, such as `mark_polar_bar`, and the `mark_geo_` marks of maps, such as `mark_geo_shape`. So `mark_` completes every mark, and `mark_polar_` the marks of polar plots.
+- A mark's name is `mark_` and its kind, as Altair's methods are: `mark_bar`, `mark_line`, `mark_area`, `mark_symbol`, `mark_rule`, `mark_rect`, `mark_text`, `mark_trail`, `mark_path`, and `mark_image`, their `mark_polar_` forms, such as `mark_polar_bar`, and the `mark_geo_` marks of maps, such as `mark_geo_shape`. The [canvas marks](#drawing-in-canvas-coordinates) start with `mark_canvas_`. So `mark_` completes every mark, and `mark_polar_` the marks of polar plots.
 - In `mark_image`, `image => 'logos/a.png'` reads `images/logos/a.png` by default. The `[images] root` setting in `avenger.toml` selects a directory inside the project, independent of `[data] root`. Native charts and Quarto use the same relative paths. Local files must be PNG, JPG, JPEG or SVG images. Absolute paths, `file:` URLs, paths that escape the image root, hidden files, generated Quarto resources, symbolic links and files in child projects are excluded. HTTP(S) and `data:` URLs keep their own meaning. Interactive Quarto pages publish all eligible files in the image root, including images a query first selects after an interaction. A failed image leaves its mark without a picture. Native renderers warn once per source and native windows follow local changes and clear the warning on recovery.
 - A bare value of the rows goes through the channel's scale, and a bare constant goes through the scale on a position, as `y => 0` does, and is drawn as it is on another channel, as `fill => 'red'` is. `datum(...)` makes a constant go through the scale, as in `color => datum('Adelie')`, and `value(...)` draws a constant or a column as it is, as in `fill => value(css_color)`. A mark draws one instance for each row of its group, also when its channels read no column, so `FROM one_row |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(0.5))` draws one rectangle.
 - A channel with a scale takes its channel function, named after the channel, which keeps the kind of its value and takes the options of the channel's encoding by name: `scale`, `axis`, `title`, `band_position`, `band_level`, and `selection_field` on `x`, `y`, `theta`, and `radius`, none on `x2`, `y2`, `theta2`, and `radius2`, which follow the first position, and `scale`, `legend`, `title`, and `selection_field` on the other channels, such as `color` and `size`. So `fill => fill('red')` draws red, as `fill => 'red'` does. The value of a channel function can be `datum(...)` or `value(...)`:
@@ -745,6 +745,46 @@ FROM one_row
 - A target without `&` is an error, with a help that adds it. `&` on an argument that is no target is an error, with a help that removes it.
 - `&` says that the call writes the target, and nothing of whether it reads it: `OUT` and `INOUT` targets both take it.
 - A selection that a body passes on to a tool or a widget takes `&` again, as `select(&sel, ...)` in the body of `brush_histogram(&picked, ...)`.
+
+## Drawing in canvas coordinates
+
+Use `mark_canvas_rect`, `mark_canvas_rule`, `mark_canvas_symbol`, `mark_canvas_line`,
+`mark_canvas_path`, `mark_canvas_text` and `mark_canvas_image` in an `AGGREGATE`.
+Positions are numeric expressions in drawing units. The origin is at the top left.
+The x coordinate increases to the right and y increases downwards. By default,
+one drawing unit is one CSS pixel. An unsized canvas has a natural size of 200 by 200.
+A missing position in a column skips the row or breaks a line. As on other marks,
+a bare `NULL` argument leaves the channel unset. Use `value(CAST(NULL AS FLOAT64))`
+for an explicit null coordinate.
+
+```sql
+FROM one_row
+|> AGGREGATE layer(
+     mark_canvas_rect(x => 1, y => 1, width => 12, height => 12, corner_radius => 2),
+     width => 14, height => 14
+   ) AS chart
+```
+
+A rectangle takes either an endpoint (`x2`) or an extent (`width`) with `x`.
+The same rule applies to `y`. An omitted axis spans the drawing. The mark's
+`width` and `height` size the rectangle. Use `layer` to size its plot.
+
+For a resizable drawing, give a mark `coord => canvas(view_box => [240, 120])`.
+The optional four-number form is `[x, y, width, height]`. Layers of one canvas
+share the same view box. Avenger scales the drawing uniformly, centers it and
+clips it at the fitted edges. A host that supplies only the width or height
+gets the other dimension from the view box's aspect ratio. When both are fixed,
+any remaining space forms gutters. Text, strokes, images and shapes resize with
+the drawing. Symbol `size` is an area in square drawing units.
+
+Canvas positions have no scales, axes or navigation. Non-position encodings such
+as `color` retain their usual scale behavior. Use a keyed point selection or read
+`inverted.ball.x` and `inverted.ball.y` for a mark with `id => 'ball'`. Both
+coordinates are `FLOAT64` in drawing units. A press in a gutter misses the drawing.
+A drag that starts inside stays at the nearest edge when it leaves.
+
+Try `avenger view examples/canvas/playfield.av.sql` and click to move the ball.
+Resize the window and check that clicks still place the ball under the pointer.
 
 ## Options of charts
 
