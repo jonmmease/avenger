@@ -257,11 +257,16 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                         .rev()
                         .filter(|b| b.contains(down.position))
                 };
-                let front = boxes().find(|b| plot.is_none_or(|i| state.plots[i].order < b.order));
+                let front = stack_at(state, down.position)
+                    .filter(|b| plot.is_none_or(|i| state.plots[i].order < b.order));
                 let focused = match front {
                     // A button can live inside a focusable component. Do not
                     // transfer focus to an unrelated component behind it.
-                    Some(b) => boxes()
+                    // An unclipped child can extend past the component's box.
+                    Some(b) => state
+                        .boxes
+                        .iter()
+                        .rev()
                         .filter(|parent| b.path.starts_with(&parent.path))
                         .find_map(focus::component),
                     None => focus::instance_at(&state.plots, hit, plot).or_else(|| {

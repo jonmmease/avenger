@@ -874,7 +874,8 @@ foreground leaves the base unchanged.
 - `clip` limits drawing and hits to the original reference box. It defaults to `TRUE`
   for `'plot'` and `FALSE` for `'chart'`. The outermost foreground draws last.
   If the pointer misses its interactive targets, the chart underneath receives the event.
-  Set `interactive => FALSE` on decorative marks.
+  Only a hit on an interactive mark targets a foreground plot. Its empty
+  background passes the pointer through. Set `interactive => FALSE` on decorative marks.
 
 `avenger.controls.fps` counts scheduled script updates. It shows `— FPS` until at
 least half a second has elapsed, then divides the number of updates by the elapsed
