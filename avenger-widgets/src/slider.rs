@@ -427,6 +427,10 @@ impl<State: Send + Sync + 'static> Widget<State> for Slider<State> {
         avenger_layout::Measurement::always(label_width.max(rail))
     }
 
+    fn sync_focus(&self, own: &mut SliderState, focused: bool) -> bool {
+        focused || !own.key_changed
+    }
+
     fn view(&self, app: &State, own: &SliderState) -> SliderView {
         SliderView {
             value: self.current(app),

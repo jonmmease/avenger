@@ -723,6 +723,12 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             if mode.is_some_and(|m| !matches!(m, "input" | "submit")) {
                 return Err(call.error_at(at("update"), "update must be 'input' or 'submit'"));
             }
+            if given("initial_text").is_some() && mode == Some("input") {
+                return Err(call.error_at(
+                    at("initial_text"),
+                    "initial_text requires update => 'submit'",
+                ));
+            }
             if mode == Some("input")
                 && matches!(
                     given("clear_on_submit"),

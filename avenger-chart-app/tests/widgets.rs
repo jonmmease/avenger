@@ -1217,3 +1217,262 @@ async fn rebinding_only_the_submission_counter_discards_the_draft_and_focus() {
     assert_eq!(report.variables.len(), 1);
     assert!(report.variable("second").is_some());
 }
+
+fn seeded_chart(seed: &str) -> Chart {
+    leaves(
+        vec![Widget::text_input(
+            TextInputWidget::new(WidgetTarget::variable("guess"))
+                .update(TextInputUpdate::Submit)
+                .initial_text(seed)
+                .autofocus(true)
+                .clear_on_submit(true),
+        )
+        .id("editor")],
+        vec![Variable::new("guess", "old")],
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn initial_text_is_private_and_sampled_once_per_mount() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let (mut app, updates, changes) = app(seeded_chart("seed")).await;
+    assert!(text_at(&scene(&app, false), "seed").is_some());
+    assert!(!app.state().kept_keys().focused);
+    send(&mut app, [keypress(Tab)]).await;
+    assert_eq!(app.copy_text(), "seed");
+    send(&mut app, [Paste("draft".into())]).await;
+    updates.send(seeded_chart("other"));
+    refresh_until(&mut app, |a| matches!(&a.state().widgets()[0].spec, WidgetSpec::TextInput {initial_text: Some(s),..} if s=="other")).await;
+    assert!(text_at(&scene(&app, false), "draft").is_some());
+    send(&mut app, [keypress(Escape)]).await;
+    assert!(text_at(&scene(&app, false), "seed").is_some());
+    assert!(changes.lock().unwrap().is_empty());
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("old".into()));
+    send(&mut app, [keypress(Enter)]).await;
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("seed".into()));
+    assert!(text_at(&scene(&app, false), "seed").is_none());
+    send(&mut app, [keypress(Escape)]).await;
+    assert!(text_at(&scene(&app, false), "seed").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn autofocus_selects_before_input_and_resets_even_if_close_never_paints() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let (mut app, updates, changes) = app(guess_chart(false)).await;
+    app.state_mut().set_host_focused(true);
+    updates.send(seeded_chart("same"));
+    refresh_until(&mut app, |a| a.state().widgets()[0].id == "editor").await;
+    assert_eq!(app.copy_text(), "same");
+    assert!(app.text_entry().is_some());
+    send(&mut app, [Paste("do not carry".into())]).await;
+    app.state_mut().set_host_focused(false);
+    updates.send(guess_chart(false));
+    updates.send(seeded_chart("same"));
+    send(&mut app, [keypress(Enter)]).await;
+    assert!(changes.lock().unwrap().is_empty());
+    refresh_until(&mut app, |a| {
+        !a.state().kept_keys().focused && a.state().widgets()[0].id == "editor"
+    })
+    .await;
+    app.state_mut().set_host_focused(true);
+    send(&mut app, [keypress(Tab)]).await;
+    assert_eq!(app.copy_text(), "same");
+    send(&mut app, [Paste("fresh".into()), keypress(Enter)]).await;
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("fresh".into()));
+    assert_eq!(changes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_removal_rejects_both_parts_of_a_late_submission() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let (mut app, updates, changes) = app(guess_chart(false)).await;
+    send(&mut app, [keypress(Tab), Paste("late".into())]).await;
+    updates.send(seeded_chart("different"));
+    updates.send(guess_chart(false));
+    send(&mut app, [keypress(Enter)]).await;
+    refresh_until(&mut app, |a| {
+        !a.state().kept_keys().focused && a.state().widgets()[0].id == "field"
+    })
+    .await;
+    assert!(changes.lock().unwrap().is_empty());
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("".into()));
+    send(&mut app, [keypress(Tab), Paste("valid".into())]).await;
+    updates.send(guess_chart(true));
+    send(&mut app, [keypress(Enter)]).await;
+    assert_eq!(changes.lock().unwrap().len(), 1);
+    let report = last(&changes);
+    assert_eq!(report.variables.len(), 2);
+    assert_eq!(
+        report
+            .variable("attempts")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0),
+        1
+    );
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("valid".into()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_replacement_keeps_the_mounted_editor_writable() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let (mut app, updates, changes) = app(seeded_chart("seed")).await;
+    send(&mut app, [keypress(Tab), Paste("draft".into())]).await;
+    let symbols = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
+    updates.send(
+        Chart::builder(Plot::cartesian([symbols]))
+            .number_format_syntax("icu")
+            .datetime_format_syntax("d3")
+            .build()
+            .unwrap(),
+    );
+    refresh_until(&mut app, |_| updates.error().is_some()).await;
+    app.refresh().await;
+    send(&mut app, [keypress(Enter)]).await;
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("draft".into()));
+    assert_eq!(changes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn autofocus_respects_a_focused_checkbox() {
+    let make = |open: bool| {
+        let mut fields =
+            vec![
+                Widget::checkbox(CheckboxWidget::new(WidgetTarget::variable("check"))).id("check"),
+            ];
+        if open {
+            fields.push(
+                Widget::text_input(
+                    TextInputWidget::new(WidgetTarget::variable("guess")).autofocus(true),
+                )
+                .id("editor"),
+            );
+        }
+        leaves(
+            fields,
+            vec![
+                Variable::new("check", false),
+                Variable::new("guess", "select me"),
+            ],
+        )
+    };
+    let (mut app, updates, _) = app(make(false)).await;
+    app.state_mut().set_host_focused(true);
+    send(
+        &mut app,
+        [keypress(NamedKey::Tab), keypress(NamedKey::Enter)],
+    )
+    .await;
+    updates.send(make(true));
+    refresh_until(&mut app, |a| a.state().widgets().len() == 2).await;
+    assert!(app.state().kept_keys().focused);
+    assert!(!app.state().kept_keys().text_input);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn autofocus_picks_the_first_new_field_in_tab_order() {
+    let (mut app, updates, _) = app(guess_chart(false)).await;
+    app.state_mut().set_host_focused(true);
+    let field = |name: &str| {
+        Widget::text_input(
+            TextInputWidget::new(WidgetTarget::variable(name))
+                .update(TextInputUpdate::Submit)
+                .initial_text(name)
+                .autofocus(true),
+        )
+        .id(name)
+    };
+    let chart = leaves(
+        vec![field("z"), field("a")],
+        vec![Variable::new("z", ""), Variable::new("a", "")],
+    );
+    updates.send(chart);
+    refresh_until(&mut app, |a| a.state().widgets().len() == 2).await;
+    assert_eq!(app.copy_text(), "z");
+    send(&mut app, [keypress(NamedKey::Tab)]).await;
+    assert_eq!(app.copy_text(), "a");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn autofocus_preserves_a_field_focused_while_the_editor_was_pending() {
+    let make = |open: bool| {
+        let mut fields =
+            vec![Widget::text_input(TextInputWidget::new(WidgetTarget::variable("add"))).id("add")];
+        if open {
+            fields.insert(
+                0,
+                Widget::text_input(
+                    TextInputWidget::new(WidgetTarget::variable("guess")).autofocus(true),
+                )
+                .id("editor"),
+            );
+        }
+        leaves(
+            fields,
+            vec![
+                Variable::new("add", "adding"),
+                Variable::new("guess", "editing"),
+            ],
+        )
+    };
+    let (mut app, updates, _) = app(make(false)).await;
+    app.state_mut().set_host_focused(true);
+    send(&mut app, [keypress(NamedKey::Tab)]).await;
+    assert_eq!(app.copy_text(), "adding");
+    updates.send(make(true));
+    refresh_until(&mut app, |a| a.state().widgets().len() == 2).await;
+    assert_eq!(app.copy_text(), "adding");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn autofocus_checks_host_focus_at_mount_and_never_retries_on_redraw() {
+    let (mut app, updates, _) = app(guess_chart(false)).await;
+    app.state_mut().set_host_focused(true);
+    updates.send(seeded_chart("late"));
+    app.state_mut().set_host_focused(false);
+    refresh_until(&mut app, |a| a.state().widgets()[0].id == "editor").await;
+    assert!(!app.state().kept_keys().focused);
+    app.state_mut().set_host_focused(true);
+    updates.send(seeded_chart("redraw"));
+    refresh_until(&mut app, |a| matches!(&a.state().widgets()[0].spec, WidgetSpec::TextInput {initial_text: Some(s),..} if s=="redraw")).await;
+    assert!(!app.state().kept_keys().focused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn composition_keys_cannot_cancel_or_submit_an_inline_edit_in_sql() {
+    use avenger_eventstream::window::{NamedKey::*, WindowComposing};
+    let (mut app, updates, changes) = app(seeded_chart("seed")).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    let preedit = |s: &str| {
+        WindowEvent::Composing(WindowComposing {
+            text: s.into(),
+            cursor: None,
+        })
+    };
+    send(
+        &mut app,
+        [
+            keypress(Tab),
+            preedit("漢"),
+            keypress(Enter),
+            keypress(Escape),
+            preedit(""),
+            keypress(Escape),
+            preedit("東"),
+            WindowEvent::Paste("pasted".into()),
+            keypress(Escape),
+        ],
+    )
+    .await;
+    assert!(changes.lock().unwrap().is_empty());
+    let rows = app.state_mut().take_events();
+    let keys: Vec<_> = rows
+        .iter()
+        .filter(|e| e.ty == "key_press" && e.focused.as_deref() == Some("editor"))
+        .map(|e| e.key.as_deref())
+        .collect();
+    assert_eq!(keys, [Some("Tab"), Some("Escape"), Some("Escape")]);
+}

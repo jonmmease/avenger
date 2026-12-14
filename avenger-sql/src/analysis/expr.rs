@@ -2760,6 +2760,8 @@ impl Pass<'_> {
             target: None,
             submit: Some(false),
             clear: Some(false),
+            autofocus: Some(false),
+            initial_text: Some(None),
         };
         // Overlays attached to a mark or a `layer` through `tools => [...]` (SQL `CREATE TOOL`
         // calls) and `controls => [...]` (widgets and SQL `CREATE COMPONENT` calls).
@@ -3276,7 +3278,11 @@ impl Pass<'_> {
                     }
                     let mut expr = expr;
                     if widget.is_some()
-                        && (param_is("id") || param_is("update") || param_is("clear_on_submit"))
+                        && (param_is("id")
+                            || param_is("update")
+                            || param_is("clear_on_submit")
+                            || param_is("initial_text")
+                            || param_is("autofocus"))
                     {
                         use datafusion::optimizer::simplify_expressions::{
                             ExprSimplifier, SimplifyContext,
@@ -3306,13 +3312,38 @@ impl Pass<'_> {
                                 }
                                 _ => None,
                             };
+                        } else if param_is("initial_text") {
+                            widget_call.initial_text = match &expr {
+                                Expr::Literal(lit, _)
+                                    if lit.is_null()
+                                        || lit
+                                            .try_as_str()
+                                            .flatten()
+                                            .is_some_and(|text| text.contains(['\r', '\n'])) =>
+                                {
+                                    self.error(
+                                        value.syntax().text_range(),
+                                        "initial_text must be a non-null single-line STRING",
+                                    );
+                                    None
+                                }
+                                Expr::Literal(value, _) => {
+                                    Some(value.try_as_str().flatten().map(str::to_owned))
+                                }
+                                _ => None,
+                            };
                         } else {
-                            widget_call.clear = match &expr {
+                            let flag = match &expr {
                                 // A null option is unset and uses the widget default.
                                 Expr::Literal(value, _) if value.is_null() => Some(false),
                                 Expr::Literal(ScalarValue::Boolean(value), _) => *value,
                                 _ => None,
                             };
+                            if param_is("autofocus") {
+                                widget_call.autofocus = flag;
+                            } else {
+                                widget_call.clear = flag;
+                            }
                         }
                     }
                     // The patterns of a widget's readout and labels format its column's values.

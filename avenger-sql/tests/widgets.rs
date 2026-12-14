@@ -1979,6 +1979,13 @@ fn text_input_rejects_invalid_output_bindings_and_modes() {
         ("DECLARE n INT64;", "submissions => n", "&"),
         ("DECLARE n INT64;", "submissions => &missing", "variable"),
         ("", "clear_on_submit => TRUE", "submit"),
+        ("", "initial_text => 'abc'", "submit"),
+        ("", "update => 'submit', initial_text => NULL", "non-null"),
+        (
+            "",
+            "update => 'submit', initial_text => 'two\\nlines'",
+            "single-line",
+        ),
         ("", "id => q", "constant string id"),
         ("", "update => 'blur'", "submit"),
         ("", "update => NULL", "submit"),
@@ -2053,6 +2060,8 @@ fn text_input_checks_copy_options_and_one_writer_for_each_output() {
         "submissions => &n",
         "submissions => &n, update => 'submit'",
         "submissions => &n, update => 'submit', clear_on_submit => NULL",
+        "submissions => &n, update => 'submit', clear_on_submit => TRUE, autofocus => TRUE",
+        "submissions => &n, update => 'submit', clear_on_submit => TRUE, initial_text => ''",
         "submissions => &m, update => 'submit', clear_on_submit => TRUE",
         "update => 'submit', clear_on_submit => TRUE",
     ] {
@@ -2083,4 +2092,12 @@ fn text_input_checks_later_copies_when_the_first_mode_is_unknown() {
         "{errors:?}"
     );
     assert_eq!(pass::errors(&sql.replace("'input'", "'submit'")), vec![]);
+}
+
+#[tokio::test]
+async fn text_input_rejects_a_null_seed_after_binding() {
+    let error = planning_error("DECLARE q STRING DEFAULT 'old';
+        DECLARE seed STRING DEFAULT CAST(NULL AS STRING);
+        FROM one_row |> AGGREGATE text_input(&q, update => 'submit', initial_text => seed) AS chart").await;
+    assert!(error.contains("initial_text must be a non-null"), "{error}");
 }

@@ -258,6 +258,10 @@ impl<State: Send + Sync + 'static, T: Clone + PartialEq + Send + Sync + 'static>
         Measurement::always(self.sizes(cx).size(row, cx.style)[0])
     }
 
+    fn sync_focus(&self, _own: &mut CheckboxListState, _focused: bool) -> bool {
+        true
+    }
+
     fn view(&self, app: &State, own: &CheckboxListState) -> CheckboxListView {
         CheckboxListView {
             checked: self.checked(app),

@@ -39,6 +39,7 @@ pub struct TextInput<State> {
     on_change: Option<Set<State, String>>,
     on_submit: Option<Submit<State>>,
     draft: Option<bool>,
+    initial_text: Option<String>,
     enabled: Option<Get<State, bool>>,
 }
 
@@ -55,6 +56,7 @@ impl<State> TextInput<State> {
             on_change: None,
             on_submit: None,
             draft: None,
+            initial_text: None,
             enabled: None,
         }
     }
@@ -107,6 +109,32 @@ impl<State> TextInput<State> {
     pub fn defer_edits(mut self, clear_on_submit: bool) -> Self {
         self.draft = Some(clear_on_submit);
         self
+    }
+
+    /// Start a deferred edit with this text instead of the published value.
+    pub fn initial_text(mut self, text: &str) -> Self {
+        self.initial_text = Some(text.to_owned());
+        self
+    }
+
+    fn sync_draft(&self, published: &str, own: &mut TextInputState) {
+        if self.draft.is_none() || own.baseline.as_deref() == Some(published) {
+            return;
+        }
+        // Only a new mount samples the seed. A subsequent external write replaces
+        // the whole draft, even if the published value later changes back.
+        let seed = if own.baseline.is_none() {
+            self.initial_text.clone()
+        } else {
+            None
+        };
+        *own = TextInputState {
+            baseline: Some(published.to_owned()),
+            seed,
+            ..Default::default()
+        };
+        own.edit.sync(own.seed.as_deref().unwrap_or(published));
+        own.edit.place(0, false);
     }
 
     fn current(&self, app: &State) -> String {
@@ -197,7 +225,12 @@ impl<State> TextInput<State> {
             Some(Action::Cut) => edit.insert(""),
             Some(Action::Insert(text)) => edit.insert(&single_line(text)),
             Some(Action::Revert) => {
-                edit.sync(&self.current(app));
+                edit.sync(
+                    own.seed
+                        .as_deref()
+                        .or(own.baseline.as_deref())
+                        .unwrap_or_default(),
+                );
                 edit.place(edit.text.len(), false);
             }
             Some(Action::Submit) => {
@@ -211,6 +244,7 @@ impl<State> TextInput<State> {
                             edit.sync("");
                         }
                         own.baseline = Some(committed);
+                        own.seed = None;
                     }
                     return rebuild;
                 }
@@ -292,6 +326,7 @@ struct Parts {
 #[derive(Debug, Default)]
 pub struct TextInputState {
     baseline: Option<String>,
+    seed: Option<String>,
     edit: Edit,
     /// How far the text scrolls left to keep the caret in the box.
     scroll: f32,
@@ -422,18 +457,30 @@ impl<State: Send + Sync + 'static> Widget<State> for TextInput<State> {
     }
 
     fn sync(&self, app: &State, own: &mut TextInputState) {
-        // A later return to the same published value must not revive an old draft.
-        if let Some(baseline) = &own.baseline {
-            if *baseline != self.current(app) {
-                *own = TextInputState::default();
-            }
+        if self.draft.is_some() {
+            self.sync_draft(&self.current(app), own);
+        } else {
+            own.edit.sync(&self.current(app));
         }
+    }
+
+    fn sync_focus(&self, own: &mut TextInputState, focused: bool) -> bool {
+        if focused {
+            own.edit.select_all();
+        } else {
+            own.drag = None;
+        }
+        own.composition = None;
+        true
     }
 
     fn view(&self, app: &State, own: &TextInputState) -> TextInputView {
         let committed = self.current(app);
         let value = if self.draft.is_some() && own.baseline.as_ref() == Some(&committed) {
             own.edit.text.clone()
+        } else if self.draft.is_some() && own.baseline.is_none() {
+            // Static drawing has no sync pass.
+            self.initial_text.clone().unwrap_or(committed)
         } else {
             committed
         };
@@ -597,26 +644,19 @@ impl<State: Send + Sync + 'static> Widget<State> for TextInput<State> {
         own: &mut TextInputState,
     ) -> Rebuild {
         let value = self.current(app);
-        if self.draft.is_none() || own.baseline.as_ref() != Some(&value) {
+        if self.draft.is_none() {
             own.edit.sync(&value);
-            if self.draft.is_some() {
-                own.edit.place(0, false);
-                own.scroll = 0.;
-                own.drag = None;
-                own.baseline = Some(value.clone());
-                own.composition = None;
-            }
+        } else {
+            self.sync_draft(&value, own);
         }
         let parts = self.parts(placed.rect, cx);
         let mut rebuild = Rebuild::none();
         match event {
             WidgetEvent::Focus => {
-                own.edit.select_all();
-                own.composition = None;
+                self.sync_focus(own, true);
             }
             WidgetEvent::Blur | WidgetEvent::Cancel => {
-                own.drag = None;
-                own.composition = None;
+                self.sync_focus(own, false);
             }
             WidgetEvent::Input(SceneGraphEvent::KeyPress(press)) => {
                 rebuild = self.key(press, app, own);

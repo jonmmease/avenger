@@ -67,7 +67,11 @@ impl AppBuild<ChartAppState> for ChartBuild {
     ) -> Result<(), AvengerAppError> {
         for applied in state.updates.take() {
             match applied {
-                Applied::Chart(update) => state.install(*update).map_err(app_error)?,
+                Applied::Chart(update, editors) => {
+                    state.install(*update).map_err(app_error)?;
+                    // A widget-only build can install the chart before its next layout.
+                    state.controls.pending = Some(editors);
+                }
                 Applied::Styles(cascade) => state.evaluator.set_cascade(cascade),
                 Applied::Mode(mode, on) => state.evaluator.set_mode(mode, on),
                 Applied::Selection(name, selection) => state.set_selection(&name, selection),
@@ -118,7 +122,9 @@ impl AppBuild<ChartAppState> for ChartBuild {
             }
         }
         state.warnings = evaluated.warnings;
-        state.controls.set(evaluated.widgets, &mut state.keyboard);
+        state
+            .controls
+            .set(evaluated.widgets, &mut state.keyboard, state.host_focused);
         state.capture.sync_focus(&state.keyboard);
         selections::refocus(state);
         scenes.set(

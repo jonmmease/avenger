@@ -250,8 +250,8 @@ const SPECS: [Spec; 6] = [
         name: "text_input",
         kind: "TextInput",
         message: "TextInputWidget",
-        doc: "A single-line STRING editor. Publish each edit by default or choose `update => 'submit'` to publish on Enter. Escape restores the last submitted value in submit mode.",
-        options: &[Source::Kind("placeholder", None), Source::Kind("update", None), Source::Kind("clear_on_submit", None)],
+        doc: "A single-line STRING editor. Publish each edit by default or choose `update => 'submit'` to publish on Enter. Escape restores the initial draft or the last submitted value in submit mode.",
+        options: &[Source::Kind("placeholder", None), Source::Kind("update", None), Source::Kind("clear_on_submit", None), Source::Kind("initial_text", None), Source::Kind("autofocus", None)],
     },
 ];
 

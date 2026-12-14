@@ -317,6 +317,10 @@ message TextInputWidget {
   TextInputUpdate update = 4;
   // Clear the editor after Enter in submit mode. The variable keeps the submitted string.
   optional bool clear_on_submit = 5;
+  // Single-line draft to load once when a submit-mode field appears. Defaults to the variable.
+  optional string initial_text = 6;
+  // Focus and select all when added to a focused chart with no focused widget. Defaults to false.
+  optional bool autofocus = 7;
 }
 
 // When a text field publishes a value.

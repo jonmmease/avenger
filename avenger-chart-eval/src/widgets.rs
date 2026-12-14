@@ -129,6 +129,8 @@ pub enum WidgetSpec {
     Checkbox { value: ArrayRef },
     TextInput {
         placeholder: String,
+        initial_text: Option<String>,
+        autofocus: bool,
         submit: bool,
         clear: bool,
         submissions: Option<String>,
@@ -820,6 +822,8 @@ impl<State: Send + Sync + 'static> Control<State> {
             }
             WidgetSpec::TextInput {
                 placeholder,
+                initial_text,
+                autofocus: _,
                 submit,
                 clear,
                 submissions,
@@ -835,6 +839,9 @@ impl<State: Send + Sync + 'static> Control<State> {
                 }
                 if *submit {
                     input = input.defer_edits(*clear);
+                    if let Some(seed) = initial_text {
+                        input = input.initial_text(seed);
+                    }
                 } else {
                     input =
                         input.on_change(move |state, text| write(state, WidgetValue::Text(text)));
@@ -971,6 +978,10 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
     fn sync(&self, app: &State, own: &mut ControlState) {
         self.fit_state(own);
         with_state!(self, own, inner, state => inner.sync(app, state))
+    }
+
+    fn sync_focus(&self, own: &mut ControlState, focused: bool) -> bool {
+        with_state!(self, own, inner, state => inner.sync_focus(state, focused))
     }
 
     fn view(&self, app: &State, own: &ControlState) -> ControlView {
@@ -1506,6 +1517,8 @@ fn spec(chart: &Chart, group: &WidgetGroup, held: Option<&ArrayRef>) -> Result<W
         }
         widget::Kind::TextInput(input) => WidgetSpec::TextInput {
             placeholder: input.placeholder.clone(),
+            initial_text: input.initial_text.clone(),
+            autofocus: input.autofocus(),
             submit: input.update() == proto::TextInputUpdate::Submit,
             clear: input.clear_on_submit(),
             submissions: input.submissions.clone(),

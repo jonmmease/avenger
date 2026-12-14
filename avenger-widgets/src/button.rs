@@ -93,6 +93,14 @@ impl<State: Send + Sync + 'static> Widget<State> for Button<State> {
         }
     }
 
+    fn sync_focus(&self, own: &mut ButtonState, focused: bool) -> bool {
+        if !focused {
+            own.space = false;
+            own.enter = false;
+        }
+        true
+    }
+
     fn view(&self, _app: &State, own: &ButtonState) -> (bool, bool) {
         (own.space, own.canceled)
     }
@@ -171,8 +179,7 @@ impl<State: Send + Sync + 'static> Widget<State> for Button<State> {
         let event = match event {
             WidgetEvent::Input(event) => event,
             WidgetEvent::Blur | WidgetEvent::Cancel => {
-                own.space = false;
-                own.enter = false;
+                self.sync_focus(own, false);
                 return Rebuild::none();
             }
             WidgetEvent::Focus => return Rebuild::none(),

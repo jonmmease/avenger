@@ -422,6 +422,8 @@ pub struct ChartAppState {
     pub(crate) preferences: Preferences,
     /// The rows of the events that the app captures for its host.
     pub(crate) capture: Capture,
+    /// Whether the host gives this chart keyboard focus.
+    pub(crate) host_focused: bool,
     /// What holds the keyboard focus of the chart.
     pub(crate) keyboard: Option<KeyboardFocus>,
     /// Whether the focus of an instance shows its ring: the Tab key gave it the focus, or a key
@@ -444,6 +446,7 @@ impl ChartAppState {
         on_focus: Option<OnFocus>,
     ) -> Result<Self, EvalError> {
         let declarations = declarations(&chart);
+        let editors = updates.initial_editors(&chart);
         Ok(Self {
             evaluator: ChartEvaluator::new(chart, cascade, engine.clone(), registry.clone())?,
             declarations,
@@ -463,9 +466,10 @@ impl ChartAppState {
             now: Instant::now(),
             reported: None,
             lassos: Vec::new(),
-            controls: WidgetControls::default(),
+            controls: WidgetControls::new(editors),
             preferences: Preferences::default(),
             capture: Capture::default(),
+            host_focused: false,
             keyboard: None,
             visible: false,
             stops: Vec::new(),
@@ -530,6 +534,12 @@ impl ChartAppState {
     /// [`ChartApp::free_height`]: crate::ChartApp::free_height
     pub fn content_size(&self) -> Option<[f32; 2]> {
         self.content_size
+    }
+
+    /// Tell the chart whether it owns keyboard focus in the host before processing
+    /// inputs or refreshing. Only a focused chart can autofocus a newly mounted field.
+    pub fn set_host_focused(&mut self, focused: bool) {
+        self.host_focused = focused;
     }
 
     /// The keys that the chart keeps from its page after its last inputs, as

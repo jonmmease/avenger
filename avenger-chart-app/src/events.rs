@@ -28,6 +28,7 @@ use crate::{
 pub(crate) struct Capture {
     /// Whether the host asked for the rows.
     on: bool,
+    composing: bool,
     /// The rows that the host has not taken.
     rows: Vec<Event>,
     /// The plot of the press, by identity so a layout change can reorder the panels.
@@ -41,6 +42,9 @@ pub(crate) struct Capture {
 impl Capture {
     /// A chart update can move or remove the focused widget between inputs.
     pub(crate) fn sync_focus(&mut self, focus: &Option<KeyboardFocus>) {
+        if self.seen.as_ref().is_some_and(|old| old != focus) {
+            self.composing = false;
+        }
         if let Some(seen) = &mut self.seen {
             seen.clone_from(focus);
         }
@@ -136,6 +140,33 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             SceneGraphEvent::MouseUp(_) | SceneGraphEvent::MouseCancel(_) => released = true,
             _ => {}
         }
+        let editing = matches!(&before, Some(KeyboardFocus::Widget(f))
+            if state.widgets().get(f.widget).is_some_and(|w| matches!(w.spec, avenger_chart_eval::WidgetSpec::TextInput { .. })));
+        let on_widget =
+            widgets.is_some_and(|widgets| matches!(input.marks.get(widgets), Some(Some(_))));
+        let capture = &mut state.capture;
+        match &input.event {
+            SceneGraphEvent::Composing(event) => {
+                capture.composing = !event.text.is_empty() && editing;
+            }
+            SceneGraphEvent::Composed(_)
+            | SceneGraphEvent::Paste(_)
+            | SceneGraphEvent::MouseDown(_)
+            | SceneGraphEvent::WindowFocused(false) => capture.composing = false,
+            SceneGraphEvent::KeyPress(key) if key.key == Key::Named(NamedKey::Tab) => {
+                capture.composing = false;
+            }
+            SceneGraphEvent::KeyPress(key)
+                if matches!(key.key, Key::Named(NamedKey::Enter | NamedKey::Escape))
+                    && editing
+                    && capture.composing =>
+            {
+                // Candidate acceptance/cancellation belongs to the IME. The
+                // editor ignores it too. Do not deliver a second action to SQL.
+                continue;
+            }
+            _ => {}
+        }
         let focused = (before.as_ref()).and_then(|focus| focus::id_of(state, focus));
         if state.capture.on {
             if let Some((mut row, plot)) = row(state, input, scene, tree, inputs.time) {
@@ -168,8 +199,6 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 state.capture.push(row);
             }
         }
-        let on_widget =
-            widgets.is_some_and(|widgets| matches!(input.marks.get(widgets), Some(Some(_))));
         if on_widget && matches!(input.event, SceneGraphEvent::MouseDown(_)) {
             if let Some(id) = taken.take() {
                 focus_row(state, types::BLUR, id, None, inputs.time);

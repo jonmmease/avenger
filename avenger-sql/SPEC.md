@@ -438,7 +438,11 @@ FROM penguins
 
 `text_input(&search)` edits one line of text. Declare the `INOUT` variable with a non-null `STRING` default. The field preserves case and whitespace. The `placeholder` is plain text that appears when the field is empty. The usual `title`, `width`, `orient`, `id` and `classes` options apply. If you supply an `id`, use a string the checker can evaluate, such as `id => 'search'`.
 
-`update => 'input'` is the default. Each edit updates the variable. Use `update => 'submit'` to keep edits in the field until Enter. Tab and loss of focus preserve the draft. Escape restores the last published string. In submit mode, `clear_on_submit => TRUE` clears the field after Enter and leaves the variable at the submitted value. Clearing defaults to `FALSE`.
+`update => 'input'` is the default. Each edit updates the variable. Use `update => 'submit'` to keep edits in the field until Enter. Tab and loss of focus preserve the draft. By default Escape restores the last published string. In submit mode, `clear_on_submit => TRUE` clears the field after Enter and leaves the variable at the submitted value. Clearing defaults to `FALSE`.
+
+In submit mode, `initial_text => edit_title` loads a private draft when the field appears. Supply a non-null, single-line `STRING`, including `''` for an empty draft. The expression may read a variable and must be independent of the input rows. Opening a field leaves its variable and counter alone. Recomputing the initial text, moving the field or switching focus preserves the draft. Escape restores the initial text until an accepted submission or an external change to the bound variable replaces it. Removing and reopening the field starts a fresh draft.
+
+`autofocus => TRUE` asks to focus a newly mounted field and select its contents. When a chart update adds the field, the chart must have keyboard focus in its host and no other widget in the chart may have focus. The first eligible field in Tab order wins. Any chart update can add a field, including a scheduled query or a variable change. The initial load, a redraw of an existing field, and returning focus to the chart do not trigger autofocus. Wait for the field to appear before typing. Input received while a query is still preparing goes to the current view.
 
 `submissions` is an optional named `OUT INT64` parameter. Declare its variable without a default. The widget supplies zero before the first query runs. Enter increments the count in either mode, including for empty or repeated text. A component that forwards this output declares it as `OUT`. Omit the argument when the count is unnecessary.
 
@@ -459,6 +463,8 @@ FROM one_row |> SELECT search, guess, attempts
 ```
 
 The submitted text and count change together. Two submissions of `apple` leave `guess` at `apple` and advance `attempts` twice. A query that runs after several submissions sees the latest string and the total count. It cannot recover intermediate strings. Copies share published variables. Each mounted editor keeps its own draft. In a browser, copy and cut use the selection from the last completed update. If an earlier input is still pending, cut copies the selection and skips deletion. A canvas does not provide a full input method editor.
+
+The [todo example](../examples/todo/README.md) uses a single editor for different tasks. A change to the submission count commits the latest text to the previously active task. If several submissions arrive before the next evaluation, the count includes each one and only the last text is available.
 
 Run [the movie filter and guessing example](../examples/text-input/fields.av.sql) with `avenger view examples/text-input/fields.av.sql`. Type `z` in the filter to clear the results, then delete it to bring them back. In the second field, submit the same title twice to see the count advance.
 

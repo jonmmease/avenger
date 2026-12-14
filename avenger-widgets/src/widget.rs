@@ -48,6 +48,12 @@ pub trait Widget<State>: Send + Sync + 'static {
     /// input event reached this widget since the last update.
     fn sync(&self, _app: &State, _own: &mut Self::State) {}
 
+    /// Apply a host focus change before drawing, if it needs only local state.
+    /// Returning false defers the Focus or Blur event to the next input.
+    fn sync_focus(&self, _own: &mut Self::State, _focused: bool) -> bool {
+        false
+    }
+
     /// Collect what the widget shows.
     fn view(&self, app: &State, own: &Self::State) -> Self::View;
 

@@ -281,6 +281,10 @@ impl LiveChart {
             let height = (chart.content_height()).unwrap_or(chart.app.size()[1]);
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))
         };
+        // A resize can install a pending chart before show creates this frame's
+        // response. Check the same window and widget focus as Response::has_focus.
+        let focused = ui.input(|i| i.focused) && ui.memory(|m| m.has_focus(self.id));
+        self.app.state_mut().set_host_focused(focused);
         // The app lays out at the width, and then tells the height of its texture.
         self.resize(ui, size(self), state, runtime);
         self.resize(ui, size(self), state, runtime);
@@ -342,6 +346,7 @@ impl LiveChart {
             response.request_focus();
         }
         let focused = response.has_focus();
+        self.app.state_mut().set_host_focused(focused);
         // The chart hears keys while it has the focus, or while the pointer is over it and no
         // other widget has the focus.
         let on_top = response.hovered();
@@ -374,6 +379,18 @@ impl LiveChart {
         for (_, event) in events {
             self.update(event, runtime);
         }
+        // A chart that arrived as this frame started prepares in about the time that the frame
+        // takes to come here, so without the wait it shows a frame late or not at all.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(deadline) = settle {
+            self.updates.settle(deadline);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = settle;
+        if self.refresh.swap(false, Ordering::SeqCst) {
+            let changes = runtime.block_on(self.app.refresh());
+            self.apply(&changes);
+        }
         if keyboard {
             if let Some([x, y, w, h]) = self.app.text_entry() {
                 let cursor_rect =
@@ -395,18 +412,6 @@ impl LiveChart {
             frame.tab_pressed,
             runtime,
         );
-        // A chart that arrived as this frame started prepares in about the time that the frame
-        // takes to come here, so without the wait it shows a frame late or not at all.
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(deadline) = settle {
-            self.updates.settle(deadline);
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _ = settle;
-        if self.refresh.swap(false, Ordering::SeqCst) {
-            let changes = runtime.block_on(self.app.refresh());
-            self.apply(&changes);
-        }
         // One take in each frame, so the moves of the frame make one row.
         let rows = self.app.state_mut().take_events();
         if !rows.is_empty() {

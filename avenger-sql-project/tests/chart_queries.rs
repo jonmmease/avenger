@@ -6363,3 +6363,33 @@ async fn text_input_binds_both_variables_in_a_live_or_saved_graph() {
         }
     }
 }
+
+#[tokio::test]
+async fn text_input_seed_survives_a_saved_graph_without_writing_the_output() {
+    let (_root, project) = one_partition().await;
+    let statement = "FROM one_row |> AGGREGATE text_input(&guess, update => 'submit',
+        initial_text => seed, autofocus => TRUE) AS chart";
+    let script = format!(
+        "IMPORT MODULE avenger.controls.*;
+        DECLARE guess STRING DEFAULT 'published';
+        DECLARE seed STRING DEFAULT 'draft'; {statement}"
+    );
+    let query = run_part(&project, &script, statement).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        let batches = graph
+            .run(&Default::default(), &Default::default(), None)
+            .await
+            .unwrap();
+        let bytes = chart_bytes(&batches[0]);
+        assert_eq!(initial(&bytes, "guess"), "published");
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let resolved = chart.resolve();
+        let Some(avenger_chart::proto::widget::Kind::TextInput(input)) =
+            &resolved.widgets[0].widget.kind
+        else {
+            panic!("expected text input")
+        };
+        assert_eq!(input.initial_text.as_deref(), Some("draft"));
+        assert!(input.autofocus());
+    }
+}

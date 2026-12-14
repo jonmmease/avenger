@@ -1240,7 +1240,14 @@ fn text_input_offers_named_outputs_but_no_column() {
         "submissions => &"
     );
     let params = labels(&items, CompletionKind::Parameter);
-    for name in ["submissions", "update", "placeholder", "clear_on_submit"] {
+    for name in [
+        "submissions",
+        "update",
+        "placeholder",
+        "clear_on_submit",
+        "initial_text",
+        "autofocus",
+    ] {
         assert!(params.contains(&name), "{params:?}");
     }
     assert!(!params.contains(&"column") && !params.contains(&"domain"));

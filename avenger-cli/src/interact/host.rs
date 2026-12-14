@@ -223,6 +223,7 @@ impl Host {
                         app,
                         updates,
                     };
+                    cell.app.state_mut().set_host_focused(is_input);
                     cell.settle(origin, options.timeout).await?;
                     cells.push(cell);
                 }

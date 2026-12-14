@@ -1605,3 +1605,191 @@ fn text_input_filter_recovers_when_no_titles_match() {
     assert!(replies[0].contains("No matches"));
     assert!(replies[1].contains("Arrival"));
 }
+
+fn todo(script: &str) -> Vec<Value> {
+    let dir = project();
+    fs::write(
+        dir.path().join("todo.av.sql"),
+        include_str!("../../examples/todo/todo.av.sql"),
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("styles")).unwrap();
+    fs::write(
+        dir.path().join("styles/main.css"),
+        include_str!("../../examples/todo/styles/main.css"),
+    )
+    .unwrap();
+    fs::write(dir.path().join("keys.txt"), script).unwrap();
+    let out = interact()
+        .current_dir(dir.path())
+        .args([
+            "todo.av.sql",
+            "--size",
+            "314x102",
+            "--json",
+            "--script",
+            "keys.txt",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{stdout} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    json_lines(&stdout)
+        .filter_map(|v| v.get("variables").or(v.get("rows")).cloned())
+        .collect()
+}
+
+#[test]
+fn todo_submit_count_survives_remount_and_identical_text() {
+    let replies = todo(
+        r#"wait 3f
+show variable submissions
+dblclick 68 50
+wait 3f
+type "Buy eggs"
+key Enter
+wait 3f
+show query FROM tasks |> ORDER BY task_id |> SELECT description
+show variable submissions
+dblclick 68 82
+wait 3f
+type "Buy eggs"
+key Enter
+wait 3f
+show query FROM tasks |> ORDER BY task_id |> SELECT description
+show variable submissions
+show variable editing"#,
+    );
+    assert_eq!(
+        replies,
+        *serde_json::json!([
+            {"submissions":0},
+            [{"description":"Buy eggs"},{"description":"Buy milk"}],
+            {"submissions":1},
+            [{"description":"Buy eggs"},{"description":"Buy eggs"}],
+            {"submissions":2}, {"editing":null}
+        ])
+        .as_array()
+        .unwrap()
+    );
+}
+
+#[test]
+fn todo_replay_saves_one_title_cancels_the_other_and_keeps_both_ids() {
+    let replies = todo(include_str!("../../examples/todo/edit.txt"));
+    assert_eq!(
+        replies,
+        vec![serde_json::json!([
+            {"task_id":1,"description":"Buy eggs","done":true,"pos":1},
+            {"task_id":2,"description":"Buy milk","done":false,"pos":2}
+        ])]
+    );
+}
+
+#[test]
+fn todo_side_actions_survive_a_draft_and_an_empty_list_can_grow_again() {
+    let replies = todo(
+        r#"dblclick 68 82
+type "Private"
+click 10 72
+wait 2f
+click 295 50
+wait 2f
+show variable editing
+show query FROM tasks
+click 295 50
+wait 4f
+show variable editing
+show variable submissions
+show query FROM tasks
+click 48 18
+type "   "
+key Enter
+wait 2f
+type "Pears"
+key Enter
+wait 2f
+type "Pears"
+key Enter
+wait 2f
+show query FROM tasks |> ORDER BY task_id |> SELECT task_id, description"#,
+    );
+    assert_eq!(
+        replies,
+        *serde_json::json!([
+            {"editing":2}, [{"task_id":2,"description":"Buy milk","done":true,"pos":2}],
+            {"editing":null},{"submissions":0},[],
+            [{"task_id":4,"description":"Pears"},{"task_id":5,"description":"Pears"}]
+        ])
+        .as_array()
+        .unwrap()
+    );
+}
+
+#[test]
+fn todo_unchanged_and_blank_renames_close_and_keep_the_original() {
+    let replies = todo(
+        r#"dblclick 68 50
+key Enter
+wait 3f
+show variable submitted_text
+show variable editing
+dblclick 68 82
+type "   "
+key Enter
+wait 5f
+show variable submissions
+show variable editing
+show query FROM tasks |> SELECT description"#,
+    );
+    assert_eq!(
+        replies,
+        *serde_json::json!([
+            {"submitted_text":"Buy milk"},{"editing":null},{"submissions":2},{"editing":null},
+            [{"description":"Buy milk"},{"description":"Buy milk"}]
+        ])
+        .as_array()
+        .unwrap()
+    );
+}
+
+#[test]
+fn todo_reduces_simultaneous_actions_once_per_frame() {
+    let replies = todo(
+        r#"dblclick 68 50
+type "A"
+keydown Enter; keyup Enter; keydown B; keyup B; keydown Enter; keyup Enter; move 70 18; down; up; keydown C; keyup C; keydown Enter; keyup Enter
+wait 3f
+show variable submissions
+show variable adds
+show query FROM tasks |> ORDER BY task_id |> SELECT description
+dblclick 68 82
+type "Discard"
+keydown Enter; keyup Enter; move 300 82; down; up
+wait 3f
+show variable editing
+show query FROM tasks |> ORDER BY task_id |> SELECT description
+dblclick 68 50
+type "Canceled"
+keydown Escape; keyup Escape; move 70 82; down; up; down; up
+wait 3f
+show variable editing
+show variable submissions
+show query FROM tasks |> ORDER BY task_id |> SELECT description"#,
+    );
+    assert_eq!(
+        replies,
+        *serde_json::json!([
+            {"submissions":2}, {"adds":1},
+            [{"description":"AB"},{"description":"Buy milk"},{"description":"C"}],
+            {"editing":null}, [{"description":"AB"},{"description":"C"}],
+            {"editing":null}, {"submissions":3}, [{"description":"AB"},{"description":"C"}]
+        ])
+        .as_array()
+        .unwrap()
+    );
+}

@@ -214,6 +214,20 @@ impl Checker<'_> {
                         "clear_on_submit requires update => 'submit'",
                     ));
                 }
+                if let Some(seed) = &input.initial_text {
+                    if input.update() != proto::TextInputUpdate::Submit {
+                        return Err(fail(
+                            format!("{kind_path}.initial_text"),
+                            "initial_text requires update => 'submit'",
+                        ));
+                    }
+                    if seed.contains(['\r', '\n']) {
+                        return Err(fail(
+                            format!("{kind_path}.initial_text"),
+                            "initial_text must be a single-line STRING",
+                        ));
+                    }
+                }
                 if let Some(count) = &input.submissions {
                     let path = format!("{kind_path}.submissions");
                     let count_target = widget_target::Target::Variable(count.clone());

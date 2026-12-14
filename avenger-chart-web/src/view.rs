@@ -1048,6 +1048,14 @@ async fn drive(view: Rc<View>) {
         let Some(mut core) = view.core.take() else {
             break;
         };
+        // The canvas can remain the active element while its page is in the background.
+        core.app.state_mut().set_host_focused(
+            focused(&view.canvas)
+                && view
+                    .canvas
+                    .owner_document()
+                    .is_some_and(|doc| doc.has_focus().unwrap_or(false)),
+        );
         // A resize draws its frame in its own step, which the browser runs before it paints
         // the canvas at its new size, so the canvas does not show its last frame stretched to
         // that size. The other inputs draw in a frame of the browser.

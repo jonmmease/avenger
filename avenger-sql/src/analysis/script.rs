@@ -73,6 +73,9 @@ pub(super) struct VariableWidget {
     pub bindings: Vec<Option<String>>,
     pub submit: Option<bool>,
     pub clear: Option<bool>,
+    pub autofocus: Option<bool>,
+    /// Unknown until execution, omitted, or a known draft.
+    pub initial_text: Option<Option<String>>,
     /// The name of the variable, as its `DECLARE` writes it.
     pub variable: String,
     /// The id of the widget, its own or the one that the pass generated.

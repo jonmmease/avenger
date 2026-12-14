@@ -724,9 +724,23 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
             .collect();
         // The widgets can move under a still pointer, as when the window resizes.
         own.hovered = own.hover_in(self, app, &rects);
+        let focus = focus_of(self, app, own).map(|f| f.widget);
+        if let Some(previous) = own.delivered.filter(|previous| Some(*previous) != focus) {
+            if list.widgets[previous].sync_focus(&mut own.entries[previous].own, false) {
+                own.delivered = None;
+            }
+        }
         let mut failure = None;
         for (index, widget) in list.widgets.iter().enumerate() {
             widget.sync(app, &mut own.entries[index].own);
+            if focus == Some(index)
+                && own.delivered.is_none()
+                && rects[index].is_some()
+                && widget.enabled(app)
+                && widget.sync_focus(&mut own.entries[index].own, true)
+            {
+                own.delivered = Some(index);
+            }
             let Some(rect) = rects[index] else {
                 changed |= own.entries[index].drawn.take().is_some();
                 continue;
