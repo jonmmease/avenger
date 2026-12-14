@@ -169,7 +169,7 @@ struct Interaction {
     // A local clear can remove a SQL clause from the view while leaving
     // the graph's native inputs and accepted output unchanged.
     resync: bool,
-    pending: Option<crossbeam_channel::Receiver<(u64, ChartChange)>>,
+    pending: Option<crossbeam_channel::Receiver<super::Batch>>,
 }
 
 impl Interaction {
@@ -218,8 +218,12 @@ impl Interaction {
                 .await?;
             // Take gestures that arrived on the window thread during the run
             // before accepting its winner. A retry reuses the tick.
-            if let Some(pending) = &self.pending {
-                let changes: Vec<_> = pending.try_iter().collect();
+            if let Some(pending) = self
+                .pending
+                .as_ref()
+                .filter(|_| !graph.has_input_statements() && !graph.reads_events())
+            {
+                let changes: Vec<_> = pending.try_iter().flat_map(|batch| batch.changes).collect();
                 if !changes.is_empty() {
                     self.gestures(Some(graph), changes)
                         .map_err(datafusion::common::DataFusionError::Execution)?;
@@ -504,7 +508,7 @@ impl Session {
         self.pass(changes, Vec::new(), None).await
     }
 
-    pub(super) fn listen(&mut self, pending: crossbeam_channel::Receiver<(u64, ChartChange)>) {
+    pub(super) fn listen(&mut self, pending: crossbeam_channel::Receiver<super::Batch>) {
         self.inputs.pending = Some(pending);
     }
 
@@ -595,14 +599,17 @@ impl Session {
         let mut changed = false;
         if let Some(graph) = graph {
             // The frames that waited for the pass are one push, which the graph's queries take once.
+            let input = graph.has_input_statements()
+                && (!frames.is_empty() || !variables.is_empty() || !selections.is_empty());
             if !frames.is_empty() {
                 match graph.push_frames(frames).await {
                     Ok(pushed) => changed |= pushed,
                     Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),
                 }
             }
-            if let Some(at) = at {
-                let ticked = graph.tick(at, &self.inputs.selections, &self.inputs.variables);
+            if at.is_some() || input {
+                let ticked =
+                    graph.advance(at, input, &self.inputs.selections, &self.inputs.variables);
                 match ticked.await {
                     Ok(ticked) => changed |= ticked,
                     Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),

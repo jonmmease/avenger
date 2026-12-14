@@ -248,6 +248,7 @@ export async function createClient(options = {}) {
   function eligible(group) {
     if (group.failed) return group.open;
     if (!group.open) return !!group.bytes;
+    if (group.inputDriven && group.framed) return group.retryOrder !== undefined || group.tick;
     return group.retryOrder !== undefined || group.inputs.length || group.tick || (!group.framed && group.frames.length);
   }
 
@@ -271,7 +272,7 @@ export async function createClient(options = {}) {
       const now = performance.now();
       const retry = group.retryOrder !== undefined;
       const due = !retry && (group.tick || (!group.framed && group.enabled && now >= deadline(group)));
-      const inputs = group.inputs.splice(0);
+      const inputs = retry && group.inputDriven ? [] : group.inputs.splice(0);
       const frames = !retry && (!group.framed || due) ? group.frames.splice(0) : [];
       if (due) {
         if (!group.tick) group.tickOrder = ++inputOrder;
@@ -345,6 +346,7 @@ export async function createClient(options = {}) {
     if (opening) {
       group.writes = new Set(reply.writes);
       group.readsEvents = reply.readsEvents;
+      group.inputDriven = reply.inputDriven;
       if (!group.readsEvents) discardFrames(group);
       group.resolve();
     }
@@ -382,7 +384,15 @@ export async function createClient(options = {}) {
       group.frameOrder = ++inputOrder;
       group.frames.push(copy);
     }
-    enqueue(group);
+    // One view update can emit events, focus and a widget change in that order.
+    if (!group.inputDriven) return enqueue(group);
+    if (!group.flushing) {
+      group.flushing = true;
+      queueMicrotask(() => {
+        group.flushing = false;
+        enqueue(group);
+      });
+    }
   }
 
   return {

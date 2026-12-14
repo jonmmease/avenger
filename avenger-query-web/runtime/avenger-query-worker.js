@@ -29,6 +29,7 @@ async function respond(request) {
       const session = { graph, charts: [], revision: 0, dirty: false };
       sessions.set(id, session);
       reply.readsEvents = graph.readsEvents;
+      reply.inputDriven = graph.hasInputStatements;
       reply.writes = graph.writes;
       publish(session, await graph.run(), reply);
     } else if (kind === "step") {
@@ -69,11 +70,14 @@ function warn(reply, phase, error) {
 async function step(session, { inputs, frames, at }, reply) {
   const { graph } = session;
   let warm = false;
+  let input = frames.length > 0;
   for (const { view, origin, bytes } of inputs) {
     if (view === undefined) {
       // Apply every change even when an earlier change already needs a run.
       reply.phase = "change";
-      session.dirty = graph.change(bytes, origin) || session.dirty;
+      const changed = graph.change(bytes, origin);
+      input ||= changed;
+      session.dirty ||= changed;
       delete reply.phase;
     } else {
       try {
@@ -93,9 +97,11 @@ async function step(session, { inputs, frames, at }, reply) {
       session.dirty = true;
     }
   }
-  if (at !== undefined) {
+  const advance = input && graph.hasInputStatements;
+  if (advance || at !== undefined) {
     try {
-      session.dirty = (await graph.tick(at)) || session.dirty;
+      const changed = await (advance ? graph.advance(at) : graph.tick(at));
+      session.dirty ||= changed;
     } catch (error) {
       warn(reply, "tick", error);
       session.dirty = true;

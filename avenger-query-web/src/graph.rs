@@ -72,6 +72,21 @@ impl ChartGraph {
         })
     }
 
+    /// Whether input batches advance held SQL state.
+    #[wasm_bindgen(getter,js_name=hasInputStatements)]
+    pub fn has_input_statements(&self) -> bool {
+        self.session.borrow().has_input_statements()
+    }
+
+    /// Finish a batch of changes and event rows, optionally at a clock tick.
+    pub fn advance(&self, at: Option<f64>) -> Promise {
+        let tick = self.session.borrow().advance(at, true);
+        future_to_promise(async move {
+            let changed = tick.run().await.map_err(|error| JsError::new(&error))?;
+            Ok(JsValue::from_bool(changed))
+        })
+    }
+
     /// Whether the graph wants a tick at each frame that the page draws, as it does for a
     /// statement on a schedule, a `SET` or a temporary table with `OPTIONS (every = ...)`, of
     /// each frame. A page asks again after each tick.

@@ -115,15 +115,14 @@ pub(crate) struct WindowEvent {
 /// wakes it, whether the window closed, the window's events, and the fetcher of the images of
 /// its charts, which the thread gives the files of its project.
 pub(crate) struct Sink {
+    batches: crossbeam_channel::Receiver<Batch>,
     sender: Sender<Message>,
     images: ProjectImages,
     window_images: Arc<Images>,
     ctx: egui::Context,
     closed: Arc<AtomicBool>,
     events: crossbeam_channel::Receiver<WindowEvent>,
-    changes: crossbeam_channel::Receiver<(u64, ChartChange)>,
     foci: crossbeam_channel::Receiver<ChartFocus>,
-    frames: crossbeam_channel::Receiver<RecordBatch>,
     ticks: crossbeam_channel::Receiver<()>,
 }
 
@@ -154,21 +153,9 @@ impl Sink {
         &self.events
     }
 
-    /// The changes of the charts' gestures that write selections or set variables, from every
-    /// live chart of the window.
-    pub(crate) fn changes(&self) -> &crossbeam_channel::Receiver<(u64, ChartChange)> {
-        &self.changes
-    }
-
     /// The foci of the live charts of the window, where the pointer rests or presses.
     pub(crate) fn foci(&self) -> &crossbeam_channel::Receiver<ChartFocus> {
         &self.foci
-    }
-
-    /// The frames of the events of the live charts of the window, one for each frame of the
-    /// window in which a chart captured events, in the order of their capture.
-    pub(crate) fn frames(&self) -> &crossbeam_channel::Receiver<RecordBatch> {
-        &self.frames
     }
 
     /// The frames of the window, while the session asked for them with [`Message::Frames`]: at
@@ -211,8 +198,17 @@ pub(crate) fn window(
     .map_err(|error| error.to_string())
 }
 
+/// The reports and captured rows of one UI update travel together.
+struct Batch {
+    changes: Vec<(u64, ChartChange)>,
+    frames: Vec<RecordBatch>,
+}
+
 /// The window.
 struct Window {
+    changes: crossbeam_channel::Receiver<(u64, ChartChange)>,
+    frames: crossbeam_channel::Receiver<RecordBatch>,
+    batches: crossbeam_channel::Sender<Batch>,
     runtime: Exec,
     view: ResultView,
     /// The column of the queries of a file, which shows in place of the one result while the
@@ -311,6 +307,7 @@ impl Window {
             view.set_on_events(on_events.clone());
             column.set_on_events(on_events);
         }
+        let (batches, incoming) = crossbeam_channel::unbounded();
         let (ticks, ticked) = crossbeam_channel::bounded(1);
         {
             let sink = Sink {
@@ -320,9 +317,8 @@ impl Window {
                 ctx: cc.egui_ctx.clone(),
                 closed: closed.clone(),
                 events: window_events,
-                changes,
+                batches: incoming,
                 foci,
-                frames,
                 ticks: ticked,
             };
             std::thread::Builder::new()
@@ -353,6 +349,9 @@ impl Window {
             closed,
             focused: false,
             each_frame: false,
+            changes,
+            frames,
+            batches,
             ticks,
             passing: 0,
             settle: None,
@@ -654,6 +653,12 @@ impl eframe::App for Window {
                 self.report(vec![error]);
             }
         });
+        if !self.changes.is_empty() || !self.frames.is_empty() {
+            let _ = self.batches.send(Batch {
+                changes: self.changes.try_iter().collect(),
+                frames: self.frames.try_iter().collect(),
+            });
+        }
         // Keep image diagnostics independent of SQL errors. Replacing the list also
         // removes warnings when an image recovers or a chart leaves the window.
         let warnings: Vec<_> = self
@@ -717,7 +722,7 @@ fn follow(chart: String, sink: Sink) {
             return;
         }
     };
-    session.listen(sink.changes().clone());
+    session.listen(sink.batches.clone());
     sink.set_files(session.files(), &[]);
     let sheet = session.stylesheet().sheet.clone();
     let mut title = session.title();
@@ -771,6 +776,7 @@ fn follow(chart: String, sink: Sink) {
         ));
         return;
     };
+    let mut changes = Vec::new();
     while !sink.closed() {
         let wait = match watch.changed() {
             Burst::Ended(events) => {
@@ -829,13 +835,12 @@ fn follow(chart: String, sink: Sink) {
             false => next.map_or(wait, |at| wait.min(at.saturating_sub(now))),
         };
         let mut framed = false;
-        let mut changes = Vec::new();
+        let mut first = None;
         // `view` shows the chart's state in the chart alone, so its reports go unread.
         while sink.events().try_recv().is_ok() {}
         crossbeam_channel::select! {
             recv(wakes) -> _ => {}
-            recv(sink.changes()) -> change => changes.extend(change),
-            recv(sink.frames()) -> frame => held.extend(frame),
+            recv(sink.batches) -> batch => first=batch.ok(),
             recv(sink.foci()) -> focus => {
                 // Of the foci that arrived meanwhile, the session keeps the latest.
                 let mut foci: Vec<ChartFocus> = focus.into_iter().collect();
@@ -846,15 +851,22 @@ fn follow(chart: String, sink: Sink) {
             default(wait) => {}
         }
         // The frames that arrived meanwhile wait with the frames before them.
-        held.extend(sink.frames().try_iter());
-        changes.extend(sink.changes().try_iter());
+        for batch in first.into_iter().chain(sink.batches.try_iter()) {
+            held.extend(batch.frames);
+            changes.extend(batch.changes);
+        }
+        let input = session
+            .graph()
+            .is_some_and(|graph| graph.has_input_statements());
         // While the window tells its frames, the events and the tick wait for the next of
         // them.
         if each_frame && !framed {
-            if !changes.is_empty() {
-                if let Some(outcome) =
-                    runtime.block_on(session.pass_from(changes, Vec::new(), None))
-                {
+            if !input && !changes.is_empty() {
+                if let Some(outcome) = runtime.block_on(session.pass_from(
+                    std::mem::take(&mut changes),
+                    Vec::new(),
+                    None,
+                )) {
                     if !send(Message::Outcome(outcome, Layout::Hold)) {
                         return;
                     }
@@ -874,7 +886,9 @@ fn follow(chart: String, sink: Sink) {
         // One pass: the frames of events go to the graph in their order, the statements that
         // are due run, and the graph runs once after them.
         let frames = std::mem::take(&mut held);
-        if let Some(outcome) = runtime.block_on(session.pass_from(changes, frames, tick)) {
+        if let Some(outcome) =
+            runtime.block_on(session.pass_from(std::mem::take(&mut changes), frames, tick))
+        {
             if !send(Message::Outcome(outcome, Layout::Hold)) {
                 return;
             }

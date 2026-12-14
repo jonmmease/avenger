@@ -16,6 +16,8 @@ async function page(t, { framed = true, next = undefined } = {}) {
     constructor(bytes) {
       if (!bytes[0]) throw Error("bad file");
     }
+    get hasInputStatements() { return options.inputDriven; }
+    async advance(at) { calls.push(["advance", at]); return true; }
     get ticksEachFrame() { return options.framed; }
     get nextTick() { return options.next; }
     get readsEvents() { return true; }
@@ -39,6 +41,7 @@ async function page(t, { framed = true, next = undefined } = {}) {
     }
     async run() {
       calls.push(["run"]);
+      if (options.retry) { options.retry = false; return undefined; }
       if (options.fail === "run") throw Error("bad run");
       const charts = [options.output === null ? null : Uint8Array.of(options.output)];
       if (options.state) charts.state = Uint8Array.of(options.state);
@@ -605,4 +608,91 @@ test("standalone open rejects once and later failures identify the affected grap
   assert.equal(errors[0].phase, "run");
   assert.ok(errors[0].recoverable);
   runtime.close();
+});
+
+test("input-driven graphs process a complete gesture once and stay idle", async t => {
+  const p = await page(t, { framed: false });
+  p.options.inputDriven = true;
+  const a = p.mount(), b = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.calls.length = 0;
+  a.view.callbacks.onEvents(Uint8Array.of(8));
+  change(a, 3);
+  await turn();
+  change(a, 4);
+  a.view.callbacks.onEvents(Uint8Array.of(9));
+  p.options.output = 2;
+  await p.finish();
+  p.options.output = 3;
+  await p.finish();
+  assert.deepEqual(p.calls, [
+    ["change",3], ["push",1], ["advance",undefined], ["run"],
+    ["change",4], ["push",1], ["advance",undefined], ["run"],
+  ]);
+  assert.deepEqual(a.view.charts, [1, 2, 3]);
+  assert.deepEqual(b.view.charts, [1, 2, 3]);
+  change(b,5);
+  await p.finish();
+  assert.deepEqual(p.calls.slice(-3), [["change",5],["advance",undefined],["run"]]);
+  p.animation();
+  await turn();
+  assert.equal(p.timers.size,0);
+  assert.equal(p.posts.length,0);
+});
+
+test("a graph with both frame and input statements advances once per frame", async t => {
+  const p = await page(t);
+  p.options.inputDriven = true;
+  const a = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.calls.length = 0;
+  change(a,3);
+  a.view.callbacks.onEvents(Uint8Array.of(8));
+  await turn();
+  assert.equal(p.posts.length,0);
+  p.frame();
+  await p.finish();
+  assert.deepEqual(p.calls,[["change",3],["push",1],["advance",100],["run"]]);
+});
+
+test("a periodic tick does not replay input that the graph already processed", async t => {
+  const p = await page(t, { framed: false, next: 120 });
+  p.options.inputDriven = true;
+  const a = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.calls.length = 0;
+  a.view.callbacks.onEvents(Uint8Array.of(8));
+  await p.finish();
+  p.advance(20);
+  p.wake();
+  await p.finish();
+  assert.deepEqual(p.calls, [
+    ["push", 1], ["advance", undefined], ["run"],
+    ["tick", 120], ["run"],
+  ]);
+});
+
+test("a publication retry leaves the next input batch intact", async t => {
+  const p = await page(t, { framed: false });
+  p.options.inputDriven = true;
+  const a = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.calls.length = 0;
+  p.options.retry = true;
+  change(a, 1);
+  await turn();
+  change(a, 2);
+  a.view.callbacks.onEvents(Uint8Array.of(7));
+  await p.finish();
+  await p.finish();
+  await p.finish();
+  assert.deepEqual(p.calls, [
+    ["change", 1], ["advance", undefined], ["run"],
+    ["run"],
+    ["change", 2], ["push", 1], ["advance", undefined], ["run"],
+  ]);
 });
