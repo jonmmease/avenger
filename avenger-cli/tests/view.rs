@@ -2394,3 +2394,34 @@ async fn a_paged_output_follows_a_writer_without_a_chart() {
     };
     assert_eq!(count(&clicked).await, 3);
 }
+
+#[tokio::test]
+async fn input_driven_initializers_survive_chart_and_project_reload() {
+    let text = "CREATE TABLE steps (n INT64) AS (
+        FROM avenger.previous.steps |> SELECT n
+        |> UNION ALL (FROM one_row |> SELECT 1 AS n)
+    );
+    FROM steps |> AGGREGATE mark_symbol(x => n, y => n) AS chart";
+    let (_directory, root) = project();
+    let relative = "charts/held.av.sql";
+    let path = root.join(relative);
+    std::fs::write(&path, text).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    assert_eq!(rows(&first).await, 1);
+    assert_eq!(session.next_tick(), None);
+    let edited = edit(&mut session, &root, relative, &format!("{text}\n")).await;
+    assert_eq!(kinds(&edited), ["ran"]);
+    assert_eq!(rows(&edited[0]).await, 1);
+    let reopened = session.changed(&[root.join("avenger.toml")]).await;
+    assert_eq!(kinds(&reopened), ["restyled", "ran"]);
+    assert_eq!(rows(&reopened[1]).await, 1);
+    let changed = edit(
+        &mut session,
+        &root,
+        relative,
+        &text.replace("SELECT 1 AS n", "SELECT 2 AS n"),
+    )
+    .await;
+    assert_eq!(rows(&changed[0]).await, 2);
+    assert_eq!(session.next_tick(), None);
+}
