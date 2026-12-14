@@ -23,6 +23,7 @@ mod group_rows;
 mod held;
 mod highlight;
 mod lifting;
+mod locals;
 mod match_recognize;
 mod model;
 mod module;

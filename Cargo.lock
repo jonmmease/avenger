@@ -1192,6 +1192,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "avenger-interval"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+]
+
+[[package]]
 name = "avenger-layout"
 version = "0.1.0"
 dependencies = [
@@ -1453,6 +1460,7 @@ dependencies = [
  "avenger-format-datetime-googlesql",
  "avenger-format-locales-d3",
  "avenger-format-number-googlesql",
+ "avenger-interval",
  "avenger-render-fixtures",
  "avenger-scales",
  "avenger-scenegraph",

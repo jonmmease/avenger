@@ -19,6 +19,7 @@ use datafusion::{
     logical_expr::{binary_expr, when, Expr, Operator},
 };
 
+use super::interval_key::key;
 use super::{cast, interval, lit_i64, null, CallError, Function, Ty};
 use crate::types;
 
@@ -63,14 +64,19 @@ pub(super) fn operators() -> Vec<Function> {
         like_unnest("$like_all_unnest", true, false),
         like_unnest("$not_like_any_unnest", false, true),
         like_unnest("$not_like_all_unnest", true, true),
-        Function::scalar("$between", "x BETWEEN low AND high")
-            .form("(x: T, low: T, high: T) -> BOOL where T: ANY", |call| {
+        Function::scalar("$between", "x BETWEEN low AND high").form(
+            "(x: T, low: T, high: T) -> BOOL where T: ANY",
+            |call| {
+                if call.var("T").contains_interval() {
+                    return Ok(key(call.arg(0)).between(key(call.arg(1)), key(call.arg(2))));
+                }
                 Ok(call.arg(0).between(call.arg(1), call.arg(2)))
-            }),
+            },
+        ),
         Function::scalar("$in", "x IN (values)").form(
             "(x: T, values: T...) -> BOOL where T: ANY",
             |call| {
-                if call.var("T").contains_struct() {
+                if call.var("T").contains_struct() || call.var("T").contains_interval() {
                     let list = datafusion::functions_nested::expr_fn::make_array(call.rest());
                     return Ok(super::subquery::read_rows(
                         list,
@@ -318,13 +324,19 @@ fn divide() -> Function {
 
 fn comparison(name: &str, op: Operator) -> Function {
     Function::scalar(name, "x op y").form("(x: T, y: T) -> BOOL where T: ANY", move |call| {
-        if call.var("T").contains_struct() {
+        if call.var("T").contains_struct() || call.var("T").contains_interval() {
+            if *call.var("T") == Ty::Interval {
+                return Ok(binary_expr(key(call.arg(0)), op, key(call.arg(1))));
+            }
             let equal = match op {
                 Operator::Eq | Operator::NotEq => {
                     super::subquery::struct_equal(call.arg(0), call.arg(1))
                 }
                 Operator::IsDistinctFrom | Operator::IsNotDistinctFrom => {
                     super::subquery::STRUCT_SAME.call(vec![call.arg(0), call.arg(1)])
+                }
+                _ if call.var("T").contains_interval() => {
+                    return Ok(binary_expr(key(call.arg(0)), op, key(call.arg(1))))
                 }
                 _ => return Ok(binary_expr(call.arg(0), op, call.arg(1))),
             };

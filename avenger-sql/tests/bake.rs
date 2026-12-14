@@ -483,11 +483,7 @@ async fn replacing_two_fields_evaluates_a_volatile_input_once() {
     assert_eq!(calls, 1, "{sent:?}");
 }
 
-#[tokio::test]
-async fn baked_membership_and_struct_equality_keep_sql_results() {
-    let text = "FROM UNNEST([1, 2]) AS x |> ORDER BY x
-        |> SELECT x NOT IN UNNEST([1, NULL]) AS excluded,
-            STRUCT(1 AS a, 2 AS b) = STRUCT(x AS b, 2 AS a) AS same";
+async fn baked_rows(text: &str) -> Vec<datafusion::arrow::record_batch::RecordBatch> {
     let session = pass::session();
     let query = pass::analysis(text)
         .planned_query(&Default::default(), &session, &Overrides::new())
@@ -501,10 +497,21 @@ async fn baked_membership_and_struct_equality_keep_sql_results() {
     let decoded = PlanCodec::new(Hosts::of(runner.state().config()), sources)
         .decode(&bytes, &runner.task_ctx())
         .unwrap();
-    let batches = DataFrame::new(runner.state(), decoded)
+    DataFrame::new(runner.state(), decoded)
         .collect()
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn baked_membership_and_struct_equality_keep_sql_results() {
+    let text = "FROM UNNEST([1, 2]) AS x |> ORDER BY x
+        |> SELECT x NOT IN UNNEST([1, NULL]) AS excluded,
+            STRUCT(1 AS a, 2 AS b) = STRUCT(x AS b, 2 AS a) AS same,
+            INTERVAL 1 MONTH = INTERVAL 30 DAY AS same_duration,
+            CAST(CAST(x AS FLOAT64) AS NUMERIC) = NUMERIC '1' AS cast_value,
+            SAFE_CAST(1e40 * x AS NUMERIC) IS NULL AS safe_conversion";
+    let batches = baked_rows(text).await;
     let values: Vec<_> = batches
         .iter()
         .flat_map(|b| b.column(0).as_boolean().iter())
@@ -515,4 +522,44 @@ async fn baked_membership_and_struct_equality_keep_sql_results() {
         .flat_map(|b| b.column(1).as_boolean().iter())
         .collect();
     assert_eq!(same, [Some(true), Some(false)]);
+    for (column, expected) in [(2, [true, true]), (3, [true, false]), (4, [true, true])] {
+        let actual: Vec<_> = batches
+            .iter()
+            .flat_map(|b| b.column(column).as_boolean().iter())
+            .collect();
+        assert_eq!(actual, expected.map(Some));
+    }
+}
+
+#[tokio::test]
+async fn optimization_keeps_one_volatile_call_per_interval_operand() {
+    use datafusion::{common::tree_node::TreeNode, logical_expr::Expr};
+    let session = pass::session();
+    for expr in [
+        "CASE v WHEN INTERVAL 1 DAY THEN 1 WHEN INTERVAL 2 DAY THEN 2 ELSE 0 END",
+        "v BETWEEN INTERVAL 0 DAY AND INTERVAL 1 DAY",
+        "NULLIF(v, INTERVAL 1 DAY)",
+    ] {
+        let source = expr.replace('v', "(INTERVAL CAST(RAND()*3 AS INT64) DAY)");
+        let text = format!("FROM UNNEST([1,2]) AS n |> SELECT {source} AS value");
+        let query = pass::analysis(&text)
+            .planned_query(&Default::default(), &session, &Overrides::new())
+            .await
+            .unwrap();
+        let plan = session.state().optimize(&query.plan).unwrap();
+        let mut calls = 0;
+        plan.apply_with_subqueries(|node| {
+            for expr in node.expressions() {
+                expr.apply(|e| {
+                    if matches!(e, Expr::ScalarFunction(call) if call.name() == "random") {
+                        calls += 1;
+                    }
+                    Ok(TreeNodeRecursion::Continue)
+                })?;
+            }
+            Ok(TreeNodeRecursion::Continue)
+        })
+        .unwrap();
+        assert_eq!(calls, 1, "{text}: {plan:?}");
+    }
 }

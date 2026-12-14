@@ -526,7 +526,19 @@ impl Pass<'_> {
             ast::Expr::BetweenExpr(between) => {
                 let operands =
                     self.operands([between.value(), between.low(), between.high()], scope)?;
-                let value = self.operator("$between", operands, range, scope)?;
+                let mut value = self.operator("$between", operands, range, scope)?;
+                // BETWEEN becomes two comparisons. Bind a volatile key before
+                // that rewrite so both bounds observe the same interval.
+                if let Expr::Between(test) = &mut value {
+                    if test.expr.is_volatile()
+                        && matches!(test.expr.as_ref(), Expr::ScalarFunction(f) if f.name() == "$interval_key")
+                    {
+                        let id = format!("$between_{}", usize::from(range.start()));
+                        let var = super::locals::variable(&id, self.type_of(&test.expr, scope)?);
+                        let key = std::mem::replace(test.expr.as_mut(), var);
+                        value = super::locals::bind(id, key, value);
+                    }
+                }
                 self.negated(value, between.not_kw().is_some(), range, scope)
             }
             ast::Expr::InExpr(in_expr) => self.in_expr(in_expr, scope),
@@ -2249,21 +2261,28 @@ impl Pass<'_> {
             Some((operand, at)) => Some((operand?, at)),
             None => None,
         };
+        let mut base = None;
         let conditions: Vec<Expr> = match operand {
             Some((operand, _)) => {
                 let mut values = vec![operand];
                 values.extend(conditions.iter().map(|(condition, _)| condition.clone()));
                 let (mut values, ty) = self.common(values, range, "The values of CASE", scope)?;
                 let operand = values.remove(0);
-                (values.into_iter())
-                    .map(|value| {
-                        if ty.contains_struct() {
-                            library::subquery::struct_equal(operand.clone(), value)
-                        } else {
-                            operand.clone().eq(value)
-                        }
-                    })
-                    .collect()
+                if ty == Ty::Interval {
+                    base = Some(Box::new(library::interval_key::key(operand)));
+                    values.into_iter().map(library::interval_key::key).collect()
+                } else {
+                    values
+                        .into_iter()
+                        .map(|value| {
+                            if ty.contains_struct() || ty.contains_interval() {
+                                library::subquery::struct_equal(operand.clone(), value)
+                            } else {
+                                operand.clone().eq(value)
+                            }
+                        })
+                        .collect()
+                }
             }
             None => (conditions.into_iter())
                 .map(|(condition, at)| self.boolean(condition, at, "A WHEN condition", scope))
@@ -2287,7 +2306,7 @@ impl Pass<'_> {
             .map(|(when, then)| (Box::new(when), Box::new(then)))
             .collect();
         Some(Expr::Case(Case::new(
-            None,
+            base,
             when_then,
             Some(Box::new(otherwise)),
         )))

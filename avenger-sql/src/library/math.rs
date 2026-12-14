@@ -277,6 +277,9 @@ pub(super) fn functions() -> Vec<Function> {
             .param("values", "The values, of one type that orders.")
             .form("(values: T...) -> T where T: ANY", |call| {
                 let values = call.rest();
+                if call.var("T").contains_interval() {
+                    return Ok(super::interval_key::GREATEST.call(values))
+                }
                 Ok(null_if_any_null(&values, f::greatest(values.clone())))
             })
             .safe()
@@ -287,6 +290,9 @@ pub(super) fn functions() -> Vec<Function> {
             .param("values", "The values, of one type that orders.")
             .form("(values: T...) -> T where T: ANY", |call| {
                 let values = call.rest();
+                if call.var("T").contains_interval() {
+                    return Ok(super::interval_key::LEAST.call(values))
+                }
                 Ok(null_if_any_null(&values, f::least(values.clone())))
             })
             .safe()

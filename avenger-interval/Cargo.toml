@@ -1,0 +1,9 @@
+[package]
+name = "avenger-interval"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "Elapsed-time keys for Arrow intervals in SQL, chart facets and selections"
+
+[dependencies]
+arrow = { workspace = true }

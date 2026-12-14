@@ -15,6 +15,7 @@ members = [
     "avenger-scenegraph",
     "avenger-vega-scenegraph",
     "avenger-wgpu",
+    "avenger-interval",
     "avenger-scales",
     "avenger-selection",
     "avenger-selection-datafusion",

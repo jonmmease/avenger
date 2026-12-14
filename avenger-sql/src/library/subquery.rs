@@ -476,7 +476,7 @@ type Equality<'a> = Box<dyn Fn(usize, usize) -> Option<bool> + 'a>;
 /// scalar for each candidate in each row, especially for strings and structs.
 /// Arrow sort equality differs for nulls, NaNs, signed zero and intervals.
 /// IS NOT DISTINCT FROM treats two nulls or two NaNs as equal at any depth.
-fn sql_equal<'a>(
+pub(super) fn sql_equal<'a>(
     left: &'a dyn datafusion::arrow::array::Array,
     right: &'a dyn datafusion::arrow::array::Array,
     null_safe: bool,
@@ -512,10 +512,21 @@ fn sql_equal<'a>(
             })
         }
         (Interval(IntervalUnit::MonthDayNano), Interval(IntervalUnit::MonthDayNano)) => {
-            use super::interval::comparison_nanos;
+            use avenger_interval::comparison_nanos;
             let a = left.as_primitive::<IntervalMonthDayNanoType>();
             let b = right.as_primitive::<IntervalMonthDayNanoType>();
             Box::new(move |i, j| Some(comparison_nanos(a.value(i)) == comparison_nanos(b.value(j))))
+        }
+        (Interval(_) | DataType::Duration(_), Interval(_) | DataType::Duration(_)) => {
+            use datafusion::arrow::datatypes::Decimal128Type;
+            let a = super::interval_key::keys(&left.slice(0, left.len()))?;
+            let b = super::interval_key::keys(&right.slice(0, right.len()))?;
+            Box::new(move |i, j| {
+                Some(
+                    a.as_primitive::<Decimal128Type>().value(i)
+                        == b.as_primitive::<Decimal128Type>().value(j),
+                )
+            })
         }
         (List(_), List(_)) => {
             let a = left.as_list::<i32>();
