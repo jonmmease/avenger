@@ -33,6 +33,16 @@ const CONTENT: &[(&str, &[&str])] = &[
     ("Table", &["padding", "ipc"]),
     ("Node", &["plot", "concat", "wrap", "empty", "widget"]),
     ("WidgetNode", &["widget"]),
+    (
+        "TextInputWidget",
+        &[
+            "target",
+            "submissions",
+            "placeholder",
+            "update",
+            "clear_on_submit",
+        ],
+    ),
     ("Variable", &["name", "initial"]),
     (
         "Plot",
