@@ -35,6 +35,38 @@ const errors = project.diagnostics("charts/revenue.av.sql");
 
 `project::SqlProject` is the same project in Rust, natively and in WebAssembly.
 
+## Browser workers
+
+Run `avenger-sql-web/scripts/build-workers.sh OUT_DIR` from the repository root with Node.js and wasm-pack installed. Serve the output over HTTPS or on localhost. The page imports the renderer from `avenger_chart_web.js` and the worker client from `sql/client.mjs`. Deploy all files together. Serve Wasm with HTTP compression to reduce transfer size.
+
+```js
+import { openProject } from "./sql/client.mjs";
+
+// The user selects a local Parquet file.
+const [file] = document.querySelector('input[type="file"]').files;
+
+const project = await openProject("sales", {
+  "data/sales.parquet": new Uint8Array(await file.arrayBuffer()),
+  "avenger.toml": "",
+  "modules/sources.av.sql":
+    "MODULE sources; CREATE PUBLIC EXTERNAL TABLE sales OPTIONS (format = 'PARQUET', uris = ['sales.parquet']);",
+  "charts/total.av.sql":
+    "IMPORT MODULE sources.*; FROM sales |> AGGREGATE mark_text(text => CAST(SUM(amount) AS STRING)) AS chart",
+}, {
+  onSchemas: paths => refreshDiagnostics(paths),
+  onError: error => showError(error),
+});
+const diagnostics = await project.language("diagnostics", "charts/total.av.sql");
+const charts = await project.charts("charts/total.av.sql");
+project.close();
+```
+
+The language worker starts from text files and data paths. Supply text for the manifest, SQL, styles and Quarto documents. Keep binary files as byte arrays. The query worker loads modules, discovers schemas and runs previews. Both workers use the same SQL package. Each runs in a sandboxed frame with a separate Wasm instance. The host needs to permit sandboxed frames, blob workers and Wasm compilation. The client checks the worker script and Wasm against the digests in the packaged client. Keep the packaged client under host control.
+
+Use `project.language(method, path, ...args)` for the editor methods listed above. The offsets still count UTF-16 code units. `setText` resolves when analysis has the edit. A preview waits for earlier changes to the modules. A superseded preview or language request can reject with `AbortError`. The host can continue to show the last complete chart. Set `fetchImages: false` on the page's `ChartView` to disable image and tile requests for editor previews.
+
+Call `restartLanguage()` or `restartQuery()` to replace a failed worker without discarding edits. Call `close()` when disposing the project. Startup and worker calls expire after 90 seconds.
+
 ## Build
 
 ```bash
@@ -54,3 +86,5 @@ cargo test --release -p avenger-sql-web
 ```bash
 wasm-pack test --release --headless --chrome avenger-sql-web
 ```
+
+With the worker package built, run `node avenger-sql-web/tests/workers.cjs OUT_DIR/sql` with Playwright and the Git LFS flights fixture. The browser test uses installed Chrome by default. Set `ENGINE=firefox` or `ENGINE=webkit` to run the other engines.

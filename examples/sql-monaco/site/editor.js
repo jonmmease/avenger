@@ -1,7 +1,6 @@
-// An editor of an avenger-sql project in the page: Monaco edits the project's files, and
-// avenger-sql-web, which holds the project in memory, answers the editor's requests and builds the
-// charts of the open chart script, which its `ChartView` draws. Positions cross between them as
-// UTF-16 offsets, which Monaco's models convert to lines and columns.
+// Monaco and ChartView stay on the page. The language worker reads each edit
+// while the query worker runs previews.
+import { openProject } from "./lib/sql/client.mjs";
 
 const MONACO = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min";
 
@@ -35,8 +34,8 @@ const loadMonaco = new Promise((resolve) => {
 });
 
 const manifest = await (await fetch("manifest.json")).json();
-const library = await import("./lib/avenger_sql_web.js");
-await library.default({ module_or_path: fetch("./lib/avenger_sql_web_bg.wasm", { cache: "no-cache" }) });
+const library = await import("./lib/avenger_chart_web.js");
+await library.default({ module_or_path: fetch("./lib/avenger_chart_web_bg.wasm", { cache: "no-cache" }) });
 for (const font of manifest.fonts) library.addFonts(await bytes(font));
 
 // The project's files: text for the scripts, the stylesheets, and the manifest, bytes for data.
@@ -46,7 +45,14 @@ for (const path of manifest.files) {
   files[path] = TEXT.test(path) ? new TextDecoder().decode(await bytes(`project/${path}`)) : await bytes(`project/${path}`);
 }
 show("Loading the project…");
-const project = await library.SqlProject.open("vega", files);
+let schemaChanged = () => {};
+const report = error => {
+  if (error.name !== "AbortError") show(String(error), true);
+};
+const project = await openProject("vega", files, {
+  onError: report, onSchemas: () => schemaChanged(),
+});
+window.addEventListener("pagehide", event => { if (!event.persisted) project.close(); });
 const monaco = await loadMonaco;
 
 // The files that the editor edits: the scripts and modules, which avenger-sql-web analyzes, and
@@ -87,21 +93,28 @@ function rangeOf(model, range) {
   return new monaco.Range(start.lineNumber, start.column, end.lineNumber, end.column);
 }
 
-// The changes reach avenger-sql-web in order, and each request waits for the changes before it,
-// so it reads the text that the editor shows.
-let pending = Promise.resolve();
-const settled = () => pending;
 const tokensChanged = new monaco.Emitter();
-
+let drawing = 0;
 function changed(model) {
+  drawing++;
+  fixes.clear();
   const path = pathOf(model);
-  if (SCRIPT.test(path)) {
-    const text = model.getValue();
-    pending = pending
-      .then(() => project.setText(path, text))
-      .catch((error) => show(String(error), true));
-  }
+  if (SCRIPT.test(path)) project.setText(path, model.getValue()).catch(report);
   scheduleRefresh();
+}
+
+// Monaco ignores a cancelled provider result. Each query uses positions from
+// the model version that was current when the request was sent.
+async function language(method, model, position, ...extra) {
+  const version = model.getVersionId();
+  const args = position ? [model.getOffsetAt(position), ...extra] : [];
+  try {
+    const result = await project.language(method, pathOf(model), ...args);
+    if (version === model.getVersionId()) return result;
+  } catch (error) {
+    if (error.name !== "AbortError") throw error;
+  }
+  throw Object.assign(new Error("Canceled"), { name: "Canceled" });
 }
 
 let refreshTimer;
@@ -114,11 +127,12 @@ function scheduleRefresh() {
 const fixes = new Map();
 const fixKey = (model, range) => `${pathOf(model)}:${range.startLineNumber}:${range.startColumn}:${range.endLineNumber}:${range.endColumn}`;
 
-function publishDiagnostics() {
+async function publishDiagnostics() {
+  const results = await Promise.all([...models].filter(([path]) => SCRIPT.test(path))
+    .map(async ([path, model]) => [model, await project.language("diagnostics", path)]));
   fixes.clear();
-  for (const [path, model] of models) {
-    if (!SCRIPT.test(path)) continue;
-    const markers = project.diagnostics(path).map((found) => {
+  for (const [model, diagnostics] of results) {
+    const markers = diagnostics.map((found) => {
       let range = rangeOf(model, found.range);
       if (range.isEmpty()) range = new monaco.Range(range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn + 1);
       if (found.fixes.length) fixes.set(fixKey(model, range), found.fixes);
@@ -149,38 +163,51 @@ function styles() {
 
 async function drawCharts() {
   if (!previewed) return;
-  let found;
+  const current = ++drawing;
+  const path = previewed;
+  const next = [];
   try {
-    found = await project.charts(previewed);
+    const found = await project.charts(path);
+    if (drawing !== current) return;
+    const options = { styles: styles(), colorScheme: "light", fetchImages: false };
+    if (views.length === found.length) {
+      found.forEach((chart, index) => views[index].setChart(chart));
+      views.forEach(view => view.setStyles(options.styles));
+    } else {
+      const canvases = [];
+      for (const chart of found) {
+        const canvas = document.createElement("canvas");
+        canvas.style.width = "560px";
+        canvas.style.height = "360px";
+        canvas.style.visibility = "hidden";
+        chartsElement.append(canvas);
+        const view = await library.ChartView.create(canvas, chart, options)
+          .finally(() => canvas.remove());
+        next.push(view);
+        canvases.push(canvas);
+        if (current !== drawing) return;
+      }
+      views.forEach(view => view.free());
+      chartsElement.replaceChildren(...canvases);
+      canvases.forEach(canvas => { canvas.style.visibility = ""; });
+      views = next.splice(0);
+    }
+    show(path + ": " + found.length + (found.length === 1 ? " chart" : " charts"));
   } catch (error) {
-    show(`${previewed}\n${error.message ?? error}`, true);
-    return;
-  }
-  show(`${previewed}: ${found.length} chart${found.length === 1 ? "" : "s"}`);
-  // The Vega fixture uses the default image root, served beside its manifest.
-  const options = { styles: styles(), colorScheme: "light", imageBaseUrl: "project/images/" };
-  if (views.length === found.length) {
-    found.forEach((chart, index) => views[index].setChart(chart));
-    views.forEach((view) => view.setStyles(options.styles));
-    return;
-  }
-  views.forEach((view) => view.free());
-  chartsElement.replaceChildren();
-  views = [];
-  for (const chart of found) {
-    const canvas = document.createElement("canvas");
-    canvas.style.width = "560px";
-    canvas.style.height = "360px";
-    chartsElement.append(canvas);
-    views.push(await library.ChartView.create(canvas, chart, options));
+    if (drawing === current) report(error);
+  } finally {
+    next.forEach(view => view.free());
   }
 }
 
-async function refresh() {
-  await settled();
-  publishDiagnostics();
+schemaChanged = () => {
   tokensChanged.fire();
-  await drawCharts();
+  publishDiagnostics().catch(report);
+};
+
+function refresh() {
+  schemaChanged();
+  void drawCharts();
 }
 
 const editor = monaco.editor.create(document.getElementById("editor"), {
@@ -269,8 +296,7 @@ function completionKind(kind) {
 monaco.languages.registerCompletionItemProvider("avenger-sql", {
   triggerCharacters: [".", ">", "(", ",", "'", "/"],
   async provideCompletionItems(model, position) {
-    await settled();
-    const found = project.completions(pathOf(model), model.getOffsetAt(position));
+    const found = await language("completions", model, position);
     if (!found) return { suggestions: [] };
     const range = rangeOf(model, found.range);
     return {
@@ -290,8 +316,7 @@ monaco.languages.registerCompletionItemProvider("avenger-sql", {
 
 monaco.languages.registerHoverProvider("avenger-sql", {
   async provideHover(model, position) {
-    await settled();
-    const found = project.hover(pathOf(model), model.getOffsetAt(position));
+    const found = await language("hover", model, position);
     return found ? { range: rangeOf(model, found.range), contents: [{ value: found.markdown }] } : null;
   },
 });
@@ -300,8 +325,7 @@ monaco.languages.registerSignatureHelpProvider("avenger-sql", {
   signatureHelpTriggerCharacters: ["(", ","],
   signatureHelpRetriggerCharacters: [","],
   async provideSignatureHelp(model, position) {
-    await settled();
-    const found = project.signatureHelp(pathOf(model), model.getOffsetAt(position));
+    const found = await language("signatureHelp", model, position);
     if (!found || !found.signatures.length) return null;
     const active = found.signatures[found.active_signature];
     return {
@@ -321,8 +345,7 @@ monaco.languages.registerSignatureHelpProvider("avenger-sql", {
 
 monaco.languages.registerDefinitionProvider("avenger-sql", {
   async provideDefinition(model, position) {
-    await settled();
-    const found = project.definition(pathOf(model), model.getOffsetAt(position));
+    const found = await language("definition", model, position);
     const target = found && modelOf(found.path);
     return target ? { uri: target.uri, range: rangeOf(target, found.target) } : null;
   },
@@ -330,9 +353,7 @@ monaco.languages.registerDefinitionProvider("avenger-sql", {
 
 monaco.languages.registerReferenceProvider("avenger-sql", {
   async provideReferences(model, position) {
-    await settled();
-    return project
-      .references(pathOf(model), model.getOffsetAt(position))
+    return (await language("references", model, position))
       .filter((found) => models.has(found.path))
       .map((found) => ({ uri: uri(found.path), range: rangeOf(modelOf(found.path), found.range) }));
   },
@@ -340,23 +361,21 @@ monaco.languages.registerReferenceProvider("avenger-sql", {
 
 monaco.languages.registerRenameProvider("avenger-sql", {
   async resolveRenameLocation(model, position) {
-    await settled();
     try {
-      const range = rangeOf(model, project.prepareRename(pathOf(model), model.getOffsetAt(position)));
+      const range = rangeOf(model, await language("prepareRename", model, position));
       return { range, text: model.getValueInRange(range) };
     } catch (error) {
       return { range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column), text: "", rejectReason: error.message ?? String(error) };
     }
   },
   async provideRenameEdits(model, position, name) {
-    await settled();
     try {
-      const renamed = project.rename(pathOf(model), model.getOffsetAt(position), name);
+      const renamed = await language("rename", model, position, name);
       return {
         edits: renamed.flatMap((file) =>
           file.edits.map((edit) => ({
             resource: uri(file.path),
-            versionId: undefined,
+            versionId: modelOf(file.path).getVersionId(),
             textEdit: { range: rangeOf(modelOf(file.path), edit.range), text: edit.text },
           })),
         ),
@@ -369,15 +388,13 @@ monaco.languages.registerRenameProvider("avenger-sql", {
 
 monaco.languages.registerDocumentFormattingEditProvider("avenger-sql", {
   async provideDocumentFormattingEdits(model) {
-    await settled();
-    return project.formatting(pathOf(model)).map((edit) => ({ range: rangeOf(model, edit.range), text: edit.text }));
+    return (await language("formatting", model)).map((edit) => ({ range: rangeOf(model, edit.range), text: edit.text }));
   },
 });
 
 monaco.languages.registerFoldingRangeProvider("avenger-sql", {
   async provideFoldingRanges(model) {
-    await settled();
-    return project.foldingRanges(pathOf(model)).map((folding) => ({
+    return (await language("foldingRanges", model)).map((folding) => ({
       start: model.getPositionAt(folding.range.start).lineNumber,
       end: model.getPositionAt(folding.range.end).lineNumber,
       kind: folding.comment ? monaco.languages.FoldingRangeKind.Comment : undefined,
@@ -409,8 +426,7 @@ function symbolOf(model, symbol) {
 }
 monaco.languages.registerDocumentSymbolProvider("avenger-sql", {
   async provideDocumentSymbols(model) {
-    await settled();
-    return project.symbols(pathOf(model)).map((symbol) => symbolOf(model, symbol));
+    return (await language("symbols", model)).map((symbol) => symbolOf(model, symbol));
   },
 });
 
@@ -477,11 +493,10 @@ monaco.languages.registerDocumentSemanticTokensProvider("avenger-sql", {
   onDidChange: tokensChanged.event,
   getLegend: () => ({ tokenTypes: TOKEN_TYPES, tokenModifiers: ["declaration"] }),
   async provideDocumentSemanticTokens(model) {
-    await settled();
     const data = [];
     let lastLine = 0;
     let lastStart = 0;
-    for (const highlight of project.highlights(pathOf(model))) {
+    for (const highlight of (await language("highlights", model))) {
       const type = tokenType(highlight.kind);
       if (type < 0) continue;
       // A token spans one line, so a range over lines, such as a block comment, splits.
@@ -528,4 +543,4 @@ monaco.editor.defineTheme("avenger", {
 monaco.editor.setTheme("avenger");
 
 open(previewed);
-await refresh();
+refresh();
