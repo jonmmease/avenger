@@ -152,7 +152,9 @@ pub(super) fn functions() -> Vec<Function> {
     }
     functions.push(text_box());
     for composition in compositions() {
-        functions.push(aggregate_composition(composition));
+        if composition.kind.has_aggregate() {
+            functions.push(aggregate_composition(composition));
+        }
         if !composition.kind.takes_key() {
             functions.push(scalar_composition(composition));
         }
@@ -1255,22 +1257,33 @@ fn text_box() -> Function {
 
 fn scalar_composition(spec: &'static Composition) -> Function {
     let udf = Arc::new(ScalarUDF::new_from_impl(CombineFunction::new(spec)));
+    let overlay = spec.kind == avenger_chart::functions::CompositionKind::Overlay;
     let mut function = Function::scalar(spec.name, summary(spec.doc))
         .description(spec.doc)
-        .note(
-            "A scalar composes the charts of a row, in the order of its arguments, and the \
-             aggregate of the same name with `_agg` composes the charts of a group.",
-        )
         .family(Family::Composition);
-    function = child_param(
-        function,
-        spec,
-        "The charts to compose, in their order. A `NULL` chart is no child.",
-    );
-    let mut args = vec![FormArg {
-        arity: Arity::Repeated,
-        ..any("chart", true)
-    }];
+    let mut args = if overlay {
+        function = function
+            .param(
+                "base",
+                "The chart that determines the layout. A NULL base returns NULL.",
+            )
+            .param(
+                "foreground",
+                "The chart to place over the base. NULL leaves the base unchanged.",
+            );
+        vec![any("base", true), any("foreground", true)]
+    } else {
+        function = function.note("A scalar composes the charts of a row, in the order of its arguments, and the aggregate of the same name with `_agg` composes the charts of a group.");
+        function = child_param(
+            function,
+            spec,
+            "The charts to compose, in their order. A `NULL` chart is no child.",
+        );
+        vec![FormArg {
+            arity: Arity::Repeated,
+            ..any("chart", true)
+        }]
+    };
     for param in spec.params {
         function = function.chart_param(param.name, param.doc, takes(param));
         args.push(FormArg {
@@ -1294,9 +1307,17 @@ fn scalar_composition(spec: &'static Composition) -> Function {
     function.with_signature(signature, move |call| {
         // The options, one for each parameter of `spec`, then the charts, as the function reads
         // them (`controls` is lowered into additional charts before planning).
-        let options = (call.values().into_iter().skip(1).take(option_count))
-            .map(|value| value.unwrap_or_else(null));
-        Ok(udf.call(options.chain(call.rest()).collect()))
+        let options = (call
+            .values()
+            .into_iter()
+            .skip(if overlay { 2 } else { 1 })
+            .take(option_count))
+        .map(|value| value.unwrap_or_else(null));
+        if overlay {
+            Ok(udf.call(options.chain([call.arg(0), call.arg(1)]).collect()))
+        } else {
+            Ok(udf.call(options.chain(call.rest()).collect()))
+        }
     })
 }
 

@@ -13,7 +13,8 @@
 //! A scalar composes the charts of a row, and the aggregates `layer_agg`, `hconcat_agg`, and
 //! `vconcat_agg` compose the charts of a group. A call's children are its charts in the order of
 //! its arguments, and a `NULL` chart is no child, as for the aggregates. A call takes one chart or
-//! more. The library passes the options of the composition first, one for each parameter, with
+//! more. The exception is `overlay`, whose base and foreground retain their positions.
+//! The library passes the options of the composition first, one for each parameter, with
 //! `NULL` for an omitted one, then the charts, so a call takes any number of charts.
 
 use std::sync::Arc;
@@ -47,18 +48,34 @@ impl CombineFunction {
         let options: Vec<String> = (spec.params.iter())
             .map(|param| format!("{} => value", param.name))
             .collect();
+        let overlay = spec.kind == avenger_chart::functions::CompositionKind::Overlay;
+        let charts = if overlay {
+            "base, foreground"
+        } else {
+            "chart, ..."
+        };
         let syntax = format!(
-            "{}(chart, ...{}{})",
+            "{}({charts}{}{})",
             spec.name,
             if options.is_empty() { "" } else { ", " },
             options.join(", ")
         );
-        let mut documentation = DocumentationBuilder::new_with_details(SECTION, spec.doc, syntax)
+        let docs = DocumentationBuilder::new_with_details(SECTION, spec.doc, syntax);
+        let mut documentation = if overlay {
+            docs.with_argument(
+                "base",
+                "The chart that determines the layout. A `NULL` base returns `NULL`.",
+            )
             .with_argument(
+                "foreground",
+                "The chart to place over the base. A `NULL` foreground leaves the base unchanged.",
+            )
+        } else {
+            docs.with_argument(
                 "chart",
-                "The charts to compose, in the order of their composition. A `NULL` chart is no \
-                 child.",
-            );
+                "The charts to compose, in order. A `NULL` chart is no child.",
+            )
+        };
         for param in spec.params {
             documentation = documentation.with_argument(param.name, param.doc);
         }
@@ -112,7 +129,7 @@ impl std::hash::Hash for CombineFunction {
 
 impl ScalarUDFImpl for CombineFunction {
     fn name(&self) -> &str {
-        self.spec.name
+        self.spec.registry_name()
     }
 
     fn signature(&self) -> &Signature {
@@ -141,6 +158,10 @@ impl ScalarUDFImpl for CombineFunction {
         let Some(charts) = rest.get(keys..) else {
             return plan_err!("{name}() is missing a key column");
         };
+        if self.spec.kind == avenger_chart::functions::CompositionKind::Overlay && charts.len() != 2
+        {
+            return plan_err!("overlay() requires a base and a foreground");
+        }
         if charts.is_empty() {
             return plan_err!("{name}() takes at least one chart");
         }

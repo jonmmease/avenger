@@ -47,6 +47,7 @@ fn children(node: &proto::Node) -> (&'static str, &[proto::Node]) {
         Some(proto::node::Node::Concat(concat)) => ("concat", &concat.children),
         Some(proto::node::Node::Wrap(wrap)) => ("wrap", &wrap.children),
         Some(proto::node::Node::Panel(p)) => ("panel", &p.children),
+        Some(proto::node::Node::Overlay(p)) => ("overlay", &p.children),
         Some(proto::node::Node::Flow(p)) => ("flow", &p.children),
         Some(proto::node::Node::Text(_)) => ("text", &[]),
         Some(proto::node::Node::Plot(_)) => ("plot", &[]),
@@ -729,4 +730,37 @@ async fn stack_keys_must_be_available_after_grouping() {
         mark_canvas_symbol(x=>1,y=>2),text_box(species),id=>'choice',keys=>['island'],interactive=>TRUE
         ) AS chart GROUP BY species").await;
     assert!(msg.contains("island"), "{msg}");
+}
+
+#[tokio::test]
+async fn overlay_keeps_the_base_and_validates_options_before_nulls() {
+    let c = chart("FROM one_row |> SELECT overlay(text_box('a'), text_box('b'), anchor => 'top_right', dx => -5) AS chart").await;
+    let Some(proto::node::Node::Overlay(p)) = &c.root().node else {
+        panic!("expected overlay")
+    };
+    assert_eq!(p.anchor(), proto::OverlayAnchor::TopRight);
+    assert_eq!(p.dx, -5.);
+    chart("FROM one_row |> SELECT overlay(COALESCE(NULL, text_box('a')), IFNULL(text_box('b'), NULL)) AS chart").await;
+    assert_eq!(p.children.len(), 2);
+    for (args, reason) in [
+        ("NULL, NULL, inset => -1", "inset"),
+        ("NULL, NULL, anchor => 'right_top'", "anchor"),
+        ("text_box(1), text_box(2), dx => n", "constant"),
+        (
+            "hstack(text_box(1)), text_box(2), relative_to => 'plot'",
+            "single plot",
+        ),
+        (
+            "hstack(text_box(1)), NULL, relative_to => 'plot'",
+            "single plot",
+        ),
+        ("text_box(1)", "overlay"),
+        ("NULL,NULL,NULL", "overlay"),
+    ] {
+        let msg = error(&format!(
+            "FROM UNNEST([1]) AS n |> SELECT overlay({args}) AS chart"
+        ))
+        .await;
+        assert!(msg.to_lowercase().contains(reason), "{msg}");
+    }
 }

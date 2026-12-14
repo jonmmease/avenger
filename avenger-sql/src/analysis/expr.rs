@@ -2146,11 +2146,11 @@ impl Pass<'_> {
         let when_then = (conditions.into_iter().zip(values))
             .map(|(when, then)| (Box::new(when), Box::new(then)))
             .collect();
-        Some(Expr::Case(Case::new(
-            None,
-            when_then,
-            Some(Box::new(otherwise)),
-        )))
+        let value = Expr::Case(Case::new(None, when_then, Some(Box::new(otherwise))));
+        Some(match scope.schema {
+            Some(schema) => library::conditional::chart_case(value, schema),
+            None => value,
+        })
     }
 
     fn cast(&mut self, cast_expr: &ast::CastExpr, scope: Scope) -> Option<Expr> {

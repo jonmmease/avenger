@@ -11,7 +11,7 @@ use arrow::{
 };
 use avenger_chart::{
     chart_field,
-    functions::{compositions, Arg, Child, Composition},
+    functions::{compositions, Arg, Child, Composition, CompositionKind},
 };
 use datafusion_common::{exec_datafusion_err, plan_err, Result};
 use datafusion_expr::{
@@ -39,8 +39,20 @@ pub fn combine(
         let array: ArrayRef = value.into_array(rows)?;
         charts.push(super::flex::children(spec, &array, None)?);
     }
+    if spec.kind == CompositionKind::Overlay {
+        if charts.len() != 2 {
+            return plan_err!("overlay() requires a base and a foreground");
+        }
+        spec.check(None, options)
+            .map_err(|e| exec_datafusion_err!("overlay(): {e}"))?;
+    }
     let mut builder = BinaryViewBuilder::with_capacity(rows);
     for row in 0..rows {
+        // Never compact a missing base away and promote the foreground.
+        if spec.kind == CompositionKind::Overlay && charts[0][row].chart.is_none() {
+            builder.append_null();
+            continue;
+        }
         let children: Vec<Child> = (charts.iter()).map(|column| column[row].clone()).collect();
         let chart = spec
             .compose_row(
@@ -88,7 +100,7 @@ impl Combine {
 
 impl ScalarUDFImpl for Combine {
     fn name(&self) -> &str {
-        self.name
+        self.spec().registry_name()
     }
 
     fn signature(&self) -> &Signature {

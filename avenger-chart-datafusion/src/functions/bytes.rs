@@ -155,6 +155,7 @@ impl CompositionInstance {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let decoded = CompositionBytes::decode(bytes).map_err(invalid)?;
         let spec = composition(&decoded.spec)
+            .filter(|s| s.kind.has_aggregate())
             .ok_or_else(|| invalid(format!("no composition `{}`", decoded.spec)))?;
         let options = (decoded.options.iter())
             .map(|option| {

@@ -65,7 +65,7 @@ pub(crate) fn decode_udaf(name: &str, bytes: &[u8]) -> Option<Result<Arc<Aggrega
             .map(|spec| AggregateUDF::new_from_impl(WidgetDeclaration::new(spec)))
             .ok_or_else(|| unknown("the widget", name)),
         [COMPOSITION] => (compositions().iter())
-            .find(|spec| aggregate_name(spec) == name)
+            .find(|spec| spec.kind.has_aggregate() && aggregate_name(spec) == name)
             .map(|spec| AggregateUDF::new_from_impl(CompositionDeclaration::new(spec)))
             .ok_or_else(|| unknown("the composition", name)),
         _ => return None,
@@ -136,7 +136,10 @@ mod tests {
         for spec in widgets() {
             declarations.push(AggregateUDF::new_from_impl(WidgetDeclaration::new(spec)));
         }
-        for spec in compositions() {
+        for spec in compositions()
+            .iter()
+            .filter(|spec| spec.kind.has_aggregate())
+        {
             declarations.push(AggregateUDF::new_from_impl(CompositionDeclaration::new(
                 spec,
             )));
