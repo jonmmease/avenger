@@ -420,7 +420,15 @@ fn plot_at(state: &ChartAppState, at: [f32; 2], name: Option<&str>) -> Option<us
                 .any(|layer| layer.marks.iter().any(|n| n == name))
         })
     });
-    let under = plot_under(state, at);
+    // A decorative child plot contributes a rectangle even with no mark hit.
+    // Leave that part of an interactive stack to the stack, just like its gaps.
+    let under = plot_under(state, at).filter(|&i| {
+        drawn == Some(i)
+            || !stack_at(state, at).is_some_and(|b| {
+                let plot = &state.plots[i];
+                b.order == plot.order && plot.layers.iter().any(|l| l.path.starts_with(&b.path))
+            })
+    });
     match (drawn, under) {
         (Some(i), Some(j)) if state.plots[i].order < state.plots[j].order => Some(j),
         _ => drawn.or(under),

@@ -1091,8 +1091,20 @@ async fn stack_hits_include_padding_and_gaps_but_skip_space_between_items() {
             .keys(["id"])
             .key_values([PartitionValue::new("id", key)])
             .children([
-                TextBox::new("").min_width(14.),
-                TextBox::new("A").min_width(40.),
+                NodeBuilder::from(
+                    Plot::canvas([CanvasLayer::rect(
+                        cars().slice(0, 1),
+                        CanvasRectMark::builder()
+                            .x(Encoding::direct_value(0.))
+                            .y(Encoding::direct_value(0.))
+                            .width(14.)
+                            .height(14.),
+                    )
+                    .interactive(false)])
+                    .width(14.)
+                    .height(14.),
+                ),
+                TextBox::new("A").min_width(40.).into(),
             ])
     };
     let chart = Chart::builder(
@@ -1123,6 +1135,7 @@ async fn check_stack_hits(chart: Chart, hosted: bool) {
     };
     for (x, want) in [
         (1., Some("9")),
+        (10., Some("9")), // Inside the decorative square.
         (20., Some("9")),
         (40., Some("9")),
         (67., Some("9")),
