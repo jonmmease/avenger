@@ -49,10 +49,11 @@ use prost_types::{
     DescriptorProto, EnumDescriptorProto, FieldDescriptorProto, FileDescriptorSet,
 };
 
-const PROTOS: [&str; 27] = [
+const PROTOS: [&str; 28] = [
     "annotation",
     "attribution",
     "axis",
+    "canvas",
     "cartesian",
     "change",
     "channel",
@@ -208,7 +209,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// The kinds of coordinate systems, by the prefix of the names of their layer messages.
-const KINDS: [(&str, &str); 3] = [
+const KINDS: [(&str, &str); 4] = [
+    ("Canvas", "Canvas"),
     ("Cartesian", "Cartesian"),
     ("Polar", "Polar"),
     ("Geo", "Geo"),
@@ -243,6 +245,7 @@ fn marks(set: &FileDescriptorSet, messages: &Messages) -> Result<String, String>
     }
 
     let mut code = String::new();
+    let mut generated = std::collections::HashSet::new();
     for (_, layer_path, layer, oneof) in layers {
         let &(_, kind) = KINDS
             .iter()
@@ -286,7 +289,10 @@ fn marks(set: &FileDescriptorSet, messages: &Messages) -> Result<String, String>
                     return Err(format!("the property {at} has a number below 100"));
                 }
             }
-            write_mark(&mut code, path, &taken);
+            // Canvas and Cartesian layers share their mark messages except for rectangles.
+            if generated.insert(path) {
+                write_mark(&mut code, path, &taken);
+            }
             let variant = camel(member.name());
             writeln!(
                 code,

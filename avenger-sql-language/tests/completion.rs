@@ -95,7 +95,9 @@ fn an_aggregate_completes_marks_and_a_mark_its_parameters() {
     let (completions, _) = complete("FROM penguins |> AGGREGATE mark_$0");
     let marks = labels(&completions, CompletionKind::Function(FunctionRole::Mark));
     assert!(
-        marks.contains(&"mark_bar") && marks.contains(&"mark_polar_bar"),
+        marks.contains(&"mark_bar")
+            && marks.contains(&"mark_polar_bar")
+            && marks.contains(&"mark_canvas_rect"),
         "{marks:?}"
     );
     assert!(
@@ -163,6 +165,9 @@ fn an_argument_completes_the_values_of_its_set() {
 
 #[test]
 fn an_argument_completes_the_constructors_of_its_parameter_first() {
+    let (canvas, _) =
+        complete("FROM penguins |> AGGREGATE mark_canvas_symbol(coord => $0) AS chart");
+    assert_eq!(canvas.items[0].label, "canvas");
     let text = "FROM penguins |> AGGREGATE mark_bar(x => species, y => y(COUNT(*), \
                 scale => scale(pin => $0))) AS chart";
     let (completions, _) = complete(text);

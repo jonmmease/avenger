@@ -45,6 +45,7 @@ pub(crate) type Result<T> = std::result::Result<T, EvalError>;
 /// draws, and a NULL struct, a NULL lump or a NULL path of nested bands, does not. A line or an
 /// area keeps every row, and breaks its path at a row without a position.
 pub(crate) fn drawn_rows(
+    chart: &Chart,
     mark: &dyn MarkMessage,
     table: &RecordBatch,
     categorical: &[Channel],
@@ -52,7 +53,21 @@ pub(crate) fn drawn_rows(
     if matches!(mark.mark_type(), MarkType::Line | MarkType::Area) {
         return Ok(table.clone());
     }
-    let positions = mark.kind().pairs().concat();
+    let mut positions = mark.kind().pairs().concat();
+    if mark.kind() == avenger_chart::CoordKind::Canvas {
+        if mark.mark_type() == MarkType::Rect {
+            positions.extend([Channel::Width, Channel::Height]);
+        }
+        for channel in &positions {
+            if let Some(encoding::Kind::DirectValue(value)) =
+                mark.encoding(*channel).and_then(|enc| enc.kind.as_ref())
+            {
+                if chart.value(value).null_count() != 0 {
+                    return Ok(table.slice(0, 0));
+                }
+            }
+        }
+    }
     let columns: Vec<ArrayRef> = mark
         .encodings()
         .filter(|(channel, _)| positions.contains(channel))
@@ -139,6 +154,7 @@ pub(crate) fn scalar<T: Clone + Sync>(value: T) -> ScalarOrArray<T> {
 /// The drawn rows of a layer, with what encodes them: the scales of its channels, the masks of its
 /// conditional values, and the computed style of its `mark` node.
 pub(crate) struct LayerRows<'a> {
+    pub(crate) canvas: Option<avenger_coords::CanvasProjection>,
     pub(crate) chart: &'a Chart,
     /// The layer, whose `mark` oneof holds the options of its mark.
     pub(crate) layer: LayerRef<'a>,
@@ -333,6 +349,24 @@ impl<'a> LayerRows<'a> {
     /// along its dimension, from the left to the right for `x` and `x2`, and from the bottom to the
     /// top for `y` and `y2`, which the numbers give in pixels from the plot's top left corner.
     pub(crate) fn numbers(&self, channel: Channel) -> Result<Option<ScalarOrArray<f32>>> {
+        if let Some(canvas) = self
+            .canvas
+            .filter(|_| self.layer.kind().direct_position(channel))
+        {
+            let axis = usize::from(matches!(channel, Channel::Y | Channel::Y2));
+            // Subtract the logical origin before narrowing to scene coordinates. A
+            // large origin can otherwise round neighbouring points to the same pixel.
+            return self.resolve(channel, &|values, _| {
+                let values = cast(values, &DataType::Float64)?;
+                let numbers = values.as_primitive::<arrow::datatypes::Float64Type>();
+                Ok(ScalarOrArray::new_array(
+                    numbers
+                        .iter()
+                        .map(|n| n.map_or(f32::NAN, |v| canvas.local(axis, v)))
+                        .collect(),
+                ))
+            });
+        }
         let fraction = match (self.layer, channel) {
             (LayerRef::Cartesian(_), Channel::X | Channel::X2) => Some((self.size[0], false)),
             (LayerRef::Cartesian(_), Channel::Y | Channel::Y2) => Some((self.size[1], true)),

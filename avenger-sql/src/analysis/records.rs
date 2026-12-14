@@ -626,6 +626,16 @@ impl Pass<'_> {
             node = argument;
             title_only = true;
         };
+        // Direct coordinates have no axis to title. Preserve an omitted argument,
+        // but leave explicit scale options for check_records to diagnose if unused.
+        if avenger_chart::functions::mark(mark)
+            .is_some_and(|m| m.coord.direct_position(function.channel))
+        {
+            if !title_only && found.is_ok_and(|index| self.records[index].null) {
+                return (Expr::Literal(ScalarValue::Null, None), None);
+            }
+            return (planned, None);
+        }
         let (inner, mut options) = match (kind::channel_function(&planned), &planned) {
             (Some(own), Expr::ScalarFunction(call)) if own.name == function.name => {
                 let mut options: Vec<Option<Expr>> = (call.args[1..].iter())

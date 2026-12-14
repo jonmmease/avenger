@@ -215,6 +215,73 @@
           "name": "title"
         }
       ],
+      "function": "mark_canvas_image"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
+      "function": "mark_canvas_line"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
+      "function": "mark_canvas_path"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
+      "function": "mark_canvas_rect"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
+      "function": "mark_canvas_rule"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
+      "function": "mark_canvas_symbol"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-format",
+          "name": "format"
+        },
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
+      "function": "mark_canvas_text"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
       "function": "mark_geo_image"
     },
     {
@@ -571,6 +638,34 @@
         },
         {
           "argument": "title",
+          "function": "mark_canvas_image"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_line"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_path"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_rect"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_rule"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_symbol"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_text"
+        },
+        {
+          "argument": "title",
           "function": "mark_geo_image"
         },
         {
@@ -843,6 +938,34 @@
         {
           "argument": "title",
           "function": "mark_bar"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_image"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_line"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_path"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_rect"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_rule"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_symbol"
+        },
+        {
+          "argument": "title",
+          "function": "mark_canvas_text"
         },
         {
           "argument": "title",

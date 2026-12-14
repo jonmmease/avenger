@@ -179,6 +179,13 @@ pub(crate) fn build(
             tree.set_attribute(node, "roles", layer.roles.join(" "));
         }
         match layer.layer {
+            LayerRef::Canvas(canvas) => {
+                inline::canvas_mark(
+                    &mut tree,
+                    node,
+                    canvas.mark.as_ref().expect("a valid layer has a mark"),
+                );
+            }
             LayerRef::Cartesian(cartesian) => {
                 let mark = cartesian.mark.as_ref().expect("a valid layer has a mark");
                 inline::mark(&mut tree, node, mark);

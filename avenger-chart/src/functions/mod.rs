@@ -520,6 +520,7 @@ impl std::fmt::Debug for Mark {
 /// [`Channel::value_kind`] give the kinds that a bare field and a bare value of it take.
 #[derive(Debug)]
 pub struct Channel {
+    pub coord: CoordKind,
     pub name: &'static str,
     pub channel: proto::Channel,
     pub required: bool,

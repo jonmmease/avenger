@@ -91,6 +91,11 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
     ),
     ("SymbolMark", &[Element::Mark], &["filled"]),
     ("BarMark", &[Element::Mark], &["corner_radius"]),
+    (
+        "CanvasRectMark",
+        &[Element::Mark],
+        &["corner_radius", "inset"],
+    ),
     ("RectMark", &[Element::Mark], &["corner_radius", "inset"]),
     (
         "TextMark",
@@ -631,30 +636,50 @@ pub(crate) fn mark(tree: &mut Styled, node: NodeId, mark: &cartesian_layer::Mark
             px(tree, node, Property::CornerRadius, rect.corner_radius);
             px(tree, node, Property::Inset, rect.inset);
         }
-        Mark::Text(text) => {
-            text_fields(
-                tree,
-                node,
-                TextFields {
-                    font_family: &text.font_family,
-                    max_lines: text.max_lines,
-                    white_space: text.white_space,
-                    text_overflow: text.text_overflow,
-                    width_mode: text.width_mode,
-                },
-            );
-            text_anchor(tree, node, text.align, text.baseline);
-        }
-        Mark::Image(image) => image_fields(
-            tree,
-            node,
-            image.align,
-            image.baseline,
-            image.object_fit,
-            image.image_rendering,
-        ),
+        Mark::Text(text) => text_mark(tree, node, text),
+        Mark::Image(image) => image_mark(tree, node, image),
         Mark::Line(_) | Mark::Trail(_) | Mark::Area(_) | Mark::Rule(_) | Mark::Path(_) => {}
     }
+}
+
+pub(crate) fn canvas_mark(tree: &mut Styled, node: NodeId, mark: &proto::canvas_layer::Mark) {
+    use proto::canvas_layer::Mark;
+    match mark {
+        Mark::Symbol(symbol) => filled(tree, node, symbol.filled),
+        Mark::Rect(rect) => {
+            px(tree, node, Property::CornerRadius, rect.corner_radius);
+            px(tree, node, Property::Inset, rect.inset);
+        }
+        Mark::Text(text) => text_mark(tree, node, text),
+        Mark::Image(image) => image_mark(tree, node, image),
+        Mark::Line(_) | Mark::Rule(_) | Mark::Path(_) => {}
+    }
+}
+
+fn text_mark(tree: &mut Styled, node: NodeId, text: &proto::TextMark) {
+    text_fields(
+        tree,
+        node,
+        TextFields {
+            font_family: &text.font_family,
+            max_lines: text.max_lines,
+            white_space: text.white_space,
+            text_overflow: text.text_overflow,
+            width_mode: text.width_mode,
+        },
+    );
+    text_anchor(tree, node, text.align, text.baseline);
+}
+
+fn image_mark(tree: &mut Styled, node: NodeId, image: &proto::ImageMark) {
+    image_fields(
+        tree,
+        node,
+        image.align,
+        image.baseline,
+        image.object_fit,
+        image.image_rendering,
+    )
 }
 
 /// The `align` and the `baseline` of a text mark on its `mark` node.
