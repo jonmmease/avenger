@@ -798,6 +798,47 @@ A drag that starts inside stays at the nearest edge when it leaves.
 Try `avenger view examples/canvas/playfield.av.sql` and click to move the ball.
 Resize the window and check that clicks still place the ball under the pointer.
 
+### Anchored overlays
+
+Use `overlay(base, foreground)` to draw a second chart over the first. For example,
+place a script update meter 8 CSS pixels from the top-right corner of a canvas.
+
+```sql
+IMPORT MODULE avenger.controls.fps;
+
+FROM one_row
+|> AGGREGATE mark_canvas_rect(fill => '#acdace', coord => canvas(view_box => [240, 120])) AS game
+|> SELECT overlay(game, fps(), anchor => 'top_right', inset => 8) AS chart
+```
+
+The base determines the chart size. The foreground keeps its own scales, guides and
+coordinates. A label stays the same size as the base grows or shrinks. Use `layer`
+for marks that share a coordinate system. A `NULL` base gives `NULL`. A `NULL`
+foreground leaves the base unchanged.
+
+- `relative_to => 'chart'` uses the entire chart, including guides and canvas gutters.
+  Use `'plot'` for the drawing area inside the axes or the fitted canvas. This requires
+  a single base plot, which can have several layers. To put a badge on one plot of a
+  dashboard, apply `overlay` to that plot before composing the dashboard.
+- `anchor` defaults to `'center'`. The other positions are `'top_left'`, `'top'`,
+  `'top_right'`, `'left'`, `'right'`, `'bottom_left'`, `'bottom'` and `'bottom_right'`.
+- `inset` reserves the same nonnegative space on each edge. `stretch` fills the
+  remaining space on `'x'`, `'y'`, `'both'` or `'none'` (the default). On the other
+  axes the foreground uses its natural size. After placement, `dx` moves it right
+  and `dy` moves it down. Use negative values to move left or up. All three distances
+  default to zero CSS pixels.
+- `clip` limits drawing and hits to the original reference box. It defaults to `TRUE`
+  for `'plot'` and `FALSE` for `'chart'`. The outermost foreground draws last.
+  If the pointer misses its interactive targets, the chart underneath receives the event.
+  Set `interactive => FALSE` on decorative marks.
+
+`avenger.controls.fps` counts scheduled script updates. It shows `— FPS` until at
+least half a second has elapsed, then divides the number of updates by the elapsed
+time and rounds to whole updates per second. A still image shows the initial label.
+The rate can differ from the number of frames the display presents. Calling `fps()`
+keeps an idle view ticking. A host can request a chart on every tick, but the private
+counter alone does not change the label. Importing the component alone adds no schedule.
+
 ## Options of charts
 
 A constructor builds an option of a chart, such as `scale(zero => FALSE)` for a scale or `polar(inner_radius => 0.5)` for a mark's `coord`. Its arguments are constants. Only an argument of a chart function takes a constructor: a mark, a widget, a composition, a channel function, or a constructor in them. Elsewhere its name is an error that names where it belongs. The name resolves by the option that the argument expects, so one name builds different options in different places: `type => log(base => 2)` is a log scale in `scale(...)`, where `LOG(x)` elsewhere is GoogleSQL's, and `type => point(...)` is a point scale in `scale(...)` and a point selection in `select(...)`.

@@ -6730,3 +6730,198 @@ async fn input_driven_reload_retains_events_after_a_failed_first_batch() {
     graph.set_scheduled(&kept).await;
     assert_eq!(first_rows(&graph).await, table("a,b", &["1,1"]));
 }
+
+#[tokio::test]
+async fn overlay_playfield_tracks_clicks_live_and_after_a_graph_round_trip() {
+    use avenger_chart::{
+        charts_from_arrow,
+        events::{self, Event},
+        Decode,
+    };
+    let (_root, project) = one_partition().await;
+    let query = project
+        .run_chart(
+            CHART,
+            include_str!("../../examples/canvas/playfield.av.sql"),
+        )
+        .await
+        .unwrap();
+    for graph in three_graphs(&[query]).await {
+        for (x, y) in [(120., 60.), (10.5, 99.25), (52., 13.)] {
+            if x != 120. {
+                graph
+                    .push(events::frame(&[Event {
+                        ty: events::types::CLICK.into(),
+                        plot_marks: vec![None, None, None, Some("ball".into())],
+                        inverted_texts: vec![
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(x.to_string()),
+                            Some(y.to_string()),
+                        ],
+                        ..Event::default()
+                    }]))
+                    .await
+                    .unwrap();
+            }
+            let run = graph
+                .run(&Default::default(), &Default::default(), None)
+                .await
+                .unwrap();
+            let charts = charts_from_arrow(run[0][0].column(0).as_ref(), Decode::Auto).unwrap();
+            let chart = charts[0].as_ref().unwrap();
+            let ball = chart
+                .tables()
+                .iter()
+                .find(|table| table.column_by_name("cx").is_some())
+                .unwrap();
+            for (name, want) in [("cx", x), ("cy", y)] {
+                assert_eq!(
+                    ball.column_by_name(name)
+                        .unwrap()
+                        .as_any()
+                        .downcast_ref::<datafusion::arrow::array::Float64Array>()
+                        .unwrap()
+                        .value(0),
+                    want
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn overlay_fps_samples_updates_by_elapsed_script_time() {
+    use avenger_chart::{proto::node::Node, Chart};
+    use avenger_query_graph::{chart_graph::ChartGraph, ReplayClock};
+    let time = |ms| (std::time::UNIX_EPOCH + Duration::from_millis(ms)).into();
+    let clock = ReplayClock::new(time(0));
+    let (_root, project, _) = project_in(SessionContext::new_with_config(clock.config())).await;
+    let sql = "IMPORT MODULE avenger.controls.fps;
+             FROM one_row |> SELECT overlay(fps(id => 'left'),fps(id => 'right')) AS chart";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    let live = query.chart_graph().unwrap();
+    let mut state = avenger_sql::bake::baked_session().unwrap().state();
+    state.config_mut().set_extension(clock.clone());
+    let file = live.bake(&state).await.unwrap().encode().await.unwrap();
+    assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+    let decoded = ChartGraph::decode(&file.bytes, &state).unwrap();
+    for (graph, steps, interval) in [(&live, 30, 500), (&decoded, 45, 750)] {
+        let check = |bytes: Vec<u8>, expected: &str| {
+            let chart = Chart::from_bytes(bytes).unwrap();
+            let Some(Node::Overlay(p)) = &chart.root().node else {
+                panic!()
+            };
+            for child in &p.children {
+                let Some(Node::Text(t)) = &child.node else {
+                    panic!()
+                };
+                let v = chart.value(t.value.as_ref().unwrap());
+                let text = datafusion::arrow::util::display::array_value_to_string(v, 0).unwrap();
+                assert_eq!(
+                    text,
+                    expected,
+                    "steps = {steps}, values = {:?}",
+                    graph.scheduled_values()
+                );
+            }
+        };
+        clock.set_time(time(10000));
+        if steps == 30 {
+            tick(graph, 0).await;
+        }
+        check(first_chart(graph).await, "— FPS");
+        for i in 1..steps {
+            clock.set_time(time(10000 + 10 * i));
+            tick(graph, i * 10).await;
+        }
+        check(first_chart(graph).await, "— FPS");
+        clock.set_time(time(10000 + interval));
+        tick(graph, interval).await;
+        let (clauses, values) = (Default::default(), Default::default());
+        let run = || graph.run(&clauses, &values, None);
+        let sampled = run().await.unwrap();
+        check(chart_bytes(&sampled[0]), "60 FPS");
+        tick(graph, interval + 1).await;
+        let again = run().await.unwrap();
+        // The counter changed, but both displayed rates stayed the same.
+        // A host running the graph again can reuse the chart result.
+        assert!(Arc::ptr_eq(sampled[0][0].column(0), again[0][0].column(0)));
+        clock.set_time(time(2000));
+        tick(graph, interval + 2).await;
+        check(first_chart(graph).await, "— FPS");
+        clock.set_time(time(3000));
+        tick(graph, interval + 1002).await;
+        check(first_chart(graph).await, "1 FPS");
+    }
+}
+
+#[tokio::test]
+async fn overlay_keeps_null_positions_and_the_string_udf_after_baking() {
+    use avenger_chart::{charts_from_arrow, proto::node::Node, Decode};
+    let (_root, project) = one_partition().await;
+    let sql = "IMPORT MODULE fixture.*;
+        FROM host
+        |> SELECT overlay(IF(v IN (1,4), NULL, text_box(k)), CASE WHEN v > 2 THEN text_box(v) END) AS chart, v
+        |> ORDER BY v";
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let state = session.state();
+    use datafusion::prelude::lit;
+    let replace = state.scalar_functions()["overlay"].call(vec![lit("abc"), lit("Z"), lit(2_i64)]);
+    let rows = session
+        .read_empty()
+        .unwrap()
+        .select(vec![replace])
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(
+        datafusion::arrow::util::display::array_value_to_string(rows[0].column(0), 0).unwrap(),
+        "aZc"
+    );
+    let live = query.chart_graph().unwrap();
+    let encoded = live.bake(&state).await.unwrap().encode().await.unwrap();
+    let decoded =
+        avenger_query_graph::chart_graph::ChartGraph::decode(&encoded.bytes, &state).unwrap();
+    for graph in [&live, &decoded] {
+        let batches = graph
+            .run(&Default::default(), &Default::default(), None)
+            .await
+            .unwrap();
+        let mut seen = [false; 3];
+        for batch in &batches[0] {
+            let v = batch
+                .column(1)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap();
+            for (i, c) in charts_from_arrow(batch.column(0).as_ref(), Decode::Auto)
+                .unwrap()
+                .into_iter()
+                .enumerate()
+            {
+                match v.value(i) {
+                    1 | 4 => {
+                        assert!(c.is_none());
+                        seen[0] = true;
+                    }
+                    2 => {
+                        assert!(matches!(c.unwrap().root().node, Some(Node::Text(_))));
+                        seen[1] = true;
+                    }
+                    _ => {
+                        assert!(matches!(c.unwrap().root().node, Some(Node::Overlay(_))));
+                        seen[2] = true;
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, [true; 3]);
+    }
+}

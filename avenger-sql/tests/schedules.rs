@@ -1116,3 +1116,15 @@ fn an_inferred_table_checks_channel_options() {
         "{errors:?}"
     );
 }
+
+#[test]
+fn overlay_fps_schedules_only_a_called_component() {
+    assert!(schedules(
+        "IMPORT MODULE avenger.controls.fps; FROM one_row |> SELECT text_box('idle') AS chart"
+    )
+    .is_empty());
+    for sql in ["IMPORT MODULE avenger.controls.fps; FROM one_row |> SELECT fps() AS chart",
+        "IMPORT MODULE avenger.controls; FROM one_row |> SELECT overlay(text_box('game'), controls.fps()) AS chart"] {
+        assert!(schedules(sql).contains(&Some(Every::Frame)));
+    }
+}
