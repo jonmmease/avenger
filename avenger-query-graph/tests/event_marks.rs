@@ -510,3 +510,53 @@ async fn canvas_playfield_tracks_clicks_live_and_after_a_graph_round_trip() {
         }
     }
 }
+
+#[tokio::test]
+async fn stack_keys_and_grouped_text_survive_baking() {
+    use avenger_chart::{charts_from_arrow, proto::node::Node, Decode};
+    use avenger_query_graph::chart_graph::ChartGraph;
+    let log = EventLog::new(events::schema()).unwrap();
+    let sql="FROM items |> AGGREGATE hstack(
+      layer(mark_canvas_rect(x=>1,y=>1,width=>12,height=>12,interactive=>FALSE),width=>14,height=>14),
+      text_box(label),padding=>4,id=>'choice',keys=>['id'],interactive=>TRUE
+    ) AS item GROUP BY id,label
+    |> AGGREGATE flow_agg(item ORDER BY id DESC) AS chart";
+    let live = charts(&context(), &store(), &log, vec![plan(sql, &log)]);
+    let session = avenger_sql::bake::baked_session().unwrap().state();
+    let encoded = live.bake(&session).await.unwrap().encode().await.unwrap();
+    let decoded = ChartGraph::decode(&encoded.bytes, &session).unwrap();
+    for graph in [&live, &decoded] {
+        let run = graph
+            .run(&Default::default(), &Default::default(), None)
+            .await
+            .unwrap();
+        let c = charts_from_arrow(run[0][0].column(0).as_ref(), Decode::Auto)
+            .unwrap()
+            .remove(0)
+            .unwrap();
+        let Some(Node::Flow(flow)) = &c.root().node else {
+            panic!("flow")
+        };
+        assert_eq!(flow.children.len(), 4);
+        for (child, key) in flow.children.iter().zip((1..=4).rev()) {
+            let Some(Node::Panel(p)) = &child.node else {
+                panic!("stack")
+            };
+            assert_eq!(
+                c.partition_value(&p.key_values[0])
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .value(0),
+                key
+            );
+            assert!(matches!(p.children[1].node, Some(Node::Text(_))));
+        }
+    }
+}
+
+#[test]
+fn stack_choices_example_binds_the_checkbox_key() {
+    let log = EventLog::new(events::schema()).unwrap();
+    analysis(include_str!("../../examples/canvas/choices.av.sql"), &log);
+}
