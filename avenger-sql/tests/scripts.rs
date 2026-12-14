@@ -2256,3 +2256,22 @@ fn inlining_does_not_repeat_the_field_ranges_of_a_replacement() {
         fields("update_x(1) AS n, update_x(2) AS m")
     );
 }
+
+#[tokio::test]
+async fn membership_retains_avenger_numeric_widening_and_null_arrays() {
+    use datafusion::arrow::array::AsArray;
+    let result = pass::run(
+        "FROM UNNEST([1]) AS n
+        |> SELECT 1.0 IN UNNEST([n,NULL]) AS widened,
+          CAST(0.1234567891 AS FLOAT64) IN UNNEST(ARRAY<NUMERIC>[NUMERIC '0.123456789']) AS fixed,
+          DATE '2025-01-01' IN UNNEST(NULL) AS absent",
+    )
+    .await
+    .unwrap();
+    for (i, expected) in [true, false, false].into_iter().enumerate() {
+        assert_eq!(
+            result[0].column(i).as_boolean().iter().next(),
+            Some(Some(expected))
+        );
+    }
+}

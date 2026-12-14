@@ -147,6 +147,11 @@ impl ScalarUDFImpl for DecimalCast {
         Ok(types[1].clone())
     }
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        if args.number_rows == 0 {
+            return Ok(ColumnarValue::Array(
+                datafusion::arrow::array::new_empty_array(args.return_field.data_type()),
+            ));
+        }
         let input = args.args[0].to_array(1)?;
         let target = args.return_field.data_type();
         let Some(ty) = Ty::of_arrow(target) else {

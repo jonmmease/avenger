@@ -1949,7 +1949,7 @@ impl Pass<'_> {
             }
         }
         let floats = decimal(&left_type) && *element == Ty::Float64;
-        if !floats && !(temporal(&left_type) && *element == Ty::String) {
+        if !(floats || temporal(&left_type) && *element == Ty::String) {
             return Some(());
         }
         let ast::Expr::ArrayExpr(array) = unparen(array)? else {
