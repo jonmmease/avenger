@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 arrow-array = { workspace = true }
 avenger-common = { path = "../avenger-common" }
+avenger-layout = { path = "../avenger-layout" }
 avenger-scenegraph = { path = "../avenger-scenegraph" }
 avenger-typst-label = { path = "../avenger-typst-label" }
 lyon_path = { workspace = true }

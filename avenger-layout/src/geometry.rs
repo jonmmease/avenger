@@ -53,6 +53,17 @@ impl Rect {
         self.y + self.height
     }
 
+    /// The common area of two rectangles. Disjoint axes have zero length.
+    pub fn intersection(self, b: Rect) -> Rect {
+        let (x, y) = (self.x.max(b.x), self.y.max(b.y));
+        Rect::new(
+            x,
+            y,
+            (self.right().min(b.right()) - x).max(0.),
+            (self.bottom().min(b.bottom()) - y).max(0.),
+        )
+    }
+
     /// Whether `point` lies inside the rectangle or on its edge.
     pub fn contains(&self, point: [f32; 2]) -> bool {
         point[0] >= self.x

@@ -146,6 +146,8 @@ pub struct Region<Id> {
     pub cell: Option<Cell>,
     /// The space that the node's parent gave it. For a slab, the band it occupies along its side.
     pub slot: Rect,
+    /// The placed box including any guides exported into the parent gaps.
+    pub outer: Rect,
     /// The node's content: its slot without contained slabs, at its placement. Slabs and
     /// propagated overflow lie outside it.
     pub content: Rect,

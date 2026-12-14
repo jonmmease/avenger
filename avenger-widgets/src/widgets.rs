@@ -137,6 +137,7 @@ pub struct Widgets<State> {
     pub(crate) z: i32,
     pub(crate) style: Arc<WidgetStyle>,
     pub(crate) place: Place<State>,
+    pub(crate) clip: fn(&State, &str) -> Option<Rect>,
     fixed: WidgetList<State>,
     dynamic: Option<fn(&State) -> &WidgetList<State>>,
     /// The app that keeps the focus, or `None` for a tool that keeps it in its own state.
@@ -173,6 +174,7 @@ impl<State> Clone for Widgets<State> {
             z: self.z,
             style: self.style.clone(),
             place: self.place.clone(),
+            clip: self.clip,
             fixed: self.fixed.clone(),
             dynamic: self.dynamic,
             host: self.host.clone(),
@@ -194,6 +196,7 @@ impl<State: Send + Sync + 'static> Widgets<State> {
             z,
             style: Arc::new(WidgetStyle::default()),
             place: Arc::new(place),
+            clip: |_, _| None,
             fixed: WidgetList::default(),
             dynamic: None,
             host: None,
@@ -215,6 +218,12 @@ impl<State: Send + Sync + 'static> Widgets<State> {
             dynamic: Some(list),
             ..Self::new(scene, z, place)
         }
+    }
+
+    /// Limit drawing and pointer hits without changing the widget's layout.
+    pub fn with_clip(mut self, clip: fn(&State, &str) -> Option<Rect>) -> Self {
+        self.clip = clip;
+        self
     }
 
     /// Keep the focus in the app through `host`, so the widgets share one focus with the app's

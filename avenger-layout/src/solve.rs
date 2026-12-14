@@ -2551,12 +2551,18 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                     }
                 }
             };
+            let outer = |state: &DirState| {
+                let (start, end) = state.boxed[index];
+                let [before, after] = state.export[index];
+                (start - before, end + after)
+            };
             regions.push(Region {
                 id: node.id.clone(),
                 path: node.path.clone(),
                 kind,
                 cell: self.cell(index),
                 slot: rect(|state| &state.slot),
+                outer: Rect::from_solver_ranges(outer(&self.states[0]), outer(&self.states[1])),
                 content: rect(|state| &state.content),
             });
         }
@@ -2580,7 +2586,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         );
         if !regions
             .iter()
-            .all(|region| finite(&region.slot) && finite(&region.content))
+            .all(|region| finite(&region.slot) && finite(&region.content) && finite(&region.outer))
             || !size.width.is_finite()
             || !size.height.is_finite()
         {

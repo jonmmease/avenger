@@ -8,3 +8,5 @@ mod shape;
 
 pub use geo_types;
 pub use rtree::GeometryInstance;
+mod place;
+pub use place::place_mark;
