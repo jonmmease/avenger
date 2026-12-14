@@ -281,6 +281,10 @@ impl LiveChart {
             let height = (chart.content_height()).unwrap_or(chart.app.size()[1]);
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))
         };
+        // A resize can install a pending chart before show creates this frame's
+        // response. Check the same window and widget focus as Response::has_focus.
+        let focused = ui.input(|i| i.focused) && ui.memory(|m| m.has_focus(self.id));
+        self.app.state_mut().set_host_focused(focused);
         // The app lays out at the width, and then tells the height of its texture.
         self.resize(ui, size(self), state, runtime);
         self.resize(ui, size(self), state, runtime);
