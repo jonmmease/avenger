@@ -510,6 +510,17 @@ checkbox(target, column, value, selection_field, id, title, width, orient, class
   width: number
   orient: one of bottom, top, left, right
   classes: array of string
+text_input(target, column, placeholder, update, clear_on_submit, initial_text, autofocus, id, title, width, orient, classes)
+  placeholder: string
+  update: one of input, submit
+  clear_on_submit: Boolean
+  initial_text: string
+  autofocus: Boolean
+  id: string
+  title: Boolean -> display; Typst markup -> text; title(...)
+  width: number
+  orient: one of bottom, top, left, right
+  classes: array of string
 lifts
   Axis.display
   CustomProjection.name

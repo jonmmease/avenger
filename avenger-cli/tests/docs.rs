@@ -310,6 +310,7 @@ fn search_ranks_the_entries_and_names_an_alias() {
             "avenger.controls.radio",
             "avenger.controls.checkboxes",
             "avenger.controls.checkbox",
+            "avenger.controls.text_input",
         ]
     );
     let (_, value) = json(&here, &["docs", "search", "date", "--returns", "INT64"]);
