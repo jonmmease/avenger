@@ -596,7 +596,7 @@ fn the_bird_table_and_event_log_are_live() {
         &script,
         "click 35 100
 show variable phase
-click 360 144
+click 360 154
 wait 50ms
 show variable phase
 show query FROM bird |> SELECT foot, head, pitch
@@ -606,7 +606,11 @@ wait 650ms
 show query FROM bird |> SELECT pitch
 key Space
 wait 50ms
-show query FROM bird |> SELECT pitch",
+show query FROM bird |> SELECT pitch
+wait 1800ms
+show variable phase
+click 360 166
+show variable phase",
     )
     .unwrap();
     let out = interact()
@@ -642,6 +646,8 @@ show query FROM bird |> SELECT pitch",
     let flapping = reports.next().unwrap();
     assert!(falling["rows"][0]["pitch"].as_f64().unwrap() > 0.0);
     assert!(flapping["rows"][0]["pitch"].as_f64().unwrap() < 0.0);
+    assert_eq!(reports.next().unwrap()["variables"]["phase"], "over");
+    assert_eq!(reports.next().unwrap()["variables"]["phase"], "ready");
 }
 
 #[test]

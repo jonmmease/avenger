@@ -1,9 +1,12 @@
 @import 'std:base.css';
 
 mark#sky { fill: #a5e2f4; }
-mark.pipe { fill: #4abc86; }
+mark.readout { fill: #ffffffbf; }
+plot[role=fps] { font-size: 13; }
+mark.pipe { fill: #4abc86; stroke: #17554c; stroke-width: 1.3; }
 
 @media (prefers-color-scheme: dark) {
   mark#sky { fill: #173456; }
-  mark.pipe { fill: #197761; }
+  mark.readout { fill: #091a2dbf; }
+  mark.pipe { fill: #197761; stroke: #0a413e; }
 }

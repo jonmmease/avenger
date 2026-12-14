@@ -765,33 +765,33 @@ SET crashed = phase = 'playing'
 
 FROM (
     FROM one_row
-    |> AGGREGATE mark_canvas_rect(
-        coord => canvas(view_box => [480, 360]),
-        id => 'sky',
-       ) AS sky
+    |> AGGREGATE
+        mark_canvas_rect(
+            coord => canvas(view_box => [480, 360]),
+            id => 'sky',
+        ) AS sky,
+        mark_canvas_rect(classes => ['readout'], corner_radius => 6, interactive => FALSE) AS badge,
 ) CROSS JOIN (
     FROM pipes
-    |> WHERE edge > -8
-    |> EXTEND 4.8 * edge AS x0, 3.6 * (100 - middle) AS cy
-    |> AGGREGATE layer(
-        mark_canvas_rect(
-            x => x0,
-            width => 4.8 * 8,
-            y => 0,
-            y2 => cy - 3.6 * 15.6,
-            classes => ['pipe'],
-            corner_radius => 3,
-            interactive => FALSE,
-        ),
-        mark_canvas_rect(
-            x => x0,
-            width => 4.8 * 8,
-            y => cy + 3.6 * 15.6,
-            y2 => 360,
-            classes => ['pipe'],
-            corner_radius => 3,
-            interactive => FALSE,
-        ),
+    |> EXTEND 4.8 * edge AS x0, 4.8 * (edge + 8) AS x1, 3.6 * (100 - middle) AS cy
+    |> WHERE x1 + 3 > 0
+    |> EXTEND cy - 3.6 * 15.6 AS upper_end, cy + 3.6 * 15.6 AS lower_end
+    -- The lips extend three units past each side without changing the collision box.
+    |> CROSS JOIN UNNEST(
+        [
+            STRUCT(0 AS outset, 0.0 AS y0, upper_end - 9 AS y1),
+            STRUCT(3 AS outset, upper_end - 9 AS y0, upper_end AS y1),
+            STRUCT(3 AS outset, lower_end AS y0, lower_end + 9 AS y1),
+            STRUCT(0 AS outset, lower_end + 9 AS y0, 360.0 AS y1),
+        ],
+       ) AS part
+    |> AGGREGATE mark_canvas_rect(
+        x => x0 - part.outset,
+        x2 => x1 + part.outset,
+        y => part.y0,
+        y2 => part.y1,
+        classes => ['pipe'],
+        interactive => FALSE,
        ) AS walls
 ) CROSS JOIN (
     FROM bird
@@ -822,24 +822,36 @@ FROM (
 )
 |> EXTEND overlay(
     layer(sky, walls, flyer),
-    hstack(
+    overlay(
+        layer(badge, width => 88, height => 28),
         text_box(score, format => 'Score %d', font_size => 16, font_weight => 600),
-        fps(),
-        tracks => [track(share => 1), track()],
     ),
     relative_to => 'plot',
-    anchor => 'top',
-    stretch => 'x',
-    inset => 10,
+    anchor => 'top_left',
+    inset => 8,
+   ) AS scored
+|> EXTEND overlay(
+    scored,
+    overlay(layer(badge, width => 64, height => 28), fps()),
+    relative_to => 'plot',
+    anchor => 'top_right',
+    inset => 8,
    ) AS field
 |> SELECT overlay(
     field,
-    text_box(
-        CASE phase WHEN 'ready' THEN 'Click or press Space' WHEN 'over' THEN 'Game over' END,
-        font_size => 20,
-        font_weight => 600,
-    ),
+    CASE phase
+        WHEN 'ready' THEN text_box('Click or press Space', font_size => 20, font_weight => 600)
+        WHEN 'over' THEN overlay(
+            layer(badge, width => 216, height => 62),
+            vstack(
+                text_box('Game over', font_size => 20, font_weight => 600),
+                text_box('Click or press Space to reset', font_size => 15),
+                align => 'center',
+                gap => 3,
+            ),
+        )
+    END,
     relative_to => 'plot',
-    dy => -36,
+    dy => -26,
    ) AS chart
 ```
