@@ -7,7 +7,7 @@ use arrow::{
     buffer::BooleanBuffer,
     compute::{
         and, cast,
-        kernels::cmp::{gt_eq, lt, lt_eq},
+        kernels::cmp::{gt, gt_eq, lt, lt_eq},
         prep_null_mask_filter,
     },
     datatypes::{DataType, Float64Type, Int64Type},
@@ -42,6 +42,7 @@ pub enum Condition {
         column: String,
         channel: Option<String>,
         ends: ArrayRef,
+        exclude_start: bool,
         exclude_end: bool,
         cells: Option<CellSpan>,
     },
@@ -152,8 +153,8 @@ impl Condition {
     ///   the columns' types, where a null equals a null, so a set that holds a null matches the
     ///   null rows. A complement matches the rows that the set does not, so a set and its
     ///   complement split the rows.
-    /// - A range matches the values from its first end through its second, or to before its
-    ///   second with `exclude_end`, and with cells, the values in its cells. A null end does not
+    /// - A range includes each end unless `exclude_start` or `exclude_end` excludes it.
+    ///   With cells, it matches the values in its cells. A null end does not
     ///   bound the range.
     /// - A polygon condition matches the points inside one of its polygons, each by the even-odd
     ///   rule, through the numbers of the two columns, and with cells, the points in its cells.
@@ -305,10 +306,13 @@ impl PreparedCondition {
             ) => cells.contains(&plain(&columns[0])?),
             (
                 Condition::Range {
-                    ends, exclude_end, ..
+                    ends,
+                    exclude_start,
+                    exclude_end,
+                    ..
                 },
                 _,
-            ) => in_range(&columns[0], ends, *exclude_end),
+            ) => in_range(&columns[0], ends, *exclude_start, *exclude_end),
             (Condition::Polygon { .. }, Prepared::Cells(raster)) => {
                 raster.contains(&plain(&columns[0])?, &plain(&columns[1])?)
             }
@@ -380,9 +384,13 @@ fn in_set(columns: &[ArrayRef], values: &[ArrayRef]) -> Result<Vec<bool>> {
     Ok(rows.iter().map(|row| set.contains(&row)).collect())
 }
 
-/// Whether each value is from the first of `ends` through the second, or to before the second
-/// with `exclude_end`, through Arrow's comparison kernels. A null end does not bound the range.
-fn in_range(column: &ArrayRef, ends: &ArrayRef, exclude_end: bool) -> Result<BooleanArray> {
+/// Compare each present end independently. A null end does not bound the range.
+fn in_range(
+    column: &ArrayRef,
+    ends: &ArrayRef,
+    exclude_start: bool,
+    exclude_end: bool,
+) -> Result<BooleanArray> {
     let column = plain(column)?;
     let ends = cast_to(ends, column.data_type())?;
     let mut within: Option<BooleanArray> = None;
@@ -394,7 +402,12 @@ fn in_range(column: &ArrayRef, ends: &ArrayRef, exclude_end: bool) -> Result<Boo
         Ok(())
     };
     if ends.is_valid(0) {
-        bound(gt_eq(&column, &Scalar::new(ends.slice(0, 1)))?)?;
+        let start = Scalar::new(ends.slice(0, 1));
+        bound(if exclude_start {
+            gt(&column, &start)?
+        } else {
+            gt_eq(&column, &start)?
+        })?;
     }
     if ends.is_valid(1) {
         let end = Scalar::new(ends.slice(1, 1));

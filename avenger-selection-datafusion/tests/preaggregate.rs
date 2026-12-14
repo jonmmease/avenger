@@ -91,6 +91,7 @@ fn gridded(column: &str, grid: PixelGrid, low: f64, high: f64) -> Condition {
         column: column.into(),
         channel: None,
         ends: Arc::new(Float64Array::from(vec![low, high])),
+        exclude_start: false,
         exclude_end: false,
         cells: Some(cells),
     }
@@ -101,6 +102,7 @@ fn exact(column: &str, low: f64, high: f64) -> Condition {
         column: column.into(),
         channel: None,
         ends: Arc::new(Float64Array::from(vec![low, high])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     }
@@ -580,7 +582,10 @@ async fn the_cells_subplan_does_not_read_the_moving_clause() {
         reads,
         [
             read(Owners::Only(delay.clone())),
-            read(Owners::AllBut(delay))
+            read(Owners::AllBut {
+                exact: delay,
+                prefixes: Default::default()
+            })
         ]
     );
     let (near, far) = (delay_state(10.0, 50.0), delay_state(80.0, 200.0));
@@ -614,18 +619,33 @@ async fn calls_read_the_clauses_that_they_keep() {
         }
     };
     let owners = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
-    assert_eq!(reads("").await, Owners::AllBut(owners(&[])));
+    assert_eq!(
+        reads("").await,
+        Owners::AllBut {
+            exact: owners(&[]),
+            prefixes: owners(&[])
+        }
+    );
     assert_eq!(
         reads(", exclude_own => true, owner => 'a'").await,
-        Owners::AllBut(owners(&["a"]))
+        Owners::AllBut {
+            exact: owners(&["a"]),
+            prefixes: owners(&[])
+        }
     );
     assert_eq!(
         reads(", true, 'a', named_struct('carrier', carrier), NULL, ['b']").await,
-        Owners::AllBut(owners(&["b"]))
+        Owners::AllBut {
+            exact: owners(&[]),
+            prefixes: owners(&["b"])
+        }
     );
     assert_eq!(
         reads(", NULL, NULL, NULL, 'none', ['b']").await,
-        Owners::AllBut(owners(&[]))
+        Owners::AllBut {
+            exact: owners(&[]),
+            prefixes: owners(&[])
+        }
     );
 }
 
@@ -682,11 +702,25 @@ async fn concatenated_plots_prepare_each_of_their_aggregates() {
 #[tokio::test]
 async fn the_guard_rejects_states_that_the_rollup_cannot_serve() {
     let focus = delay_focus();
+    let (direct, plan, _) = prepared(
+        &context(),
+        "SELECT count(*) FROM flights WHERE selected($s)",
+        &focus,
+    )
+    .await;
     let serves = |state: SelectionState| focus.serves(&state);
     assert!(serves(delay_state(10.0, 50.0)));
     let resized =
         PixelGrid::new(LinearScale::configured((-20.0, 100.0), (0.0, 300.0)), 4.0).unwrap();
+    let mut strict = gridded("delay", delay_grid(), 10.0, 50.0);
+    if let Condition::Range { exclude_end, .. } = &mut strict {
+        *exclude_end = true;
+    }
     let cases = [
+        vec![Clause::new("delay").condition(strict)],
+        vec![Clause::new("delay")
+            .partition("carrier", "AA")
+            .condition(gridded("delay", delay_grid(), 10.0, 50.0))],
         // Another grid, after a resize.
         vec![Clause::new("delay").condition(gridded("delay", resized, 10.0, 50.0))],
         // An exact range, which has no cells.
@@ -695,12 +729,19 @@ async fn the_guard_rejects_states_that_the_rollup_cannot_serve() {
         vec![Clause::new("delay").condition(exact("distance", 0.0, 10.0))],
     ];
     for clauses in cases {
-        assert!(!serves(SelectionState::new(Resolution::Intersect, clauses)));
+        let state = SelectionState::new(Resolution::Intersect, clauses);
+        assert!(bind_selections(plan.clone(), &[("s", &state)]).is_err());
+        assert!(!serves(state));
     }
+    let mut duplicate = focus.clone();
+    duplicate.dimensions.push(focus.dimensions[0].clone());
+    assert!(!duplicate.serves(&delay_state(10., 50.)));
+    assert!(prepare(&direct, &duplicate).is_err());
     let union = SelectionState::new(
         Resolution::Union,
         vec![Clause::new("delay").condition(gridded("delay", delay_grid(), 10.0, 50.0))],
     );
+    assert!(bind_selections(plan, &[("s", &union)]).is_err());
     assert!(!serves(union));
 }
 
@@ -802,4 +843,149 @@ async fn pairs_of_a_grouped_chart_match() {
         ],
     )
     .await;
+}
+
+#[tokio::test]
+async fn exact_value_rollups_keep_ends_and_nulls_across_changes() {
+    let ctx = context();
+    let mut focus = delay_focus();
+    focus.dimensions[0].grid = None;
+    let sql = "SELECT carrier, count(*) AS n, sum(id) AS total FROM flights WHERE selected($s) GROUP BY carrier";
+    let (direct, rolled, summary) = prepared(&ctx, sql, &focus).await;
+    let mut last = None;
+    for (a, b, strict_low, strict_high) in [
+        (Some(1.), Some(8.), false, false),
+        (Some(1.), Some(8.), true, true),
+        (Some(1.), Some(1.), false, false),
+        (Some(8.), Some(1.), false, false),
+        (Some(1.), None, false, false),
+        (None, Some(1.), false, true),
+        (None, None, false, false),
+    ] {
+        let state = SelectionState::new(
+            Resolution::Intersect,
+            vec![Clause::new("delay").condition(Condition::Range {
+                column: "delay".into(),
+                channel: None,
+                ends: Arc::new(Float64Array::from(vec![a, b])),
+                exclude_start: strict_low,
+                exclude_end: strict_high,
+                cells: None,
+            })],
+        );
+        assert!(focus.serves(&state));
+        assert_eq!(
+            rows(&ctx, rolled.clone(), &state).await,
+            rows(&ctx, direct.clone(), &state).await
+        );
+        let cells = bind(summary.cells().clone(), &state);
+        if let Some(previous) = last.replace(cells.clone()) {
+            assert_eq!(previous, cells);
+        }
+    }
+    assert!(!focus.serves(&delay_state(10., 50.)));
+    assert!(!focus.serves(&SelectionState::new(Resolution::Union, vec![])));
+    let mut incomplete = exact("delay", 1., 8.);
+    if let Condition::Range { ends, .. } = &mut incomplete {
+        *ends = ends.slice(0, 1);
+    }
+    let state = SelectionState::new(
+        Resolution::Intersect,
+        vec![Clause::new("delay").condition(incomplete)],
+    );
+    assert!(!focus.serves(&state));
+    assert!(bind_selections(rolled, &[("s", &state)]).is_err());
+}
+
+#[tokio::test]
+async fn exact_integer_values_are_not_pixel_indices() {
+    let ctx = context();
+    let focus = Focus {
+        parameter: "$s".into(),
+        owner: "pick".into(),
+        dimensions: vec![FocusDimension {
+            column: "id".into(),
+            grid: None,
+        }],
+    };
+    let (direct, rolled, _) = prepared(
+        &ctx,
+        "SELECT count(*) AS n, sum(id) AS total FROM flights WHERE selected($s)",
+        &focus,
+    )
+    .await;
+    for condition in [
+        Some(exact("id", 10., 20.)),
+        Some(Condition::values(
+            "id",
+            None,
+            Arc::new(Int64Array::from(vec![10, 20])),
+        )),
+        Some(Condition::values(
+            "id",
+            None,
+            Arc::new(Int64Array::from(Vec::<i64>::new())),
+        )),
+        None,
+    ] {
+        let state = SelectionState::new(
+            Resolution::Intersect,
+            condition
+                .into_iter()
+                .map(|c| Clause::new("pick").condition(c))
+                .collect(),
+        );
+        assert!(focus.serves(&state));
+        assert_eq!(
+            rows(&ctx, rolled.clone(), &state).await,
+            rows(&ctx, direct.clone(), &state).await
+        );
+    }
+    assert!(!focus.serves(&SelectionState::new(
+        Resolution::Union,
+        vec![Clause::new("pick").condition(exact("id", 10., 20.))]
+    )));
+}
+
+#[tokio::test]
+async fn float_grouping_preserves_arrow_range_order() {
+    let ctx = context();
+    let values = [
+        -0.,
+        0.,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NAN,
+        f64::from_bits(f64::NAN.to_bits() + 1),
+        -f64::NAN,
+    ];
+    let batch = RecordBatch::try_from_iter([
+        (
+            "id",
+            Arc::new(Int64Array::from_iter_values(1..=values.len() as i64)) as ArrayRef,
+        ),
+        ("delay", Arc::new(Float64Array::from(values.to_vec()))),
+    ])
+    .unwrap();
+    ctx.register_batch("edges", batch).unwrap();
+    let mut focus = delay_focus();
+    focus.dimensions[0].grid = None;
+    let (direct, rolled, _) = prepared(
+        &ctx,
+        "SELECT count(*) AS n, sum(id) AS total FROM edges WHERE selected($s)",
+        &focus,
+    )
+    .await;
+    for value in values {
+        let state = SelectionState::new(
+            Resolution::Intersect,
+            vec![Clause::new("delay").condition(exact("delay", value, value))],
+        );
+        assert_eq!(
+            rows(&ctx, rolled.clone(), &state).await,
+            rows(&ctx, direct.clone(), &state).await,
+            "{:x}",
+            value.to_bits()
+        );
+    }
 }

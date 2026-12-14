@@ -3,7 +3,7 @@
 //! states by the query's groups and a key for each dimension of the moving selection, and skips
 //! the moving owner's clauses. The rollup keeps the keys that the moving clauses cover and merges
 //! their states. The rewrite is exact because the moving selection's membership depends only on
-//! the keys: the cell of a gridded range or a lasso, or the values of a set's columns.
+//! the keys: the cell of a gridded range or a lasso, or the observed values for an exact range or set.
 //!
 //! The rewritten query reads the moving clauses only above each cells subplan, so a caller that
 //! keeps the results of subplans computes the cells once and reruns only the rollups when the
@@ -14,7 +14,7 @@
 //! reuse it for another focus or for the direct plan. Only the rounding of floating-point
 //! aggregates can differ, because the rollup adds the rows in another order.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use avenger_datafusion_aggregate_state::{merge, state, Family};
 use avenger_datafusion_shared::{as_shared, transform_down_shared};
@@ -23,7 +23,7 @@ use datafusion::{
     common::{
         plan_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
-        Column, Result, ScalarValue,
+        Column, Result,
     },
     logical_expr::{
         expr::{AggregateFunction, AggregateFunctionParams, ScalarFunction},
@@ -35,7 +35,7 @@ use datafusion::{
 };
 
 use crate::{
-    functions::{InKeys, PixelCell, SELECTED_PARAMETERS},
+    functions::{InKeys, KeyKind, PixelCell, SelectedFunction},
     lower::{fold_options, is_selected, Options},
 };
 
@@ -134,11 +134,8 @@ impl Preaggregation {
 }
 
 impl Focus {
-    /// Whether the focus's rollups serve the selection's state `state`: the moving owner's clauses
-    /// check only the focused columns, a gridded range with the focus's grid, a polygon with cells
-    /// with the focus's grids of both of its columns, and a set with value keys, and the selection
-    /// resolves by intersection when the owner has clauses. Every rollup of a focus serves the
-    /// same states.
+    /// Every rollup of a focus serves the same states. See [`avenger_selection::focus_serves`]
+    /// for the requirements on the selection and the moving owner's clauses.
     pub fn serves(&self, state: &SelectionState) -> bool {
         avenger_selection::focus_serves(&self.owner, &self.dimensions, state)
     }
@@ -184,7 +181,19 @@ fn rollup(
         fields.push(lit(dimension.column.as_str()));
         fields.push(column(groups + index));
     }
-    let in_keys = Arc::new(ScalarUDF::from(InKeys::new())).call(vec![
+    let kinds = focus
+        .dimensions
+        .iter()
+        .map(|d| {
+            let kind = if let Some(grid) = &d.grid {
+                KeyKind::Pixel(grid.fingerprint())
+            } else {
+                KeyKind::Value
+            };
+            (d.column.clone(), kind)
+        })
+        .collect();
+    let in_keys = Arc::new(ScalarUDF::from(InKeys::new(kinds))).call(vec![
         parameter,
         lit(focus.owner.as_str()),
         datafusion::functions::core::expr_fn::named_struct(fields),
@@ -225,6 +234,11 @@ fn rollup(
 /// has a strategy. Bind the prepared plan's selections before optimizing it, and cut the plan at
 /// each cells subplan before the optimizer moves the rollup's filter into it.
 pub fn prepare(plan: &LogicalPlan, focus: &Focus) -> Result<Prepared> {
+    for (i, dim) in focus.dimensions.iter().enumerate() {
+        if focus.dimensions[..i].iter().any(|d| d.column == dim.column) {
+            return plan_err!("repeated focus column {}", dim.column);
+        }
+    }
     let mut sites: Vec<LogicalPlan> = Vec::new();
     plan.apply_with_subqueries(|node| {
         if let LogicalPlan::Filter(filter) = node {
@@ -600,30 +614,18 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
 
     // The cells plan: the site's call skips the moving owner, and the aggregate groups by the keys
     // as well and keeps states.
-    let mut args = moving_call(&filter.predicate, focus)
-        .expect("a site has a call")
-        .to_vec();
-    let skipped: BTreeSet<String> = (options.without.iter().cloned())
-        .chain([focus.owner.clone()])
-        .collect();
-    args.resize(SELECTED_PARAMETERS.len(), lit(ScalarValue::Null));
-    let owners: Vec<ScalarValue> = skipped
-        .into_iter()
-        .map(|o| ScalarValue::Utf8(Some(o)))
-        .collect();
-    args[5] = lit(ScalarValue::List(ScalarValue::new_list_nullable(
-        &owners,
-        &datafusion::arrow::datatypes::DataType::Utf8,
-    )));
-    let parameter = args[0].clone();
+    let parameter = moving_call(&filter.predicate, focus).expect("a site has a call")[0].clone();
+    let mut fixed_selection = SelectedFunction::new();
+    fixed_selection.moving = Some(focus.owner.clone());
+    let fixed_selection = Arc::new(ScalarUDF::from(fixed_selection));
     let predicate = filter.predicate.clone().transform(|expr| match &expr {
         Expr::ScalarFunction(ScalarFunction { func, args: old })
             if is_selected(func)
                 && matches!(old.first(), Some(Expr::Placeholder(p)) if p.id == focus.parameter) =>
         {
             Ok(Transformed::yes(Expr::ScalarFunction(ScalarFunction {
-                func: func.clone(),
-                args: args.clone(),
+                func: fixed_selection.clone(),
+                args: old.clone(),
             })))
         }
         _ => Ok(Transformed::no(expr)),

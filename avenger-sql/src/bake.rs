@@ -272,16 +272,26 @@ pub fn bake_plan(
     variables: &HashMap<String, Bound>,
     state: &SessionState,
 ) -> Result<LogicalPlan> {
-    let plan = bind(plan, variables)?;
-    // The analyzer's rules without its function rewrites, one of which fails a plan that still
-    // holds a `selected` call. The session of a baked plan applies the rewrites after it binds.
-    let analyzer = Analyzer::with_rules(state.analyzer().rules.clone());
-    let analyzed = analyzer.execute_and_check(plan, state.config_options(), |_, _| {})?;
+    let analyzed = bind_plan(plan, variables, state)?;
     Optimizer::with_rules(vec![Arc::new(SimplifyExpressions::new())]).optimize(
         analyzed,
         &Timeless(state),
         |_, _| {},
     )
+}
+
+/// Bind a plan without constant folding. A guarded operand can fail if the
+/// optimizer evaluates a constant before its guard has run.
+pub fn bind_plan(
+    plan: LogicalPlan,
+    variables: &HashMap<String, Bound>,
+    state: &SessionState,
+) -> Result<LogicalPlan> {
+    let plan = bind(plan, variables)?;
+    // The analyzer's rules without its function rewrites, one of which fails a plan that still
+    // holds a `selected` call. The session of a baked plan applies the rewrites after it binds.
+    let analyzer = Analyzer::with_rules(state.analyzer().rules.clone());
+    analyzer.execute_and_check(plan, state.config_options(), |_, _| {})
 }
 
 /// The configuration of `state` for the optimizer, without the time of a query's start. So the

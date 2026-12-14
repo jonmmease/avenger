@@ -105,10 +105,10 @@ async fn the_example_graphs_match_their_baselines() {
         ..inputs(&[("year", ScalarValue::from(year))], &[("brush", brush)])
     };
     let gestures = [
-        ("1-opens", gesture(2023, SelectionState::default(), None)),
+        ("1-opens", gesture(2023, state(vec![]), None)),
         (
             "2-enters",
-            gesture(2023, SelectionState::default(), Some(focus.clone())),
+            gesture(2023, state(vec![]), Some(focus.clone())),
         ),
         (
             "3-moves",

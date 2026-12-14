@@ -678,6 +678,7 @@ fn mass_range(app: &AvengerApp<ChartAppState>) -> Option<(f64, f64)> {
     let [avenger_selection::Condition::Range {
         column,
         ends,
+        exclude_start: false,
         exclude_end: true,
         cells: None,
         ..
@@ -990,7 +991,7 @@ async fn the_clauses_of_one_app_s_change_apply_to_another_with_its_resolution() 
     send(&mut first, drag(from, [x + width * 0.6, y + height * 0.9])).await;
     let change = changes.lock().unwrap().last().unwrap().clone();
 
-    let (mut second, updates, _) = app(scatter(cars(), select())).await;
+    let (mut second, updates, received) = app(scatter(cars(), select())).await;
     for (name, clauses) in change.selections {
         updates.set_clauses(&name, clauses);
     }
@@ -1008,6 +1009,10 @@ async fn the_clauses_of_one_app_s_change_apply_to_another_with_its_resolution() 
         format!("{:?}", first.state().evaluator().selections()["brush"])
     );
     assert!(!selections.contains_key("elsewhere"));
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "a host update is not a gesture"
+    );
 }
 
 /// A scatter plot of the cars with the id `id`, alone or before a second plot `second`, in a

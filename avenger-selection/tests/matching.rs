@@ -35,6 +35,7 @@ fn range(ends: [f64; 2], exclude_end: bool) -> Condition {
         column: "x".into(),
         channel: Some("x".into()),
         ends: numbers(&[Some(ends[0]), Some(ends[1])]),
+        exclude_start: false,
         exclude_end,
         cells: None,
     }
@@ -65,6 +66,7 @@ fn a_null_end_does_not_bound_a_range() {
         column: "x".into(),
         channel: None,
         ends: numbers(&[low, high]),
+        exclude_start: false,
         exclude_end,
         cells: None,
     };
@@ -103,6 +105,7 @@ fn a_range_with_one_end_matches_timestamps() {
         column: "time".into(),
         channel: None,
         ends,
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     };
@@ -121,6 +124,7 @@ fn a_gridded_range_matches_its_cells() {
         column: "x".into(),
         channel: Some("x".into()),
         ends: numbers(&[Some(12.0), Some(48.0)]),
+        exclude_start: false,
         exclude_end: false,
         cells: Some(grid.span(20.0, 100.0).unwrap()),
     };
@@ -383,4 +387,27 @@ fn polygons_with_infinite_vertices_follow_the_even_odd_rule() {
         .flat_map(|x| (0..10).map(move |y| (x as f64 - 2.5, y as f64 * 0.5 - 0.25)))
         .collect();
     matches_even_odd(&[wedge], &points);
+}
+
+#[test]
+fn either_end_of_a_range_can_be_exclusive() {
+    let x = numbers(&[Some(1.), Some(2.), Some(3.), None]);
+    let mut fingerprints = std::collections::HashSet::new();
+    for exclude_start in [false, true] {
+        for exclude_end in [false, true] {
+            let test = Condition::Range {
+                column: "x".into(),
+                channel: None,
+                ends: numbers(&[Some(1.), Some(3.)]),
+                exclude_start,
+                exclude_end,
+                cells: None,
+            };
+            assert_eq!(
+                test.matches(std::slice::from_ref(&x)).bits(),
+                [!exclude_start, true, !exclude_end, false]
+            );
+            assert!(fingerprints.insert(Clause::new("keys").condition(test).fingerprint()));
+        }
+    }
 }

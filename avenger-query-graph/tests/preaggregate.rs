@@ -82,7 +82,7 @@ async fn the_example_gestures_rerun_only_the_rollup() {
     let ctx = context();
     let (graph, plans) = graph(&ctx, &[EXAMPLE]).await;
     let focused = Some(focus(4.0));
-    let empty = SelectionState::default;
+    let empty = || state(vec![]);
     // The direct plan has the scan, the year filter, and the brush filter with the aggregate.
     assert_eq!(graph.nodes(None).unwrap().len(), 3);
     // The variant has the scan, the year filter, the cells, and the rollup.
@@ -249,14 +249,8 @@ async fn the_cells_below_a_hit_compute_with_every_column_of_their_rollup() {
             &[("brush", brush)],
         )
     };
-    run(&ctx, &graph, &plans, &at(SelectionState::default(), None)).await;
-    let enters = run(
-        &ctx,
-        &graph,
-        &plans,
-        &at(SelectionState::default(), Some(focus(4.0))),
-    )
-    .await;
+    run(&ctx, &graph, &plans, &at(state(vec![]), None)).await;
+    let enters = run(&ctx, &graph, &plans, &at(state(vec![]), Some(focus(4.0)))).await;
     assert_eq!(enters.last(), Some(&"hit"));
     assert!(
         enters.contains(&"computed"),
@@ -309,7 +303,7 @@ fn hover(focused: bool) -> Inputs {
     };
     Inputs {
         focus: focused.then_some(keys),
-        ..inputs(&[], &[("brush", SelectionState::default())])
+        ..inputs(&[], &[("brush", state(vec![]))])
     }
 }
 
@@ -580,6 +574,7 @@ FROM flights
             column: "delay".into(),
             channel: None,
             ends: Arc::new(Float64Array::from(vec![low, high])),
+            exclude_start: false,
             exclude_end: false,
             cells: None,
         };
@@ -587,6 +582,22 @@ FROM flights
             "brush".to_string(),
             vec![Clause::new("delay").condition(condition)],
         )])
+    }
+
+    #[tokio::test]
+    async fn exact_endpoints_reuse_the_same_summary() {
+        let ctx = super::context();
+        let (graph, plans) = super::graph(&ctx, &[super::EXAMPLE]).await;
+        let mut focus = super::focus(1.);
+        focus.dimensions[0].grid = None;
+        for (low, outcome) in [(10., "computed"), (20., "hit")] {
+            let state = avenger_selection::SelectionState::new(
+                avenger_selection::Resolution::Intersect,
+                clauses(low, 40.).remove("brush").unwrap(),
+            );
+            let input = super::gesture(2023, state, Some(focus.clone()));
+            assert_eq!(super::run(&ctx, &graph, &plans, &input).await[2], outcome);
+        }
     }
 
     /// The rows of the one chart of `graph` for `clauses` and `focus`.
@@ -829,4 +840,23 @@ FROM flights
             );
         }
     }
+}
+
+#[tokio::test]
+async fn moving_a_parent_keeps_a_later_child_filter_in_the_cells() {
+    let ctx = context();
+    let (graph, plans) = graph(&ctx, &[EXAMPLE]).await;
+    let input = |start, child| {
+        let mut filters = vec![("delay", gridded("delay", &grid(4.), start, 120.))];
+        if child {
+            filters.push(("delay.range", gridded("delay", &grid(4.), 156., 204.)));
+        }
+        gesture(2023, state(filters), Some(focus(4.)))
+    };
+    run(&ctx, &graph, &plans, &input(40., false)).await;
+    let activated = run(&ctx, &graph, &plans, &input(40., true)).await;
+    assert_eq!(activated[2], "computed");
+    let moved = run(&ctx, &graph, &plans, &input(60., true)).await;
+    assert_eq!(moved[2], "hit");
+    run(&ctx, &graph, &plans, &input(60., false)).await;
 }

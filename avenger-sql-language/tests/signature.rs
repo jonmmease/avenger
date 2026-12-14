@@ -283,3 +283,16 @@ fn replace_fields_shows_the_target_syntax() {
     let help = help("FROM penguins |> SELECT REPLACE_FIELDS(STRUCT(1 AS x), $02 AS x)").unwrap();
     assert_eq!(active(&help.signatures[0]), Some("value AS field.path"));
 }
+
+#[test]
+fn a_column_parameter_keeps_its_modifier_in_signature_help() {
+    let text = "CREATE COMPONENT strip(v FLOAT64 COLUMN) BEGIN
+        FROM GROUP ROWS |> AGGREGATE mark_tick(x => v) AS chart;
+        END;
+        FROM penguins |> AGGREGATE strip($0) AS chart";
+    let help = help(text).unwrap();
+    assert_eq!(
+        active(&help.signatures[help.active_signature]),
+        Some("v FLOAT64 COLUMN")
+    );
+}

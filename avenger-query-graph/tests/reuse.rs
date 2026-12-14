@@ -1104,3 +1104,43 @@ async fn session_clock_functions_prepare_and_reuse_their_physical_plan() {
     // `current_date()` and `today()` agree.
     assert_eq!(run1.batches[0][0].column(4), run1.batches[0][0].column(5));
 }
+
+#[tokio::test]
+async fn switching_private_rows_and_scalars_matches_independent_execution() {
+    let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+    let table = Arc::new(MemTable::try_new(schema.clone(), vec![vec![]]).unwrap());
+    let ctx = context();
+    ctx.register_table("private_input", table.clone()).unwrap();
+    let graph = Reusing::of(
+        ctx,
+        store(),
+        "SELECT count(*) AS total, sum(adjusted) AS s FROM (
+        SELECT n + $offset AS adjusted, row_number() OVER (ORDER BY n) AS pos
+        FROM private_input ORDER BY n LIMIT 2
+    ) AS first_two WHERE pos <= 2",
+    )
+    .await;
+    for (i, (values, offset)) in [
+        (vec![2, 4], 10i64),
+        (vec![3, 5], 20),
+        (vec![2, 4], 10),
+        (vec![], 20),
+        (vec![7, 9], 20),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        *table.batches[0].write().await =
+            vec![
+                RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(values))])
+                    .unwrap(),
+            ];
+        graph.store.table_changed("private_input");
+        let plans = graph
+            .planned(&[("offset", ScalarValue::from(offset))])
+            .await;
+        if i > 0 {
+            assert_eq!(plans, 0, "change {i}");
+        }
+    }
+}

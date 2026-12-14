@@ -257,7 +257,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
         ),
         (
             "CREATE COMPONENT tabled() BEGIN CREATE TABLE t OPTIONS (every = INTERVAL 1 SECOND) AS (FROM UNNEST([1]) AS x); FROM t |> AGGREGATE mark_bar(x => x, y => x) AS chart; END".to_string(),
-            "avenger-sql takes no temporary table with a schedule in the body of a component yet",
+            "A private table with a schedule needs a column list for its previous rows",
             "CREATE TABLE t OPTIONS (every = INTERVAL 1 SECOND) AS (FROM UNNEST([1]) AS x)",
         ),
         (
@@ -322,8 +322,8 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
         ),
         (
             format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM penguins |> AGGREGATE click_counter(&clicks) AS chart GROUP BY species"),
-            "Component click_counter has one instance with one state, so a call in an `AGGREGATE` with `GROUP BY` would show that one instance in the chart of each group",
-            "click_counter(&clicks)",
+            "Grouping by species gives each panel a writer for `n_clicks`, but this scalar target is shared",
+            "&clicks",
         ),
     ];
     for (text, message, at) in cases {
@@ -2432,4 +2432,326 @@ async fn component_inputs_give_an_empty_array_its_element_type() {
             chart(&sql).await;
         }
     }
+}
+
+#[tokio::test]
+async fn selection_writers_bind_each_histograms_field() {
+    let sql = "
+DECLARE picked SELECTION OPTIONS (resolution = 'intersect');
+
+CREATE VIEW birds AS (
+  FROM UNNEST([1, 2, 3, 4]) AS bird
+  |> SELECT bird, IF(bird <= 2, 4000, 5000) AS grams, IF(bird IN (1, 3), 200, 215) AS mm
+);
+CREATE COMPONENT range_histogram(
+  INOUT sel SELECTION,
+  v INT64 COLUMN,
+  lo INT64 NOT AGGREGATE,
+  hi INT64 NOT AGGREGATE,
+  enabled BOOL DEFAULT TRUE NOT AGGREGATE
+) BEGIN
+  SET sel = IF(enabled, v BETWEEN lo AND hi, NULL) OPTIONS (id = 'range');
+
+  FROM GROUP ROWS
+  |> AGGREGATE mark_bar(x => bin(v), y => COUNT(*)) AS chart;
+END;
+
+FROM birds
+|> WHERE selected(picked, exclude => 'mass')
+|> AGGREGATE range_histogram(&picked, grams, 3500, 4500, id => 'mass') AS chart;
+
+FROM birds
+|> WHERE selected(picked, exclude => 'fin')
+|> AGGREGATE range_histogram(&picked, mm, 190, 205, id => 'fin') AS chart;
+
+FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird
+";
+    let analysis = pass::analysis(sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let writers: Vec<_> = analysis
+        .statements
+        .iter()
+        .filter_map(|s| match &s.plan {
+            StatementPlan::Clause(plan) => {
+                Some((plan.id.as_str(), plan.conditions[0].field.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(writers, [("mass.range", "grams"), ("fin.range", "mm")]);
+    let rows = pass::run(sql).await.unwrap();
+    assert_eq!(
+        pretty_format_batches(&rows).unwrap().to_string(),
+        "+------+\n| bird |\n+------+\n| 1    |\n+------+"
+    );
+}
+
+#[test]
+fn column_parameters_require_named_sources_even_without_a_selection() {
+    let sql = "CREATE COMPONENT strip(v INT64 COLUMN, w INT64) BEGIN
+        FROM GROUP ROWS |> AGGREGATE mark_symbol(x=>v,y=>w) AS chart;
+        END;
+        FROM t |> EXTEND x + 1 AS k |> AGGREGATE strip(k, x+2) AS chart";
+    assert!(pass::errors(sql).is_empty(), "{:?}", pass::errors(sql));
+    for arg in ["x+1", "1"] {
+        let bad = sql.replace("strip(k,", &format!("strip({arg},"));
+        let errors = pass::errors(&bad);
+        assert!(
+            errors
+                .iter()
+                .any(|(msg, _)| msg.contains("needs a named column")),
+            "{errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_ordinary_row_parameters_require_group_rows() {
+    let sql = "CREATE COMPONENT c(v INT64 COLUMN) BEGIN
+        FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart;
+        END; FROM t |> WHERE FALSE |> AGGREGATE c(x) AS chart";
+    chart(sql).await;
+    let extra = sql.replace("c(x) AS chart", "c(x) AS chart, 1 AS n");
+    assert!(pass::errors(&extra)
+        .iter()
+        .any(|(msg, at)| msg.contains("non-aggregate") && at == "1 AS n"));
+    let mixed = sql
+        .replace("v INT64 COLUMN", "v INT64 COLUMN, w INT64")
+        .replace("c(x)", "c(x, x)");
+    let errors = pass::errors(&mixed);
+    assert!(
+        errors
+            .iter()
+            .any(|(msg, _)| msg.contains("row parameter `w`")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn selection_fields_require_column_in_the_definition_and_each_forwarder() {
+    let inner = "CREATE COMPONENT inner_plot(INOUT sel SELECTION, v ANY TYPE COLUMN) BEGIN
+        SET sel = v = 2;
+        FROM GROUP ROWS |> AGGREGATE mark_symbol(x=>v) AS chart;
+        END;";
+    let plain = inner.replace(" COLUMN", "");
+    assert!(pass::errors(&plain).is_empty());
+    let errors = pass::errors(&format!(
+        "DECLARE picked SELECTION; {plain} FROM t |> AGGREGATE inner_plot(&picked, x) AS chart"
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|(msg, _)| msg.contains("requires a COLUMN parameter")),
+        "{errors:?}"
+    );
+    for arg in ["x", "x+1"] {
+        let bad = format!(
+            "DECLARE picked SELECTION; {inner}
+            CREATE COMPONENT panel(INOUT sel SELECTION, arg ANY TYPE) BEGIN
+            FROM GROUP ROWS |> AGGREGATE inner_plot(&sel, arg) AS chart;
+            END;
+            FROM t |> AGGREGATE panel(&picked, {arg}) AS chart"
+        );
+        let errors = pass::errors(&bad);
+        assert!(
+            errors
+                .iter()
+                .any(|(msg, _)| msg.contains("Forwarding `arg`")),
+            "{arg}: {errors:?}"
+        );
+    }
+}
+
+const FIELD_TOOL: &str =
+    "CREATE TOOL threshold(INOUT sel SELECTION, v ANY TYPE COLUMN, lo INT64 NOT AGGREGATE)
+BEGIN
+    DECLARE high INT64 DEFAULT 2;
+    SET sel = lo <= v AND v <= high;
+    FROM one_row |> AGGREGATE mark_rule(x => lo, id => 'set_sel') AS chart;
+END;";
+
+#[tokio::test]
+async fn a_field_only_tool_needs_no_input_rows_and_checks_the_source_even_without_readers() {
+    let text = format!("DECLARE picked SELECTION; DECLARE v INT64; {FIELD_TOOL}
+        FROM t |> WHERE FALSE
+        |> AGGREGATE mark_bar(x => x, y => COUNT(*), tools => [threshold(&picked, x, 2, id => 'mass')]) AS chart;");
+    assert_eq!(
+        pass::rows(&format!("{text} FROM t |> WHERE picked |> SELECT x")).await,
+        pass::rows("FROM t |> WHERE x=2 |> SELECT x").await
+    );
+    let a = pass::analysis(&text);
+    // A printed SELECT layer(...) would put the tool's column out of scope.
+    assert_eq!(a.lift(&text).unwrap().text, text);
+    assert!(a
+        .statements
+        .iter()
+        .any(|s| matches!(&s.plan,StatementPlan::Clause(c) if c.id=="mass.set_sel_2")));
+    for (arg, msg) in [("x+1", "named column"), ("s", "losslessly")] {
+        let invalid = text.replace("&picked, x,", &format!("&picked, {arg},"));
+        let errors = pass::errors(&invalid);
+        assert!(
+            errors.iter().any(|(error, _)| error.contains(msg)),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_repeated_tool_requires_one_set_of_panel_keys() {
+    for grouping in ["ROLLUP(x)", "CUBE(x)", "GROUPING SETS ((x), ())"] {
+        let sql = format!(
+            "DECLARE picked SELECTION; {FIELD_TOOL}
+            FROM t |> AGGREGATE mark_symbol(x => x,
+              tools => [threshold(&picked, x, 2)]) AS chart GROUP BY {grouping}"
+        );
+        let errors = pass::errors(&sql);
+        assert!(
+            errors
+                .iter()
+                .any(|(msg, _)| msg.contains("do not support ROLLUP")),
+            "{grouping}: {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn nested_writers_forward_the_field_and_reserve_their_owner_before_the_first_read() {
+    let catalog = pass::catalog().with_module(
+        &["controls"],
+        "MODULE controls;
+        CREATE PRIVATE COMPONENT inner_plot(INOUT s SELECTION, v ANY TYPE COLUMN) BEGIN
+          SET s = v = 2 OPTIONS (id='range');
+          FROM GROUP ROWS |> AGGREGATE mark_bar(x=>v,y=>COUNT(*)) AS chart;
+        END;
+        CREATE PUBLIC COMPONENT panel(INOUT sel SELECTION, arg ANY TYPE COLUMN) BEGIN
+          FROM GROUP ROWS |> AGGREGATE inner_plot(&sel, arg, id=>'part') AS chart;
+        END;",
+    );
+    let head = "IMPORT MODULE controls; DECLARE picked SELECTION;
+        FROM t |> WHERE selected(picked, exclude=>'MASS.PART.RANGE') |> SELECT x;";
+    let call = "FROM t |> AGGREGATE controls.panel(&picked,x,id=>'mass') AS chart;";
+    let sql = format!("{head}{call}{call} FROM t |> WHERE picked |> SELECT x");
+    let a = pass::analysis_in(&catalog, &sql);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    let first = a
+        .statements
+        .iter()
+        .find_map(|s| match &s.plan {
+            StatementPlan::Query(q) => Some(q),
+            _ => None,
+        })
+        .unwrap();
+    assert!(first
+        .display_indent()
+        .to_string()
+        .contains("mass.part.range"));
+    let rows = pass::run_in(&pass::session(), &catalog, &sql)
+        .await
+        .unwrap();
+    assert_eq!(rows[0].num_rows(), 1);
+    let bad=format!("{head}{call}FROM t |> SELECT x AS other |> AGGREGATE controls.panel(&picked,other,id=>'mass') AS chart;");
+    let a = pass::analysis_in(&catalog, &bad);
+    assert!(
+        a.diagnostics
+            .iter()
+            .any(|d| d.message.contains("same column")
+                && usize::from(d.range.start()) >= head.len() + call.len()),
+        "{:?}",
+        a.diagnostics
+    );
+}
+
+#[test]
+fn a_module_writer_reports_its_call_and_keeps_the_selection_target_local() {
+    for (body, want) in [
+        ("SET picked = v > 0;", "picked"),
+        ("SET sel = IF(v > 0, v = 2, NULL);", "row parameter"),
+        ("SET sel = v BETWEEN 0 AND v;", "row parameter"),
+        ("SET sel = v > 0 OPTIONS (id='bars');", "names a"),
+        ("SET sel = v > 0 OPTIONS (every=100);", "only the id"),
+        (
+            "DECLARE n INT64 DEFAULT (
+               FROM UNNEST([1]) AS x |> WHERE sel |> AGGREGATE COUNT(*)
+             );
+             SET sel = v > n;",
+            "before its SET",
+        ),
+    ] {
+        let module = format!(
+            "MODULE plots;
+            CREATE PUBLIC COMPONENT panel(INOUT sel SELECTION, v INT64 COLUMN) BEGIN
+            {body}
+            FROM GROUP ROWS |> AGGREGATE mark_bar(x=>v, y=>COUNT(*), id=>'bars') AS chart;
+            END;"
+        );
+        let catalog = pass::catalog().with_module(&["plots"], &module);
+        let call = "plots.panel(&picked,x,id=>'mine')";
+        let sql = format!(
+            "IMPORT MODULE plots; DECLARE picked SELECTION; FROM t |> AGGREGATE {call} AS chart"
+        );
+        let a = pass::analysis_in(&catalog, &sql);
+        assert!(
+            a.diagnostics.iter().any(|d| {
+                d.message.contains(want) && &sql[std::ops::Range::<usize>::from(d.range)] == call
+            }),
+            "{body}: {:?}",
+            a.diagnostics
+        );
+    }
+}
+
+#[tokio::test]
+async fn excluding_a_component_stops_at_the_dot_and_excluding_all_differs_from_empty() {
+    let sql = "DECLARE picked SELECTION OPTIONS (resolution='intersect');
+        CREATE COMPONENT plot(INOUT sel SELECTION, v INT64 COLUMN, lo INT64 NOT AGGREGATE) BEGIN
+          SET sel = v >= lo;
+          FROM GROUP ROWS |> AGGREGATE mark_bar(x=>v,y=>COUNT(*)) AS chart;
+        END;
+        FROM t |> AGGREGATE plot(&picked,x,3,id=>'mass') AS chart;
+        FROM t |> AGGREGATE plot(&picked,x,2,id=>'mass2') AS chart;
+        FROM t |> WHERE selected(picked,empty=>'none',exclude=>'MASS') |> SELECT x";
+    assert_eq!(
+        pass::rows(sql).await,
+        pass::rows("FROM t |> WHERE x >= 2 |> SELECT x").await
+    );
+    let all = sql.replace("'MASS'", "['MASS','mass2.SET_SEL']");
+    assert_eq!(
+        pass::rows(&all).await,
+        pass::rows("FROM t |> SELECT x").await
+    );
+    assert!(pass::errors(&sql.replace("'MASS'", "'set_sel'"))
+        .iter()
+        .any(|(msg, _)| msg.contains("does not name")));
+}
+
+#[tokio::test]
+async fn repeated_components_bind_their_own_previous_tables() {
+    let sql = "CREATE COMPONENT counter(step INT64 NOT AGGREGATE)
+        BEGIN
+          CREATE TABLE counts (n INT64) OPTIONS (every = 'frame') AS (
+             FROM avenger.previous.counts |> AGGREGATE IFNULL(MAX(n),0) + step AS n
+          );
+          FROM counts |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart;
+        END;
+        FROM one_row |> SELECT hconcat(counter(2, id => 'fast'), counter(1, id => 'slow')) AS chart";
+    let analysis = pass::analysis(sql);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let names: Vec<_> = analysis
+        .statements
+        .iter()
+        .filter_map(|s| match &s.plan {
+            StatementPlan::Table { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["fast.counts", "slow.counts"]);
+    chart(sql).await;
 }

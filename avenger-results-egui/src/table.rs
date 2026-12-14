@@ -98,6 +98,8 @@ pub struct Cells {
     /// The generation of the styles, which a new theme advances, so that a scene that drew at an
     /// older theme is dropped.
     generation: u64,
+    // A writer can change a cell's appearance without changing its chart bytes.
+    pub(crate) selection_changed: bool,
     pub row_height: f32,
     cells: HashMap<CellKey, Cell>,
     evaluators: HashMap<CellKey, Arc<Mutex<Option<StaticChart>>>>,
@@ -126,6 +128,7 @@ impl Cells {
         Self {
             result,
             generation: 0,
+            selection_changed: false,
             row_height: ROW_HEIGHT,
             cells: HashMap::new(),
             evaluators: HashMap::new(),
@@ -331,6 +334,7 @@ fn scene_of(
             chart.clone(),
             (env.cascade.clone(), env.preferences.clone()),
             (env.engine.clone(), env.images.statics()),
+            env.links.writer_state(),
             size,
         ),
     }
@@ -343,9 +347,13 @@ fn prepare(
     chart: avenger_chart::Chart,
     (cascade, preferences): (Arc<Cascade>, Preferences),
     (engine, images): (LabelEngine, Arc<dyn ImageResolver>),
+    state: Option<avenger_chart_app::ChartChange>,
     size: [f32; 2],
 ) -> Result<SceneGraph, EvalError> {
     let mut prepared = StaticChart::new(chart, cascade, preferences, engine)?.with_images(images);
+    if let Some(state) = state {
+        prepared.apply(state);
+    }
     let scene = prepared.scene(size);
     *evaluator = Some(prepared);
     scene
@@ -378,6 +386,7 @@ fn evaluate(
         (env.cascade.clone(), env.preferences.clone()),
         (env.engine.clone(), env.images.statics()),
     );
+    let state = env.links.writer_state();
     let (scenes, ctx) = (env.scenes.clone(), ctx.clone());
     env.runtime.spawn_blocking(move || {
         let mut evaluator = evaluator
@@ -385,7 +394,7 @@ fn evaluate(
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let scene = match &mut *evaluator {
             Some(evaluator) => evaluator.scene(size),
-            empty => prepare(empty, chart, style, engine, size),
+            empty => prepare(empty, chart, style, engine, state, size),
         };
         let scene = scene.map(Arc::new).map_err(|error| error.to_string());
         let _ = scenes.send(CellScene {

@@ -631,6 +631,15 @@ impl Validator {
                 ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_)
             )
         });
+        if let Some(column) = parameter.column_kw() {
+            if owner.kind() != CREATE_COMPONENT_STMT || !parameter.reads_rows() {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    column.text_range(),
+                    "COLUMN requires a row parameter of a component or tool",
+                );
+            }
+        }
         let Some(function) = ast::CreateFunctionStmt::cast(owner.clone()) else {
             let noun = match ast::CreateComponentStmt::cast(owner) {
                 Some(component) if component.is_tool() => "Tool",

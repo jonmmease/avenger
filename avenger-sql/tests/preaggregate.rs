@@ -16,7 +16,7 @@ use avenger_selection::{Clause, Condition, PixelGrid, Resolution, SelectionState
 use avenger_selection_datafusion::{
     bind_selections,
     preaggregate::{prepare, DirectReason, Focus, FocusDimension, Strategy},
-    selection_reads, Owners,
+    selection_reads,
 };
 use avenger_sql::analysis::{selection_placeholder, Overrides, PlannedQuery};
 use datafusion::{
@@ -99,6 +99,7 @@ fn boxed(low: f64, high: f64) -> SelectionState {
         column: "body_mass_g".into(),
         channel: None,
         ends: Arc::new(Float64Array::from(ends.to_vec())),
+        exclude_start: false,
         exclude_end: false,
         cells: Some(grid.span(low, high).unwrap()),
     };
@@ -188,11 +189,7 @@ fn reads_owner(plan: &LogicalPlan, focus: &Focus) -> bool {
     plan.apply_with_subqueries(|node| {
         if let LogicalPlan::Filter(filter) = node {
             for read in selection_reads(&filter.predicate, filter.input.schema())? {
-                reads |= read.parameter == focus.parameter
-                    && match &read.owners {
-                        Owners::AllBut(skipped) => !skipped.contains(&focus.owner),
-                        Owners::Only(owners) => owners.contains(&focus.owner),
-                    };
+                reads |= read.parameter == focus.parameter && read.owners.reads(&focus.owner);
             }
         }
         Ok(TreeNodeRecursion::Continue)

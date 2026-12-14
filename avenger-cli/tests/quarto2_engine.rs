@@ -9,26 +9,8 @@ use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 
-/// A copy of the fixture project in a temporary directory, by its canonical root.
-fn project() -> (tempfile::TempDir, PathBuf) {
-    fn walk(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let path = entry.unwrap().path();
-            let target = to.join(path.file_name().unwrap());
-            match path.is_dir() {
-                true => walk(&path, &target),
-                false => drop(std::fs::copy(&path, &target).unwrap()),
-            }
-        }
-    }
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-sql-project/tests/projects/vega");
-    let directory = tempfile::tempdir().unwrap();
-    walk(&fixture, directory.path());
-    let root = directory.path().canonicalize().unwrap();
-    (directory, root)
-}
+mod common;
+use common::project;
 
 /// The exit status and the response of `avenger quarto2-engine` to `request`.
 fn engine(request: &Value) -> (i32, Value) {
@@ -721,6 +703,7 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
         column: "Horsepower".into(),
         channel: None,
         ends: Arc::new(arrow::array::Float64Array::from(vec![150.0, 230.0])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     });
@@ -872,6 +855,7 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
         column: "Horsepower".into(),
         channel: None,
         ends: Arc::new(arrow::array::Float64Array::from(vec![150.0, 230.0])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     });

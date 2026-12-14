@@ -17,26 +17,28 @@ pub struct Focus {
 }
 
 /// A dimension of a focused selection: a column that its conditions check, and the grid of its
-/// cells for a box that selects whole cells, or `None` for a column of a set, such as a key of a
-/// point selection.
+/// cells for a box that selects whole cells, or `None` for an exact range or a set over the observed values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FocusDimension {
     pub column: String,
     pub grid: Option<PixelGrid>,
 }
 
-/// Whether cells of the rows by `dimensions` answer `state` for the moves of the clauses of
-/// `owner`: the owner has no clause, or each of its conditions checks only the dimensions, a
-/// range with cells of the grid of its column, a polygon with cells of the grids of both of its
-/// columns, and a set of columns without a grid, and the selection resolves by intersection.
+/// Whether the focused keys can answer `state` as `owner` moves. Columns must be unique and
+/// the selection must resolve by intersection, even before the first move. The owner's clauses
+/// must be unpartitioned. Exact ranges and sets use value keys. Inclusive cell ranges and
+/// polygons use the grids of their focused columns.
 pub fn focus_serves(owner: &str, dimensions: &[FocusDimension], state: &SelectionState) -> bool {
-    let mut moving = (state.clauses.iter())
-        .filter(|clause| clause.owner == owner)
-        .peekable();
-    if moving.peek().is_none() {
-        return true;
+    if dimensions
+        .iter()
+        .enumerate()
+        .any(|(i, d)| dimensions[..i].iter().any(|other| other.column == d.column))
+    {
+        return false;
     }
-    if state.resolution != Resolution::Intersect {
+    let moving = state.clauses.iter().filter(|clause| clause.owner == owner);
+    if state.resolution != Resolution::Intersect || moving.clone().any(|c| !c.partition.is_empty())
+    {
         return false;
     }
     let dimension = |column: &str| dimensions.iter().find(|d| d.column == column);
@@ -49,6 +51,14 @@ pub fn focus_serves(owner: &str, dimensions: &[FocusDimension], state: &Selectio
         .flat_map(|clause| clause.conditions.iter())
         .all(|condition| match condition {
             Condition::Range {
+                column,
+                cells: None,
+                ends,
+                ..
+            } => ends.len() == 2 && dimension(column).is_some_and(|d| d.grid.is_none()),
+            Condition::Range {
+                exclude_start: false,
+                exclude_end: false,
                 column,
                 cells: Some(cells),
                 ..
@@ -87,6 +97,8 @@ impl Focus {
             }
             for condition in &mut clause.conditions {
                 let Condition::Range {
+                    exclude_start: false,
+                    exclude_end: false,
                     column,
                     ends,
                     cells: cells @ None,

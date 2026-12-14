@@ -9,24 +9,12 @@ use std::time::Duration;
 use avenger_chart::results::Shape;
 use avenger_cli::view::{Column, Outcome, Section, Session};
 
+mod common;
+
 /// A copy of the fixture project in a temporary directory, by its canonical root, with a
 /// document of one labeled cell.
 fn project() -> (tempfile::TempDir, PathBuf) {
-    fn walk(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let path = entry.unwrap().path();
-            let target = to.join(path.file_name().unwrap());
-            match path.is_dir() {
-                true => walk(&path, &target),
-                false => drop(std::fs::copy(&path, &target).unwrap()),
-            }
-        }
-    }
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-sql-project/tests/projects/vega");
-    let directory = tempfile::tempdir().unwrap();
-    walk(&fixture, directory.path());
+    let (directory, root) = common::project();
     std::fs::write(
         directory.path().join("charts/steps-summaries.av.sql"),
         r#"IMPORT MODULE vega_datasets;
@@ -58,7 +46,6 @@ CREATE VIEW wet_days AS (
 CREATE TABLE seattle_weather AS FROM vega_datasets.seattle_weather;"#,
     )
     .unwrap();
-    let root = directory.path().canonicalize().unwrap();
     std::fs::create_dir_all(root.join("reports")).unwrap();
     std::fs::write(root.join("reports/overview.av.qmd"), REPORT).unwrap();
     (directory, root)
@@ -70,6 +57,7 @@ const REPORT: &str = "# Report\n\n```{avenger-sql}\n#| label: fig-weather\nIMPOR
 fn kinds(outcomes: &[Outcome]) -> Vec<&'static str> {
     (outcomes.iter())
         .map(|outcome| match outcome {
+            Outcome::Published { .. } => "published",
             Outcome::Ran(_) => "ran",
             Outcome::Rows(_) => "rows",
             Outcome::Column(_) => "column",
@@ -1657,6 +1645,7 @@ fn powered() -> Vec<avenger_selection::Clause> {
         column: "Horsepower".into(),
         channel: None,
         ends: std::sync::Arc::new(arrow::array::Int64Array::from(vec![100, 150])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     })]
@@ -2026,7 +2015,6 @@ async fn measure_the_moves_of_a_brush_in_a_window() {
             .unwrap();
         let data = "LOAD DATA OVERWRITE readings\n\
                     FROM FILES (format = 'PARQUET', uris = ['readings.parquet']);\n";
-        std::fs::write(root.join("data/readings.av.sql"), data).unwrap();
         let histogram = |column: &str| {
             format!(
                 "FROM readings\n|> WHERE selected(brush, exclude => '{column}')\n\
@@ -2036,7 +2024,7 @@ async fn measure_the_moves_of_a_brush_in_a_window() {
             )
         };
         let text = format!(
-            "DECLARE brush SELECTION;\nIMPORT MODULE avenger.tools.*;\n{}{}{}",
+            "DECLARE brush SELECTION;\nIMPORT MODULE avenger.tools.*;\n{data}{}{}{}",
             histogram("first"),
             histogram("second"),
             histogram("third"),
@@ -2235,4 +2223,174 @@ FROM steps |> WHERE n > 0 |> AGGREGATE mark_symbol(x => n, y => n) AS chart
     };
     assert_eq!(section_rows(&column.sections, "query 1").await, 4);
     assert_eq!(section_rows(&column.sections, "query 2").await, 3);
+}
+
+fn publication(outcome: Outcome) -> (Option<Outcome>, Box<avenger_chart_app::ChartChange>) {
+    match outcome {
+        Outcome::Published { result, change, .. } => (result.map(|r| *r), change),
+        Outcome::Failed(errors) => panic!("{errors:?}"),
+        other => panic!("expected a published result, got {:?}", kinds(&[other])),
+    }
+}
+
+#[tokio::test]
+async fn a_selected_cell_shares_a_writer_with_a_control_and_a_paged_reader() {
+    let (_dir, root) = project();
+    let path = root.join("reports/writer.av.qmd");
+    let text = "```{avenger-sql}\nIMPORT MODULE avenger.controls.slider;
+DECLARE b SELECTION;
+DECLARE n INT64 DEFAULT 1;
+FROM one_row |> AGGREGATE slider(&n,domain => [0,5]) AS control\n```\n
+```{avenger-sql}\nFROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart\n```\n
+```{avenger-sql}\nFROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x\n```\n
+```{avenger-sql}\nSET b = x >= n OPTIONS (id='cutoff')\n```\n";
+    std::fs::write(&path, text).unwrap();
+    let (mut session, first) = Session::open(&format!("{}#2", path.display()))
+        .await
+        .unwrap();
+    let (Some(Outcome::Column(column)), initial) = publication(first) else {
+        panic!()
+    };
+    assert_eq!(column.sections.len(), 3);
+    assert_eq!(initial.selection("b").unwrap()[0].owner, "cutoff");
+    let rows = |sections: Vec<(String, Section)>| {
+        sections
+            .into_iter()
+            .find_map(|(_, s)| match s {
+                Section::Rows(rows) => Some(rows),
+                Section::Failed(errors) => panic!("{errors:?}"),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(rows(column.sections).count().await.unwrap(), 3);
+    let (Some(Outcome::Sections(sections)), next) =
+        publication(session.gestured(vec![set("n", 3)]).await.unwrap())
+    else {
+        panic!()
+    };
+    assert_eq!(sections.len(), 1);
+    assert_eq!(rows(sections).count().await.unwrap(), 1);
+    assert_ne!(
+        initial.selection("b").unwrap()[0].fingerprint(),
+        next.selection("b").unwrap()[0].fingerprint()
+    );
+    assert!(session.gestured(vec![set("n", 3)]).await.is_none());
+}
+
+#[tokio::test]
+async fn a_single_chart_receives_clause_only_changes_and_keeps_a_global_clear_across_edits() {
+    let (_dir, root) = project();
+    let path = "charts/writer.av.sql";
+    let source = "IMPORT MODULE avenger.controls.slider;
+        DECLARE b SELECTION OPTIONS (resolution='global');
+        DECLARE n INT64 DEFAULT 1;
+        SET b = x >= n OPTIONS (id='cutoff');
+        FROM UNNEST([1,2,3]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart, slider(&n,domain => [0,5]) AS control";
+    std::fs::write(root.join(path), source).unwrap();
+    let (mut session, first) = Session::open(root.join(path).to_str().unwrap())
+        .await
+        .unwrap();
+    let (Some(first @ Outcome::Ran(_)), initial) = publication(first) else {
+        panic!()
+    };
+    // A view can clear its local copy but cannot remove the SQL owner's clause.
+    let (rows, restored) = publication(session.gestured(vec![change("b", vec![])]).await.unwrap());
+    assert!(rows.is_none());
+    assert_eq!(restored.selection("b").unwrap()[0].owner, "cutoff");
+    let (rows, next) = publication(session.gestured(vec![set("n", 2)]).await.unwrap());
+    assert!(rows.is_none());
+    // The same chart draws a different scene solely from the delivered clauses.
+    let mut evaluator = evaluator_of(&chart_of(&first));
+    let mut scene = |change: &avenger_chart_app::ChartChange| {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut states = evaluator.selections().clone();
+        states.get_mut("b").unwrap().clauses = change.selection("b").unwrap().to_vec();
+        evaluator.set_selections(states);
+        let mut hash = DefaultHasher::new();
+        evaluator
+            .evaluate(&avenger_style::HostInputs::sized(640.0, 400.0))
+            .unwrap()
+            .scene
+            .hash(&mut hash);
+        hash.finish()
+    };
+    let first_scene = scene(&initial);
+    assert_ne!(first_scene, scene(&next));
+    assert_eq!(first_scene, scene(&initial));
+    let mut native = initial.selection("b").unwrap()[0].clone();
+    native.owner = "brush".into();
+    let gesture = change("b", vec![native.clone()]);
+    let (_, takeover) = publication(session.gestured(vec![gesture.clone()]).await.unwrap());
+    assert_eq!(takeover.selection("b").unwrap()[0].owner, "brush");
+    let (_, sql) = publication(session.gestured(vec![set("n", 3)]).await.unwrap());
+    assert_eq!(sql.selection("b").unwrap()[0].owner, "cutoff");
+    assert_ne!(
+        sql.selection("b").unwrap()[0].fingerprint(),
+        next.selection("b").unwrap()[0].fingerprint()
+    );
+    let (_, again) = publication(session.gestured(vec![gesture]).await.unwrap());
+    assert_eq!(again.selection("b").unwrap()[0].owner, "brush");
+    let (_, cleared) = publication(session.gestured(vec![change("b", vec![])]).await.unwrap());
+    assert!(cleared.selection("b").unwrap().is_empty());
+    let (_, compatible) = publication(
+        edit(&mut session, &root, path, &format!("{source}\n-- comment"))
+            .await
+            .pop()
+            .unwrap(),
+    );
+    assert!(compatible.selection("b").unwrap().is_empty());
+    let (_, changed) = publication(
+        edit(
+            &mut session,
+            &root,
+            path,
+            &source.replace("x >= n", "x > n"),
+        )
+        .await
+        .pop()
+        .unwrap(),
+    );
+    assert_eq!(changed.selection("b").unwrap()[0].owner, "cutoff");
+    let removed = source.replace("SET b = x >= n OPTIONS (id='cutoff');", "");
+    let (_, deleted) = publication(
+        edit(&mut session, &root, path, &removed)
+            .await
+            .pop()
+            .unwrap(),
+    );
+    assert!(deleted.selection("b").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_paged_output_follows_a_writer_without_a_chart() {
+    let (_dir, root) = project();
+    let path = root.join("charts/rows.av.sql");
+    let text = "DECLARE b SELECTION;
+        DECLARE n INT64 DEFAULT 0;
+        SET n = n + 1 OPTIONS (every='frame');
+        SET b = x <= n + (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));
+        FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x";
+    std::fs::write(&path, text).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    let (Some(first @ Outcome::Rows(_)), _) = publication(first) else {
+        panic!()
+    };
+    assert_eq!(count(&first).await, 1);
+    let tick = session.ticked(vec![], Some(Duration::ZERO)).await.unwrap();
+    let (Some(next @ Outcome::Rows(_)), _) = publication(tick) else {
+        panic!()
+    };
+    assert_eq!(count(&next).await, 2);
+    assert!(session.reads_events());
+    let click = avenger_chart::events::frame(&[avenger_chart::events::Event {
+        ty: avenger_chart::events::types::CLICK.to_owned(),
+        ..Default::default()
+    }]);
+    let (Some(clicked @ Outcome::Rows(_)), _) =
+        publication(session.pushed(vec![click]).await.unwrap())
+    else {
+        panic!()
+    };
+    assert_eq!(count(&clicked).await, 3);
 }

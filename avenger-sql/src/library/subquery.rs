@@ -101,14 +101,22 @@ impl ScalarUDFImpl for ChartValue {
 /// area of the plot that its call overlays, and without one, the view draws over the plot of its
 /// host, and its layers fit no scale. `focus` says whether the instance takes the keyboard focus,
 /// and whether its view draws its own focus ring.
-pub(crate) fn component(value: Expr, id: &str, guide: Option<&str>, focus: Focus) -> Expr {
+pub(crate) fn component(
+    value: Expr,
+    id: &str,
+    guide: Option<&str>,
+    focus: Focus,
+    panels: &[String],
+) -> Expr {
     use datafusion::logical_expr::lit;
-    COMPONENT.call(vec![
+    let mut args = vec![
         value,
         lit(id),
         lit(guide.unwrap_or("")),
         lit(focus.as_str()),
-    ])
+    ];
+    args.extend(panels.iter().cloned().map(lit));
+    COMPONENT.call(args)
 }
 
 /// Whether an instance of a component takes the keyboard focus, and who draws its focus ring.
@@ -145,7 +153,10 @@ impl Focus {
 /// `what` the argument gives.
 fn literal_str<'a>(args: &'a ScalarFunctionArgs, index: usize, what: &str) -> Result<&'a str> {
     use datafusion::{common::exec_datafusion_err, scalar::ScalarValue};
-    match &args.args[index] {
+    let Some(value) = args.args.get(index) else {
+        return Err(exec_datafusion_err!("missing {what} of a component"));
+    };
+    match value {
         ColumnarValue::Scalar(
             ScalarValue::Utf8(Some(text))
             | ScalarValue::Utf8View(Some(text))
@@ -159,7 +170,7 @@ fn literal_str<'a>(args: &'a ScalarFunctionArgs, index: usize, what: &str) -> Re
 
 pub(super) static COMPONENT: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
     Arc::new(ScalarUDF::new_from_impl(Component {
-        signature: Signature::any(4, Volatility::Immutable),
+        signature: Signature::variadic_any(Volatility::Immutable),
     }))
 });
 
@@ -195,6 +206,9 @@ impl ScalarUDFImpl for Component {
             "right" => Some(avenger_chart::proto::Side::Right),
             _ => Some(avenger_chart::proto::Side::Bottom),
         };
+        let panels = (4..args.args.len())
+            .map(|i| literal_str(&args, i, "panel column").map(str::to_owned))
+            .collect::<Result<Vec<_>>>()?;
         let focus = Focus::from_str(literal_str(&args, 3, "focus")?);
         let error = |error: avenger_chart::ChartError| exec_datafusion_err!("{error}");
         let array = args.args[0].to_array(args.number_rows)?;
@@ -205,10 +219,14 @@ impl ScalarUDFImpl for Component {
                 chart.map(|chart| {
                     let chart = match side {
                         None => chart
-                            .with_scope(id, avenger_chart::proto::ScopeKind::Tool)
+                            .with_panel_scope(id, avenger_chart::proto::ScopeKind::Tool, &panels)
                             .fitting_no_scale(),
                         Some(side) => chart
-                            .with_scope(id, avenger_chart::proto::ScopeKind::Component)
+                            .with_panel_scope(
+                                id,
+                                avenger_chart::proto::ScopeKind::Component,
+                                &panels,
+                            )
                             .as_guide(side),
                     };
                     match focus {

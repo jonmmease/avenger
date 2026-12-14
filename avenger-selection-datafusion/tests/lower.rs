@@ -70,6 +70,7 @@ fn range(column: &str, low: f64, high: f64, exclude_end: bool) -> Condition {
         column: column.into(),
         channel: None,
         ends: numbers(&[low, high]),
+        exclude_start: false,
         exclude_end,
         cells: None,
     }
@@ -81,6 +82,7 @@ fn one_end(column: &str, low: Option<f64>, high: Option<f64>, exclude_end: bool)
         column: column.into(),
         channel: None,
         ends: Arc::new(Float64Array::from(vec![low, high])),
+        exclude_start: false,
         exclude_end,
         cells: None,
     }
@@ -94,6 +96,7 @@ fn gridded(low: f64, high: f64) -> Condition {
         column: "x".into(),
         channel: Some("x".into()),
         ends: numbers(&[low / 20.0, high / 20.0]),
+        exclude_start: false,
         exclude_end: false,
         cells: Some(grid.span(low, high).unwrap()),
     }
@@ -279,6 +282,7 @@ async fn values_cast_to_their_columns() {
         column: "y".into(),
         channel: None,
         ends: Arc::new(Int64Array::from(vec![2, 5])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     };

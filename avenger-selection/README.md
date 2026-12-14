@@ -21,7 +21,7 @@ A `Clause` holds its owner's id, the owner's partition values when the plot is a
 | Condition | A row matches when |
 |---|---|
 | `Set` | Its values in the set's columns equal one of the set's tuples |
-| `Range` | Its value is from the first end through the second, or to before the second with `exclude_end` |
+| `Range` | Its value lies between the bounds. Each bound is inclusive unless `exclude_start` or `exclude_end` excludes it. |
 | `Range` with cells | Its value lies in one of the span's cells, from `first` through `last` |
 | `Polygon` | The point of its two values is inside one of the polygons, by the even-odd rule for each polygon |
 | `Polygon` with cells | The point's cell in each of the two grids is one of the cells that the lasso covers |
@@ -78,6 +78,7 @@ let brush = Clause::new("scatter").condition(Condition::Range {
     column: "x".into(),
     channel: Some("x".into()),
     ends: Arc::new(Float64Array::from(vec![2.0, 3.0])),
+    exclude_start: false,
     exclude_end: false,
     cells: None,
 });

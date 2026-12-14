@@ -76,7 +76,7 @@ impl Cell {
 
 #[derive(Default)]
 struct Reports {
-    changes: Vec<ChartChange>,
+    changes: Vec<(u64, ChartChange)>,
     foci: Vec<(u64, Option<avenger_selection::Focus>)>,
 }
 
@@ -97,6 +97,12 @@ type Results = Vec<(String, Arc<QueryResult>)>;
 
 fn results(outcome: Outcome) -> Result<(Option<String>, Results), String> {
     let (target, sections) = match outcome {
+        Outcome::Published { result, .. } => {
+            return match result {
+                Some(result) => results(*result),
+                None => Ok((None, vec![])),
+            }
+        }
         Outcome::Ran(chart) => return Ok((Some(String::new()), vec![(String::new(), chart)])),
         Outcome::Column(column) => (column.opened, column.sections),
         Outcome::Sections(sections) => (None, sections),
@@ -124,6 +130,7 @@ impl Host {
         json: bool,
     ) -> Result<Self, String> {
         let (session, outcome) = Session::open_replay(target, &clock).await?;
+        let initial = session.clauses();
         let (opened, results) = results(outcome)?;
         let renderer = Renderer::new(options, &session.target().files)?;
         let sheets = session.stylesheet().sheet.iter().chain(&renderer.extra);
@@ -170,6 +177,9 @@ impl Host {
                     };
                     let updates = ChartUpdates::new();
                     updates.capture_events(true);
+                    for (name, clauses) in &initial {
+                        updates.set_clauses(name, clauses.clone());
+                    }
                     updates.set_preferences(options.color_scheme.preferences());
                     for mode in &options.modes {
                         if is_input && !chart.message().modes.iter().any(|m| m.name == *mode) {
@@ -186,7 +196,11 @@ impl Host {
                             .updates(&updates)
                             .size(size)
                             .on_change(move |change| {
-                                changed.lock().unwrap().changes.push(change.clone())
+                                changed
+                                    .lock()
+                                    .unwrap()
+                                    .changes
+                                    .push((index as u64, change.clone()))
                             })
                             .on_focus(move |focus| {
                                 focused
@@ -270,7 +284,11 @@ impl Host {
         // Opening the session already ran the schedules for frame zero.
         let at = (!elapsed.is_zero() && self.session.next_tick().is_some()).then_some(elapsed);
         let mut changed = Vec::new();
-        if let Some(outcome) = self.session.pass(reports.changes, frames, at).await {
+        if let Some(outcome) = self.session.pass_from(reports.changes, frames, at).await {
+            let published = match &outcome {
+                Outcome::Published { change, .. } => Some(change.selections.clone()),
+                _ => None,
+            };
             for (unit, result) in results(outcome)?.1 {
                 for (i, cell) in self
                     .cells
@@ -289,6 +307,18 @@ impl Host {
                         .send(ChartUpdate::new(chart.clone()).layout(Layout::Hold));
                     cell.settle(now, self.timeout).await?;
                     changed.push(i);
+                }
+            }
+            // A restyle can change the scene without replacing the chart.
+            if let Some(selections) = published {
+                for (index, cell) in self.cells.iter_mut().enumerate() {
+                    for (name, clauses) in &selections {
+                        cell.updates.set_clauses(name, clauses.clone());
+                    }
+                    cell.settle(now, self.timeout).await?;
+                    if !changed.contains(&index) {
+                        changed.push(index);
+                    }
                 }
             }
         }

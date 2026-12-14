@@ -679,7 +679,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "own_focus_ring",
         ],
     ),
-    ("Scope", &["id", "kind"]),
+    ("Scope", &["id", "kind", "panel_columns"]),
     (
         "Resolve",
         &[
@@ -778,7 +778,10 @@ const CONTENT: &[(&str, &[&str])] = &[
         &["selection", "channel", "explicit", "summary"],
     ),
     ("DomainPin", &["value", "position"]),
-    ("Selection", &["name", "resolution", "initial"]),
+    (
+        "Selection",
+        &["name", "resolution", "initial", "external_owners"],
+    ),
     ("Clause", &["owner", "conditions", "partition"]),
     (
         "ChartChange",
@@ -805,7 +808,14 @@ const CONTENT: &[(&str, &[&str])] = &[
     ("SetColumn", &["column", "channel", "values"]),
     (
         "ValueRange",
-        &["column", "channel", "low", "high", "exclude_end"],
+        &[
+            "column",
+            "channel",
+            "low",
+            "high",
+            "exclude_end",
+            "exclude_start",
+        ],
     ),
     ("Polygon", &["x_column", "y_column", "vertices"]),
     (

@@ -654,6 +654,45 @@ fn initial_expressions_use_the_same_clock_as_queries() {
 }
 
 #[test]
+fn inspection_reads_the_published_selection_with_strict_bounds() {
+    let dir = project();
+    let target = dir.path().join("score.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(&target, "DECLARE picked SELECTION;
+        SET picked = score > 1 AND score <= 3;
+        FROM UNNEST([1,2,3,4]) AS score
+        |> AGGREGATE mark_symbol(x => score, y => score, opacity => IF(picked, value(1.0), value(0.2))) AS chart").unwrap();
+    fs::write(
+        &script,
+        "show selection picked
+show query FROM UNNEST([1,2,3,4]) AS score |> WHERE picked |> ORDER BY score",
+    )
+    .unwrap();
+    let out = interact()
+        .arg(target)
+        .arg("--script")
+        .arg(script)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let output = String::from_utf8(out.stdout).unwrap();
+    let replies: Vec<_> = json_lines(&output).collect();
+    assert_eq!(
+        replies[0]["selections"]["picked"][0],
+        "score > 1 AND score <= 3"
+    );
+    assert_eq!(
+        replies[1]["rows"],
+        serde_json::json!([{"score":2},{"score":3}])
+    );
+}
+
+#[test]
 fn a_drag_settles_the_selection_before_the_next_request() {
     let dir = project();
     let target = dir.path().join("brush.av.sql");
@@ -1314,4 +1353,176 @@ show query FROM ({source} |> LIMIT 12) |> ORDER BY n"
     }
     assert_eq!(replies[2]["rows"][11]["n"], 12);
     assert_eq!(replies[3]["rows"][0]["n"], 11);
+}
+
+#[test]
+fn the_first_click_reaches_a_selection_operand_after_the_initial_draw() {
+    let dir = project();
+    let target = dir.path().join("clicks.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(&target,"DECLARE picked SELECTION;
+        SET picked = x <= (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));
+        FROM UNNEST([1,2,3]) AS x
+        |> AGGREGATE mark_symbol(x => x, y => x, opacity => IF(picked, value(1.0), value(0.2))) AS chart").unwrap();
+    fs::write(
+        &script,
+        "click 120 80\nshow selection picked\nshow query FROM UNNEST([1,2,3]) AS x |> WHERE picked",
+    )
+    .unwrap();
+    let output = interact()
+        .arg(target)
+        .arg("--script")
+        .arg(script)
+        .args(["--size", "320x200", "--json"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{text}");
+    let replies = json_lines(&text).collect::<Vec<_>>();
+    assert_eq!(
+        replies[0]["selections"]["picked"],
+        serde_json::json!(["x <= 1"])
+    );
+    assert_eq!(replies[1]["rows"], serde_json::json!([{"x":1}]));
+}
+
+#[test]
+fn the_sql_range_brush_moves_resizes_cancels_and_clears() {
+    let dir = project();
+    let script = dir.path().join("steps.txt");
+    // Draw right to left, cancel a move, then shift the band to [180, 305].
+    // Pull each edge past its opposite, then push the band against the left
+    // boundary. The last four pixels of motion still count as a click.
+    let birds = "show query FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird";
+    fs::write(
+        &script,
+        format!(
+            "move 205 90; down
+move 80 90; up
+show selection picked
+move 145 85; down
+move 370 85
+show selection picked
+key Escape
+up
+show selection picked
+{birds}
+move 145 85; down
+move 245 85; up
+{birds}
+move 183 70; down
+move 365 70; up
+{birds}
+move 367 80; down
+move 225 80; up
+{birds}
+move 259 80; down
+move 12 80; up
+{birds}
+move 75 80; down
+move 79 80; up
+show selection picked"
+        ),
+    )
+    .unwrap();
+    let out = interact()
+        .arg("../examples/selection-set/reports/ranges.av.qmd#1")
+        .arg("--script")
+        .arg(script)
+        .args(["--size", "420x190", "--json"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{text}");
+    let replies = json_lines(&text).collect::<Vec<_>>();
+    let clauses = |at: usize| &replies[at]["selections"]["picked"];
+    assert_ne!(clauses(0), clauses(1));
+    assert_eq!(clauses(0), clauses(2));
+    assert_eq!(
+        replies[3]["rows"],
+        serde_json::json!([{"bird":1},{"bird":2}])
+    );
+    assert_eq!(
+        replies[4]["rows"],
+        serde_json::json!([{"bird":2},{"bird":3}])
+    );
+    assert_eq!(replies[5]["rows"], serde_json::json!([{"bird":4}]));
+    assert_eq!(replies[6]["rows"], serde_json::json!([{"bird":3}]));
+    assert_eq!(replies[7]["rows"], serde_json::json!([{"bird":1}]));
+    assert_eq!(clauses(8), &serde_json::json!([]));
+}
+
+#[test]
+fn a_grouped_brush_needs_a_facet_to_route_its_events() {
+    let dir = project();
+    let path = dir.path().join("rows.av.sql");
+    let module = include_str!("../../examples/selection-set/modules/filters.av.sql");
+    fs::create_dir(dir.path().join("modules")).unwrap();
+    fs::write(dir.path().join("modules/filters.av.sql"), module).unwrap();
+    fs::write(
+        &path,
+        "IMPORT MODULE filters.*;
+        DECLARE picked SELECTION;
+        FROM birds |> AGGREGATE mark_symbol(x=>grams, y=>bird,
+            tools=>[range_brush(&picked,grams,id=>'mass')]) AS chart GROUP BY island",
+    )
+    .unwrap();
+    let script = dir.path().join("input.txt");
+    fs::write(&script, "show charts\n").unwrap();
+    let out = interact()
+        .arg(path)
+        .args(["--chart", "1", "--json", "--script"])
+        .arg(script)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!out.status.success(), "{text}");
+    assert!(
+        text.contains("mass") && text.contains("facet") && text.contains("island"),
+        "{text}"
+    );
+}
+
+#[test]
+fn two_brushes_share_a_mark_id_but_clear_independently() {
+    let dir = project();
+    let script = dir.path().join("panels.txt");
+    fs::write(
+        &script,
+        "move 86 80
+down
+move 213 80
+up
+show selection picked
+move 530 80
+down
+move 720 80
+up
+show selection picked
+show query FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird
+dblclick 150 80
+show selection picked
+show query FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird",
+    )
+    .unwrap();
+    let out = interact()
+        .arg("../examples/selection-set/reports/panels.av.qmd#1")
+        .arg("--script")
+        .arg(script)
+        .args(["--size", "780x230", "--json"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{text}");
+    let replies = json_lines(&text).collect::<Vec<_>>();
+    let clauses = |at: usize| replies[at]["selections"]["picked"].as_array().unwrap();
+    assert_eq!(clauses(0).len(), 1);
+    assert_eq!(clauses(1).len(), 2);
+    assert_eq!(replies[2]["rows"], serde_json::json!([{"bird":2}]));
+    assert_eq!(clauses(3).len(), 1);
+    assert_ne!(clauses(0), clauses(3));
+    assert_eq!(
+        replies[4]["rows"],
+        serde_json::json!([{"bird":2},{"bird":3},{"bird":4}])
+    );
 }

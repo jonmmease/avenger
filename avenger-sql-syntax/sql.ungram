@@ -241,9 +241,9 @@ ParamList =
 // analysis checks that a default is a literal of the parameter's type. GoogleSQL's parameters
 // take no `OPTIONS`.
 // A mode belongs to a parameter of a component, as a check of the validation pass.
-/// `[IN | OUT | INOUT] name type [DEFAULT value] [NOT AGGREGATE] [OPTIONS (...)]`
+/// `[IN | OUT | INOUT] name type [DEFAULT value] [COLUMN | NOT AGGREGATE] [OPTIONS (...)]`
 Parameter =
-  mode:('in' | 'out' | 'inout')? Name ParamType ('default' Expr)? ('not' 'aggregate')? Options?
+  mode:('in' | 'out' | 'inout')? Name ParamType ('default' Expr)? ('column' | ('not' 'aggregate'))? Options?
 
 ParamType =
   Type

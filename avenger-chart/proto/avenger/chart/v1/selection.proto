@@ -20,6 +20,9 @@ message Selection {
   // The clauses before any gesture, keyed by owner, which are the clauses of the selection until a
   // gesture writes others. A reader orders them by the tree order of their owners.
   repeated Clause initial = 3;
+  // Writers outside the drawing tree, ordered by id after the local owners.
+  // Their clauses have no partition.
+  repeated string external_owners = 4;
 }
 
 // How the clauses of a selection replace each other and combine.
@@ -112,6 +115,8 @@ message ValueRange {
   // Whether the range excludes its high end, as the range of a bin does. Otherwise it includes
   // both ends. It applies only when `high` is set.
   bool exclude_end = 5;
+  // Exclude the low end. Requires a low end.
+  bool exclude_start = 6;
 }
 
 // Polygons in the coordinates of two columns, as lassos record them. A row matches when the point

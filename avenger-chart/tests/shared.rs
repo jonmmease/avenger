@@ -43,6 +43,7 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
             scopes: match component.is_empty() {
                 true => vec![],
                 false => vec![proto::Scope {
+                    panel_columns: vec![],
                     id: component.to_string(),
                     kind: proto::ScopeKind::Component as i32,
                 }],
@@ -70,6 +71,7 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
     for bad_id in ["", "a.b", "a b"] {
         let bad = proto::CartesianLayer {
             scopes: vec![proto::Scope {
+                panel_columns: vec![],
                 id: bad_id.to_string(),
                 kind: proto::ScopeKind::Tool as i32,
             }],
@@ -83,6 +85,7 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
     }
     let bad_kind = proto::CartesianLayer {
         scopes: vec![proto::Scope {
+            panel_columns: vec![],
             id: "mean".to_string(),
             kind: 99,
         }],
@@ -299,6 +302,49 @@ fn an_initial_clause_names_a_plot_that_selects_its_selection() {
         chart_parts.clone(),
         "selections[0].initial[1]",
         "differ, which is a conflict",
+    );
+    let mut external = chart_parts.clone();
+    external.0.selections[0].initial = vec![clause("z", 1), clause("scatter", 1), clause("a", 1)];
+    let mut other = brush(proto::SelectionResolution::Global);
+    other.external_owners = vec!["z".into(), "a".into(), "z".into()];
+    other.initial = vec![clause("a", 1)];
+    external.0.selections.push(other);
+    let joined = read(external.clone()).unwrap();
+    let selection = &joined.selections()[0];
+    assert_eq!(selection.external_owners, ["a", "z"]);
+    assert_eq!(
+        selection
+            .initial
+            .iter()
+            .map(|c| c.owner.as_str())
+            .collect::<Vec<_>>(),
+        ["scatter", "a", "z"]
+    );
+    let mut partitioned = external.clone();
+    partitioned.0.selections[0].initial[0].partition = vec![value("panel", 0)];
+    let mut sibling = partitioned.0.selections[0].initial[0].clone();
+    sibling.partition = vec![value("panel", 1)];
+    partitioned.0.selections[0].initial.push(sibling);
+    let joined = read(partitioned).unwrap();
+    assert_eq!(
+        joined.selections()[0]
+            .initial
+            .iter()
+            .filter(|c| c.owner == "z")
+            .count(),
+        2
+    );
+    external.0.selections[1].initial[0] = clause("a", 2);
+    invalid(
+        external.clone(),
+        "selections[1].initial[0]",
+        "differ, which is a conflict",
+    );
+    external.0.selections[1].external_owners[0] = "scatter".into();
+    invalid(
+        external,
+        "selections[1].external_owners[0]",
+        "conflicts with a local",
     );
     chart_parts.0.selections[0].initial = vec![clause("missing", 1)];
     invalid(

@@ -65,6 +65,8 @@ pub(super) struct Frame {
     keys_leaf: String,
     keys_schema: Option<SchemaRef>,
     pub subqueries: Vec<Recorded>,
+    /// Calls that bind a COLUMN in this aggregate but draw without reading GROUP ROWS.
+    pub field_only_calls: Vec<TextRange>,
     /// For the body of a SQL aggregate function, whose `GROUP ROWS` is the rows of its call.
     body: Option<Body>,
 }
@@ -204,6 +206,7 @@ impl Pass<'_> {
             keys_leaf,
             keys_schema,
             subqueries: Vec::new(),
+            field_only_calls: Vec::new(),
             body: None,
         });
     }
@@ -380,6 +383,7 @@ impl Pass<'_> {
             keys_leaf: self.qualifiers.fresh("__group_keys").table().to_string(),
             keys_schema: None,
             subqueries: Vec::new(),
+            field_only_calls: Vec::new(),
             body: Some(Body {
                 params: names,
                 columns,

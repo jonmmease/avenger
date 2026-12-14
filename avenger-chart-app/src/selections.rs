@@ -574,6 +574,7 @@ fn write_interval(
                         .with_domain_interval((first, second))
                         .domain()
                         .clone(),
+                    exclude_start: false,
                     exclude_end: false,
                     cells: (grids[dimension].as_ref()).and_then(|grid| {
                         let [low, high] = coords
@@ -588,6 +589,7 @@ fn write_interval(
                     column,
                     channel: label(channel),
                     ends: Arc::new(Float64Array::from(vec![first, second])),
+                    exclude_start: false,
                     exclude_end: false,
                     cells: None,
                 },
@@ -805,6 +807,7 @@ fn span_range(column: &str, spans: &ArrayRef) -> Option<Condition> {
         column: column.to_string(),
         channel: None,
         ends,
+        exclude_start: false,
         exclude_end: true,
         cells: None,
     })

@@ -154,11 +154,11 @@ fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
             "A row of the events holds no value of the type ARRAY<INT64>, the type of `a`",
             "TRUE",
         ),
-        // A selection is no value, and its tools write it.
+        // Schedule the inputs of a selection writer, never the writer itself.
         (
             "DECLARE b SELECTION;\nSET b = 1 OPTIONS (every = 5);\nFROM t".into(),
-            "`b` is a selection, which its tools write, so SET can't assign it",
-            "b",
+            "A selection SET accepts only the id option",
+            "every",
         ),
         // The widget of a variable sets it.
         (
@@ -659,7 +659,7 @@ fn a_statement_with_a_schedule_reads_the_new_events() {
                 Some(reads_new_events(plan))
             }
             StatementPlan::Query(plan) => Some(reads_new_events(plan)),
-            StatementPlan::Definition => None,
+            StatementPlan::Clause(_) | StatementPlan::Definition => None,
         })
         .collect();
     assert_eq!(reads, [false, true, true, false]);

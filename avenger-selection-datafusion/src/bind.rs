@@ -81,14 +81,25 @@ fn bind(
     let Some(state) = state else {
         return Ok(Transformed::no(expr));
     };
-    if is_selected(func) {
-        let call = Call::new((*state).clone(), &fold_options(args, schema)?)?;
+    let selected = crate::lower::selected_function(func);
+    let marker = marker(func);
+    if state.resolution != avenger_selection::Resolution::Intersect
+        && (marker.is_some() || selected.is_some_and(|s| s.moving.is_some()))
+    {
+        return plan_err!("preaggregation requires an intersecting selection");
+    }
+    if let Some(selected) = selected {
+        let mut state = (*state).clone();
+        if let Some(owner) = &selected.moving {
+            state.clauses.retain(|c| &c.owner != owner);
+        }
+        let call = Call::new(state, &fold_options(args, schema)?)?;
         return Ok(Transformed::yes(call.lower(schema)?));
     }
-    match (marker(func), args.as_slice()) {
-        (Some(_), [_, Expr::Literal(owner, _), keys]) => {
+    match (marker, args.as_slice()) {
+        (Some(marker), [_, Expr::Literal(owner, _), keys]) => {
             let clauses = owners_clauses(state, owner.try_as_str().flatten());
-            let function = ScalarUDF::from(InKeys::of_clauses(&clauses, &keys.get_type(schema)?)?);
+            let function = ScalarUDF::from(marker.bind(&clauses, &keys.get_type(schema)?)?);
             Ok(Transformed::yes(function.call(vec![keys.clone()])))
         }
         _ => Ok(Transformed::no(expr)),

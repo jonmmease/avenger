@@ -4,11 +4,14 @@
 //! pre-aggregation's table of cells.
 
 use std::{
+    collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
 };
 
-use avenger_selection::{Clause, PixelGrid, PreparedCondition, PreparedPredicate, SelectionState};
+use avenger_selection::{
+    Clause, Condition, PixelGrid, PreparedCondition, PreparedPredicate, SelectionState,
+};
 use datafusion::{
     arrow::{
         array::{AsArray, BooleanArray},
@@ -42,6 +45,8 @@ pub(crate) fn external(
 /// to a filter, so the function itself never runs.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(crate) struct SelectedFunction {
+    // Internal to a cells plan. Public "without" still skips descendants.
+    pub(crate) moving: Option<String>,
     signature: Signature,
 }
 
@@ -50,7 +55,10 @@ impl SelectedFunction {
         let signature = Signature::user_defined(Volatility::Immutable)
             .with_parameter_names(SELECTED_PARAMETERS.to_vec())
             .expect("a user-defined signature takes parameter names");
-        Self { signature }
+        Self {
+            signature,
+            moving: None,
+        }
     }
 }
 
@@ -90,7 +98,8 @@ impl ScalarUDFImpl for SelectedFunction {
                 "state" => *data_type == DataType::Null,
                 "partition" => matches!(data_type, DataType::Null | DataType::Struct(_)),
                 "exclude_own" => matches!(data_type, DataType::Null | DataType::Boolean),
-                "owner" | "empty" => string_or_null(data_type),
+                "empty" => string_or_null(data_type),
+                "owner" if string_or_null(data_type) => true,
                 _ => match data_type {
                     DataType::List(item) | DataType::LargeList(item) => {
                         string_or_null(item.data_type())
@@ -298,6 +307,14 @@ impl ScalarUDFImpl for PixelCell {
     }
 }
 
+/// An integer key can be a literal value or an index. Retain its meaning
+/// through binding instead of inferring it from the Arrow type.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum KeyKind {
+    Value,
+    Pixel(u64),
+}
+
 /// `in_keys(state, owner, keys)`: whether each row of a table of cells matches every clause of
 /// `owner` in the selection's state, or `TRUE` when the owner has none. `state` is a placeholder,
 /// and `keys` is a struct whose field for each checked column holds the row's key: the cell of a
@@ -307,13 +324,15 @@ impl ScalarUDFImpl for PixelCell {
 /// `in_keys(keys)` of a function that carries the conditions of the owner's clauses, prepared
 /// once for the types of the keys, whose fingerprint names the call and decides its equality.
 pub(crate) struct InKeys {
+    kinds: BTreeMap<String, KeyKind>,
     signature: Signature,
     conditions: Option<(u64, Arc<Vec<PreparedCondition>>)>,
 }
 
 impl InKeys {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(kinds: BTreeMap<String, KeyKind>) -> Self {
         Self {
+            kinds,
             signature: Signature::user_defined(Volatility::Immutable),
             conditions: None,
         }
@@ -321,7 +340,7 @@ impl InKeys {
 
     /// The function of the clauses `clauses` of one owner, which takes only the keys, of the
     /// struct type `keys`: the conditions of the clauses, prepared for the types of their keys.
-    pub(crate) fn of_clauses(clauses: &[Clause], keys: &DataType) -> Result<Self> {
+    pub(crate) fn bind(&self, clauses: &[Clause], keys: &DataType) -> Result<Self> {
         let DataType::Struct(fields) = keys else {
             return plan_err!("the keys of `in_keys` are a struct, not {keys}");
         };
@@ -329,8 +348,41 @@ impl InKeys {
             Some((_, field)) => Ok(field.data_type().clone()),
             None => plan_err!("`in_keys` has no key of the column {column}"),
         };
+        if clauses.iter().any(|c| !c.partition.is_empty()) {
+            return plan_err!("a moving clause cannot be partitioned");
+        }
         let mut conditions = Vec::new();
         for condition in clauses.iter().flat_map(|clause| &clause.conditions) {
+            let pixel = |name: &str, grid: &PixelGrid| {
+                self.kinds.get(name) == Some(&KeyKind::Pixel(grid.fingerprint()))
+            };
+            let value = |name: &str| self.kinds.get(name) == Some(&KeyKind::Value);
+            let compatible = match condition {
+                Condition::Set { columns, .. } => columns.iter().all(|name| value(name)),
+                Condition::Range {
+                    column,
+                    ends,
+                    cells: None,
+                    ..
+                } => ends.len() == 2 && value(column),
+                Condition::Range {
+                    column,
+                    exclude_start: false,
+                    exclude_end: false,
+                    cells: Some(span),
+                    ..
+                } => pixel(column, &span.grid),
+                Condition::Polygon {
+                    x_column,
+                    y_column,
+                    cells: Some(cells),
+                    ..
+                } => pixel(x_column, &cells.grids[0]) && pixel(y_column, &cells.grids[1]),
+                _ => false,
+            };
+            if !compatible {
+                return plan_err!("selection condition does not match the preaggregation keys");
+            }
             let types = (condition.columns().into_iter())
                 .map(key_type)
                 .collect::<Result<Vec<_>>>()?;
@@ -338,7 +390,7 @@ impl InKeys {
         }
         Ok(Self {
             conditions: Some((fingerprint(clauses), Arc::new(conditions))),
-            ..Self::new()
+            ..Self::new(self.kinds.clone())
         })
     }
 
@@ -357,6 +409,7 @@ impl InKeys {
 impl std::fmt::Debug for InKeys {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         (formatter.debug_struct("InKeys"))
+            .field("kinds", &self.kinds)
             .field("fingerprint", &self.fingerprint())
             .finish()
     }
@@ -364,7 +417,7 @@ impl std::fmt::Debug for InKeys {
 
 impl PartialEq for InKeys {
     fn eq(&self, other: &Self) -> bool {
-        self.fingerprint() == other.fingerprint()
+        self.kinds == other.kinds && self.fingerprint() == other.fingerprint()
     }
 }
 
@@ -372,6 +425,7 @@ impl Eq for InKeys {}
 
 impl std::hash::Hash for InKeys {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.kinds.hash(state);
         self.fingerprint().hash(state);
     }
 }
@@ -423,7 +477,11 @@ impl ScalarUDFImpl for InKeys {
                     None => exec_err!("`in_keys` has no key of the column {column}"),
                 })
                 .collect::<Result<Vec<_>>>()?;
-            mask = and(&mask, &prepared.matches_keys(&columns).map_err(external)?)?;
+            let matches = match prepared.condition() {
+                Condition::Range { cells: None, .. } => prepared.matches(&columns),
+                _ => prepared.matches_keys(&columns),
+            };
+            mask = and(&mask, &matches.map_err(external)?)?;
         }
         Ok(ColumnarValue::Array(Arc::new(mask)))
     }

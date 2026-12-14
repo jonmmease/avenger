@@ -427,6 +427,7 @@ fn an_initial_clause_names_a_widget_by_its_id() {
         name: "brush".to_string(),
         resolution: proto::SelectionResolution::Global as i32,
         initial: vec![clause("magnitude")],
+        ..Default::default()
     });
     invalid(
         other,

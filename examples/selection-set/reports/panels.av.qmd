@@ -1,0 +1,32 @@
+---
+title: Brush the same measurement on two islands
+---
+
+Drag across the mass axis on Biscoe, then on Dream. Each island shows the birds that pass the other island's filter. The detail chart shows birds that pass both.
+
+Drag a band to move it or either edge to resize it. Press Escape during a drag to undo it. Click a plot to clear just its filter.
+
+```{avenger-sql}
+IMPORT MODULE filters.*;
+DECLARE picked SELECTION OPTIONS (resolution = 'intersect');
+
+FROM birds
+|> WHERE selected(picked, exclude_partition => 'mass')
+|> AGGREGATE mark_symbol(
+     x => x(grams, scale => scale(domain => [3000.0, 5500.0])),
+     y => bird,
+     height => 140, size => 90,
+     -- A panel only sees its own pointer events, so keep both sets of handles visible.
+     tools => [range_brush(&picked, grams, persistent_handles => TRUE, id => 'mass')]
+   ) AS chart GROUP BY island
+|> AGGREGATE facet_wrap(chart, island) AS chart
+```
+
+```{avenger-sql}
+FROM birds |> WHERE picked
+|> AGGREGATE mark_text(
+     x => x(grams, scale => scale(domain => [3000.0, 5500.0])),
+     y => bird,
+     text => CAST(bird AS STRING), height => 140
+   ) AS chart
+```

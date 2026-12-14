@@ -1,14 +1,15 @@
 //! The test of a selection's state selects the rows that its rules select one row at a time, for
 //! every option, and a faceted owner's rows skip only the clause of their own panel.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use arrow::{
     array::{Array, ArrayRef, DictionaryArray, Float64Array, RecordBatch, StringArray},
     datatypes::{DataType, Int32Type},
 };
-use avenger_scales::scalar::Scalar;
-use avenger_selection::{Clause, Condition, Resolution, SelectedOptions, SelectionState};
+use avenger_selection::{
+    Clause, Condition, Partition, Resolution, SelectedOptions, SelectionState,
+};
 
 const ROWS: usize = 24;
 
@@ -47,6 +48,7 @@ fn range(column: &str, low: f64, high: f64) -> Condition {
         column: column.into(),
         channel: None,
         ends: numbers(&[low, high]),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     }
@@ -65,7 +67,7 @@ fn expected(state: &SelectionState, options: &SelectedOptions) -> Vec<bool> {
                 return !options.empty_selects_none;
             }
             let panel =
-                BTreeMap::from([("island".to_string(), Scalar::new(islands.slice(row, 1)))]);
+                Partition::try_from_arrays([("island".into(), islands.slice(row, 1))]).unwrap();
             let skipped = |clause: &Clause| {
                 options.without.contains(&clause.owner)
                     || (options.exclude_own.contains(&clause.owner)
@@ -288,4 +290,40 @@ fn tests_fingerprint_their_content() {
     };
     assert_eq!(grid(5.0).fingerprint(), grid(5.0).fingerprint());
     assert_ne!(grid(5.0).fingerprint(), grid(10.0).fingerprint());
+}
+
+#[test]
+fn writes_replace_a_typed_key_and_clears_never_displace_another_winner() {
+    let key = |panel: &str| Clause::new("set").partition("p", panel.to_owned());
+    let empty = Condition::set(vec!["x".into()], vec![None], vec![numbers(&[])]).unwrap();
+    for resolution in [Resolution::Intersect, Resolution::Union, Resolution::Global] {
+        let mut state = SelectionState::new(resolution, vec![]);
+        state.write(key("a").condition(range("x", 0., 1.)));
+        state.write(key("b").condition(range("x", 1., 2.)));
+        state.write(key("b").condition(empty.clone()));
+        assert_eq!(
+            state.clauses.len(),
+            if resolution == Resolution::Global {
+                1
+            } else {
+                2
+            }
+        );
+        state.write(key("a"));
+        assert_eq!(state.clauses.len(), 1);
+        assert!(
+            matches!(&state.clauses[0].conditions[..], [Condition::Set { values, .. }] if values[0].is_empty())
+        );
+        state.write(key("b"));
+        assert!(state.clauses.is_empty());
+    }
+}
+
+#[test]
+fn a_partition_requires_distinct_named_scalar_columns() {
+    let key = ("x".to_string(), numbers(&[1.]));
+    assert!(Partition::try_from_arrays([key.clone(), key]).is_err());
+    assert!(Partition::try_from_arrays([(String::new(), numbers(&[1.]))]).is_err());
+    assert!(Partition::try_from_arrays([("x".into(), numbers(&[]))]).is_err());
+    assert!(Partition::try_from_arrays([("x".into(), numbers(&[1., 2.]))]).is_err());
 }

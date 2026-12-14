@@ -1356,10 +1356,14 @@ fn selected() -> Function {
     )
     .param(
         "exclude",
-        "The id of a mark, or an array of them, whose clauses the test skips.",
+        "A writer id or array of ids. Skip all clauses from these writers across all partitions.",
+    )
+    .param(
+        "exclude_partition",
+        "A writer id or array of ids. Skip only clauses whose partition matches the current row's grouping columns.",
     )
     .form(
-        "(selection: ANY[, empty => ONEOF('all', 'none')][, exclude => ANY]) -> BOOL",
+        "(selection: ANY[, empty => ONEOF('all', 'none')][, exclude => ANY][, exclude_partition => ANY]) -> BOOL",
         planned_by_the_pass,
     )
 }

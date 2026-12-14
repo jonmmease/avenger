@@ -118,8 +118,12 @@ impl ChartGraph {
     /// fails for a change that holds another count. The graph checks each value against the type
     /// of its variable when it runs: a value of another type is no value of the run, which then
     /// takes the first value of the variable.
-    pub fn change(&self, bytes: Vec<u8>) -> Result<bool, JsError> {
-        (self.session.borrow_mut().change(bytes)).map_err(|error| JsError::new(&error))
+    pub fn change(&self, bytes: Vec<u8>, view: Option<u32>) -> Result<bool, JsError> {
+        (self
+            .session
+            .borrow_mut()
+            .change_from(view.unwrap_or_default(), bytes))
+        .map_err(|error| JsError::new(&error))
     }
 
     /// Takes the focus of the view `view`, a number that the page gives each of its views: the
@@ -132,15 +136,41 @@ impl ChartGraph {
         (self.session.borrow_mut().focused(view, bytes)).map_err(|error| JsError::new(&error))
     }
 
+    /// Names of selections whose authoritative lists come with a run.
+    #[wasm_bindgen(getter)]
+    pub fn writes(&self) -> Vec<String> {
+        self.session.borrow().writes().into_iter().collect()
+    }
+
+    pub fn warm(&self) -> Promise {
+        let inputs = self.session.borrow().inputs();
+        future_to_promise(async move {
+            inputs.warm().await.map_err(|error| JsError::new(&error))?;
+            Ok(JsValue::UNDEFINED)
+        })
+    }
+
     /// Runs the graph with the clauses and the values that it took, and with the latest focus of
     /// its views, and resolves to the chart of each of its outputs, in order: the bytes of the
     /// first chart of the output's first row, or `null` for an output without a chart.
+    /// The array carries an optional `state` message. A stale run resolves to null.
     pub fn run(&self) -> Promise {
+        let session = self.session.clone();
         let inputs = self.session.borrow().inputs();
         future_to_promise(async move {
             let outputs = inputs.run().await.map_err(|error| JsError::new(&error))?;
+            if !session.borrow_mut().accept(&outputs) {
+                return Ok(JsValue::NULL);
+            }
             let charts = Array::new();
-            for chart in outputs {
+            if let Some(state) = outputs.state {
+                js_sys::Reflect::set(
+                    &charts,
+                    &"state".into(),
+                    &Uint8Array::from(state.as_slice()),
+                )?;
+            }
+            for chart in outputs.charts {
                 match chart {
                     Some(bytes) => charts.push(&Uint8Array::from(bytes.as_slice())),
                     None => charts.push(&JsValue::NULL),

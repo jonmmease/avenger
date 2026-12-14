@@ -378,6 +378,7 @@ pub(crate) struct FrontRun {
     events_schema: SchemaRef,
     /// The stages over a frame, backed by a parameterized reusable template.
     stages: Planned,
+    key: Option<EventKey>,
     /// The bounds of the stages with the values of the parameters. The run reads no batch of
     /// the log that one of them excludes.
     edges: Vec<Edge>,
@@ -967,6 +968,75 @@ impl Streaming {
     }
 }
 
+/// Extract only a direct equality over the event scan. Moving a predicate
+/// through a projection or an OR could change which rows (or errors) survive.
+struct EventKey {
+    column: usize,
+    value: Vec<u8>,
+    templates: Arc<crate::log::KeyedTemplates>,
+}
+
+impl EventKey {
+    fn stages(
+        front: &FrontSplit,
+        log: &EventLog,
+        sessions: &Sessions,
+        params: &Option<ParamValues>,
+    ) -> Result<(Planned, Option<Self>)> {
+        use datafusion::arrow::datatypes::DataType;
+        let mut key = None;
+        let stages = front.stages.clone().transform_up(|node| {
+            if let LogicalPlan::Filter(filter) = &node
+                && matches!(filter.input.as_ref(),LogicalPlan::TableScan(scan) if scan == &front.scan)
+                && let Expr::BinaryExpr(eq) = &filter.predicate
+                && eq.op == Operator::Eq
+                && let Expr::Column(name) = eq.left.as_ref()
+                && let Expr::Literal(ScalarValue::Binary(Some(value)), _) = eq.right.as_ref()
+                && let Ok(column) = log.schema().index_of(&name.name)
+                && log.schema().field(column).data_type() == &DataType::Binary
+            {
+                key = Some(Self { column, value:value.clone(), templates:log.keyed_templates(sessions.ctx.session_id()) });
+                return Ok(Transformed::yes(filter.input.as_ref().clone()));
+            }
+            Ok(Transformed::no(node))
+        })?.data;
+        let mut shared;
+        let scope = match &key {
+            Some(key) => {
+                shared = sessions.clone();
+                shared.templates = key.templates.cache.clone();
+                &shared
+            }
+            None => sessions,
+        };
+        Ok((
+            Planned::from_template(scope, &stages, Some(&front.scan), params)?,
+            key,
+        ))
+    }
+
+    fn select(&self, events: RecordBatch) -> Result<Option<RecordBatch>> {
+        use datafusion::arrow::{
+            array::{BinaryArray, BooleanArray},
+            compute::filter_record_batch,
+        };
+        let values = events
+            .column(self.column)
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .expect("binary event key");
+        let matches = |value: Option<&[u8]>| value == Some(self.value.as_slice());
+        if !values.iter().any(matches) {
+            return Ok(None);
+        }
+        if events.num_rows() == 1 {
+            return Ok(Some(events));
+        }
+        let mask = BooleanArray::from_iter(values.iter().map(matches));
+        Ok(Some(filter_record_batch(&events, &mask)?))
+    }
+}
+
 impl FrontRun {
     /// The run of `front` over `log` with the values `params` of its parameters, which holds no
     /// event.
@@ -977,7 +1047,7 @@ impl FrontRun {
         params: &Option<ParamValues>,
     ) -> Result<FrontRun> {
         let events_schema = Arc::new(front.scan.projected_schema.as_arrow().clone());
-        let stages = Planned::from_template(sessions, &front.stages, Some(&front.scan), params)?;
+        let (stages, key) = EventKey::stages(front, log, sessions, params)?;
         let state = sessions.ctx.state();
         let simplify = SimplifyContext::builder()
             .with_config_options(state.config_options().clone())
@@ -988,6 +1058,7 @@ impl FrontRun {
             edges.extend(Edge::new(&bound, params, log, &simplify)?);
         }
         Ok(FrontRun {
+            key,
             edges,
             state: FrontState::new(
                 sessions,
@@ -1020,7 +1091,12 @@ impl FrontRun {
         let count = batches.len();
         for (index, (events, extents)) in batches.into_iter().enumerate() {
             passed += events.num_rows();
-            if !self.edges.iter().any(|edge| edge.excludes(&extents)) {
+            if !self.edges.iter().any(|edge| edge.excludes(&extents))
+                && let Some(events) = match &self.key {
+                    Some(key) => key.select(events)?,
+                    None => Some(events),
+                }
+            {
                 rows += events.num_rows();
                 chunk.push(RecordBatch::try_new(
                     self.events_schema.clone(),
@@ -1031,11 +1107,17 @@ impl FrontRun {
                 if !chunk.is_empty() {
                     let events = concat_batches(&self.events_schema, &chunk)?;
                     chunk.clear();
-                    for kept in self
-                        .stages
-                        .execute_with_input(&self.sessions, rows, events)
-                        .await?
-                    {
+                    // Small and large executions use the same input slot.
+                    let batches = {
+                        let _lease = match &self.key {
+                            Some(key) => Some(key.templates.lease.lock().await),
+                            None => None,
+                        };
+                        self.stages
+                            .execute_with_input(&self.sessions, rows, events)
+                            .await?
+                    };
+                    for kept in batches {
                         if kept.num_rows() > 0 && self.state.apply(&kept).await? {
                             self.version += 1;
                             self.output = None;

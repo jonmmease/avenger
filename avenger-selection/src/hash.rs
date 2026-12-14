@@ -18,6 +18,13 @@ pub(crate) fn hasher() -> impl Hasher {
     STATE.build_hasher()
 }
 
+/// Compare ordered selection snapshots by their clause fingerprints.
+pub fn same_clauses(a: &[Clause], b: &[Clause]) -> bool {
+    a.iter()
+        .map(Clause::fingerprint)
+        .eq(b.iter().map(Clause::fingerprint))
+}
+
 impl Clause {
     /// A fingerprint of the clause's owner, partition values, and conditions.
     pub fn fingerprint(&self) -> u64 {
@@ -55,10 +62,11 @@ pub(crate) fn hash_condition<H: Hasher>(condition: &Condition, hasher: &mut H) {
             column,
             channel,
             ends,
+            exclude_start,
             exclude_end,
             cells,
         } => {
-            (column, channel, exclude_end, cells.is_some()).hash(hasher);
+            (column, channel, exclude_start, exclude_end, cells.is_some()).hash(hasher);
             hash_array(ends.as_ref(), hasher);
             if let Some(span) = cells {
                 hash_span(span, hasher);
@@ -90,8 +98,8 @@ pub(crate) fn hash_condition<H: Hasher>(condition: &Condition, hasher: &mut H) {
 }
 
 fn hash_clause<H: Hasher>(clause: &Clause, hasher: &mut H) {
-    (&clause.owner, clause.partition.len()).hash(hasher);
-    for (column, value) in &clause.partition {
+    (&clause.owner, clause.partition.0.len()).hash(hasher);
+    for (column, value) in &clause.partition.0 {
         column.hash(hasher);
         hash_array(value.array().as_ref(), hasher);
     }

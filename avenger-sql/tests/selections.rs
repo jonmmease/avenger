@@ -129,8 +129,8 @@ fn a_misuse_of_a_selection_is_an_error_at_its_place() {
         ),
         (
             "DECLARE b SELECTION;\nSET b = 1;\nFROM penguins",
-            "`b` is a selection, which its tools write, so SET can't assign it",
-            "b",
+            "SET of a selection requires a supported predicate",
+            "1",
         ),
         (
             "DECLARE b SELECTION;\nDECLARE n BOOL DEFAULT b;\nFROM penguins",
@@ -257,6 +257,7 @@ async fn exclude_skips_the_clauses_of_the_tools_of_an_instance_by_its_id() {
                 column: "body_mass_g".into(),
                 channel: None,
                 ends,
+                exclude_start: false,
                 exclude_end: false,
                 cells: None,
             })],
@@ -1223,4 +1224,57 @@ FROM penguins
         );
         assert_eq!(errors.len(), 1, "{mark}: {errors:?}");
     }
+}
+
+#[tokio::test]
+async fn a_panel_filter_reads_sibling_clauses_even_before_its_writer() {
+    let script = |filter: &str| {
+        format!(
+            "DECLARE picked SELECTION;
+         FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n;
+         FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, id => 'mass',
+           tools => [select(&picked, type => interval(channels => ['x']))]) AS chart GROUP BY island
+         |> AGGREGATE facet_wrap(chart, island) AS chart;
+         FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
+        )
+    };
+    let only = |island: &str, mass: f64| {
+        Clause::new("mass")
+            .partition("island", island)
+            .condition(Condition::values(
+                "body_mass_g",
+                None,
+                Arc::new(datafusion::arrow::array::Float64Array::from(vec![mass])),
+            ))
+    };
+    let states = [(
+        "picked",
+        SelectionState::new(
+            Resolution::Intersect,
+            vec![only("Biscoe", -1.), only("Dream", -2.)],
+        ),
+    )];
+    let by_partition = script("selected(picked, exclude_partition => ['mass'])");
+    assert_eq!(value(&by_partition, &states).await, "0");
+    assert_eq!(
+        value(&script("selected(picked, exclude => 'mass')"), &states).await,
+        "344"
+    );
+    let one = [(
+        "picked",
+        SelectionState::new(Resolution::Intersect, vec![only("Dream", -1.)]),
+    )];
+    assert_eq!(value(&by_partition, &one).await, "124");
+    let missing = by_partition.replacen(
+        "FROM penguins |> WHERE",
+        "FROM penguins |> SELECT body_mass_g |> WHERE",
+        1,
+    );
+    let errors = imported::errors(&missing);
+    assert!(
+        errors
+            .iter()
+            .any(|(message, _)| message.contains("panel column") && message.contains("island")),
+        "{errors:?}"
+    );
 }

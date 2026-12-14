@@ -118,6 +118,9 @@ pub struct EvaluatedLayer {
     pub component: String,
     /// Whether that instance takes the keyboard focus.
     pub focusable: bool,
+    /// A repeated call owns a separate instance in each panel. A component
+    /// whose own view draws a facet keeps a single focus stop.
+    pub repeated: bool,
     /// The ring that surrounds the layer's plot while that instance has visible focus, from the
     /// outline of its `component`: `None` for a layer of no focusable instance, of a view that
     /// draws its own ring, or with an outline of no width.
@@ -244,13 +247,6 @@ impl PreparedChart {
         if matches!(chart.root().node, Some(Node::Empty(_))) {
             return Err(EvalError::Unsupported("an empty chart".into()));
         }
-        for plot in &chart.resolve().tree.plots {
-            if let (Some(Coord::Geo(_)), false) = (plot.plot.coord.as_ref(), geo::SUPPORTED) {
-                return Err(EvalError::Unsupported(
-                    "a geo plot without the `geo` feature".into(),
-                ));
-            }
-        }
         crate::convert::format::check(&chart, engine)?;
         let states = selection::states(&chart)?;
         let variables = (chart.variables().iter())
@@ -261,6 +257,33 @@ impl PreparedChart {
             .collect();
         let (tree, nodes, drawn, kinds, warnings, identities, projection_identities, plot_groups) = {
             let resolved = chart.resolve();
+            for plot in &resolved.tree.plots {
+                if let (Some(Coord::Geo(_)), false) = (plot.plot.coord.as_ref(), geo::SUPPORTED) {
+                    return Err(EvalError::Unsupported(
+                        "a geo plot without the `geo` feature".into(),
+                    ));
+                }
+                // Only the finished chart has its enclosing facets. Events carry
+                // the plot's whole partition, which must match the instance key.
+                for layer in &resolved.tree.layers[plot.layers.clone()] {
+                    let Some(scope) = layer.layer.scopes().first() else {
+                        continue;
+                    };
+                    let keys = &scope.panel_columns;
+                    if !keys.is_empty()
+                        && (keys.len() != plot.partition.len()
+                            || keys.iter().any(|key| !plot.partition.contains_key(key)))
+                    {
+                        return Err(avenger_chart::ChartError::Invalid {
+                            path: plot.path.clone(),
+                            reason: format!(
+                                "Repeated instance `{}` needs a facet for each GROUP BY column ({}). Use facet_wrap, facet_row or facet_column with the original column names",
+                                scope.id, keys.join(", ")
+                            ),
+                        }.into());
+                    }
+                }
+            }
             let kinds = (resolved.scales.iter())
                 .map(|group| fit_kind(&group.spec, registry))
                 .collect::<Result<Vec<_>>>()?;
@@ -807,6 +830,11 @@ impl ChartEvaluator {
                         .unwrap_or_default()
                         .to_string(),
                     focusable: layer.layer.focusable(),
+                    repeated: layer
+                        .layer
+                        .scopes()
+                        .first()
+                        .is_some_and(|s| !s.panel_columns.is_empty()),
                     focus_ring: (self.nodes.components[index])
                         .filter(|_| layer.layer.focusable() && !layer.layer.own_focus_ring())
                         .map(|node| focus_ring(&styles[node], &own_widget_style(styles)))

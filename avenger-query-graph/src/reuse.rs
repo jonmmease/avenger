@@ -375,6 +375,7 @@ async fn build(
             })
         })?
         .data;
+    count_work!(physical);
     let physical = state
         .query_planner()
         .create_physical_plan(&plan, state)

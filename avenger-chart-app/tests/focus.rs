@@ -164,10 +164,33 @@ async fn the_panels_of_one_instance_are_one_stop() {
             .id("origins"),
     )
     .build()
-    .unwrap()
-    .with_scope("panels", avenger_chart::proto::ScopeKind::Component)
-    .focusable();
-    let mut app = capturing(chart).await;
+    .unwrap();
+    let kind = avenger_chart::proto::ScopeKind::Component;
+    let mut repeated = capturing(
+        chart
+            .clone()
+            .with_panel_scope("panels", kind, &["origin".into()])
+            .focusable(),
+    )
+    .await;
+    send(&mut repeated, [tab(), tab(), tab()]).await;
+    let keys = repeated
+        .state_mut()
+        .take_events()
+        .into_iter()
+        .filter(|e| e.ty == types::KEY_PRESS)
+        .filter_map(|e| e.panel)
+        .collect::<Vec<_>>();
+    let expected = repeated
+        .state()
+        .plots()
+        .iter()
+        .take(2)
+        .map(|p| p.identity.panel_key())
+        .collect::<Vec<_>>();
+    assert_eq!(keys, expected);
+    assert_ne!(keys[0], keys[1]);
+    let mut app = capturing(chart.with_scope("panels", kind).focusable()).await;
     assert!(app.state().plots().len() > 1);
     assert_eq!(
         moves(&mut app, [tab(), tab()]).await,

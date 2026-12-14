@@ -2,29 +2,11 @@
 //! text and JSON output and its exit statuses, a stylesheet's errors, `--run`, the project requirement,
 //! and `fmt`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-/// A copy of the fixture project in a temporary directory, by its canonical root.
-fn project() -> (tempfile::TempDir, PathBuf) {
-    fn walk(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let path = entry.unwrap().path();
-            let target = to.join(path.file_name().unwrap());
-            match path.is_dir() {
-                true => walk(&path, &target),
-                false => drop(std::fs::copy(&path, &target).unwrap()),
-            }
-        }
-    }
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-sql-project/tests/projects/vega");
-    let directory = tempfile::tempdir().unwrap();
-    walk(&fixture, directory.path());
-    let root = directory.path().canonicalize().unwrap();
-    (directory, root)
-}
+mod common;
+use common::project;
 
 /// The exit status, standard output, and standard error of `avenger` with `args` in `directory`.
 fn avenger(directory: &Path, args: &[&str]) -> (i32, String, String) {
@@ -711,4 +693,19 @@ fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
         ),
         "{stdout}"
     );
+}
+
+#[test]
+fn selection_set_check_explains_unsupported_predicates() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("avenger.toml"), "").unwrap();
+    std::fs::write(
+        directory.path().join("set.av.sql"),
+        "DECLARE b SELECTION;\nSET b = x = 1 OR x = 2;\n",
+    )
+    .unwrap();
+    let (status, stdout, _) = avenger(directory.path(), &["check"]);
+    assert_eq!(status, 1, "{stdout}");
+    assert!(stdout.contains("set.av.sql:2:9: error:"), "{stdout}");
+    assert!(stdout.contains("= help: Use IN"), "{stdout}");
 }

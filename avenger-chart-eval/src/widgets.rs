@@ -419,6 +419,7 @@ impl WidgetSpec {
                 column: column.to_string(),
                 channel: None,
                 ends,
+                exclude_start: false,
                 exclude_end,
                 cells: None,
             })

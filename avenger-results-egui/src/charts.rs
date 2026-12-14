@@ -187,6 +187,19 @@ impl StaticChart {
         })
     }
 
+    pub(crate) fn apply(&mut self, change: avenger_chart_app::ChartChange) {
+        let mut states = self.evaluator.selections().clone();
+        for (name, clauses) in change.selections {
+            if let Some(state) = states.get_mut(&name) {
+                state.clauses = clauses;
+            }
+        }
+        self.evaluator.set_selections(states);
+        for (name, value) in change.variables {
+            self.evaluator.set_variable(&name, value);
+        }
+    }
+
     /// Loads the tiles of the chart's maps through `images`.
     pub fn with_images(mut self, images: Arc<dyn ImageResolver>) -> Self {
         self.evaluator.set_image_resolver(images);

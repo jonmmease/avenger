@@ -37,7 +37,6 @@ use crate::{
     graph::{GraphInner, Nodes, QueryGraph, QueryNode},
     key::{address, resolution_code, KeyParts, NodeKey, SelectionKey},
     prepared::{self, Prepared},
-    reads::reads_owner,
     reuse, sources,
     store::{lock, Abort, Computed, Flight, FlightResult, ResultStore},
 };
@@ -206,7 +205,7 @@ pub(crate) fn selection_key(
 ) -> Result<SelectionKey> {
     let state = selection_state(inputs, parameter)?;
     let clauses: Vec<u64> = (state.clauses.iter())
-        .filter(|clause| reads_owner(owners, &clause.owner))
+        .filter(|clause| owners.reads(&clause.owner))
         .map(|clause| clause.fingerprint())
         .collect();
     // A test that keeps no clause selects every row, whatever the resolution.
@@ -525,6 +524,7 @@ async fn compute(
             reuse_mode = Some(false);
         }
     }
+    count_work!(execute);
     let (physical, batches) = match (job.plan, reuse_mode) {
         (Plan::Prepared(prepared), Some(small)) => {
             reuse::reused(prepared, &results, state, small).await?
@@ -567,6 +567,7 @@ pub(crate) async fn fresh(
     state: &SessionState,
 ) -> Result<(Arc<dyn ExecutionPlan>, Vec<RecordBatch>)> {
     let plan = with_results(plan, results)?;
+    count_work!(physical);
     let physical = (state.query_planner())
         .create_physical_plan(&plan, state)
         .await?;
@@ -679,7 +680,7 @@ pub(crate) struct Resolved {
 }
 
 pub(crate) async fn run(graph: &QueryGraph, inputs: &Inputs) -> Result<Run> {
-    let resolved = resolve(graph, inputs, &[]).await?;
+    let resolved = resolve(graph, inputs, &[], 0..0).await?;
     let nodes = &resolved.nodes;
     let batches = (nodes.tops.iter())
         .map(|top| {
@@ -707,6 +708,7 @@ pub(crate) async fn resolve(
     graph: &QueryGraph,
     inputs: &Inputs,
     extra: &[(usize, BTreeSet<usize>)],
+    deferred: std::ops::Range<usize>,
 ) -> Result<Resolved> {
     let inner = &graph.inner;
     let read: BTreeSet<usize> = (inner.direct.nodes.iter())
@@ -739,7 +741,10 @@ pub(crate) async fn resolve(
     let count = nodes.nodes.len();
     let mut requests: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
     let mut needed = vec![false; count];
-    for top in &nodes.tops {
+    for (position, top) in nodes.tops.iter().enumerate() {
+        if deferred.contains(&position) {
+            continue;
+        }
         needed[*top] = true;
         requests[*top] = (0..nodes.nodes[*top].plan.schema().fields().len()).collect();
     }

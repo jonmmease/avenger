@@ -32,7 +32,11 @@ pub(crate) fn fold_options(args: &[Expr], schema: &DFSchema) -> Result<Vec<Expr>
 
 /// Whether `func` is `selected`.
 pub(crate) fn is_selected(func: &ScalarUDF) -> bool {
-    (func.inner().as_ref() as &dyn Any).is::<SelectedFunction>()
+    selected_function(func).is_some()
+}
+
+pub(crate) fn selected_function(func: &ScalarUDF) -> Option<&SelectedFunction> {
+    (func.inner().as_ref() as &dyn Any).downcast_ref::<SelectedFunction>()
 }
 
 /// The arguments of a `selected` call whose state is bound.
@@ -108,9 +112,7 @@ impl Options {
                 )
             }
         };
-        let owner = (literal(args.get(2), "owner")?)
-            .map(|owner| string(owner, "owner"))
-            .transpose()?;
+        let owner = literal(args.get(2), "owner")?;
         let partition = match args.get(3) {
             Some(Expr::Literal(value, _)) if value.is_null() => None,
             other => other.cloned(),
@@ -144,7 +146,16 @@ impl Options {
         };
         let exclude_own = match (exclude_own, owner) {
             (false, _) => Vec::new(),
-            (true, Some(owner)) => vec![owner],
+            (true, Some(ScalarValue::List(list))) => {
+                let owners = cast(&list.value(0), &DataType::Utf8)?;
+                owners
+                    .as_string::<i32>()
+                    .iter()
+                    .flatten()
+                    .map(str::to_string)
+                    .collect()
+            }
+            (true, Some(owner)) => vec![string(owner, "owner")?],
             (true, None) => {
                 return plan_err!("`selected` with `exclude_own` needs the `owner` of the rows")
             }

@@ -339,8 +339,43 @@ fn only_a_set_has_a_complement() {
         column: "a".into(),
         channel: None,
         ends: Arc::new(arrow::array::Float64Array::from(vec![0.0, 1.0])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     };
     assert!(range.complement().is_err());
+}
+
+#[test]
+fn a_writer_has_one_canonical_set_for_dictionary_and_plain_values() {
+    use avenger_selection::{ClauseRecipe, ClauseTerm, ClauseTest};
+
+    let recipe = ClauseRecipe {
+        partition: Default::default(),
+        selection: "picked".into(),
+        owner: "writer".into(),
+        terms: vec![ClauseTerm {
+            field: "kind".into(),
+            data_type: DataType::Utf8,
+            test: ClauseTest::Members,
+            slots: 0..1,
+        }],
+    };
+    let dictionary = DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::Utf8));
+    let inputs = column(&dictionary, &[Some(2), None, Some(1), Some(2)]);
+    let clause = recipe.evaluate(&[inputs]).unwrap();
+    let plain = column(&DataType::Utf8, &[Some(1), Some(2)]);
+    let Condition::Set {
+        columns, values, ..
+    } = &clause.conditions[0]
+    else {
+        panic!("expected a set")
+    };
+    assert_eq!(clause.owner, "writer");
+    assert_eq!(columns, &["kind"]);
+    assert_eq!(values, std::slice::from_ref(&plain));
+    assert_eq!(
+        clause.fingerprint(),
+        recipe.evaluate(&[plain]).unwrap().fingerprint()
+    );
 }

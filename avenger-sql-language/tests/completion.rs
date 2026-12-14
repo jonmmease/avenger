@@ -1130,7 +1130,7 @@ fn a_component_completes_where_its_call_can_stand() {
                   CREATE COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE) BEGIN\n\
                   FROM one_row |> AGGREGATE mark_text(text => color) AS chart;\n\
                   END;\n\
-                  CREATE COMPONENT strip(IN v FLOAT64) BEGIN\n\
+                  CREATE COMPONENT strip(IN v FLOAT64 COLUMN) BEGIN\n\
                   FROM GROUP ROWS |> AGGREGATE mark_tick(x => v) AS chart;\n\
                   END;\n";
     let components = |query: &str| {
@@ -1150,7 +1150,7 @@ fn a_component_completes_where_its_call_can_stand() {
     let detail = item(&completions, "tally").and_then(|item| item.detail.as_deref());
     assert_eq!(detail, Some("tally(OUT &n INT64, color STRING)"));
     let strip_detail = item(&completions, "strip").and_then(|item| item.detail.as_deref());
-    assert_eq!(strip_detail, Some("strip(IN v FLOAT64)"));
+    assert_eq!(strip_detail, Some("strip(IN v FLOAT64 COLUMN)"));
     let (found, _) = components("FROM one_row |> SELECT t$0 AS chart");
     assert_eq!(found, ["tally"]);
 }
@@ -1209,4 +1209,18 @@ fn replace_fields_completes_the_function_and_nested_target() {
     assert!(item(&first, "quantity").is_some());
     let (targets, _) = complete("FROM penguins |> SELECT REPLACE_FIELDS(STRUCT(STRUCT(1 AS count) AS info), 2 AS info.co$0)");
     assert!(item(&targets, "count").is_some(), "{targets:?}");
+}
+
+#[test]
+fn selection_targets_complete_in_assignments_and_calls() {
+    for suffix in [
+        "SET $0 = x > 0",
+        "FROM penguins |> AGGREGATE picker(&$0) AS chart",
+    ] {
+        let (items, _) = complete(&format!("DECLARE picked SELECTION; {suffix}"));
+        assert!(
+            labels(&items, CompletionKind::Variable).contains(&"picked"),
+            "{suffix}"
+        );
+    }
 }

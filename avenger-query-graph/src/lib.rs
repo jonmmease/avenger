@@ -1,9 +1,27 @@
 #![doc = include_str!("../README.md")]
 
+// Test-only counters. The arguments are never evaluated in production.
+macro_rules! count_work {
+    ($field:ident) => {
+        #[cfg(test)]
+        $crate::instrumentation::record(|counts| counts.$field += 1);
+    };
+    ($field:ident, if $condition:expr) => {
+        #[cfg(test)]
+        if $condition {
+            count_work!($field);
+        }
+    };
+}
+
+#[cfg(test)]
+mod brush_trace;
 pub mod chart_graph;
 mod cut;
 mod dot;
 mod graph;
+#[cfg(test)]
+mod instrumentation;
 mod key;
 mod prepared;
 pub mod proto {

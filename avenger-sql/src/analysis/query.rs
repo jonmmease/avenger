@@ -563,7 +563,7 @@ impl Pass<'_> {
         if names.len() < 3 || !same_path(&names[..2], &super::PREVIOUS.map(String::from)) {
             return None;
         }
-        let wanted = names[2..].join(".");
+        let wanted = self.scheduled_name(&names[2..].join("."));
         let found = (self.scheduled.iter())
             .find(|table| table.name.eq_ignore_ascii_case(&wanted))
             .cloned();
@@ -637,7 +637,7 @@ impl Pass<'_> {
         }
         // A table with a schedule that no temporary table of the statements above names: the
         // read stands in the query of the table, or above its statement.
-        let wanted = names.join(".");
+        let wanted = self.scheduled_name(&names.join("."));
         let scheduled = (self.scheduled.iter())
             .find(|table| table.name.eq_ignore_ascii_case(&wanted))
             .cloned();
@@ -833,6 +833,10 @@ impl Pass<'_> {
             exprs.push(value.alias_qualified(Some(qualifier.clone()), column.name()));
         }
         let plan = LogicalPlanBuilder::scan(qualifier.clone(), provider_as_source(provider), None)
+            .and_then(|builder| match self.panel_event(&qualifier) {
+                Some(predicate) => builder.filter(predicate),
+                None => Ok(builder),
+            })
             .and_then(|builder| match rows_of {
                 Some(predicate) => builder.filter(predicate),
                 None => Ok(builder),
@@ -1110,7 +1114,12 @@ impl Pass<'_> {
         path_range: TextRange,
     ) -> Rows {
         let schema = provider.schema();
-        let qualifier = self.qualifiers.fresh(&name);
+        // The graph codec reads a dotted qualifier as a schema and table.
+        // Keep the qualified instance name on the provider and range variable
+        // but use a single identifier for the internal scan.
+        let qualifier = self
+            .qualifiers
+            .fresh(if name.contains('.') { "_" } else { &name });
         let plan = LogicalPlanBuilder::scan(qualifier.clone(), provider_as_source(provider), None)
             .and_then(|builder| builder.build());
         let plan = match plan {
@@ -2254,6 +2263,45 @@ impl Pass<'_> {
                 }
             }
         }
+        // A repeated component evaluates a complete aggregate on the rows
+        // of each key, even when its selection leaves no rows in that panel.
+        let mut rows = rows;
+        let mut panel_fields = Vec::new();
+        if !groups.is_empty() && self.instance.is_none() {
+            let roots = op
+                .aggregate_items()
+                .flat_map(|item| {
+                    item.syntax()
+                        .descendants()
+                        .filter_map(ast::CallExpr::cast)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|call| self.is_component_call(call))
+                .filter_map(|call| self.call_instance(&call))
+                .collect::<Vec<_>>();
+            if !roots.is_empty() {
+                if grouping {
+                    self.report(
+                        group_by.as_ref().expect("grouping item").syntax().text_range(),
+                        "Repeated components and tools do not support ROLLUP, CUBE or GROUPING SETS",
+                    )
+                    .help("Group by named panel columns and compute totals in a separate query");
+                    return rows.fail();
+                }
+                let keys = groups
+                    .iter()
+                    .map(|g| (g.name.clone(), g.expr.clone()))
+                    .collect::<Vec<_>>();
+                let Some(fields) = self.panel_rows(roots, &mut rows, &keys, range) else {
+                    return rows.fail();
+                };
+                panel_fields = fields;
+            }
+        }
+        // Each panel runs an ungrouped aggregate. Its key still belongs to
+        // the output, including any ordering applied after joining the panels.
+        let output_groups = groups;
+        let groups = &output_groups[panel_fields.len()..];
         let group_keys: Vec<Expr> = groups.iter().filter_map(|g| g.expr.clone()).collect();
         // A key that is a column of the input, as it is, keeps the column's description.
         let group_descriptions: Vec<Option<Arc<str>>> = (groups.iter())
@@ -2398,7 +2446,7 @@ impl Pass<'_> {
                 })
             })
         };
-        let names: Vec<Col> = (groups.iter().chain(&items))
+        let names: Vec<Col> = (output_groups.iter().chain(&items))
             .map(|output| Col {
                 name: output.name.clone(),
                 column: Column::from_name(output.name.clone()),
@@ -2414,6 +2462,10 @@ impl Pass<'_> {
             if let Some(expr) = &item.expr {
                 if find_aggregate_exprs([expr]).is_empty()
                     && !lifted(expr)
+                    && !frame
+                        .field_only_calls
+                        .iter()
+                        .any(|call| item.range.contains_range(*call))
                     && reported.insert(item.range)
                 {
                     self.error(
@@ -2424,7 +2476,7 @@ impl Pass<'_> {
                 }
             }
         }
-        let all = groups
+        let all = output_groups
             .iter()
             .chain(&items)
             .all(|output| output.expr.is_some());
@@ -2500,14 +2552,14 @@ impl Pass<'_> {
                 vec![Expr::GroupingSet(GroupingSet::GroupingSets(sets))]
             }
         };
-        // An aggregate of no groups and no aggregates beside branches counts the rows, for one row
-        // that the branches join.
-        let planned_aggregates = match (aggregates.is_empty(), group_exprs.is_empty()) {
-            (true, true) if !branches.is_empty() || group_alias.is_some() => {
+        // When every item is a branch, a GROUP ROWS subquery or a field-only
+        // component, keep one output row even if the input is empty.
+        let planned_aggregates =
+            if aggregates.is_empty() && group_exprs.is_empty() && !items.is_empty() {
                 vec![count_all().alias("__rows")]
-            }
-            _ => aggregates.clone(),
-        };
+            } else {
+                aggregates.clone()
+            };
         let plan = LogicalPlanBuilder::from(plan)
             .aggregate(group_exprs.clone(), planned_aggregates)
             .and_then(|b| b.build());
@@ -2565,7 +2617,7 @@ impl Pass<'_> {
             };
         }
         if !branches.is_empty() {
-            self.record_lifted(op, range, &groups, &items, &branches);
+            self.record_lifted(op, range, &output_groups, &items, &branches);
         }
         let output: Vec<Column> = (plan.schema().columns().into_iter())
             .filter(|column| column.name != Aggregate::INTERNAL_GROUPING_ID)
@@ -2578,7 +2630,15 @@ impl Pass<'_> {
                 return failed();
             }
         };
-        let mut projection = Vec::new();
+        let mut projection: Vec<_> = output_groups
+            .iter()
+            .zip(panel_fields)
+            .map(|(group, expr)| Item::Compute {
+                name: group.name.clone(),
+                definition: group.definition,
+                expr,
+            })
+            .collect();
         let mut keys = Vec::new();
         for (number, group) in groups.iter().enumerate() {
             let expr = group.expr.as_ref().expect("a group");
@@ -2652,10 +2712,12 @@ impl Pass<'_> {
         // The keys, by which a projection of a key under another name keeps its description.
         let aggregated = Rows::new(plan, keys, Vec::new());
         let mut rows = self.projected(aggregated, projection, false, false, range);
-        for (output, col) in groups.iter().chain(&items).zip(&mut rows.columns) {
+        let outputs = output_groups.iter().chain(&items);
+        for (output, col) in outputs.clone().zip(&mut rows.columns) {
             col.record = col.record.or(output.record);
         }
-        rows.order = (groups.iter().chain(&items).zip(&rows.columns))
+        rows.order = outputs
+            .zip(&rows.columns)
             .filter_map(|(output, col)| {
                 let (asc, nulls_first) = output.order?;
                 Some(SortExpr::new(

@@ -54,6 +54,7 @@ fn brushed(low: f64, high: f64) -> BTreeMap<String, SelectionState> {
         column: "weight".into(),
         channel: Some("x".into()),
         ends: Arc::new(Float64Array::from(vec![low, high])) as ArrayRef,
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     });

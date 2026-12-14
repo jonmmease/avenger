@@ -230,17 +230,19 @@ fn condition(c: &Condition) -> String {
         Condition::Range {
             column,
             ends,
+            exclude_start,
             exclude_end,
             ..
         } => {
             let (a, b) = (cell(ends, 0), cell(ends, 1));
+            let greater = if *exclude_start { ">" } else { ">=" };
             let less = if *exclude_end { "<" } else { "<=" };
             if ends.is_null(0) {
                 format!("{column} {less} {b}")
             } else if ends.is_null(1) {
-                format!("{column} >= {a}")
-            } else if *exclude_end {
-                format!("{column} >= {a} AND {column} < {b}")
+                format!("{column} {greater} {a}")
+            } else if *exclude_start || *exclude_end {
+                format!("{column} {greater} {a} AND {column} {less} {b}")
             } else {
                 format!("{column} BETWEEN {a} AND {b}")
             }
@@ -320,7 +322,7 @@ impl Snapshot {
             }
         }
         state.variables.extend(host.session.widget_values().clone());
-        state.selections.extend(host.session.clauses().clone());
+        state.selections.extend(host.session.clauses());
         state
     }
     pub fn changes(&self, previous: &Self) -> Self {
@@ -335,11 +337,10 @@ impl Snapshot {
                 .selections
                 .iter()
                 .filter(|(k, v)| {
-                    previous.selections.get(*k).is_none_or(|old| {
-                        !old.iter()
-                            .map(Clause::fingerprint)
-                            .eq(v.iter().map(Clause::fingerprint))
-                    })
+                    previous
+                        .selections
+                        .get(*k)
+                        .is_none_or(|old| !avenger_selection::same_clauses(old, v))
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),

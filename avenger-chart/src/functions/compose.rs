@@ -283,7 +283,11 @@ impl Composition {
         // An instance of a component has one state, which its chart shows in one place.
         let mut owners: HashMap<String, usize> = HashMap::new();
         for (index, child) in children.iter().enumerate() {
-            for instance in child.chart.iter().flat_map(Chart::instances) {
+            for instance in child
+                .chart
+                .iter()
+                .flat_map(|chart| chart.shared_instances(Some(column)))
+            {
                 if let Some(first) = owners.insert(instance.clone(), index) {
                     return Err(ArgError::composition(format!(
                         "{}() lays out one chart for each value of its key, and the charts of the \

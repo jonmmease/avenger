@@ -1361,7 +1361,7 @@ impl Pass<'_> {
                 found = Some((variable, 1));
             } else if let Some(selection) = self.use_selection(&first, at) {
                 found = Some((
-                    self.read_selection(&selection, at, scope, None, Vec::new())?,
+                    self.read_selection(&selection, at, scope, None, Vec::new(), Vec::new())?,
                     1,
                 ));
             }
@@ -1404,11 +1404,11 @@ impl Pass<'_> {
                     ));
                 return None;
             }
-            if let Some(component) = self.row_param_component(&first) {
+            if let Some((component, _)) = self.row_param(&first) {
                 self.report(
                     refs[0].syntax().text_range(),
                     format!(
-                        "`{first}` is a row parameter of component {component}, a column of the rows of the call, which only the view reads, through GROUP ROWS"
+                        "`{first}` is a row parameter of {} {}, a column of the rows of the call, which only the view reads, through GROUP ROWS", component.noun(), component.name
                     ),
                 )
                 .help(format!(
@@ -2929,13 +2929,20 @@ impl Pass<'_> {
                         let mut builtin_tools = Vec::new();
                         let mut builtin_ranges = Vec::new();
                         let mut sql_ranges = Vec::new();
+                        let mut needs_rows = false;
                         for elem in array.exprs() {
                             let elem_range = elem.syntax().text_range();
-                            let is_component = match &elem {
-                                ast::Expr::CallExpr(elem_call) => self.is_component_call(elem_call),
-                                _ => false,
+                            let tool = match &elem {
+                                ast::Expr::CallExpr(call) if self.is_component_call(call) => {
+                                    Some(call)
+                                }
+                                _ => None,
                             };
-                            if is_component {
+                            if let Some(call) = tool {
+                                needs_rows |= self
+                                    .call_instance(call)
+                                    .and_then(|i| self.instances[i].definition.as_ref())
+                                    .is_some_and(|d| d.params.iter().any(|p| p.row));
                                 sql_ranges.push(elem_range);
                                 match self.expr(&elem, scope) {
                                     Some(expr) => attached.push((expr, elem_range)),
@@ -2990,6 +2997,7 @@ impl Pass<'_> {
                         }
                         if !sql_ranges.is_empty() {
                             tools_printed = Some(super::print::PrintedTools {
+                                needs_rows,
                                 arg: argument.syntax().text_range(),
                                 array: array.syntax().text_range(),
                                 builtin: builtin_ranges,
@@ -3271,7 +3279,13 @@ impl Pass<'_> {
         if function.family == library::Family::Mark {
             let generated = self.generated_id(list.as_ref(), fname, range);
             self.mark_keys(list.as_ref(), &written, arg_scope.schema);
-            self.mark_selections(list.as_ref(), &written, generated.as_deref(), range);
+            self.mark_selections(
+                list.as_ref(),
+                &written,
+                generated.as_deref(),
+                range,
+                arg_scope,
+            );
             self.owner_id(list.as_ref(), generated.as_deref(), Owner::Mark, range);
             let id = generated.as_deref();
             self.event_mark(fname, list.as_ref(), id, &written, arg_scope, range);

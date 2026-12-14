@@ -1696,9 +1696,12 @@ pub(crate) fn component_detail(name: &str, create: &ast::CreateComponentStmt) ->
         .flat_map(|list| list.parameters())
         .map(|parameter| {
             let name = (parameter.name().and_then(|name| name.text())).unwrap_or_default();
-            let ty = (parameter.param_type())
+            let mut ty = (parameter.param_type())
                 .map(|ty| crate::collapse(&ty.syntax().to_string()))
                 .unwrap_or_default();
+            if parameter.column_kw().is_some() {
+                ty.push_str(" COLUMN");
+            }
             match parameter.mode() {
                 Some(mode) if !mode.text().eq_ignore_ascii_case("IN") => {
                     format!("{} &{name} {ty}", mode.text().to_ascii_uppercase())

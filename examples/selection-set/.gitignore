@@ -1,0 +1,8 @@
+# What `avenger quarto2-init` and `q2 render` write
+/.quarto/
+/_output/
+/_avenger/
+/_extensions/
+/_quarto/
+/_quarto.yml
+*_files/

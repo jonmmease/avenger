@@ -55,8 +55,8 @@ use serde_json::{json, Value};
 use crate::{
     cells, quarto2_runtime,
     render::{
-        collect_target, plan_target, result_image, Failure, Format, Image, Options, Planned,
-        Project, Renderer, Target,
+        collect_target, plan_target, plan_units, result_image, Failure, Format, Image, Options,
+        Planned, Project, Renderer, Target,
     },
     report::{Output, Report},
 };
@@ -235,6 +235,7 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
     // The cells whose charts a page can draw, which get their elements once every cell has run,
     // since a chart follows the widget of a later cell too.
     let mut drawable: Vec<Drawable> = Vec::new();
+    let mut plans = None;
     let mut responses = Vec::with_capacity(document.cells.len());
     for (index, cell) in document.cells.iter().enumerate() {
         let number = index + 1;
@@ -266,8 +267,28 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
         options.scale = scale;
         let drawn = match project.aim(&format!("{chart}#{number}")) {
             Ok(aim) => {
-                let target = aim.target(project);
-                let drawn = images(&target, format, &mut options, &schemes, &renderer).await;
+                let mut target = aim.target(project);
+                if plans.is_none() && target.has_writers() {
+                    let mut units = target.units();
+                    units.retain(|u| {
+                        u.cell
+                            .is_some_and(|i| document.cells[i].options.eval != Some(false))
+                    });
+                    let queries = plan_units(&mut target, &units).await;
+                    plans = Some(
+                        units
+                            .into_iter()
+                            .zip(queries)
+                            .filter_map(|(u, q)| Some((u.cell?, q)))
+                            .collect::<std::collections::BTreeMap<_, _>>(),
+                    );
+                }
+                let planned = match plans.as_mut().and_then(|p| p.remove(&index)) {
+                    Some(query) => query,
+                    None => plan_target(&target).await,
+                };
+                let drawn =
+                    images(&target, planned, format, &mut options, &schemes, &renderer).await;
                 project = target.into_project();
                 drawn
             }
@@ -481,8 +502,8 @@ async fn graph(
             for warning in encoded.warnings {
                 warnings.push(format!("a chart does not follow in the page: {warning}"));
             }
-            // No chart runs again in the page, so each element draws its own chart.
-            if encoded.plans == 0 {
+            // A writer can restyle a constant chart without changing its rows.
+            if encoded.plans == 0 && !encoded.has_writers {
                 return Library::Chart;
             }
             quarto2_runtime::write_graph(dir, &encoded.bytes)
@@ -491,6 +512,12 @@ async fn graph(
     };
     let name = match name {
         Ok(name) => name,
+        Err(error) if queries.iter().any(ChartQuery::has_selection_writers) => {
+            warnings.push(format!(
+                "the page keeps the first draw of SQL-written selections because their graph could not be published: {error}"
+            ));
+            return Library::Chart;
+        }
         Err(error) => {
             warnings.push(format!(
                 "the charts restyle by their selections but do not filter or follow their \
@@ -546,13 +573,14 @@ fn content_class(scheme: ColorScheme) -> &'static str {
 /// its result is one chart, and its query.
 async fn images(
     target: &Target,
+    planned: Result<Planned, Failure>,
     format: Format,
     options: &mut Options,
     schemes: &[ColorScheme],
     renderer: &Renderer,
 ) -> Result<Drawn, Failure> {
     format.validate(options)?;
-    let planned = plan_target(target).await?;
+    let planned = planned?;
     let query = match &planned {
         Planned::Query(query) => Some((**query).clone()),
     };
@@ -651,6 +679,78 @@ mod tests {
     use avenger_chart::prelude::*;
 
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_with_only_a_style_writer_uses_the_query_library() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("avenger.toml"), "").unwrap();
+        let path = root.path().join("page.av.qmd");
+        let text = "```{avenger-sql}\nIMPORT MODULE avenger.controls.slider;
+DECLARE b SELECTION;
+DECLARE n INT64 DEFAULT 1;
+FROM one_row |> AGGREGATE slider(&n,domain => [0,5]) AS control\n```\n
+```{avenger-sql}\nFROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x,y => x,opacity => IF(b,value(1.0),value(0.1))) AS chart\n```\n
+```{avenger-sql}\nSET b = x = n OPTIONS (id='pick')\n```\n";
+        std::fs::write(&path, text).unwrap();
+        let request = json!({"protocol":PROTOCOL,"document":path,"text":text,
+            "projectDir":root.path(),"interactive":true,"colorSchemes":["light"],
+            "image":{"format":"svg","scale":1.0},"error":false});
+        let answer = run(&request.to_string(), tokio::runtime::Handle::current())
+            .await
+            .unwrap();
+        assert!(answer.warnings.is_empty(), "{:?}", answer.warnings);
+        assert!(answer.header.unwrap().contains("avenger_query_web"));
+        for index in 0..2 {
+            let html = answer.cells[index]["outputs"][0]["data"]["text/html"]
+                .as_str()
+                .unwrap();
+            assert!(html.contains(&format!("output=\"{index}\"")));
+            let name = html
+                .split("graph=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            assert!(root.path().join("_avenger/graphs").join(name).is_file());
+        }
+
+        // A graph that cannot be published leaves the original inline first draw intact.
+        let mut blocked = request;
+        let site = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(site.path().join("_avenger")).unwrap();
+        std::fs::write(site.path().join("_avenger/graphs"), "blocked").unwrap();
+        blocked["projectDir"] = json!(site.path());
+        let fallback = run(&blocked.to_string(), tokio::runtime::Handle::current())
+            .await
+            .unwrap();
+        assert!(fallback.header.unwrap().contains("avenger_chart_web"));
+        assert!(
+            fallback
+                .warnings
+                .iter()
+                .any(|w| w.contains("SQL-written selections")),
+            "{:?}",
+            fallback.warnings
+        );
+        let inline = fallback.cells[1]["outputs"][0]["data"]["text/html"]
+            .as_str()
+            .unwrap();
+        let encoded = inline
+            .split("base64\">")
+            .nth(1)
+            .unwrap()
+            .split('<')
+            .next()
+            .unwrap();
+        let chart = Chart::from_bytes(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(chart.selections()[0].initial.len(), 1);
+    }
 
     /// A chart of symbols at `rows` points.
     fn points(rows: usize) -> Chart {

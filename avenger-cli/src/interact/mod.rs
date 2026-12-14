@@ -754,7 +754,7 @@ impl Player<'_> {
                     .inspection_plan(graph, &self.previous.variables)
                     .map_err(|e| e.to_string())?;
                 let rows = graph
-                    .inspect(plan, self.host.session.clauses())
+                    .inspect(plan, &self.host.session.clauses())
                     .await
                     .map_err(|e| e.to_string())?;
                 report::table(&rows, (!limited).then_some(self.render.rows), self.json)?

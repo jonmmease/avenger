@@ -159,6 +159,7 @@ impl EventFacet {
 pub(super) struct Records {
     pub marks: Vec<EventMark>,
     pub facets: Vec<EventFacet>,
+    pub panels: Vec<super::selection::PanelWriter>,
 }
 
 impl Records {
@@ -168,7 +169,7 @@ impl Records {
             (self.marks.iter()).any(|mark| !last.marks.iter().any(|known| known.call == mark.call));
         let facets = (self.facets.iter())
             .any(|facet| !last.facets.iter().any(|known| known.call == facet.call));
-        marks || facets
+        marks || facets || self.panels.iter().any(|w| !last.panels.contains(w))
     }
 }
 

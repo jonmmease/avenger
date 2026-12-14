@@ -599,6 +599,7 @@ async fn a_chart_graph_builds_the_charts_of_the_native_run() {
             column: "v".into(),
             channel: None,
             ends,
+            exclude_start: false,
             exclude_end: false,
             cells: None,
         })]
@@ -687,6 +688,7 @@ async fn the_first_rows_of_a_baked_graph_have_the_order_of_its_runs() {
         column: "v".into(),
         channel: None,
         ends: Arc::new(Int64Array::from(vec![-100, 100])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     })];
@@ -706,6 +708,7 @@ fn brushed(low: i64, high: i64) -> Vec<avenger_selection::Clause> {
         column: "v".into(),
         channel: None,
         ends,
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     })]
@@ -935,6 +938,7 @@ async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
         column: "v".into(),
         channel: None,
         ends: Arc::new(Int64Array::from(vec![2, 3])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     })];

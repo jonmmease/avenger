@@ -178,6 +178,7 @@ fn brushed() -> BTreeMap<String, Vec<Clause>> {
         column: "v".into(),
         channel: None,
         ends: Arc::new(Int64Array::from(vec![2, 3])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     });
@@ -329,6 +330,7 @@ mod session {
             column: "v".into(),
             channel: None,
             ends: Arc::new(Int64Array::from(vec![low, high])),
+            exclude_start: false,
             exclude_end: false,
             cells: None,
         });
@@ -361,14 +363,14 @@ mod session {
     #[tokio::test]
     async fn a_session_answers_the_changes_of_a_view_from_the_cells_of_its_focus() {
         let mut session = GraphSession::new(FILE).unwrap();
-        let first = session.inputs().run().await.unwrap();
+        let first = session.inputs().run().await.unwrap().charts;
         // The focus of the view 1 is new, and the graph reads its selection, so the page runs
         // the graph, which changes no chart.
         let (_, focused) = focus();
         assert!(session.focused(1, Some(focused.clone())).unwrap());
         assert!(!session.focused(1, Some(focused.clone())).unwrap());
         assert_eq!(
-            rows(&session.inputs().run().await.unwrap()[0]),
+            rows(&session.inputs().run().await.unwrap().charts[0]),
             rows(&first[0])
         );
         // The direct run of the clauses of a box with its cells, on a graph of its own.
@@ -382,31 +384,37 @@ mod session {
         for (low, high) in [(2, 3), (1, 4), (0, 10)] {
             let (bytes, with_cells) = change(low, high);
             assert!(session.change(bytes).unwrap());
-            let rolled = session.inputs().run().await.unwrap();
+            let rolled = session.inputs().run().await.unwrap().charts;
             let expected = Some(direct(with_cells).await);
             assert_eq!(rows(&rolled[0]), rows(&expected), "{low} to {high}");
         }
         // The pointer leaves the view: the session holds no focus, and its clause keeps the
         // cells that the focus gave it, so the chart stays the same.
-        let before = rows(&session.inputs().run().await.unwrap()[0]);
+        let before = rows(&session.inputs().run().await.unwrap().charts[0]);
         let none = SelectionFocus::to_message(None)
             .unwrap()
             .to_bytes()
             .unwrap();
         assert!(!session.focused(1, Some(none.to_vec())).unwrap());
         assert!(session.focus().is_none());
-        assert_eq!(rows(&session.inputs().run().await.unwrap()[0]), before);
+        assert_eq!(
+            rows(&session.inputs().run().await.unwrap().charts[0]),
+            before
+        );
         // The same change again, without a focus, keeps the cells of the clause that the
         // session holds.
         let (bytes, _) = change(0, 10);
         session.change(bytes).unwrap();
-        assert_eq!(rows(&session.inputs().run().await.unwrap()[0]), before);
+        assert_eq!(
+            rows(&session.inputs().run().await.unwrap().charts[0]),
+            before
+        );
         // A session without a focus selects by the ends of the box, which hold the row on its
         // far edge.
         let mut plain = GraphSession::new(FILE).unwrap();
         let (bytes, _) = change(2, 3);
         plain.change(bytes).unwrap();
-        let exact = plain.inputs().run().await.unwrap();
+        let exact = plain.inputs().run().await.unwrap().charts;
         assert_eq!(exact[0].as_deref().unwrap(), super::BRUSHED);
         // The focus of another view is the latest, and the report that the first view has none
         // leaves it.
@@ -431,7 +439,7 @@ mod session {
         let charts = |session: &GraphSession| {
             let inputs = session.inputs();
             async move {
-                let ran = inputs.run().await.unwrap();
+                let ran = inputs.run().await.unwrap().charts;
                 ran.into_iter().map(Option::unwrap).collect::<Vec<_>>()
             }
         };
@@ -484,7 +492,7 @@ mod session {
         assert_eq!(plain.next_tick(), None);
         let chart = |session: &GraphSession| {
             let inputs = session.inputs();
-            async move { inputs.run().await.unwrap().remove(0).unwrap() }
+            async move { inputs.run().await.unwrap().charts.remove(0).unwrap() }
         };
         let first = chart(&session).await;
         assert_ne!(first, super::COUNTER_2);
@@ -525,4 +533,253 @@ async fn a_page_recomputes_held_tables_in_order() {
         );
     }
     assert!(graph.fallbacks().is_empty());
+}
+
+/// The slider is read only by a writer. A session opens on its host's value
+/// and applies exactly the same clauses and rows after a new input.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn writer_only_widget_inputs_follow_the_host() {
+    let bytes =
+        include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/writers.graph");
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(bytes, &session.state()).unwrap();
+    for n in [2_i64, 3, 1, 4] {
+        let variables = BTreeMap::from([("least".to_string(), ScalarValue::from(n))]);
+        let pass = graph
+            .run_candidate(&BTreeMap::new(), &variables, None)
+            .await
+            .unwrap();
+        let ids: Vec<_> = pass.batches[1]
+            .iter()
+            .flat_map(|b| {
+                b.column(0)
+                    .as_primitive::<arrow::datatypes::Int64Type>()
+                    .values()
+                    .to_vec()
+            })
+            .collect();
+        assert_eq!(ids, (n..=3).collect::<Vec<_>>());
+        assert_eq!(pass.selections()["b"][0].owner, "cutoff");
+        assert!(graph.accept(&pass));
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn a_page_publishes_only_current_results_even_when_no_chart_bytes_change() {
+    use avenger_chart_app::ChartChange;
+    use avenger_query_web::{GraphSession, PageRun};
+    let bytes =
+        include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/restyle.graph");
+    let mut page = GraphSession::new(bytes).unwrap();
+    let message = |change: ChartChange| change.to_message().unwrap().to_bytes().unwrap().to_vec();
+    let slider = |n| {
+        message(ChartChange {
+            variables: vec![("n".into(), Arc::new(Int64Array::from(vec![n])))],
+            ..Default::default()
+        })
+    };
+    let read = |run: &PageRun| {
+        let message = avenger_chart::ChangeMessage::from_bytes(run.state.clone().unwrap()).unwrap();
+        ChartChange::from_message(&message)
+            .unwrap()
+            .selections
+            .remove(0)
+            .1
+    };
+    assert!(page.reads().contains("b"));
+    let first = page.inputs().run().await.unwrap();
+    assert!(page.accept(&first));
+    assert_eq!(first.charts.len(), 3);
+    assert!(first.charts.iter().all(Option::is_some));
+    let original = read(&first);
+    assert_eq!(original[0].owner, "pick");
+    assert!(page.change(slider(2)).unwrap());
+    let pending = page.inputs();
+    assert!(page.change(slider(3)).unwrap());
+    assert!(!page.accept(&pending.run().await.unwrap()));
+    let current = page.inputs().run().await.unwrap();
+    assert!(page.accept(&current));
+    assert_eq!(current.charts, first.charts);
+    assert_ne!(read(&current)[0].fingerprint(), original[0].fingerprint());
+
+    let change = |clauses: Vec<Clause>| {
+        message(ChartChange {
+            selections: vec![("b".into(), clauses)],
+            ..Default::default()
+        })
+    };
+    let brush = |owner: &str| {
+        let mut clause = original[0].clone();
+        clause.owner = owner.into();
+        clause
+    };
+    // Two views write before either sees the other. A stale SQL snapshot
+    // and a clear of the first brush must not displace the second.
+    assert!(page.change_from(1, change(vec![brush("left")])).unwrap());
+    let stale = page.inputs().run().await.unwrap();
+    assert!(page
+        .change_from(2, change(vec![original[0].clone(), brush("right")]))
+        .unwrap());
+    assert!(!page.accept(&stale));
+    assert!(page.change_from(1, change(vec![])).unwrap());
+    let merged = page.inputs().run().await.unwrap();
+    assert!(page.accept(&merged));
+    let active = read(&merged);
+    assert_eq!(active.len(), 2);
+    assert!(active.iter().any(|c| c.owner == "right"));
+    assert!(active
+        .iter()
+        .any(|c| c.fingerprint() == read(&current)[0].fingerprint()));
+    assert!(!page.change_from(2, change(active)).unwrap());
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn the_page_bridge_discards_a_superseded_promise_and_attaches_state_to_the_retry() {
+    use avenger_chart_app::ChartChange;
+    use js_sys::{Array, Reflect, Uint8Array};
+    use wasm_bindgen_futures::JsFuture;
+    let graph = avenger_query_web::ChartGraph::new(include_bytes!(
+        "../../avenger-query-graph/tests/baselines/chart_graph/restyle.graph"
+    ))
+    .unwrap();
+    assert_eq!(graph.writes(), ["b"]);
+    let pending = graph.run();
+    let change = ChartChange {
+        variables: vec![("n".into(), Arc::new(Int64Array::from(vec![2])))],
+        ..Default::default()
+    };
+    let bytes = change.to_message().unwrap().to_bytes().unwrap().to_vec();
+    assert!(graph.change(bytes.clone(), Some(1)).unwrap());
+    assert!(JsFuture::from(pending).await.unwrap().is_null());
+    let charts = JsFuture::from(graph.run()).await.unwrap();
+    assert_eq!(Array::from(&charts).length(), 3);
+    let state = Uint8Array::new(&Reflect::get(&charts, &"state".into()).unwrap()).to_vec();
+    let message = avenger_chart::ChangeMessage::from_bytes(state).unwrap();
+    let delivery = ChartChange::from_message(&message).unwrap();
+    assert_eq!(delivery.selection("b").unwrap()[0].owner, "pick");
+    assert!(!graph.change(bytes, Some(1)).unwrap());
+}
+
+/// The reader has no marks of its own. Its graph still needs the bounds
+/// from the tool in the other cell. Regenerate with `bake_range_trace`.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_linked_reader_follows_a_range_tool_in_a_browser() {
+    use avenger_chart::events::{frame, Event};
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(
+        include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/range-reader.graph"),
+        &session.state(),
+    )
+    .unwrap();
+    let run = || async {
+        graph
+            .run(&BTreeMap::new(), &BTreeMap::new(), None)
+            .await
+            .unwrap()
+    };
+    assert_eq!(run().await[0][0].num_rows(), 4);
+    for (ty, x) in [("mouse_down", 4200), ("mouse_up", 3300)] {
+        graph
+            .push(frame(&[Event {
+                ty: ty.into(),
+                button: Some("left".into()),
+                px: Some(f64::from(x - 3000) / 5.),
+                py: Some(20.),
+                plot_marks: vec![Some("mass.probe".into())],
+                inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+                ..Default::default()
+            }]))
+            .await
+            .unwrap();
+    }
+    let rows = run().await;
+    let ids = rows[0][0]
+        .column(0)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    assert_eq!(ids.values().as_ref(), [1, 2]);
+}
+
+/// Both readers are in separate cells from the grouped tool. See `bake_range_trace`.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_linked_reader_keeps_sibling_filters_in_a_browser() {
+    use avenger_chart::events::{frame, Event};
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(
+        include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/panel-reader.graph"),
+        &session.state(),
+    )
+    .unwrap();
+    let run = || async {
+        graph
+            .run(&BTreeMap::new(), &BTreeMap::new(), None)
+            .await
+            .unwrap()
+    };
+    assert_eq!(run().await[0][0].num_rows(), 4);
+    for (i, (name, ty, x)) in [
+        ("Biscoe", "mouse_down", 3300),
+        ("Biscoe", "mouse_up", 4200),
+        ("Dream", "mouse_down", 3800),
+        ("Dream", "mouse_up", 5100),
+        ("Biscoe", "double_click", 4000),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let panel = avenger_chart::resolve::Identity::given(
+            "",
+            BTreeMap::from([(
+                "island".to_owned(),
+                Arc::new(arrow::array::StringViewArray::from(vec![name])) as arrow::array::ArrayRef,
+            )]),
+        );
+        graph
+            .push(frame(&[Event {
+                ty: ty.into(),
+                button: Some("left".into()),
+                panel: Some(panel.panel_key()),
+                ts: i as i64 * 16667,
+                px: Some(f64::from(x - 3000) / 5.),
+                py: Some(20.),
+                plot_marks: vec![Some("mass.probe".into())],
+                inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+                ..Default::default()
+            }]))
+            .await
+            .unwrap();
+        let rows = run().await;
+        let ids = |i: usize| {
+            rows[i]
+                .iter()
+                .flat_map(|b| {
+                    b.column(0)
+                        .as_primitive::<arrow::datatypes::Int64Type>()
+                        .values()
+                        .to_vec()
+                })
+                .collect::<Vec<_>>()
+        };
+        match i {
+            1 => {
+                assert_eq!(ids(0), [1, 2]);
+                assert_eq!(ids(1), [1, 2, 3]);
+            }
+            3 => {
+                assert_eq!(ids(0), [2]);
+                assert_eq!(ids(1), [2, 3]);
+            }
+            4 => {
+                assert_eq!(ids(0), [2, 3, 4]);
+                assert_eq!(ids(1), [2, 3, 4]);
+            }
+            _ => {}
+        }
+    }
 }

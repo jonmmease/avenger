@@ -17,6 +17,7 @@ use avenger_sql_syntax::{
     SyntaxNode, TextRange,
 };
 use datafusion::{
+    arrow::datatypes::DataType,
     common::DFSchema,
     logical_expr::{Expr, ExprSchemable},
 };
@@ -63,6 +64,7 @@ pub(super) enum Owner {
     Layer,
     /// A concat or a facet.
     Composition,
+    Set,
     Widget,
 }
 
@@ -73,17 +75,21 @@ impl Owner {
             Owner::Layer => "layer",
             Owner::Composition => "composition",
             Owner::Widget => "widget",
+            Owner::Set => "selection SET",
         }
     }
 }
 
 /// What writes a selection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Writer {
+    Set,
     /// A select tool of a mark.
     Tool,
     /// A widget, and whether it fits its domain to its rows: its call gives no `domain`.
-    Widget { fitted: bool },
+    Widget {
+        fitted: bool,
+    },
 }
 
 /// A read of a selection.
@@ -93,11 +99,13 @@ pub(super) struct Read {
     pub range: TextRange,
     /// The columns of the rows that the read tests: the rows in scope of a query's read, and the
     /// items of its mark for a restyle, or `None` until the mark's channels are known.
-    pub columns: Option<Vec<String>>,
+    pub columns: Option<Vec<(String, Option<DataType>)>>,
     /// Whether the read restyles a mark.
     pub restyle: bool,
     /// The ids of `exclude`, each with its range.
     pub excluded: Vec<(String, TextRange)>,
+    /// The writer ids whose clauses are skipped only for the matching partition.
+    pub partition_ids: Vec<(String, TextRange)>,
     pub statement: usize,
     /// The instance whose body or view reads the selection, as the instances of a component plan
     /// one body.
@@ -105,6 +113,32 @@ pub(super) struct Read {
 }
 
 impl Pass<'_> {
+    fn check_bounds(
+        &mut self,
+        c: &super::ClauseCondition,
+        column: &DataType,
+        selection: &str,
+        instance: Option<usize>,
+        range: TextRange,
+    ) {
+        for operand in &c.operands {
+            let ty = super::selection_set::input_type(c.test, operand);
+            if compatible(ty, column) || exact_literal(operand, column) {
+                continue;
+            }
+            let expected = crate::types::googlesql_name(column);
+            let found = crate::types::googlesql_name(ty);
+            let (at, message) = self.check_span(
+                instance, range,
+                format!("Selection `{selection}` tests `{}` with {found}, which cannot be converted losslessly to {expected}", c.field),
+            );
+            self.report(at, message).help(format!(
+                "Use a bound of type {expected} in SET or convert the reader's column explicitly"
+            ));
+            break;
+        }
+    }
+
     /// Records `read`, once for its range, as a lifted call plans its arguments again.
     pub(super) fn read(&mut self, read: Read) {
         if self.defining {
@@ -212,7 +246,9 @@ impl Pass<'_> {
         written: &[Written],
         generated: Option<&str>,
         range: TextRange,
+        scope: super::expr::Scope,
     ) {
+        let schema = scope.schema;
         // A call that lifts draws each channel from a column that the lift names, as it draws
         // `bin(body_mass_g)` from a column `body_mass_g`, and a tool's clause tests that column.
         let lifted = lifting::lifts(written).then(|| lifting::lifted_names(written));
@@ -240,7 +276,16 @@ impl Pass<'_> {
                 && range.contains_range(read.range)
                 && read.instance == self.instance
             {
-                read.columns = Some(columns.iter().map(|(_, column)| column.clone()).collect());
+                read.columns = Some(
+                    columns
+                        .iter()
+                        .zip(written)
+                        .map(|((_, column), channel)| {
+                            let ty = schema.and_then(|s| channel.value.get_type(s).ok());
+                            (column.clone(), ty)
+                        })
+                        .collect(),
+                );
             }
         }
         // The id of the mark (explicit or generated), qualified in an instance. Deduplicate by
@@ -339,6 +384,9 @@ impl Pass<'_> {
             let selection = (self.selections.iter())
                 .find(|declared| declared.name.eq_ignore_ascii_case(&bound))
                 .map_or(bound, |declared| declared.name.clone());
+            if let Some(owner) = &id {
+                self.record_panel(&selection, owner, scope);
+            }
             self.selection_writes.push(Write {
                 selection,
                 fields,
@@ -397,6 +445,7 @@ impl Pass<'_> {
                 (known, self.declared_variable(&name), id, kind)
             {
                 self.variable_widgets.push(VariableWidget {
+                    statement: self.statement,
                     variable,
                     id,
                     kind,
@@ -508,8 +557,12 @@ impl Pass<'_> {
         });
         for (index, later) in ids.iter().enumerate() {
             let earlier = ids[..index].iter().find(|earlier| {
-                earlier.id == later.id
-                    && (earlier.owner == Owner::Widget) != (later.owner == Owner::Widget)
+                if earlier.owner == Owner::Set || later.owner == Owner::Set {
+                    earlier.id.eq_ignore_ascii_case(&later.id)
+                } else {
+                    earlier.id == later.id
+                        && (earlier.owner == Owner::Widget) != (later.owner == Owner::Widget)
+                }
             });
             if let Some(earlier) = earlier {
                 let (other, this) = (earlier.owner.name(), later.owner.name());
@@ -531,9 +584,47 @@ impl Pass<'_> {
     /// `exclude` ids that name no mark and no widget that writes it, and the warnings of a mark
     /// that filters by its own selection and of a widget that fits its domain to rows that its
     /// own selection filters. A selection that the script does not write has nothing to check.
-    pub(super) fn check_selections(&mut self, root: &SyntaxNode) {
+    pub(super) fn check_selections(
+        &mut self,
+        root: &SyntaxNode,
+        statements: &mut [super::Statement],
+    ) {
         let reads = std::mem::take(&mut self.selection_reads);
-        let writes = std::mem::take(&mut self.selection_writes);
+        let mut writes = std::mem::take(&mut self.selection_writes);
+        let mut clauses: Vec<_> = statements
+            .iter_mut()
+            .filter_map(|stmt| match &mut stmt.plan {
+                super::StatementPlan::Clause(plan) => {
+                    let writer = writes
+                        .iter_mut()
+                        .find(|w| w.statement == stmt.index && matches!(w.writer, Writer::Set))?;
+                    if let Some(i) = writer.instance {
+                        let fields = &self.bindings[i].as_ref()?.fields;
+                        for c in &mut plan.conditions {
+                            if let Some((name, ty)) = fields
+                                .iter()
+                                .find(|f| f.param.eq_ignore_ascii_case(&c.field))
+                                .and_then(|f| f.source.clone())
+                            {
+                                c.field = name;
+                                c.data_type = Some(plain_type(&ty).clone());
+                            }
+                        }
+                        writer.fields =
+                            Some(plan.conditions.iter().map(|c| c.field.clone()).collect());
+                    }
+                    Some((writer.instance, plan))
+                }
+                _ => None,
+            })
+            .collect();
+        for (instance, plan) in &clauses {
+            for c in &plan.conditions {
+                if let Some(column) = &c.data_type {
+                    self.check_bounds(c, column, &plan.selection, *instance, c.range);
+                }
+            }
+        }
         for selection in &mut self.selections {
             let mut fields = Some(Vec::<String>::new());
             for write in (writes.iter())
@@ -555,18 +646,54 @@ impl Pass<'_> {
             let writers: Vec<&Write> = (writes.iter())
                 .filter(|write| write.selection.eq_ignore_ascii_case(&read.selection))
                 .collect();
+            for (id, at) in &read.partition_ids {
+                if !writers
+                    .iter()
+                    .any(|w| w.id.as_ref().is_some_and(|owner| self.excludes(id, owner)))
+                {
+                    let (at, msg) = self.check_span(
+                        read.instance,
+                        *at,
+                        format!(
+                            "`exclude_partition` needs the id of a writer of `{}`, found `{id}`",
+                            read.selection
+                        ),
+                    );
+                    self.error(at, msg);
+                }
+            }
+            let included = |write: &Write| {
+                !matches!(write.writer, Writer::Set)
+                    || !read.excluded.iter().any(|(id, _)| {
+                        write
+                            .id
+                            .as_ref()
+                            .is_some_and(|owner| self.excludes(id, owner))
+                    })
+            };
             let fields: Vec<&String> = (writers.iter())
+                .filter(|w| included(w))
                 .flat_map(|write| write.fields.iter().flatten())
                 .collect();
             if let Some(columns) = &read.columns {
                 let lacks = |field: &&String| {
                     !columns
                         .iter()
-                        .any(|column| column.eq_ignore_ascii_case(field))
+                        .any(|(column, _)| column.eq_ignore_ascii_case(field))
                 };
                 if let Some(field) = fields.iter().copied().find(lacks) {
                     let name = &read.selection;
+                    let from_set = writers.iter().filter(|w| included(w)).any(|w| {
+                        matches!(w.writer, Writer::Set)
+                            && w.fields
+                                .iter()
+                                .flatten()
+                                .any(|s| s.eq_ignore_ascii_case(field))
+                    });
                     let message = match read.restyle {
+                        false if from_set => format!(
+                            "`{name}` tests `{field}`, which these rows lack. Keep `{field}` in the query or change the field in SET"
+                        ),
                         true => format!(
                             "`{name}` tests `{field}`, which the items of this mark lack, so it \
                              can't restyle them: filter the rows with `WHERE {name}` before the \
@@ -581,6 +708,43 @@ impl Pass<'_> {
                     let (at, message) = self.check_span(read.instance, read.range, message);
                     self.error(at, message);
                 }
+                for (_, plan) in &mut clauses {
+                    if plan.selection != read.selection
+                        || read
+                            .excluded
+                            .iter()
+                            .any(|(id, _)| self.excludes(id, &plan.id))
+                    {
+                        continue;
+                    }
+                    for c in &mut plan.conditions {
+                        let Some((name, Some(column))) = columns
+                            .iter()
+                            .find(|(name, _)| name.eq_ignore_ascii_case(&c.field))
+                        else {
+                            continue;
+                        };
+                        // Arrow resolves names exactly. All readers share the same clause.
+                        if c.data_type.is_some() && name != &c.field {
+                            let field = &c.field;
+                            let selection = &read.selection;
+                            let (at,msg)=self.check_span(read.instance,read.range, format!(
+                                "Selection `{selection}` needs the same column spelling in every reader. Alias `{name}` as `{field}`"
+                            ));
+                            self.error(at, msg);
+                            continue;
+                        }
+                        c.field.clone_from(name);
+                        let column = plain_type(column);
+                        if c.data_type
+                            .as_ref()
+                            .is_none_or(|old| compatible(column, old))
+                        {
+                            c.data_type = Some(column.clone());
+                        }
+                        self.check_bounds(c, column, &read.selection, read.instance, read.range);
+                    }
+                }
             }
             // A selection that no tool of the script writes has no ids to check.
             for (id, at) in read.excluded.iter().filter(|_| !writers.is_empty()) {
@@ -591,6 +755,18 @@ impl Pass<'_> {
                         .is_some_and(|owner| self.excludes(id, owner))
                 });
                 if !writes_it {
+                    if writers.iter().any(|w| matches!(w.writer, Writer::Set)) {
+                        let (at, message) = self.check_span(
+                            read.instance,
+                            *at,
+                            format!(
+                                "`{id}` does not name a SET, mark or widget writing `{}`",
+                                read.selection
+                            ),
+                        );
+                        self.report(at, message).help("Give the selection SET an id with OPTIONS (id = 'range') and use that id in exclude");
+                        continue;
+                    }
                     let (at, message) = self.check_span(
                         read.instance,
                         *at,
@@ -625,12 +801,16 @@ impl Pass<'_> {
                     && query_of(tree, write.mark) == pipeline
             };
             for write in writers.iter().filter(filters) {
-                let skipped = (read.excluded.iter()).any(|(id, _)| {
-                    write
-                        .id
-                        .as_deref()
-                        .is_some_and(|owner| self.excludes(id, owner))
-                });
+                let skipped = read
+                    .excluded
+                    .iter()
+                    .chain(&read.partition_ids)
+                    .any(|(id, _)| {
+                        write
+                            .id
+                            .as_deref()
+                            .is_some_and(|owner| self.excludes(id, owner))
+                    });
                 if skipped {
                     continue;
                 }
@@ -650,7 +830,7 @@ impl Pass<'_> {
                          under the pointer: {skip}"
                     ),
                     // An explicit domain does not follow the rows, so the widget keeps it.
-                    Writer::Widget { fitted: false } => continue,
+                    Writer::Set | Writer::Widget { fitted: false } => continue,
                     Writer::Widget { fitted: true } => format!(
                         "`{name}` filters the rows of the widget that writes it, so the \
                          widget's domain shrinks to the rows that it kept: {skip}, or give the \
@@ -659,6 +839,64 @@ impl Pass<'_> {
                 };
                 let (at, message) = self.check_span(read.instance, read.range, message);
                 self.warnings.push(Diagnostic::new(at, message));
+            }
+        }
+        // Excluded writers still produce a clause. Check their operands here,
+        // even if no reader supplies the column type.
+        for (instance, plan) in clauses {
+            for i in 0..plan.conditions.len() {
+                let c = &plan.conditions[i];
+                if c.data_type.is_some() {
+                    continue;
+                }
+                let field = &c.field;
+                let operands: Vec<_> = plan
+                    .conditions
+                    .iter()
+                    .filter(|c| c.field == *field)
+                    .flat_map(|c| {
+                        c.operands
+                            .iter()
+                            .map(|p| (super::selection_set::input_type(c.test, p), p))
+                    })
+                    .collect();
+                let ty = operands
+                    .iter()
+                    .map(|(ty, _)| plain_type(ty))
+                    .find(|ty| {
+                        operands
+                            .iter()
+                            .all(|(input, p)| compatible(input, ty) || exact_literal(p, ty))
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let (at, msg) = self.check_span(
+                            instance,
+                            c.range,
+                            format!("Incompatible bounds for selection field `{field}`"),
+                        );
+                        self.error(at, msg);
+                        DataType::Null
+                    });
+                let field = field.clone();
+                for c in plan.conditions.iter_mut().filter(|c| c.field == field) {
+                    c.data_type = Some(ty.clone());
+                }
+            }
+            if let Some(fields) = self
+                .selections
+                .iter_mut()
+                .find(|s| s.name == plan.selection)
+                .and_then(|s| s.fields.as_mut())
+            {
+                for c in &plan.conditions {
+                    if let Some(name) = fields
+                        .iter_mut()
+                        .find(|name| name.eq_ignore_ascii_case(&c.field))
+                    {
+                        name.clone_from(&c.field);
+                    }
+                }
             }
         }
     }
@@ -706,5 +944,75 @@ fn selection_field(list: Option<&ast::ArgList>, channel: &str) -> Option<String>
             named(call.arg_list().as_ref(), "selection_field").and_then(|field| string(&field))
         }
         _ => None,
+    }
+}
+
+fn plain_type(ty: &DataType) -> &DataType {
+    match ty {
+        DataType::Dictionary(_, inner) => plain_type(inner),
+        _ => ty,
+    }
+}
+
+// Only a literal whose exact value is available at analysis may narrow.
+// Cast back through Arrow (checked on overflow), including the i64::MAX boundary.
+fn exact_literal(plan: &datafusion::logical_expr::LogicalPlan, target: &DataType) -> bool {
+    use datafusion::logical_expr::LogicalPlan;
+    let LogicalPlan::Projection(p) = plan else {
+        return false;
+    };
+    let [Expr::Alias(alias)] = p.expr.as_slice() else {
+        return false;
+    };
+    let exact = |expr: &Expr| {
+        let Some(value) = super::script::literal_value(expr) else {
+            return false;
+        };
+        let source = value.data_type();
+        compatible(&source, target)
+            || (source.is_numeric()
+                && target.is_numeric()
+                && value
+                    .cast_to(target)
+                    .and_then(|v| v.cast_to(&source))
+                    .is_ok_and(|v| v == value))
+    };
+    // An array literal lowers to a list cast over make_array. Inspect
+    // its elements individually, just as for a parenthesized IN list.
+    match alias.expr.as_ref() {
+        Expr::Cast(cast) if matches!(cast.field.data_type(), DataType::List(_)) => {
+            matches!(cast.expr.as_ref(), Expr::ScalarFunction(f)
+                if f.func.name() == "make_array" && f.args.iter().all(exact))
+        }
+        expr => exact(expr),
+    }
+}
+
+/// Reject implicit narrowing. A dictionary compares its values.
+fn compatible(value: &DataType, column: &DataType) -> bool {
+    use DataType::*;
+    match (value, column) {
+        (Null, _) => true,
+        (_, Dictionary(_, inner)) => compatible(value, inner),
+        (Dictionary(_, inner), _) => compatible(inner, column),
+        (Utf8 | Utf8View | LargeUtf8, Utf8 | Utf8View | LargeUtf8) => true,
+        (UInt8, UInt16 | UInt32 | UInt64 | Int16 | Int32 | Int64 | Float32 | Float64)
+        | (UInt16, UInt32 | UInt64 | Int32 | Int64 | Float32 | Float64)
+        | (UInt32, UInt64 | Int64 | Float64)
+        | (Int8, Int16 | Int32 | Int64 | Float32 | Float64)
+        | (Int16, Int32 | Int64 | Float32 | Float64)
+        | (Int32, Int64 | Float64)
+        | (Float32, Float64) => true,
+        (integer, Decimal128(p, s)) if *s >= 0 && integer.is_integer() => {
+            let digits = match integer {
+                Int8 | UInt8 => 3,
+                Int16 | UInt16 => 5,
+                Int32 | UInt32 => 10,
+                Int64 => 19,
+                _ => 20,
+            };
+            p.saturating_sub(*s as u8) >= digits
+        }
+        _ => value == column,
     }
 }

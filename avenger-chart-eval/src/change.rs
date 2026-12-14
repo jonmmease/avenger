@@ -171,6 +171,7 @@ mod tests {
                     column: "weight".to_string(),
                     channel: Some("x".to_string()),
                     ends: numbers(&[Some(2000.0), None]),
+                    exclude_start: true,
                     exclude_end: true,
                     cells: None,
                 },

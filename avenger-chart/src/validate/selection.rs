@@ -62,6 +62,9 @@ impl Values<'_> {
                 }
                 condition::Kind::Range(range) => {
                     let path = format!("{path}.range");
+                    if range.exclude_start && range.low.is_none() {
+                        return Err(fail(&path, "excluding the low end requires a low end"));
+                    }
                     let low = (range.low.as_ref())
                         .map(|low| self.scalar(Some(low), &format!("{path}.low")))
                         .transpose()?;

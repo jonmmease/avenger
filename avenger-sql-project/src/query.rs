@@ -130,6 +130,23 @@ impl std::fmt::Debug for ChartQuery {
     }
 }
 
+/// A table that follows the accepted inputs of a live writer graph. Its
+/// rows remain lazy so the window can read one page at a time.
+pub struct PagedQuery {
+    plan: LogicalPlan,
+    ctx: SessionContext,
+}
+
+impl PagedQuery {
+    pub async fn frame(
+        &self,
+        graph: &avenger_query_graph::chart_graph::ChartGraph,
+    ) -> Result<DataFrame> {
+        let plan = graph.bind_delivered(self.plan.clone())?;
+        self.ctx.execute_logical_plan(plan).await
+    }
+}
+
 impl ChartQuery {
     pub(crate) async fn new(
         query: PlannedQuery,
@@ -234,26 +251,21 @@ impl ChartQuery {
         }
     }
 
-    /// The query with the clauses of `clauses`, by the names of their selections, as the states of
-    /// the selections that the script declares, each with its declared resolution, as a reader's
-    /// brushes wrote them. A selection that `clauses` does not name stays empty, and a name that
-    /// the script does not declare is left out.
+    /// Whether a SQL writer supplies a selection of this query.
+    pub fn has_selection_writers(&self) -> bool {
+        self.query.has_selection_writers()
+    }
+
+    /// Apply a native snapshot for the named selections. Unnamed selections
+    /// retain their state. SQL-owned contributions are refreshed separately.
     pub async fn with_clauses<'c>(
         mut self,
         clauses: impl IntoIterator<Item = (&'c String, &'c Vec<avenger_selection::Clause>)>,
     ) -> Result<Self> {
         let mut changed = std::collections::BTreeSet::new();
         for (name, clauses) in clauses {
-            if let Some(state) = self.query.selections.get_mut(name) {
-                if !state
-                    .clauses
-                    .iter()
-                    .map(|c| c.fingerprint())
-                    .eq(clauses.iter().map(|c| c.fingerprint()))
-                {
-                    changed.insert(name.clone());
-                    state.clauses = clauses.clone();
-                }
+            if self.query.accept_native_clauses(name, clauses) {
+                changed.insert(name.clone());
             }
         }
         if !changed.is_empty()
@@ -360,11 +372,22 @@ impl ChartQuery {
     pub fn chart_graph_of(
         queries: &[ChartQuery],
     ) -> Result<avenger_query_graph::chart_graph::ChartGraph> {
+        Self::window_graph(queries, queries.len()).map(|(graph, _)| graph)
+    }
+
+    /// Keep the writer-dependent tables after the chart outputs as unrun plans.
+    pub fn window_graph(
+        queries: &[ChartQuery],
+        chart_count: usize,
+    ) -> Result<(
+        avenger_query_graph::chart_graph::ChartGraph,
+        Vec<PagedQuery>,
+    )> {
         use std::collections::{BTreeSet, HashMap};
 
         use avenger_query_graph::chart_graph::{
             ChartGraph, ChartSchedule, ChartSelection, ChartTable, ChartValue, ChartVariable,
-            NewEvents, Period, TableRows,
+            ChartWriter, FirstDraw, NewEvents, Period, TableRows,
         };
         use avenger_sql::{
             analysis::{
@@ -421,6 +444,29 @@ impl ChartQuery {
         // expanded statement position so linked outputs share a single producer.
         let mut rows: Vec<(&str, TableRows)> = Vec::new();
         let mut schedules = std::collections::BTreeMap::new();
+        let mut by_position = std::collections::BTreeMap::new();
+        for (writer, before) in queries.iter().flat_map(|q| q.query.selection_writers()) {
+            if let Some((known, _)) = by_position.insert(writer.position, (writer, before)) {
+                if !Arc::ptr_eq(&known.plan, &writer.plan) {
+                    return plan_err!("Linked writers must come from one coordinated binding");
+                }
+            }
+        }
+        // Only the original coordinated, empty-input pass can seed startup.
+        // A query edited by a host already has a different native snapshot.
+        let handoff = !by_position.is_empty()
+            && queries.iter().all(|q| {
+                q.query.selections.iter().all(|(name, s)| {
+                    s.clauses.iter().all(|c| {
+                        by_position
+                            .values()
+                            .any(|(w, _)| w.plan.recipe.owns(name, c))
+                    })
+                })
+            });
+        let mut first_draw = FirstDraw::default();
+        let mut computed_first = HashMap::new();
+        let mut writers = Vec::new();
         for schedule in queries.iter().flat_map(|q| &q.query.schedules) {
             schedules.entry(schedule.position).or_insert(schedule);
         }
@@ -508,9 +554,9 @@ impl ChartQuery {
         // value that the graph holds. A `DEFAULT` is computed once, so its value is the constant
         // that the run bound. A `SET` that reads a variable of the graph, the events, or the rows
         // of a table with a schedule changes with them, and every other value is a constant.
-        let walk = |planned: &[PlannedVariable],
-                    reads: &dyn Fn(&str) -> bool,
-                    variables: &mut Vec<ChartVariable>|
+        let mut walk = |planned: &[PlannedVariable],
+                        reads: &dyn Fn(&str) -> bool,
+                        variables: &mut Vec<ChartVariable>|
          -> Result<(HashMap<String, Bound>, Computed)> {
             let mut bound: HashMap<String, Bound> = HashMap::new();
             let mut statements: HashMap<&str, usize> = HashMap::new();
@@ -559,11 +605,18 @@ impl ChartQuery {
                 let plan = bake_plan(variable.plan.clone(), &bound, &state)?;
                 let reads = variable_placeholders(&plan);
                 let events = avenger_streaming::reads_events(&plan, &first.events.table());
-                if reads.is_empty() && !events && scheduled_reads(&plan).is_empty() {
+                if reads.is_empty()
+                    && !events
+                    && scheduled_reads(&plan).is_empty()
+                    && avenger_sql::analysis::selection_reads(&plan).is_empty()
+                {
                     bound.insert(variable.id.clone(), Bound::Value(variable.value.clone()));
                     continue;
                 }
                 bound.insert(variable.id.clone(), Bound::Placeholder(placeholder.clone()));
+                if handoff {
+                    computed_first.insert(placeholder.clone(), variable.value.clone());
+                }
                 let value = ChartValue {
                     name: name.clone(),
                     placeholder,
@@ -576,7 +629,44 @@ impl ChartQuery {
         };
         // Insert each producer after its input values. Timers run even when
         // a chart does not currently read their results.
-        for (position, schedule) in schedules.values().enumerate() {
+        // Merge by expanded position before assigning dense schedule ids. A
+        // writer has no timer and can fall between tables at the same value count.
+        let producers = schedules
+            .keys()
+            .chain(by_position.keys())
+            .copied()
+            .collect::<BTreeSet<_>>();
+        let mut position = 0;
+        for at in producers {
+            if let Some((writer, before)) = by_position.remove(&at) {
+                let (bound, computed) = walk(&before, &|_| true, &mut variables)?;
+                let plans = writer
+                    .plan
+                    .plans()
+                    .map(|p| {
+                        let plan = held(
+                            avenger_sql::bake::bind_plan(p.clone(), &bound, &state)?,
+                            None,
+                        )?;
+                        check_files(&first.store, &plan)?;
+                        Ok(plan)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let read = plans.iter().flat_map(variable_placeholders).collect();
+                join_read(&mut values, computed, read)?;
+                writers.push(ChartWriter {
+                    recipe: writer.plan.recipe.clone(),
+                    guarded: writer.plan.guard.is_some(),
+                    inputs: plans,
+                    values_before: values.len(),
+                    tables_before: tables.len(),
+                });
+                if handoff {
+                    first_draw.outputs.push(writer.output.clone());
+                }
+                continue;
+            }
+            let schedule = schedules[&at];
             // A statement reads the variables of widgets as the plans that read them do.
             let (mut bound, computed) = walk(&schedule.variables, &|_| true, &mut variables)?;
             // The statements of a variable before the statement.
@@ -635,6 +725,11 @@ impl ChartQuery {
                     );
                 };
                 let first = before.cast_to(plan.schema().field(0).data_type())?;
+                if handoff {
+                    first_draw
+                        .values
+                        .insert(placeholder.clone(), variable.value.clone());
+                }
                 scheduled.push(ChartValue {
                     name: variable.name.clone(),
                     placeholder,
@@ -672,6 +767,9 @@ impl ChartQuery {
             }
             // The statement of the table runs after the values that stand before it.
             if let Some((table, rows, plan, new_events)) = table {
+                if handoff {
+                    first_draw.tables.push(table.rows.clone());
+                }
                 tables.push(ChartTable {
                     name: table.name.clone(),
                     rows,
@@ -684,12 +782,13 @@ impl ChartQuery {
                     new_events,
                 });
             }
+            position += 1;
         }
         let mut plans = Vec::with_capacity(queries.len());
         for query in queries {
             // A query that does not read the variable of a widget holds it only as the target
             // of its widgets, which show the first value.
-            let reads = |name: &str| query.query.variable_reads.contains(name);
+            let reads = |name: &str| query.query.output_reads.contains(name);
             let (mut bound, computed) = walk(
                 &query.query.variables,
                 &|name| inspection.is_some() || reads(name),
@@ -722,12 +821,23 @@ impl ChartQuery {
             join_read(&mut values, computed, read)?;
             plans.push(plan);
         }
+        first_draw.values.extend(computed_first);
         // A live graph reads the files of its tables as they are at each run.
         let value_plans = values.iter().map(|value| &value.plan);
         let table_plans = tables.iter().map(|table| &table.plan);
         for plan in plans.iter().chain(value_plans).chain(table_plans) {
             check_files(&first.store, plan)?;
         }
+        if chart_count > queries.len() || (chart_count < queries.len() && writers.is_empty()) {
+            return plan_err!("invalid paged writer outputs");
+        }
+        let pages = plans
+            .drain(chart_count..)
+            .map(|plan| PagedQuery {
+                plan,
+                ctx: first.ctx.clone(),
+            })
+            .collect();
         let graph = ChartGraph::new(
             &first.store,
             &state,
@@ -737,11 +847,13 @@ impl ChartQuery {
             Some(&first.events),
         )?
         .with_variables(variables, values)?
-        .with_tables(tables)?;
-        Ok(match inspection {
+        .with_tables(tables)?
+        .with_writers(writers, first_draw)?;
+        let graph = match inspection {
             Some(bindings) => graph.with_inspection(bindings),
             None => graph,
-        })
+        };
+        Ok((graph, pages))
     }
 
     /// The graph of the query's plan, whose listing tables a run checks before it reuses a result

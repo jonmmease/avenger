@@ -4,6 +4,8 @@ The avenger chart format and its reader. A chart is a protobuf message of packag
 
 ## The format
 
+Charts and fragments, including change and focus messages, use format version 0. The reader rejects any other version.
+
 The `.proto` files are in `proto/avenger/chart/v1/`, and their comments are the specification of the format. [VEGA-LITE.md](VEGA-LITE.md) maps the names of Vega-Lite and Altair to the format's fields and to the forms of avenger-sql, with the concepts of Avenger that Vega-Lite doesn't have. The comment of `Chart` in `chart.proto` holds the rules that apply to every message. prost generates the messages of the `proto` module from the files, with the comments as their documentation, and build.rs generates a builder for each message beside it, so a producer in Rust builds a chart with the builders, and a producer in another language generates its own messages from the same files.
 
 The data tables are Arrow IPC streams inside the message. A layer refers to its table by a `TableRef`, the position of the table in `Chart.tables`. The other Arrow values of a chart, such as constants, explicit domains, domain summaries, and partition values, are scalars that the fields of the message refer to by a `ValueRef`, so each value keeps its exact Arrow type.

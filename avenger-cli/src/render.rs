@@ -473,6 +473,20 @@ impl Target {
         self.statement = Some(statement);
     }
 
+    /// Only SQL-written selections require a coordinated producer pass.
+    pub(crate) fn has_writers(&self) -> bool {
+        self.analysis
+            .project()
+            .document(&self.script)
+            .and_then(|doc| doc.analysis())
+            .is_some_and(|analysis| {
+                analysis
+                    .statements
+                    .iter()
+                    .any(|s| matches!(s.plan, avenger_sql::analysis::StatementPlan::Clause(_)))
+            })
+    }
+
     /// The units of the target's file, in order: the cells of its document that have values,
     /// or the queries of its chart script.
     pub(crate) fn units(&self) -> Vec<Unit> {
@@ -801,6 +815,15 @@ async fn plan_chart(
     part: Part,
     overrides: &Overrides,
 ) -> Result<Planned, Failure> {
+    check_part(target, path, text, part).await?;
+    let query = target.loader.run_part(path, text, part, overrides).await;
+    match query {
+        Ok(query) => Ok(Planned::Query(Box::new(query))),
+        Err(ChartError::Run(error)) => Err(target.failure(error)),
+    }
+}
+
+async fn check_part(target: &Target, path: &str, text: &str, part: Part) -> Result<(), Failure> {
     let loader = &target.loader;
     // The errors of the part, as `check` reports them, keep it from running.
     let place = |offset| target.to_file(offset);
@@ -810,10 +833,82 @@ async fn plan_chart(
     if (reports.iter()).any(|report| report.severity == Severity::Error) {
         return Err(Failure::Reports(target.earlier(reports)));
     }
-    let query = loader.run_part(path, text, part, overrides).await;
-    match query {
-        Ok(query) => Ok(Planned::Query(Box::new(query))),
-        Err(ChartError::Run(error)) => Err(target.failure(error)),
+    Ok(())
+}
+
+/// Plan valid units together so a producer shared by several cells runs once.
+/// Keep independent diagnostics for units that cannot join the binding.
+pub(crate) async fn plan_units(
+    target: &mut Target,
+    units: &[Unit],
+) -> Vec<Result<Planned, Failure>> {
+    let aimed = target.aimed();
+    if !target.has_writers() {
+        let mut plans = Vec::with_capacity(units.len());
+        for unit in units {
+            target.point(unit);
+            plans.push(plan_target(target).await);
+        }
+        target.aim_again(aimed);
+        return plans;
+    }
+    let mut checked = Vec::with_capacity(units.len());
+    for unit in units {
+        target.point(unit);
+        let check = check_part(target, &target.path, &target.text, target.part).await;
+        checked.push(check.map(|_| target.part));
+    }
+    target.aim_again(aimed);
+
+    let overrides = Overrides::new();
+    let mut parts: Vec<_> = checked
+        .iter()
+        .filter_map(|p| p.as_ref().ok().copied())
+        .collect();
+    let mut bound = target
+        .loader
+        .run_parts(&target.path, &target.text, &parts, &overrides)
+        .await;
+    if bound.is_err() {
+        // Isolate run errors, then rebind the survivors together. Independently
+        // planned readers could otherwise publish different samples.
+        parts.clear();
+        for (unit, check) in units.iter().zip(&mut checked) {
+            let Ok(&part) = check.as_ref() else { continue };
+            if let Err(ChartError::Run(error)) = target
+                .loader
+                .run_part(&target.path, &target.text, part, &overrides)
+                .await
+            {
+                let aimed = target.aimed();
+                target.point(unit);
+                *check = Err(target.failure(error));
+                target.aim_again(aimed);
+            } else {
+                parts.push(part);
+            }
+        }
+        bound = target
+            .loader
+            .run_parts(&target.path, &target.text, &parts, &overrides)
+            .await;
+    }
+    match bound {
+        Ok(queries) => {
+            let mut queries = queries.into_iter();
+            checked
+                .into_iter()
+                .map(|check| {
+                    check.map(|_| {
+                        Planned::Query(Box::new(queries.next().expect("one query per part")))
+                    })
+                })
+                .collect()
+        }
+        Err(ChartError::Run(error)) => checked
+            .into_iter()
+            .map(|check| check.and_then(|_| Err(Failure::Usage(error.to_string()))))
+            .collect(),
     }
 }
 

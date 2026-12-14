@@ -48,8 +48,10 @@ pub(crate) struct ComponentParam {
     pub name: String,
     pub mode: Mode,
     /// Whether the parameter is a column of the rows of the call, an `IN` parameter without
-    /// `NOT AGGREGATE`, which only the view reads, through `GROUP ROWS`.
+    /// `NOT AGGREGATE`, which the view reads through `GROUP ROWS`.
     pub row: bool,
+    /// A `COLUMN` row parameter keeps the caller's field name and type.
+    pub column: bool,
     /// Whether the parameter is a selection target, `INOUT name SELECTION`, which names a
     /// selection of the caller that the body's tools and widgets write and its view reads.
     pub selection: bool,
@@ -92,6 +94,7 @@ pub(crate) struct Component {
     pub focus_ring: bool,
     pub params: Vec<ComponentParam>,
     pub body: ast::ComponentBody,
+    reads_rows: bool,
     /// The range of the name that its `CREATE` writes.
     pub definition: TextRange,
     /// The key of the import of its module, or `None` for a component or tool of the script.
@@ -408,7 +411,7 @@ fn guide_axis(view: &ast::Query) -> Option<(String, TextRange)> {
 
 /// The `GROUP BY` of a pipe `AGGREGATE` that holds `call` in its items, or in a subquery of
 /// them, with more than the one group of `()`.
-fn grouped_by(call: &ast::CallExpr) -> Option<ast::GroupBy> {
+pub(super) fn grouped_by(call: &ast::CallExpr) -> Option<ast::GroupBy> {
     let range = call.syntax().text_range();
     (call.syntax().ancestors())
         .filter_map(ast::PipeAggregate::cast)
@@ -671,10 +674,20 @@ pub(crate) struct Bindings {
     /// The value of each `NOT AGGREGATE` parameter, by its name, which the body and the view
     /// read: the argument of the instance's first call, or the parameter's `DEFAULT`.
     pub params: Vec<(String, datafusion::logical_expr::Expr)>,
+    /// Row arguments before coercion. A forwarded argument keeps the original
+    /// column through its record. Ordinary row parameters carry no source field.
+    pub fields: Vec<RowField>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct RowField {
+    pub param: String,
+    record: usize,
+    pub source: Option<(String, DataType)>,
 }
 
 /// The name of the instance's own variable or table for the name `local` of its body.
-fn own_name(id: &str, local: &str) -> String {
+pub(super) fn own_name(id: &str, local: &str) -> String {
     format!("{id}.{local}")
 }
 
@@ -934,7 +947,7 @@ impl super::Pass<'_> {
             };
             // An `IN` parameter without `NOT AGGREGATE` is a column of the rows of the call,
             // which the view reads through `GROUP ROWS`.
-            let row = mode == Mode::In && parameter.aggregate_kw().is_none() && !selection;
+            let row = parameter.reads_rows();
             if let Some(default) = parameter.expr().filter(|_| row) {
                 self.report(
                     default.syntax().text_range(),
@@ -980,6 +993,7 @@ impl super::Pass<'_> {
                 name: param_name,
                 mode,
                 row,
+                column: parameter.column_kw().is_some(),
                 selection,
                 ty,
                 default,
@@ -1060,8 +1074,11 @@ impl super::Pass<'_> {
             (node.descendants())
                 .find(|node| node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE)
         };
-        let row = params.iter().find(|param| param.row);
         let view_rows = view.as_ref().and_then(|view| reads_rows(view.syntax()));
+        // COLUMN can identify a selection field without reading any rows.
+        let row = params
+            .iter()
+            .find(|p| p.row && (view_rows.is_some() || !p.column));
         match (row, &view_rows) {
             (Some(param), None) => {
                 let at = (view.as_ref()).map_or(definition, |view| view.syntax().text_range());
@@ -1072,7 +1089,7 @@ impl super::Pass<'_> {
                         param.name
                     ),
                 )
-                .help("start the view with `FROM GROUP ROWS`, or make each parameter `NOT AGGREGATE`, a value of the call");
+                .help("start the view with `FROM GROUP ROWS`, use `COLUMN` for a selection field, or use `NOT AGGREGATE` for a single value");
                 return;
             }
             (None, Some(source)) => {
@@ -1097,14 +1114,18 @@ impl super::Pass<'_> {
             .help("the other statements of a body run once for each instance, above the statement of the call, where no rows of the call exist");
             return;
         }
-        // A table of a body belongs to its instance, with a name of its own. A table with a
-        // schedule and a function of a body would too.
         let defined = (statements.iter()).find_map(|stmt| match stmt {
             ast::Stmt::CreateTableStmt(create)
-                if (create.options())
-                    .is_some_and(|options| super::script::names_every(options.syntax())) =>
+                if create.column_list().is_none()
+                    && create
+                        .options()
+                        .is_some_and(|o| super::script::names_every(o.syntax())) =>
             {
-                Some((create.syntax().text_range(), "table with a schedule"))
+                self.error(
+                    create.syntax().text_range(),
+                    "A private table with a schedule needs a column list for its previous rows",
+                );
+                None
             }
             ast::Stmt::CreateFunctionStmt(create) => {
                 Some((create.syntax().text_range(), "function"))
@@ -1122,6 +1143,7 @@ impl super::Pass<'_> {
             return;
         }
         self.components.push(Component {
+            reads_rows: view_rows.is_some(),
             name,
             is_tool,
             orient,
@@ -1246,7 +1268,7 @@ impl super::Pass<'_> {
         args: &[Option<Argument>],
         call: &ast::CallExpr,
     ) {
-        if !definition.params.iter().any(|param| param.row) {
+        if !definition.reads_rows {
             return;
         }
         let params = || definition.params.iter().zip(args);
@@ -1315,7 +1337,7 @@ impl super::Pass<'_> {
 
     /// The instance of `call`: a call of the script calls an instance of the script, and a call
     /// of a view calls an instance of the instance whose view it is.
-    fn call_instance(&self, call: &ast::CallExpr) -> Option<usize> {
+    pub(super) fn call_instance(&self, call: &ast::CallExpr) -> Option<usize> {
         let range = call.syntax().text_range();
         let id = call_id(call);
         (self.instances.iter()).position(|instance| {
@@ -1418,13 +1440,14 @@ impl super::Pass<'_> {
         at
     }
 
-    /// The component whose row parameter is `name`, when the pass plans the body of an instance
-    /// of it: a name that only the view reads, through `GROUP ROWS`.
-    pub(super) fn row_param_component(&self, name: &str) -> Option<String> {
-        let component = self.instance_component(self.instance?)?;
-        (component.params.iter())
-            .any(|param| param.row && param.name.eq_ignore_ascii_case(name))
-            .then(|| component.name.clone())
+    /// A row parameter of the current component or tool.
+    pub(super) fn row_param(&self, name: &str) -> Option<(&Component, &ComponentParam)> {
+        let component = self.instances[self.instance?].definition.as_ref()?;
+        let param = component
+            .params
+            .iter()
+            .find(|p| p.row && p.name.eq_ignore_ascii_case(name))?;
+        Some((component, param))
     }
 
     /// The component or tool of `instance`, which its head finds: one that the script defines
@@ -1633,6 +1656,16 @@ impl super::Pass<'_> {
         let mut plans = Vec::new();
         for (param, arg) in component.params.iter().zip(&args) {
             if param.mode == Mode::In {
+                // Reject computed arguments before planning a body that may read the
+                // view's event keys. A failed view cannot supply those keys.
+                if let Some((value, _)) = arg.as_ref().filter(|_| param.column) {
+                    if !matches!(
+                        super::selection_set::unparen(value.clone()),
+                        Some(ast::Expr::PathExpr(_))
+                    ) {
+                        self.column_argument_error(&param.name, value.syntax().text_range());
+                    }
+                }
                 if arg.is_none() && param.default.is_none() {
                     self.error(
                         range,
@@ -1863,6 +1896,7 @@ impl super::Pass<'_> {
         self.bindings[instance] = Some(Bindings {
             names,
             tables: Vec::new(),
+            fields: Vec::new(),
             params,
         });
         plans
@@ -2084,20 +2118,23 @@ impl super::Pass<'_> {
         }
     }
 
-    /// The owner id(s) that `exclude` names by `id` in the instance that the pass plans or in
+    /// The owner id that `exclude` names by `id` in the instance that the pass plans or in
     /// the script: `id` qualified by the instance (e.g. `one.bars` for `bars`, or `range.lo` for
     /// a private part `lo`), resolved to the canonical id of any matching instance
     /// (case-insensitively). Runtime selection evaluation matches both exact owner ids and
     /// `{instance_id}.{rest}` prefixes, so marks, widgets, and private parts of the instance are
     /// excluded automatically.
-    pub(super) fn excluded_ids(&self, id: &str) -> Vec<String> {
+    pub(super) fn excluded_id(&self, id: &str) -> String {
         let qualified = self.instance_qualified(id);
         if let Some(instance) =
             (self.instances.iter()).find(|i| i.id.eq_ignore_ascii_case(&qualified))
         {
-            return vec![instance.id.clone()];
+            return instance.id.clone();
         }
-        vec![qualified]
+        self.selection_set_ids
+            .canonical(&qualified)
+            .map(str::to_owned)
+            .unwrap_or(qualified)
     }
 
     /// Whether the clauses of `owner`, the id of a writer of a selection, are the clauses that
@@ -2185,8 +2222,22 @@ impl super::Pass<'_> {
         own
     }
 
-    /// The name of the temporary table that the name `name` reads: the instance's own table of
-    /// the name, in a body, or `None` for a private table of another instance.
+    /// A previous table can be read before the body reaches its declaration.
+    pub(super) fn scheduled_name(&self, local: &str) -> String {
+        if let Some(i) = self.instance {
+            let own = own_name(&self.instances[i].id, local);
+            if self
+                .scheduled
+                .iter()
+                .any(|t| t.name.eq_ignore_ascii_case(&own))
+            {
+                return own;
+            }
+        }
+        local.to_owned()
+    }
+
+    /// The local name of an accessible temporary table.
     pub(super) fn read_table(&self, name: &str) -> Option<String> {
         if let Some(own) = self
             .instance
@@ -2273,21 +2324,24 @@ impl super::Pass<'_> {
             );
             return None;
         }
-        if grouped_by(call).is_some() {
-            self.report(
+        let panel_columns = self
+            .panels
+            .iter()
+            .find(|p| p.roots.contains(&instance))
+            .map(|p| p.keys.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        if grouped_by(call).is_none() && !panel_columns.is_empty() {
+            self.error(
                 range,
-                format!(
-                    "{} {} has one instance with one state, so a call in an `AGGREGATE` \
-                     with `GROUP BY` would show that one instance in the chart of each group",
-                    definition.title(),
-                    definition.name
-                ),
-            )
-            .help(format!(
-                "call the {} in an `AGGREGATE` without `GROUP BY`, where its view reads \
-                 all of the rows",
-                definition.noun()
-            ));
+                "Calls with one component id need the same panel columns and types",
+            );
+            return None;
+        }
+        if grouped_by(call).is_some() && panel_columns.is_empty() {
+            self.error(
+                range,
+                "A grouped component needs a stable set of named panel columns",
+            );
             return None;
         }
         let view = definition.view()?;
@@ -2396,10 +2450,23 @@ impl super::Pass<'_> {
             );
             return None;
         }
-        if !(self.instance_calls.iter()).any(|(_, _, call)| *call == range) {
+        if !self.instance_calls.contains(&(instance, statement, range)) {
             self.instance_calls.push((instance, statement, range));
         }
         let args = self.component_args(&definition, call)?;
+        if !panel_columns.is_empty() {
+            for (param, arg) in definition.params.iter().zip(&args) {
+                if param.selection || param.mode == Mode::In {
+                    continue;
+                }
+                if let Some((value, Some(marker))) = arg {
+                    let at = marker.text_range().cover(value.syntax().text_range());
+                    self.report(at,format!("Grouping by {} gives each panel a writer for `{}`, but this scalar target is shared",panel_columns.join(", "),param.name))
+                        .help("Use private state in the component or move the shared control outside the grouping");
+                    return None;
+                }
+            }
+        }
         self.check_self_filter(&definition, &args, call);
         if range != self.instances[instance].range() {
             self.later_call_targets(instance, &definition, &args, range)?;
@@ -2434,24 +2501,36 @@ impl super::Pass<'_> {
                 params
             }
         };
-        let (prefix, at) = (format!("In {}: ", definition.name), range);
         if definition.module.is_none() {
             self.planned_bodies.push(definition.definition);
         }
-        // The view of a part of an instance takes its local id, and the view of the instance
-        // that holds it qualifies it by its own.
         let local = self.instances[instance].local.clone();
         let saved_guide = std::mem::replace(&mut self.in_guide, guide);
-        if definition.params.iter().any(|param| param.row) {
-            let value = self.row_view(&definition, &args, instance, bound, scope, range);
-            self.in_guide = saved_guide;
-            return Some(crate::library::subquery::component(
-                value?,
-                &local,
-                placement.as_deref(),
-                focus(&definition),
-            ));
-        }
+        let value = if definition.params.iter().any(|param| param.row) {
+            self.row_view(&definition, &args, instance, bound, scope, range)
+        } else {
+            self.scalar_view(&definition, instance, bound, range)
+        };
+        self.in_guide = saved_guide;
+        Some(crate::library::subquery::component(
+            value?,
+            &local,
+            placement.as_deref(),
+            focus(&definition),
+            &panel_columns,
+        ))
+    }
+
+    fn scalar_view(
+        &mut self,
+        definition: &Component,
+        instance: usize,
+        bound: Vec<(String, datafusion::logical_expr::Expr)>,
+        range: TextRange,
+    ) -> Option<datafusion::logical_expr::Expr> {
+        use datafusion::logical_expr::Expr;
+        let view = definition.view()?;
+        let (prefix, at) = (format!("In {}: ", definition.name), range);
         let saved_instance = self.instance.replace(instance);
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_outers = std::mem::take(&mut self.outers);
@@ -2468,7 +2547,6 @@ impl super::Pass<'_> {
         self.outers = saved_outers;
         self.params = saved_params;
         self.instance = saved_instance;
-        self.in_guide = saved_guide;
         if rows.plan.is_some() && !gives_chart(&rows) {
             self.error(
                 range,
@@ -2481,13 +2559,70 @@ impl super::Pass<'_> {
             return None;
         }
         let subquery = self.subquery_of(rows, range, super::expr::SubqueryKind::Scalar)?;
-        let chart = crate::library::subquery::chart(Expr::ScalarSubquery(subquery));
-        Some(crate::library::subquery::component(
-            chart,
-            &local,
-            placement.as_deref(),
-            focus(&definition),
-        ))
+        Some(crate::library::subquery::chart(Expr::ScalarSubquery(
+            subquery,
+        )))
+    }
+
+    fn column_argument_error(&mut self, param: &str, at: TextRange) {
+        self.report(
+            at,
+            format!("COLUMN parameter `{param}` needs a named column"),
+        )
+        .help("Project the expression as a named column before AGGREGATE and pass that name");
+    }
+
+    /// Resolve a COLUMN argument before coercion. A nested call sees the parent's
+    /// local name in GROUP ROWS but must write the original name and type.
+    fn column_source(
+        &mut self,
+        instance: usize,
+        param: &str,
+        value: &ast::Expr,
+        planned: &datafusion::logical_expr::Expr,
+        scope: super::expr::Scope,
+    ) -> Option<(String, DataType)> {
+        let at = value.syntax().text_range();
+        let datafusion::logical_expr::Expr::Column(col) = planned else {
+            self.column_argument_error(param, at);
+            return None;
+        };
+        let forwarded = self.instance.and_then(|parent| {
+            let record = self.record_of(value, scope)?;
+            self.bindings[parent]
+                .as_ref()?
+                .fields
+                .iter()
+                .find(|f| f.record == record)
+        });
+        let source = if let Some(field) = forwarded {
+            let Some(source) = field.source.clone() else {
+                let name = field.param.clone();
+                self.report(
+                    at,
+                    format!("Forwarding `{name}` to COLUMN parameter `{param}` requires COLUMN"),
+                )
+                .help(format!(
+                    "Add COLUMN after the type of `{name}` in the enclosing definition"
+                ));
+                return None;
+            };
+            source
+        } else {
+            (col.name.clone(), self.type_of(planned, scope)?)
+        };
+        if self.bindings[instance]
+            .as_ref()?
+            .fields
+            .iter()
+            .any(|f| f.param == param && f.source.as_ref() != Some(&source))
+        {
+            let id = &self.instances[instance].id;
+            self.report(at, format!("Every call of `{id}` must bind COLUMN parameter `{param}` to the same column name and type"))
+                .help("Use a different id for this call");
+            return None;
+        }
+        Some(source)
     }
 
     /// The view of `instance` of `definition`, a component or tool with row parameters, at the
@@ -2529,6 +2664,7 @@ impl super::Pass<'_> {
         // to the marks of the view, as the arguments of a SQL function's call do.
         let mut records = Vec::new();
         let mut made = Vec::new();
+        let mut fields = Vec::new();
         for (param, arg) in definition.params.iter().zip(args) {
             if !param.row {
                 continue;
@@ -2536,9 +2672,19 @@ impl super::Pass<'_> {
             // The head reported a row parameter that the call leaves out.
             let (value, _) = arg.as_ref()?;
             let planned = self.expr(value, arg_scope)?;
+            let source = if param.column {
+                Some(self.column_source(instance, &param.name, value, &planned, arg_scope)?)
+            } else {
+                None
+            };
             let first = self.records.len();
             let (planned, record) =
                 self.argument_record(&definition.name, value, planned, arg_scope)?;
+            fields.push(RowField {
+                param: param.name.clone(),
+                record,
+                source,
+            });
             made.extend((record >= first).then_some(record));
             records.push((param.name.clone(), record));
             // A row argument of ANY TYPE keeps its own type.
@@ -2571,6 +2717,15 @@ impl super::Pass<'_> {
             }
             let planned = self.coerce_to(planned, &want, arg_scope)?;
             columns.push((param.name.clone(), planned));
+        }
+        self.bindings[instance].as_mut()?.fields = fields;
+        if !definition.reads_rows {
+            // A field-only component still supplies one chart per group. A tool
+            // belongs to its host mark, which supplies the aggregate itself.
+            if !definition.is_tool {
+                self.group_rows.last_mut()?.field_only_calls.push(range);
+            }
+            return self.scalar_view(definition, instance, bound, range);
         }
         let rows = self.begin_body_rows(view.syntax(), columns, scope, None)?;
         let (prefix, at) = (format!("In {}: ", definition.name), range);

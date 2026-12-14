@@ -2,7 +2,7 @@
 //! layers, its facets, its selections and their clauses, its shared scales and projections, and
 //! its tables of tracks.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use arrow::array::ArrayRef;
 
@@ -209,6 +209,28 @@ impl Checker<'_> {
                 writers.push((identity, selections, &layer.path));
             }
         }
+        // A declaration can come from a different fragment than the initial clause.
+        let mut external: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for (index, selection) in self.chart.message.selections.iter().enumerate() {
+            let ids = external.entry(&selection.name).or_default();
+            for (position, id) in selection.external_owners.iter().enumerate() {
+                let path = format!("selections[{index}].external_owners[{position}]");
+                super::named(id, &path, "an external owner id")?;
+                if writers
+                    .iter()
+                    .any(|(identity, _, _)| identity.given_id() == Some(id.as_str()))
+                    || widgets.iter().any(|widget| widget.id == *id)
+                {
+                    return Err(fail(
+                        path,
+                        format!(
+                            "external owner '{id}' conflicts with a local plot, layer or widget"
+                        ),
+                    ));
+                }
+                ids.insert(id);
+            }
+        }
         // The clauses of the owners of each selection, of every entry with its name, which join.
         let mut owners_of: HashMap<&str, Vec<(Identity, &proto::Clause)>> = HashMap::new();
         for (index, selection) in self.chart.message.selections.iter().enumerate() {
@@ -237,6 +259,12 @@ impl Checker<'_> {
                             &path,
                             format!("`{path_of}` declares no `Select` of the selection `{}`, so it writes none of its clauses", selection.name),
                         ));
+                    }
+                    (None, None)
+                        if external[selection.name.as_str()].contains(clause.owner.as_str()) =>
+                    {
+                        // The writer can live in another chart. Its panel need not
+                        // be a panel of the chart that reads it.
                     }
                     (None, None) => {
                         return Err(fail(

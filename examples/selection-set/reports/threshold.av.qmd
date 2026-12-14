@@ -1,0 +1,30 @@
+---
+title: Filter by score
+---
+
+Move the slider to fade scores below the cutoff and remove them from the second chart.
+At 6 no score qualifies. At 0 the slider clears its filter.
+
+```{avenger-sql}
+IMPORT MODULE avenger.controls.slider;
+DECLARE minimum INT64 DEFAULT 3;
+DECLARE picked SELECTION;
+SET picked = IF(minimum > 0, score >= minimum, NULL) OPTIONS (id = 'cutoff');
+
+FROM one_row
+|> AGGREGATE slider(&minimum, domain => [0, 6], step => 1, title => 'Minimum score') AS control
+```
+
+```{avenger-sql}
+FROM UNNEST([1, 2, 3, 4, 5]) AS score
+|> AGGREGATE mark_symbol(
+     x => score, y => score * score,
+     opacity => IF(picked, value(1.0), value(0.15))
+   ) AS chart
+```
+
+```{avenger-sql}
+FROM UNNEST([1, 2, 3, 4, 5]) AS score
+|> WHERE picked
+|> AGGREGATE mark_bar(x => score, y => score * score) AS chart
+```

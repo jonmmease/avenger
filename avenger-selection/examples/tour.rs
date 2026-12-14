@@ -142,6 +142,7 @@ fn main() -> avenger_selection::Result<()> {
         column: "bill".into(),
         channel: Some("x".into()),
         ends: Arc::new(Float64Array::from(vec![40.2, 47.8])),
+        exclude_start: false,
         exclude_end: false,
         cells: Some(bill.clone().span(box_.0, box_.1)?),
     };
@@ -276,6 +277,7 @@ fn range(column: &str, low: f64, high: f64) -> Condition {
         column: column.into(),
         channel: None,
         ends: Arc::new(Float64Array::from(vec![low, high])),
+        exclude_start: false,
         exclude_end: false,
         cells: None,
     }

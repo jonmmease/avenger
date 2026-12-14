@@ -105,7 +105,14 @@ fn rings(state: &ChartAppState) -> Vec<([f32; 4], FocusRing)> {
     };
     (state.plots.iter())
         .filter_map(|plot| {
-            let layers = plot.layers.iter().filter(|layer| layer.component == *id);
+            if id
+                .panel
+                .as_ref()
+                .is_some_and(|key| plot.identity.panel_key() != *key)
+            {
+                return None;
+            }
+            let layers = plot.layers.iter().filter(|layer| layer.component == id.id);
             let ring = layers.filter_map(|layer| layer.focus_ring).next()?;
             Some((plot.rect, ring))
         })

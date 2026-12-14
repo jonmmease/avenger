@@ -157,6 +157,21 @@ impl Loader {
             .await
     }
 
+    /// Bind linked outputs against one generation of providers and producers.
+    pub async fn run_parts(
+        &self,
+        path: &str,
+        text: &str,
+        parts: &[crate::Part],
+        overrides: &avenger_sql::analysis::Overrides,
+    ) -> Result<Vec<ChartQuery>, ChartError> {
+        self.project
+            .read()
+            .await
+            .run_parts(path, text, parts, overrides)
+            .await
+    }
+
     /// The ranges of the text of the part `part` of the chart script at `path`, whose text is
     /// `text`, as [`LoadedProject::part_text`] gives them.
     pub async fn part_text(

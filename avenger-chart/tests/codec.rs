@@ -160,11 +160,8 @@ fn a_compressed_stream_fails() {
 }
 
 #[test]
-fn versions_other_than_the_format_version_fail() {
+fn a_chart_of_another_version_does_not_decode() {
     let mut message = chart(plot(vec![symbols(0)]));
-    message.version = 0;
-    let error = Chart::from_parts(message.clone(), vec![points()], vec![]).unwrap_err();
-    assert!(matches!(error, ChartError::NotAChart(_)), "{error}");
     message.version = FORMAT_VERSION + 1;
     let error = Chart::from_parts(message, vec![points()], vec![]).unwrap_err();
     assert!(
@@ -175,6 +172,8 @@ fn versions_other_than_the_format_version_fail() {
 
 #[test]
 fn bytes_that_are_not_a_chart_fail() {
+    // An empty protobuf has the default version but no chart root.
+    assert!(Chart::from_bytes(Vec::<u8>::new()).is_err());
     let error = Chart::from_bytes(vec![0xff, 0xff, 0xff]).unwrap_err();
     assert!(matches!(error, ChartError::NotAChart(_)), "{error}");
 }
