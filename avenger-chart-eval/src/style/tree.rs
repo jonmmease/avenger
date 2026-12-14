@@ -887,20 +887,24 @@ pub(crate) fn values_type(
 /// Whether a member of `group` reads a NULL category: a NULL value of a column that is not a
 /// struct, or the NULL category of a column of lumps.
 fn holds_null(resolved: &Resolved, group: &ScaleGroup) -> bool {
-    (group.members.iter()).any(|member| {
-        let layer = &resolved.tree.layers[member.layer];
-        let Some(encoding::Kind::ScaledField(name)) = layer
-            .mark
-            .encoding(member.channel)
-            .and_then(|e| e.kind.as_ref())
-        else {
-            return false;
-        };
-        (layer.table.column_by_name(name)).is_some_and(|column| {
-            let keys = avenger_chart::lump::keys(column).unwrap_or_else(|| column.clone());
-            Variant::Null.holds(&keys)
+    group
+        .members
+        .iter()
+        .filter(|member| member.fits)
+        .any(|member| {
+            let layer = &resolved.tree.layers[member.layer];
+            let Some(encoding::Kind::ScaledField(name)) = layer
+                .mark
+                .encoding(member.channel)
+                .and_then(|e| e.kind.as_ref())
+            else {
+                return false;
+            };
+            (layer.table.column_by_name(name)).is_some_and(|column| {
+                let keys = avenger_chart::lump::keys(column).unwrap_or_else(|| column.clone());
+                Variant::Null.holds(&keys)
+            })
         })
-    })
 }
 
 /// The `kind` of a scale: `sequential` for a continuous scale, and for a discrete scale, its own

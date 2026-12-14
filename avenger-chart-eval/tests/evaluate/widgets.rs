@@ -1528,6 +1528,7 @@ fn a_component_and_checkbox_keep_their_order_on_each_side() {
             .with_scope(id, ScopeKind::Component)
             .focusable()
             .as_guide(side)
+            .unwrap()
         };
         let check = Widget::checkbox(
             CheckboxWidget::new(SelectionTarget::new("filter", "cylinders")).value(8_i64),

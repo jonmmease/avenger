@@ -1891,7 +1891,8 @@ fn spanning_guides_respect_offset_and_clamp_negative_offsets() {
     let guide = Chart::builder(Plot::cartesian([guide_layer]).height(24.0))
         .build()
         .unwrap()
-        .as_guide(avenger_chart::proto::Side::Bottom);
+        .as_guide(avenger_chart::proto::Side::Bottom)
+        .unwrap();
     let chart = Chart::builder(Plot::overlay([
         NodeBuilder::from(host),
         NodeBuilder::from(guide),
@@ -1943,7 +1944,8 @@ fn guide_plot_max_width_and_align_cap_and_position_via_css() {
     let guide = Chart::builder(Plot::cartesian([guide_layer]).role("playback").height(24.0))
         .build()
         .unwrap()
-        .as_guide(avenger_chart::proto::Side::Bottom);
+        .as_guide(avenger_chart::proto::Side::Bottom)
+        .unwrap();
     let chart = Chart::builder(Plot::overlay([
         NodeBuilder::from(host),
         NodeBuilder::from(guide),

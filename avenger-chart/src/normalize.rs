@@ -155,48 +155,7 @@ enum Place {
 
 fn local_node(node: &mut proto::Node, place: Place) {
     match node.node.as_mut().expect("a valid node has a kind") {
-        Node::Plot(plot) => {
-            for view in &mut plot.guide_views {
-                local_node(view, Place::Root);
-            }
-            default_to_none(&mut plot.resolve);
-            distinct(&mut plot.classes);
-            widgets(&mut plot.widgets);
-            if place == Place::Cell {
-                plot.width = None;
-                plot.height = None;
-            }
-            match (plot.coord.as_mut()).expect("a valid plot has a coordinate system") {
-                Coord::Cartesian(cartesian) => {
-                    default_to_none(&mut cartesian.options);
-                    for layer in &mut cartesian.layers {
-                        distinct(&mut layer.classes);
-                        encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
-                    }
-                }
-                Coord::Canvas(canvas) => {
-                    canvas.normalize_options();
-                    for layer in &mut canvas.layers {
-                        distinct(&mut layer.classes);
-                        encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
-                    }
-                }
-                Coord::Polar(polar) => {
-                    default_to_none(&mut polar.options);
-                    for layer in &mut polar.layers {
-                        distinct(&mut layer.classes);
-                        encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
-                    }
-                }
-                Coord::Geo(geo) => {
-                    geo_options(geo.options.as_mut().expect("a valid geo plot has options"));
-                    for layer in &mut geo.layers {
-                        distinct(&mut layer.classes);
-                        encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
-                    }
-                }
-            }
-        }
+        Node::Plot(plot) => local_plot(plot, place),
         Node::Text(t) => distinct(&mut t.classes),
         Node::Empty(_) => {}
         Node::Widget(leaf) => widgets(leaf.widget.as_mut_slice()),
@@ -556,4 +515,55 @@ pub(crate) fn canonical_values<M: VisitValues>(
 fn distinct(classes: &mut Vec<String>) {
     let mut seen = std::collections::HashSet::new();
     classes.retain(|class| seen.insert(class.clone()));
+}
+
+fn local_plot(plot: &mut proto::Plot, place: Place) {
+    // The implicit order consumes all widgets, then single plots, then views.
+    if plot.control_order.is_sorted() {
+        plot.control_order.clear();
+    }
+    for guide in &mut plot.guides {
+        local_plot(guide, Place::Root);
+    }
+
+    for view in &mut plot.guide_views {
+        local_node(view, Place::Root);
+    }
+    default_to_none(&mut plot.resolve);
+    distinct(&mut plot.classes);
+    widgets(&mut plot.widgets);
+    if place == Place::Cell {
+        plot.width = None;
+        plot.height = None;
+    }
+    match (plot.coord.as_mut()).expect("a valid plot has a coordinate system") {
+        Coord::Cartesian(cartesian) => {
+            default_to_none(&mut cartesian.options);
+            for layer in &mut cartesian.layers {
+                distinct(&mut layer.classes);
+                encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
+            }
+        }
+        Coord::Canvas(canvas) => {
+            canvas.normalize_options();
+            for layer in &mut canvas.layers {
+                distinct(&mut layer.classes);
+                encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
+            }
+        }
+        Coord::Polar(polar) => {
+            default_to_none(&mut polar.options);
+            for layer in &mut polar.layers {
+                distinct(&mut layer.classes);
+                encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
+            }
+        }
+        Coord::Geo(geo) => {
+            geo_options(geo.options.as_mut().expect("a valid geo plot has options"));
+            for layer in &mut geo.layers {
+                distinct(&mut layer.classes);
+                encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
+            }
+        }
+    }
 }

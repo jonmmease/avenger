@@ -236,35 +236,45 @@ impl Chart {
             .as_mut()
     }
 
-    /// Place this component in the guide area of the plot that hosts it.
-    pub fn as_guide(self, orient: proto::Side) -> Self {
+    /// Place a plot or scoped component view beside its host plot.
+    pub fn as_guide(self, orient: proto::Side) -> Result<Self, ChartError> {
         self.as_control(orient, &[])
     }
 
     /// Place the entire view on one side, borrowing only the requested scales.
-    pub fn as_control(mut self, orient: proto::Side, inherit_scales: &[proto::Channel]) -> Self {
+    /// Apply `with_scope` before placing a layout or text box.
+    pub fn as_control(
+        mut self,
+        orient: proto::Side,
+        inherit_scales: &[proto::Channel],
+    ) -> Result<Self, ChartError> {
+        use proto::node::Node;
         let placement = proto::Guide {
             orient: orient as i32,
             inherit_scales: inherit_scales.iter().map(|&c| c as i32).collect(),
         };
-        if let Some(proto::node::Node::Plot(plot)) = self
+        crate::validate::check_guide(&placement, "root")?;
+        match self
             .message
             .root
             .as_mut()
             .and_then(|root| root.node.as_mut())
         {
-            plot.guide = Some(placement);
-        } else if let Some(view) = self
-            .message
-            .root
-            .as_mut()
-            .and_then(|root| root.node.as_mut())
-            .and_then(proto::node::Node::view_mut)
-            .and_then(Option::as_mut)
-        {
-            view.guide = Some(placement);
+            Some(Node::Plot(plot)) => plot.guide = Some(placement),
+            Some(node @ (Node::Layout(_) | Node::Text(_))) => {
+                let view = node.view_mut().and_then(Option::as_mut).ok_or_else(|| {
+                    ChartError::invalid("root", "a compound control needs a component scope")
+                })?;
+                view.guide = Some(placement);
+            }
+            _ => {
+                return Err(ChartError::invalid(
+                    "root",
+                    "a hosted component must return a plot, layout or text box",
+                ))
+            }
         }
-        self
+        Ok(self)
     }
 
     /// The chart with `id` of kind `kind` as the outermost scope of each of its layers, before

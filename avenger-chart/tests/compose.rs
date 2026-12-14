@@ -663,7 +663,8 @@ fn an_overlay_moves_guide_plots_into_the_guides_of_its_plot() {
     let guide = Chart::builder(scatter())
         .build()
         .unwrap()
-        .as_guide(proto::Side::Top);
+        .as_guide(proto::Side::Top)
+        .unwrap();
     let chart = Chart::builder(Plot::overlay([
         NodeBuilder::from(scatter()),
         NodeBuilder::from(guide.clone()),
@@ -737,7 +738,8 @@ fn an_overlay_moves_guide_plots_into_the_guides_of_its_plot() {
     let titled = Chart::builder(scatter().title("Guide Title"))
         .build()
         .unwrap()
-        .as_guide(proto::Side::Bottom);
+        .as_guide(proto::Side::Bottom)
+        .unwrap();
     fails(
         Chart::builder(Plot::overlay([
             NodeBuilder::from(scatter()),
@@ -1073,4 +1075,46 @@ fn the_view_of_an_instance_qualifies_the_scopes_and_decides_the_focus_of_its_par
         .map(|plot| plot.plot.id.as_str())
         .collect();
     assert_eq!(ids, ["range.lo.panel", "range.hint.panel"]);
+}
+
+#[test]
+fn a_scoped_view_infers_child_scales_and_normalizes_control_order() {
+    use proto::{Panel, ScopeKind, Side};
+    let scatter = || {
+        Plot::cartesian([CartesianLayer::symbol(
+            points(),
+            SymbolMark::builder().x("a"),
+        )])
+    };
+    let view = Chart::builder(Panel::new(proto::Direction::Row).children([scatter()]))
+        .build()
+        .unwrap();
+    assert!(view.clone().as_guide(Side::Top).is_err());
+    let view = view.with_scope("picker", ScopeKind::Component);
+    assert!(view
+        .clone()
+        .as_control(Side::Top, &[proto::Channel::X])
+        .is_err());
+    let chart = Chart::builder(scatter().overlay([view.as_guide(Side::Top).unwrap()]))
+        .build()
+        .unwrap();
+    let (mut message, tables, values) = chart.clone().into_parts();
+    let Some(node::Node::Plot(root)) = message.root.as_mut().unwrap().node.as_mut() else {
+        unreachable!()
+    };
+    root.control_order = vec![proto::ControlKind::View as i32];
+    let Some(node::Node::Panel(row)) = root.guide_views[0].node.as_mut() else {
+        unreachable!()
+    };
+    let Some(node::Node::Plot(child)) = row.children[0].node.as_mut() else {
+        unreachable!()
+    };
+    let Some(proto::plot::Coord::Cartesian(plot)) = child.coord.as_mut() else {
+        unreachable!()
+    };
+    let Some(proto::cartesian_layer::Mark::Symbol(mark)) = plot.layers[0].mark.as_mut() else {
+        unreachable!()
+    };
+    mark.x.as_mut().unwrap().scale = None;
+    assert_eq!(chart, Chart::from_parts(message, tables, values).unwrap());
 }

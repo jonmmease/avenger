@@ -330,6 +330,30 @@ impl Checker<'_> {
         unreachable!("an encoding with a scale has a scaled value")
     }
 
+    /// A reader keeps its own scale declaration for standalone calls. Check
+    /// its input values against the scale it actually reads when hosted.
+    pub(super) fn inherited_scales(&self, resolved: &crate::resolve::Resolved) -> Result<()> {
+        for group in &resolved.scales {
+            for member in group.members.iter().filter(|m| !m.fits) {
+                let layer = &resolved.tree.layers[member.layer];
+                if resolved.tree.plots[layer.plot].host.is_none() {
+                    continue;
+                }
+                let encoding = layer.mark.encoding(member.channel).expect(REQUIRED);
+                let ty = if encoding.kind.as_ref().is_some_and(is_scaled) {
+                    self.value_type(encoding, layer.table, &layer.path)?
+                } else {
+                    self.scaled_conditional_type(encoding, layer.table, &layer.path)?
+                };
+                let scale = group.spec.r#type.as_ref().expect(REQUIRED);
+                if !takes_values(domain_values(scale), &ty) {
+                    return Err(fail(&layer.path,format!("`{}` cannot inherit `{}`: values of type {ty} are invalid on the host's {} scale",layer.identity.name(),member.channel.field_name(),type_name(scale))));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn encoding(
         &self,
         encoding: &proto::Encoding,

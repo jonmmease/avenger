@@ -63,11 +63,47 @@ impl Measurer<'_> {
                 Some(thickness.into())
             }
             Err(error) => {
-                self.error = Some(error);
+                self.error.get_or_insert(error);
                 None
             }
         }
     }
+}
+
+enum Sizing<'a> {
+    Intrinsic,
+    Shared(&'a proto::Panel),
+    Plot(&'a proto::Plot, &'a ComputedStyle),
+}
+
+/// The outer limit includes gaps, padding and unshared tracks. Only the
+/// remaining room on shared tracks can use surplus from the host.
+fn panel_limit(
+    panel: &proto::Panel,
+    vertical: bool,
+    preferred: f32,
+    solution: &Solution<SlabId>,
+) -> Option<f32> {
+    if vertical != (panel.direction == proto::Direction::Column as i32) {
+        return None;
+    }
+    let tracks = solution
+        .regions()
+        .find(|r| r.path.is_empty())?
+        .kind
+        .tracks()?;
+    let spans = if vertical {
+        &tracks.rows
+    } else {
+        &tracks.columns
+    };
+    let mut limit = preferred;
+    for (track, span) in panel.tracks.iter().zip(spans) {
+        if matches!(track.size, Some(track::Size::Share(_))) {
+            limit += (track.max? - span.length).max(0.);
+        }
+    }
+    Some(limit)
 }
 
 struct Item {
@@ -94,7 +130,7 @@ impl Lowering<'_> {
             let host = &self.resolved.tree.plots[index];
             use avenger_chart::resolve::ControlRef;
             for item in &host.controls {
-                let (side, layout, component, plot, grow) = match item {
+                let (side, layout, component, sizing) = match item {
                     ControlRef::Widget(widget) => {
                         if let Some(at) = held
                             .iter()
@@ -117,8 +153,7 @@ impl Lowering<'_> {
                             guide_side(guide.guide.as_ref().expect("guide placement")),
                             self.plot(index, ids),
                             component,
-                            Some((guide, self.plot_style(&guide_ref.path))),
-                            true,
+                            Sizing::Plot(guide, self.plot_style(&guide_ref.path)),
                         )
                     }
                     ControlRef::View {
@@ -129,19 +164,19 @@ impl Lowering<'_> {
                         let side = guide_side(placement);
                         let path = node_path(view, slot);
                         let component = self.nodes.nodes[&path].component;
-                        let grow = match view.node.as_ref() {
-                            Some(Node::Panel(p)) => {
-                                grows(p, self.plot_style(&path), side.is_vertical())
+                        let sizing = match view.node.as_ref() {
+                            Some(Node::Panel(p))
+                                if grows(p, self.plot_style(&path), side.is_vertical()) =>
+                            {
+                                Sizing::Shared(p)
                             }
-                            Some(Node::Flow(_)) => !side.is_vertical(),
-                            _ => false,
+                            _ => Sizing::Intrinsic,
                         };
                         (
                             side,
                             self.node(view, slot, true, None, ids),
                             component,
-                            None,
-                            grow,
+                            sizing,
                         )
                     }
                 };
@@ -154,9 +189,11 @@ impl Lowering<'_> {
                     side,
                     offset,
                 };
-                match self.control_item(control, plot, grow, ids) {
+                match self.control_item(control, sizing, ids) {
                     Ok(item) => add(side, item),
-                    Err(error) => ids.error = Some(error),
+                    Err(error) => {
+                        ids.error.get_or_insert(error);
+                    }
                 }
             }
         }
@@ -197,8 +234,7 @@ impl Lowering<'_> {
     fn control_item(
         &self,
         control: Control,
-        plot: Option<(&proto::Plot, &ComputedStyle)>,
-        grow: bool,
+        sizing: Sizing,
         ids: &mut Ids,
     ) -> Result<Item, LayoutError> {
         let side = control.side;
@@ -228,32 +264,41 @@ impl Lowering<'_> {
         let mut slab = Slab::new().id(id).max_content(preferred);
         let offset = control.offset;
         ids.controls.push(control);
-        let mut full = false;
-        let mut fixed = !grow && min == preferred;
-        if let Some((p, style)) = plot {
-            let (length, cap, hint) = if vertical {
-                (
-                    Property::Height,
-                    Property::MaxHeight,
-                    p.preferred_height.or(p.min_height),
-                )
-            } else {
-                (
-                    Property::Width,
-                    Property::MaxWidth,
-                    p.preferred_width.or(p.min_width),
-                )
-            };
-            fixed = style.number(length).is_some();
-            full = !fixed && hint.is_none();
-            if full {
-                if let Some(max) = style.number(cap) {
+        let (fixed, full, grow, max) = match sizing {
+            Sizing::Intrinsic => (min == preferred, false, false, None),
+            Sizing::Shared(p) => (
+                false,
+                false,
+                true,
+                panel_limit(p, vertical, preferred, natural.solution()),
+            ),
+            Sizing::Plot(p, style) => {
+                let (length, minimum, cap, hint) = if vertical {
+                    (
+                        Property::Height,
+                        Property::MinHeight,
+                        Property::MaxHeight,
+                        p.preferred_height,
+                    )
+                } else {
+                    (
+                        Property::Width,
+                        Property::MinWidth,
+                        Property::MaxWidth,
+                        p.preferred_width,
+                    )
+                };
+                let fixed = style.number(length).is_some();
+                let full = !fixed && hint.is_none() && style.number(minimum).is_none();
+                let max = style.number(cap).map(|cap| cap.max(min));
+                if let Some(max) = max.filter(|_| full) {
                     slab = slab
                         .max_length(max)
                         .place(Placement::stretch(plot_align(style)));
                 }
+                (fixed, full, true, max)
             }
-        }
+        };
         let track = if fixed {
             slab = slab.max_length(preferred);
             Track::px(preferred)
@@ -262,7 +307,7 @@ impl Lowering<'_> {
                 min,
                 preferred: Some(preferred),
                 weight: grow.then_some(1.),
-                max: None,
+                max,
             })
         };
         Ok(Item {

@@ -49,7 +49,9 @@ impl Checker<'_> {
         if scope.hosted
             && !matches!(
                 node.node,
-                Some(Node::Layout(_) | Node::Text(_) | Node::Plot(_))
+                Some(
+                    Node::Layout(_) | Node::Text(_) | Node::Plot(_) | Node::Empty(_)
+                )
             )
         {
             return Err(fail(
@@ -1399,7 +1401,7 @@ impl proto::LayoutItem {
     }
 }
 
-fn check_guide(guide: &proto::Guide, path: &str) -> Result<()> {
+pub(crate) fn check_guide(guide: &proto::Guide, path: &str) -> Result<()> {
     for (i, &channel) in guide.inherit_scales.iter().enumerate() {
         if !crate::resolve::inheritable_channels().any(|c| c as i32 == channel)
             || guide.inherit_scales[..i].contains(&channel)

@@ -1533,7 +1533,7 @@ fn hosted_controls_pack_by_minimum_then_grow_the_flexible_rail() {
         .preferred_width(preferred)
         .height(20.);
         let track = if id == "rail" {
-            Track::share(1.)
+            Track::share(1.).max(260.)
         } else {
             Track::builder()
         };
@@ -1542,6 +1542,7 @@ fn hosted_controls_pack_by_minimum_then_grow_the_flexible_rail() {
             .unwrap()
             .with_scope(id, ScopeKind::Component)
             .as_guide(Side::Bottom)
+            .unwrap()
     };
     let chart = Chart::builder(base.overlay([
         item("left", 30., 30.),
@@ -1558,6 +1559,7 @@ fn hosted_controls_pack_by_minimum_then_grow_the_flexible_rail() {
         (234., 80., false),
         (233., 191., true),
         (400., 246., false),
+        (520., 260., false),
     ] {
         let result = eval.evaluate(&host([width, 220.])).unwrap();
         let areas: Vec<_> = result.plots.iter().map(|p| p.rect).collect();
@@ -1582,7 +1584,8 @@ fn a_hosted_flow_remeasures_its_height_and_keeps_one_outer_box() {
         .unwrap()
         .with_scope("tags", ScopeKind::Component)
         .focusable()
-        .as_guide(Side::Bottom);
+        .as_guide(Side::Bottom)
+        .unwrap();
     let base = Plot::cartesian(
         CartesianPlot::new([CartesianLayer::symbol(
             cars(),
@@ -1596,7 +1599,7 @@ fn a_hosted_flow_remeasures_its_height_and_keeps_one_outer_box() {
         .build()
         .unwrap();
     let mut eval = evaluator(&chart);
-    for width in [200., 199., 200.] {
+    for width in [200., 199., 500.] {
         let result = eval.evaluate(&host([width, 220.])).unwrap();
         assert_eq!(result.boxes.len(), 4);
         let outer = result.boxes.iter().find(|b| b.ring.is_some()).unwrap();
@@ -1605,6 +1608,7 @@ fn a_hosted_flow_remeasures_its_height_and_keeps_one_outer_box() {
             .iter()
             .filter(|b| b.target.is_some())
             .collect::<Vec<_>>();
+        assert_eq!(outer.rect[2], width.min(200.));
         assert_eq!(items[0].rect[0], outer.rect[0] + 4.);
         assert_eq!(items[0].rect[1], outer.rect[1] + 4.);
         assert_eq!(
@@ -1638,7 +1642,8 @@ fn a_hosted_plot_reserves_space_only_for_requested_guides() {
             .build()
             .unwrap()
             .with_scope("slider", ScopeKind::Component)
-            .as_guide(Side::Bottom);
+            .as_guide(Side::Bottom)
+            .unwrap();
         let host = Plot::cartesian([CartesianLayer::symbol(
             cars_dataset(),
             SymbolMark::builder().x("mpg"),
@@ -1653,4 +1658,66 @@ fn a_hosted_plot_reserves_space_only_for_requested_guides() {
         }
         assert_eq!(count(&chart, size, "mpg"), 1);
     }
+}
+
+#[test]
+fn a_capped_control_leaves_the_rest_of_the_line_for_its_neighbor() {
+    use avenger_chart::proto::Side;
+    let plot = || {
+        Plot::cartesian(
+            CartesianPlot::new([CartesianLayer::symbol(
+                cars(),
+                SymbolMark::builder().x("weight"),
+            )])
+            .no_guides(),
+        )
+    };
+    let make = |p| {
+        Chart::builder(p)
+            .build()
+            .unwrap()
+            .as_guide(Side::Bottom)
+            .unwrap()
+    };
+    let rail = || plot().min_width(80.).preferred_width(160.).height(20.);
+    let chart = Chart::builder(plot().overlay([make(rail().max_width(240.)), make(rail())]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let out = evaluate(&chart, [600., 220.]);
+    let first = out.plots[1].rect;
+    let second = out.plots[2].rect;
+    assert_eq!(first[2], 240.);
+    assert_eq!(second[0], first[0] + first[2]);
+    assert_eq!(second[2], 360.);
+}
+
+#[test]
+fn reading_a_host_color_scale_adds_no_categories_or_legends() {
+    use arrow::array::StringArray;
+    use avenger_chart::proto::{Channel, ScopeKind, Side};
+    let plot = |values: Vec<Option<&str>>| {
+        let table =
+            RecordBatch::try_from_iter([("kind", Arc::new(StringArray::from(values)) as ArrayRef)])
+                .unwrap();
+        Plot::cartesian([CartesianLayer::symbol(
+            table,
+            SymbolMark::builder().color("kind"),
+        )])
+    };
+    let view = Chart::builder(plot(vec![Some("alpha"), Some("other"), None]))
+        .build()
+        .unwrap()
+        .with_scope("reader", ScopeKind::Component)
+        .as_control(Side::Bottom, &[Channel::Color])
+        .unwrap();
+    let chart = Chart::builder(plot(vec![Some("alpha"), Some("beta")]).overlay([view]))
+        .build()
+        .unwrap();
+    let size = [420., 280.];
+    for word in ["alpha", "beta", "kind"] {
+        assert_eq!(count(&chart, size, word), 1, "{word}");
+    }
+    assert_eq!(count(&chart, size, "other"), 0);
 }
