@@ -236,19 +236,33 @@ impl Chart {
             .as_mut()
     }
 
-    /// The chart as a guide on the side `orient`, as `Plot.guide` of the format describes: the
-    /// view of a component that draws in the guide area of the plot that its call overlays. A
-    /// chart whose root is not a plot stays as it is.
-    pub fn as_guide(mut self, orient: proto::Side) -> Self {
+    /// Place this component in the guide area of the plot that hosts it.
+    pub fn as_guide(self, orient: proto::Side) -> Self {
+        self.as_control(orient, &[])
+    }
+
+    /// Place the entire view on one side, borrowing only the requested scales.
+    pub fn as_control(mut self, orient: proto::Side, inherit_scales: &[proto::Channel]) -> Self {
+        let placement = proto::Guide {
+            orient: orient as i32,
+            inherit_scales: inherit_scales.iter().map(|&c| c as i32).collect(),
+        };
         if let Some(proto::node::Node::Plot(plot)) = self
             .message
             .root
             .as_mut()
             .and_then(|root| root.node.as_mut())
         {
-            plot.guide = Some(proto::Guide {
-                orient: orient as i32,
-            });
+            plot.guide = Some(placement);
+        } else if let Some(view) = self
+            .message
+            .root
+            .as_mut()
+            .and_then(|root| root.node.as_mut())
+            .and_then(proto::node::Node::view_mut)
+            .and_then(Option::as_mut)
+        {
+            view.guide = Some(placement);
         }
         self
     }
@@ -377,6 +391,9 @@ impl Chart {
             }
             (each.widgets.iter()).for_each(|w| widget(w, found));
             (each.guides.iter()).for_each(|guide| plot(guide, found, key));
+            each.guide_views
+                .iter()
+                .for_each(|view| node(view, found, key));
         }
         fn node(each: &proto::Node, found: &mut BTreeSet<String>, key: Option<&str>) {
             use proto::node::Node;
@@ -429,6 +446,10 @@ impl Chart {
             use proto::node::Node;
             visit(node);
             match &mut node.node {
+                Some(Node::Plot(p)) => p
+                    .guide_views
+                    .iter_mut()
+                    .for_each(|child| walk(child, visit)),
                 Some(Node::Layout(p)) => p.children.iter_mut().for_each(|child| walk(child, visit)),
                 Some(Node::Concat(concat)) => {
                     (concat.children.iter_mut()).for_each(|child| walk(child, visit))
@@ -480,6 +501,7 @@ fn plot_is_interactive(plot: &proto::Plot) -> bool {
     !plot.tools.is_empty()
         || !plot.widgets.is_empty()
         || plot.guides.iter().any(plot_is_interactive)
+        || plot.guide_views.iter().any(node_is_interactive)
         || match &plot.coord {
             Some(Coord::Cartesian(cartesian)) => {
                 (cartesian.layers.iter()).any(|layer| !layer.tools.is_empty())

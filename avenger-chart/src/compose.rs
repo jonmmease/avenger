@@ -257,14 +257,31 @@ impl PlotBuilder {
     ///   guides alone, on a plot without layers of its own, is an error
     ///
     /// An overlaid node can also be a widget leaf, a finished chart or a builder whose root is one,
-    /// at any place among the plots: the plot declares its widget after the widgets of the plots,
-    /// in the order of the leaves. An overlay of widget leaves alone, on a plot without layers of
-    /// its own, is an error, because no plot holds the widgets.
+    /// at any place among the plots. The plot keeps widgets and component views in declaration
+    /// order. An overlay of widget leaves alone needs a plot with layers to hold the widgets.
     pub fn overlay(mut self, plots: impl IntoIterator<Item = impl Into<NodeBuilder>>) -> Self {
         self.parts
             .overlays
             .extend(plots.into_iter().map(Into::into));
         self
+    }
+}
+
+impl proto::Plot {
+    /// Declaration order on each side. Consuming one item per occurrence keeps
+    /// indices implicit even when merging the controls of several plots.
+    pub(crate) fn controls(&self) -> Vec<proto::ControlKind> {
+        use proto::ControlKind::*;
+        if self.control_order.is_empty() {
+            return std::iter::repeat_n(Widget, self.widgets.len())
+                .chain(std::iter::repeat_n(Plot, self.guides.len()))
+                .chain(std::iter::repeat_n(View, self.guide_views.len()))
+                .collect();
+        }
+        self.control_order
+            .iter()
+            .map(|&kind| proto::ControlKind::try_from(kind).unwrap_or_default())
+            .collect()
     }
 }
 
@@ -274,29 +291,48 @@ impl Finish for proto::Plot {
     fn finish(mut message: Self, mut parts: Parts) -> (Self, Parts) {
         let overlays = std::mem::take(&mut parts.overlays);
         let mut plots = Vec::with_capacity(overlays.len());
-        let mut widgets = Vec::new();
-        let mut guides = Vec::new();
+        use proto::ControlKind as Kind;
+        let mut order = message.controls();
         for (index, overlay) in overlays.into_iter().enumerate() {
             let path = format!("overlay[{index}]");
-            match parts.embed(&path, overlay).node {
-                // A guide draws in the guide area of the plot, and its layers stay its own.
-                Some(Node::Plot(plot)) if plot.guide.is_some() => guides.push(plot),
-                Some(Node::Plot(plot)) => plots.push((path, plot)),
-                Some(Node::Widget(leaf)) => widgets.extend(leaf.widget),
+            let node = parts.embed(&path, overlay);
+            match node.node {
+                Some(ref view) if view.view().is_some_and(|v| v.guide.is_some()) => {
+                    order.push(Kind::View);
+                    message.guide_views.push(node);
+                }
+                Some(Node::Plot(plot)) if plot.guide.is_some() => {
+                    order.push(Kind::Plot);
+                    message.guides.push(plot);
+                }
+                Some(Node::Plot(mut plot)) => {
+                    order.extend(plot.controls());
+                    message.widgets.append(&mut plot.widgets);
+                    message.guides.append(&mut plot.guides);
+                    message.guide_views.append(&mut plot.guide_views);
+                    plots.push((path, plot));
+                }
+                Some(Node::Widget(leaf)) => {
+                    order.push(Kind::Widget);
+                    message.widgets.extend(leaf.widget);
+                }
                 _ => parts.errors.push((
                     path,
                     "an overlaid node is a plot or a widget leaf".to_string(),
                 )),
             }
         }
-        if plots.is_empty() && !widgets.is_empty() && message.coord.is_none() {
+        if plots.is_empty() && !message.widgets.is_empty() && message.coord.is_none() {
             parts.errors.push((
                 "overlay".to_string(),
                 "an overlay of widget leaves alone has no plot that holds their widgets"
                     .to_string(),
             ));
         }
-        if plots.is_empty() && !guides.is_empty() && message.coord.is_none() {
+        if plots.is_empty()
+            && (!message.guides.is_empty() || !message.guide_views.is_empty())
+            && message.coord.is_none()
+        {
             parts.errors.push((
                 "overlay".to_string(),
                 "an overlay of guides alone has no plot that holds the guides".to_string(),
@@ -307,8 +343,9 @@ impl Finish for proto::Plot {
                 parts.errors.push((path, reason));
             }
         }
-        message.widgets.extend(widgets);
-        message.guides.extend(guides);
+        if order.windows(2).any(|w| w[0] != w[1]) {
+            message.control_order = order.into_iter().map(|kind| kind as i32).collect();
+        }
         (message, parts)
     }
 }
@@ -440,8 +477,6 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
                 plot.classes.push(class.clone());
             }
         }
-        plot.widgets.extend(child.widgets.iter().cloned());
-        plot.guides.extend(child.guides.iter().cloned());
     }
     // The options of the plot's own coordinate system win over those of the overlaid plots.
     if let Some(Coord::Canvas(canvas)) = &mut plot.coord {

@@ -156,6 +156,9 @@ enum Place {
 fn local_node(node: &mut proto::Node, place: Place) {
     match node.node.as_mut().expect("a valid node has a kind") {
         Node::Plot(plot) => {
+            for view in &mut plot.guide_views {
+                local_node(view, Place::Root);
+            }
             default_to_none(&mut plot.resolve);
             distinct(&mut plot.classes);
             widgets(&mut plot.widgets);
@@ -294,6 +297,9 @@ impl Hoist<'_> {
                 let path = format!("{path}.plot");
                 let (declared, partition) = self.declare(&path, parent);
                 plot.partition = declared;
+                for (i, view) in plot.guide_views.iter_mut().enumerate() {
+                    self.node(view, &format!("{path}.guide_views[{i}]"), &partition);
+                }
                 let mut layer = |coord: &str, index: usize, values: &mut Vec<_>| {
                     *values = self
                         .declare(&format!("{path}.{coord}.layers[{index}]"), &partition)
