@@ -360,6 +360,12 @@ pub(crate) fn merge_widget(
         if submit(a) != submit(b) {
             return Err(differ("update"));
         }
+        if a.initial_text != b.initial_text {
+            return Err(differ("initial_text"));
+        }
+        if a.autofocus() != b.autofocus() {
+            return Err(differ("autofocus"));
+        }
         if a.clear_on_submit() != b.clear_on_submit() {
             return Err(differ("clear_on_submit"));
         }

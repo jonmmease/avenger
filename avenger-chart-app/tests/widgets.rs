@@ -1217,3 +1217,40 @@ async fn rebinding_only_the_submission_counter_discards_the_draft_and_focus() {
     assert_eq!(report.variables.len(), 1);
     assert!(report.variable("second").is_some());
 }
+
+fn seeded_chart(seed: &str) -> Chart {
+    leaves(
+        vec![Widget::text_input(
+            TextInputWidget::new(WidgetTarget::variable("guess"))
+                .update(TextInputUpdate::Submit)
+                .initial_text(seed)
+                .autofocus(true)
+                .clear_on_submit(true),
+        )
+        .id("editor")],
+        vec![Variable::new("guess", "old")],
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn initial_text_is_private_and_sampled_once_per_mount() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let (mut app, updates, changes) = app(seeded_chart("seed")).await;
+    assert!(text_at(&scene(&app, false), "seed").is_some());
+    assert!(!app.state().kept_keys().focused);
+    send(&mut app, [keypress(Tab)]).await;
+    assert_eq!(app.copy_text(), "seed");
+    send(&mut app, [Paste("draft".into())]).await;
+    updates.send(seeded_chart("other"));
+    refresh_until(&mut app, |a| matches!(&a.state().widgets()[0].spec, WidgetSpec::TextInput {initial_text: Some(s),..} if s=="other")).await;
+    assert!(text_at(&scene(&app, false), "draft").is_some());
+    send(&mut app, [keypress(Escape)]).await;
+    assert!(text_at(&scene(&app, false), "seed").is_some());
+    assert!(changes.lock().unwrap().is_empty());
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("old".into()));
+    send(&mut app, [keypress(Enter)]).await;
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("seed".into()));
+    assert!(text_at(&scene(&app, false), "seed").is_none());
+    send(&mut app, [keypress(Escape)]).await;
+    assert!(text_at(&scene(&app, false), "seed").is_some());
+}

@@ -30,6 +30,9 @@ pub(super) struct WidgetCall {
     pub target: Option<(String, TextRange)>,
     pub submit: Option<bool>,
     pub clear: Option<bool>,
+    pub autofocus: Option<bool>,
+    /// Unknown until execution, omitted, or a known draft.
+    pub initial_text: Option<Option<String>>,
 }
 
 /// The positional channels, whose columns a box or a lasso tests when its tool names none.
@@ -488,10 +491,12 @@ impl Pass<'_> {
                         || previous.bindings != bindings
                         || differs(previous.submit, submit)
                         || differs(previous.clear, clear)
+                        || differs(previous.autofocus, call.autofocus)
+                        || matches!((&previous.initial_text, &call.initial_text), (Some(a), Some(b)) if a != b)
                     {
                         let message = format!(
                             "copies of widget `{id}` must have the same kind, output bindings, \
-                             update mode and clear_on_submit setting"
+                             update mode, clear_on_submit, initial_text and autofocus settings"
                         );
                         self.error(at, message);
                         return generated;
@@ -509,6 +514,8 @@ impl Pass<'_> {
                     bindings,
                     submit,
                     clear,
+                    autofocus: call.autofocus,
+                    initial_text: call.initial_text,
                 };
                 self.variable_widgets.push(primary.clone());
                 for (name, at, output) in outputs.into_iter().flatten() {

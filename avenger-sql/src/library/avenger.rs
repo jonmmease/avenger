@@ -723,6 +723,26 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             if mode.is_some_and(|m| !matches!(m, "input" | "submit")) {
                 return Err(call.error_at(at("update"), "update must be 'input' or 'submit'"));
             }
+            if let Some(seed) = given("initial_text") {
+                if mode == Some("input") {
+                    return Err(call.error_at(
+                        at("initial_text"),
+                        "initial_text requires update => 'submit'",
+                    ));
+                }
+                if let Expr::Literal(value, _) = seed {
+                    if value
+                        .try_as_str()
+                        .flatten()
+                        .is_none_or(|s| s.contains(['\r', '\n']))
+                    {
+                        return Err(call.error_at(
+                            at("initial_text"),
+                            "initial_text must be a non-null single-line STRING",
+                        ));
+                    }
+                }
+            }
             if mode == Some("input")
                 && matches!(
                     given("clear_on_submit"),

@@ -1979,6 +1979,13 @@ fn text_input_rejects_invalid_output_bindings_and_modes() {
         ("DECLARE n INT64;", "submissions => n", "&"),
         ("DECLARE n INT64;", "submissions => &missing", "variable"),
         ("", "clear_on_submit => TRUE", "submit"),
+        ("", "initial_text => 'abc'", "submit"),
+        ("", "update => 'submit', initial_text => NULL", "non-null"),
+        (
+            "",
+            "update => 'submit', initial_text => 'two\\nlines'",
+            "single-line",
+        ),
         ("", "id => q", "constant string id"),
         ("", "update => 'blur'", "submit"),
         ("", "update => NULL", "submit"),
@@ -2053,6 +2060,8 @@ fn text_input_checks_copy_options_and_one_writer_for_each_output() {
         "submissions => &n",
         "submissions => &n, update => 'submit'",
         "submissions => &n, update => 'submit', clear_on_submit => NULL",
+        "submissions => &n, update => 'submit', clear_on_submit => TRUE, autofocus => TRUE",
+        "submissions => &n, update => 'submit', clear_on_submit => TRUE, initial_text => ''",
         "submissions => &m, update => 'submit', clear_on_submit => TRUE",
         "update => 'submit', clear_on_submit => TRUE",
     ] {

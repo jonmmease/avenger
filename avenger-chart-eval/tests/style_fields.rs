@@ -41,6 +41,8 @@ const CONTENT: &[(&str, &[&str])] = &[
             "placeholder",
             "update",
             "clear_on_submit",
+            "initial_text",
+            "autofocus",
         ],
     ),
     ("Variable", &["name", "initial"]),
