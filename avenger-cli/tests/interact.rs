@@ -1605,3 +1605,80 @@ fn text_input_filter_recovers_when_no_titles_match() {
     assert!(replies[0].contains("No matches"));
     assert!(replies[1].contains("Arrival"));
 }
+
+fn todo(script: &str) -> Vec<Value> {
+    let dir = project();
+    fs::write(
+        dir.path().join("todo.av.sql"),
+        include_str!("../../examples/todo/todo.av.sql"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("todo.css"),
+        include_str!("../../examples/todo/todo.css"),
+    )
+    .unwrap();
+    fs::write(dir.path().join("keys.txt"), script).unwrap();
+    let out = interact()
+        .current_dir(dir.path())
+        .args([
+            "todo.av.sql",
+            "--size",
+            "314x102",
+            "--style",
+            "todo.css",
+            "--json",
+            "--script",
+            "keys.txt",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{stdout} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    json_lines(&stdout)
+        .filter_map(|v| v.get("variables").or(v.get("rows")).cloned())
+        .collect()
+}
+
+#[test]
+fn todo_submit_count_survives_remount_and_identical_text() {
+    let replies = todo(
+        r#"wait 3f
+show variable submissions
+dblclick 68 50
+wait 3f
+key Tab
+key Tab
+type "Buy eggs"
+key Enter
+wait 3f
+show query FROM tasks |> ORDER BY task_id |> SELECT description
+show variable submissions
+dblclick 68 82
+wait 3f
+key Tab
+key Tab
+type "Buy eggs"
+key Enter
+wait 3f
+show query FROM tasks |> ORDER BY task_id |> SELECT description
+show variable submissions
+show variable editing"#,
+    );
+    assert_eq!(
+        replies,
+        *serde_json::json!([
+            {"submissions":0},
+            [{"description":"Buy eggs"},{"description":"Buy milk"}],
+            {"submissions":1},
+            [{"description":"Buy eggs"},{"description":"Buy eggs"}],
+            {"submissions":2}, {"editing":null}
+        ])
+        .as_array()
+        .unwrap()
+    );
+}
