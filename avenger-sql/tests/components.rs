@@ -3245,6 +3245,15 @@ async fn only_requested_host_scales_are_read_without_fitting_or_merging() {
             if channel == "fill" { "Local" } else { "Host" }
         );
     }
+    let mismatch = format!(
+        "{head} FROM penguins
+        |> AGGREGATE mark_symbol(color => body_mass_g, controls => [{call}]) AS chart"
+    );
+    let msg = format!("{:?}", pass::run(&mismatch).await.unwrap_err());
+    assert!(
+        msg.contains("cannot inherit `color`") && msg.contains("sample"),
+        "{msg}"
+    );
     let text = format!(
         "{head} FROM UNNEST(['host']) AS k
         |> AGGREGATE layer(
@@ -3266,6 +3275,7 @@ fn control_options_reject_invalid_channels_and_bare_stack_calls() {
         "['text']",
         "['color','color']",
         "['unknown']",
+        "['color'], inherit_scales = ['size']",
         "'fill'",
     ] {
         let sql = format!(
@@ -3285,4 +3295,23 @@ fn control_options_reject_invalid_channels_and_bare_stack_calls() {
         .diagnostics
         .iter()
         .any(|d| d.message.contains("controls")));
+}
+
+#[tokio::test]
+async fn an_overlay_can_stand_alone_but_cannot_be_a_control() {
+    let head = "CREATE COMPONENT status()
+        BEGIN FROM one_row |> SELECT overlay(text_box('a'), text_box('b')) AS chart; END;";
+    chart(&format!(
+        "{head} FROM one_row |> SELECT status(id => 'badge') AS chart"
+    ))
+    .await;
+    let sql = format!(
+        "{head} FROM one_row
+        |> AGGREGATE mark_symbol(x => 1, controls => [status(id => 'badge')]) AS chart"
+    );
+    let msg = format!("{:?}", pass::run(&sql).await.unwrap_err());
+    assert!(
+        msg.contains("badge") && msg.contains("must return a plot"),
+        "{msg}"
+    );
 }
