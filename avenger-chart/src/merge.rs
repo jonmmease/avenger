@@ -351,6 +351,19 @@ pub(crate) fn merge_widget(
     if (merged.selection(), merged.variable()) != (other.selection(), other.variable()) {
         return Err("have different targets".to_string());
     }
+    if let (Some(Kind::TextInput(a)), Some(Kind::TextInput(b))) = (&merged.kind, &other.kind) {
+        if a.submissions != b.submissions {
+            return Err(differ("submissions"));
+        }
+        let submit =
+            |input: &proto::TextInputWidget| input.update() == proto::TextInputUpdate::Submit;
+        if submit(a) != submit(b) {
+            return Err(differ("update"));
+        }
+        if a.clear_on_submit() != b.clear_on_submit() {
+            return Err(differ("clear_on_submit"));
+        }
+    }
     // The domains merge by their own rule, and the columns not at all, so the fields of the rest
     // merge one by one.
     let domain = |widget: &mut proto::Widget| -> Option<proto::WidgetDomain> {
@@ -359,7 +372,7 @@ pub(crate) fn merge_widget(
             Kind::RangeSlider(slider) => slider.domain.take(),
             Kind::Radio(radio) => radio.domain.take(),
             Kind::Checkboxes(checkboxes) => checkboxes.domain.take(),
-            Kind::Checkbox(_) | Kind::Mode(_) => None,
+            Kind::Checkbox(_) | Kind::TextInput(_) | Kind::Mode(_) => None,
         }
     };
     let restore =
@@ -369,7 +382,7 @@ pub(crate) fn merge_widget(
             Some(Kind::RangeSlider(slider)) => slider.domain = value,
             Some(Kind::Radio(radio)) => radio.domain = value,
             Some(Kind::Checkboxes(checkboxes)) => checkboxes.domain = value,
-            Some(Kind::Checkbox(_) | Kind::Mode(_)) | None => {}
+            Some(Kind::Checkbox(_) | Kind::TextInput(_) | Kind::Mode(_)) | None => {}
         };
     let mut rest = other.clone();
     let column = merged.column().to_string();

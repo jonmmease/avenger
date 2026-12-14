@@ -696,7 +696,7 @@ fn a_slider_of_a_variable_over_dates_sets_a_date() {
     assert!(texts.iter().any(|text| text == "2020-01-11"), "{texts:?}");
 
     let written = evaluator.write_widget(widget, &WidgetValue::Number(first + 45.0));
-    assert_eq!(written, Some(Written::Variable("at".to_string())));
+    assert_eq!(written, Some(Written::Variables(vec!["at".to_string()])));
     assert_eq!(
         evaluator.variables()["at"].as_ref(),
         &Date32Array::from(vec![FIRST_DAY + 45]) as &dyn Array

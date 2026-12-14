@@ -2053,7 +2053,7 @@ pub fn analyze(
     pass.check_markers(root);
     pass.check_ids();
     let instance_reads = pass.instance_reads();
-    let widget_variables = pass.check_variables();
+    let widget_variables = pass.check_variables(&mut statements);
     let event_outcomes = pass.check_event_queries(&statements, &widget_variables);
     let event_variables = pass.row_variables();
     Analysis {

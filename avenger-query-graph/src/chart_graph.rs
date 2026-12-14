@@ -2018,6 +2018,23 @@ impl ChartGraph {
 
         // From the top down: the columns that the plans read of each node for any state of the
         // selections and any value of the variables, through the nodes that follow.
+        // This pass only finds columns to keep. A placeholder shared by a
+        // widget and a mark must remain visible to both simplifiers until a
+        // run binds it. Common subexpression elimination would replace it by
+        // a column in a new projection. Actual runs use the full optimizer.
+        use datafusion::optimizer::{
+            common_subexpr_eliminate::CommonSubexprEliminate, Optimizer, OptimizerRule,
+        };
+        let cse = CommonSubexprEliminate::new();
+        let optimizer = Optimizer::with_rules(
+            inner
+                .state
+                .optimizers()
+                .iter()
+                .filter(|rule| rule.name() != cse.name())
+                .cloned()
+                .collect(),
+        );
         let mut columns: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
         let mut reached = vec![false; count];
         for top in &nodes.tops {
@@ -2055,9 +2072,13 @@ impl ChartGraph {
             // The placeholders of the variables stay, so the optimizer folds nothing on the
             // first value of one, and the plan reads the columns that it reads for any value.
             let plan = for_any_state(projected(node, &columns[index])?, &fields)?;
-            let plan = inner
-                .state
-                .optimize(&with_params(plan, constant(node), params)?)?;
+            let plan = with_params(plan, constant(node), params)?;
+            let plan = inner.state.analyzer().execute_and_check(
+                plan,
+                inner.state.config_options(),
+                |_, _| {},
+            )?;
+            let plan = optimizer.optimize(plan, &inner.state, |_, _| {})?;
             let wanted = cut_requests(&plan, node.inputs.len())?;
             for (position, wanted) in wanted.into_iter().enumerate() {
                 if let Some(wanted) = wanted {

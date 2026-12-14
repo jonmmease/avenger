@@ -977,3 +977,190 @@ async fn a_held_key_cannot_toggle_a_different_mode_after_a_chart_update() {
     assert!(app.state().modes().is_empty());
     assert!(!app.state().kept_keys().focused);
 }
+
+fn keypress(
+    key: avenger_eventstream::window::NamedKey,
+) -> avenger_eventstream::window::WindowEvent {
+    use avenger_eventstream::window::{Key, NamedKey, WindowEvent, WindowKeyboardInput};
+    WindowEvent::KeyboardInput(WindowKeyboardInput {
+        key: Key::Named(key),
+        state: ElementState::Pressed,
+        text: (key == NamedKey::Enter).then(|| "\n".into()),
+    })
+}
+
+fn guess_chart(prefix: bool) -> Chart {
+    let field = Widget::text_input(
+        TextInputWidget::new(WidgetTarget::variable("guess"))
+            .update(TextInputUpdate::Submit)
+            .clear_on_submit(true)
+            .submissions("attempts")
+            .placeholder("Type"),
+    )
+    .id("field");
+    let mut widgets = vec![field];
+    if prefix {
+        widgets.insert(
+            0,
+            Widget::text_input(TextInputWidget::new(WidgetTarget::variable("other"))).id("other"),
+        );
+    }
+    leaves(
+        widgets,
+        vec![
+            Variable::new("guess", ""),
+            Variable::new("other", ""),
+            Variable::new("attempts", 0_i64),
+        ],
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_input_moves_with_its_draft_and_publishes_an_atomic_submission() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let (mut app, updates, changes) =
+        app_reporting(guess_chart(false), avenger_chart_app::Reports::Settled).await;
+    let [x, y, w, h] = app.state().widgets()[0].rect;
+    send(&mut app, [moved([x + w / 2.0, y + h / 2.0])]).await;
+    assert_eq!(app.cursor(), avenger_common::cursor::CursorIcon::Text);
+    send(&mut app, [keypress(Tab), Paste("apple".into())]).await;
+    assert!(app.text_entry().is_some());
+    assert!(changes.lock().unwrap().is_empty());
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("".into()));
+    send(
+        &mut app,
+        [
+            keypress(Shift),
+            keypress(ArrowLeft),
+            key(Shift, ElementState::Released),
+        ],
+    )
+    .await;
+    assert_eq!(app.copy_text(), "e");
+    updates.send(ChartUpdate::new(guess_chart(true)));
+    refresh_until(&mut app, |app| app.state().widgets().len() == 2).await;
+    assert_eq!(app.copy_text(), "e");
+    let caret = app.text_entry().unwrap();
+    let [_, y, _, height] = app.state().widgets()[1].rect;
+    assert!((y..=y + height).contains(&caret[1]));
+    send(&mut app, [keypress(Enter)]).await;
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("apple".into()));
+    assert_eq!(changes.lock().unwrap().len(), 1);
+    let first = last(&changes);
+    assert!(first.settled);
+    assert_eq!(first.variables.len(), 2);
+    assert_eq!(
+        first
+            .variable("attempts")
+            .unwrap()
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
+        1
+    );
+    assert!(text_at(&scene(&app, false), "Type").is_some());
+    updates.set_variable("attempts", scalar(Int64Array::from(vec![7])));
+    app.refresh().await;
+    send(&mut app, [Paste("apple".into()), keypress(Enter)]).await;
+    let repeated = last(&changes);
+    assert_eq!(repeated.variables.len(), 1);
+    assert_eq!(
+        repeated
+            .variable("attempts")
+            .unwrap()
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
+        8
+    );
+    send(&mut app, [Paste("discard".into()), keypress(Escape)]).await;
+    assert_eq!(changes.lock().unwrap().len(), 2);
+    assert!(text_at(&scene(&app, false), "apple").is_some());
+    send(&mut app, [keypress(Enter), keypress(Enter)]).await;
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("".into()));
+    assert_eq!(changes.lock().unwrap().len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_text_input_does_not_insert_enter_or_emit_an_extra_report() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let (mut app, _, changes) = app(guess_chart(true)).await;
+    send(
+        &mut app,
+        [keypress(Tab), Paste("mixed\ncase".into()), keypress(Enter)],
+    )
+    .await;
+    assert_eq!(shown(&app, "other"), WidgetValue::Text("mixed case".into()));
+    assert_eq!(changes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_input_keeps_an_identical_draft_if_the_counter_overflows() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let (mut app, updates, changes) = app(guess_chart(false)).await;
+    send(
+        &mut app,
+        [keypress(Tab), Paste("apple".into()), keypress(Enter)],
+    )
+    .await;
+    updates.set_variable("attempts", scalar(Int64Array::from(vec![i64::MAX])));
+    app.refresh().await;
+    send(&mut app, [Paste("apple".into()), keypress(Enter)]).await;
+    assert!(text_at(&scene(&app, false), "apple").is_some());
+    send(&mut app, [Paste("s".into()), keypress(Enter)]).await;
+    assert!(text_at(&scene(&app, false), "apples").is_some());
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("apple".into()));
+    assert_eq!(changes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_input_clears_an_unchanged_draft_without_reporting_a_write() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let field = Widget::text_input(
+        TextInputWidget::new(WidgetTarget::variable("guess"))
+            .update(TextInputUpdate::Submit)
+            .clear_on_submit(true)
+            .placeholder("Type"),
+    );
+    let chart = leaves(vec![field], vec![Variable::new("guess", "same")]);
+    let (mut app, _, changes) = app(chart).await;
+    send(&mut app, [keypress(Tab), keypress(Enter)]).await;
+    assert!(text_at(&scene(&app, false), "Type").is_some());
+    assert!(changes.lock().unwrap().is_empty());
+    send(&mut app, [Paste("same".into()), keypress(Enter)]).await;
+    assert!(text_at(&scene(&app, false), "Type").is_some());
+    assert!(changes.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_text_input_counts_enters_separately_from_edits() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let field =
+        Widget::text_input(TextInputWidget::new(WidgetTarget::variable("guess")).submissions("n"));
+    let chart = leaves(
+        vec![field],
+        vec![Variable::new("guess", ""), Variable::new("n", 0_i64)],
+    );
+    let (mut app, _, changes) = app(chart).await;
+    send(
+        &mut app,
+        [
+            keypress(Tab),
+            Paste("a".into()),
+            Paste("b".into()),
+            keypress(Enter),
+            keypress(Enter),
+        ],
+    )
+    .await;
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("ab".into()));
+    assert_eq!(changes.lock().unwrap().len(), 4);
+    let report = last(&changes);
+    assert!(report.variable("guess").is_none());
+    assert_eq!(
+        report
+            .variable("n")
+            .unwrap()
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
+        2
+    );
+}

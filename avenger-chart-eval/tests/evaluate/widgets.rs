@@ -1027,7 +1027,7 @@ fn widgets_of_variables_draw_and_set_the_values_of_their_variables() {
     // Each widget sets a value of the type of its variable. A thumb at an end of the domain sets
     // the value of that end, and the item that clears a radio group sets a null.
     let written = evaluator.write_widget(bins, &WidgetValue::Number(50.0));
-    assert_eq!(written, Some(Written::Variable("bins".to_string())));
+    assert_eq!(written, Some(Written::Variables(vec!["bins".to_string()])));
     evaluator.write_widget(years, &WidgetValue::Range([1970.0, 1975.0]));
     evaluator.write_widget(origin, &WidgetValue::Item(None));
     evaluator.write_widget(origins, &WidgetValue::Items(vec![2, 0]));

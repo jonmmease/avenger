@@ -37,9 +37,12 @@ pub struct TextInput<State> {
     placeholder: Option<Text>,
     value: Option<Get<State, String>>,
     on_change: Option<Set<State, String>>,
-    on_submit: Option<Set<State, String>>,
+    on_submit: Option<Submit<State>>,
+    draft: Option<bool>,
     enabled: Option<Get<State, bool>>,
 }
+
+type Submit<State> = Arc<dyn Fn(&mut State, String) -> Option<Rebuild> + Send + Sync>;
 
 impl<State> TextInput<State> {
     /// Create a text input named `id`, without a label.
@@ -51,6 +54,7 @@ impl<State> TextInput<State> {
             value: None,
             on_change: None,
             on_submit: None,
+            draft: None,
             enabled: None,
         }
     }
@@ -84,17 +88,24 @@ impl<State> TextInput<State> {
 
     /// Run a callback with the value on Enter and return the scenes to rebuild. Without one,
     /// Enter reaches the app.
-    pub fn on_submit(
+    /// A callback may return `None` to reject the submission and keep the draft.
+    pub fn on_submit<R: Into<Option<Rebuild>>>(
         mut self,
-        on_submit: impl Fn(&mut State, String) -> Rebuild + Send + Sync + 'static,
+        on_submit: impl Fn(&mut State, String) -> R + Send + Sync + 'static,
     ) -> Self {
-        self.on_submit = Some(Arc::new(on_submit));
+        self.on_submit = Some(Arc::new(move |app, text| on_submit(app, text).into()));
         self
     }
 
     /// Read the input's enabled state from app state. Defaults to enabled.
     pub fn enabled(mut self, enabled: impl Fn(&State) -> bool + Send + Sync + 'static) -> Self {
         self.enabled = Some(Arc::new(enabled));
+        self
+    }
+
+    /// Keep edits local until the submit handler publishes them. Escape discards the draft.
+    pub fn defer_edits(mut self, clear_on_submit: bool) -> Self {
+        self.draft = Some(clear_on_submit);
         self
     }
 
@@ -151,6 +162,8 @@ impl<State> TextInput<State> {
             Key::Named(NamedKey::Backspace) => Action::Delete(reach, false),
             Key::Named(NamedKey::Delete) => Action::Delete(reach, true),
             Key::Named(NamedKey::Enter) if self.on_submit.is_some() => Action::Submit,
+            Key::Named(NamedKey::Escape) if self.draft.is_some() => Action::Revert,
+            Key::Named(NamedKey::Enter | NamedKey::Escape | NamedKey::Tab) => return None,
             Key::Character(key) if command => match key.to_ascii_lowercase() {
                 'a' => Action::SelectAll,
                 'x' => Action::Cut,
@@ -169,6 +182,11 @@ impl<State> TextInput<State> {
         app: &mut State,
         own: &mut TextInputState,
     ) -> Rebuild {
+        if own.composition.is_some()
+            && matches!(press.key, Key::Named(NamedKey::Enter | NamedKey::Escape))
+        {
+            return Rebuild::none();
+        }
         let edit = &mut own.edit;
         match self.action(press) {
             Some(Action::Move(reach, forward)) => {
@@ -177,10 +195,24 @@ impl<State> TextInput<State> {
             Some(Action::Delete(reach, forward)) => edit.delete(reach, forward),
             Some(Action::SelectAll) => edit.select_all(),
             Some(Action::Cut) => edit.insert(""),
-            Some(Action::Insert(text)) => edit.insert(text),
+            Some(Action::Insert(text)) => edit.insert(&single_line(text)),
+            Some(Action::Revert) => {
+                edit.sync(&self.current(app));
+                edit.place(edit.text.len(), false);
+            }
             Some(Action::Submit) => {
                 if let Some(on_submit) = &self.on_submit {
-                    return on_submit(app, edit.text.clone());
+                    let Some(rebuild) = on_submit(app, edit.text.clone()) else {
+                        return Rebuild::none();
+                    };
+                    if let Some(clear) = self.draft {
+                        let committed = self.current(app);
+                        if clear {
+                            edit.sync("");
+                        }
+                        own.baseline = Some(committed);
+                    }
+                    return rebuild;
                 }
             }
             Some(Action::Clipboard) | None => {}
@@ -242,6 +274,7 @@ enum Action<'a> {
     Cut,
     /// Copy or paste, which the host carries out.
     Clipboard,
+    Revert,
     Submit,
     Insert(&'a str),
 }
@@ -258,6 +291,7 @@ struct Parts {
 /// A text input's text, selection, scroll and drag.
 #[derive(Debug, Default)]
 pub struct TextInputState {
+    baseline: Option<String>,
     edit: Edit,
     /// How far the text scrolls left to keep the caret in the box.
     scroll: f32,
@@ -388,7 +422,21 @@ impl<State: Send + Sync + 'static> Widget<State> for TextInput<State> {
     }
 
     fn view(&self, app: &State, own: &TextInputState) -> TextInputView {
-        let value = self.current(app);
+        let committed = self.current(app);
+        if self.draft.is_some() && own.baseline.as_ref().is_some_and(|old| old != &committed) {
+            return TextInputView {
+                anchor: 0,
+                caret: 0,
+                scroll: 0.,
+                composition: None,
+                value: committed,
+            };
+        }
+        let value = if self.draft.is_some() && own.baseline.as_ref() == Some(&committed) {
+            own.edit.text.clone()
+        } else {
+            committed
+        };
         TextInputView {
             anchor: boundary(&value, own.edit.anchor),
             caret: boundary(&value, own.edit.caret),
@@ -523,9 +571,15 @@ impl<State: Send + Sync + 'static> Widget<State> for TextInput<State> {
         event: &SceneGraphEvent,
         _placed: &Placed,
         _app: &State,
-        _own: &TextInputState,
+        own: &TextInputState,
     ) -> Disposition {
         match event {
+            SceneGraphEvent::KeyPress(press)
+                if own.composition.is_some()
+                    && matches!(press.key, Key::Named(NamedKey::Enter | NamedKey::Escape)) =>
+            {
+                Disposition::Consume
+            }
             SceneGraphEvent::KeyPress(press) if self.action(press).is_some() => {
                 Disposition::Consume
             }
@@ -543,7 +597,16 @@ impl<State: Send + Sync + 'static> Widget<State> for TextInput<State> {
         own: &mut TextInputState,
     ) -> Rebuild {
         let value = self.current(app);
-        own.edit.sync(&value);
+        if self.draft.is_none() || own.baseline.as_ref() != Some(&value) {
+            own.edit.sync(&value);
+            if self.draft.is_some() {
+                own.edit.place(0, false);
+                own.scroll = 0.;
+                own.drag = None;
+                own.baseline = Some(value.clone());
+                own.composition = None;
+            }
+        }
         let parts = self.parts(placed.rect, cx);
         let mut rebuild = Rebuild::none();
         match event {
@@ -581,7 +644,7 @@ impl<State: Send + Sync + 'static> Widget<State> for TextInput<State> {
                 let _ = self.point(event, &parts, cx, own);
             }
         }
-        if own.edit.text != value {
+        if self.draft.is_none() && own.edit.text != value {
             if let Some(on_change) = &self.on_change {
                 rebuild.merge(on_change(app, own.edit.text.clone()));
             }

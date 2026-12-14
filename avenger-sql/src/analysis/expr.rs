@@ -2750,7 +2750,11 @@ impl Pass<'_> {
         // reads, with its range.
         let mut widget_column = None;
         let mut widget_selection_field = None;
-        let mut widget_target = None;
+        let mut widget_call = super::selection_checks::WidgetCall {
+            target: None,
+            submit: Some(false),
+            clear: Some(false),
+        };
         // Overlays attached to a mark or a `layer` through `tools => [...]` (SQL `CREATE TOOL`
         // calls) and `controls => [...]` (widgets and SQL `CREATE COMPONENT` calls).
         let is_layer = function.family == library::Family::Composition && function.name == "layer";
@@ -3200,9 +3204,15 @@ impl Pass<'_> {
             }
             // The target of a widget, by its name.
             let widget = function.family == library::Family::Widget;
-            if widget && param_is(crate::functions::widget::TARGET) {
+            let primary = param_is(crate::functions::widget::TARGET);
+            let output = widget
+                && avenger_chart::functions::widget(fname)
+                    .is_some_and(|spec| spec.outputs().iter().any(|o| param_is(o.name)));
+            if widget && (primary || output) {
                 self.target_marker(marker.as_ref(), &value, fname);
-                widget_target = super::selection::single_name(&value);
+                if primary {
+                    widget_call.target = super::selection::single_name(&value);
+                }
                 match self.widget_target(&value, fname) {
                     Some(target) => {
                         args.push((named, Arg::Value(target)));
@@ -3261,6 +3271,33 @@ impl Pass<'_> {
                     if formatted {
                         text_type = self.type_of(&expr, arg_scope);
                     }
+                    let mut expr = expr;
+                    if widget && (param_is("update") || param_is("clear_on_submit")) {
+                        use datafusion::optimizer::simplify_expressions::{
+                            ExprSimplifier, SimplifyContext,
+                        };
+                        if !expr.any_column_refs() {
+                            if let Ok(folded @ Expr::Literal(..)) =
+                                ExprSimplifier::new(SimplifyContext::default())
+                                    .simplify(expr.clone())
+                            {
+                                expr = folded;
+                            }
+                        }
+                        if param_is("update") {
+                            widget_call.submit = match &expr {
+                                Expr::Literal(value, _) => {
+                                    value.try_as_str().flatten().map(|mode| mode == "submit")
+                                }
+                                _ => None,
+                            };
+                        } else {
+                            widget_call.clear = match &expr {
+                                Expr::Literal(ScalarValue::Boolean(value), _) => *value,
+                                _ => None,
+                            };
+                        }
+                    }
                     // The patterns of a widget's readout and labels format its column's values.
                     if widget && param_is(crate::functions::widget::COLUMN) {
                         text_type = self.type_of(&expr, arg_scope);
@@ -3307,7 +3344,7 @@ impl Pass<'_> {
             let generated = self.widget_writes(
                 list.as_ref(),
                 fname,
-                widget_target,
+                widget_call,
                 widget_column.as_ref(),
                 propagated_field.as_deref(),
                 range,

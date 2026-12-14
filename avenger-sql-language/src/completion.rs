@@ -1219,10 +1219,20 @@ impl Document {
             if !nameable || named.contains(&param.name.to_ascii_lowercase()) {
                 continue;
             }
+            let marker = if function
+                .forms
+                .iter()
+                .flat_map(|form| &form.signature.args)
+                .any(|arg| arg.writes && arg.named_only && arg.param == param.name)
+            {
+                "&"
+            } else {
+                ""
+            };
             items.push(CompletionItem {
                 filter: None,
                 sort: sort(rank::ARGUMENT, &param.name),
-                insert: format!("{} => ", param.name),
+                insert: format!("{} => {marker}", param.name),
                 label: param.name.clone(),
                 kind: CompletionKind::Parameter,
                 detail: param.doc.lines().next().map(str::to_string),

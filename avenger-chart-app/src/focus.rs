@@ -93,6 +93,10 @@ pub struct KeptKeys {
     pub shift_tab: bool,
     /// Something in the chart has the keyboard focus, which reads Space and the arrow keys.
     pub focused: bool,
+    /// A text editor takes navigation and clipboard shortcuts.
+    pub text_input: bool,
+    /// Escape restores a draft and keeps keyboard focus.
+    pub revert: bool,
 }
 
 /// The keys that the chart of `state` keeps from its page. The Tab key moves through one cycle
@@ -116,10 +120,24 @@ pub(crate) fn kept_keys(state: &ChartAppState) -> KeptKeys {
             false => focus.widget > 0 || !stops.is_empty(),
         },
     };
+    let editor = match &state.keyboard {
+        Some(KeyboardFocus::Widget(focus)) => {
+            state
+                .widgets()
+                .get(focus.widget)
+                .and_then(|widget| match widget.spec {
+                    avenger_chart_eval::WidgetSpec::TextInput { submit, .. } => Some(submit),
+                    _ => None,
+                })
+        }
+        _ => None,
+    };
     KeptKeys {
         tab: next(true),
         shift_tab: next(false),
         focused: state.keyboard.is_some(),
+        text_input: editor.is_some(),
+        revert: editor == Some(true),
     }
 }
 

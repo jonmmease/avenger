@@ -59,7 +59,8 @@ use avenger_widgets::{
     Checkbox, CheckboxList, CheckboxListState, CheckboxListView, CheckboxState, CheckboxView, Look,
     Paint, Palette, Placed, RadioDirection, RadioGroup, RadioGroupState, RadioGroupView,
     RangeSlider, RangeSliderState, RangeSliderView, Slider, SliderState, SliderView, Text,
-    TextStyle, Widget, WidgetContext, WidgetError, WidgetEvent, WidgetStyle,
+    TextInput, TextInputState, TextInputView, TextStyle, Widget, WidgetContext, WidgetError,
+    WidgetEvent, WidgetStyle,
 };
 
 use crate::{
@@ -126,6 +127,12 @@ pub enum WidgetSpec {
     },
     /// One check box, which writes `value` while it is checked.
     Checkbox { value: ArrayRef },
+    TextInput {
+        placeholder: String,
+        submit: bool,
+        clear: bool,
+        submissions: Option<String>,
+    },
     /// One of the `modes` of a group of the chart's modes, with a label for each, which turns on
     /// the chosen mode: the mode's label as Typst markup, or its name as plain text.
     ModeGroup {
@@ -151,6 +158,8 @@ pub enum WidgetValue {
     Items(Vec<usize>),
     /// Whether a check box is checked.
     Checked(bool),
+    Text(String),
+    Submit(String),
 }
 
 /// What a widget writes.
@@ -389,6 +398,7 @@ impl WidgetSpec {
                 // Every box is checked in the clear state, which keeps every row.
                 None => (0..items.len()).collect(),
             }),
+            Self::TextInput { .. } => WidgetValue::Text(String::new()),
             Self::Checkbox { .. } => WidgetValue::Checked(set.is_some()),
             Self::ModeGroup { .. } => WidgetValue::Item(None),
             Self::ModeToggle { .. } => WidgetValue::Checked(false),
@@ -534,6 +544,9 @@ impl WidgetSpec {
                     .collect();
                 WidgetValue::Items(checked)
             }
+            Self::TextInput { .. } => WidgetValue::Text(
+                arrow::util::display::array_value_to_string(scalar, 0).unwrap_or_default(),
+            ),
             Self::Checkbox { .. } => WidgetValue::Checked(
                 !null && (scalar.as_boolean_opt()).is_some_and(|checked| checked.value(0)),
             ),
@@ -584,6 +597,11 @@ impl WidgetSpec {
                 let list = ListArray::try_new(field.clone(), offsets, held, None).ok()?;
                 Some(Arc::new(list))
             }
+            (Self::TextInput { .. }, WidgetValue::Text(text) | WidgetValue::Submit(text)) => cast(
+                &arrow::array::StringArray::from(vec![text.as_str()]),
+                data_type,
+            )
+            .ok(),
             (Self::Checkbox { .. }, WidgetValue::Checked(checked)) => {
                 let checked: ArrayRef = Arc::new(BooleanArray::from(vec![*checked]));
                 cast(&checked, data_type).ok()
@@ -638,6 +656,7 @@ pub(crate) fn kind_name(kind: &widget::Kind) -> &'static str {
         widget::Kind::RangeSlider(_) => "range_slider",
         widget::Kind::Radio(_) => "radio",
         widget::Kind::Checkboxes(_) => "checkboxes",
+        widget::Kind::TextInput(_) => "text_input",
         widget::Kind::Checkbox(_) => "checkbox",
         widget::Kind::Mode(_) => "mode",
     }
@@ -657,6 +676,7 @@ pub enum Control<State> {
     Radio(RadioGroup<State, Option<usize>>),
     Checkboxes(CheckboxList<State, usize>),
     Checkbox(Checkbox<State>),
+    TextInput(TextInput<State>),
 }
 
 /// The interaction state of a [`Control`].
@@ -669,6 +689,7 @@ pub enum ControlState {
     Radio(RadioGroupState),
     Checkboxes(CheckboxListState),
     Checkbox(CheckboxState),
+    TextInput(TextInputState),
 }
 
 /// What a [`Control`] shows.
@@ -679,6 +700,7 @@ pub enum ControlView {
     Radio(RadioGroupView),
     Checkboxes(CheckboxListView),
     Checkbox(CheckboxView),
+    TextInput(TextInputView),
 }
 
 impl<State: Send + Sync + 'static> Control<State> {
@@ -687,12 +709,13 @@ impl<State: Send + Sync + 'static> Control<State> {
     /// or for a leaf, in a row where the row fits its width.
     /// It reads its value from the state with `read` and writes each new value with `write`. A slider's gesture, which writes many
     /// values, ends with `settle` and its last value, and each change of the other kinds is a
-    /// gesture of its own, which `write` alone ends.
-    pub fn new(
+    /// gesture of its own. A text field calls `settle` on Enter. Returning `None`
+    /// rejects the submission without clearing its draft.
+    pub fn new<R: Into<Option<Rebuild>>>(
         widget: &EvaluatedWidget,
         read: impl Fn(&State) -> WidgetValue + Send + Sync + 'static,
         write: impl Fn(&mut State, WidgetValue) -> Rebuild + Send + Sync + 'static,
-        settle: impl Fn(&mut State, WidgetValue) -> Rebuild + Send + Sync + 'static,
+        settle: impl Fn(&mut State, WidgetValue) -> R + Send + Sync + 'static,
     ) -> Self {
         let (id, title, spec) = (widget.id.as_str(), &widget.title, &widget.spec);
         let direction = match (&widget.leaf, widget.side.is_vertical()) {
@@ -702,7 +725,7 @@ impl<State: Send + Sync + 'static> Control<State> {
         };
         let read: Read<State> = Arc::new(read);
         let write: Write<State> = Arc::new(write);
-        let settle: Write<State> = Arc::new(settle);
+
         match spec {
             WidgetSpec::Slider {
                 domain,
@@ -732,7 +755,11 @@ impl<State: Send + Sync + 'static> Control<State> {
                             _ => start,
                         })
                         .on_change(move |state, value| write(state, WidgetValue::Number(value)))
-                        .on_settle(move |state, value| settle(state, WidgetValue::Number(value))),
+                        .on_settle(move |state, value| {
+                            settle(state, WidgetValue::Number(value))
+                                .into()
+                                .unwrap_or_else(Rebuild::none)
+                        }),
                 )
             }
             WidgetSpec::RangeSlider {
@@ -762,7 +789,11 @@ impl<State: Send + Sync + 'static> Control<State> {
                             _ => whole,
                         })
                         .on_change(move |state, range| write(state, WidgetValue::Range(range)))
-                        .on_settle(move |state, range| settle(state, WidgetValue::Range(range))),
+                        .on_settle(move |state, range| {
+                            settle(state, WidgetValue::Range(range))
+                                .into()
+                                .unwrap_or_else(Rebuild::none)
+                        }),
                 )
             }
             WidgetSpec::Radio { labels, clear, .. } => {
@@ -786,6 +817,33 @@ impl<State: Send + Sync + 'static> Control<State> {
                         })
                         .on_change(move |state, items| write(state, WidgetValue::Items(items))),
                 )
+            }
+            WidgetSpec::TextInput {
+                placeholder,
+                submit,
+                clear,
+                submissions,
+            } => {
+                let mut input = TextInput::new(id)
+                    .placeholder(placeholder)
+                    .value(move |state| match read(state) {
+                        WidgetValue::Text(value) => value,
+                        _ => String::new(),
+                    });
+                if !title.source().is_empty() {
+                    input = input.label(title.clone());
+                }
+                if *submit {
+                    input = input.defer_edits(*clear);
+                } else {
+                    input =
+                        input.on_change(move |state, text| write(state, WidgetValue::Text(text)));
+                }
+                if *submit || submissions.is_some() {
+                    input = input
+                        .on_submit(move |state, text| settle(state, WidgetValue::Submit(text)));
+                }
+                Self::TextInput(input)
             }
             WidgetSpec::Checkbox { .. } | WidgetSpec::ModeToggle { .. } => {
                 let mut checkbox = Checkbox::new(id);
@@ -840,6 +898,7 @@ macro_rules! each {
             Control::Radio($inner) => $body,
             Control::Checkboxes($inner) => $body,
             Control::Checkbox($inner) => $body,
+            Control::TextInput($inner) => $body,
         }
     };
 }
@@ -855,6 +914,7 @@ macro_rules! with_state {
             (Control::Radio($inner), ControlState::Radio($state)) => $body,
             (Control::Checkboxes($inner), ControlState::Checkboxes($state)) => $body,
             (Control::Checkbox($inner), ControlState::Checkbox($state)) => $body,
+            (Control::TextInput($inner), ControlState::TextInput($state)) => $body,
             (control, _) => each!(control, $inner => {
                 let $state = &mut Default::default();
                 $body
@@ -873,6 +933,7 @@ impl<State: Send + Sync + 'static> Control<State> {
                 | (Control::Radio(_), ControlState::Radio(_))
                 | (Control::Checkboxes(_), ControlState::Checkboxes(_))
                 | (Control::Checkbox(_), ControlState::Checkbox(_))
+                | (Control::TextInput(_), ControlState::TextInput(_))
         );
         if !fits {
             *own = match self {
@@ -881,6 +942,7 @@ impl<State: Send + Sync + 'static> Control<State> {
                 Control::Radio(_) => ControlState::Radio(Default::default()),
                 Control::Checkboxes(_) => ControlState::Checkboxes(Default::default()),
                 Control::Checkbox(_) => ControlState::Checkbox(Default::default()),
+                Control::TextInput(_) => ControlState::TextInput(Default::default()),
             };
         }
     }
@@ -923,6 +985,9 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
             (Control::Checkbox(inner), ControlState::Checkbox(own)) => {
                 ControlView::Checkbox(inner.view(app, own))
             }
+            (Control::TextInput(inner), ControlState::TextInput(own)) => {
+                ControlView::TextInput(inner.view(app, own))
+            }
             (Control::Slider(inner), _) => {
                 ControlView::Slider(inner.view(app, &Default::default()))
             }
@@ -933,6 +998,9 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
             }
             (Control::Checkbox(inner), _) => {
                 ControlView::Checkbox(inner.view(app, &Default::default()))
+            }
+            (Control::TextInput(inner), _) => {
+                ControlView::TextInput(inner.view(app, &Default::default()))
             }
         }
     }
@@ -951,6 +1019,9 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
                 inner.draw(view, placed, cx)
             }
             (Control::Checkbox(inner), ControlView::Checkbox(view)) => inner.draw(view, placed, cx),
+            (Control::TextInput(inner), ControlView::TextInput(view)) => {
+                inner.draw(view, placed, cx)
+            }
             // A view of another kind draws nothing until the control's next view.
             _ => Ok(Vec::new()),
         }
@@ -979,7 +1050,41 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
             (Control::Checkbox(inner), ControlState::Checkbox(own)) => {
                 inner.disposition(event, placed, app, own)
             }
+            (Control::TextInput(inner), ControlState::TextInput(own)) => {
+                inner.disposition(event, placed, app, own)
+            }
             _ => each!(self, inner => inner.disposition(event, placed, app, &Default::default())),
+        }
+    }
+
+    fn cursor(&self, look: Look, own: &ControlState) -> Option<avenger_common::cursor::CursorIcon> {
+        match (self, own) {
+            (Control::TextInput(input), ControlState::TextInput(state)) => {
+                input.cursor(look, state)
+            }
+            (Control::TextInput(input), _) => input.cursor(look, &Default::default()),
+            _ => None,
+        }
+    }
+
+    fn copy_text<'a>(&self, view: &'a ControlView) -> Option<&'a str> {
+        if let (Control::TextInput(inner), ControlView::TextInput(view)) = (self, view) {
+            inner.copy_text(view)
+        } else {
+            None
+        }
+    }
+
+    fn text_entry(
+        &self,
+        view: &ControlView,
+        placed: &Placed,
+        cx: &WidgetContext<'_>,
+    ) -> Option<[f32; 4]> {
+        if let (Control::TextInput(inner), ControlView::TextInput(view)) = (self, view) {
+            inner.text_entry(view, placed, cx)
+        } else {
+            None
         }
     }
 
@@ -1394,6 +1499,12 @@ fn spec(chart: &Chart, group: &WidgetGroup, held: Option<&ArrayRef>) -> Result<W
                 },
             }
         }
+        widget::Kind::TextInput(input) => WidgetSpec::TextInput {
+            placeholder: input.placeholder.clone(),
+            submit: input.update() == proto::TextInputUpdate::Submit,
+            clear: input.clear_on_submit(),
+            submissions: input.submissions.clone(),
+        },
         widget::Kind::Checkbox(checkbox) => WidgetSpec::Checkbox {
             value: checkbox.value.as_ref().map_or_else(
                 || new_null_array(&DataType::Null, 1),

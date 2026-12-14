@@ -44,6 +44,7 @@ pub enum WidgetKind {
     Radio,
     Checkboxes,
     Checkbox,
+    TextInput,
 }
 
 impl WidgetKind {
@@ -52,7 +53,7 @@ impl WidgetKind {
         match self {
             Self::Slider | Self::RangeSlider => WidgetSummary::Extent,
             Self::Radio | Self::Checkboxes => WidgetSummary::Items,
-            Self::Checkbox => WidgetSummary::None,
+            Self::Checkbox | Self::TextInput => WidgetSummary::None,
         }
     }
 
@@ -68,6 +69,7 @@ impl WidgetKind {
                 DataType::Struct(Fields::from(vec![field("low"), field("high")]))
             }
             Self::Checkboxes => DataType::List(Field::new_list_field(domain.clone(), true).into()),
+            Self::TextInput => domain.clone(),
             Self::Checkbox => DataType::Boolean,
         }
     }
@@ -91,6 +93,9 @@ impl WidgetKind {
                 _ => None,
             },
             (Self::Checkboxes, DataType::List(item)) => Some(item.data_type().clone()),
+            (Self::TextInput, DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8) => {
+                Some(variable.clone())
+            }
             (Self::Checkbox, DataType::Boolean) => Some(DataType::Boolean),
             _ => None,
         }
@@ -142,6 +147,7 @@ pub(crate) enum KindBuilder {
     RangeSlider(Builder<proto::RangeSliderWidget>),
     Radio(Builder<proto::RadioWidget>),
     Checkboxes(Builder<proto::CheckboxesWidget>),
+    TextInput(Builder<proto::TextInputWidget>),
     Checkbox(Builder<proto::CheckboxWidget>),
 }
 
@@ -183,7 +189,35 @@ enum Writes {
     },
 }
 
+/// A named OUT argument. Its initial value also determines its SQL type.
+#[derive(Debug)]
+pub struct WidgetOutput {
+    pub name: &'static str,
+    pub doc: &'static str,
+    pub initial: fn() -> ArrayRef,
+}
+
 impl WidgetFunction {
+    /// Optional outputs follow the primary target in declaration order.
+    pub fn outputs(&self) -> &'static [WidgetOutput] {
+        match self.kind {
+            WidgetKind::TextInput => &[WidgetOutput {
+                name: "submissions",
+                doc: "An OUT INT64 variable without DEFAULT. Starts at zero and increments on each Enter, even for identical or empty text.",
+                initial: || std::sync::Arc::new(arrow::array::Int64Array::from(vec![0])),
+            }],
+            _ => &[],
+        }
+    }
+
+    pub fn has_column(&self) -> bool {
+        self.kind != WidgetKind::TextInput
+    }
+
+    pub fn options_start(&self) -> usize {
+        1 + self.outputs().len() + usize::from(self.has_column())
+    }
+
     /// A call of the widget function, without arguments.
     pub fn call(&'static self) -> WidgetCall {
         let kind = match self.kind {
@@ -191,6 +225,7 @@ impl WidgetFunction {
             WidgetKind::RangeSlider => KindBuilder::RangeSlider(Builder::default()),
             WidgetKind::Radio => KindBuilder::Radio(Builder::default()),
             WidgetKind::Checkboxes => KindBuilder::Checkboxes(Builder::default()),
+            WidgetKind::TextInput => KindBuilder::TextInput(Builder::default()),
             WidgetKind::Checkbox => KindBuilder::Checkbox(Builder::default()),
         };
         WidgetCall {
@@ -201,6 +236,7 @@ impl WidgetFunction {
                 scale: Builder::default(),
                 selection_field: None,
             },
+            outputs: Vec::new(),
             target: None,
             selections: Vec::new(),
         }
@@ -212,11 +248,32 @@ impl WidgetFunction {
 pub struct WidgetCall {
     function: &'static WidgetFunction,
     options: Options,
+    outputs: Vec<Bytes>,
     target: Option<Target>,
     selections: Vec<(String, proto::SelectionResolution)>,
 }
 
 impl WidgetCall {
+    /// Bind a supplied output to a variable with its current value.
+    pub fn output(&mut self, role: &str, name: &str, initial: ArrayRef) -> Result<(), ArgError> {
+        match (&mut self.options.kind, role) {
+            (KindBuilder::TextInput(input), "submissions")
+                if input.message.submissions.is_none() =>
+            {
+                input.message.submissions = Some(name.to_owned());
+            }
+            _ => return Err(ArgError::widget(format!("invalid output `{role}`"))),
+        }
+        let variable = proto::Variable::new(name, Value::scalar(initial));
+        self.outputs.push(
+            to_fragment(variable)
+                .map_err(ArgError::invalid)?
+                .encode_to_vec()
+                .into(),
+        );
+        Ok(())
+    }
+
     /// Declares `selections` in the call's chart, each a name and a resolution, as a binding
     /// declares the selections of its document in every chart, with the selection that the
     /// widget writes among them.
@@ -331,6 +388,7 @@ impl WidgetCall {
                             "a struct of the fields `low` and `high` of one type, the values \
                              at its two thumbs"
                         }
+                        WidgetKind::TextInput => "a STRING",
                         WidgetKind::Checkboxes => "a list of its checked items",
                         _ => "a Boolean, whether its box is checked",
                     };
@@ -341,6 +399,10 @@ impl WidgetCall {
                 }
                 let domain = scale.domain.is_some();
                 match (kind, column, domain) {
+                    (WidgetKind::TextInput, true, _) => {
+                        return fail("text_input() takes no column".into())
+                    }
+                    (WidgetKind::TextInput, false, _) => {}
                     (WidgetKind::Checkbox, true, _) => {
                         return fail(format!(
                             "checkbox() sets the variable `{variable}` to whether its box is \
@@ -416,7 +478,7 @@ impl WidgetCall {
         };
         let mut summary = WidgetSummary::None;
         let domain = match (kind, scale.domain.take()) {
-            (WidgetKind::Checkbox, _) => None,
+            (WidgetKind::Checkbox | WidgetKind::TextInput, _) => None,
             (_, None) => {
                 summary = kind.summary();
                 Some(summary_of(None, &scale))
@@ -515,6 +577,11 @@ impl WidgetCall {
                 (kind.target, kind.domain) = (target, domain);
                 widget::Kind::Checkboxes(kind)
             }
+            KindBuilder::TextInput(kind) => {
+                let mut kind = parts.embed("text_input", kind);
+                kind.target = target;
+                widget::Kind::TextInput(kind)
+            }
             KindBuilder::Checkbox(kind) => {
                 let mut kind = parts.embed("checkbox", kind);
                 match (sets, kind.value) {
@@ -550,7 +617,7 @@ impl WidgetCall {
             widget: fragment.encode_to_vec().into(),
             summary,
             selections: self.selections,
-            variable,
+            variables: variable.into_iter().chain(self.outputs).collect(),
         };
         // The chart of the widget over no rows is valid when the chart of every group is, apart
         // from the rules of the values themselves.
@@ -572,7 +639,14 @@ fn fit_name(name: &str) -> &'static str {
 /// holds the invalid field, in place of the path of the field in the chart, which a call does not
 /// write.
 fn describe(error: ChartError) -> String {
-    const KINDS: [&str; 5] = ["slider", "range_slider", "radio", "checkboxes", "checkbox"];
+    const KINDS: [&str; 6] = [
+        "slider",
+        "range_slider",
+        "radio",
+        "checkboxes",
+        "checkbox",
+        "text_input",
+    ];
     match error {
         ChartError::Invalid { path, reason } => {
             // The path is that of the leaf, its widget, its kind, and then the kind's field.
@@ -701,7 +775,7 @@ pub struct WidgetTemplate {
     selections: Vec<(String, proto::SelectionResolution)>,
     /// The encoded fragment of the variable that the widget sets, with its first value, which the
     /// chart declares, or `None` for a widget of a selection.
-    variable: Option<Bytes>,
+    variables: Vec<Bytes>,
 }
 
 /// A widget template as bytes: the fields of [`WidgetTemplate`], which
@@ -717,9 +791,9 @@ struct TemplateBytes {
     summary: u32,
     #[prost(message, repeated, tag = "4")]
     selections: Vec<SelectionBytes>,
-    /// The fragment of the variable that the widget sets.
-    #[prost(bytes = "bytes", optional, tag = "5")]
-    variable: Option<Bytes>,
+    /// The primary variable followed by bound outputs in role order. Older readers reject the new chart version.
+    #[prost(bytes = "bytes", repeated, tag = "5")]
+    variables: Vec<Bytes>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -747,7 +821,7 @@ impl WidgetTemplate {
                     resolution: *resolution as i32,
                 })
                 .collect(),
-            variable: self.variable.clone(),
+            variables: self.variables.clone(),
         }
         .encode_to_vec()
     }
@@ -777,7 +851,7 @@ impl WidgetTemplate {
             widget: decoded.widget,
             summary,
             selections,
-            variable: decoded.variable,
+            variables: decoded.variables,
         })
     }
 
@@ -839,18 +913,19 @@ impl WidgetTemplate {
         }
         let selections = (self.selections.iter())
             .map(|(name, resolution)| proto::Selection::new(name.as_str(), *resolution));
-        let variable = match &self.variable {
-            Some(variable) => {
-                let fragment = proto::Fragment::decode(variable.clone())
+        let variables = self
+            .variables
+            .iter()
+            .map(|bytes| {
+                let fragment = proto::Fragment::decode(bytes.clone())
                     .map_err(|error| ChartError::invalid("", error.to_string()))?;
-                Some(from_fragment::<proto::Variable>(&fragment)?)
-            }
-            None => None,
-        };
+                from_fragment::<proto::Variable>(&fragment)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         syntaxes
             .builder(proto::WidgetNode::new(builder))
             .selections(selections)
-            .variables(variable)
+            .variables(variables)
             .build()
     }
 }

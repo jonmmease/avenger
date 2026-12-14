@@ -273,6 +273,52 @@ async fn a_graph_s_file_steps_its_table_in_a_browser() {
     steps().await;
 }
 
+/// The first output edits a string and a count. The other two read one each.
+/// A page may batch reports before one run. A repeated submission sends
+/// just the count, preserving the string from the previous report.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn text_input_reports_survive_batching_in_a_saved_page() {
+    use arrow::array::StringViewArray;
+    use avenger_chart_app::ChartChange;
+    use avenger_query_web::GraphSession;
+    let mut session = GraphSession::new(include_bytes!(
+        "../../avenger-query-graph/tests/baselines/chart_graph/text-input.graph"
+    ))
+    .unwrap();
+    let report = |text: Option<&str>, n: i64| {
+        let mut change = ChartChange {
+            settled: true,
+            ..Default::default()
+        };
+        if let Some(text) = text {
+            change
+                .variables
+                .push(("guess".into(), Arc::new(StringViewArray::from(vec![text]))));
+        }
+        change
+            .variables
+            .push(("attempts".into(), Arc::new(Int64Array::from(vec![n]))));
+        change.to_message().unwrap().to_bytes().unwrap().to_vec()
+    };
+    let initial = session.inputs().run().await.unwrap();
+    assert!(session.change(report(Some("apple"), 1)).unwrap());
+    let first = session.inputs().run().await.unwrap();
+    assert_ne!(initial[1], first[1]);
+    assert_ne!(initial[2], first[2]);
+    assert!(session.change(report(None, 2)).unwrap());
+    let repeat = session.inputs().run().await.unwrap();
+    assert_eq!(first[1], repeat[1]);
+    assert_ne!(first[2], repeat[2]);
+    session.change(report(Some("pear"), 3)).unwrap();
+    session.change(report(None, 4)).unwrap();
+    let batched = session.inputs().run().await.unwrap();
+    assert_ne!(repeat[1], batched[1]);
+    assert_ne!(repeat[2], batched[2]);
+    session.change(report(Some("pear"), 4)).unwrap();
+    assert_eq!(batched, session.inputs().run().await.unwrap());
+}
+
 /// The session of a page takes the focus of a view and its changes as the bytes that the view
 /// reports, and answers the moves of the brush from the cells of the focus, with the charts of
 /// the runs without one.

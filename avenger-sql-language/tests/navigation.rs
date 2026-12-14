@@ -406,3 +406,19 @@ FROM one_row |> SELECT panel(&t) AS chart";
         .collect();
     assert_eq!(renamed, ["knob", "knob"]);
 }
+
+#[test]
+fn text_input_output_references_rename_with_the_counter() {
+    let text = "DECLARE guess STRING DEFAULT ''; DECLARE attempts INT64;
+        IMPORT MODULE avenger.controls.*;
+        FROM penguins |> AGGREGATE text_input(&guess, submissions => &attempts) AS controls;
+        FROM penguins |> SELECT attempts";
+    let doc = document(text);
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
+    assert_eq!(
+        target(&doc, "attempts", 1),
+        Some(("attempts", text.find("attempts").unwrap()))
+    );
+    let edits = doc.rename(find(&doc, "attempts", 1), "tries").unwrap();
+    assert_eq!(edited(&doc, &edits), text.replace("attempts", "tries"));
+}

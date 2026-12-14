@@ -358,8 +358,30 @@ impl LiveChart {
         // or row edge, is the widget's, not the chart's.
         let had_focus = self.app.state().kept_keys().focused;
         let frame = self.events(ui, rect, keyboard, on_top);
-        for event in &frame.events {
+        let mut events = frame.events.iter().enumerate().peekable();
+        for (at, cut) in frame.clipboard {
+            while events.peek().is_some_and(|(i, _)| *i < at) {
+                self.update(events.next().unwrap().1, runtime);
+            }
+            let text = self.app.copy_text();
+            if !text.is_empty() {
+                ui.ctx().copy_text(text.to_owned());
+                if cut && self.app.text_entry().is_some() {
+                    self.update(&WindowEvent::Paste(String::new()), runtime);
+                }
+            }
+        }
+        for (_, event) in events {
             self.update(event, runtime);
+        }
+        if keyboard {
+            if let Some([x, y, w, h]) = self.app.text_entry() {
+                let cursor_rect =
+                    egui::Rect::from_min_size(rect.min + egui::vec2(x, y), egui::vec2(w, h));
+                ui.ctx().output_mut(|out| {
+                    out.ime = Some(egui::output::IMEOutput { rect, cursor_rect })
+                });
+            }
         }
         // The key release may go to a different widget or window.
         if !self.window_focused || !self.input.listening(keyboard, on_top) {
@@ -515,11 +537,8 @@ impl LiveChart {
             .translate(raw, modifiers, rect, keyboard, on_top, takes_wheel);
         if lost_focus {
             frame.events.insert(0, WindowEvent::WindowFocused(false));
-        }
-        if frame.copy {
-            let text = self.app.copy_text();
-            if !text.is_empty() {
-                ui.ctx().copy_text(text.to_string());
+            for (at, _) in &mut frame.clipboard {
+                *at += 1;
             }
         }
         if self.input.hovered && takes_wheel {
@@ -564,7 +583,7 @@ struct ChartInput {
 struct InputFrame {
     events: Vec<WindowEvent>,
     tab_pressed: Option<bool>,
-    copy: bool,
+    clipboard: Vec<(usize, bool)>,
 }
 
 impl ChartInput {
@@ -599,7 +618,7 @@ impl ChartInput {
     ) -> InputFrame {
         let mut events = Vec::new();
         let mut tab_pressed = None;
-        let mut copy = false;
+        let mut clipboard = Vec::new();
         let local = |position: egui::Pos2| position - rect.min;
         for event in raw {
             match event {
@@ -662,6 +681,10 @@ impl ChartInput {
                 } if keyboard => {
                     // Character keys carry the modifiers of the Text event that follows.
                     self.sync(&mut events, at_input);
+                    if key == egui::Key::A && (at_input.mac_cmd || (at_input.ctrl && !at_input.alt))
+                    {
+                        events.push(input::key_event(Key::Character('a'), pressed, None));
+                    }
                     if let Some(named) = input::named_key(key) {
                         if pressed && named == NamedKey::Tab {
                             tab_pressed = Some(at_input.shift);
@@ -681,11 +704,30 @@ impl ChartInput {
                         events.push(input::key_event(key, false, None));
                     }
                 }
+                egui::Event::Ime(ime) if keyboard => {
+                    use avenger_eventstream::window::WindowComposing;
+                    match ime {
+                        egui::ImeEvent::Commit(text) => events.push(WindowEvent::Composed(text)),
+                        egui::ImeEvent::Preedit(text) => {
+                            events.push(WindowEvent::Composing(WindowComposing {
+                                cursor: Some(text.len()..text.len()),
+                                text,
+                            }))
+                        }
+                        egui::ImeEvent::Disabled => {
+                            events.push(WindowEvent::Composing(WindowComposing {
+                                text: String::new(),
+                                cursor: None,
+                            }))
+                        }
+                        egui::ImeEvent::Enabled => {}
+                    }
+                }
                 egui::Event::Paste(text) if keyboard => {
                     events.push(WindowEvent::Paste(text));
                 }
                 egui::Event::Copy | egui::Event::Cut if keyboard => {
-                    copy = true;
+                    clipboard.push((events.len(), matches!(event, egui::Event::Cut)));
                 }
                 _ => {}
             }
@@ -696,7 +738,7 @@ impl ChartInput {
         InputFrame {
             events,
             tab_pressed,
-            copy,
+            clipboard,
         }
     }
 }
@@ -705,6 +747,31 @@ impl ChartInput {
 mod input_tests {
     use super::*;
     use egui::{Event, Modifiers};
+
+    #[test]
+    fn text_editing_preserves_cut_order_and_composition() {
+        let mut input = ChartInput::default();
+        let raw = vec![
+            Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            },
+            Event::Cut,
+            Event::Ime(egui::ImeEvent::Preedit("é".into())),
+            Event::Ime(egui::ImeEvent::Commit("é".into())),
+        ];
+        let frame = input.translate(raw, Modifiers::CTRL, RECT, true, true, true);
+        assert_eq!(frame.clipboard, [(2, true)]);
+        assert_eq!(
+            frame.events[1],
+            input::key_event(Key::Character('a'), true, None)
+        );
+        assert!(matches!(&frame.events[2],WindowEvent::Composing(preedit) if preedit.text=="é"));
+        assert_eq!(frame.events[3], WindowEvent::Composed("é".into()));
+    }
 
     fn turn(modifiers: Modifiers) -> Event {
         Event::MouseWheel {

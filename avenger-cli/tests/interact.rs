@@ -1526,3 +1526,82 @@ show query FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird",
         serde_json::json!([{"bird":2},{"bird":3},{"bird":4}])
     );
 }
+
+#[test]
+fn text_input_keeps_a_draft_and_counts_repeated_submissions() {
+    let dir = project();
+    fs::write(dir.path().join("guess.av.sql"),"IMPORT MODULE avenger.controls.text_input;
+        DECLARE guess STRING DEFAULT ''; DECLARE attempts INT64;
+        FROM one_row |> AGGREGATE text_input(&guess, submissions => &attempts, update => 'submit', clear_on_submit => TRUE) AS chart").unwrap();
+    fs::write(
+        dir.path().join("keys.txt"),
+        "key Tab
+key a
+show variable guess
+key Enter
+show variable guess
+show variable attempts
+key a
+key Enter
+show variable guess
+show variable attempts
+key b
+key Escape
+key Enter
+show variable guess
+show variable attempts",
+    )
+    .unwrap();
+    let out = interact()
+        .current_dir(dir.path())
+        .args(["guess.av.sql", "--json", "--script", "keys.txt"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let values = json_lines(&stdout)
+        .filter_map(|v| v.get("variables").cloned())
+        .collect::<Vec<_>>();
+    let expected = serde_json::json!([
+        {"guess":""}, {"guess":"a"}, {"attempts":1}, {"guess":"a"},
+        {"attempts":2}, {"guess":"a"}, {"attempts":3}
+    ]);
+    assert_eq!(values, *expected.as_array().unwrap(), "{stdout}");
+}
+
+#[test]
+fn text_input_filter_recovers_when_no_titles_match() {
+    let dir = project();
+    fs::write(
+        dir.path().join("fields.av.sql"),
+        include_str!("../../examples/text-input/fields.av.sql"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("keys.txt"),
+        "key Tab\nkey z\nshow rows\nkey Backspace\nshow rows",
+    )
+    .unwrap();
+    let out = interact()
+        .current_dir(dir.path())
+        .args(["fields.av.sql", "--json", "--script", "keys.txt"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let replies = json_lines(&stdout)
+        .take(2)
+        .map(|r| r["rows"].to_string())
+        .collect::<Vec<_>>();
+    assert!(replies[0].contains("No matches"));
+    assert!(replies[1].contains("Arrival"));
+}

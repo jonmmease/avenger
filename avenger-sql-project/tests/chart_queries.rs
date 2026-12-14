@@ -6294,3 +6294,72 @@ FROM one_row |> SELECT state.id AS id, state.fp AS fp";
         assert!(graph.fallbacks().is_empty());
     }
 }
+
+#[tokio::test]
+async fn text_input_binds_both_variables_in_a_live_or_saved_graph() {
+    let (_root, project) = one_partition().await;
+    let head = "IMPORT MODULE avenger.controls.*;
+                DECLARE guess STRING DEFAULT '';
+                DECLARE attempts INT64;";
+    let field = "text_input(&guess, submissions => &attempts, update => 'submit')";
+    let label = |expr: &str| format!("mark_text(x => value(0.5), y => value(0.5), text => {expr})");
+    let both = label("CONCAT(guess, CAST(attempts AS STRING))");
+    for cells in [
+        vec![
+            field.to_owned(),
+            label("guess"),
+            label("CAST(attempts AS STRING)"),
+        ],
+        vec![format!("hconcat({field},{both})")],
+    ] {
+        let statements: Vec<_> = cells
+            .iter()
+            .map(|expr| format!("FROM one_row |> AGGREGATE {expr} AS chart"))
+            .collect();
+        let script = format!("{head} {}", statements.join(";\n"));
+        let mut queries = Vec::new();
+        for statement in &statements {
+            queries.push(run_part(&project, &script, statement).await.unwrap());
+        }
+        let graphs = three_graphs(&queries).await;
+        if queries.len() == 3 {
+            assert!(queries[0].variable_reads().is_empty());
+            assert_eq!(queries[1].variable_reads().len(), 1);
+            assert_eq!(queries[2].variable_reads().len(), 1);
+            let output =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-query-graph/tests/output");
+            std::fs::create_dir_all(&output).unwrap();
+            std::fs::write(
+                output.join("text-input.graph"),
+                graphs[1].encode().await.unwrap().bytes,
+            )
+            .unwrap();
+        }
+        let initial = native_charts(&queries).await;
+        for graph in graphs {
+            let count = graph
+                .variables()
+                .iter()
+                .find(|v| v.name == "attempts")
+                .unwrap();
+            assert_eq!(count.value, ScalarValue::from(0_i64));
+            let mut previous = initial.clone();
+            for n in [1_i64, 2, 4] {
+                let values = std::collections::BTreeMap::from([
+                    (
+                        "guess".to_owned(),
+                        ScalarValue::Utf8View(Some("apple".to_owned())),
+                    ),
+                    ("attempts".to_owned(), ScalarValue::from(n)),
+                ]);
+                let result = graph.run(&Default::default(), &values, None).await.unwrap();
+                let now: Vec<_> = result.iter().map(|b| chart_bytes(b)).collect();
+                assert_ne!(now.last(), previous.last());
+                if now.len() == 3 {
+                    assert_eq!(now[1] != previous[1], n == 1);
+                }
+                previous = now;
+            }
+        }
+    }
+}

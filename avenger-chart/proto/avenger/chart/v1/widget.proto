@@ -89,6 +89,7 @@ message Widget {
     CheckboxesWidget checkboxes = 13;
     CheckboxWidget checkbox = 14;
     ModeWidget mode = 15;
+    TextInputWidget text_input = 16;
   }
 }
 
@@ -303,4 +304,26 @@ message WidgetSummaryDomain {
     // As for `Scale.preferred`.
     ValueRef preferred = 8;
   }
+}
+
+// A single-line string editor. The draft belongs to the mounted control.
+message TextInputWidget {
+  WidgetTarget target = 1 [(avenger.chart.v1.required) = true];
+  // Optional variable that counts Enter presses.
+  optional string submissions = 2;
+  // Plain text to show when the field is empty.
+  string placeholder = 3;
+  // When to publish edits. The default is `input`.
+  TextInputUpdate update = 4;
+  // Clear the editor after Enter in submit mode. The variable keeps the submitted string.
+  optional bool clear_on_submit = 5;
+}
+
+// When a text field publishes a value.
+enum TextInputUpdate {
+  TEXT_INPUT_UPDATE_UNSPECIFIED = 0;
+  // Publish each edit.
+  TEXT_INPUT_UPDATE_INPUT = 1;
+  // Publish on Enter.
+  TEXT_INPUT_UPDATE_SUBMIT = 2;
 }

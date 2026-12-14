@@ -1334,10 +1334,43 @@ impl ChartEvaluator {
                 self.set_selections(states);
                 Some(Written::Selection(selection.clone()))
             }
+            (
+                WidgetTarget::Variable { variable, .. },
+                WidgetSpec::TextInput { submissions, .. },
+                _,
+            ) => {
+                use arrow::array::Int64Array;
+                let scalar = widget.scalar_for(value)?;
+                let variables = &mut self.state.variables;
+                let changed = variables.get(variable)?.as_ref() != scalar.as_ref();
+                let count = submissions
+                    .as_ref()
+                    .filter(|_| matches!(value, WidgetValue::Submit(_)));
+                // Validate both writes before publishing either one.
+                let mut names = Vec::new();
+                if let Some(name) = count {
+                    let current = variables.get_mut(name)?;
+                    if current.len() != 1 || current.is_null(0) {
+                        return None;
+                    }
+                    let count = current.as_any().downcast_ref::<Int64Array>()?.value(0);
+                    if count < 0 {
+                        return None;
+                    }
+                    let next = count.checked_add(1)?;
+                    *current = Arc::new(Int64Array::from(vec![next]));
+                    names.push(name.clone());
+                }
+                if changed {
+                    variables.insert(variable.clone(), scalar);
+                    names.push(variable.clone());
+                }
+                Some(Written::Variables(names))
+            }
             (WidgetTarget::Variable { variable, .. }, _, _) => {
                 let scalar = widget.scalar_for(value)?;
                 *self.state.variables.get_mut(variable)? = scalar;
-                Some(Written::Variable(variable.clone()))
+                Some(Written::Variables(vec![variable.clone()]))
             }
             (WidgetTarget::Modes, WidgetSpec::ModeGroup { modes, .. }, WidgetValue::Item(item)) => {
                 if let Some(name) = item.and_then(|item| modes.get(item)) {
@@ -1816,7 +1849,7 @@ pub enum Written {
     /// A clause of the selection of the name.
     Selection(String),
     /// The value of the variable of the name.
-    Variable(String),
+    Variables(Vec<String>),
 }
 
 /// The names of the owners of the clauses that the chart of `resolved` can hold of its own: the

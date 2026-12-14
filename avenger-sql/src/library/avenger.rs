@@ -605,8 +605,14 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         .description(spec.doc)
         .note(WIDGET_ID_NOTE)
         .family(Family::Widget)
-        .param(TARGET, TARGET_DOC)
-        .param(COLUMN, COLUMN_DOC);
+        .param(
+            TARGET,
+            if spec.kind == WidgetKind::TextInput {
+                "An INOUT STRING variable with a non-null single-line DEFAULT."
+            } else {
+                TARGET_DOC
+            },
+        );
     function.clauses.over = super::Over::Forbidden;
     // A widget reads every row of its group, which gives its items and its extent.
     function = function.without_where();
@@ -615,7 +621,19 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         writes: true,
         ..any(TARGET, true)
     };
-    let mut args = vec![target, any(COLUMN, false)];
+    let mut args = vec![target];
+    for output in spec.outputs() {
+        function = function.param(output.name, output.doc);
+        args.push(FormArg {
+            writes: true,
+            named_only: true,
+            ..any(output.name, false)
+        });
+    }
+    if spec.has_column() {
+        function = function.param(COLUMN, COLUMN_DOC);
+        args.push(any(COLUMN, false));
+    }
     for param in spec.params {
         function = function.chart_param(param.name, param.doc, takes(param));
         args.push(FormArg {
@@ -631,11 +649,14 @@ fn widget(spec: &'static WidgetFunction) -> Function {
     let option = move |param: &str| {
         (spec.params.iter())
             .position(|known| known.name == param)
-            .map(|index| index + 2)
+            .map(|index| index + spec.options_start())
     };
     let interval = matches!(spec.kind, WidgetKind::Slider | WidgetKind::RangeSlider);
     let function = function.with_signature(signature, move |call| {
-        let column = (call.value(1))
+        let column = spec
+            .has_column()
+            .then(|| call.value(1 + spec.outputs().len()))
+            .flatten()
             .filter(|column| !matches!(column, Expr::Literal(value, _) if value.is_null()));
         // The variable that the call sets, with its type, or `None` for a call of a selection.
         let variable = match call.value(0).and_then(target_of) {
@@ -644,10 +665,20 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         };
         // An option is a constant, which the rows don't give.
         for (index, param) in spec.params.iter().enumerate() {
-            let reads = (call.value(index + 2)).is_some_and(|value| value.any_column_refs());
+            let reads = (call.value(index + spec.options_start()))
+                .is_some_and(|value| value.any_column_refs());
             if reads {
+                if !spec.has_column() {
+                    return Err(call.error_at(
+                        index + spec.options_start(),
+                        format!(
+                            "`{}` of {name} takes a constant and cannot read the rows",
+                            param.name
+                        ),
+                    ));
+                }
                 return Err(call.error_at(
-                    index + 2,
+                    index + spec.options_start(),
                     format!(
                         "`{}` of {name} takes a constant, and its value reads the rows: only \
                          the column of {name}, its second argument, reads them",
@@ -660,7 +691,56 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         let at = |param: &str| option(param).expect("an option that the call gives");
         let described =
             |ty: &DataType| Ty::of_arrow(ty).map_or_else(|| ty.to_string(), |ty| ty.to_string());
-        // The type of the items of the list of an explicit domain.
+        for (index, output) in spec.outputs().iter().enumerate() {
+            if let Some(expr) = call.value(index + 1) {
+                let Some(Target::Variable { .. }) = target_of(expr) else {
+                    return Err(call.error_at(
+                        index + 1,
+                        format!(
+                            "`{}` requires a variable, as `{} => &attempts`",
+                            output.name, output.name
+                        ),
+                    ));
+                };
+            }
+        }
+        if spec.kind == WidgetKind::TextInput {
+            if variable
+                .as_ref()
+                .is_none_or(|(_, ty)| spec.kind.domain_type(ty).is_none())
+            {
+                return Err(
+                    call.error_at(0, "text_input requires a STRING variable with a DEFAULT")
+                );
+            }
+            let mode = match given("update") {
+                None => Some("input"),
+                Some(Expr::Literal(value, _)) => {
+                    Some(value.try_as_str().flatten().unwrap_or_default())
+                }
+                Some(_) => None,
+            };
+            if mode.is_some_and(|m| !matches!(m, "input" | "submit")) {
+                return Err(call.error_at(at("update"), "update must be 'input' or 'submit'"));
+            }
+            if mode == Some("input")
+                && matches!(
+                    given("clear_on_submit"),
+                    Some(Expr::Literal(ScalarValue::Boolean(Some(true)), _))
+                )
+            {
+                return Err(call.error_at(
+                    at("clear_on_submit"),
+                    "clear_on_submit requires update => 'submit'",
+                ));
+            }
+            return Ok(Planned::Aggregate {
+                func: udaf.clone(),
+                args: positional(call.values()),
+                filter: None,
+                result: None,
+            });
+        }
         let listed = given("domain")
             .and_then(|domain| call.type_of(domain).ok())
             .and_then(|ty| match ty {
@@ -940,6 +1020,10 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         })
     });
     let (query, result) = match spec.kind {
+        WidgetKind::TextInput => (
+            "DECLARE search STRING DEFAULT ''; IMPORT MODULE avenger.controls.text_input; FROM one_row |> AGGREGATE text_input(&search, placeholder => 'Find a movie') AS controls",
+            "Each edit updates `search`.",
+        ),
         WidgetKind::Slider => (
             "DECLARE f SELECTION; IMPORT MODULE avenger.controls.slider; FROM penguins |> \
              AGGREGATE slider(&f, body_mass_g, comparison => 'at_least') AS chart",
@@ -968,6 +1052,10 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         ),
     };
     let (variable_query, variable_result) = match spec.kind {
+        WidgetKind::TextInput => (
+            "DECLARE guess STRING DEFAULT ''; DECLARE attempts INT64; IMPORT MODULE avenger.controls.text_input; FROM one_row |> AGGREGATE text_input(&guess, submissions => &attempts, update => 'submit', clear_on_submit => TRUE) AS controls",
+            "Enter publishes the guess, increments `attempts` and clears the field.",
+        ),
         WidgetKind::Slider => (
             "DECLARE mass FLOAT64 DEFAULT 4000; IMPORT MODULE avenger.controls.slider; FROM \
              penguins |> AGGREGATE slider(&mass, body_mass_g) AS chart",

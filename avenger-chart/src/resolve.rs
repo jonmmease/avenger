@@ -1320,6 +1320,11 @@ fn widget_value_type(chart: &Chart, widget: &proto::Widget) -> Option<arrow::dat
     use arrow::datatypes::DataType;
     use proto::{widget::Kind, widget_domain::Domain};
     let data_type = match widget.kind.as_ref()? {
+        Kind::TextInput(_) => {
+            let name = widget.variable()?;
+            let variable = chart.variables().iter().find(|v| v.name == name)?;
+            chart.value(variable.initial.as_ref()?).data_type().clone()
+        }
         Kind::Checkbox(checkbox) => match &checkbox.value {
             Some(value) => chart.value(value).data_type().clone(),
             None => DataType::Boolean,
@@ -1443,6 +1448,7 @@ impl proto::Widget {
             Kind::RangeSlider(slider) => slider.target.as_ref(),
             Kind::Radio(radio) => radio.target.as_ref(),
             Kind::Checkboxes(checkboxes) => checkboxes.target.as_ref(),
+            Kind::TextInput(input) => input.target.as_ref(),
             Kind::Checkbox(checkbox) => checkbox.target.as_ref(),
             Kind::Mode(_) => None,
         };
@@ -1462,6 +1468,15 @@ impl proto::Widget {
     /// for a mode widget.
     pub fn selection(&self) -> Option<&str> {
         (self.selection_target()).map(|target| target.selection.as_str())
+    }
+
+    /// Variables written by this widget, primary first.
+    pub fn variable_names(&self) -> impl Iterator<Item = &str> {
+        let output = match &self.kind {
+            Some(proto::widget::Kind::TextInput(input)) => input.submissions.as_deref(),
+            _ => None,
+        };
+        self.variable().into_iter().chain(output)
     }
 
     /// The name of the variable that the widget sets, or `None` for a widget of a selection and
@@ -1521,7 +1536,7 @@ impl proto::Widget {
             Kind::RangeSlider(slider) => slider.domain.as_ref(),
             Kind::Radio(radio) => radio.domain.as_ref(),
             Kind::Checkboxes(checkboxes) => checkboxes.domain.as_ref(),
-            Kind::Checkbox(_) | Kind::Mode(_) => None,
+            Kind::Checkbox(_) | Kind::TextInput(_) | Kind::Mode(_) => None,
         };
         domain?.domain.as_ref()
     }
@@ -1541,6 +1556,7 @@ impl proto::Widget {
             Kind::RangeSlider(slider) => slider.target.as_mut(),
             Kind::Radio(radio) => radio.target.as_mut(),
             Kind::Checkboxes(checkboxes) => checkboxes.target.as_mut(),
+            Kind::TextInput(input) => input.target.as_mut(),
             Kind::Checkbox(checkbox) => checkbox.target.as_mut(),
             Kind::Mode(_) => None,
         };

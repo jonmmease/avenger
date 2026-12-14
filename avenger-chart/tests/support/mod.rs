@@ -247,6 +247,7 @@ pub fn target_mut(widget: &mut proto::Widget) -> &mut Option<proto::WidgetTarget
         Kind::Radio(radio) => &mut radio.target,
         Kind::Checkboxes(checkboxes) => &mut checkboxes.target,
         Kind::Checkbox(checkbox) => &mut checkbox.target,
+        Kind::TextInput(input) => &mut input.target,
         Kind::Mode(_) => panic!("a mode widget has no target"),
     }
 }

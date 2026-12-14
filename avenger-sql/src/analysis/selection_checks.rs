@@ -22,6 +22,15 @@ use datafusion::{
     logical_expr::{Expr, ExprSchemable},
 };
 
+/// Options that must agree across copies of one text field. Leave nonliteral
+/// values to the chart binder when the caller supplies them at evaluation.
+#[derive(Default)]
+pub(super) struct WidgetCall {
+    pub target: Option<(String, TextRange)>,
+    pub submit: Option<bool>,
+    pub clear: Option<bool>,
+}
+
 /// The positional channels, whose columns a box or a lasso tests when its tool names none.
 const POSITIONS: [&str; 6] = ["x", "y", "theta", "radius", "longitude", "latitude"];
 
@@ -408,7 +417,7 @@ impl Pass<'_> {
         &mut self,
         list: Option<&ast::ArgList>,
         fname: &str,
-        target: Option<(String, TextRange)>,
+        call: WidgetCall,
         column: Option<&Expr>,
         propagated_field: Option<&str>,
         range: TextRange,
@@ -420,7 +429,7 @@ impl Pass<'_> {
         };
         let id = own.or_else(|| generated.clone());
         let kind = avenger_chart::functions::widget(fname).map(|function| function.kind);
-        let Some((name, at)) = target else {
+        let Some((name, at)) = call.target else {
             return generated;
         };
         // Inside a component body, resolve targets through the instance's own bindings alone so an
@@ -444,7 +453,41 @@ impl Pass<'_> {
             if let (false, Some(variable), Some(id), Some(kind)) =
                 (known, self.declared_variable(&name), id, kind)
             {
-                self.variable_widgets.push(VariableWidget {
+                let spec = avenger_chart::functions::widget(fname).unwrap();
+                let outputs: Vec<_> = spec
+                    .outputs()
+                    .iter()
+                    .map(|output| {
+                        let (name, at) = single_name(&named(list, output.name)?)?;
+                        Some((self.declared_variable(&name)?, at, output))
+                    })
+                    .collect();
+                let bindings = outputs
+                    .iter()
+                    .map(|o| o.as_ref().map(|(name, _, _)| name.clone()))
+                    .collect();
+                let submit = call.submit;
+                let clear = call.clear;
+                if let Some(previous) = self
+                    .variable_widgets
+                    .iter()
+                    .find(|w| w.id == id && w.output.is_none())
+                {
+                    if previous.variable != variable {
+                        self.error(at,format!("the calls of the id `{id}` are copies of one widget, which sets `{}`, and this call sets `{variable}`: give this widget an `id` of its own, or the variable of its copies",previous.variable));
+                        return generated;
+                    }
+                    let differs = |a: Option<bool>, b: Option<bool>| matches!((a,b),(Some(a),Some(b)) if a!=b);
+                    if previous.kind != kind
+                        || previous.bindings != bindings
+                        || differs(previous.submit, submit)
+                        || differs(previous.clear, clear)
+                    {
+                        self.error(at,format!("copies of widget `{id}` must have the same kind, output bindings, update mode and clear_on_submit setting"));
+                        return generated;
+                    }
+                }
+                let primary = VariableWidget {
                     statement: self.statement,
                     variable,
                     id,
@@ -452,14 +495,37 @@ impl Pass<'_> {
                     call: range,
                     target: at,
                     instance: self.instance,
-                });
+                    output: None,
+                    bindings,
+                    submit,
+                    clear,
+                };
+                self.variable_widgets.push(primary.clone());
+                for (name, at, output) in outputs.into_iter().flatten() {
+                    if name == primary.variable {
+                        self.error(
+                            at,
+                            format!(
+                                "each output of `{}` requires a separate variable",
+                                primary.id
+                            ),
+                        );
+                        continue;
+                    }
+                    self.variable_widgets.push(VariableWidget {
+                        variable: name,
+                        target: at,
+                        output: Some(output),
+                        ..primary.clone()
+                    });
+                }
             }
             return generated;
         };
         let id = id.map(|id| self.instance_qualified(&id));
         let known = (self.selection_writes.iter())
             .any(|write| write.mark == range && write.instance == self.instance);
-        if !known && !self.defining {
+        if !known && !self.defining && kind != Some(WidgetKind::TextInput) {
             let field = named(list, "selection_field")
                 .and_then(|field| string(&field))
                 .or_else(|| propagated_field.map(str::to_string))
