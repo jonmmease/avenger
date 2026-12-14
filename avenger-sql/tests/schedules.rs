@@ -1105,3 +1105,14 @@ fn inferred_schedules_follow_resolved_names_and_tuple_members() {
         [None, None]
     );
 }
+
+#[test]
+fn an_inferred_table_checks_channel_options() {
+    let errors=pass::errors("CREATE TABLE clicks (seq INT64 OPTIONS (title = 'Seq')) AS (FROM avenger.new_events |> SELECT seq); FROM clicks");
+    assert!(
+        errors
+            .iter()
+            .any(|(message, _)| message.contains("takes only a description")),
+        "{errors:?}"
+    );
+}

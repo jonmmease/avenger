@@ -16,7 +16,7 @@ async function page(t, { framed = true, next = undefined } = {}) {
     constructor(bytes) {
       if (!bytes[0]) throw Error("bad file");
     }
-    get hasInputStatements() { return options.inputDriven; }
+    get hasInputStatements() { return !!options.inputDriven; }
     async advance(at) { calls.push(["advance", at]); return true; }
     get ticksEachFrame() { return options.framed; }
     get nextTick() { return options.next; }
@@ -675,24 +675,45 @@ test("a periodic tick does not replay input that the graph already processed", a
   ]);
 });
 
-test("a publication retry leaves the next input batch intact", async t => {
-  const p = await page(t, { framed: false });
+test("disconnecting the last view delivers the pending batch without a frame tick", async t => {
+  const p = await page(t);
   p.options.inputDriven = true;
   const a = p.mount();
   await p.finish("init");
   await p.finish("open");
   p.calls.length = 0;
-  p.options.retry = true;
-  change(a, 1);
-  await turn();
-  change(a, 2);
   a.view.callbacks.onEvents(Uint8Array.of(7));
+  change(a, 2);
+  await turn();
+  assert.equal(p.posts.length, 0);
+  a.disconnectedCallback();
   await p.finish();
-  await p.finish();
-  await p.finish();
-  assert.deepEqual(p.calls, [
-    ["change", 1], ["advance", undefined], ["run"],
-    ["run"],
-    ["change", 2], ["push", 1], ["advance", undefined], ["run"],
-  ]);
+  assert.deepEqual(p.calls, [["freeView"], ["change", 2], ["push", 1], ["advance", undefined], ["run"]]);
+  p.animation();
+  assert.equal(p.timers.size, 0);
 });
+
+for (const inputDriven of [false, true]) {
+  test(`a publication retry preserves queued events and inputs (inputDriven=${inputDriven})`, async t => {
+    const p = await page(t, { framed: false });
+    p.options.inputDriven = inputDriven;
+    const a = p.mount();
+    await p.finish("init");
+    await p.finish("open");
+    p.calls.length = 0;
+    p.options.retry = true;
+    change(a, 1);
+    await turn();
+    change(a, 2);
+    a.view.callbacks.onEvents(Uint8Array.of(7));
+    await p.finish();
+    await p.finish();
+    await p.finish();
+    const advance = inputDriven ? [["advance", undefined]] : [];
+    assert.deepEqual(p.calls, [
+      ["change", 1], ...advance, ["run"],
+      ["run"],
+      ["change", 2], ["push", 1], ...advance, ["run"],
+    ]);
+  });
+}

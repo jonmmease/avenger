@@ -3621,6 +3621,7 @@ async fn a_counter_adds_one_at_each_tick_and_at_no_run_between() {
                 .map(|(name, value)| {
                     let kept = avenger_query_graph::chart_graph::KeptStatement {
                         held: value.clone(),
+                        previous: None,
                         read: 0,
                         enabled: true,
                         start: start.map(Duration::from_millis),
@@ -6592,4 +6593,140 @@ async fn input_driven_component_instances_keep_independent_cursors() {
         assert_eq!(scheduled(&graph, "one.k"), ScalarValue::from(1_i64));
         assert_eq!(scheduled(&graph, "two.k"), ScalarValue::from(10_i64));
     }
+}
+
+#[tokio::test]
+async fn a_timer_samples_the_last_committed_input_even_without_a_new_gesture() {
+    let text = "DECLARE x, sampled, fast INT64 DEFAULT 0;
+        SET x=avenger.previous.x+(FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET fast=fast+1 OPTIONS(every=50);
+        SET sampled=avenger.previous.x OPTIONS(every=100);
+        FROM one_row |> SELECT x,sampled,fast,avenger.previous.x AS old_x";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        graph.push_frames(clicks(&[])).await.unwrap();
+        graph
+            .advance(None, true, &Default::default(), &Default::default())
+            .await
+            .unwrap();
+        tick(&graph, 50).await;
+        assert_eq!(
+            first_rows(&graph).await,
+            table("x,sampled,fast,old_x", &["1,0,1,0"])
+        );
+        tick(&graph, 100).await;
+        assert_eq!(scheduled(&graph, "sampled"), ScalarValue::from(1_i64));
+    }
+}
+
+#[tokio::test]
+async fn input_driven_reload_detects_changes_to_a_current_table() {
+    let (_root, project) = one_partition().await;
+    let mut kept = Default::default();
+    for (value, expected) in [(1, 1_i64), (1, 1), (2, 3)] {
+        let sql = format!(
+            "DECLARE n INT64 DEFAULT 0;
+            CREATE TABLE source_values AS (FROM one_row |> SELECT {value} AS v);
+            SET n=avenger.previous.n+(FROM source_values |> AGGREGATE MAX(v));
+            FROM one_row |> SELECT n"
+        );
+        let queries = [project.run_chart(CHART, &sql).await.unwrap()];
+        let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+        graph.set_scheduled(&kept).await;
+        first_rows(&graph).await;
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::from(expected));
+        kept = graph.scheduled().await;
+    }
+}
+
+#[tokio::test]
+async fn input_driven_snapshot_survives_unrelated_updates_and_reload() {
+    let text = "DECLARE x INT64 DEFAULT 0;
+        SET x=avenger.previous.x+1;
+        FROM one_row |> SELECT x, avenger.previous.x AS old_x";
+    let (_root, project) = one_partition().await;
+    let mut kept = Default::default();
+    for _ in 0..2 {
+        let queries = [project.run_chart(CHART, text).await.unwrap()];
+        let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+        graph.set_scheduled(&kept).await;
+        assert_eq!(first_rows(&graph).await, table("x,old_x", &["1,0"]));
+        assert!(!graph
+            .advance(None, true, &Default::default(), &Default::default())
+            .await
+            .unwrap());
+        assert_eq!(first_rows(&graph).await, table("x,old_x", &["1,0"]));
+        kept = graph.scheduled().await;
+    }
+}
+
+#[tokio::test]
+async fn input_driven_mixed_snapshot_is_independent_of_timer_order() {
+    let text = "DECLARE t, a, before_a, after_a INT64 DEFAULT 0;
+        SET t=t+1 OPTIONS(every=100);
+        SET before_a=avenger.previous.a OPTIONS(every=100);
+        SET a=t+avenger.previous.a;
+        SET after_a=avenger.previous.a OPTIONS(every=100);
+        FROM one_row |> SELECT a,before_a,after_a";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        for at in [0, 100, 200] {
+            tick(&graph, at).await;
+        }
+        for name in ["before_a", "after_a"] {
+            assert_eq!(scheduled(&graph, name), ScalarValue::from(1_i64));
+        }
+    }
+}
+
+#[tokio::test]
+async fn input_driven_reload_detects_an_edited_csv() {
+    let (root, project) = one_partition().await;
+    let text = "IMPORT MODULE observed.*;
+        DECLARE n INT64 DEFAULT 0;
+        SET n=avenger.previous.n+(FROM events |> AGGREGATE COUNT(*));
+        FROM one_row |> SELECT n";
+    let mut kept = Default::default();
+    for expected in [6_i64, 6, 7] {
+        if expected == 7 {
+            write(root.path(), "data/events.csv", "k,v,d\na,1,2024-01-15\n");
+        }
+        let queries = [project.run_chart(CHART, text).await.unwrap()];
+        let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+        graph.set_scheduled(&kept).await;
+        first_rows(&graph).await;
+        graph
+            .advance(None, true, &Default::default(), &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::from(expected));
+        kept = graph.scheduled().await;
+    }
+}
+
+#[tokio::test]
+async fn input_driven_reload_retains_events_after_a_failed_first_batch() {
+    let (_root, project) = one_partition().await;
+    let text = "DECLARE a,b INT64 DEFAULT 0;
+        SET a=(FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET b=(FROM avenger.new_events |> AGGREGATE COUNT(*))+DIV(1,1-a);
+        FROM one_row |> SELECT a,b";
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    graph.push_frames(clicks(&[])).await.unwrap();
+    assert!(graph
+        .run(&Default::default(), &Default::default(), None)
+        .await
+        .is_err());
+    let kept = graph.scheduled().await;
+    assert_eq!(kept.values["a"].read, 1);
+    assert_eq!(kept.values["b"].read, 0);
+    let fixed = text.replace("+DIV(1,1-a)", "");
+    let queries = [project.run_chart(CHART, &fixed).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    graph.set_scheduled(&kept).await;
+    assert_eq!(first_rows(&graph).await, table("a,b", &["1,1"]));
 }

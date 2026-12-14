@@ -2096,7 +2096,7 @@ pub fn analyze(
     let instance_reads = pass.instance_reads();
     let widget_variables = pass.check_variables(&mut statements);
     let event_outcomes = pass.check_event_queries(&statements, &widget_variables);
-    let input_statements = pass.input_statements(&statements, &instances);
+    let input_statements = pass.input_statements(&statements, &instances, &widget_variables);
     let event_variables = pass.row_variables();
     Analysis {
         input_statements,
@@ -2690,54 +2690,87 @@ impl Pass<'_> {
         &self,
         statements: &[Statement],
         instances: &[Option<usize>],
+        widgets: &[WidgetVariable],
     ) -> Vec<InputStatement> {
+        use std::collections::HashSet;
         let mut result = Vec::new();
+        if !statements.iter().any(|s| {
+            matches!(
+                s.plan,
+                StatementPlan::Variable {
+                    every: Some(Every::Input),
+                    ..
+                } | StatementPlan::Table {
+                    every: Every::Input,
+                    ..
+                }
+            )
+        }) {
+            return result;
+        }
+        // Propagate possible changes through ordinary assignments and tables.
+        // Register the whole tuple only after checking its current reads.
+        let mut variables = HashSet::new();
+        let mut timed_previous = HashSet::new();
+        let mut tables = HashSet::new();
         for group in statements.chunk_by(|a, b| a.index == b.index) {
             let mut names = Vec::new();
-            let mut own = Vec::new();
-            let mut plans = Vec::new();
+            let mut changing = false;
+            let mut outputs = Vec::new();
+            let mut table = None;
             for stmt in group {
                 match &stmt.plan {
                     StatementPlan::Variable {
-                        name,
-                        every: Some(Every::Input),
-                        plan,
-                        id,
-                        ..
+                        name, every, id, ..
                     } => {
-                        own.push(id.trim_start_matches('$'));
-                        names.push(name.clone());
-                        plans.push(plan);
+                        if matches!(every, Some(Every::Input)) {
+                            names.push(name.clone());
+                        } else if every.is_some() {
+                            timed_previous.insert(previous_placeholder(name));
+                            changing = true;
+                        }
+                        changing |= widgets.iter().any(|w| w.name == *name);
+                        outputs.push(id.trim_start_matches('$'));
                     }
-                    StatementPlan::Table {
-                        name,
-                        every: Every::Input,
-                        plan,
-                        ..
-                    } => {
-                        names.push(name.clone());
-                        plans.push(plan);
+                    StatementPlan::Table { name, every, .. } => {
+                        if *every == Every::Input {
+                            names.push(name.clone());
+                        }
+                        table = Some(name);
+                        changing |= !matches!(every, Every::Input | Every::OnChange);
                     }
-                    _ => {}
+                    _ => continue,
                 }
             }
-            if names.is_empty() {
+            if outputs.is_empty() && table.is_none() {
                 continue;
             }
-            let initial_only = !plans.iter().any(|plan| {
+            changing |= group.iter().flat_map(|s| s.plan.plans()).any(|plan| {
                 reads_new_events(plan)
                     || self
                         .events
                         .as_ref()
                         .is_some_and(|log| avenger_streaming::reads_events(plan, log))
                     || !selection::reads(plan).is_empty()
-                    || scheduled_reads(plan)
-                        .iter()
-                        .any(|(_, tick)| *tick == Tick::Now)
+                    || scheduled_reads(plan).iter().any(|(name, tick)| {
+                        (*tick == Tick::Now || names.is_empty()) && tables.contains(name)
+                    })
                     || crate::bake::variable_placeholders(plan).iter().any(|id| {
-                        !id.starts_with(&previous_placeholder("")) && !own.contains(&id.as_str())
+                        let name = id.trim_start_matches('$');
+                        variables.contains(name)
+                            || (names.is_empty() && timed_previous.contains(name))
                     })
             });
+            if changing {
+                variables.extend(outputs);
+                if let Some(name) = table {
+                    tables.insert(name.clone());
+                }
+            }
+            if names.is_empty() {
+                continue;
+            }
+            let initial_only = !changing;
             let stmt = &group[0];
             let range = instances[stmt.index].map_or(stmt.range, |i| {
                 self.instances[self.root_instance(i)].range()

@@ -126,8 +126,8 @@ async function step(session, { inputs, frames, at }, reply) {
     return;
   }
   if (!charts) {
-    // A newer gesture superseded this run. Let the page supply any
-    // queued changes before retrying, without replaying events or ticks.
+    // Retry publication without repeating a tick or consuming the next
+    // event batch. The client keeps that gesture together until we finish.
     reply.retry = true;
     return;
   }

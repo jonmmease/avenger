@@ -7,7 +7,7 @@ use futures::TryStreamExt;
 use crate::store::{ttl_of, ResultStore};
 
 /// What a check of a listing table records of one file.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct FileMeta {
     location: String,
     size: u64,

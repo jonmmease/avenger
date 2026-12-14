@@ -42,6 +42,7 @@ test("linked elements publish one accepted state across retries, warm-up and rem
       constructor() { ChartGraph.instance = this; }
       writes = ["b"];
       readsEvents = false;
+      hasInputStatements = false;
       ticksEachFrame = false;
       runs = 0;
       warm() { this.warmed = true; }

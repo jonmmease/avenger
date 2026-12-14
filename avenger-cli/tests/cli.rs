@@ -717,8 +717,10 @@ fn check_explains_input_driven_and_initial_only_assignments() {
     std::fs::write(
         root.join(file),
         "DECLARE x, y INT64 DEFAULT 0;
+        DECLARE k INT64 DEFAULT 2;
         SET x=avenger.previous.x+(FROM avenger.new_events |> AGGREGATE COUNT(*));
-        SET y=avenger.previous.x;
+        CREATE TABLE constants AS (FROM one_row |> SELECT k AS v);
+        SET y=avenger.previous.x + k + (FROM constants |> AGGREGATE MAX(v));
         FROM one_row |> SELECT x,y",
     )
     .unwrap();

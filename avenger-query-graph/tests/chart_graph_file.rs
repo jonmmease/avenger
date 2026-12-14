@@ -147,6 +147,11 @@ fn an_input_table_requires_v6_and_excludes_timer_and_cache_fields() {
     file.scheduled[0].first_ipc = None;
     assert!(ChartGraph::decode(&file.encode_to_vec(), &session.state()).is_err());
     file.version = 6;
+    let mut collision = file.clone();
+    collision.scheduled[1].on_change = false;
+    collision.scheduled[1].first_ipc = None;
+    collision.scheduled[1].statement = collision.scheduled[0].statement;
+    assert!(ChartGraph::decode(&collision.encode_to_vec(), &session.state()).is_err());
     for i in 0..4 {
         let mut bad = file.clone();
         let table = &mut bad.scheduled[0];
