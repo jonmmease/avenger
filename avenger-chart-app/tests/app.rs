@@ -2145,3 +2145,54 @@ async fn a_pan_tracks_the_full_drag_past_an_inset_margin() {
         "{low}..{high}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clipping_a_foreground_preserves_the_projection_origin_of_its_brush() {
+    use avenger_chart::proto::{Anchored, OverlayAnchor, OverlayReference};
+    let mut expected = None;
+    for dx in [0., -20.] {
+        let plot = || {
+            Plot::cartesian(
+                CartesianPlot::new([CartesianLayer::symbol(
+                    cars(),
+                    SymbolMark::builder().x("weight").y("mpg"),
+                )])
+                .no_guides(),
+            )
+            .width(180.)
+            .height(120.)
+        };
+        let front = plot()
+            .id("front")
+            .tools([Select::interval("brush", IntervalSelect::builder())]);
+        let chart = Chart::builder(
+            Anchored::builder()
+                .anchor(OverlayAnchor::TopLeft)
+                .relative_to(OverlayReference::Plot)
+                .dx(dx)
+                .children([plot(), front]),
+        )
+        .selections([Selection::new("brush", SelectionResolution::Union)])
+        .build()
+        .unwrap();
+        let (mut app, _, _) = app(chart).await;
+        let [x, y, _, _] = app.state().plots()[1].rect;
+        send(&mut app, drag([x + 40., y + 25.], [x + 120., y + 95.])).await;
+        let clauses = brush(&app);
+        assert_eq!(clauses.len(), 1);
+        let ends: Vec<_> = clauses[0]
+            .conditions
+            .iter()
+            .map(|c| {
+                let avenger_selection::Condition::Range { ends, .. } = c else {
+                    panic!("expected a range")
+                };
+                ends.to_data()
+            })
+            .collect();
+        if let Some(first) = expected {
+            assert_eq!(ends, first);
+        }
+        expected = Some(ends);
+    }
+}

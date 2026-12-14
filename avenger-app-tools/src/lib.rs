@@ -11,3 +11,8 @@ pub mod tooltips;
 /// How far the pointer can move from a press, in pixels, while the press stays a click: a
 /// navigation tool doesn't pan, and a brush treats the release as a click.
 const CLICK_DISTANCE: f32 = 4.0;
+
+/// Optional hit test for a tool area. The scene trees are available on input,
+/// but not when the host only asks which cursor to display.
+pub type AreaHit<State, K> =
+    fn(&State, &K, [f32; 2], Option<&avenger_eventstream::manager::SceneTrees<'_>>) -> bool;

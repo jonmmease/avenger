@@ -129,9 +129,14 @@ impl<State: Send + Sync + 'static> Brushes<State> {
 
     /// The brush that a press at `at` goes to, and what the press does: the last brush that
     /// would edit a selection there, or else the first brush that would start one.
-    fn claim(&self, app: &State, at: [f32; 2]) -> Option<(usize, Claim)> {
+    fn claim(
+        &self,
+        app: &State,
+        at: [f32; 2],
+        trees: Option<&SceneTrees<'_>>,
+    ) -> Option<(usize, Claim)> {
         let claims: Vec<Option<Claim>> = (self.brushes.iter())
-            .map(|brush| brush.claim(app, at))
+            .map(|brush| brush.claim(app, at, trees))
             .collect();
         let edit = claims
             .iter()
@@ -218,14 +223,14 @@ impl<State: Send + Sync + 'static> ToolHandler<State, BrushesState> for Router<S
         event: &SceneGraphEvent,
         app: &State,
         own: &BrushesState,
-        _trees: &SceneTrees<'_>,
+        trees: &SceneTrees<'_>,
     ) -> Disposition {
         let live = own.held.as_ref().is_some_and(|held| !held.canceled);
         match event {
             SceneGraphEvent::MouseDown(press)
                 if own.held.is_none()
                     && claimable(press)
-                    && self.tool.claim(app, press.position).is_some() =>
+                    && self.tool.claim(app, press.position, Some(trees)).is_some() =>
             {
                 Disposition::Consume
             }
@@ -255,7 +260,7 @@ impl<State: Send + Sync + 'static> ToolHandler<State, BrushesState> for Router<S
                 });
                 own.click_hit = false;
                 let claim = claimable(press)
-                    .then(|| self.tool.claim(app, press.position))
+                    .then(|| self.tool.claim(app, press.position, Some(trees)))
                     .flatten();
                 let Some((brush, claim)) = claim else {
                     own.pressed_elsewhere = true;
@@ -446,7 +451,7 @@ impl<State: Send + Sync + 'static> Tool<State> for Brushes<State> {
         if own.pressed_elsewhere {
             return None;
         }
-        match self.claim(app, own.pointer?)?.1 {
+        match self.claim(app, own.pointer?, None)?.1 {
             Claim::Edit(cursor) => Some(cursor),
             Claim::New => Some(CursorIcon::Crosshair),
         }

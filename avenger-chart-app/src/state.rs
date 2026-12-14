@@ -384,7 +384,6 @@ pub struct ChartAppState {
     pub(crate) evaluator: ChartEvaluator,
     /// The tools of the chart's plots and layers.
     declarations: Vec<Declaration>,
-    pub(crate) tool_target: crate::events::ToolTarget,
     pub(crate) plots: Vec<EvaluatedPlot>,
     pub(crate) boxes: Vec<avenger_chart_eval::EvaluatedBox>,
     pub(crate) warnings: Vec<EvalWarning>,
@@ -452,7 +451,6 @@ impl ChartAppState {
         Ok(Self {
             evaluator: ChartEvaluator::new(chart, cascade, engine.clone(), registry.clone())?,
             declarations,
-            tool_target: Default::default(),
             plots: Vec::new(),
             boxes: Vec::new(),
             warnings: Vec::new(),
@@ -638,6 +636,13 @@ impl ChartAppState {
     /// The index and the plot of the last evaluation with `identity`.
     pub(crate) fn plot(&self, identity: &Identity) -> Option<(usize, &EvaluatedPlot)> {
         (self.plots.iter().enumerate()).find(|(_, plot)| plot.identity == *identity)
+    }
+
+    /// Find a tool's plot without assembling its mark and tooltip lists on each pointer move.
+    pub(crate) fn tool_plot(&self, owner: &Identity) -> Option<&EvaluatedPlot> {
+        self.plots
+            .iter()
+            .find(|p| &p.identity == owner || p.layers.iter().any(|l| &l.identity == owner))
     }
 
     /// The declaration of the last evaluation whose owner is `owner`.

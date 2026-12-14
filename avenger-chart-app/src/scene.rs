@@ -168,7 +168,6 @@ impl AppBuild<ChartAppState> for ChartBuild {
     }
 
     fn dispatched(&self, state: &mut ChartAppState, inputs: &Inputs<'_>) {
-        state.tool_target = Default::default();
         events::capture(state, inputs);
     }
 }
