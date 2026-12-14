@@ -22,7 +22,9 @@ use std::sync::Arc;
 struct TextBox(Signature);
 
 pub(crate) fn udf() -> ScalarUDF {
-    ScalarUDF::new_from_impl(TextBox(Signature::user_defined(Volatility::Stable)))
+    // Formatting and measurement happen in the viewer. These bytes depend
+    // only on the arguments, so an unchanged label can reuse the chart plan.
+    ScalarUDF::new_from_impl(TextBox(Signature::user_defined(Volatility::Immutable)))
 }
 
 fn options<'a>(values: impl Iterator<Item = Option<&'a ScalarValue>>) -> Result<Vec<Option<Arg>>> {
