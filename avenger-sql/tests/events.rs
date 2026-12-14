@@ -1866,3 +1866,24 @@ async fn a_set_that_reads_its_own_variable_in_a_read_of_the_events_runs_with_a_c
         .await
         .unwrap_or_else(|errors| panic!("{errors:?}"));
 }
+
+#[test]
+fn stack_events_expose_typed_keys_but_no_positions() {
+    let script="FROM penguins |> SELECT hstack(text_box(species),id=>'choice',interactive=>TRUE,keys=>['species']) AS chart;";
+    assert_eq!(
+        columns(&format!(
+            "{script} FROM avenger.events |> SELECT keys.choice"
+        )),
+        ["choice {species: Utf8}"]
+    );
+    for field in ["inverted", "domain"] {
+        let (_, message) = error(&format!(
+            "{script} FROM avenger.events |> SELECT {field}.choice"
+        ));
+        assert!(message.contains("no positions"), "{message}");
+    }
+    let (_, message) = error(
+        "FROM one_row |> SELECT hstack(text_box('A'),id=>'box') AS chart; FROM avenger.events |> SELECT keys.box",
+    );
+    assert!(message.contains("interactive"), "{message}");
+}

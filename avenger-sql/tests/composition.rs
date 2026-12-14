@@ -46,6 +46,9 @@ fn children(node: &proto::Node) -> (&'static str, &[proto::Node]) {
     match &node.node {
         Some(proto::node::Node::Concat(concat)) => ("concat", &concat.children),
         Some(proto::node::Node::Wrap(wrap)) => ("wrap", &wrap.children),
+        Some(proto::node::Node::Panel(p)) => ("panel", &p.children),
+        Some(proto::node::Node::Flow(p)) => ("flow", &p.children),
+        Some(proto::node::Node::Text(_)) => ("text", &[]),
         Some(proto::node::Node::Plot(_)) => ("plot", &[]),
         Some(proto::node::Node::Empty(_)) => ("empty", &[]),
         Some(proto::node::Node::Widget(_)) => ("widget", &[]),
@@ -635,4 +638,60 @@ async fn a_mark_call_that_is_not_interactive_sets_its_layers_flag() {
         };
         assert_eq!(cartesian.layers[0].interactive, interactive, "{query}");
     }
+}
+
+#[tokio::test]
+async fn stack_slots_keep_empty_tracks_and_drop_null_children() {
+    let c=chart("FROM UNNEST([1]) AS n |> SELECT hstack(text_box('A'), NULL, text_box(2.5, measure_over => [0,100]),text_box('B'),tracks=>[track(),track(22),track(share=>1,min=>20,preferred=>60),track()]) AS chart").await;
+    let Some(proto::node::Node::Panel(p)) = &c.root().node else {
+        panic!("expected a stack")
+    };
+    assert_eq!(p.children.len(), 3);
+    assert_eq!(p.tracks.len(), 3);
+    assert_eq!(p.tracks[0], proto::Track::default());
+    assert_eq!(p.tracks[1].preferred, Some(60.));
+    assert_eq!(p.tracks[2], proto::Track::default());
+    for (query, reason) in [
+        ("hstack(text_box('A'),interactive=>TRUE)", "id"),
+        ("text_box(1,measure_over=>['hello'])", "measure_over"),
+        ("text_box(1,measure_over=>[1.5])", "measure_over"),
+        ("text_box(1,min_width=>n)", "constant"),
+        ("hstack(123,text_box('x'))", "chart"),
+        (
+            "hstack(text_box('x'),keys=>['n','n'],id=>'box',interactive=>TRUE)",
+            "duplicate",
+        ),
+        (
+            "hconcat(text_box(2),tracks=>[track(preferred=>20)])",
+            "preferred",
+        ),
+    ] {
+        let msg = error(&format!("FROM UNNEST([1]) AS n |> SELECT {query} AS chart")).await;
+        assert!(msg.contains(reason), "{msg}");
+    }
+}
+
+#[tokio::test]
+async fn stack_keys_identify_each_item_in_a_group() {
+    let query = "FROM UNNEST([1,2]) AS i |> SELECT 9 AS k, i
+       |> SELECT hstack(text_box(i),id=>'choice',keys=>['k'],interactive=>TRUE) AS item
+       |> AGGREGATE vstack_agg(item) AS chart";
+    let msg = error(query).await;
+    assert!(msg.contains("conflict"), "{msg}");
+    let msg = error(&query.replace("9 AS k", "CAST(NULL AS INT64) AS k")).await;
+    assert!(msg.contains("non-null"), "{msg}");
+    let msg = error(
+        "FROM UNNEST([1]) AS i |> SELECT text_box(i) AS item,i
+        |> AGGREGATE hstack_agg(item,id=>'bad',interactive=>TRUE,keys=>['i']) AS chart",
+    )
+    .await;
+    assert!(msg.contains("scalar stack"), "{msg}");
+}
+
+#[tokio::test]
+async fn stack_keys_must_be_available_after_grouping() {
+    let msg=error("FROM penguins |> AGGREGATE hstack(
+        mark_canvas_symbol(x=>1,y=>2),text_box(species),id=>'choice',keys=>['island'],interactive=>TRUE
+        ) AS chart GROUP BY species").await;
+    assert!(msg.contains("island"), "{msg}");
 }

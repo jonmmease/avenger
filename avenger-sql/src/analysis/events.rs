@@ -230,6 +230,14 @@ pub(super) fn written_ids(
             let part = match names.as_deref() {
                 Some([name]) => match library.get(name).map(|function| function.family) {
                     Some(Family::Mark) => Some(Part::Mark),
+                    Some(Family::Composition)
+                        if matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "hstack" | "vstack" | "hstack_agg" | "vstack_agg"
+                        ) =>
+                    {
+                        Some(Part::Mark)
+                    }
                     Some(Family::Composition) if is_facet(name) => Some(Part::Facet),
                     _ => None,
                 },
@@ -456,10 +464,11 @@ impl Pass<'_> {
                 Some((key, data_type))
             })
             .collect();
-        let coord = avenger_chart::functions::mark(function)
-            .map_or(CoordKind::Cartesian, |mark| mark.coord);
-        let positions = (positions(coord).into_iter())
-            .map(|channel| {
+        // A stack exposes its keys without offering plot coordinates.
+        let positions = avenger_chart::functions::mark(function)
+            .into_iter()
+            .flat_map(|mark| positions(mark.coord).map(|channel| (mark.coord, channel)))
+            .map(|(coord, channel)| {
                 if coord == CoordKind::Canvas {
                     return (channel.to_string(), DataType::Float64);
                 }
@@ -615,6 +624,18 @@ impl Pass<'_> {
                 false => text,
             }
         };
+        if first.positions.is_empty() && (column != StructColumn::Keys || first.keys.is_empty()) {
+            let message = if column == StructColumn::Keys {
+                format!(
+                    "Stack `{}` needs interactive => TRUE and keys => ['id'] to expose a key",
+                    first.id
+                )
+            } else {
+                format!("Stack `{}` has no positions or domains", first.id)
+            };
+            self.missing.push((name.clone(), message));
+            return None;
+        }
         let id = lit(first.id.clone());
         let (set, fields) = match column {
             StructColumn::Keys => {

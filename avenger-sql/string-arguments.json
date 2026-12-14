@@ -801,6 +801,15 @@
     {
       "arguments": [
         {
+          "language": "avenger-format",
+          "name": "format"
+        }
+      ],
+      "function": "text_box"
+    },
+    {
+      "arguments": [
+        {
           "language": "avenger-typst",
           "name": "title"
         }

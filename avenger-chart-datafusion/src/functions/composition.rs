@@ -27,6 +27,9 @@ use super::rows::{self, Rows};
 pub fn aggregate_name(spec: &Composition) -> &'static str {
     match spec.kind {
         CompositionKind::Layer => "layer_agg",
+        CompositionKind::HStack => "hstack_agg",
+        CompositionKind::VStack => "vstack_agg",
+        CompositionKind::Flow => "flow_agg",
         CompositionKind::HConcat => "hconcat_agg",
         CompositionKind::VConcat => "vconcat_agg",
         _ => spec.name,

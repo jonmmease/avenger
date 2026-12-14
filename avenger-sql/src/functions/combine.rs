@@ -129,7 +129,18 @@ impl ScalarUDFImpl for CombineFunction {
 
     fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
         let name = self.spec.name;
-        let charts = &args.arg_fields[self.options().min(args.arg_fields.len())..];
+        let rest = &args.arg_fields[self.options().min(args.arg_fields.len())..];
+        let keys = match self.spec.params.iter().position(|p| p.name == "keys") {
+            Some(index) => match args.scalar_arguments.get(index).copied().flatten() {
+                Some(ScalarValue::List(names)) => names.value_length(0) as usize,
+                Some(value) if value.is_null() => 0,
+                _ => return plan_err!("{name}() needs constant column names for keys"),
+            },
+            None => 0,
+        };
+        let Some(charts) = rest.get(keys..) else {
+            return plan_err!("{name}() is missing a key column");
+        };
         if charts.is_empty() {
             return plan_err!("{name}() takes at least one chart");
         }

@@ -150,6 +150,7 @@ pub(super) fn functions() -> Vec<Function> {
             })
         }));
     }
+    functions.push(text_box());
     for composition in compositions() {
         functions.push(aggregate_composition(composition));
         if !composition.kind.takes_key() {
@@ -1155,6 +1156,43 @@ fn aggregate_composition(spec: &'static Composition) -> Function {
 
 /// The scalar of a layer or a concat, which composes the charts of a row: its charts by position,
 /// in their order, then the options of its composition by name.
+fn text_box() -> Function {
+    let udf = crate::functions::text_box::udf();
+    let mut function=Function::scalar("text_box","Display one formatted value as a chart with no axes.")
+        .family(Family::Composition)
+        .param("value","The value to display. NULL reserves an empty line.")
+        .param("measure_over","Additional values to measure in the same style. The widest and tallest labels determine the minimum size.");
+    let mut args = vec![
+        any("value", true),
+        FormArg {
+            named_only: true,
+            ..any("measure_over", false)
+        },
+    ];
+    for param in avenger_chart::functions::text_options() {
+        function = function.chart_param(param.name, param.doc, takes(param));
+        args.push(FormArg {
+            named_only: true,
+            ..arg(param.name, ty_of(param.accepts), false)
+        });
+    }
+    function.with_signature(
+        Signature {
+            args,
+            result: Ty::Chart,
+            vars: Vec::new(),
+        },
+        move |call| {
+            Ok(udf.call(
+                call.values()
+                    .into_iter()
+                    .map(|v| v.unwrap_or_else(null))
+                    .collect(),
+            ))
+        },
+    )
+}
+
 fn scalar_composition(spec: &'static Composition) -> Function {
     let udf = Arc::new(ScalarUDF::new_from_impl(CombineFunction::new(spec)));
     let mut function = Function::scalar(spec.name, summary(spec.doc))

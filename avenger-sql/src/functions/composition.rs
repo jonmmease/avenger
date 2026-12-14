@@ -243,6 +243,9 @@ fn bind(
         checked.push(super::arg(&value)?);
         options.push((!value.is_null()).then_some(value));
     }
+    if spec.key_count(&checked) > 0 {
+        return plan_err!("put keys on a scalar stack inside the aggregate");
+    }
     spec.check(column.as_deref(), &checked)
         .map_err(|error| plan_datafusion_err!("{name}(): {error}"))?;
     let instance = CompositionInstance::new(spec, column, options, &params.order_by);

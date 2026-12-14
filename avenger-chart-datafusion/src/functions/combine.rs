@@ -11,7 +11,7 @@ use arrow::{
 };
 use avenger_chart::{
     chart_field, charts_from_arrow,
-    functions::{compositions, Arg, Child, ChildOrder, Composition, CompositionKind},
+    functions::{compositions, Arg, Child, Composition},
     Decode,
 };
 use datafusion_common::{exec_datafusion_err, plan_err, Result};
@@ -30,6 +30,12 @@ pub fn combine(
 ) -> Result<ColumnarValue> {
     let name = spec.name;
     let mut charts = Vec::new();
+    let mut values = values.into_iter();
+    let keys = values
+        .by_ref()
+        .take(spec.key_count(options))
+        .map(|v| v.into_array(rows))
+        .collect::<Result<Vec<_>>>()?;
     for value in values {
         let array: ArrayRef = value.into_array(rows)?;
         match array.data_type() {
@@ -49,12 +55,11 @@ pub fn combine(
             })
             .collect();
         let chart = spec
-            .compose(
-                None,
+            .compose_row(
                 children,
-                ChildOrder::AsGiven,
                 options,
                 super::FORMAT_SYNTAXES,
+                keys.iter().map(|k| k.slice(row, 1)).collect(),
             )
             .map_err(|error| exec_datafusion_err!("{name}(): {error}"))?;
         let bytes = chart
@@ -78,12 +83,7 @@ impl Combine {
     /// The functions of the scalar compositions: `layer`, `hconcat`, and `vconcat`.
     pub fn all() -> Vec<Arc<ScalarUDF>> {
         (compositions().iter())
-            .filter(|spec| {
-                matches!(
-                    spec.kind,
-                    CompositionKind::Layer | CompositionKind::HConcat | CompositionKind::VConcat
-                )
-            })
+            .filter(|spec| !spec.kind.takes_key())
             .map(|spec| {
                 Arc::new(ScalarUDF::from(Combine {
                     name: spec.name,
