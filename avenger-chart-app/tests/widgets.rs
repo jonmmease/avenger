@@ -978,10 +978,7 @@ async fn a_held_key_cannot_toggle_a_different_mode_after_a_chart_update() {
     assert!(!app.state().kept_keys().focused);
 }
 
-fn keypress(
-    key: avenger_eventstream::window::NamedKey,
-) -> avenger_eventstream::window::WindowEvent {
-    use avenger_eventstream::window::{Key, NamedKey, WindowEvent, WindowKeyboardInput};
+fn keypress(key: NamedKey) -> WindowEvent {
     WindowEvent::KeyboardInput(WindowKeyboardInput {
         key: Key::Named(key),
         state: ElementState::Pressed,
@@ -1163,4 +1160,60 @@ async fn live_text_input_counts_enters_separately_from_edits() {
             .value(0),
         2
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn external_text_replaces_a_draft_even_if_the_original_value_returns() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let (mut app, updates, changes) = app(guess_chart(false)).await;
+    send(&mut app, [keypress(Tab), Paste("local".into())]).await;
+    for (value, visible) in [("", "local"), ("remote", "remote"), ("", "Type")] {
+        updates.set_variable("guess", scalar(StringArray::from(vec![value])));
+        app.refresh().await;
+        assert!(
+            text_at(&scene(&app, false), visible).is_some(),
+            "expected {visible}"
+        );
+    }
+    send(&mut app, [keypress(Enter)]).await;
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("".into()));
+    assert!(last(&changes).variable("guess").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rebinding_only_the_submission_counter_discards_the_draft_and_focus() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let chart = |counter: &str| {
+        let field = Widget::text_input(
+            TextInputWidget::new(WidgetTarget::variable("guess"))
+                .update(TextInputUpdate::Submit)
+                .submissions(counter)
+                .placeholder("Type"),
+        )
+        .id("field");
+        leaves(
+            vec![field],
+            vec![
+                Variable::new("guess", ""),
+                Variable::new("first", 0_i64),
+                Variable::new("second", 0_i64),
+            ],
+        )
+    };
+    let (mut app, updates, changes) = app(chart("first")).await;
+    send(&mut app, [keypress(Tab), Paste("private".into())]).await;
+    updates.send(ChartUpdate::new(chart("second")));
+    refresh_until(&mut app, |app| {
+        matches!(
+            &app.state().widgets()[0].spec,
+            WidgetSpec::TextInput { submissions: Some(name), .. } if name == "second"
+        )
+    })
+    .await;
+    assert!(!app.state().kept_keys().focused);
+    assert!(text_at(&scene(&app, false), "Type").is_some());
+    send(&mut app, [keypress(Tab), keypress(Enter)]).await;
+    let report = last(&changes);
+    assert_eq!(report.variables.len(), 1);
+    assert!(report.variable("second").is_some());
 }

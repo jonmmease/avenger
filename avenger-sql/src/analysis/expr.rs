@@ -2750,7 +2750,13 @@ impl Pass<'_> {
         // reads, with its range.
         let mut widget_column = None;
         let mut widget_selection_field = None;
+        let widget = if function.family == library::Family::Widget {
+            avenger_chart::functions::widget(fname)
+        } else {
+            None
+        };
         let mut widget_call = super::selection_checks::WidgetCall {
+            id: None,
             target: None,
             submit: Some(false),
             clear: Some(false),
@@ -3203,12 +3209,9 @@ impl Pass<'_> {
                 continue;
             }
             // The target of a widget, by its name.
-            let widget = function.family == library::Family::Widget;
             let primary = param_is(crate::functions::widget::TARGET);
-            let output = widget
-                && avenger_chart::functions::widget(fname)
-                    .is_some_and(|spec| spec.outputs().iter().any(|o| param_is(o.name)));
-            if widget && (primary || output) {
+            let output = widget.is_some_and(|spec| spec.outputs().iter().any(|o| param_is(o.name)));
+            if widget.is_some() && (primary || output) {
                 self.target_marker(marker.as_ref(), &value, fname);
                 if primary {
                     widget_call.target = super::selection::single_name(&value);
@@ -3272,7 +3275,9 @@ impl Pass<'_> {
                         text_type = self.type_of(&expr, arg_scope);
                     }
                     let mut expr = expr;
-                    if widget && (param_is("update") || param_is("clear_on_submit")) {
+                    if widget.is_some()
+                        && (param_is("id") || param_is("update") || param_is("clear_on_submit"))
+                    {
                         use datafusion::optimizer::simplify_expressions::{
                             ExprSimplifier, SimplifyContext,
                         };
@@ -3284,7 +3289,17 @@ impl Pass<'_> {
                                 expr = folded;
                             }
                         }
-                        if param_is("update") {
+                        if param_is("id") {
+                            if let Expr::Literal(value, _) = &expr {
+                                widget_call.id = value.try_as_str().flatten().map(str::to_owned);
+                            }
+                            if widget_call.id.is_none() && fname == "text_input" {
+                                self.error(
+                                    value.syntax().text_range(),
+                                    "text_input needs a constant string id to identify the variables it sets",
+                                );
+                            }
+                        } else if param_is("update") {
                             widget_call.submit = match &expr {
                                 Expr::Literal(value, _) => {
                                     value.try_as_str().flatten().map(|mode| mode == "submit")
@@ -3293,13 +3308,15 @@ impl Pass<'_> {
                             };
                         } else {
                             widget_call.clear = match &expr {
+                                // A null option is unset and uses the widget default.
+                                Expr::Literal(value, _) if value.is_null() => Some(false),
                                 Expr::Literal(ScalarValue::Boolean(value), _) => *value,
                                 _ => None,
                             };
                         }
                     }
                     // The patterns of a widget's readout and labels format its column's values.
-                    if widget && param_is(crate::functions::widget::COLUMN) {
+                    if widget.is_some() && param_is(crate::functions::widget::COLUMN) {
                         text_type = self.type_of(&expr, arg_scope);
                         widget_column = Some(expr.clone());
                         widget_selection_field = self.widget_selection_field(&value, arg_scope);
@@ -3337,19 +3354,18 @@ impl Pass<'_> {
         }
         // A widget writes clauses that it owns by its id, or sets a variable as the widget of
         // its id, which the call generates when it writes none.
-        if function.family == library::Family::Widget {
+        if let Some(spec) = widget {
             let has_selection_field =
                 super::selection::named(list.as_ref(), "selection_field").is_some();
             let propagated_field = widget_selection_field.filter(|_| !has_selection_field);
             let generated = self.widget_writes(
                 list.as_ref(),
-                fname,
+                spec,
                 widget_call,
                 widget_column.as_ref(),
                 propagated_field.as_deref(),
                 range,
             );
-            self.owner_id(list.as_ref(), generated.as_deref(), Owner::Widget, range);
             if let Some(field) = propagated_field {
                 if function.param_named("selection_field").is_some() {
                     args.push((

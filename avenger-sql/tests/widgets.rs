@@ -1949,6 +1949,24 @@ async fn text_input_binds_only_supplied_outputs_in_role_order() {
     );
 }
 
+#[tokio::test]
+async fn text_input_tracks_writes_by_the_folded_widget_id() {
+    let sql = "DECLARE q STRING DEFAULT ''; DECLARE n INT64;
+        FROM one_row |> AGGREGATE text_input(&q, id => 'fi' || 'eld', submissions => &n) AS chart";
+    let result = chart(sql).await;
+    let count = result.variables().iter().find(|v| v.name == "n").unwrap();
+    assert_eq!(
+        array_value_to_string(result.value(count.initial.as_ref().unwrap()), 0).unwrap(),
+        "0"
+    );
+    let copy = "FROM one_row |> AGGREGATE text_input(&q, id => ('field')) AS chart";
+    let errors = pass::errors(&with_imports(&format!("{sql}; {copy}")));
+    assert!(
+        errors.iter().any(|(m, _)| m.contains("copies of widget")),
+        "{errors:?}"
+    );
+}
+
 #[test]
 fn text_input_rejects_invalid_output_bindings_and_modes() {
     for (declaration, option, reason) in [
@@ -1961,6 +1979,7 @@ fn text_input_rejects_invalid_output_bindings_and_modes() {
         ("DECLARE n INT64;", "submissions => n", "&"),
         ("DECLARE n INT64;", "submissions => &missing", "variable"),
         ("", "clear_on_submit => TRUE", "submit"),
+        ("", "id => q", "constant string id"),
         ("", "update => 'blur'", "submit"),
         ("", "update => NULL", "submit"),
         ("", "submissions => &q", "separate"),
@@ -2033,6 +2052,7 @@ fn text_input_checks_copy_options_and_one_writer_for_each_output() {
     for opts in [
         "submissions => &n",
         "submissions => &n, update => 'submit'",
+        "submissions => &n, update => 'submit', clear_on_submit => NULL",
         "submissions => &m, update => 'submit', clear_on_submit => TRUE",
         "update => 'submit', clear_on_submit => TRUE",
     ] {
@@ -2047,4 +2067,20 @@ fn text_input_checks_copy_options_and_one_writer_for_each_output() {
         errors.iter().any(|(m, _)| m.contains("SET can't assign")),
         "{errors:?}"
     );
+}
+
+#[test]
+fn text_input_checks_later_copies_when_the_first_mode_is_unknown() {
+    let sql = with_imports(
+        "DECLARE q STRING DEFAULT ''; DECLARE u STRING DEFAULT 'submit';
+        FROM one_row |> AGGREGATE text_input(&q, id => 'field', update => u) AS a;
+        FROM one_row |> AGGREGATE text_input(&q, id => 'field', update => 'input') AS b;
+        FROM one_row |> AGGREGATE text_input(&q, id => 'field', update => 'submit') AS c",
+    );
+    let errors = pass::errors(&sql);
+    assert!(
+        errors.iter().any(|(m, _)| m.contains("copies of widget")),
+        "{errors:?}"
+    );
+    assert_eq!(pass::errors(&sql.replace("'input'", "'submit'")), vec![]);
 }

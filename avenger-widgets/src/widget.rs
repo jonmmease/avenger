@@ -44,6 +44,10 @@ pub trait Widget<State>: Send + Sync + 'static {
         Edges::default()
     }
 
+    /// Reconcile interaction state with external changes before drawing, even if no
+    /// input event reached this widget since the last update.
+    fn sync(&self, _app: &State, _own: &mut Self::State) {}
+
     /// Collect what the widget shows.
     fn view(&self, app: &State, own: &Self::State) -> Self::View;
 

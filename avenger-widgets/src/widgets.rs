@@ -323,6 +323,7 @@ pub(crate) trait ErasedWidget<State>: Send + Sync {
     fn height(&self, width: f32, cx: &WidgetContext<'_>) -> Measurement;
     fn width(&self, height: f32, cx: &WidgetContext<'_>) -> Measurement;
     fn padding(&self, style: &WidgetStyle) -> Edges;
+    fn sync(&self, app: &State, own: &mut Erased);
     fn view(&self, app: &State, own: &Erased) -> Erased;
     fn same_view(&self, view: &Erased, other: &Erased) -> bool;
     fn draw(
@@ -389,6 +390,11 @@ impl<State, W: Widget<State>> ErasedWidget<State> for W {
 
     fn padding(&self, style: &WidgetStyle) -> Edges {
         Widget::padding(self, style)
+    }
+
+    fn sync(&self, app: &State, state: &mut Erased) {
+        let state = state.downcast_mut().expect("a widget's state has its type");
+        Widget::sync(self, app, state)
     }
 
     fn view(&self, app: &State, state: &Erased) -> Erased {

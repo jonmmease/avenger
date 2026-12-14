@@ -726,6 +726,7 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
         own.hovered = own.hover_in(self, app, &rects);
         let mut failure = None;
         for (index, widget) in list.widgets.iter().enumerate() {
+            widget.sync(app, &mut own.entries[index].own);
             let Some(rect) = rects[index] else {
                 changed |= own.entries[index].drawn.take().is_some();
                 continue;

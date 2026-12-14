@@ -131,7 +131,7 @@ impl std::fmt::Debug for WidgetFunction {
     }
 }
 
-/// The widget functions: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox`.
+/// The built-in widget functions, including their arguments and output bindings.
 pub fn widgets() -> &'static [WidgetFunction] {
     generated::WIDGETS
 }

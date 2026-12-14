@@ -421,17 +421,17 @@ impl<State: Send + Sync + 'static> Widget<State> for TextInput<State> {
         Measurement::always(label_width.max(cx.style.input_width[1]))
     }
 
+    fn sync(&self, app: &State, own: &mut TextInputState) {
+        // A later return to the same published value must not revive an old draft.
+        if let Some(baseline) = &own.baseline {
+            if *baseline != self.current(app) {
+                *own = TextInputState::default();
+            }
+        }
+    }
+
     fn view(&self, app: &State, own: &TextInputState) -> TextInputView {
         let committed = self.current(app);
-        if self.draft.is_some() && own.baseline.as_ref().is_some_and(|old| old != &committed) {
-            return TextInputView {
-                anchor: 0,
-                caret: 0,
-                scroll: 0.,
-                composition: None,
-                value: committed,
-            };
-        }
         let value = if self.draft.is_some() && own.baseline.as_ref() == Some(&committed) {
             own.edit.text.clone()
         } else {

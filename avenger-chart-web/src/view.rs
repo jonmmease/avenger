@@ -32,9 +32,9 @@ use serde_wasm_bindgen::{from_value, to_value};
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
 use wasm_bindgen_futures::{future_to_promise, spawn_local, JsFuture};
 use web_sys::{
-    AddEventListenerOptions, ClipboardEvent, Event, FocusEvent, FocusOptions, HtmlCanvasElement,
-    KeyboardEvent, MouseEvent, Node, PointerEvent, ResizeObserver, ResizeObserverEntry, TouchEvent,
-    WheelEvent,
+    AddEventListenerOptions, ClipboardEvent, Event, EventTarget, FocusEvent, FocusOptions,
+    HtmlCanvasElement, KeyboardEvent, MouseEvent, Node, PointerEvent, ResizeObserver,
+    ResizeObserverEntry, TouchEvent, WheelEvent,
 };
 
 use crate::{
@@ -552,8 +552,8 @@ impl State {
 /// The resize observer of a view's canvas, with the callback that it calls.
 type Observer = (ResizeObserver, Closure<dyn FnMut(Array)>);
 
-/// A listener of a view's canvas: the kind of its events, and its callback.
-type Listener = (&'static str, Closure<dyn FnMut(Event)>);
+/// Retain the target so release removes listeners from the canvas and the document.
+type Listener = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
 
 /// A chart in a canvas, with the tools that the chart declares. `free()` removes the view's
 /// listeners and its resize observer, and frees its GPU resources.
@@ -935,10 +935,9 @@ impl View {
         if self.destroyed.replace(true) {
             return;
         }
-        for (kind, callback) in self.listeners.take() {
-            let _ = self
-                .canvas
-                .remove_event_listener_with_callback(kind, callback.as_ref().unchecked_ref());
+        for (target, kind, callback) in self.listeners.take() {
+            let _ =
+                target.remove_event_listener_with_callback(kind, callback.as_ref().unchecked_ref());
         }
         if let Some((observer, _)) = self.observer.take() {
             observer.disconnect();
@@ -1370,13 +1369,11 @@ fn position(canvas: &HtmlCanvasElement, event: &MouseEvent) -> [f32; 2] {
 }
 
 fn focused(canvas: &HtmlCanvasElement) -> bool {
-    let active = web_sys::window()
-        .and_then(|window| window.document())
-        .and_then(|document| document.active_element());
+    let active = canvas.owner_document().and_then(|doc| doc.active_element());
     active.is_some_and(|active| active == ***canvas)
 }
 
-/// Adds the view's DOM listeners to its canvas.
+/// Adds the view's DOM listeners.
 fn listen(view: &Rc<View>) -> Result<(), JsValue> {
     let on = |kind: &'static str, passive: bool, handle: fn(&Rc<View>, Event)| {
         let weak = Rc::downgrade(view);
@@ -1387,13 +1384,21 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
         });
         let options = AddEventListenerOptions::new();
         options.set_passive(passive);
-        view.canvas
-            .add_event_listener_with_callback_and_add_event_listener_options(
-                kind,
-                callback.as_ref().unchecked_ref(),
-                &options,
-            )?;
-        view.listeners.borrow_mut().push((kind, callback));
+        // Copy and cut can target selected prose outside the focused canvas.
+        let target: EventTarget = match kind {
+            "copy" | "cut" => view
+                .canvas
+                .owner_document()
+                .ok_or_else(|| JsError::new("the canvas has no owner document"))?
+                .into(),
+            _ => view.canvas.clone().into(),
+        };
+        target.add_event_listener_with_callback_and_add_event_listener_options(
+            kind,
+            callback.as_ref().unchecked_ref(),
+            &options,
+        )?;
+        view.listeners.borrow_mut().push((target, kind, callback));
         Ok::<(), JsValue>(())
     };
     on("pointerdown", false, pointer_down)?;
@@ -1455,7 +1460,11 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
     for kind in ["copy", "cut"] {
         on(kind, false, |view, event| {
             let state = view.state.borrow();
-            if !state.keys.text_input || state.selected_text.is_empty() {
+            if !state.keys.text_input
+                || state.selected_text.is_empty()
+                || event.default_prevented()
+                || !focused(&view.canvas)
+            {
                 return;
             }
             let Some(data) = event
@@ -1467,8 +1476,9 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
             if data.set_data("text/plain", &state.selected_text).is_ok() {
                 event.prevent_default();
                 drop(state);
-                if event.type_() == "cut" {
-                    // Replacing the selected text with an empty string deletes it once.
+                // If an earlier input is still pending, it could change the focused
+                // field or selection. Copy only, so we never delete different text.
+                if event.type_() == "cut" && !view.driving.get() {
                     push(view, Input::Event(WindowEvent::Paste(String::new())));
                 }
             }

@@ -968,6 +968,11 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
         each!(self, inner => inner.width(height, cx))
     }
 
+    fn sync(&self, app: &State, own: &mut ControlState) {
+        self.fit_state(own);
+        with_state!(self, own, inner, state => inner.sync(app, state))
+    }
+
     fn view(&self, app: &State, own: &ControlState) -> ControlView {
         match (self, own) {
             (Control::Slider(inner), ControlState::Slider(own)) => {

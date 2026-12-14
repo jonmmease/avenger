@@ -436,7 +436,7 @@ FROM penguins
 
 ### Text input
 
-`text_input(&search)` edits one line of text. Declare the `INOUT` variable with a non-null `STRING` default. The field preserves case and whitespace. The `placeholder` is plain text that appears when the field is empty. The usual `title`, `width`, `orient`, `id` and `classes` options apply.
+`text_input(&search)` edits one line of text. Declare the `INOUT` variable with a non-null `STRING` default. The field preserves case and whitespace. The `placeholder` is plain text that appears when the field is empty. The usual `title`, `width`, `orient`, `id` and `classes` options apply. If you supply an `id`, use a string the checker can evaluate, such as `id => 'search'`.
 
 `update => 'input'` is the default. Each edit updates the variable. Use `update => 'submit'` to keep edits in the field until Enter. Tab and loss of focus preserve the draft. Escape restores the last published string. In submit mode, `clear_on_submit => TRUE` clears the field after Enter and leaves the variable at the submitted value. Clearing defaults to `FALSE`.
 
@@ -458,7 +458,7 @@ FROM one_row
 FROM one_row |> SELECT search, guess, attempts
 ```
 
-The submitted text and count change together. Two submissions of `apple` leave `guess` at `apple` and advance `attempts` twice. A query that runs after several submissions sees the latest string and the total count. It cannot recover intermediate strings. Copies share published variables. Each mounted editor keeps its own draft. In a browser, copy and cut use the selection from the last completed frame. A canvas does not provide a full input method editor.
+The submitted text and count change together. Two submissions of `apple` leave `guess` at `apple` and advance `attempts` twice. A query that runs after several submissions sees the latest string and the total count. It cannot recover intermediate strings. Copies share published variables. Each mounted editor keeps its own draft. In a browser, copy and cut use the selection from the last completed update. If an earlier input is still pending, cut copies the selection and skips deletion. A canvas does not provide a full input method editor.
 
 Run [the movie filter and guessing example](../examples/text-input/fields.av.sql) with `avenger view examples/text-input/fields.av.sql`. Type `z` in the filter to clear the results, then delete it to bring them back. In the second field, submit the same title twice to see the count advance.
 
