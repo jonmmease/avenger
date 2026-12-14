@@ -591,6 +591,9 @@ struct Solver<'a, 's, Id> {
     /// Whether the root has a width and a free height, so a leaf with an aspect ratio is as tall
     /// as its width gives.
     height_follows_width: bool,
+    /// Widths derived from the previous height pass belong to this solve only.
+    /// Keep them separate from intrinsic answers cached for later resizes.
+    natural_widths: std::collections::BTreeMap<usize, f64>,
     /// The lines that this solve's height pass broke each left or right stack that wraps into.
     broken_lines: Vec<Option<Vec<usize>>>,
     placements: Option<&'a [crate::BoxPlacement; 2]>,
@@ -642,6 +645,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             recount,
             overhang_grew: false,
             height_follows_width: false,
+            natural_widths: Default::default(),
             broken_lines: vec![None; count],
             placements: None,
             references: Default::default(),
@@ -733,11 +737,33 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 solves -= 1;
                 break;
             }
+            // Width normally comes first. With only a height, use the allocated
+            // heights to set preferred widths. Wrapped titles can change them again.
+            let mut resized = false;
+            if available[0].is_none() && available[1].is_some() {
+                for node in self.tree.members(root) {
+                    if let NodeKind::Leaf {
+                        aspect: Some(ratio),
+                        natural_aspect: true,
+                        ..
+                    } = self.tree.nodes[node].kind
+                    {
+                        let width = length(self.states[1].content[node]) * f64::from(ratio);
+                        if self
+                            .max_content_of(node, H)
+                            .is_none_or(|old| (old - width).abs() > GROWTH)
+                        {
+                            self.natural_widths.insert(node, width);
+                            resized = true;
+                        }
+                    }
+                }
+            }
             self.contain_fit(root);
             let fitted = self.measure_fitted_heights(root)?;
             let widths = self.measure_widths(root)?;
             let lines = self.measure_stack_lines(root);
-            let grew = widths || lines || fitted || self.overhang_grew;
+            let grew = resized || widths || lines || fitted || self.overhang_grew;
             if !grew {
                 break;
             }
@@ -886,6 +912,11 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
     /// A leaf's or slab's max-content size in `direction`: its measured answer, or else the
     /// size it declares.
     fn max_content_of(&self, node: usize, direction: Direction) -> Option<f64> {
+        if direction == H
+            && let Some(&width) = self.natural_widths.get(&node)
+        {
+            return Some(width);
+        }
         self.measurements.intrinsic[node][Intrinsic::Max(direction).index()]
             .flatten()
             .map(f64::from)
@@ -2515,6 +2546,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         for node in tree.members(root) {
             let NodeKind::Leaf {
                 aspect: Some(ratio),
+                natural_aspect: false,
                 ..
             } = tree.nodes[node].kind
             else {
