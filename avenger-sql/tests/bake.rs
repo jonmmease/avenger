@@ -504,6 +504,21 @@ async fn baked_rows(text: &str) -> Vec<datafusion::arrow::record_batch::RecordBa
 }
 
 #[tokio::test]
+async fn baked_recursive_distinct_keeps_the_original_calendar_interval() {
+    let batches = baked_rows(
+        "FROM UNNEST([INTERVAL 1 MONTH]) AS d |> SELECT d
+         |> RECURSIVE UNION DISTINCT (|> SELECT INTERVAL 30 DAY AS d)
+         |> SELECT CAST(DATE '2024-02-01' + d AS DATE) = DATE '2024-03-01' AS first_month",
+    )
+    .await;
+    let values: Vec<_> = batches
+        .iter()
+        .flat_map(|b| b.column(0).as_boolean().iter())
+        .collect();
+    assert_eq!(values, [Some(true)]);
+}
+
+#[tokio::test]
 async fn baked_membership_and_struct_equality_keep_sql_results() {
     let text = "FROM UNNEST([1, 2]) AS x |> ORDER BY x
         |> SELECT x NOT IN UNNEST([1, NULL]) AS excluded,

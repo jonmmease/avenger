@@ -23,7 +23,7 @@ use datafusion::physical_plan::{
 };
 use futures::StreamExt;
 
-use crate::ITERATION_LIMIT;
+use crate::{DistinctKey, ITERATION_LIMIT, KeyFor};
 
 /// The properties of a plan of one partition of `schema`, whose rows come as it computes them.
 fn properties(schema: SchemaRef) -> Arc<PlanProperties> {
@@ -158,6 +158,7 @@ pub struct RecursiveExec {
     base: Arc<dyn ExecutionPlan>,
     term: Arc<dyn ExecutionPlan>,
     distinct: bool,
+    pub(crate) key_for: Option<KeyFor>,
     /// The lower and the upper bound of the depth, when the rows go out with their depth.
     depth: Option<(u64, Option<u64>)>,
     /// The schema of the rows of an iteration, which the work table holds.
@@ -187,6 +188,7 @@ impl RecursiveExec {
             base,
             term,
             distinct,
+            key_for: None,
             depth,
             data,
             properties: properties(schema),
@@ -250,6 +252,7 @@ impl ExecutionPlan for RecursiveExec {
             base,
             term,
             distinct: self.distinct,
+            key_for: self.key_for,
             depth: self.depth,
             data: Arc::clone(&self.data),
             properties: Arc::clone(&self.properties),
@@ -270,7 +273,11 @@ impl ExecutionPlan for RecursiveExec {
         let term = bind(Arc::clone(&self.term), &rows)?;
         let base = self.base.execute(0, Arc::clone(&context))?;
         let distinct = match self.distinct {
-            true => Some(Distinct::new(Arc::clone(&self.data), &context)?),
+            true => Some(Distinct::new(
+                Arc::clone(&self.data),
+                self.key_for,
+                &context,
+            )?),
             false => None,
         };
         let run = Run {
@@ -440,14 +447,37 @@ fn conform(batch: RecordBatch, data: &SchemaRef) -> Result<RecordBatch> {
 /// The rows that a recursion with `DISTINCT` has given, as groups of DataFusion's aggregation.
 struct Distinct {
     groups: Box<dyn GroupValues>,
+    keys: Vec<(usize, DistinctKey)>,
     reservation: MemoryReservation,
     ids: Vec<usize>,
 }
 
 impl Distinct {
-    fn new(data: SchemaRef, context: &TaskContext) -> Result<Self> {
+    fn new(data: SchemaRef, key_for: Option<KeyFor>, context: &TaskContext) -> Result<Self> {
+        let mut keys = Vec::new();
+        if let Some(key_for) = key_for {
+            for (index, field) in data.fields().iter().enumerate() {
+                if let Some(key) = key_for(field.data_type()) {
+                    keys.push((index, key));
+                }
+            }
+        }
+        let schema = if keys.is_empty() {
+            data
+        } else {
+            let mut fields = data.fields().to_vec();
+            for (index, key) in &keys {
+                fields[*index] = Arc::new(
+                    data.field(*index)
+                        .clone()
+                        .with_data_type(key.data_type.clone()),
+                );
+            }
+            Arc::new(datafusion::arrow::datatypes::Schema::new(fields))
+        };
         Ok(Self {
-            groups: new_group_values(data, &GroupOrdering::None)?,
+            groups: new_group_values(schema, &GroupOrdering::None)?,
+            keys,
             reservation: MemoryConsumer::new("RecursiveExec distinct rows")
                 .register(context.memory_pool()),
             ids: Vec::new(),
@@ -458,7 +488,17 @@ impl Distinct {
     fn new_rows(&mut self, batch: &RecordBatch) -> Result<RecordBatch> {
         let before = self.groups.len();
         self.ids.clear();
-        self.groups.intern(batch.columns(), &mut self.ids)?;
+        // Only the visited set sees the comparison keys. Filter the
+        // original batch so the term and result keep the input values.
+        if self.keys.is_empty() {
+            self.groups.intern(batch.columns(), &mut self.ids)?;
+        } else {
+            let mut columns = batch.columns().to_vec();
+            for (index, key) in &self.keys {
+                columns[*index] = (key.project)(batch.column(*index))?;
+            }
+            self.groups.intern(&columns, &mut self.ids)?;
+        }
         self.reservation.try_resize(self.groups.size())?;
         // The groups take increasing ids, so a row is new when its id is above every id before it.
         let mut mask = BooleanBuilder::with_capacity(self.ids.len());

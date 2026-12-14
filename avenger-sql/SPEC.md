@@ -832,6 +832,8 @@ FROM prices
 
 ## Recursive queries
 
+Recursive `UNION DISTINCT` compares intervals by elapsed time, including intervals in arrays and structs. A month and 30 days count as the same value. The first row kept supplies the original interval to the next iteration and to the result, so calendar arithmetic still uses that interval's months and days.
+
 `|> RECURSIVE UNION {ALL | DISTINCT}` runs a term on the rows of its input, and again on the rows of its last run, until a run gives no row. The term is a subpipeline, whose operators run on the rows of the last run, or a query in parentheses that reads them by the alias, as `(FROM reached |> ...) AS reached`. The rows after the operator have the names and the types of the input. With `DISTINCT`, a row that the result holds already is left out, and doesn't run again. The open cells that steps from the cell (0, 0) reach:
 
 ```sql

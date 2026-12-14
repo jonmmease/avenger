@@ -29,6 +29,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use datafusion::arrow::array::ArrayRef;
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::{DFSchema, DFSchemaRef, Result, ScalarValue, plan_err};
@@ -474,6 +475,24 @@ impl TableProvider for WorkTable {
 // Physical planning
 // ---------------------------------------------------------------------------------------
 
+/// A column's comparison type and the function that maps its array to that
+/// type. The result must keep one key per input row, in input order.
+#[derive(Debug)]
+pub struct DistinctKey {
+    pub data_type: DataType,
+    pub project: fn(&ArrayRef) -> Result<ArrayRef>,
+}
+
+type KeyFor = fn(&DataType) -> Option<DistinctKey>;
+
+/// Optional session configuration for recursive UNION DISTINCT. A host
+/// supplies a key for each type with custom equality. Returning None keeps
+/// the column itself as its key.
+#[derive(Debug)]
+pub struct DistinctKeys {
+    pub key_for: KeyFor,
+}
+
 /// Plans each [`RecursiveNode`] as a [`RecursiveExec`].
 #[derive(Debug, Default)]
 pub struct RecursiveExtensionPlanner;
@@ -486,7 +505,7 @@ impl ExtensionPlanner for RecursiveExtensionPlanner {
         node: &dyn UserDefinedLogicalNode,
         _logical_inputs: &[&LogicalPlan],
         physical_inputs: &[Arc<dyn ExecutionPlan>],
-        _session: &dyn Session,
+        session: &dyn Session,
         _ctx: &PhysicalPlanningContext,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         let Some(node) = node.as_any().downcast_ref::<RecursiveNode>() else {
@@ -495,7 +514,7 @@ impl ExtensionPlanner for RecursiveExtensionPlanner {
         let [base, term] = physical_inputs else {
             return plan_err!("a recursion has a base and a term");
         };
-        Ok(Some(Arc::new(RecursiveExec::try_new(
+        let mut exec = RecursiveExec::try_new(
             node.name.clone(),
             Arc::clone(base),
             Arc::clone(term),
@@ -503,6 +522,11 @@ impl ExtensionPlanner for RecursiveExtensionPlanner {
             node.depth.as_ref().map(Depth::values).transpose()?,
             Arc::clone(&node.data),
             Arc::new(node.schema.as_arrow().clone()),
-        )?)))
+        )?;
+        exec.key_for = session
+            .config()
+            .get_extension::<DistinctKeys>()
+            .map(|keys| keys.key_for);
+        Ok(Some(Arc::new(exec)))
     }
 }

@@ -107,7 +107,9 @@ pub fn register_event_log(ctx: &SessionContext, log: &avenger_streaming::EventLo
 /// tasks in a session of one partition, and `selected`, which reads a selection. Registering two
 /// times adds the rules once.
 pub fn register(ctx: &SessionContext) -> Result<()> {
+    use crate::library::interval_key;
     use avenger_datafusion_group_rows::LeafSubqueryJoins;
+    use avenger_datafusion_recursive::{DistinctKey, DistinctKeys};
     use avenger_datafusion_shared::{GuardedPushDownFilter, InlineShared, PruneShared};
     use avenger_datafusion_transforms::{
         lump::LumpAggregateFusion, running::RunningAggregates, StructGroupSplit,
@@ -199,6 +201,14 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
     // where it runs, such as a page.
     let hosts = avenger_chart_datafusion::codec::Hosts::of(state.config()).with(bake::host());
     state.config_mut().set_extension(Arc::new(hosts));
+    state.config_mut().set_extension(Arc::new(DistinctKeys {
+        key_for: |ty| {
+            interval_key::has_interval(ty).then(|| DistinctKey {
+                data_type: interval_key::key_type(ty),
+                project: interval_key::keys,
+            })
+        },
+    }));
     Ok(())
 }
 
