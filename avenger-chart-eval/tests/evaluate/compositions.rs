@@ -1287,6 +1287,25 @@ fn a_capped_control_leaves_the_rest_of_the_line_for_its_neighbor() {
     assert_eq!(first[2], 240.);
     assert_eq!(second[0], first[0] + first[2]);
     assert_eq!(second[2], 360.);
+
+    // The cap is on the drawing area. The local legend takes a separate share.
+    let with_legend = Plot::cartesian([CartesianLayer::symbol(
+        cars_dataset(),
+        SymbolMark::builder()
+            .color(Encoding::scaled_field("origin").legend(Legend::builder().title("Source"))),
+    )])
+    .preferred_width(160.)
+    .max_width(160.)
+    .height(90.);
+    let chart = Chart::builder(plot().overlay([make(with_legend), make(rail())]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let out = evaluate(&chart, [600., 300.]);
+    assert_eq!(out.plots[1].rect[2], 160.);
+    assert!(out.plots[2].rect[0] > 160.);
+    assert_eq!(count(&chart, [600., 300.], "Source"), 1);
 }
 
 #[test]

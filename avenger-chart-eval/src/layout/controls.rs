@@ -73,7 +73,7 @@ impl Measurer<'_> {
 enum Sizing<'a> {
     Intrinsic,
     Shared(&'a proto::Panel),
-    Plot(&'a proto::Plot, &'a ComputedStyle),
+    Plot(usize, &'a proto::Plot, &'a ComputedStyle),
 }
 
 /// The outer limit includes gaps, padding and unshared tracks. Only the
@@ -153,7 +153,7 @@ impl Lowering<'_> {
                             guide_side(guide.guide.as_ref().expect("guide placement")),
                             self.plot(index, ids),
                             component,
-                            Sizing::Plot(guide, self.plot_style(&guide_ref.path)),
+                            Sizing::Plot(index, guide, self.plot_style(&guide_ref.path)),
                         )
                     }
                     ControlRef::View {
@@ -272,7 +272,7 @@ impl Lowering<'_> {
                 true,
                 panel_limit(p, vertical, preferred, natural.solution()),
             ),
-            Sizing::Plot(p, style) => {
+            Sizing::Plot(index, p, style) => {
                 let (length, minimum, cap, hint) = if vertical {
                     (
                         Property::Height,
@@ -290,7 +290,20 @@ impl Lowering<'_> {
                 };
                 let fixed = style.number(length).is_some();
                 let full = !fixed && hint.is_none() && style.number(minimum).is_none();
-                let max = style.number(cap).map(|cap| cap.max(min));
+                // Plot limits apply to the drawing area. The track also
+                // holds the axes, legends and overhang of its labels.
+                let max = style.number(cap).map(|cap| {
+                    let region = natural
+                        .solution()
+                        .region(&SlabId::Plot(index))
+                        .expect("a measured control plot");
+                    let content = if vertical {
+                        region.content.height
+                    } else {
+                        region.content.width
+                    };
+                    preferred + (cap - content).max(0.)
+                });
                 if let Some(max) = max.filter(|_| full) {
                     slab = slab
                         .max_length(max)

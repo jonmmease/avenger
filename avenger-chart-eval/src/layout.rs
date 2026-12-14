@@ -1391,7 +1391,11 @@ impl Lowering<'_> {
         if let Some(aspect) = aspect {
             leaf = leaf.aspect(aspect);
         } else if let Some(ratio) = natural_ratio {
-            leaf = leaf.natural_aspect(ratio);
+            // A view box supplies default dimensions. An explicit preference
+            // replaces them without imposing an aspect constraint on the slot.
+            if plot_ref.plot.preferred_width.is_none() && plot_ref.plot.preferred_height.is_none() {
+                leaf = leaf.natural_aspect(ratio);
+            }
         }
         for (side, (guide_side, _)) in geo.into_iter().flat_map(|geo| &geo.labels).enumerate() {
             let id = ids.slab(SlabId::Graticule { plot, side });
