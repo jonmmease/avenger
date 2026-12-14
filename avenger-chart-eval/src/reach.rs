@@ -352,7 +352,12 @@ pub(crate) fn reach(rows: &LayerRows) -> Result<Option<Vec<Reach>>> {
 
 /// The reach of each row along a position channel: toward the lower values of its domain and
 /// toward the higher values, which a `y` that runs up the plot reverses.
-pub(crate) fn along(reach: &[Reach], channel: Channel, reversed: bool) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn along(
+    reach: &[Reach],
+    channel: Channel,
+    reversed: bool,
+    inset: f32,
+) -> (Vec<f64>, Vec<f64>) {
     let (low, high) = match channel {
         Channel::Y => (3, 2),
         _ => (0, 1),
@@ -360,6 +365,11 @@ pub(crate) fn along(reach: &[Reach], channel: Channel, reversed: bool) -> (Vec<f
     let (low, high) = if reversed { (high, low) } else { (low, high) };
     reach
         .iter()
-        .map(|reach| (reach[low] as f64, reach[high] as f64))
+        .map(|reach| {
+            (
+                (reach[low] - inset).max(0.) as f64,
+                (reach[high] - inset).max(0.) as f64,
+            )
+        })
         .unzip()
 }

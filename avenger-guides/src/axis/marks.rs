@@ -200,10 +200,15 @@ fn corners(
     })
 }
 
-/// The domain line along the whole length, at the part's inner edge.
-pub(crate) fn domain_mark(length: f32, side: GuideSide, style: &AxisStyle) -> SceneRuleMark {
-    let [x, y] = side.point(-PIXEL_OFFSET, 0.0);
-    let [x2, y2] = side.point(length + PIXEL_OFFSET, 0.0);
+/// The domain line along the scale interval, at the part's inner edge.
+pub(crate) fn domain_mark(
+    start: f32,
+    end: f32,
+    side: GuideSide,
+    style: &AxisStyle,
+) -> SceneRuleMark {
+    let [x, y] = side.point(start - PIXEL_OFFSET, 0.0);
+    let [x2, y2] = side.point(end + PIXEL_OFFSET, 0.0);
     SceneRuleMark {
         x: x.into(),
         x2: x2.into(),

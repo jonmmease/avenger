@@ -86,7 +86,7 @@ impl AxisGuide {
         revision: u64,
         engine: &LabelEngine,
     ) -> Result<()> {
-        let fitting = view.map_or_else(|| fitting.clone(), FittingScale::from);
+        let fitting = view.map_or_else(|| fitting.clone(), |view| fitting.with_view(view));
         self.axis = Axis::continuous(fitting, &self.title, &self.config, engine)?;
         self.view = view.map(|view| view.domain().clone());
         self.revision = revision;

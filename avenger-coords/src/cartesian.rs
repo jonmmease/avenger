@@ -2,6 +2,7 @@
 
 use arrow::array::Float32Array;
 use arrow::buffer::{NullBuffer, ScalarBuffer};
+use avenger_scales::scales::fitting::PixelRange;
 
 use crate::positions::Positions;
 use crate::projection::PlotProjection;
@@ -11,18 +12,59 @@ use crate::projection::PlotProjection;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CartesianProjection {
     pub size: [f32; 2],
+    insets: [f32; 2],
 }
 
 impl CartesianProjection {
     pub fn new(size: [f32; 2]) -> Self {
-        Self { size }
+        Self {
+            size,
+            insets: [0.; 2],
+        }
+    }
+
+    /// Keep the full drawing and hit rectangle. Only input positions and
+    /// the interval available to navigation and brushes are inset.
+    pub fn with_insets(self, insets: [f32; 2]) -> Self {
+        Self { insets, ..self }
+    }
+
+    /// Screen intervals for the x and y scales, in pixel order.
+    pub fn ranges(&self) -> [PixelRange; 2] {
+        std::array::from_fn(|i| PixelRange::new(self.size[i], self.insets[i]))
+    }
+
+    pub fn collapsed(&self) -> bool {
+        self.ranges().iter().any(|range| range.collapsed)
     }
 }
 
 impl PlotProjection for CartesianProjection {
-    /// Every pixel has a position, so a gesture that leaves the plot clamps to its extent.
     fn position(&self, pixel: [f32; 2]) -> Option<[f64; 2]> {
-        Some(pixel.map(f64::from))
+        (!self.collapsed()).then(|| pixel.map(f64::from))
+    }
+
+    fn bounds(&self) -> Option<[[f32; 2]; 2]> {
+        (!self.collapsed()).then_some([[0.; 2], self.size])
+    }
+
+    fn outline(&self) -> Vec<Vec<[f32; 2]>> {
+        let [w, h] = self.size;
+        vec![vec![[0., 0.], [w, 0.], [w, h], [0., h]]]
+    }
+
+    /// Clamp an inset margin to its endpoint. A collapsed range has no inverse.
+    fn pointer_position(&self, pixel: [f32; 2]) -> Option<[f64; 2]> {
+        let mut position = pixel.map(f64::from);
+        for (i, range) in self.ranges().into_iter().enumerate() {
+            if range.collapsed {
+                return None;
+            }
+            if self.insets[i] > 0. {
+                position[i] = position[i].clamp(range.start, range.end);
+            }
+        }
+        Some(position)
     }
 
     fn pixel(&self, position: [f64; 2]) -> Option<[f32; 2]> {
@@ -49,7 +91,7 @@ impl PlotProjection for CartesianProjection {
     }
 
     fn extent(&self) -> [[f64; 2]; 2] {
-        self.size.map(|length| [0.0, f64::from(length)])
+        self.ranges().map(|r| [r.start, r.end])
     }
 
     fn is_linear(&self) -> bool {

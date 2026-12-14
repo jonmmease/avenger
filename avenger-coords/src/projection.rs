@@ -36,6 +36,12 @@ pub trait PlotProjection: std::fmt::Debug + Send + Sync {
     /// past the edge of a ternary plot, which [`clamp`](Self::clamp) moves into the region.
     fn position(&self, pixel: [f32; 2]) -> Option<[f64; 2]>;
 
+    /// Position for choosing a value, which can snap a margin to an endpoint.
+    /// Keep using `position` for motion deltas and paths.
+    fn pointer_position(&self, pixel: [f32; 2]) -> Option<[f64; 2]> {
+        self.position(pixel)
+    }
+
     /// The pixel of the range position `position`, or `None` where the plot does not show it,
     /// such as behind a globe. A dimension that wraps takes any position, so a range across the
     /// wrap maps without a break.

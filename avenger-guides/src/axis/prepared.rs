@@ -4,11 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow::array::{Array, ArrayRef};
-use avenger_scales::scales::{
-    band::BandScale,
-    fitting::{Direction, FittingScale},
-    ConfiguredScale,
-};
+use avenger_scales::scales::{band::BandScale, fitting::FittingScale, ConfiguredScale};
 use avenger_scenegraph::marks::group::SceneGroup;
 use avenger_typst_label::LabelEngine;
 
@@ -264,16 +260,29 @@ impl Axis {
 
     /// The part's thickness and overhang at `length`, and the lengths where they hold.
     ///
-    /// The ticks part holds at every length. The labels part holds only at `length`, since its
+    /// The ticks part changes when the margins meet. Labels hold only at `length`, since their
     /// ticks and its end labels move with the length. The title holds from its own length up,
     /// where it reaches past neither end, and otherwise only at `length`.
     pub fn extent(&self, part: AxisPart, length: f32) -> PartExtent {
         match part {
-            AxisPart::Ticks => PartExtent {
-                thickness: self.ticks_thickness(),
-                overhang: [PIXEL_OFFSET; 2],
-                holds: 0.0..=f32::INFINITY,
-            },
+            AxisPart::Ticks => {
+                let inset = self.scale.inset();
+                let limit = inset * 2.;
+                if self.scale.pixel_range(length).collapsed {
+                    PartExtent {
+                        thickness: 0.,
+                        overhang: [0.; 2],
+                        holds: 0.0..=limit,
+                    }
+                } else {
+                    let from = if inset > 0. { limit.next_up() } else { 0. };
+                    PartExtent {
+                        thickness: self.ticks_thickness(),
+                        overhang: [(PIXEL_OFFSET - inset).max(0.); 2],
+                        holds: from..=f32::INFINITY,
+                    }
+                }
+            }
             // Hidden labels draw nothing at any length, unless a nested level shows its row.
             AxisPart::Labels
                 if !self.config.style.labels_visible && !matches!(self.kind, Kind::Nested(_)) =>
@@ -321,7 +330,12 @@ impl Axis {
         let marks = match part {
             AxisPart::Ticks => {
                 let drawn = self.drawn(length);
-                let mut marks = vec![domain_mark(length, side, style).into()];
+                let range = self.scale.pixel_range(length);
+                if range.collapsed {
+                    return None;
+                }
+                let mut marks =
+                    vec![domain_mark(range.start as f32, range.end as f32, side, style).into()];
                 if drawn.ticks_visible {
                     marks.push(ticks_mark(&drawn.ticks, side, style).into());
                 }
@@ -358,11 +372,11 @@ impl Axis {
         self.config.side.slot_origin(slot)
     }
 
-    /// The scale with its range set for an axis of `length`, from 0 to `length` in the scale's
+    /// The scale with its range set for an axis of `length`, inside the margins in the scale's
     /// direction, and its domain fitted there, for the chart's data. A fit that fails at this
     /// length, as at a length of 0, keeps the configured domain.
     pub fn scale(&self, length: f32) -> ConfiguredScale {
-        match self.scale.at((0.0, f64::from(length))) {
+        match self.scale.at_pixels(length) {
             Ok(at) => at.scale,
             Err(_) => self
                 .scale
@@ -435,11 +449,9 @@ impl Axis {
     }
 
     fn range(&self, length: f32) -> (f64, f64) {
-        let length = f64::from(length);
-        match self.scale.direction() {
-            Direction::Forward => (0.0, length),
-            Direction::Reverse => (length, 0.0),
-        }
+        self.scale
+            .pixel_range(length)
+            .directed(self.scale.direction())
     }
 
     fn ticks_thickness(&self) -> f32 {
@@ -468,6 +480,15 @@ impl Axis {
 
     /// The ticks and label rows at `length`, with every label.
     fn every_label(&self, length: f32, overlap: Option<&LabelsOverlap>) -> Drawn {
+        let range = self.scale.pixel_range(length);
+        if range.collapsed {
+            return Drawn {
+                length,
+                ticks: vec![],
+                ticks_visible: false,
+                rows: vec![],
+            };
+        }
         let scale = self.scale(length);
         let positions = |scale: &ConfiguredScale, values: &ArrayRef| -> Vec<f32> {
             // The constructor placed the same scale's ticks, so this succeeds.
@@ -489,7 +510,12 @@ impl Axis {
         match &self.kind {
             Kind::Continuous(continuous) => {
                 let tick_scale = continuous.tick_scale(&scale);
-                let (ticks, set) = continuous.at(&self.config, &tick_scale, length, overlap);
+                let (ticks, set) = continuous.at(
+                    &self.config,
+                    &tick_scale,
+                    (range.end - range.start) as f32,
+                    overlap,
+                );
                 let rows = match set.filter(|_| labels_visible) {
                     Some(set) => {
                         let labeled = positions(&tick_scale, &set.labeled);
@@ -513,7 +539,8 @@ impl Axis {
                 let centers = positions(&tick_scale, categories);
                 let rows = if labels_visible {
                     let mut row = row(labels.clone(), centers.clone());
-                    row.row.angle = self.band_label_angle(labels, &centers, length);
+                    row.row.angle =
+                        self.band_label_angle(labels, &centers, (range.end - range.start) as f32);
                     vec![row]
                 } else {
                     Vec::new()
