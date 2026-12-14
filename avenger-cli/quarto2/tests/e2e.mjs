@@ -89,7 +89,7 @@ const runtime = readdirSync(join(project, "_avenger", "runtime"));
 assert.ok(runtime.includes("avenger_chart_web_bg.wasm.gz"));
 assert.ok(runtime.includes("avenger_query_web_bg.wasm.gz"));
 const baseline = process.argv.includes("--baseline");
-if (!baseline) assert.ok(runtime.includes("avenger-query-worker.js"));
+if (!baseline) assert.ok(runtime.includes("avenger-query.js") && runtime.includes("avenger-query-worker.js"));
 assert.equal(config.library, "avenger_chart_web");
 assert.doesNotMatch(page, /avenger-runtime/);
 // A slide of one interactive chart has its element in its figure, with its caption.
@@ -205,10 +205,10 @@ run("q2", ["render", "reports/logos.av.qmd"]);
 const reports = join(project, "_output", "reports");
 const logos = readFileSync(join(reports, "logos.av.html"), "utf8");
 const settings = JSON.parse(logos.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1]);
-if (!baseline) {
+if (!baseline) for (const name of ["avenger-query.js", "avenger-query-worker.js"]) {
   assert.deepEqual(
-    readFileSync(join(reports, settings.runtime, "avenger-query-worker.js")),
-    readFileSync(join(project, "_avenger", "runtime", "avenger-query-worker.js")),
+    readFileSync(join(reports, settings.runtime, name)),
+    readFileSync(join(project, "_avenger", "runtime", name)),
   );
 }
 assert.match(settings.imageBaseUrl, /^\.\.\/_avenger\/images\/[^/]+\/$/);

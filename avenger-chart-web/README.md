@@ -44,7 +44,7 @@ start({
 
 ## Graphs in a worker
 
-Serve `element/avenger-query-worker.js` beside `avenger-chart.js` on the page's origin. The default worker URL inherits the element module's version query. To host the worker elsewhere on the same origin, pass its URL as `worker` to `start`. Permit module workers in the page's content security policy (for example `worker-src 'self'`) and allow the worker to load the matching glue and instantiate WebAssembly. A page of inline charts needs no worker.
+Serve `avenger-query.js` and `avenger-query-worker.js` from the [query build](../avenger-query-web/README.md#build) beside `avenger-chart.js` on the page's origin. Both inherit the version query. To serve them separately, pass `runtime` and `worker` URLs to `start`. Permit module workers in the page's content security policy (for example `worker-src 'self'`) and allow the worker to load the matching glue and instantiate WebAssembly. A page of inline charts needs no worker.
 
 The page downloads and compiles the combined module once. The first graph starts one dedicated worker with its own Wasm instance. Each distinct resolved graph URL has one session for the life of the document, including while its views are off screen. The page shares selections and widget values locally, captures events and keeps drawing while queries run. Chart decoding, layout, fonts, images and WebGPU still use the page thread.
 

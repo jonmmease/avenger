@@ -6,7 +6,26 @@ The library holds avenger-chart-web's library, whose exports its module holds to
 
 The re-exported `ChartView.create` accepts `imageBaseUrl`. Give it a directory URL for the image paths that the graph can produce. Serve all the files a selection or widget can reveal. Each view keeps its own base when the graph supplies new chart bytes. See [image paths](../avenger-chart-web/README.md#image-paths).
 
-## The library
+## Display a graph
+
+Serve the [build output](#build) on the page's origin. Give each canvas a CSS width and height. The runtime loads the library and fonts relative to its own module. The first graph starts a module worker. Queries run there while the page handles input and draws.
+
+```js
+import { createRuntime } from "./pkg/avenger-query.js";
+
+const runtime = await createRuntime();
+const graph = await runtime.openGraph("/graphs/flights.graph");
+const view = await graph.createView(document.querySelector("#chart"));
+```
+
+For linked charts, open the graph once. Each view takes a zero-based output, which defaults to 0. For example, add a second canvas with `await graph.createView(otherCanvas, { output: 1 })`. The views share selections and widget values immediately. The runtime forwards changes, focus and event frames, schedules ticks and updates views when the worker replies.
+
+- `createRuntime({ glue, wasm, worker, fonts, onError })` accepts optional URLs for the matching assets and an ordered list of font URLs in place of the bundled faces. Explicit URLs resolve against the document. Wasm and font URLs ending in `.gz` contain gzip data. The worker must be on the page's origin and allowed by `worker-src`. The page shares one drawing library and font registry per glue module.
+- `runtime.openGraph(source)` accepts a URL, a URL string, a `Uint8Array` or an `ArrayBuffer`. Each call opens a separate graph and resolves after the initial run. The caller retains its bytes. A failed open rejects the promise. After opening, `onError({ graph, phase, message, recoverable })` identifies the affected graph. A fatal worker failure stops every graph in that runtime.
+- `graph.createView(canvas, options)` also accepts [ChartView options](../avenger-chart-web/README.md), including `onChange`, `onFocus` and `onEvents`. Reports default to `"every"`. The returned handle exposes the underlying ChartView as `handle.view`. Call `handle.close()` to detach and free it. Call `graph.close()` to close all its views and release its session, or `runtime.close()` to close all graphs and terminate the worker.
+- For a custom renderer, `graph.onUpdate(({ output, bytes }) => …)` delivers a copy of each current output immediately, then each changed output. A missing chart has `bytes === null`. Call the returned function to unsubscribe. Submit inputs with `graph.change(bytes)`, `graph.focus(viewId, bytes)` (omit bytes to clear focus) and `graph.push(frame)` for a single event frame when `graph.readsEvents` is true. Use integer IDs from 0 through 2³¹ − 1. These calls enqueue work and the worker batches pending inputs. Calling `change` directly updates the queries only. Managed views also share local brush and widget state when a reader interacts with them.
+
+## Direct WebAssembly API
 
 The [chart element](../avenger-chart-web/README.md#graphs-in-a-worker) owns a worker for the document's graphs. It shares the compiled module with the page and instantiates it separately in the worker. The direct `ChartGraph` API below runs on the calling thread, including the work inside its promises. A host using this API directly manages its own scheduling and lifetime.
 

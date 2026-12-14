@@ -93,7 +93,7 @@ const CHART_TYPE = "application/vnd.avenger.chart+base64";
 let config;
 /** The library, once it loads. */
 let library;
-let compiled;
+let client;
 /** Whether the page warned that its library runs no graphs. */
 let graphless = false;
 
@@ -104,8 +104,9 @@ let graphless = false;
  * - `glue`: the URL of wasm-bindgen's module of the library, `avenger_chart_web.js`, or
  *   `avenger_query_web.js` for a page whose elements draw from graphs.
  * - `wasm`: the URL of the library's WebAssembly module, `.wasm`, or `.wasm.gz` as gzip.
+ * - `runtime`: URL of avenger-query.js, by default beside this module.
  * - `worker`: the same-origin module worker URL for graphs. Defaults to avenger-query-worker.js
- *   beside this module, with the same version query.
+ *   beside the query runtime, with the same version query.
  * - `fonts`: the URLs of the font files, the faces that `avenger-fonts` bundles first, in their
  *   order, then the page's own; a URL that ends in `.gz` is gzip.
  * - `imageBaseUrl`: directory URL for relative image paths. The `image-base-url` attribute
@@ -146,17 +147,18 @@ async function fetchBody(url) {
 
 async function load() {
   const glue = await import(new URL(config.glue, document.baseURI).href);
-  // The module compiles while it downloads and decompresses.
+  if (glue.ChartGraph) {
+    const runtime = new URL("./avenger-query.js", import.meta.url);
+    runtime.search = new URL(import.meta.url).search;
+    const { createClient } = await import(config.runtime ? new URL(config.runtime, document.baseURI).href : runtime.href);
+    client = await createClient(config);
+    library = client.library;
+    return;
+  }
   const wasm = new Response(await fetchBody(config.wasm), {
     headers: { "Content-Type": "application/wasm" },
   });
-  if (glue.ChartGraph) {
-    // Compile once. The worker instantiates the same module with its own heap.
-    compiled = WebAssembly.compileStreaming && wasm.body
-      ? await WebAssembly.compileStreaming(wasm)
-      : await WebAssembly.compile(await wasm.arrayBuffer());
-  }
-  await glue.default({ module_or_path: compiled ?? wasm });
+  await glue.default({ module_or_path: wasm });
   const fonts = await Promise.all(
     config.fonts.map(async (url) => new Uint8Array(await new Response(await fetchBody(url)).arrayBuffer())),
   );
@@ -199,20 +201,9 @@ function frame() {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-// A document has one worker. Each resolved graph URL has one session. IDs
-// never repeat, so a session ID also identifies its generation.
+// The element shares a session by resolved URL and retains it across remounts.
 const groups = new Map();
-const ready = new Set();
-const version = 1;
-let worker;
-let active;
-let stopped;
-let suspended = false;
-let nextId = 1;
 let nextFocus = 1;
-// Order host overrides against input capture, including work that has not
-// reached the worker yet. Request sequence numbers only order dispatches.
-let inputOrder = 0;
 
 function join(key, element) {
   let group = groups.get(key);
@@ -236,271 +227,35 @@ function report(group, phase, recoverable, elements = group.elements) {
   }
 }
 
-function fail(group, phase) {
-  if (group.failed) return;
-  group.failed = phase;
-  group.fetch.abort();
-  group.reject(Error("graph " + phase + " failed"));
-  unschedule(group);
-  group.inputs = [];
-  group.frames = [];
-  group.bytes = undefined;
-  ready.delete(group);
-  if (group.open && !stopped) enqueue(group); // close after the active request
-  if (phase !== "teardown") report(group, phase, false);
-}
-
-function stop(phase) {
-  if (stopped) return;
-  stopped = phase;
-  worker?.terminate();
-  active = undefined;
-  ready.clear();
-  for (const group of groups.values()) if (group.url) fail(group, phase);
-}
-
-function send(group, request, transfers = []) {
-  request.version = version;
-  if (group) {
-    request.id = group.id;
-    request.sequence = ++group.sequence;
-  }
-  active = { group, request, order: group?.order };
-  try {
-    worker.postMessage(request, transfers);
-  } catch {
-    stop("post");
-  }
-}
-
-function startWorker() {
-  if (worker || stopped) return;
-  try {
-    const url = new URL("./avenger-query-worker.js", import.meta.url);
-    url.search = new URL(import.meta.url).search;
-    worker = new Worker(config.worker ? new URL(config.worker, document.baseURI) : url, { type: "module" });
-    worker.onmessage = ({ data }) => receive(data);
-    worker.onerror = () => stop("worker");
-    worker.onmessageerror = () => stop("message");
-    send(undefined, { kind: "init", module: compiled, glue: new URL(config.glue, document.baseURI).href });
-  } catch {
-    stop("init");
-  }
-  window.addEventListener("pagehide", (event) => {
-    if (!event.persisted) return stop("teardown");
-    suspended = true;
-    for (const group of groups.values()) {
-      if (!group.url) continue;
-      cancelWake(group);
-      group.tick = false;
-    }
-  });
-  window.addEventListener("pageshow", (event) => {
-    if (!event.persisted) return;
-    suspended = false;
-    for (const group of groups.values()) if (group.url) schedule(group);
-    dispatch();
-  });
-}
-
 function graphOf(element) {
   const url = new URL(element.getAttribute("graph"), config.graphs ?? document.baseURI).href;
   const group = join("graph " + url, element);
-  if (!group.url) {
-    Object.assign(group, {
-      url, id: nextId++, sequence: 0, revision: 0, charts: [], inputs: [], frames: [],
-      order: 0, updated: [],
-      queuedBytes: 0, fetch: new AbortController(),
-    });
-    group.loaded = new Promise((resolve, reject) => Object.assign(group, { resolve, reject }));
-    startWorker();
-    if (stopped) fail(group, stopped);
-    else fetch(url, { signal: group.fetch.signal })
-      .then((response) => {
-        if (!response.ok) throw Error("graph status " + response.status);
-        return response.arrayBuffer();
-      })
-      .then((buffer) => {
-        if (group.failed) return;
-        group.bytes = new Uint8Array(buffer);
-        enqueue(group);
-      })
-      .catch(() => fail(group, "fetch"));
-  } else if (group.failed) {
-    report(group, group.failed, false, [element]);
+  if (!group.session) {
+    group.url = url;
+    group.session = client.connect(url,
+      (slots, order) => update(group, slots, order),
+      (phase, recoverable) => report(group, phase, recoverable));
+  } else if (group.session.failed) {
+    report(group, group.session.failed, false, [element]);
   } else if (group.elements.size === 1) {
-    schedule(group);
+    group.session.setActive(true);
   }
   return group;
 }
 
-function cancelWake(group) {
-  if (group.animation !== undefined) cancelAnimationFrame(group.animation);
-  group.animation = undefined;
-  cancelTask(group);
-}
-
-function cancelTask(group) {
-  clearTimeout(group.task);
-  group.task = undefined;
-}
-
-function unschedule(group) {
-  cancelWake(group);
-  group.tick = false;
-  if (group.framed) discardFrames(group);
-}
-
-function discardFrames(group) {
-  for (const frame of group.frames) group.queuedBytes -= frame.byteLength;
-  group.frames = [];
-}
-
-function deadline(group) {
-  return Math.max(group.next ?? Infinity, group.ticked === undefined ? 0 : group.ticked + 16);
-}
-
-// The frame callback arms a task after rendering. Several frames of a slow
-// pass collapse to one signal. No input or time is frozen until dispatch.
-function schedule(group) {
-  if (!group.open || !group.elements.size || group.failed || suspended) return;
-  if (group.framed) {
-    if (group.animation !== undefined) return;
-    const frame = () => {
-      group.animation = requestAnimationFrame(frame);
-      if (group.task === undefined) arm(group, 0);
-    };
-    group.animation = requestAnimationFrame(frame);
-  } else if (group.next !== undefined && group.task === undefined && !group.tick &&
-             !(active?.group === group && active.request.at !== undefined)) {
-    arm(group, Math.max(0, Math.ceil(deadline(group) - performance.now())));
-  }
-}
-
-function arm(group, delay) {
-  const task = setTimeout(() => {
-    if (task !== group.task) return;
-    group.task = undefined;
-    if (!group.framed && performance.now() < deadline(group)) return schedule(group);
-    group.order = ++inputOrder;
-    group.tick = true;
-    enqueue(group);
-  }, delay);
-  group.task = task;
-}
-
-function eligible(group) {
-  if (group.failed) return group.open;
-  if (!group.open) return !!group.bytes;
-  return group.inputs.length || group.tick || (!group.framed && group.frames.length);
-}
-
-function enqueue(group) {
-  // Only put an active group back at the tail after it acknowledges its pass.
-  if (!stopped && group !== active?.group && eligible(group)) ready.add(group);
-  dispatch();
-}
-
-function dispatch() {
-  if (active || stopped || suspended) return;
-  for (const group of ready) {
-    ready.delete(group);
-    if (!eligible(group)) continue;
-    if (group.failed) return send(group, { kind: "close" });
-    if (!group.open) {
-      const bytes = group.bytes;
-      group.bytes = undefined;
-      return send(group, { kind: "open", bytes }, [bytes.buffer]);
+function update(group, slots, order) {
+  for (const element of [...group.elements]) {
+    const index = element.output();
+    if (element.group !== group || !slots.has(index) || order <= element.override) continue;
+    const bytes = group.session.charts[index];
+    if (!bytes) continue;
+    if (!element.view) {
+      if (element.wanted && element.waitingForChart) element.approach();
+      if (element.creating) element.replacement = bytes;
+      continue;
     }
-    const now = performance.now();
-    const due = group.tick || (!group.framed && group.elements.size && now >= deadline(group));
-    const inputs = group.inputs.splice(0);
-    const frames = !group.framed || due ? group.frames.splice(0) : [];
-    if (due) {
-      if (!group.tick) group.order = ++inputOrder;
-      group.tick = false;
-      group.ticked = now;
-      // An earlier tick may be pending between this frame's callback and
-      // its task. Consume both together and signal again on the next frame.
-      cancelTask(group);
-    }
-    const transfers = [];
-    for (const { bytes } of inputs) if (bytes) transfers.push(bytes.buffer);
-    for (const frame of frames) transfers.push(frame.buffer);
-    for (const buffer of transfers) group.queuedBytes -= buffer.byteLength;
-    return send(group, { kind: "step", inputs, frames, at: due ? now : undefined }, transfers);
+    applyChart(element, bytes);
   }
-}
-
-function receive(reply) {
-  if (stopped) return;
-  if (reply?.fatal) return stop(reply.fatal === "init" ? "init" : "worker");
-  if (!active || reply?.version !== version) return stop("protocol");
-  const { group, request, order } = active;
-  if (reply.id !== request.id || reply.sequence !== request.sequence || reply.kind !== request.kind) {
-    return stop("protocol");
-  }
-  active = undefined;
-  if (!group) return dispatch();
-  if (reply.failed || reply.kind === "close") {
-    group.open = false;
-    if (reply.failed) fail(group, reply.failed);
-    return dispatch();
-  }
-  const opening = reply.kind === "open";
-  group.open = true;
-  if (group.failed) return enqueue(group);
-  const outputs = reply.outputs ?? [];
-  if ((opening && (!Array.isArray(reply.outputs) || typeof reply.readsEvents !== "boolean")) ||
-      !Array.isArray(outputs) || reply.revision !== group.revision + Number(outputs.length > 0) ||
-      typeof reply.framed !== "boolean" || !(reply.next === undefined || Number.isFinite(reply.next)) ||
-      !Array.isArray(reply.warnings)) {
-    return fail(group, "protocol");
-  }
-  const slots = new Set();
-  for (const item of outputs) {
-    if (!Array.isArray(item)) return fail(group, "protocol");
-    const [index, chart] = item;
-    if (!Number.isInteger(index) || index < 0 || slots.has(index) ||
-        (opening ? index !== slots.size : index >= group.charts.length) ||
-        !(chart === null || chart instanceof Uint8Array)) return fail(group, "protocol");
-    slots.add(index);
-  }
-  for (const [index, chart] of outputs) {
-    group.charts[index] = chart;
-    if (!opening) group.updated[index] = order;
-  }
-  group.revision = reply.revision;
-  if (opening || group.framed !== reply.framed || group.next !== reply.next) {
-    cancelWake(group);
-    group.tick = false;
-    group.framed = reply.framed;
-    group.next = reply.next;
-  }
-  if (opening) {
-    group.readsEvents = reply.readsEvents;
-    if (!group.readsEvents) discardFrames(group);
-    group.resolve();
-  }
-  schedule(group);
-  enqueue(group);
-  // The view already schedules its draw. Hand off the new chart in this
-  // task, even if input arrived meanwhile or a sibling is still preparing.
-  if (!opening && slots.size) {
-    for (const element of [...group.elements]) {
-      const index = element.output();
-      if (element.group !== group || !slots.has(index) || order <= element.override) continue;
-      const bytes = group.charts[index];
-      if (!bytes) continue;
-      if (!element.view) {
-        if (element.wanted && element.waitingForChart) element.approach();
-        if (element.creating) element.replacement = bytes;
-        continue;
-      }
-      applyChart(element, bytes);
-    }
-  }
-  for (const phase of reply.warnings) report(group, phase, true);
 }
 
 function applyChart(element, bytes) {
@@ -511,21 +266,6 @@ function applyChart(element, bytes) {
   }
 }
 
-// Retain ordering, including clears and multi-name changes. Limit the backlog
-// of a stalled worker, never the number of events in a valid pass.
-function queue(group, bytes, input) {
-  if (group.failed) return;
-  group.queuedBytes += bytes?.byteLength ?? 0;
-  if (group.queuedBytes > 64 * 1024 * 1024 || group.inputs.length + group.frames.length >= 65536) {
-    return fail(group, "overflow");
-  }
-  group.order = ++inputOrder;
-  const copy = bytes?.slice();
-  if (input) group.inputs.push({ ...input, bytes: copy });
-  else group.frames.push(copy);
-  enqueue(group);
-}
-
 function changed(group, from, change) {
   const bytes = change.bytes.slice();
   for (const name of change.selections) group.selections.set(name, bytes);
@@ -533,14 +273,14 @@ function changed(group, from, change) {
   for (const other of group.elements) {
     if (other !== from && other.view) other.view.setState(bytes, { modes: false, views: false });
   }
-  if (group.url && (change.selections.length || change.variables.length)) queue(group, bytes, {});
+  if (change.selections.length || change.variables.length) group.session?.change(bytes);
 }
 
 function focused(group, from, bytes) {
   if (!group.url || (bytes === undefined && from.focusKey === undefined)) return;
   const view = from.focusKey ?? nextFocus++;
   from.focusKey = bytes === undefined ? undefined : view;
-  queue(group, bytes, { view });
+  group.session.focus(view, bytes);
 }
 
 /**
@@ -700,7 +440,7 @@ class AvengerChart extends HTMLElement {
   disconnectedCallback() {
     connected.delete(this);
     this.group?.elements.delete(this);
-    if (this.group?.url && !this.group.elements.size) unschedule(this.group);
+    if (this.group?.url && !this.group.elements.size) this.group.session.setActive(false);
     // Clearing focus can dispatch immediately. Stop the last view's ticks first.
     if (this.group) focused(this.group, this, undefined);
     this.group = undefined;
@@ -768,7 +508,7 @@ class AvengerChart extends HTMLElement {
       return undefined;
     }
     this.group ??= graphOf(this);
-    const group = this.group;
+    const group = this.group.session;
     // Keep an explicit chart across remounts until a later input changes
     // this slot. The inline script itself belongs to the host.
     if (script && !(group.updated[this.output()] > this.override)) {
@@ -857,8 +597,8 @@ class AvengerChart extends HTMLElement {
           this.dispatchEvent(new CustomEvent("avenger-focus", { detail: focus, bubbles: true }));
         },
         // A host chart can draw before open tells us whether to keep events.
-        onEvents: group?.url && group.readsEvents !== false ? (frame) => {
-          if (current() && group.readsEvents !== false) queue(group, frame);
+        onEvents: group?.session && group.session.readsEvents !== false ? (frame) => {
+          if (current()) group.session.push(frame);
         } : undefined,
       });
     } catch (error) {
@@ -947,7 +687,7 @@ class AvengerChart extends HTMLElement {
   setChart(bytes, options) {
     // The view checks the bytes and the options first, so an error leaves the element as it was.
     this.view?.setChart(bytes, options);
-    this.override = inputOrder;
+    this.override = client?.order ?? 0;
     if (!this.view && this.creating) {
       this.mount++;
       // An explicit chart can draw even if the worker never finishes opening.

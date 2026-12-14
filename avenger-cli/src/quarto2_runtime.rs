@@ -3,8 +3,8 @@
 //! avenger-query-web's, which holds avenger-chart-web's library too and runs the documents'
 //! graphs. A page loads one of them: avenger-query-web's when a chart of its document runs again
 //! in the page, and the smaller avenger-chart-web's otherwise. With them, the binary embeds
-//! avenger-chart-web's `<avenger-chart>` element and graph worker. The runtime script builds the
-//! files as one snapshot, and the engine writes them, with the faces of `avenger-fonts` as gzip,
+//! avenger-chart-web's `<avenger-chart>` element and avenger-query-web's client and worker. The runtime
+//! script builds one snapshot. The engine writes it with the faces of `avenger-fonts` as gzip
 //! to a project's `_avenger/runtime/`, which q2 copies to the output with the project's resources.
 //! A page's header holds the loader and the page's configuration, and imports the runtime when its
 //! first chart nears the screen, with the runtime's hash in each URL, so a browser never reads a
@@ -41,6 +41,10 @@ const FILES: &[(&str, &[u8])] = &[
     (
         "avenger-chart.js",
         include_bytes!("../quarto2/runtime/avenger-chart.js"),
+    ),
+    (
+        "avenger-query.js",
+        include_bytes!("../quarto2/runtime/avenger-query.js"),
     ),
     (
         "avenger-query-worker.js",
@@ -307,11 +311,15 @@ mod tests {
 
     #[test]
     fn the_runtime_is_a_build_of_the_libraries_of_this_checkout() {
-        // Both plain JavaScript modules must match the runtime snapshot.
-        for name in ["avenger-chart.js", "avenger-query-worker.js"] {
+        for (directory, name) in [
+            ("avenger-chart-web/element", "avenger-chart.js"),
+            ("avenger-query-web/runtime", "avenger-query.js"),
+            ("avenger-query-web/runtime", "avenger-query-worker.js"),
+        ] {
             let (_, embedded) = FILES.iter().find(|(file, _)| *file == name).unwrap();
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../avenger-chart-web/element")
+                .join("..")
+                .join(directory)
                 .join(name);
             assert!(
                 std::fs::read(path).is_ok_and(|bytes| bytes == *embedded),

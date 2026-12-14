@@ -27,8 +27,8 @@ const server = createServer(async (req, res) => {
     if (!file.startsWith(project + sep)) throw Error();
     if (path === "/fixtures/" + name) {
       file = resolve(repo, "avenger-query-graph/tests/baselines/chart_graph", name);
-    } else if (mode === "source" && path === runtime + name && ["avenger-chart.js", workerName].includes(name)) {
-      file = resolve(repo, "avenger-chart-web/element", name);
+    } else if (mode === "source" && path === runtime + name && ["avenger-chart.js", "avenger-query.js", workerName].includes(name)) {
+      file = resolve(repo, name === "avenger-chart.js" ? "avenger-chart-web/element" : "avenger-query-web/runtime", name);
     }
     const type = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
     const body = path === "/probe.html" ? "<!doctype html>" :
@@ -67,6 +67,7 @@ try {
       await report("heavy");
     }
     if (mode !== "baseline") {
+      await standalone();
       await twoGraphs();
       await blocked();
     }
@@ -174,6 +175,7 @@ async function report(name) {
   const assets = requests.filter(u => u.pathname.startsWith(runtime));
   assert.equal(assets.filter(u => u.pathname.endsWith(".wasm.gz")).length, 1);
   assert.equal(page.workers().length, Number(threaded));
+  assert.equal(assets.filter(u => u.pathname.endsWith("avenger-query.js")).length, Number(threaded));
   assert.equal(assets.filter(u => u.pathname.endsWith(workerName)).length, Number(threaded));
   assert.ok(assets.every(u => u.searchParams.get("v") === start.version));
   assert.equal(requests.filter(u => u.pathname.endsWith(".graph")).length, Number(graph));
@@ -226,6 +228,47 @@ async function report(name) {
   assert.deepEqual(await page.evaluate(() => errors), []);
   if (threaded) assert.equal(await page.locator("avenger-chart script").count(), 0);
   console.log(name, start.ms, "ms", await page.evaluate(() => ({ changes, draws, frames, posts })));
+  await page.close();
+}
+
+// Import only the public module. The probe server supplies the plain Wasm
+// file that the standalone build emits, alongside Quarto's gzip version.
+async function standalone() {
+  const page = await browser.newPage();
+  await page.goto(base + "/probe.html");
+  const initial = await page.evaluate(async runtime => {
+    const { createRuntime } = await import(runtime + "avenger-query.js?v=test");
+    const host = await createRuntime();
+    const html = await (await fetch("widgets.av.html")).text();
+    const widgets = new DOMParser().parseFromString(html, "text/html");
+    const elements = [...widgets.querySelectorAll("avenger-chart")];
+    const graph = await host.openGraph("/_avenger/graphs/" + elements[0].getAttribute("graph"));
+    const updates = [];
+    graph.onUpdate(({ output, bytes }) => updates.push([output, bytes?.length]));
+    const views = await Promise.all(elements.map(el => {
+      const canvas = document.body.appendChild(document.createElement("canvas"));
+      canvas.style.cssText = "display:block;width:" + el.getAttribute("width") +
+        "px;height:" + el.getAttribute("height") + "px";
+      return graph.createView(canvas, { output: Number(el.getAttribute("output")) });
+    }));
+    window.standalone = { host, graph, views, updates };
+    return updates;
+  }, runtime);
+  assert.equal(initial.length, 2);
+  assert.ok(initial.every(([, size]) => size > 0));
+  assert.equal(page.workers().length, 1);
+  assert.equal(await page.evaluate(() => !!customElements.get("avenger-chart")), false);
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const { x, y, width, height } = await page.locator("canvas").first().boundingBox();
+  await page.mouse.move(x + width * 0.22, y + height * 0.7);
+  await page.mouse.down();
+  await page.mouse.move(x + width * 0.65, y + height * 0.7, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForFunction(() => standalone.updates.slice(2).some(([output, size]) => output === 1 && size));
+  const stopped = page.workers()[0].waitForEvent("close");
+  await page.evaluate(() => standalone.host.close());
+  await stopped;
+  console.log("standalone linked views ok");
   await page.close();
 }
 

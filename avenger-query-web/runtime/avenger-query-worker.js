@@ -1,4 +1,4 @@
-// One module worker per document. A request owns the graph across every await.
+// One module worker per runtime. A request owns the graph across every await.
 // Only chart bytes and schedule metadata cross back to the page.
 const version = 1;
 const sessions = new Map();
@@ -60,7 +60,7 @@ async function respond(request) {
 function warn(reply, phase, error) {
   if (error instanceof WebAssembly.RuntimeError) throw error;
   // Keep exception text (which can contain query data) out of DOM events.
-  console.warn("avenger-chart: graph " + phase + " failed", error);
+  console.warn("avenger-query: graph " + phase + " failed", error);
   if (!reply.warnings.includes(phase)) reply.warnings.push(phase);
 }
 

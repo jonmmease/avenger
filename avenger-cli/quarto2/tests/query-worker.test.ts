@@ -59,7 +59,7 @@ async function page(t, { framed = true, next = undefined } = {}) {
     }
     setState(bytes) { this.value = bytes[0]; }
     state() { return Uint8Array.of(0); }
-    free() {}
+    free() { calls.push(["freeView"]); }
   }
   class Element {
     style = {};
@@ -109,10 +109,13 @@ async function page(t, { framed = true, next = undefined } = {}) {
     t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
   }
   const path = "../../../avenger-chart-web/element/";
-  await import(path + "avenger-query-worker.js?v=" + version);
+  const query = new URL("../../../avenger-query-web/runtime/", import.meta.url);
+  await import(new URL("avenger-query-worker.js?v=" + version, query));
   const { start } = await import(path + "avenger-chart.js?v=" + version);
   const glue = "export default function init(){} export const ChartGraph=globalThis.Graph, ChartView=globalThis.View;";
-  await start({ wasm: "module", glue: "data:text/javascript," + encodeURIComponent(glue) + "#" + version });
+  const runtime = new URL("avenger-query.js?v=" + version, query);
+  const config = { wasm: "module", glue: "data:text/javascript," + encodeURIComponent(glue) + "#" + version, fonts: [] };
+  await start({ ...config, runtime });
   const mount = (url = "a") => {
     const el = new Chart();
     el.url = url;
@@ -142,6 +145,11 @@ async function page(t, { framed = true, next = undefined } = {}) {
   }
   return {
     mount, finish, animation, wake, timers, options, calls, errors, posts, listeners,
+    async runtime(options) {
+      const { createRuntime } = await import(runtime);
+      return createRuntime({ ...config, ...options });
+    },
+    stopped: () => worker.stopped,
     failWorker: () => worker.onerror(),
     frame() { animation(); wake(); },
     advance(ms) { time += ms; },
@@ -460,4 +468,93 @@ test("overload closes the stalled session after its active pass", async t => {
   await p.finish("close");
   assert.equal(p.calls.filter(([op]) => op === "free").length, 1);
   assert.equal(p.posts.length, 0);
+});
+
+test("standalone graphs own their inputs, linked views and update subscriptions", async t => {
+  const p = await page(t, { framed: false });
+  const runtime = await p.runtime();
+  const bytes = Uint8Array.of(1);
+  const opening = runtime.openGraph(bytes.buffer);
+  await p.finish("init");
+  await p.finish("open");
+  const graph = await opening;
+  const updates = [];
+  const unsubscribe = graph.onUpdate(({ output, bytes }) => {
+    updates.push([output, bytes?.[0]]);
+    if (bytes) bytes[0] = 99;
+  });
+  const a = await graph.createView({});
+  let release;
+  p.options.holdCreate = new Promise(resolve => { release = resolve; });
+  const creating = graph.createView({});
+  change(a, 5);
+  p.options.output = 2;
+  await p.finish();
+  release();
+  const b = await creating;
+  assert.deepEqual(b.view.charts, [1, 2]);
+  assert.equal(b.view.value, 5);
+  assert.deepEqual(updates, [[0, 1], [0, 2]]);
+  unsubscribe();
+  a.close();
+  graph.focus(1, bytes);
+  assert.throws(() => graph.push(undefined), TypeError);
+  graph.push(bytes.buffer);
+  graph.change(bytes);
+  p.options.output = 3;
+  await p.finish();
+  await p.finish();
+  assert.deepEqual([...bytes], [1]);
+  assert.deepEqual(a.view.charts, [1, 2]);
+  assert.deepEqual(b.view.charts, [1, 2, 3]);
+  assert.equal(updates.length, 2);
+  graph.close();
+  await p.finish("close");
+  assert.equal(p.calls.filter(([op]) => op === "freeView").length, 2);
+  assert.throws(() => graph.change(bytes), /closed/);
+  runtime.close();
+  assert.ok(p.stopped());
+});
+
+test("closing a runtime releases pending views and rejects pending opens", async t => {
+  const p = await page(t);
+  const runtime = await p.runtime();
+  const opening = runtime.openGraph("a");
+  await p.finish("init");
+  await p.finish("open");
+  const graph = await opening;
+  let release;
+  p.options.holdCreate = new Promise(resolve => { release = resolve; });
+  const creating = graph.createView({});
+  const pending = runtime.openGraph(Uint8Array.of(1));
+  runtime.close();
+  release();
+  await assert.rejects(pending, /teardown/);
+  await assert.rejects(creating, /closed/);
+  await assert.rejects(runtime.openGraph("a"), /closed/);
+  assert.equal(p.calls.filter(([op]) => op === "freeView").length, 1);
+  assert.ok(p.stopped());
+});
+
+test("standalone open rejects once and later failures identify the affected graph", async t => {
+  const p = await page(t, { framed: false });
+  const errors = [];
+  const runtime = await p.runtime({ onError: error => errors.push(error) });
+  await assert.rejects(runtime.openGraph({}), TypeError);
+  assert.equal(p.posts.length, 0);
+  const failed = assert.rejects(runtime.openGraph("bad"), /open failed/);
+  await p.finish("init");
+  await p.finish("open");
+  await failed;
+  assert.deepEqual(errors, []);
+  const opening = runtime.openGraph(Uint8Array.of(0, 1).subarray(1));
+  await p.finish("open");
+  const graph = await opening;
+  p.options.fail = "run";
+  graph.change(Uint8Array.of(1));
+  await p.finish();
+  assert.equal(errors[0].graph, graph);
+  assert.equal(errors[0].phase, "run");
+  assert.ok(errors[0].recoverable);
+  runtime.close();
 });
