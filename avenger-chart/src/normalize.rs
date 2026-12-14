@@ -170,6 +170,13 @@ fn local_node(node: &mut proto::Node, place: Place) {
                         encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
                     }
                 }
+                Coord::Canvas(canvas) => {
+                    canvas.normalize_options();
+                    for layer in &mut canvas.layers {
+                        distinct(&mut layer.classes);
+                        encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
+                    }
+                }
                 Coord::Polar(polar) => {
                     default_to_none(&mut polar.options);
                     for layer in &mut polar.layers {
@@ -285,6 +292,11 @@ impl Hoist<'_> {
                     Coord::Cartesian(cartesian) => {
                         for (index, each) in cartesian.layers.iter_mut().enumerate() {
                             layer("cartesian", index, &mut each.partition);
+                        }
+                    }
+                    Coord::Canvas(canvas) => {
+                        for (index, each) in canvas.layers.iter_mut().enumerate() {
+                            layer("canvas", index, &mut each.partition);
                         }
                     }
                     Coord::Polar(polar) => {

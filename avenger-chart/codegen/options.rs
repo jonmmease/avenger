@@ -40,6 +40,7 @@ pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 3] = [
         "Plot",
         &[
             "partition",
+            "canvas",
             "cartesian",
             "polar",
             "geo",
@@ -108,7 +109,7 @@ pub(super) fn option_tree(messages: &Messages) -> Vec<String> {
             roots.push(member.type_name().to_string());
         }
     }
-    for plot in ["CartesianPlot", "PolarPlot", "GeoPlot"] {
+    for plot in ["CanvasPlot", "CartesianPlot", "PolarPlot", "GeoPlot"] {
         if let Some((_, _, message)) = messages.get(&format!("{PACKAGE}.{plot}")) {
             let options = message.field.iter().find(|field| field.name() == "options");
             roots.extend(options.and_then(message_type));

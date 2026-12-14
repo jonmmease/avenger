@@ -8,6 +8,31 @@ use crate::proto::{self, plot::Coord, Channel, Encoding};
 
 include!(concat!(env!("OUT_DIR"), "/marks.rs"));
 
+impl proto::CanvasPlot {
+    // Overlays merge their options before chart normalization.
+    pub(crate) fn normalize_options(&mut self) {
+        if let Some(options) = &mut self.options {
+            match *options.view_box.as_slice() {
+                [] => self.options = None,
+                [w, h] => options.view_box = vec![0., 0., w, h],
+                _ => {}
+            }
+        }
+    }
+}
+
+impl proto::Canvas {
+    /// The finite logical rectangle, including the implicit origin of a two-element view box.
+    pub fn bounds(&self) -> Option<[f64; 4]> {
+        let bounds = match *self.view_box.as_slice() {
+            [w, h] => [0., 0., w, h],
+            [x, y, w, h] => [x, y, w, h],
+            _ => return None,
+        };
+        (bounds.iter().all(|v| v.is_finite()) && bounds[2] > 0. && bounds[3] > 0.).then_some(bounds)
+    }
+}
+
 /// The kind of a plot's coordinate system, with the facts of the kind that do not depend on a
 /// chart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -15,13 +40,21 @@ pub enum CoordKind {
     Cartesian,
     Polar,
     Geo,
+    Canvas,
 }
 
 impl CoordKind {
+    /// Canvas positions bypass scale inference even when a column supplies them.
+    pub fn direct_position(self, channel: Channel) -> bool {
+        self == Self::Canvas
+            && matches!(channel, Channel::X | Channel::X2 | Channel::Y | Channel::Y2)
+    }
+
     /// The kind of the coordinate system of `plot`, or `None` when the plot does not set one.
     pub fn of(plot: &proto::Plot) -> Option<Self> {
         match plot.coord.as_ref()? {
             Coord::Cartesian(_) => Some(Self::Cartesian),
+            Coord::Canvas(_) => Some(Self::Canvas),
             Coord::Polar(_) => Some(Self::Polar),
             Coord::Geo(_) => Some(Self::Geo),
         }
@@ -31,6 +64,7 @@ impl CoordKind {
     pub fn field(self) -> &'static str {
         match self {
             Self::Cartesian => "cartesian",
+            Self::Canvas => "canvas",
             Self::Polar => "polar",
             Self::Geo => "geo",
         }
@@ -39,6 +73,7 @@ impl CoordKind {
     /// The name of the kind in errors, such as `polar`.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Canvas => "canvas",
             Self::Cartesian => "Cartesian",
             Self::Polar => "polar",
             Self::Geo => "geo",
@@ -49,7 +84,7 @@ impl CoordKind {
     /// plot, and `longitude` and `latitude` of a geo plot.
     pub fn positions(self) -> &'static [Channel] {
         match self {
-            Self::Cartesian => &[Channel::X, Channel::Y],
+            Self::Cartesian | Self::Canvas => &[Channel::X, Channel::Y],
             Self::Polar => &[Channel::Theta, Channel::Radius],
             Self::Geo => &[Channel::Longitude, Channel::Latitude],
         }
@@ -59,7 +94,9 @@ impl CoordKind {
     /// with a range spans to its second channel.
     pub fn pairs(self) -> &'static [[Channel; 2]] {
         match self {
-            Self::Cartesian => &[[Channel::X, Channel::X2], [Channel::Y, Channel::Y2]],
+            Self::Cartesian | Self::Canvas => {
+                &[[Channel::X, Channel::X2], [Channel::Y, Channel::Y2]]
+            }
             Self::Polar => &[
                 [Channel::Theta, Channel::Theta2],
                 [Channel::Radius, Channel::Radius2],
@@ -77,7 +114,7 @@ impl CoordKind {
     pub fn edges(self) -> &'static [Channel] {
         match self {
             Self::Cartesian => &[Channel::X, Channel::Y],
-            Self::Polar | Self::Geo => &[],
+            Self::Polar | Self::Geo | Self::Canvas => &[],
         }
     }
 
@@ -86,7 +123,7 @@ impl CoordKind {
     pub fn navigated(self) -> &'static [Channel] {
         match self {
             Self::Cartesian => &[Channel::X, Channel::Y],
-            Self::Polar | Self::Geo => &[],
+            Self::Polar | Self::Geo | Self::Canvas => &[],
         }
     }
 }
@@ -128,6 +165,13 @@ pub trait MarkMessage {
 }
 
 impl dyn MarkMessage + '_ {
+    /// An extent determines the position of a canvas rectangle's second edge.
+    pub(crate) fn canvas_extent(&self, channel: Channel) -> bool {
+        self.kind() == CoordKind::Canvas
+            && self.mark_type() == MarkType::Rect
+            && matches!(channel, Channel::Width | Channel::Height)
+    }
+
     /// The name of the mark function that draws the mark: `mark_` and the mark's name, after the
     /// field of its coordinate system outside Cartesian plots, such as `mark_symbol` and
     /// `mark_polar_bar`.
@@ -148,6 +192,7 @@ impl dyn MarkMessage + '_ {
 #[derive(Clone, Copy, Debug)]
 pub enum LayerRef<'a> {
     Cartesian(&'a proto::CartesianLayer),
+    Canvas(&'a proto::CanvasLayer),
     Polar(&'a proto::PolarLayer),
     Geo(&'a proto::GeoLayer),
 }
@@ -157,6 +202,7 @@ impl<'a> LayerRef<'a> {
     pub fn of(plot: &'a proto::Plot) -> Vec<Self> {
         match &plot.coord {
             Some(Coord::Cartesian(plot)) => plot.layers.iter().map(Self::Cartesian).collect(),
+            Some(Coord::Canvas(plot)) => plot.layers.iter().map(Self::Canvas).collect(),
             Some(Coord::Polar(plot)) => plot.layers.iter().map(Self::Polar).collect(),
             Some(Coord::Geo(plot)) => plot.layers.iter().map(Self::Geo).collect(),
             None => Vec::new(),
@@ -167,6 +213,7 @@ impl<'a> LayerRef<'a> {
     pub fn kind(self) -> CoordKind {
         match self {
             Self::Cartesian(_) => CoordKind::Cartesian,
+            Self::Canvas(_) => CoordKind::Canvas,
             Self::Polar(_) => CoordKind::Polar,
             Self::Geo(_) => CoordKind::Geo,
         }
@@ -175,6 +222,7 @@ impl<'a> LayerRef<'a> {
     pub fn id(self) -> &'a str {
         match self {
             Self::Cartesian(layer) => &layer.id,
+            Self::Canvas(layer) => &layer.id,
             Self::Polar(layer) => &layer.id,
             Self::Geo(layer) => &layer.id,
         }
@@ -184,6 +232,7 @@ impl<'a> LayerRef<'a> {
     pub fn classes(self) -> &'a [String] {
         match self {
             Self::Cartesian(layer) => &layer.classes,
+            Self::Canvas(layer) => &layer.classes,
             Self::Polar(layer) => &layer.classes,
             Self::Geo(layer) => &layer.classes,
         }
@@ -193,6 +242,7 @@ impl<'a> LayerRef<'a> {
     pub fn role(self) -> &'a str {
         match self {
             Self::Cartesian(layer) => &layer.role,
+            Self::Canvas(layer) => &layer.role,
             Self::Polar(layer) => &layer.role,
             Self::Geo(layer) => &layer.role,
         }
@@ -202,6 +252,7 @@ impl<'a> LayerRef<'a> {
     pub fn overlay_roles(self) -> &'a [String] {
         match self {
             Self::Cartesian(layer) => &layer.overlay_roles,
+            Self::Canvas(layer) => &layer.overlay_roles,
             Self::Polar(layer) => &layer.overlay_roles,
             Self::Geo(layer) => &layer.overlay_roles,
         }
@@ -212,6 +263,7 @@ impl<'a> LayerRef<'a> {
     pub fn interactive(self) -> bool {
         match self {
             Self::Cartesian(layer) => layer.interactive,
+            Self::Canvas(layer) => layer.interactive,
             Self::Polar(layer) => layer.interactive,
             Self::Geo(layer) => layer.interactive,
         }
@@ -221,6 +273,7 @@ impl<'a> LayerRef<'a> {
     pub fn scopes(self) -> &'a [proto::Scope] {
         match self {
             Self::Cartesian(layer) => &layer.scopes,
+            Self::Canvas(layer) => &layer.scopes,
             Self::Polar(layer) => &layer.scopes,
             Self::Geo(layer) => &layer.scopes,
         }
@@ -244,6 +297,7 @@ impl<'a> LayerRef<'a> {
     pub fn fits_no_scale(self) -> bool {
         match self {
             Self::Cartesian(layer) => layer.fits_no_scale,
+            Self::Canvas(layer) => layer.fits_no_scale,
             Self::Polar(layer) => layer.fits_no_scale,
             Self::Geo(layer) => layer.fits_no_scale,
         }
@@ -254,6 +308,7 @@ impl<'a> LayerRef<'a> {
     pub fn focusable(self) -> bool {
         match self {
             Self::Cartesian(layer) => layer.focusable,
+            Self::Canvas(layer) => layer.focusable,
             Self::Polar(layer) => layer.focusable,
             Self::Geo(layer) => layer.focusable,
         }
@@ -264,6 +319,7 @@ impl<'a> LayerRef<'a> {
     pub fn own_focus_ring(self) -> bool {
         match self {
             Self::Cartesian(layer) => layer.own_focus_ring,
+            Self::Canvas(layer) => layer.own_focus_ring,
             Self::Polar(layer) => layer.own_focus_ring,
             Self::Geo(layer) => layer.own_focus_ring,
         }
@@ -273,6 +329,7 @@ impl<'a> LayerRef<'a> {
     pub fn keys(self) -> &'a [String] {
         match self {
             Self::Cartesian(layer) => &layer.keys,
+            Self::Canvas(layer) => &layer.keys,
             Self::Polar(layer) => &layer.keys,
             Self::Geo(layer) => &layer.keys,
         }
@@ -281,6 +338,7 @@ impl<'a> LayerRef<'a> {
     pub fn table(self) -> Option<&'a proto::TableRef> {
         match self {
             Self::Cartesian(layer) => layer.table.as_ref(),
+            Self::Canvas(layer) => layer.table.as_ref(),
             Self::Polar(layer) => layer.table.as_ref(),
             Self::Geo(layer) => layer.table.as_ref(),
         }
@@ -289,6 +347,7 @@ impl<'a> LayerRef<'a> {
     pub fn tools(self) -> &'a [proto::LayerTool] {
         match self {
             Self::Cartesian(layer) => &layer.tools,
+            Self::Canvas(layer) => &layer.tools,
             Self::Polar(layer) => &layer.tools,
             Self::Geo(layer) => &layer.tools,
         }
@@ -297,6 +356,7 @@ impl<'a> LayerRef<'a> {
     pub fn partition(self) -> &'a [proto::PartitionValue] {
         match self {
             Self::Cartesian(layer) => &layer.partition,
+            Self::Canvas(layer) => &layer.partition,
             Self::Polar(layer) => &layer.partition,
             Self::Geo(layer) => &layer.partition,
         }
@@ -306,6 +366,7 @@ impl<'a> LayerRef<'a> {
     pub fn mark(self) -> Option<&'a dyn MarkMessage> {
         match self {
             Self::Cartesian(layer) => layer.mark.as_ref().map(|mark| mark as &dyn MarkMessage),
+            Self::Canvas(layer) => layer.mark.as_ref().map(|mark| mark as &dyn MarkMessage),
             Self::Polar(layer) => layer.mark.as_ref().map(|mark| mark as &dyn MarkMessage),
             Self::Geo(layer) => layer.mark.as_ref().map(|mark| mark as &dyn MarkMessage),
         }

@@ -113,7 +113,9 @@ pub(super) fn functions() -> Vec<Function> {
         let mut args = Vec::new();
         // A channel with a scale takes its channel function, named after the channel.
         for channel in mark.channels {
-            function = match channel_function(channel.name) {
+            function = match channel_function(channel.name)
+                .filter(|_| !mark.coord.direct_position(channel.channel))
+            {
                 Some(own) => function.chart_param(channel.name, channel.doc, channel_takes(own)),
                 None => function.param(channel.name, channel.doc),
             };
@@ -533,6 +535,7 @@ fn down(takes: &mut Takes, target: &str, array: bool) {
 /// down.
 fn coord_takes(kind: CoordKind) -> Takes {
     let name = match kind {
+        CoordKind::Canvas => "canvas",
         CoordKind::Cartesian => "cartesian",
         CoordKind::Polar => "polar",
         CoordKind::Geo => "geo",

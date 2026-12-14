@@ -313,6 +313,7 @@ message Plot {
     CartesianPlot cartesian = 10;
     PolarPlot polar = 11;
     GeoPlot geo = 12;
+    CanvasPlot canvas = 20;
   }
   // The class names of the plot, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.

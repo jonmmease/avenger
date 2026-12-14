@@ -1281,6 +1281,12 @@ impl Lowering<'_> {
         // aspect, which is the aspect of what a geo plot's projection fits and none for a
         // Cartesian plot.
         let geo = self.geo_plots.guide(plot);
+        let view = match &plot_ref.plot.coord {
+            Some(avenger_chart::proto::plot::Coord::Canvas(canvas)) => {
+                canvas.options.as_ref().and_then(|options| options.bounds())
+            }
+            _ => None,
+        };
         let aspect = match (
             Sector::of_plot(plot_ref.plot),
             style.get(Property::AspectRatio),
@@ -1290,8 +1296,13 @@ impl Lowering<'_> {
             (None, Computed::Keyword("auto")) => geo.and_then(|geo| geo.aspect),
             (None, _) => None,
         };
+        let natural_ratio = view
+            .filter(|_| matches!(style.get(Property::AspectRatio), Computed::Keyword("auto")))
+            .map(|[_, _, w, h]| (w / h) as f32);
         if let Some(aspect) = aspect {
             leaf = leaf.aspect(aspect);
+        } else if let Some(ratio) = natural_ratio {
+            leaf = leaf.natural_aspect(ratio);
         }
         for (side, (guide_side, _)) in geo.into_iter().flat_map(|geo| &geo.labels).enumerate() {
             let id = ids.slab(SlabId::Graticule { plot, side });
@@ -1304,7 +1315,20 @@ impl Lowering<'_> {
         }
         // The computed `contain-intrinsic-size` is the size that the plot counts at in a chart that
         // takes its natural size, which a host's size or the chart's size stretches.
-        let natural = self.natural[plot];
+        let natural = view
+            .map(|[_, _, w, h]| {
+                let mut size = [w as f32, h as f32];
+                if let Some(ratio) = natural_ratio {
+                    if let Some(width) = style.number(Property::Width) {
+                        size[1] = width / ratio;
+                    }
+                    if let Some(height) = style.number(Property::Height) {
+                        size[0] = height * ratio;
+                    }
+                }
+                size.map(Some)
+            })
+            .unwrap_or(self.natural[plot]);
         let intrinsic = [
             natural[0].or(style.number(Property::ContainIntrinsicWidth)),
             natural[1].or(style.number(Property::ContainIntrinsicHeight)),

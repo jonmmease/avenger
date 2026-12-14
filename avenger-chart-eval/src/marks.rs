@@ -88,6 +88,10 @@ impl<'a> TextFormat<'a> {
     /// The format of the text mark of `layer`, or `None` for a layer of another mark.
     pub(crate) fn of_layer(layer: LayerRef<'a>) -> Option<Self> {
         match layer {
+            LayerRef::Canvas(layer) => match layer.mark.as_ref()? {
+                proto::canvas_layer::Mark::Text(text) => Some(Self::of(text)),
+                _ => None,
+            },
             LayerRef::Cartesian(layer) => match layer.mark.as_ref()? {
                 cartesian_layer::Mark::Text(text) => Some(Self::of(text)),
                 _ => None,
@@ -1048,11 +1052,18 @@ pub(crate) fn image_mark(
     boxes: Option<([ScalarOrArray<f32>; 2], (ImageAlign, ImageBaseline))>,
 ) -> Result<Option<SceneImageMark>> {
     // The geometry comes first, so that a URL image asks for the size that it draws at.
+    let intrinsic = boxes.is_none();
     let ([width, height], (align, baseline)) = match boxes {
         Some(boxes) => boxes,
         None => (image_sizes(rows)?, image_anchor(rows.style)),
     };
     let len = rows.len();
+    let [width, height] = match rows.canvas {
+        Some(fit) if fit.scale() != 1. && intrinsic => {
+            [width, height].map(|values| values.map(|v| v * fit.scale()))
+        }
+        _ => [width, height],
+    };
     let sizes = [width.clone(), height.clone()];
     let convert =
         |values: &ArrayRef, _: Option<&ConfiguredScale>| image_sources(values, &sizes, len);
@@ -1091,14 +1102,15 @@ pub(crate) fn path_values(rows: &LayerRows) -> Result<ScalarOrArray<lyon_path::P
 }
 
 fn paths(rows: &LayerRows) -> Result<Vec<Drawn>> {
-    let x = match rows.has(Channel::X) {
-        true => rows.position(Channel::X)?,
-        false => scalar(0.0),
+    let anchor = |channel, axis| {
+        if rows.has(channel) {
+            rows.position(channel)
+        } else {
+            Ok(scalar(rows.canvas.map_or(0., |fit| fit.local(axis, 0.))))
+        }
     };
-    let y = match rows.has(Channel::Y) {
-        true => rows.position(Channel::Y)?,
-        false => scalar(0.0),
-    };
+    let x = anchor(Channel::X, 0)?;
+    let y = anchor(Channel::Y, 1)?;
     Ok(vec![Drawn {
         mark: path_mark(rows, x, y)?.into(),
         rows: rows.table.clone(),
@@ -1139,4 +1151,103 @@ pub(crate) fn path_mark(
         fill_pattern: pattern_fills(row_patterns(rows)?),
         ..Default::default()
     })
+}
+
+/// Canvas positions are already local to the fitted rectangle. Scale lengths after resolving
+/// channel and style defaults, before the renderer and hit tester consume the same scene.
+pub(crate) fn canvas(rows: &LayerRows, mark: &proto::canvas_layer::Mark) -> Result<Vec<Drawn>> {
+    use proto::canvas_layer::Mark;
+    let fit = rows.canvas.expect("a canvas layer has a fitted view");
+    let scale = fit.scale();
+    let mut drawn = match mark {
+        Mark::Symbol(_) => symbols(rows)?,
+        Mark::Line(line) => lines(rows, line.orient)?,
+        Mark::Rule(_) => rules(rows)?,
+        Mark::Text(text) => texts(rows, TextFormat::of(text))?,
+        Mark::Path(_) => paths(rows)?,
+        // The image loader needs the final size when it requests a URL.
+        Mark::Image(_) => return images(rows),
+        Mark::Rect(_) => {
+            let axis_span = |first, second, extent, axis: usize| -> Result<_> {
+                let Some(lengths) = rows.numbers(extent)? else {
+                    return span(rows, first, second, rows.size[axis]);
+                };
+                let start = rows.position(first)?;
+                let mut end = Vec::with_capacity(rows.len());
+                for i in 0..rows.len() {
+                    let length = at(&lengths, i);
+                    if !length.is_finite() || length < 0. {
+                        return Err(ChartError::Invalid {
+                            path: rows.name.clone(),
+                            reason: format!(
+                                "a canvas rectangle needs a finite nonnegative `{}`",
+                                extent.field_name()
+                            ),
+                        }
+                        .into());
+                    }
+                    end.push(at(&start, i) + length * scale);
+                }
+                Ok((start, ScalarOrArray::new_array(end)))
+            };
+            let x = axis_span(Channel::X, Channel::X2, Channel::Width, 0)?;
+            let y = axis_span(Channel::Y, Channel::Y2, Channel::Height, 1)?;
+            rect_mark(
+                rows,
+                x,
+                y,
+                style_number(rows.style, Property::Inset) * scale,
+            )?
+        }
+    };
+    if scale == 1. {
+        return Ok(drawn);
+    }
+    let length = |v: &f32| v * scale;
+    for item in &mut drawn {
+        match &mut item.mark {
+            SceneMark::Rect(m) => {
+                m.corner_radius = m.corner_radius.map(length);
+                m.stroke_width = m.stroke_width.map(length);
+            }
+            SceneMark::Symbol(m) => {
+                m.stroke_width = m.stroke_width.map(length);
+                m.size = m.size.map(|v| v * scale * scale);
+            }
+            SceneMark::Rule(m) => {
+                m.stroke_width = m.stroke_width.map(length);
+                if let Some(dash) = &mut m.stroke_dash {
+                    *dash = dash.map(|d| d.iter().map(length).collect());
+                }
+            }
+            SceneMark::Line(m) => {
+                m.stroke_width *= scale;
+                for d in m.stroke_dash.iter_mut().flatten() {
+                    *d *= scale;
+                }
+            }
+            SceneMark::Path(m) => {
+                m.stroke_width = m.stroke_width.map(length);
+                m.transform = m
+                    .transform
+                    .map(|t| PathTransform::scale(scale, scale).then(t));
+            }
+            SceneMark::Text(m) => {
+                let m = Arc::make_mut(m);
+                m.font_size = m.font_size.map(length);
+                m.width = m.width.map(|w| match w {
+                    LabelWidth::Auto => LabelWidth::Auto,
+                    LabelWidth::Fixed(w) => LabelWidth::Fixed(length(w)),
+                    LabelWidth::Max(w) => LabelWidth::Max(length(w)),
+                });
+                m.line_height = m.line_height.map(|h| match h {
+                    LabelLineHeight::Auto => LabelLineHeight::Auto,
+                    LabelLineHeight::Relative(r) => LabelLineHeight::Relative(*r),
+                    LabelLineHeight::Fixed(h) => LabelLineHeight::Fixed(length(h)),
+                });
+            }
+            _ => unreachable!("a canvas mark draws one of the supported primitives"),
+        }
+    }
+    Ok(drawn)
 }

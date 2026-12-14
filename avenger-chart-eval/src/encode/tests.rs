@@ -86,6 +86,7 @@ fn rows<'a>(
     engine: &'a LabelEngine,
 ) -> LayerRows<'a> {
     LayerRows {
+        canvas: None,
         chart,
         layer: avenger_chart::layer::LayerRef::Cartesian(first_layer(chart)),
         mark,

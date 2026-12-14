@@ -443,9 +443,12 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
     let mut coord = plot.coord.take();
     let mut options_path: Option<String> = None;
     for (path, child) in plots {
-        let child_coord = child
+        let mut child_coord = child
             .coord
             .expect("an overlaid plot has a coordinate system");
+        if let Coord::Canvas(canvas) = &mut child_coord {
+            canvas.normalize_options();
+        }
         coord = Some(merge_coord(
             coord,
             child_coord,
@@ -464,6 +467,7 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
 fn has_options(coord: Option<&Coord>) -> bool {
     match coord {
         Some(Coord::Cartesian(cartesian)) => cartesian.options.is_some(),
+        Some(Coord::Canvas(canvas)) => canvas.options.is_some(),
         Some(Coord::Polar(polar)) => polar.options.is_some(),
         Some(Coord::Geo(geo)) => geo.options.is_some(),
         None => false,
@@ -518,6 +522,10 @@ fn merge_coord(
         (None, Coord::Cartesian(child)) => merge!(Cartesian, CartesianPlot, None, child),
         (Some(Coord::Cartesian(own)), Coord::Cartesian(child)) => {
             merge!(Cartesian, CartesianPlot, Some(own), child)
+        }
+        (None, Coord::Canvas(child)) => merge!(Canvas, CanvasPlot, None, child),
+        (Some(Coord::Canvas(own)), Coord::Canvas(child)) => {
+            merge!(Canvas, CanvasPlot, Some(own), child)
         }
         (None, Coord::Polar(child)) => merge!(Polar, PolarPlot, None, child),
         (Some(Coord::Polar(own)), Coord::Polar(child)) => {

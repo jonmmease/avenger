@@ -7,6 +7,7 @@ package avenger.chart.v1;
 
 import "avenger/chart/v1/annotation.proto";
 import "avenger/chart/v1/cartesian.proto";
+import "avenger/chart/v1/canvas.proto";
 import "avenger/chart/v1/geo.proto";
 import "avenger/chart/v1/mark.proto";
 import "avenger/chart/v1/partition.proto";
@@ -112,6 +113,39 @@ message CartesianLayer {
   // Whether the view of the focusable instance of `component` draws its own focus ring, so the
   // app draws no ring around the plots of the view while the instance has visible focus. Each
   // layer of an instance has the same value.
+  bool own_focus_ring = 23;
+}
+
+// A canvas draws in logical units without position scales.
+message CanvasPlot {
+  Canvas options = 1;
+  repeated CanvasLayer layers = 2 [(avenger.chart.v1.required) = true];
+}
+
+// The layer fields have the same meaning as in CartesianLayer.
+message CanvasLayer {
+  string id = 1;
+  TableRef table = 2 [(avenger.chart.v1.required) = true];
+  repeated LayerTool tools = 3;
+  repeated PartitionValue partition = 4;
+  repeated string classes = 5;
+  repeated string keys = 6;
+  string role = 7;
+  repeated string overlay_roles = 8;
+  repeated Scope scopes = 9;
+  oneof mark {
+    option (avenger.chart.v1.required_oneof) = true;
+    SymbolMark symbol = 10;
+    LineMark line = 11;
+    CanvasRectMark rect = 15;
+    RuleMark rule = 16;
+    TextMark text = 17;
+    ImageMark image = 18;
+    PathMark path = 19;
+  }
+  bool fits_no_scale = 20;
+  optional bool interactive = 21;
+  bool focusable = 22;
   bool own_focus_ring = 23;
 }
 

@@ -547,6 +547,7 @@ macro_rules! no_guides {
 }
 
 no_guides!(
+    proto::CanvasPlotBuilder,
     proto::CartesianPlotBuilder,
     proto::PolarPlotBuilder,
     proto::GeoPlotBuilder,

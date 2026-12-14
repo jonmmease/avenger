@@ -164,6 +164,14 @@ impl Checker<'_> {
             .as_ref()
             .expect("the kind says that the plot sets one")
         {
+            Coord::Canvas(canvas) => {
+                if let Some(options) = &canvas.options {
+                    let values = options.view_box.as_slice();
+                    if !values.is_empty() && options.bounds().is_none() {
+                        return Err(fail(format!("{coord_path}.options.view_box"), "a canvas view_box needs [width, height] or [x, y, width, height] with finite values and positive dimensions"));
+                    }
+                }
+            }
             Coord::Cartesian(cartesian) => {
                 if let Some(options) = &cartesian.options {
                     positive(
@@ -283,6 +291,9 @@ impl Checker<'_> {
                 Some(tool::Kind::Navigate(navigate)) => {
                     self.tool_modes(&navigate.modes, &format!("{path}.navigate.modes"))?;
                     navigations += 1;
+                    if kind == CoordKind::Canvas {
+                        return Err(fail(&path, "a canvas has no scales to navigate"));
+                    }
                     if kind == CoordKind::Polar {
                         return Err(fail(&path, "a navigation is invalid on a polar plot"));
                     }
@@ -576,6 +587,14 @@ impl Checker<'_> {
         scope: &Scope,
         path: &str,
     ) -> Result<()> {
+        if kind == CoordKind::Canvas
+            && !matches!(select.r#type.as_ref(), Some(select::Type::Point(point)) if point.channels.is_empty())
+        {
+            return Err(fail(
+                path,
+                "a canvas selects by keys with `point()`. Omit `channels` and give the layer its `keys`",
+            ));
+        }
         self.tool_modes(&select.modes, &format!("{path}.modes"))?;
         self.selection(&select.selection, &format!("{path}.selection"))?;
         for (index, column) in select.scope.iter().enumerate() {
@@ -678,6 +697,15 @@ fn recorded(
 fn keyed(layers: &[(LayerRef, &RecordBatch)], path: &str) -> Result<()> {
     let mut keys = layers.iter().map(|(layer, _)| layer.keys());
     let Some(first) = keys.next().filter(|keys| !keys.is_empty()) else {
+        if layers
+            .first()
+            .is_some_and(|(layer, _)| layer.kind() == CoordKind::Canvas)
+        {
+            return Err(fail(
+                path,
+                "a canvas point selection needs `keys` on its layer",
+            ));
+        }
         return Err(fail(
             path,
             "the selection selects instances by the `keys` of its layer, which names none: name \
