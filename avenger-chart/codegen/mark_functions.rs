@@ -176,7 +176,7 @@ fn channel_comments(set: &FileDescriptorSet) -> BTreeMap<String, String> {
 
 /// The options of a mark function's plot that concern no other layer, which a mark call takes
 /// after its properties, in this order, before the options of its layer, `MARK_LAYER`'s.
-const PLOT_OPTIONS: [&str; 7] = [
+const PLOT_OPTIONS: [&str; 11] = [
     "title",
     "attribution",
     "tools",
@@ -184,6 +184,10 @@ const PLOT_OPTIONS: [&str; 7] = [
     "height",
     "max_width",
     "max_height",
+    "min_width",
+    "min_height",
+    "preferred_width",
+    "preferred_height",
 ];
 
 /// The code of `mark_options.rs`: `PARAMS_MARK_OPTIONS`, the options of every mark function, which
