@@ -1,1 +1,9 @@
 @import 'std:base.css';
+
+mark#sky { fill: #a5e2f4; }
+mark.pipe { fill: #4abc86; }
+
+@media (prefers-color-scheme: dark) {
+  mark#sky { fill: #173456; }
+  mark.pipe { fill: #197761; }
+}

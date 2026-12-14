@@ -594,17 +594,28 @@ fn the_bird_table_and_event_log_are_live() {
     let script = dir.path().join("steps.txt");
     fs::write(
         &script,
-        "key Space
+        "click 35 100
+show variable phase
+click 360 144
 wait 50ms
 show variable phase
-show query FROM bird |> SELECT foot, head
+show query FROM bird |> SELECT foot, head, pitch
 show query FROM avenger.events |> AGGREGATE COUNT(*) AS n
-show query FROM pipes |> ORDER BY edge",
+show query FROM pipes |> ORDER BY edge
+wait 650ms
+show query FROM bird |> SELECT pitch
+key Space
+wait 50ms
+show query FROM bird |> SELECT pitch",
     )
     .unwrap();
     let out = interact()
         .args([
-            "../examples/quarto-events/reports/events.av.qmd:826",
+            "../examples/quarto-events/reports/events.av.qmd#bird-game",
+            "--size",
+            "720x360",
+            "--fps",
+            "30",
             "--json",
             "--script",
         ])
@@ -618,12 +629,19 @@ show query FROM pipes |> ORDER BY edge",
     );
     let stdout = String::from_utf8(out.stdout).unwrap();
     let mut reports = json_lines(&stdout);
+    // The first click lands in the gutter. The second goes through the prompt to the sky.
+    assert_eq!(reports.next().unwrap()["variables"]["phase"], "ready");
     assert_eq!(reports.next().unwrap()["variables"]["phase"], "playing");
     let bird = reports.next().unwrap();
     let row = &bird["rows"][0];
     assert!(row["head"].as_f64().unwrap() > row["foot"].as_f64().unwrap());
+    assert!(row["pitch"].as_f64().unwrap() < 0.0);
     assert!(reports.next().unwrap()["rows"][0]["n"].as_u64().unwrap() > 0);
     assert!(reports.next().unwrap()["rows"][0]["middle"].is_number());
+    let falling = reports.next().unwrap();
+    let flapping = reports.next().unwrap();
+    assert!(falling["rows"][0]["pitch"].as_f64().unwrap() > 0.0);
+    assert!(flapping["rows"][0]["pitch"].as_f64().unwrap() < 0.0);
 }
 
 #[test]
