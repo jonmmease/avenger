@@ -623,6 +623,7 @@ fn the_shares_of_a_track_are_equal() {
     let share = |weight, max| proto::Track {
         size: Some(track::Size::Share(weight)),
         max,
+        ..Default::default()
     };
     let row = |weight, max| {
         let mut node = concat(proto::Direction::Row, vec![plot(vec![symbols(0)])]);
@@ -946,10 +947,12 @@ fn tracks_of_one_size_match_in_any_spelling() {
     let share = |weight: Option<f32>| proto::Track {
         size: weight.map(track::Size::Share),
         max: None,
+        ..Default::default()
     };
     let length = |length: f32| proto::Track {
         size: Some(track::Size::Length(length)),
         max: None,
+        ..Default::default()
     };
     let two = || vec![plot(vec![symbols(0)]), plot(vec![symbols(0)])];
     read(parts(
@@ -1017,6 +1020,7 @@ fn a_child_that_spans_several_tracks_sets_no_size() {
             proto::Track {
                 size: second,
                 max: None,
+                ..Default::default()
             },
         ];
         row

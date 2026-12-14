@@ -224,6 +224,9 @@ message Node {
     Wrap wrap = 3;
     Empty empty = 4;
     WidgetNode widget = 5;
+    Panel panel = 6;
+    FlowPanel flow = 7;
+    TextBox text = 8;
   }
 }
 
@@ -415,6 +418,7 @@ message Concat {
   // unique and identifies nothing. A role holds no whitespace and no dot, and an empty role is no
   // role.
   string role = 14;
+  ViewScope view_scope = 15;
 }
 
 enum Direction {
@@ -471,6 +475,7 @@ message Wrap {
   // unique and identifies nothing. A role holds no whitespace and no dot, and an empty role is no
   // role.
   string role = 14;
+  ViewScope view_scope = 15;
 }
 
 // The size of a child along the direction of its concat, or of a row of a wrap.
@@ -488,6 +493,9 @@ message Track {
   // The largest length of a track with a share, in pixels, more than 0 and finite. When unset,
   // the track has no maximum. A track without a share has no maximum, so it does not set it.
   optional float max = 3;
+  // Stack tracks only. Both lengths include the guides of the child.
+  optional float min = 4;
+  optional float preferred = 5;
 }
 
 enum Distribute {
@@ -506,4 +514,103 @@ enum Distribute {
   DISTRIBUTE_SPACE_AROUND = 5;
   // The same length in every gap, before the first track, and after the last.
   DISTRIBUTE_SPACE_EVENLY = 6;
+}
+
+// A component owns the outer box even if its view has no plot.
+message ViewScope {
+  repeated Scope scopes = 1;
+  bool focusable = 2;
+  bool own_focus_ring = 3;
+}
+
+enum StackAlign {
+  STACK_ALIGN_UNSPECIFIED = 0;
+  STACK_ALIGN_START = 1;
+  STACK_ALIGN_CENTER = 2;
+  STACK_ALIGN_END = 3;
+  STACK_ALIGN_STRETCH = 4;
+}
+
+enum FlowWrap {
+  FLOW_WRAP_UNSPECIFIED = 0;
+  FLOW_WRAP_GREEDY = 1;
+  FLOW_WRAP_COLUMN = 2;
+}
+
+// A horizontal or vertical stack. Each child owns its layout and scales.
+message Panel {
+  Direction direction = 1 [(avenger.chart.v1.required) = true];
+  repeated Node children = 2;
+  // Space between adjacent children, in CSS pixels. Defaults to 6.
+  optional float gap = 3;
+  // Space inside all four edges, in CSS pixels.
+  optional float padding = 4;
+  // Cross-axis alignment. A row centers its children, a column aligns their starts.
+  StackAlign align = 5;
+  // One slot per child. Only tracks with a share grow beyond their preferred length.
+  repeated Track tracks = 6 [(avenger.chart.v1.element) = "track"];
+  // The name of this node, unique within its partition and item keys.
+  string id = 7;
+  // The role of this node, for styling and events.
+  string role = 8;
+  // Style classes of this node.
+  repeated string classes = 9;
+  // Capture hits on the box behind its interactive children. Requires an id.
+  bool interactive = 10;
+  // Columns that identify an occurrence of this target.
+  repeated string keys = 11;
+  repeated PartitionValue key_values = 12;
+  repeated PartitionValue partition = 13;
+  ViewScope view_scope = 14;
+}
+
+// A sequence of independent children arranged in lines.
+message FlowPanel {
+  repeated Node children = 1;
+  // Space between items and lines, in CSS pixels. Defaults to 6.
+  optional float gap = 2;
+  // Space inside each edge in CSS pixels. Defaults to 0.
+  optional float padding = 3;
+  // Cross-axis alignment of the items on each line. Defaults to start.
+  StackAlign align = 4;
+  // Greedy fills each line. Column uses one column if a single row cannot fit.
+  FlowWrap wrap = 5;
+  // The name of this node, unique within its partition and item keys.
+  string id = 6;
+  // The role of this node, for styling and events.
+  string role = 7;
+  // Style classes of this node.
+  repeated string classes = 8;
+  repeated PartitionValue partition = 9;
+  ViewScope view_scope = 10;
+}
+
+// A scalar label with an intrinsic size and optional measurement candidates.
+message TextBox {
+  ValueRef value = 1 [(avenger.chart.v1.required) = true];
+  ValueRef measure_over = 2;
+  // The minimum space for the text in CSS pixels. Wider labels expand the box.
+  optional float min_width = 3;
+  // Plain text by default. Use plain_lines for explicit line breaks or typst for markup.
+  TextSyntax syntax = 4;
+  // The number or datetime pattern for the displayed value and each measurement candidate.
+  string format = 5 [(avenger.chart.v1.format_pattern) = true];
+  // Align the text within its reserved width. Defaults to start.
+  TextAlign text_align = 6;
+  // The font family of the label.
+  string font_family = 7;
+  // The size of the font in CSS pixels.
+  optional float font_size = 8;
+  // The weight of the font, such as 400 or 700.
+  optional float font_weight = 9;
+  // The text color.
+  string color = 10;
+  // The name of this node, unique within its partition and item keys.
+  string id = 11;
+  // The role of this node, for styling and events.
+  string role = 12;
+  // Style classes of this node.
+  repeated string classes = 13;
+  repeated PartitionValue partition = 14;
+  ViewScope view_scope = 15;
 }

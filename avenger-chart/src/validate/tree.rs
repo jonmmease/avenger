@@ -38,10 +38,84 @@ impl Scope {
 
 impl Checker<'_> {
     pub(super) fn node(&self, node: &proto::Node, path: &str, scope: &Scope) -> Result<()> {
+        let view = node.node.as_ref().and_then(Node::view);
+        if let Some(view) = view {
+            scopes(&view.scopes, path)?;
+            if view.scopes.is_empty() || (view.own_focus_ring && !view.focusable) {
+                return Err(fail(path,"a component view needs a scope, and only a focusable view can draw its own ring"));
+            }
+        }
         match node.node.as_ref() {
             Some(Node::Plot(plot)) => self.plot(plot, &format!("{path}.plot"), scope),
             Some(Node::Concat(concat)) => self.concat(concat, &format!("{path}.concat"), scope),
             Some(Node::Wrap(wrap)) => self.wrap(wrap, &format!("{path}.wrap"), scope),
+            Some(Node::Text(t)) => {
+                let path = &format!("{path}.text");
+                self.values.partition(&t.partition, path)?;
+                classes(&t.classes, path)?;
+                role(&t.role, path)?;
+                non_negative(t.min_width.map(f64::from), path)?;
+                positive(t.font_size.map(f64::from), path)?;
+                let value = self.values.scalar(t.value.as_ref(), path)?;
+                if let Some(candidates) = &t.measure_over {
+                    if self.values.list(candidates, path)?.data_type() != value.data_type() {
+                        return Err(fail(
+                            path,
+                            "measure_over needs the type of the displayed value",
+                        ));
+                    }
+                }
+                self.pattern(&t.format, value.data_type(), path)
+            }
+            Some(Node::Panel(p)) => {
+                let path = &format!("{path}.panel");
+                if p.interactive && p.id.is_empty() {
+                    return Err(fail(path, "an interactive stack needs an id"));
+                }
+                if !p.keys.is_empty() && !p.interactive {
+                    return Err(fail(path, "stack keys require interactive => TRUE"));
+                }
+                for (i, key) in p.keys.iter().enumerate() {
+                    if p.keys[..i].contains(key) {
+                        return Err(fail(path, format!("duplicate stack key `{key}`")));
+                    }
+                }
+                self.values.partition(&p.key_values, path)?;
+                if p.keys.len() != p.key_values.len()
+                    || p.keys.iter().zip(&p.key_values).any(|(name, key)| {
+                        *name != key.column
+                            || self.chart.partition_value(key).logical_null_count() != 0
+                    })
+                {
+                    return Err(fail(path, "each stack key needs one non-null value"));
+                }
+                if !p.tracks.is_empty() && p.tracks.len() != p.children.len() {
+                    return Err(fail(path, "a stack needs one track per child"));
+                }
+                for track in &p.tracks {
+                    track_size(track, path, true)?;
+                }
+                self.box_children(
+                    path,
+                    scope,
+                    &p.partition,
+                    &p.classes,
+                    &p.role,
+                    p.gap,
+                    p.padding,
+                    &p.children,
+                )
+            }
+            Some(Node::Flow(p)) => self.box_children(
+                &format!("{path}.flow"),
+                scope,
+                &p.partition,
+                &p.classes,
+                &p.role,
+                p.gap,
+                p.padding,
+                &p.children,
+            ),
             Some(Node::Empty(empty)) => self
                 .values
                 .partition(&empty.partition, &format!("{path}.empty")),
@@ -54,6 +128,30 @@ impl Checker<'_> {
                 "a node is a plot, a concat, a wrap, an empty cell, or a widget leaf",
             )),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn box_children(
+        &self,
+        path: &str,
+        scope: &Scope,
+        partition: &[proto::PartitionValue],
+        names: &[String],
+        name: &str,
+        gap: Option<f32>,
+        padding: Option<f32>,
+        children: &[proto::Node],
+    ) -> Result<()> {
+        self.values.partition(partition, path)?;
+        classes(names, path)?;
+        role(name, path)?;
+        non_negative(gap.map(f64::from), &format!("{path}.gap"))?;
+        non_negative(padding.map(f64::from), &format!("{path}.padding"))?;
+        let scope = scope.with(partition, false);
+        for (i, child) in children.iter().enumerate() {
+            self.node(child, &format!("{path}.children[{i}]"), &scope)?;
+        }
+        Ok(())
     }
 
     fn concat(&self, concat: &proto::Concat, path: &str, scope: &Scope) -> Result<()> {
@@ -74,7 +172,7 @@ impl Checker<'_> {
             ));
         }
         for (index, track) in concat.tracks.iter().enumerate() {
-            track_size(track, &format!("{path}.tracks[{index}]"))?;
+            track_size(track, &format!("{path}.tracks[{index}]"), false)?;
         }
         if let Some(facet) = &concat.facet {
             let path = format!("{path}.facet");
@@ -104,7 +202,7 @@ impl Checker<'_> {
             ));
         }
         if let Some(row) = &wrap.row_height {
-            track_size(row, &format!("{path}.row_height"))?;
+            track_size(row, &format!("{path}.row_height"), false)?;
         }
         non_negative(wrap.gap.map(f64::from), &format!("{path}.gap"))?;
         if let Some(facet) = &wrap.facet {
@@ -1041,7 +1139,25 @@ fn type_name(builtin: ProjectionType) -> String {
 
 /// Checks the size of a track: a length of 0 pixels or more, or a share of a positive weight,
 /// and a positive maximum only with a share. An empty track holds the tracks of a nested concat.
-fn track_size(track: &proto::Track, path: &str) -> Result<()> {
+pub(crate) fn track_size(track: &proto::Track, path: &str, stack: bool) -> Result<()> {
+    if track.min.is_some() || track.preferred.is_some() {
+        if !stack || matches!(track.size, Some(track::Size::Length(_))) {
+            return Err(fail(
+                path,
+                "track min and preferred apply only to non-fixed stack tracks",
+            ));
+        }
+        non_negative(track.min.map(f64::from), path)?;
+        non_negative(track.preferred.map(f64::from), path)?;
+        let min = track.min.unwrap_or_default();
+        let pref = track.preferred.unwrap_or(min);
+        if pref < min || track.max.is_some_and(|max| max < pref) {
+            return Err(fail(
+                path,
+                "track sizes must satisfy min <= preferred <= max",
+            ));
+        }
+    }
     match &track.size {
         Some(track::Size::Length(length)) => {
             non_negative(Some(f64::from(*length)), &format!("{path}.length"))?

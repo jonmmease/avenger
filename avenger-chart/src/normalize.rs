@@ -54,8 +54,10 @@ pub(crate) fn widget_ids(chart: &mut Chart) {
                 }
             }
             Some(Node::Concat(concat)) => concat.children.iter_mut().for_each(visit),
+            Some(Node::Panel(p)) => p.children.iter_mut().for_each(visit),
+            Some(Node::Flow(p)) => p.children.iter_mut().for_each(visit),
             Some(Node::Wrap(wrap)) => wrap.children.iter_mut().for_each(visit),
-            Some(Node::Empty(_)) | None => {}
+            Some(Node::Empty(_) | Node::Text(_)) | None => {}
         }
     }
     if let Some(root) = chart.message.root.as_mut() {
@@ -193,8 +195,21 @@ fn local_node(node: &mut proto::Node, place: Place) {
                 }
             }
         }
+        Node::Text(t) => distinct(&mut t.classes),
         Node::Empty(_) => {}
         Node::Widget(leaf) => widgets(leaf.widget.as_mut_slice()),
+        Node::Panel(p) => {
+            distinct(&mut p.classes);
+            for child in &mut p.children {
+                local_node(child, Place::Root);
+            }
+        }
+        Node::Flow(p) => {
+            distinct(&mut p.classes);
+            for child in &mut p.children {
+                local_node(child, Place::Root);
+            }
+        }
         Node::Concat(concat) => {
             default_to_none(&mut concat.resolve);
             distinct(&mut concat.classes);
@@ -311,11 +326,24 @@ impl Hoist<'_> {
                     }
                 }
             }
+            Node::Text(t) => t.partition = self.declare(&format!("{path}.text"), parent).0,
             Node::Empty(empty) => {
                 empty.partition = self.declare(&format!("{path}.empty"), parent).0;
             }
             // A widget leaf declares no partition values: its partition is its ancestors'.
             Node::Widget(_) => {}
+            Node::Panel(p) => self.children(
+                &format!("{path}.panel"),
+                &mut p.partition,
+                &mut p.children,
+                parent,
+            ),
+            Node::Flow(p) => self.children(
+                &format!("{path}.flow"),
+                &mut p.partition,
+                &mut p.children,
+                parent,
+            ),
             Node::Concat(concat) => {
                 let path = format!("{path}.concat");
                 self.children(&path, &mut concat.partition, &mut concat.children, parent);

@@ -2165,7 +2165,11 @@ fn a_resolve_of_a_plot_sets_no_projection() {
 #[test]
 fn a_track_has_a_maximum_only_with_a_share() {
     use proto::track::Size;
-    let track = |size: Option<Size>, max: Option<f32>| proto::Track { size, max };
+    let track = |size: Option<Size>, max: Option<f32>| proto::Track {
+        size,
+        max,
+        ..Default::default()
+    };
     let concat = |track: proto::Track| {
         let mut parts = base();
         parts.0.root = Some(proto::Node {

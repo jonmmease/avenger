@@ -31,6 +31,8 @@ impl Checker<'_> {
     fn facets(&self, node: &proto::Node, path: &str, tree: &Tree) -> Result<()> {
         let (kind, children, facet) = match node.node.as_ref() {
             Some(Node::Concat(concat)) => ("concat", &concat.children, concat.facet.as_ref()),
+            Some(Node::Panel(p)) => ("panel", &p.children, None),
+            Some(Node::Flow(p)) => ("flow", &p.children, None),
             Some(Node::Wrap(wrap)) => ("wrap", &wrap.children, wrap.facet.as_ref()),
             _ => return Ok(()),
         };
@@ -47,6 +49,9 @@ impl Checker<'_> {
                 Some(Node::Plot(_)) => format!("{child_path}.plot"),
                 Some(Node::Concat(_)) => format!("{child_path}.concat"),
                 Some(Node::Wrap(_)) => format!("{child_path}.wrap"),
+                Some(Node::Panel(_)) => format!("{child_path}.panel"),
+                Some(Node::Flow(_)) => format!("{child_path}.flow"),
+                Some(Node::Text(_)) => format!("{child_path}.text"),
                 Some(Node::Widget(_)) => format!("{child_path}.widget"),
                 _ => format!("{child_path}.empty"),
             };

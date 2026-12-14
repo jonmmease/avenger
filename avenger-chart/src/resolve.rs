@@ -99,6 +99,7 @@ impl Identity {
                         |_| "?".to_string(),
                         |formatter| formatter.value(0).to_string(),
                     );
+                let column = column.strip_prefix("\0key:").unwrap_or(column);
                 format!("{column}={value}")
             })
             .collect();
@@ -244,9 +245,19 @@ pub struct WidgetRef<'a> {
     pub widget: &'a proto::Widget,
 }
 
+/// A label or layout box in composition order. A focusable view can stand
+/// before the first plot, between plots or after the last one.
+pub struct BoxRef<'a> {
+    pub path: String,
+    pub node: &'a Node,
+    pub plots_before: usize,
+    pub target: Option<usize>,
+}
+
 /// The plots, the layers, the widget leaves, and the identified concats, wraps, and facets of a
 /// chart, in tree order.
 pub struct Tree<'a> {
+    pub boxes: Vec<BoxRef<'a>>,
     pub plots: Vec<PlotRef<'a>>,
     pub layers: Vec<Layer<'a>>,
     /// The widget leaves.
@@ -270,7 +281,9 @@ impl<'a> Tree<'a> {
         let mut walk = Walk {
             chart,
             ancestors: Vec::new(),
+            target_keys: HashMap::new(),
             tree: Tree {
+                boxes: Vec::new(),
                 plots: Vec::new(),
                 layers: Vec::new(),
                 leaves: Vec::new(),
@@ -342,6 +355,7 @@ fn unique<'a>(identities: impl IntoIterator<Item = (&'a Identity, &'a str)>) -> 
 struct Walk<'a> {
     chart: &'a Chart,
     ancestors: Vec<Ancestor<'a>>,
+    target_keys: HashMap<&'a str, Vec<(String, arrow::datatypes::DataType)>>,
     tree: Tree<'a>,
 }
 
@@ -414,6 +428,8 @@ impl<'a> Walk<'a> {
             leaves.push(partition.clone());
             let ancestors = self.ancestors.iter().map(|ancestor| match ancestor.node {
                 Node::Concat(concat) => concat.role.as_str(),
+                Node::Panel(p) => p.role.as_str(),
+                Node::Flow(p) => p.role.as_str(),
                 Node::Wrap(wrap) => wrap.role.as_str(),
                 _ => "",
             });
@@ -515,27 +531,47 @@ impl<'a> Walk<'a> {
                 });
                 Ok(vec![partition])
             }
-            Node::Concat(proto::Concat {
-                id,
-                children,
-                partition,
-                facet,
-                ..
-            })
-            | Node::Wrap(proto::Wrap {
-                id,
-                children,
-                partition,
-                facet,
-                ..
-            }) => {
-                let kind = match node.node.as_ref() {
-                    Some(Node::Concat(_)) => "concat",
-                    _ => "wrap",
+            Node::Text(text) => {
+                let path = format!("{path}.text");
+                self.tree.boxes.push(BoxRef {
+                    path: path.clone(),
+                    node: node.node.as_ref().unwrap(),
+                    plots_before: self.tree.plots.len(),
+                    target: None,
+                });
+                let partition = self.add(inherited, &text.partition, &path)?;
+                self.tree.partitions.insert(path.clone(), partition.clone());
+                if !text.id.is_empty() {
+                    self.tree.nodes.push(NodeRef {
+                        path,
+                        identity: Identity::given(text.id.clone(), partition.clone()),
+                    });
+                }
+                Ok(vec![partition])
+            }
+            container => {
+                let (kind, id, children, partition, facet) = match container {
+                    Node::Concat(p) => {
+                        ("concat", &p.id, &p.children, &p.partition, p.facet.as_ref())
+                    }
+                    Node::Wrap(p) => ("wrap", &p.id, &p.children, &p.partition, p.facet.as_ref()),
+                    Node::Panel(p) => ("panel", &p.id, &p.children, &p.partition, None),
+                    Node::Flow(p) => ("flow", &p.id, &p.children, &p.partition, None),
+                    _ => unreachable!(),
                 };
                 let path = format!("{path}.{kind}");
                 let place = format!("{place}.{kind}");
                 let own = self.add(inherited, partition, &path)?;
+                let box_index = self.tree.boxes.len();
+                if container.view().is_some() || matches!(container,Node::Panel(p) if p.interactive)
+                {
+                    self.tree.boxes.push(BoxRef {
+                        path: path.clone(),
+                        node: container,
+                        plots_before: self.tree.plots.len(),
+                        target: None,
+                    });
+                }
                 self.ancestors.push(Ancestor {
                     path: path.clone(),
                     node: node.node.as_ref().expect("the node has a kind"),
@@ -565,6 +601,33 @@ impl<'a> Walk<'a> {
                     }
                 }
                 if !id.is_empty() {
+                    let mut partition = partition;
+                    if let Node::Panel(panel) = container {
+                        if panel.interactive {
+                            self.tree.boxes[box_index].target = Some(self.tree.nodes.len());
+                        }
+                        let schema = panel
+                            .key_values
+                            .iter()
+                            .map(|key| {
+                                let val = self.chart.partition_value(key);
+                                partition.insert(format!("\0key:{}", key.column), val.clone());
+                                (key.column.clone(), val.data_type().clone())
+                            })
+                            .collect::<Vec<_>>();
+                        if self
+                            .target_keys
+                            .insert(id, schema.clone())
+                            .is_some_and(|old| old != schema)
+                        {
+                            return Err(ChartError::invalid(
+                                &path,
+                                format!(
+                                    "stack `{id}` needs the same keys and types at each occurrence"
+                                ),
+                            ));
+                        }
+                    }
                     self.tree.nodes.push(NodeRef {
                         path,
                         identity: Identity::given(id.clone(), partition),
@@ -600,7 +663,8 @@ pub(crate) fn sharing(node: &Node, channel: Channel) -> Sharing {
         Node::Concat(concat) => (concat.resolve.as_ref(), concat.facet.is_some()),
         Node::Wrap(wrap) => (wrap.resolve.as_ref(), wrap.facet.is_some()),
         Node::Plot(plot) => return rule(plot.resolve.as_ref(), channel).unwrap_or(Sharing::Shared),
-        Node::Empty(_) | Node::Widget(_) => return Sharing::Shared,
+        Node::Empty(_) | Node::Widget(_) | Node::Text(_) => return Sharing::Shared,
+        Node::Panel(_) | Node::Flow(_) => return Sharing::Independent,
     };
     let default = match channel {
         Channel::X | Channel::Y | Channel::Theta | Channel::Radius if !facet => {
@@ -625,7 +689,8 @@ pub(crate) fn projection_sharing(node: &Node) -> Sharing {
     let (resolve, facet) = match node {
         Node::Concat(concat) => (concat.resolve.as_ref(), concat.facet.is_some()),
         Node::Wrap(wrap) => (wrap.resolve.as_ref(), wrap.facet.is_some()),
-        Node::Plot(_) | Node::Empty(_) | Node::Widget(_) => return Sharing::Shared,
+        Node::Plot(_) | Node::Empty(_) | Node::Widget(_) | Node::Text(_) => return Sharing::Shared,
+        Node::Panel(_) | Node::Flow(_) => return Sharing::Independent,
     };
     match Sharing::try_from(resolve.map_or(0, |resolve| resolve.projection)) {
         Ok(sharing @ (Sharing::Shared | Sharing::Independent)) => sharing,
@@ -646,6 +711,18 @@ pub fn scale_channel(channel: Channel) -> Channel {
         Channel::Latitude2 => Channel::Latitude,
         other => other,
     }
+}
+
+// A named family can join scales only inside the same direct child of a stack.
+fn family_scope<'a>(plot: &'a PlotRef) -> &'a str {
+    let mut child = plot.path.as_str();
+    for ancestor in plot.ancestors.iter().rev() {
+        if matches!(ancestor.node, Node::Panel(_) | Node::Flow(_)) {
+            return child;
+        }
+        child = &ancestor.path;
+    }
+    "root"
 }
 
 /// The path of the node at which the layer shares the scale of `channel`: its plot when the plot
@@ -850,13 +927,17 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
         spec: &'a proto::Scale,
     }
     let mut entries: Vec<Entry> = Vec::new();
-    let mut keys: Vec<Vec<(Channel, bool, &str)>> = Vec::new();
+    let mut keys: Vec<Vec<(Channel, &str, &str)>> = Vec::new();
     for (index, layer) in tree.layers.iter().enumerate() {
         for (channel, encoding) in layer.mark.encodings() {
             if let Some(spec) = &encoding.scale {
-                let mut entry_keys = vec![(channel, false, scope(tree, layer, channel))];
+                let mut entry_keys = vec![(channel, "", scope(tree, layer, channel))];
                 if !spec.family.is_empty() {
-                    entry_keys.push((channel, true, spec.family.as_str()));
+                    entry_keys.push((
+                        channel,
+                        family_scope(&tree.plots[layer.plot]),
+                        spec.family.as_str(),
+                    ));
                 }
                 keys.push(entry_keys);
                 entries.push(Entry {
@@ -1041,7 +1122,7 @@ pub(crate) fn projections<'a>(tree: &Tree<'a>) -> Result<Vec<ProjectionGroup<'a>
     let geo_plots: Vec<usize> = (0..tree.plots.len())
         .filter(|plot| tree.plots[*plot].kind == CoordKind::Geo)
         .collect();
-    let keys: Vec<Vec<(bool, &str)>> = (geo_plots.iter())
+    let keys: Vec<Vec<(&str, &str)>> = (geo_plots.iter())
         .map(|plot| {
             let plot = &tree.plots[*plot];
             let mut scope = plot.path.as_str();
@@ -1051,10 +1132,10 @@ pub(crate) fn projections<'a>(tree: &Tree<'a>) -> Result<Vec<ProjectionGroup<'a>
                 }
                 scope = &ancestor.path;
             }
-            let mut keys = vec![(false, scope)];
+            let mut keys = vec![("", scope)];
             let family = geo_options(plot).family.as_str();
             if !family.is_empty() {
-                keys.push((true, family));
+                keys.push((family_scope(plot), family));
             }
             keys
         })

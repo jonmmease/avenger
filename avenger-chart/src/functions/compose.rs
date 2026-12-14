@@ -26,6 +26,9 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CompositionKind {
     Layer,
+    HStack,
+    VStack,
+    Flow,
     HConcat,
     VConcat,
     FacetRow,
@@ -99,6 +102,48 @@ impl Composition {
         options: &[Option<Arg>],
         syntaxes: FormatSyntaxes,
     ) -> Result<Chart, ArgError> {
+        self.build(column, children, order, options, syntaxes, None)
+    }
+
+    /// Compose one row. The stack key values precede the children in the bound call.
+    pub fn compose_row(
+        &self,
+        children: Vec<Child>,
+        options: &[Option<Arg>],
+        syntaxes: FormatSyntaxes,
+        keys: Vec<ArrayRef>,
+    ) -> Result<Chart, ArgError> {
+        self.build(
+            None,
+            children,
+            ChildOrder::AsGiven,
+            options,
+            syntaxes,
+            Some(keys),
+        )
+    }
+
+    /// Number of hidden key expressions before the chart arguments of a scalar stack.
+    pub fn key_count(&self, options: &[Option<Arg>]) -> usize {
+        self.params
+            .iter()
+            .position(|p| p.name == "keys")
+            .and_then(|at| options.get(at))
+            .map_or(0, |arg| match arg {
+                Some(Arg::List(keys)) => keys.len(),
+                _ => 0,
+            })
+    }
+
+    fn build(
+        &self,
+        column: Option<&str>,
+        children: Vec<Child>,
+        order: ChildOrder,
+        options: &[Option<Arg>],
+        syntaxes: FormatSyntaxes,
+        keys: Option<Vec<ArrayRef>>,
+    ) -> Result<Chart, ArgError> {
         if options.len() > self.params.len() {
             return Err(ArgError::arity(self.params.len(), options.len()));
         }
@@ -111,6 +156,28 @@ impl Composition {
                 ArgError::composition(format!("{}() takes the column of its key", self.name))
             })?;
             return self.facet(column, children, order, &options, syntaxes);
+        }
+        let mut panel = self.panel(&options)?;
+        // Scalar slots correspond to arguments, including NULLs. Aggregate slots
+        // correspond to the non-NULL charts in ORDER BY order.
+        if let Some(panel) = panel.as_mut().filter(|p| !p.message.tracks.is_empty()) {
+            let tracks = &mut panel.message.tracks;
+            let expected = if keys.is_some() {
+                children.len()
+            } else {
+                children.iter().filter(|c| c.chart.is_some()).count()
+            };
+            if expected != tracks.len() {
+                return Err(ArgError::composition(format!(
+                    "{}() needs one track per child, got {} for {expected}",
+                    self.name,
+                    tracks.len()
+                )));
+            }
+            if keys.is_some() {
+                let mut args = children.iter();
+                tracks.retain(|_| args.next().unwrap().chart.is_some());
+            }
         }
         let charts: Vec<Chart> = children
             .into_iter()
@@ -174,6 +241,29 @@ impl Composition {
                 }
                 generated::apply_all_layer(proto::Plot::overlay(charts), &options)?.into()
             }
+            CompositionKind::HStack | CompositionKind::VStack => {
+                let panel = panel.expect("stack");
+                let names = panel.message.keys.clone();
+                let keys = keys.unwrap_or_default();
+                if keys.len() != names.len() {
+                    return Err(ArgError::composition(
+                        "put keys on the scalar stack inside the aggregate",
+                    ));
+                }
+                panel
+                    .key_values(
+                        names
+                            .into_iter()
+                            .zip(keys)
+                            .map(|(name, value)| PartitionValue::new(name, Value::scalar(value))),
+                    )
+                    .children(charts)
+                    .into()
+            }
+            CompositionKind::Flow => {
+                generated::apply_all_flow(proto::FlowPanel::builder().children(charts), &options)?
+                    .into()
+            }
             CompositionKind::HConcat | CompositionKind::VConcat => {
                 let direction = match kind {
                     CompositionKind::HConcat => Direction::Row,
@@ -191,6 +281,26 @@ impl Composition {
         syntaxes.chart(node).map_err(ArgError::invalid)
     }
 
+    fn panel(&self, options: &[Option<Arg>]) -> Result<Option<proto::PanelBuilder>, ArgError> {
+        let panel = match self.kind {
+            CompositionKind::HStack => {
+                generated::apply_all_hstack(proto::Panel::new(Direction::Row), options)?
+            }
+            CompositionKind::VStack => {
+                generated::apply_all_vstack(proto::Panel::new(Direction::Column), options)?
+            }
+            _ => return Ok(None),
+        };
+        check_tracks(&panel.message.tracks, true)?;
+        if panel.message.interactive && panel.message.id.is_empty() {
+            return Err(ArgError::composition("an interactive stack needs an id"));
+        }
+        if !panel.message.keys.is_empty() && !panel.message.interactive {
+            return Err(ArgError::composition("keys require interactive => TRUE"));
+        }
+        Ok(Some(panel))
+    }
+
     /// Checks the options `options` of a call, one for each parameter, as [`compose`] applies
     /// them, with the column of the key of a facet, so that a binding reports their errors before
     /// it composes rows.
@@ -205,14 +315,24 @@ impl Composition {
         check_role(self.params, &options)?;
         let column = column.unwrap_or_default();
         match self.kind {
+            CompositionKind::HStack | CompositionKind::VStack => {
+                self.panel(&options)?;
+            }
+            CompositionKind::Flow => {
+                generated::apply_all_flow(proto::FlowPanel::builder(), &options)?;
+            }
             CompositionKind::Layer => {
                 generated::apply_all_layer(proto::PlotBuilder::default(), &options)?;
             }
             CompositionKind::HConcat => {
-                generated::apply_all_hconcat(proto::Concat::new(Direction::Row), &options)?;
+                let concat =
+                    generated::apply_all_hconcat(proto::Concat::new(Direction::Row), &options)?;
+                check_tracks(&concat.message.tracks, false)?;
             }
             CompositionKind::VConcat => {
-                generated::apply_all_vconcat(proto::Concat::new(Direction::Column), &options)?;
+                let concat =
+                    generated::apply_all_vconcat(proto::Concat::new(Direction::Column), &options)?;
+                check_tracks(&concat.message.tracks, false)?;
             }
             CompositionKind::FacetRow | CompositionKind::FacetColumn => {
                 let apply = match self.kind {
@@ -220,6 +340,7 @@ impl Composition {
                     _ => generated::apply_all_facet_column,
                 };
                 let mut concat = apply(proto::Concat::new(Direction::Row), &options)?;
+                check_tracks(&concat.message.tracks, false)?;
                 set_column(&mut concat.message.facet, column, self.name)?;
             }
             CompositionKind::FacetWrap => {
@@ -329,6 +450,7 @@ impl Composition {
                     _ => generated::apply_all_facet_column,
                 };
                 let mut concat = apply(concat, options)?;
+                check_tracks(&concat.message.tracks, false)?;
                 set_column(&mut concat.message.facet, column, self.name)?;
                 concat.into()
             }
@@ -363,6 +485,9 @@ fn member(node: Option<&Node>) -> &'static str {
         Some(Node::Plot(_)) => "plot",
         Some(Node::Concat(_)) => "concat",
         Some(Node::Wrap(_)) => "wrap",
+        Some(Node::Panel(_)) => "panel",
+        Some(Node::Flow(_)) => "flow",
+        Some(Node::Text(_)) => "text",
         Some(Node::Empty(_)) => "empty node",
         Some(Node::Widget(_)) => "widget leaf",
         None => "node without a member",
@@ -539,6 +664,9 @@ fn partition_value(node: &proto::Node, column: &str, values: &[ArrayRef]) -> Opt
         Node::Plot(plot) => &plot.partition,
         Node::Concat(concat) => &concat.partition,
         Node::Wrap(wrap) => &wrap.partition,
+        Node::Panel(n) => &n.partition,
+        Node::Flow(n) => &n.partition,
+        Node::Text(n) => &n.partition,
         Node::Empty(empty) => &empty.partition,
         Node::Widget(_) => return None,
     };
@@ -553,7 +681,17 @@ fn partition_mut(node: &mut proto::Node) -> Option<&mut Vec<PartitionValue>> {
         Node::Plot(plot) => &mut plot.partition,
         Node::Concat(concat) => &mut concat.partition,
         Node::Wrap(wrap) => &mut wrap.partition,
+        Node::Panel(n) => &mut n.partition,
+        Node::Flow(n) => &mut n.partition,
+        Node::Text(n) => &mut n.partition,
         Node::Empty(empty) => &mut empty.partition,
         Node::Widget(_) => return None,
     })
+}
+
+fn check_tracks(tracks: &[proto::Track], stack: bool) -> Result<(), ArgError> {
+    for t in tracks {
+        crate::validate::track_size(t, "tracks", stack).map_err(ArgError::invalid)?;
+    }
+    Ok(())
 }

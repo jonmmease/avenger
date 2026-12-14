@@ -21,7 +21,7 @@ struct Spec {
     doc: &'static str,
 }
 
-const SPECS: [Spec; 6] = [
+const SPECS: [Spec; 9] = [
     Spec {
         name: "layer",
         kind: "Layer",
@@ -49,6 +49,27 @@ const SPECS: [Spec; 6] = [
         omit: &["facet"],
         doc: "A concat of the charts one above another, from top to bottom, in their order. The \
               options are those of the concat.",
+    },
+    Spec {
+        name: "hstack",
+        kind: "HStack",
+        node: "Panel",
+        omit: &[],
+        doc: "A horizontal stack of independent charts, centered vertically by default. The gap is 6 CSS pixels. Give a track a share to let it grow.",
+    },
+    Spec {
+        name: "vstack",
+        kind: "VStack",
+        node: "Panel",
+        omit: &[],
+        doc: "A vertical stack of independent charts, aligned at the left by default. The gap is 6 CSS pixels. Give a track a share to let it grow.",
+    },
+    Spec {
+        name: "flow",
+        kind: "Flow",
+        node: "FlowPanel",
+        omit: &[],
+        doc: "Place charts in order on as many lines as their widths require. Use wrap => 'column' to switch from a single row to a single column.",
     },
     Spec {
         name: "facet_row",
