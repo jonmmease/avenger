@@ -57,5 +57,3 @@ pub const WIDGET_SCENE: &str = "widgets";
 
 /// The scene of the focus rings of the instances of components, above the widgets.
 pub const RING_SCENE: &str = "focus_rings";
-
-pub use widgets::SLOTS;

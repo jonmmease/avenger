@@ -1,91 +1,74 @@
-//! The widgets of a chart in its app: a `Widgets` tool of slots, each of which draws one drawing of
-//! one widget of the last evaluation at its rectangle, and writes the widget's clause to its
-//! selection, sets its variable, or turns the chart's modes on and off, as its value changes.
-//!
-//! A `Widgets` tool holds a fixed set of widgets, and a chart update can change the widgets of the
-//! chart, so the tool holds [`SLOTS`] slots, and the slot at a position draws the drawing at that
-//! position among the drawings of the evaluation's widgets.
+//! The widgets of the last chart evaluation, in drawing and Tab order.
 
-use std::sync::Arc;
-
-use avenger_chart_eval::{
-    Control, ControlState, ControlView, EvaluatedWidget, WidgetValue, Written,
-};
-use avenger_eventstream::{
-    scene::SceneGraphEvent,
-    stream::{Disposition, Rebuild},
-};
-use avenger_layout::{Direction, Rect};
-use avenger_scenegraph::marks::mark::SceneMark;
-use avenger_widgets::{
-    Placed, Widget, WidgetContext, WidgetError, WidgetEvent, WidgetStyle, Widgets,
-};
+use avenger_chart_eval::{Control, EvaluatedWidget, WidgetValue, Written};
+use avenger_eventstream::stream::Rebuild;
+use avenger_layout::Rect;
+use avenger_widgets::{WidgetList, Widgets};
 
 use crate::{
+    focus::KeyboardFocus,
     state::{ChartAppState, ChartChange},
     BRUSH_SCENE, CHART_SCENE, TOOLTIP_SCENE, WIDGET_SCENE,
 };
 
-/// The number of drawings of widgets that an app draws, beyond which it draws none.
-pub const SLOTS: usize = 64;
-
-/// The controls of the widgets of the last evaluation, with the drawings that they draw.
 #[derive(Default)]
 pub(crate) struct WidgetControls {
-    /// The widgets of the last evaluation.
     pub(crate) widgets: Vec<EvaluatedWidget>,
-    /// The control of each widget, by its position.
-    controls: Vec<Arc<Control<ChartAppState>>>,
-    /// Each drawing: its widget and its rectangle.
-    drawings: Vec<(usize, Rect)>,
-    /// A description of the widgets that the controls were built from, which a new evaluation
-    /// whose widgets differ changes.
-    built: String,
-    /// The count of the builds of the controls, which a slot's view holds so that a slot draws
-    /// again with new controls.
-    revision: u64,
+    list: WidgetList<ChartAppState>,
 }
 
 impl WidgetControls {
-    /// The count of the stops of the Tab key of the widgets tool: every drawing of a widget.
-    pub(crate) fn stops(&self) -> usize {
-        self.drawings.len()
-    }
-
-    /// Takes the widgets of a new evaluation, and builds their controls again when they differ
-    /// from the last.
-    pub(crate) fn set(&mut self, widgets: Vec<EvaluatedWidget>) {
-        let described = (widgets.iter())
-            .map(|widget| {
-                format!(
-                    "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
-                    widget.id,
-                    widget.target,
-                    widget.title,
-                    widget.spec,
-                    widget.style,
-                    widget.side,
-                    widget.leaf
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.drawings = (widgets.iter().enumerate())
-            .map(|(index, widget)| {
-                let [x, y, width, height] = widget.rect;
-                (index, Rect::new(x, y, width, height))
-            })
-            .take(SLOTS)
-            .collect();
-        if described != self.built {
-            self.controls = (widgets.iter().enumerate())
-                .map(|(index, widget)| Arc::new(control(index, widget)))
-                .collect();
-            self.built = described;
-            self.revision += 1;
+    /// Keep the controls across layout and value changes. On a new definition, keep
+    /// interaction state only for the same widget writing to the same target.
+    pub(crate) fn set(
+        &mut self,
+        widgets: Vec<EvaluatedWidget>,
+        keyboard: &mut Option<KeyboardFocus>,
+    ) {
+        let unchanged = self.widgets.len() == widgets.len()
+            && self.widgets.iter().zip(&widgets).all(|(a, b)| {
+                a.id == b.id
+                    && a.target == b.target
+                    && a.spec == b.spec
+                    && a.title == b.title
+                    && a.style == b.style
+                    && a.side == b.side
+                    && a.leaf == b.leaf
+            });
+        let old = std::mem::replace(&mut self.widgets, widgets);
+        if unchanged {
+            return;
         }
-        self.widgets = widgets;
+
+        let mut list = WidgetList::default();
+        for (index, widget) in self.widgets.iter().enumerate() {
+            list.push_styled(control(index, widget), widget.style.clone());
+            if let Some(i) = self.list.index(&widget.id) {
+                if !same_binding(&old[i], widget) {
+                    list.reset(&widget.id);
+                }
+            }
+        }
+        if let Some(KeyboardFocus::Widget(focus)) = keyboard {
+            match list.remap(&self.list, focus.widget) {
+                Some(i) => focus.widget = i,
+                None => *keyboard = None,
+            }
+        }
+        self.list = list;
     }
+}
+
+fn same_binding(a: &EvaluatedWidget, b: &EvaluatedWidget) -> bool {
+    use avenger_chart_eval::WidgetSpec::{ModeGroup, ModeToggle};
+
+    // All mode controls share WidgetTarget::Modes. Their specs name the actual modes.
+    a.target == b.target
+        && match (&a.spec, &b.spec) {
+            (ModeToggle { mode: a }, ModeToggle { mode: b }) => a == b,
+            (ModeGroup { modes: a, .. }, ModeGroup { modes: b, .. }) => a == b,
+            (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+        }
 }
 
 /// The control of the widget `index` of the app, which reads its value from the widget's clause,
@@ -100,12 +83,6 @@ fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
 }
 
 impl ChartAppState {
-    /// The id of the widget that the slot `position` of the widgets tool draws.
-    pub(crate) fn slot_widget_id(&self, position: usize) -> Option<String> {
-        let (index, _) = self.controls.drawings.get(position)?;
-        Some(self.controls.widgets.get(*index)?.id.clone())
-    }
-
     /// The widgets of the last evaluation, with the rectangles of their drawings.
     pub fn widgets(&self) -> &[EvaluatedWidget] {
         &self.controls.widgets
@@ -156,132 +133,17 @@ impl ChartAppState {
     }
 }
 
-/// A slot of the tool: the drawing at its position.
-struct Slot {
-    id: String,
-    position: usize,
-}
-
-/// What a slot shows: the control of its drawing and its view, the style of its widget, and the
-/// revision of the controls, or nothing without a drawing.
-struct SlotView {
-    control: Option<Arc<Control<ChartAppState>>>,
-    view: Option<ControlView>,
-    style: WidgetStyle,
-    revision: u64,
-}
-
-impl PartialEq for SlotView {
-    fn eq(&self, other: &Self) -> bool {
-        self.revision == other.revision && self.view == other.view && self.style == other.style
-    }
-}
-
-impl Slot {
-    /// The control of the slot's drawing, with its widget's style.
-    fn control<'a>(
-        &self,
-        state: &'a ChartAppState,
-    ) -> Option<(&'a Arc<Control<ChartAppState>>, &'a WidgetStyle)> {
-        let (widget, _) = state.controls.drawings.get(self.position)?;
-        Some((
-            state.controls.controls.get(*widget)?,
-            &state.controls.widgets[*widget].style,
-        ))
-    }
-}
-
-impl Widget<ChartAppState> for Slot {
-    type State = ControlState;
-    type View = SlotView;
-
-    fn id(&self) -> &str {
-        &self.id
-    }
-
-    /// A slot stands at the rectangle of its drawing, which the evaluation measured.
-    fn max_content(&self, _direction: Direction, _cx: &WidgetContext<'_>) -> f32 {
-        0.0
-    }
-
-    fn view(&self, app: &ChartAppState, own: &ControlState) -> SlotView {
-        match self.control(app) {
-            Some((control, style)) => SlotView {
-                view: Some(control.view(app, own)),
-                control: Some(control.clone()),
-                style: style.clone(),
-                revision: app.controls.revision,
-            },
-            None => SlotView {
-                control: None,
-                view: None,
-                style: WidgetStyle::default(),
-                revision: app.controls.revision,
-            },
-        }
-    }
-
-    fn draw(
-        &self,
-        view: &SlotView,
-        placed: &Placed,
-        cx: &WidgetContext<'_>,
-    ) -> Result<Vec<SceneMark>, WidgetError> {
-        let (Some(control), Some(inner)) = (&view.control, &view.view) else {
-            return Ok(Vec::new());
-        };
-        let cx = WidgetContext {
-            engine: cx.engine,
-            style: &view.style,
-        };
-        control.draw(inner, placed, &cx)
-    }
-
-    fn disposition(
-        &self,
-        event: &SceneGraphEvent,
-        placed: &Placed,
-        app: &ChartAppState,
-        own: &ControlState,
-    ) -> Disposition {
-        match self.control(app) {
-            Some((control, _)) => control.disposition(event, placed, app, own),
-            None => Disposition::Ignore,
-        }
-    }
-
-    fn event(
-        &self,
-        event: WidgetEvent<'_>,
-        placed: &Placed,
-        cx: &WidgetContext<'_>,
-        app: &mut ChartAppState,
-        own: &mut ControlState,
-    ) -> Rebuild {
-        let Some((control, style)) = self.control(app) else {
-            return Rebuild::none();
-        };
-        let (control, style) = (control.clone(), style.clone());
-        let cx = WidgetContext {
-            engine: cx.engine,
-            style: &style,
-        };
-        control.event(event, placed, &cx, app, own)
-    }
-}
-
-/// The tool that draws the widgets of the chart and writes their clauses.
+/// The tool reads the latest controls and their evaluated rectangles.
 pub(crate) fn widgets() -> Widgets<ChartAppState> {
-    let mut tool = Widgets::new(WIDGET_SCENE, 3, |state: &ChartAppState, id: &str| {
-        let position: usize = id.strip_prefix("widget slot ")?.parse().ok()?;
-        state.controls.drawings.get(position).map(|(_, rect)| *rect)
-    })
-    .with_focus_host(crate::focus::Host);
-    for position in 0..SLOTS {
-        tool = tool.with(Slot {
-            id: format!("widget slot {position}"),
-            position,
-        });
-    }
-    tool
+    Widgets::dynamic(
+        WIDGET_SCENE,
+        3,
+        |state: &ChartAppState| &state.controls.list,
+        |state, id| {
+            let index = state.controls.list.index(id)?;
+            let [x, y, width, height] = state.widgets()[index].rect;
+            Some(Rect::new(x, y, width, height))
+        },
+    )
+    .with_focus_host(crate::focus::Host)
 }

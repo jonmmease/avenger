@@ -118,7 +118,8 @@ impl AppBuild<ChartAppState> for ChartBuild {
             }
         }
         state.warnings = evaluated.warnings;
-        state.controls.set(evaluated.widgets);
+        state.controls.set(evaluated.widgets, &mut state.keyboard);
+        state.capture.sync_focus(&state.keyboard);
         selections::refocus(state);
         scenes.set(
             CHART_SCENE,

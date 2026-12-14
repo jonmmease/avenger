@@ -43,4 +43,4 @@ pub use text_input::{TextInput, TextInputState, TextInputView};
 #[cfg(feature = "app")]
 pub use tool::WidgetsState;
 pub use widget::{Look, Placed, Widget, WidgetContext, WidgetError, WidgetEvent};
-pub use widgets::{WidgetMeasure, Widgets};
+pub use widgets::{WidgetList, WidgetMeasure, Widgets};
