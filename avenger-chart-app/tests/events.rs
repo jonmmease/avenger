@@ -821,7 +821,7 @@ async fn drag_guide(in_stack: bool) {
     } else {
         (Chart::builder(slider).build().unwrap(), "knob")
     };
-    let guide = guide.as_guide(avenger_chart::proto::Side::Bottom);
+    let guide = guide.as_guide(avenger_chart::proto::Side::Bottom).unwrap();
     let chart = Chart::builder(Plot::overlay([
         NodeBuilder::from(Plot::cartesian([points(cars())])),
         NodeBuilder::from(guide),
@@ -1099,7 +1099,8 @@ async fn stack_hits_include_padding_and_gaps_but_skip_space_between_items() {
     check_stack_hits(chart.clone(), false).await;
     let view = chart
         .with_scope("picker", avenger_chart::proto::ScopeKind::Component)
-        .as_guide(avenger_chart::proto::Side::Bottom);
+        .as_guide(avenger_chart::proto::Side::Bottom)
+        .unwrap();
     let host = Plot::cartesian(CartesianPlot::new([points(cars())]).no_guides());
     check_stack_hits(Chart::builder(host.overlay([view])).build().unwrap(), true).await;
 }

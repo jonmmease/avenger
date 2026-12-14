@@ -721,6 +721,14 @@ fn map_plots_that_share_a_projection_agree() {
         projection: proto::Sharing::Shared as i32,
         ..Default::default()
     });
+    let mut with_guide = row.clone();
+    let children = &mut concat_mut(&mut with_guide).children;
+    let mut guide = plot_mut(&mut children[1]).clone();
+    guide.guide = Some(proto::Guide::default());
+    children[1] = map(proto::ProjectionType::Mercator);
+    plot_mut(&mut children[0]).guides.push(guide);
+    let chart = read(parts(with_guide, vec![])).unwrap();
+    assert_eq!(chart.resolve().projections.len(), 2);
     invalid(
         parts(row, vec![]),
         "root.concat.children[1].plot",

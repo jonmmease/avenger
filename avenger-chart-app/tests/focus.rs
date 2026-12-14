@@ -780,6 +780,7 @@ async fn a_hosted_label_and_slider_each_get_one_focus_stop() {
         view.with_scope(id, ScopeKind::Component)
             .focusable()
             .as_guide(Side::Bottom)
+            .unwrap()
     };
     let label = own(
         Chart::builder(Panel::new(Direction::Row).children([TextBox::new("check")]))

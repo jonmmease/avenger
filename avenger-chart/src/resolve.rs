@@ -1214,12 +1214,17 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
             g.channel == channel && g.members.iter().any(|m| tree.layers[m.layer].plot == host)
         });
         let group = candidates.next().expect("host encoding has a scale");
+        let reader = &tree.layers[layer];
+        let mut component = reader.layer.scope_path();
+        if component.is_empty() {
+            component.clone_from(&reader.path);
+        }
         if candidates.next().is_some() {
             return Err(ChartError::invalid(
                 tree.layers[layer].path.clone(),
                 format!(
                     "component `{}` cannot inherit `{}` from a host with multiple independent scales. Share the host scale or remove the channel from `inherit_scales`",
-                    tree.layers[layer].layer.scope_path(),channel.field_name()
+                    component,channel.field_name()
                 ),
             ));
         }
@@ -1263,6 +1268,9 @@ pub(crate) fn projections<'a>(tree: &Tree<'a>) -> Result<Vec<ProjectionGroup<'a>
     let keys: Vec<Vec<(&str, &str)>> = (geo_plots.iter())
         .map(|plot| {
             let plot = &tree.plots[*plot];
+            if plot.host.is_some() {
+                return vec![("", plot.path.as_str())];
+            }
             let mut scope = plot.path.as_str();
             for ancestor in plot.ancestors.iter().rev() {
                 if projection_sharing(ancestor.node) != Sharing::Shared {

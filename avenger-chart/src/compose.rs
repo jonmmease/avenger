@@ -315,8 +315,10 @@ impl Finish for proto::Plot {
                     plots.push((path, plot));
                 }
                 Some(Node::Widget(leaf)) => {
-                    order.push(Kind::Widget);
-                    message.widgets.extend(leaf.widget);
+                    if let Some(widget) = leaf.widget {
+                        order.push(Kind::Widget);
+                        message.widgets.push(widget);
+                    }
                 }
                 _ => parts.errors.push((
                     path,
@@ -345,9 +347,7 @@ impl Finish for proto::Plot {
                 parts.errors.push((path, reason));
             }
         }
-        if order.windows(2).any(|w| w[0] != w[1]) {
-            message.control_order = order.into_iter().map(|kind| kind as i32).collect();
-        }
+        message.control_order = order.into_iter().map(|kind| kind as i32).collect();
         (message, parts)
     }
 }

@@ -42,7 +42,9 @@ impl Checker<'_> {
         if scope.hosted
             && !matches!(
                 node.node,
-                Some(Node::Panel(_) | Node::Flow(_) | Node::Text(_) | Node::Plot(_))
+                Some(
+                    Node::Panel(_) | Node::Flow(_) | Node::Text(_) | Node::Plot(_) | Node::Empty(_)
+                )
             )
         {
             return Err(fail(
@@ -1370,7 +1372,7 @@ fn facet_labels(labels: Option<&proto::Labels>, path: &str) -> Result<()> {
     label_settings(labels, path, "a facet", &["angle", "margin"])
 }
 
-fn check_guide(guide: &proto::Guide, path: &str) -> Result<()> {
+pub(crate) fn check_guide(guide: &proto::Guide, path: &str) -> Result<()> {
     for (i, &channel) in guide.inherit_scales.iter().enumerate() {
         if !crate::resolve::inheritable_channels().any(|c| c as i32 == channel)
             || guide.inherit_scales[..i].contains(&channel)
