@@ -246,7 +246,23 @@ fn place(
         }
         // A plot that fixes its size fixes its tracks, except in a cell of a wrap, whose sizes
         // come from the wrap.
-        Some(Node::Plot(plot)) if !cell => {
+        Some(Node::Plot(plot)) => {
+            for (i, view) in plot.guide_views.iter().enumerate() {
+                *count += 1;
+                place(
+                    view,
+                    &format!("{path}.plot.guide_views[{i}]"),
+                    *count,
+                    [0, 0],
+                    extent(view),
+                    false,
+                    count,
+                    tables,
+                )?;
+            }
+            if cell {
+                return Ok(());
+            }
             for (along, size) in [(0, plot.width), (1, plot.height)] {
                 let Some(length) = size else { continue };
                 let path = format!("{path}.plot");

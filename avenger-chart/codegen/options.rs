@@ -47,6 +47,8 @@ pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 7] = [
             "widgets",
             "guide",
             "guides",
+            "guide_views",
+            "control_order",
         ],
     ),
     (

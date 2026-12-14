@@ -609,7 +609,7 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
         .iter()
         .map(|widget| widget.id.as_str())
         .collect();
-    assert_eq!(keys, ["plot", "leaf", "last"]);
+    assert_eq!(keys, ["leaf", "plot", "last"]);
     assert_eq!(layers(plot).len(), 1);
     assert_eq!(plot.id, "");
     assert_eq!(chart.selections().len(), 1);
@@ -682,6 +682,17 @@ fn an_overlay_moves_guide_plots_into_the_guides_of_its_plot() {
     else {
         panic!("the root is a plot");
     };
+    plot.control_order = vec![proto::ControlKind::View as i32];
+    fails(
+        Chart::from_parts(message.clone(), tables.clone(), values.clone()),
+        "root.plot",
+        "control_order",
+    );
+    let Some(node::Node::Plot(plot)) = message.root.as_mut().and_then(|root| root.node.as_mut())
+    else {
+        unreachable!()
+    };
+    plot.control_order.clear();
     plot.guides[0].guide = None;
     fails(
         Chart::from_parts(message, tables.clone(), values.clone()),

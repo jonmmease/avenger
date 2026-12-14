@@ -69,9 +69,11 @@ const CONTENT: &[(&str, &[&str])] = &[
             "widgets",
             "guide",
             "guides",
+            "guide_views",
+            "control_order",
         ],
     ),
-    ("Guide", &["orient"]),
+    ("Guide", &["orient", "inherit_scales"]),
     ("Title", &["text", "syntax"]),
     ("Subtitle", &["text"]),
     (
@@ -169,7 +171,10 @@ const CONTENT: &[(&str, &[&str])] = &[
             "view_scope",
         ],
     ),
-    ("ViewScope", &["scopes", "focusable", "own_focus_ring"]),
+    (
+        "ViewScope",
+        &["scopes", "focusable", "own_focus_ring", "guide"],
+    ),
     ("Facet", &["column", "display", "classes", "id"]),
     ("Empty", &["partition"]),
     (

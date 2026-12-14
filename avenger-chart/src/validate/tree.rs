@@ -21,6 +21,7 @@ use crate::{
 pub(super) struct Scope {
     pub(super) partition: Vec<String>,
     cell: bool,
+    hosted: bool,
 }
 
 impl Scope {
@@ -38,8 +39,31 @@ impl Scope {
 
 impl Checker<'_> {
     pub(super) fn node(&self, node: &proto::Node, path: &str, scope: &Scope) -> Result<()> {
+        if scope.hosted
+            && !matches!(
+                node.node,
+                Some(Node::Panel(_) | Node::Flow(_) | Node::Text(_) | Node::Plot(_))
+            )
+        {
+            return Err(fail(
+                path,
+                "a hosted component view contains only plots, text boxes, stacks and flows",
+            ));
+        }
         let view = node.node.as_ref().and_then(Node::view);
         if let Some(view) = view {
+            if let Some(guide) = &view.guide {
+                check_guide(guide, path)?;
+                if !matches!(
+                    node.node,
+                    Some(Node::Panel(_) | Node::Flow(_) | Node::Text(_))
+                ) {
+                    return Err(fail(
+                        path,
+                        "a hosted component view must be a plot, text box, stack or flow",
+                    ));
+                }
+            }
             scopes(&view.scopes, path)?;
             if view.scopes.is_empty() || (view.own_focus_ring && !view.focusable) {
                 return Err(fail(path,"a component view needs a scope, and only a focusable view can draw its own ring"));
@@ -240,6 +264,47 @@ impl Checker<'_> {
     }
 
     fn plot(&self, plot: &proto::Plot, path: &str, scope: &Scope) -> Result<()> {
+        if let Some(guide) = &plot.guide {
+            check_guide(guide, path)?;
+        }
+        if scope.hosted {
+            if !plot.guides.is_empty() || !plot.guide_views.is_empty() {
+                return Err(fail(path, "a guide has no guides of its own"));
+            }
+            if !plot.widgets.is_empty() {
+                return Err(fail(path, "a guide has no widgets of its own"));
+            }
+            if plot.title.is_some() {
+                return Err(fail(path, "a guide has no title of its own"));
+            }
+            if plot.attribution.is_some() {
+                return Err(fail(path, "a guide has no attribution of its own"));
+            }
+        }
+        if !plot.control_order.is_empty() {
+            let mut counts = [0usize; 3];
+            for kind in plot.controls() {
+                use proto::ControlKind::*;
+                counts[match kind {
+                    Widget => 0,
+                    Plot => 1,
+                    View => 2,
+                    Unspecified => return Err(fail(path, "unknown control kind")),
+                }] += 1;
+            }
+            if counts
+                != [
+                    plot.widgets.len(),
+                    plot.guides.len(),
+                    plot.guide_views.len(),
+                ]
+            {
+                return Err(fail(
+                    path,
+                    "control_order must include each widget and component exactly once",
+                ));
+            }
+        }
         self.values.partition(&plot.partition, path)?;
         classes(&plot.classes, path)?;
         role(&plot.role, path)?;
@@ -501,24 +566,27 @@ impl Checker<'_> {
                  which the clauses of its navigation name",
             ));
         }
+        let mut hosted = scope.clone();
+        hosted.hosted = true;
+        for (index, view) in plot.guide_views.iter().enumerate() {
+            let path = format!("{path}.guide_views[{index}]");
+            if view
+                .node
+                .as_ref()
+                .and_then(Node::view)
+                .and_then(|v| v.guide.as_ref())
+                .is_none()
+            {
+                return Err(fail(path, "a hosted component view needs a guide"));
+            }
+            self.node(view, &path, &hosted)?;
+        }
         for (index, guide) in plot.guides.iter().enumerate() {
             let path = format!("{path}.guides[{index}]");
             if guide.guide.is_none() {
                 return Err(fail(&path, "a guide of a plot has its `guide` set"));
             }
-            if !guide.guides.is_empty() {
-                return Err(fail(&path, "a guide has no guides of its own"));
-            }
-            if !guide.widgets.is_empty() {
-                return Err(fail(&path, "a guide has no widgets of its own"));
-            }
-            if guide.title.is_some() {
-                return Err(fail(&path, "a guide has no title of its own"));
-            }
-            if guide.attribution.is_some() {
-                return Err(fail(&path, "a guide has no attribution of its own"));
-            }
-            self.plot(guide, &path, &scope)?;
+            self.plot(guide, &path, &hosted)?;
         }
         Ok(())
     }
@@ -1300,4 +1368,18 @@ fn navigates_selection(plot: &proto::Plot, kind: CoordKind, layers: &[LayerRef])
 fn facet_labels(labels: Option<&proto::Labels>, path: &str) -> Result<()> {
     shown_labels(labels, path, "a facet")?;
     label_settings(labels, path, "a facet", &["angle", "margin"])
+}
+
+fn check_guide(guide: &proto::Guide, path: &str) -> Result<()> {
+    for (i, &channel) in guide.inherit_scales.iter().enumerate() {
+        if !crate::resolve::inheritable_channels().any(|c| c as i32 == channel)
+            || guide.inherit_scales[..i].contains(&channel)
+        {
+            return Err(fail(
+                path,
+                "inherit_scales needs distinct non-position channels with scales",
+            ));
+        }
+    }
+    Ok(())
 }

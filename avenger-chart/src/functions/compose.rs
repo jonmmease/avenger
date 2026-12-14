@@ -232,6 +232,8 @@ impl Composition {
                 let mut plots = 0;
                 for (index, chart) in charts.iter().enumerate() {
                     match root(chart) {
+                        Some(node) if node.view().is_some_and(|v| v.guide.is_some()) => continue,
+                        Some(Node::Plot(plot)) if plot.guide.is_some() => continue,
                         Some(Node::Plot(plot)) => {
                             plots += 1;
                             widgets.extend(&plot.widgets);
