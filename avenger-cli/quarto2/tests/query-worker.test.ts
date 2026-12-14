@@ -387,6 +387,26 @@ test("a host chart draws immediately while graph opening is stalled", async t =>
   assert.equal(p.posts.length, 1);
 });
 
+test("a frame waiting for a tick cannot supersede a host chart early", async t => {
+  const p = await page(t);
+  const el = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  change(el, 1);
+  change(el, 2);
+  el.setChart(Uint8Array.of(9));
+  el.view.callbacks.onEvents(Uint8Array.of(3));
+  p.options.output = 2;
+  await p.finish();
+  p.options.output = 3;
+  await p.finish();
+  assert.deepEqual(el.view.charts, [1, 9]);
+  p.frame();
+  p.options.output = 4;
+  await p.finish();
+  assert.deepEqual(el.view.charts, [1, 9, 4]);
+});
+
 test("a host override supersedes queued input until a later change, even off screen", async t => {
   const p = await page(t, { framed: false });
   const el = p.mount();

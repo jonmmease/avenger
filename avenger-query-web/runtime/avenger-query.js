@@ -115,13 +115,13 @@ export async function createClient(options = {}) {
     for (const group of groups) fail(group, phase);
   }
 
-  function send(group, request, transfers = []) {
+  function send(group, request, transfers = [], order = 0) {
     request.version = version;
     if (group) {
       request.id = group.id;
       request.sequence = ++group.sequence;
     }
-    active = { group, request, order: group?.order };
+    active = { group, request, order };
     try {
       worker.postMessage(request, transfers);
     } catch {
@@ -162,7 +162,7 @@ export async function createClient(options = {}) {
   function connect(source, update, error) {
     const group = {
       id: nextId++, sequence: 0, revision: 0, charts: [], inputs: [], frames: [],
-      order: 0, updated: [], enabled: true, queuedBytes: 0, fetch: new AbortController(),
+      updated: [], enabled: true, queuedBytes: 0, fetch: new AbortController(),
       update, error,
       change(bytes) { queue(group, bytes, {}); },
       focus(view, bytes) { queue(group, bytes, { view }); },
@@ -234,10 +234,10 @@ export async function createClient(options = {}) {
       if (task !== group.task) return;
       group.task = undefined;
       if (!group.framed && performance.now() < deadline(group)) return schedule(group);
-      group.order = ++inputOrder;
+      group.tickOrder = ++inputOrder;
       group.tick = true;
       enqueue(group);
-    }, delay);
+    }, Math.min(delay, 0x7fffffff));
     group.task = task;
   }
 
@@ -269,7 +269,7 @@ export async function createClient(options = {}) {
       const inputs = group.inputs.splice(0);
       const frames = !group.framed || due ? group.frames.splice(0) : [];
       if (due) {
-        if (!group.tick) group.order = ++inputOrder;
+        if (!group.tick) group.tickOrder = ++inputOrder;
         group.tick = false;
         group.ticked = now;
         // An earlier tick may be pending between this frame's callback and
@@ -280,7 +280,10 @@ export async function createClient(options = {}) {
       for (const { bytes } of inputs) if (bytes) transfers.push(bytes.buffer);
       for (const frame of frames) transfers.push(frame.buffer);
       for (const buffer of transfers) group.queuedBytes -= buffer.byteLength;
-      return send(group, { kind: "step", inputs, frames, at: due ? now : undefined }, transfers);
+      // A frame held until the next tick cannot supersede a host override yet.
+      const order = Math.max(inputs.length ? group.inputOrder : 0,
+        frames.length ? group.frameOrder : 0, due ? group.tickOrder : 0);
+      return send(group, { kind: "step", inputs, frames, at: due ? now : undefined }, transfers, order);
     }
   }
 
@@ -337,8 +340,11 @@ export async function createClient(options = {}) {
     schedule(group);
     enqueue(group);
     // Deliver in this task. The view schedules its own draw.
-    if (!opening && slots.size) group.update(slots, order);
-    for (const phase of reply.warnings) group.error(phase, true);
+    if (!group.failed && !opening && slots.size) group.update(slots, order);
+    for (const phase of reply.warnings) {
+      if (group.failed) break;
+      group.error(phase, true);
+    }
   }
 
   // Retain ordering, including clears and multi-name changes. Limit the backlog
@@ -351,9 +357,13 @@ export async function createClient(options = {}) {
     }
     const copy = input?.view !== undefined && bytes === undefined ? undefined : copyBytes(bytes);
     group.queuedBytes += copy?.byteLength ?? 0;
-    group.order = ++inputOrder;
-    if (input) group.inputs.push({ ...input, bytes: copy });
-    else group.frames.push(copy);
+    if (input) {
+      group.inputOrder = ++inputOrder;
+      group.inputs.push({ ...input, bytes: copy });
+    } else {
+      group.frameOrder = ++inputOrder;
+      group.frames.push(copy);
+    }
     enqueue(group);
   }
 
