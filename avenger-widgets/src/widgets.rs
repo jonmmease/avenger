@@ -1,6 +1,6 @@
 //! A widget collection and its layout measurement adapter.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -19,6 +19,84 @@ use crate::widget::{Look, Placed, Widget, WidgetContext, WidgetError, WidgetEven
 
 type Place<State> = Arc<dyn Fn(&State, &str) -> Option<Rect> + Send + Sync>;
 
+/// Shared with the router so it can recognize the same list in constant time and
+/// match widgets on replacement without retaining old controls or their callbacks.
+pub(crate) type WidgetIndex = Arc<HashMap<String, Definition>>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Definition {
+    pub(crate) position: usize,
+    pub(crate) kind: TypeId,
+    pub(crate) fresh: bool,
+}
+
+/// An ordered collection of controls for [`Widgets::dynamic`]. Build a new list when
+/// definitions change. Rectangles are read separately, so moving a control keeps its state.
+pub struct WidgetList<State> {
+    pub(crate) widgets: Vec<Arc<dyn ErasedWidget<State>>>,
+    pub(crate) index: WidgetIndex,
+    pub(crate) styles: Vec<Option<Arc<WidgetStyle>>>,
+}
+
+impl<State> Clone for WidgetList<State> {
+    fn clone(&self) -> Self {
+        Self {
+            widgets: self.widgets.clone(),
+            index: self.index.clone(),
+            styles: self.styles.clone(),
+        }
+    }
+}
+
+impl<State> Default for WidgetList<State> {
+    fn default() -> Self {
+        Self {
+            widgets: Vec::new(),
+            index: Arc::default(),
+            styles: Vec::new(),
+        }
+    }
+}
+
+impl<State> WidgetList<State> {
+    /// The position of a widget in drawing and Tab order.
+    pub fn index(&self, id: &str) -> Option<usize> {
+        self.index.get(id).map(|item| item.position)
+    }
+
+    /// Add a widget with its own style. Panics if its id is already present.
+    pub fn push(&mut self, widget: impl Widget<State>, style: WidgetStyle) {
+        self.insert(widget, Some(Arc::new(style)));
+    }
+
+    /// Discard interaction state when a new widget reuses an id for a different purpose.
+    /// Call this after pushing the replacement into the new list. Panics for an unknown id.
+    pub fn reset(&mut self, id: &str) {
+        Arc::make_mut(&mut self.index)
+            .get_mut(id)
+            .expect("unknown widget")
+            .fresh = true;
+    }
+
+    fn insert<W: Widget<State>>(&mut self, widget: W, style: Option<Arc<WidgetStyle>>) {
+        let id = widget.id().to_string();
+        assert!(
+            !self.index.contains_key(&id),
+            "two widgets are named {id:?}"
+        );
+        Arc::make_mut(&mut self.index).insert(
+            id,
+            Definition {
+                position: self.widgets.len(),
+                kind: TypeId::of::<W>(),
+                fresh: false,
+            },
+        );
+        self.widgets.push(Arc::new(widget));
+        self.styles.push(style);
+    }
+}
+
 /// A tool that draws a set of widgets in its own scene and routes pointer and key events to
 /// them.
 ///
@@ -35,16 +113,32 @@ pub struct Widgets<State> {
     pub(crate) z: i32,
     pub(crate) style: Arc<WidgetStyle>,
     pub(crate) place: Place<State>,
-    pub(crate) widgets: Vec<Arc<dyn ErasedWidget<State>>>,
-    index: HashMap<String, usize>,
+    fixed: WidgetList<State>,
+    dynamic: Option<fn(&State) -> &WidgetList<State>>,
     /// The app that keeps the focus, or `None` for a tool that keeps it in its own state.
     pub(crate) host: Option<Arc<dyn FocusHost<State>>>,
 }
 
 impl<State> Widgets<State> {
+    pub(crate) fn list<'a>(&'a self, app: &'a State) -> &'a WidgetList<State> {
+        self.dynamic.map_or(&self.fixed, |get| get(app))
+    }
+
+    pub(crate) fn widget<'a>(
+        &'a self,
+        app: &'a State,
+        index: usize,
+    ) -> &'a Arc<dyn ErasedWidget<State>> {
+        &self.list(app).widgets[index]
+    }
+
+    pub(crate) fn style_at<'a>(&'a self, app: &'a State, index: usize) -> &'a Arc<WidgetStyle> {
+        self.list(app).styles[index].as_ref().unwrap_or(&self.style)
+    }
+
     /// Whether app state places the widget at `index`.
     pub(crate) fn shown(&self, index: usize, app: &State) -> bool {
-        (self.place)(app, self.widgets[index].id()).is_some()
+        (self.place)(app, self.widget(app, index).id()).is_some()
     }
 }
 
@@ -55,8 +149,8 @@ impl<State> Clone for Widgets<State> {
             z: self.z,
             style: self.style.clone(),
             place: self.place.clone(),
-            widgets: self.widgets.clone(),
-            index: self.index.clone(),
+            fixed: self.fixed.clone(),
+            dynamic: self.dynamic,
             host: self.host.clone(),
         }
     }
@@ -76,9 +170,25 @@ impl<State: Send + Sync + 'static> Widgets<State> {
             z,
             style: Arc::new(WidgetStyle::default()),
             place: Arc::new(place),
-            widgets: Vec::new(),
-            index: HashMap::new(),
+            fixed: WidgetList::default(),
+            dynamic: None,
             host: None,
+        }
+    }
+
+    /// Read the current widget list from app state. Replace it between updates. Widgets
+    /// with the same id and concrete type keep focus, presses and private state unless
+    /// [`WidgetList::reset`] marks a replacement. A [`FocusHost`] owns its focus index
+    /// and must update it along with the list.
+    pub fn dynamic(
+        scene: &str,
+        z: i32,
+        list: fn(&State) -> &WidgetList<State>,
+        place: impl Fn(&State, &str) -> Option<Rect> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            dynamic: Some(list),
+            ..Self::new(scene, z, place)
         }
     }
 
@@ -93,15 +203,10 @@ impl<State: Send + Sync + 'static> Widgets<State> {
     ///
     /// # Panics
     ///
-    /// Panics if another widget has the same id.
+    /// Panics on a dynamic tool or if another widget has the same id.
     pub fn with(mut self, widget: impl Widget<State>) -> Self {
-        let id = widget.id().to_string();
-        assert!(
-            !self.index.contains_key(&id),
-            "two widgets are named {id:?}"
-        );
-        self.index.insert(id, self.widgets.len());
-        self.widgets.push(Arc::new(widget));
+        assert!(self.dynamic.is_none(), "add dynamic widgets to their list");
+        self.fixed.insert(widget, None);
         self
     }
 
@@ -145,7 +250,7 @@ impl<State: Send + Sync + 'static> Widgets<State> {
             .share(false)
     }
 
-    /// Create a layout measurement adapter that looks up widgets by id.
+    /// Create a layout measurement adapter that looks up fixed widgets by id.
     pub fn measure<'a>(&'a self, engine: &'a LabelEngine) -> WidgetMeasure<'a, State> {
         WidgetMeasure {
             widgets: self,
@@ -157,8 +262,8 @@ impl<State: Send + Sync + 'static> Widgets<State> {
     }
 
     pub(crate) fn find(&self, id: &str) -> Option<&dyn ErasedWidget<State>> {
-        let index = *self.index.get(id)?;
-        Some(&*self.widgets[index])
+        let index = self.fixed.index(id)?;
+        Some(&*self.fixed.widgets[index])
     }
 }
 

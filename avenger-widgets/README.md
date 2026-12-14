@@ -63,6 +63,28 @@ insertion order, so later widgets receive pointer events where their rectangles 
 visits widgets in insertion order. The `iris` example places a column of controls beside its
 chart.
 
+## Change the list of controls
+
+When the app determines which controls to draw at build time, keep a `WidgetList<State>` in
+app state and install the tool once.
+
+```rust
+let widgets = Widgets::dynamic(
+    "controls", 20,
+    |s: &State| &s.controls,
+    |s, id| s.rects.get(id).copied(),
+);
+```
+
+Build a new list with `WidgetList::default()` and `list.push(widget, style)` when definitions
+change. Update the rectangles alone for layout changes. The app supplies the measurements
+for these controls. Each id must be unique.
+
+The tool moves private state, focus and an active press with the same id and widget type.
+Call `list.reset(id)` on the new list when an id now controls a different value. Dropping a
+widget discards its state. Apps that use a `FocusHost` must update their own focus index
+when they replace the list.
+
 ## How the tool handles input
 
 The tool routes each event to at most one widget:

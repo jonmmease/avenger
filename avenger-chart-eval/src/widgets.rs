@@ -91,7 +91,7 @@ pub enum SliderComparison {
 /// the numbers of `domain`, of `step`, and of the widget's values are the whole numbers that hold
 /// the dates or the timestamps: the days of a `Date32`, the milliseconds of a `Date64`, and the
 /// units of a `Timestamp`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum WidgetSpec {
     /// One thumb over `domain`, which writes a range by its comparison.
     Slider {

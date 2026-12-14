@@ -15,7 +15,7 @@ use avenger_chart::prelude::*;
 use avenger_chart_app::{
     ChartAppState, ChartChange, ChartUpdate, WidgetSpec, WidgetValue, CHART_SCENE, WIDGET_SCENE,
 };
-use avenger_eventstream::window::ElementState;
+use avenger_eventstream::window::{ElementState, Key, NamedKey, WindowEvent, WindowKeyboardInput};
 use avenger_scenegraph::{marks::mark::SceneMark, scene_graph::SceneGraph};
 
 use support::*;
@@ -849,4 +849,97 @@ async fn a_leaf_beside_a_plot_writes_the_clause_that_restyles_the_plot() {
     assert_eq!(clauses.len(), 1);
     assert_eq!(clauses[0].owner, app.state().widgets()[0].id);
     assert_eq!(last(&changes).selections[0].0, "filter");
+}
+
+fn key(key: NamedKey, state: ElementState) -> WindowEvent {
+    WindowEvent::KeyboardInput(WindowKeyboardInput {
+        key: Key::Named(key),
+        state,
+        text: None,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tab_reaches_a_widget_after_the_first_64() {
+    let names = (0..65).map(|i| format!("option{i}")).collect::<Vec<_>>();
+    let widgets = names
+        .iter()
+        .map(|name| {
+            Widget::checkbox(CheckboxWidget::new(WidgetTarget::variable(name.as_str())))
+                .id(name.as_str())
+        })
+        .collect();
+    let variables = names
+        .iter()
+        .map(|name| Variable::new(name.as_str(), false))
+        .collect();
+    let (mut app, _, _) = app(leaves(widgets, variables)).await;
+    assert_eq!(scene(&app, false).marks.len(), 65);
+    send(
+        &mut app,
+        (0..65).map(|_| key(NamedKey::Tab, ElementState::Pressed)),
+    )
+    .await;
+    assert!(!app.state().kept_keys().tab);
+    send(
+        &mut app,
+        [
+            key(NamedKey::Space, ElementState::Pressed),
+            key(NamedKey::Space, ElementState::Released),
+        ],
+    )
+    .await;
+    assert_eq!(shown(&app, "option64"), WidgetValue::Checked(true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn focus_and_a_held_key_follow_the_binding_across_a_reorder() {
+    let chart = |first: bool, target: &str| {
+        let toggle =
+            Widget::checkbox(CheckboxWidget::new(WidgetTarget::variable(target))).id("toggle");
+        let other =
+            Widget::checkbox(CheckboxWidget::new(WidgetTarget::variable("other"))).id("other");
+        let controls = if first {
+            vec![toggle, other]
+        } else {
+            vec![other, toggle]
+        };
+        leaves(
+            controls,
+            vec![
+                Variable::new("a", false),
+                Variable::new("b", false),
+                Variable::new("other", false),
+            ],
+        )
+    };
+    let (mut app, updates, _) = app(chart(true, "a")).await;
+    send(
+        &mut app,
+        [
+            key(NamedKey::Tab, ElementState::Pressed),
+            key(NamedKey::Space, ElementState::Pressed),
+        ],
+    )
+    .await;
+    updates.send(ChartUpdate::new(chart(false, "a")));
+    refresh_until(&mut app, |app| {
+        app.state().widgets()[1].variable() == Some("a")
+    })
+    .await;
+    assert!(!app.state().kept_keys().tab);
+    send(&mut app, [key(NamedKey::Space, ElementState::Released)]).await;
+    assert_eq!(shown(&app, "a"), WidgetValue::Checked(true));
+    assert_eq!(shown(&app, "other"), WidgetValue::Checked(false));
+
+    // Reuse the same id for another variable while Space is down.
+    send(&mut app, [key(NamedKey::Space, ElementState::Pressed)]).await;
+    updates.send(ChartUpdate::new(chart(false, "b")));
+    refresh_until(&mut app, |app| {
+        app.state().widgets()[1].variable() == Some("b")
+    })
+    .await;
+    assert!(!app.state().kept_keys().focused);
+    send(&mut app, [key(NamedKey::Space, ElementState::Released)]).await;
+    assert_eq!(shown(&app, "b"), WidgetValue::Checked(false));
 }

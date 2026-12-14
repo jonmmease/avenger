@@ -21,13 +21,16 @@ use avenger_scenegraph::marks::mark::SceneMark;
 use avenger_scenegraph::marks::rect::SceneRectMark;
 use avenger_scenegraph::scene_graph::SceneGraph;
 use avenger_typst_label::{bundled_label_engine, LabelError};
-use avenger_widgets::{Look, Placed, Widget, WidgetContext, WidgetError, WidgetEvent, Widgets};
+use avenger_widgets::{
+    Look, Placed, Widget, WidgetContext, WidgetError, WidgetEvent, WidgetList, Widgets,
+};
 
 const CHART: &str = "chart";
 const CONTROLS: &str = "controls";
 
 #[derive(Default)]
 struct State {
+    controls: WidgetList<State>,
     /// Each probe's rectangle, by id. A probe without one is absent.
     rects: HashMap<String, Rect>,
     /// What each probe shows, by id. A negative value fails to draw.
@@ -621,4 +624,79 @@ fn groups(f: &Fixture, index: usize) -> Vec<(String, usize)> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn a_dynamic_list_keeps_a_press_and_private_state_by_id() {
+    pollster::block_on(async {
+        let list = |ids: &[&str]| {
+            let mut list = WidgetList::default();
+            let mut logs = Vec::new();
+            for id in ids {
+                let (probe, log) = Probe::new(id);
+                list.push(probe, Default::default());
+                logs.push(log);
+            }
+            (list, logs)
+        };
+        let widgets = Widgets::dynamic(
+            CONTROLS,
+            10,
+            |s: &State| &s.controls,
+            |s, id| s.rects.get(id).copied(),
+        );
+        let mut state = placed();
+        state.controls = list(&["a", "b"]).0;
+        let mut app = AvengerApp::builder(state, Chart, bundled_label_engine())
+            .size([200.0, 200.0])
+            .tool(widgets)
+            .build()
+            .await
+            .unwrap();
+        for event in press_at(A) {
+            app.update(&event, Instant::now()).await;
+        }
+        app.update(&WindowEvent::Paste("draft".into()), Instant::now())
+            .await;
+        assert_eq!(app.copy_text(), "draft");
+        let (controls, logs) = list(&["c", "b", "a"]);
+        app.state_mut().controls = controls;
+        app.waker().request(avenger_app::waker::Refresh::Rebuild);
+        app.refresh().await;
+        assert_eq!(app.copy_text(), "draft");
+        assert!(logs[2].lock().unwrap().look.pressed);
+        app.update(&release(), Instant::now()).await;
+        assert!(logs[2]
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .any(|event| event == "release"));
+
+        // The same id with a different concrete type cannot inherit the probe's String.
+        let mut buttons = WidgetList::default();
+        buttons.push(
+            avenger_widgets::Button::new("a").on_press(|s: &mut State| {
+                s.controls = WidgetList::default();
+                Rebuild::none()
+            }),
+            Default::default(),
+        );
+        app.state_mut().controls = buttons;
+        app.waker().request(avenger_app::waker::Refresh::Rebuild);
+        app.refresh().await;
+        assert_eq!(app.copy_text(), "");
+        assert_eq!(app.scene(CONTROLS).unwrap().marks.len(), 1);
+
+        // Removing the button in its own release handler must also clear its drawing.
+        for event in press_at(A).into_iter().chain([release()]) {
+            app.update(&event, Instant::now()).await;
+        }
+        assert!(app.scene(CONTROLS).unwrap().marks.is_empty());
+        assert_eq!(app.copy_text(), "");
+        app.state_mut().controls = list(&["a"]).0;
+        app.waker().request(avenger_app::waker::Refresh::Rebuild);
+        app.refresh().await;
+        assert_eq!(app.copy_text(), "");
+    });
 }

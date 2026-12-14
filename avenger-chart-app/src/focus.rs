@@ -10,7 +10,7 @@ use crate::state::ChartAppState;
 /// What holds the keyboard focus of a chart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum KeyboardFocus {
-    /// A widget, by its slot in the widgets tool.
+    /// A widget, by its position in the current list.
     Widget(WidgetFocus),
     /// A focusable instance of a component, by its id.
     Instance(Instance),
@@ -76,7 +76,10 @@ pub(crate) fn focused_id(state: &ChartAppState) -> Option<String> {
 pub(crate) fn id_of(state: &ChartAppState, focus: &KeyboardFocus) -> Option<String> {
     match focus {
         KeyboardFocus::Instance(id) => Some(id.id.clone()),
-        KeyboardFocus::Widget(focus) => state.slot_widget_id(focus.widget),
+        KeyboardFocus::Widget(focus) => state
+            .widgets()
+            .get(focus.widget)
+            .map(|widget| widget.id.clone()),
     }
 }
 
@@ -98,7 +101,7 @@ pub struct KeptKeys {
 /// of the widgets tool.
 pub(crate) fn kept_keys(state: &ChartAppState) -> KeptKeys {
     let stops = &state.stops;
-    let widgets = state.controls.stops();
+    let widgets = state.widgets().len();
     let next = |forward: bool| match &state.keyboard {
         None => !stops.is_empty() || widgets > 0,
         Some(KeyboardFocus::Instance(id)) => {
@@ -141,7 +144,7 @@ impl FocusHost<ChartAppState> for Host {
     /// instances first, forward from the last instance hands off to the widgets, and backward
     /// from nothing enters the widgets first.
     fn tab_elsewhere(&self, app: &ChartAppState, forward: bool) -> bool {
-        let has_widgets = app.controls.stops() > 0;
+        let has_widgets = !app.widgets().is_empty();
         match (&app.keyboard, forward) {
             (None, true) => !app.stops.is_empty(),
             (None, false) => !has_widgets && !app.stops.is_empty(),

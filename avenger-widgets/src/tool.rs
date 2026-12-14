@@ -1,5 +1,7 @@
 //! Widget drawing, event routing, press ownership and keyboard focus.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use avenger_app::app::{Scenes, Tool, ToolHandler, ToolInstall};
 use avenger_app::error::AvengerAppError;
@@ -17,12 +19,14 @@ use avenger_typst_label::LabelEngine;
 
 use crate::focus::{shows_focus, HostFocus, WidgetFocus};
 use crate::widget::{Look, Placed, WidgetContext, WidgetEvent};
-use crate::widgets::{Erased, Widgets};
+use crate::widgets::{Erased, WidgetIndex, WidgetList, Widgets};
 
 /// Per-widget interaction state and cached drawings, plus hover, press ownership and focus
 /// for the [`Widgets`] tool.
 #[derive(Default)]
 pub struct WidgetsState {
+    /// The definitions that own the entries, retained until the next update.
+    index: WidgetIndex,
     /// One entry per widget, in insertion order.
     entries: Vec<Entry>,
     hovered: Option<usize>,
@@ -71,16 +75,47 @@ enum Route {
 }
 
 impl WidgetsState {
-    /// Initialize entries or reset them if the widget count changes.
-    fn ensure<State>(&mut self, widgets: &Widgets<State>) {
-        if self.entries.len() != widgets.widgets.len() {
-            self.entries = (widgets.widgets.iter())
-                .map(|widget| Entry {
-                    own: widget.new_state(),
-                    drawn: None,
-                })
-                .collect();
+    fn current<State>(&self, list: &WidgetList<State>) -> bool {
+        Arc::ptr_eq(&self.index, &list.index)
+    }
+
+    /// Move interaction state with each surviving widget. New definitions can change
+    /// drawing inputs outside the view, so discard cached marks even for survivors.
+    fn reconcile<State>(&mut self, list: &WidgetList<State>) -> bool {
+        if self.current(list) {
+            return false;
         }
+        let mut entries: Vec<_> = self.entries.drain(..).map(Some).collect();
+        let mut moved = vec![None; entries.len()];
+        self.entries = list
+            .widgets
+            .iter()
+            .enumerate()
+            .map(|(index, widget)| {
+                let new = list.index[widget.id()];
+                let own = match self.index.get(widget.id()) {
+                    Some(old) if !new.fresh && old.kind == new.kind => {
+                        moved[old.position] = Some(index);
+                        entries[old.position].take().unwrap().own
+                    }
+                    _ => widget.new_state(),
+                };
+                Entry { own, drawn: None }
+            })
+            .collect();
+        let remap = |i: usize| moved[i];
+        self.focus = self.focus.and_then(|focus| {
+            Some(WidgetFocus {
+                widget: remap(focus.widget)?,
+                ..focus
+            })
+        });
+        self.delivered = self.delivered.and_then(remap);
+        let pressed = self.pressed.and_then(remap);
+        self.pressed_elsewhere |= self.pressed.is_some() && pressed.is_none();
+        self.pressed = pressed;
+        self.index = list.index.clone();
+        true
     }
 
     fn look(&self, widget: usize, enabled: bool, focus: Option<WidgetFocus>) -> Look {
@@ -112,6 +147,9 @@ impl WidgetsState {
         app: &State,
         point: [f32; 2],
     ) -> Option<usize> {
+        if !self.current(widgets.list(app)) {
+            return None;
+        }
         (self.entries.iter().enumerate().rev())
             .find(|(index, entry)| {
                 let holds = (entry.drawn.as_ref()).is_some_and(|drawn| drawn.rect.contains(point));
@@ -128,7 +166,7 @@ impl WidgetsState {
         point: [f32; 2],
     ) -> Option<usize> {
         self.topmost(widgets, app, point)
-            .filter(|&widget| widgets.widgets[widget].enabled(app))
+            .filter(|&widget| widgets.widget(app, widget).enabled(app))
     }
 
     /// Resolve hover against the next drawing's `rects`. During a press, only its owner can be
@@ -147,7 +185,7 @@ impl WidgetsState {
             None if self.pressed_elsewhere => None,
             None => (0..rects.len())
                 .rev()
-                .find(|&index| holds(index) && widgets.widgets[index].enabled(app)),
+                .find(|&index| holds(index) && widgets.widget(app, index).enabled(app)),
         }
     }
 
@@ -162,7 +200,7 @@ impl WidgetsState {
     ) -> Option<usize> {
         let current = focus.map(|focus| focus.widget);
         let mut stops = (0..self.entries.len()).filter(|&index| {
-            let widget = &widgets.widgets[index];
+            let widget = widgets.widget(app, index);
             self.entries[index].drawn.is_some() && widget.focusable() && widget.enabled(app)
         });
         if forward {
@@ -232,7 +270,9 @@ impl WidgetsState {
                     return Route::Pass;
                 };
                 match self.topmost(widgets, app, position) {
-                    Some(widget) if widgets.widgets[widget].enabled(app) => Route::Widget(widget),
+                    Some(widget) if widgets.widget(app, widget).enabled(app) => {
+                        Route::Widget(widget)
+                    }
                     Some(_) => Route::Block,
                     None => match event {
                         CursorMoved(_) | MouseDown(_) => Route::Observe,
@@ -310,7 +350,7 @@ impl<State: Send + Sync + 'static> Router<State> {
 
     /// Whether `widget` is still shown and enabled.
     fn alive(&self, widget: usize, app: &State) -> bool {
-        self.widgets.shown(widget, app) && self.widgets.widgets[widget].enabled(app)
+        self.widgets.shown(widget, app) && self.widgets.widget(app, widget).enabled(app)
     }
 
     /// Whether the pressed or focused widget became hidden or disabled, or the app moved the
@@ -332,11 +372,16 @@ impl<State: Send + Sync + 'static> Router<State> {
         app: &mut State,
         own: &mut WidgetsState,
     ) -> Rebuild {
-        let erased = &self.widgets.widgets[widget];
+        // An earlier callback in the same event can replace the controls.
+        if !own.current(self.widgets.list(app)) {
+            return Rebuild::tree(&self.widgets.scene);
+        }
+        let erased = self.widgets.widget(app, widget).clone();
         let placed = own.placed(widget, erased.enabled(app), self.focus_of(app, own));
+        let style = self.widgets.style_at(app, widget).clone();
         let cx = WidgetContext {
             engine,
-            style: &self.widgets.style,
+            style: &style,
         };
         match event {
             WidgetEvent::Focus => own.delivered = Some(widget),
@@ -346,8 +391,8 @@ impl<State: Send + Sync + 'static> Router<State> {
         let state = &mut own.entries[widget].own;
         let before = erased.view(app, state);
         let rebuild = erased.event(event, &placed, &cx, app, state);
-        let after = erased.view(app, state);
-        own.changed |= !erased.same_view(&before, &after);
+        own.changed |= !own.current(self.widgets.list(app))
+            || !erased.same_view(&before, &erased.view(app, &own.entries[widget].own));
         rebuild
     }
 
@@ -396,7 +441,7 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
         own: &WidgetsState,
         _trees: &SceneTrees<'_>,
     ) -> Disposition {
-        if own.engine.is_none() {
+        if !own.current(self.widgets.list(app)) {
             return Disposition::Ignore;
         }
         let focus = self.host_focus(app, own);
@@ -408,7 +453,7 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
                 Disposition::Handle
             }
             Route::Widget(widget) => {
-                let erased = &self.widgets.widgets[widget];
+                let erased = self.widgets.widget(app, widget);
                 let placed = own.placed(widget, erased.enabled(app), self.focus_of(app, own));
                 match erased.disposition(event, &placed, app, &own.entries[widget].own) {
                     Disposition::Ignore if tracked(event) => Disposition::Handle,
@@ -435,6 +480,9 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
         own: &mut WidgetsState,
         _trees: &SceneTrees<'_>,
     ) -> Rebuild {
+        if !own.current(self.widgets.list(app)) {
+            return Rebuild::none();
+        }
         let Some(engine) = own.engine.clone() else {
             return Rebuild::none();
         };
@@ -453,6 +501,10 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
             rebuild.merge(self.deliver(widget, WidgetEvent::Cancel, engine, app, own));
             own.pressed = None;
         }
+        if !own.current(self.widgets.list(app)) {
+            rebuild.merge(Rebuild::tree(&self.widgets.scene));
+            return rebuild;
+        }
         if (self.focus_of(app, own)).is_some_and(|focus| !self.alive(focus.widget, app)) {
             rebuild.merge(self.blur(engine, app, own));
         }
@@ -460,6 +512,10 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
         let focus = self.focus_of(app, own).map(|focus| focus.widget);
         if let Some(widget) = own.delivered.filter(|widget| Some(*widget) != focus) {
             rebuild.merge(self.deliver(widget, WidgetEvent::Blur, engine, app, own));
+        }
+        if !own.current(self.widgets.list(app)) {
+            rebuild.merge(Rebuild::tree(&self.widgets.scene));
+            return rebuild;
         }
         // A key shows the focus that a press gave, so the widget draws its ring.
         if let Some(focus) = self.hidden_focus(event, app, own) {
@@ -503,7 +559,7 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
                 own.pressed = None;
             }
             Route::Widget(widget) => {
-                let erased = &self.widgets.widgets[widget];
+                let erased = self.widgets.widget(app, widget);
                 let placed = own.placed(widget, erased.enabled(app), self.focus_of(app, own));
                 let wanted = erased.disposition(event, &placed, app, &own.entries[widget].own)
                     != Disposition::Ignore;
@@ -596,19 +652,15 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
     ) -> Result<(), AvengerAppError> {
         let engine = scenes.text_engine();
         own.engine.get_or_insert_with(|| engine.clone());
-        own.ensure(self);
-        let cx = WidgetContext {
-            engine,
-            style: &self.style,
-        };
-        let rects: Vec<Option<Rect>> = (self.widgets.iter())
+        let list = self.list(app);
+        let mut changed = own.reconcile(list);
+        let rects: Vec<Option<Rect>> = (list.widgets.iter())
             .map(|widget| (self.place)(app, widget.id()))
             .collect();
         // The widgets can move under a still pointer, as when the window resizes.
         own.hovered = own.hover_in(self, app, &rects);
-        let mut changed = false;
         let mut failure = None;
-        for (index, widget) in self.widgets.iter().enumerate() {
+        for (index, widget) in list.widgets.iter().enumerate() {
             let Some(rect) = rects[index] else {
                 changed |= own.entries[index].drawn.take().is_some();
                 continue;
@@ -622,6 +674,10 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
             if same {
                 continue;
             }
+            let cx = WidgetContext {
+                engine,
+                style: self.style_at(app, index),
+            };
             let marks = match widget.draw(&view, &Placed { rect, look }, &cx) {
                 Ok(marks) => marks,
                 Err(error) => {
@@ -639,7 +695,7 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
             changed = true;
         }
         if changed || scenes.requested(&self.scene) {
-            let marks = (own.entries.iter().zip(&self.widgets))
+            let marks = (own.entries.iter().zip(&list.widgets))
                 .filter_map(|(entry, widget)| {
                     let drawn = entry.drawn.as_ref()?;
                     Some(group(widget.id(), drawn).into())
@@ -663,29 +719,40 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
     /// The focused widget's copy text in its latest drawing.
     fn copy_text<'a>(&'a self, app: &'a State, own: &'a WidgetsState) -> Option<&'a str> {
         let widget = focus_of(self, app, own)?.widget;
+        if !own.current(self.list(app)) {
+            return None;
+        }
         let drawn = own.entries[widget].drawn.as_ref()?;
-        self.widgets[widget].copy_text(&drawn.view)
+        self.widget(app, widget).copy_text(&drawn.view)
     }
 
     /// The focused widget's caret area in its latest drawing, if it takes typed text.
     fn text_entry(&self, app: &State, own: &WidgetsState) -> Option<[f32; 4]> {
         let widget = focus_of(self, app, own)?.widget;
+        if !own.current(self.list(app)) {
+            return None;
+        }
         let drawn = own.entries[widget].drawn.as_ref()?;
         let cx = WidgetContext {
             engine: own.engine.as_ref()?,
-            style: &self.style,
+            style: self.style_at(app, widget),
         };
         let placed = Placed {
             rect: drawn.rect,
             look: drawn.look,
         };
-        self.widgets[widget].text_entry(&drawn.view, &placed, &cx)
+        self.widget(app, widget)
+            .text_entry(&drawn.view, &placed, &cx)
     }
 
     fn cursor(&self, app: &State, own: &WidgetsState) -> Option<CursorIcon> {
         let widget = own.pressed.or(own.hovered)?;
+        if !own.current(self.list(app)) {
+            return None;
+        }
         let look = own.look(widget, true, focus_of(self, app, own));
-        self.widgets[widget].cursor(look, &own.entries[widget].own)
+        self.widget(app, widget)
+            .cursor(look, &own.entries[widget].own)
     }
 }
 
