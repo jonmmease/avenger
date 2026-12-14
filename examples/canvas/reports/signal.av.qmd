@@ -1,0 +1,106 @@
+---
+title: Follow a signal
+---
+
+## Inspect a frame
+
+Drag the slider under the chart to move the orange point. Use Reset to go back to frame zero. Click a square or its label to hide a layer. The controls wrap as the page narrows.
+
+```{avenger-sql}
+#| echo: false
+#| label: fig-signal
+IMPORT MODULE transport.player;
+
+DECLARE frame INT64 DEFAULT 35;
+DECLARE hidden ARRAY<STRING>;
+
+CREATE TABLE samples AS (
+  FROM UNNEST(GENERATE_ARRAY(0, 100)) AS n
+  |> SELECT n, 2 + COS(n / 8.0) AS signal
+);
+
+CREATE COMPONENT layers(INOUT hidden ARRAY<STRING>)
+BEGIN
+  SET hidden = ARRAY(
+    FROM avenger.events
+    |> WHERE type = 'click' AND mark_id = 'choice'
+    |> SELECT keys.choice.item_id AS item
+    |> AGGREGATE COUNT(*) AS clicks GROUP BY item
+    |> WHERE MOD(clicks, 2) = 1
+    |> SELECT item
+    |> ORDER BY item
+  );
+
+  FROM UNNEST(['Curve', 'Samples', 'Cursor']) AS item_id
+  |> AGGREGATE hstack(
+       layer(mark_canvas_rect(
+         x => 1, y => 1, width => 12, height => 12, corner_radius => 2,
+         stroke => '#176b63', interactive => FALSE,
+         fill => value(IF(item_id IN UNNEST(hidden), 'transparent', '#176b63'))
+       ), width => 14, height => 14),
+       text_box(item_id), padding => 4, id => 'choice',
+       keys => ['item_id'], interactive => TRUE
+     ) AS item GROUP BY item_id
+  |> AGGREGATE flow_agg(item ORDER BY item_id) AS chart;
+END;
+
+FROM samples
+|> ORDER BY n
+|> AGGREGATE layer(
+     mark_line(x => n, y => signal, stroke => '#176b63',
+               opacity => value(IF('Curve' IN UNNEST(hidden), 0, 1))),
+     mark_symbol(x => n, y => signal, size => 12, fill => '#176b63', filled => TRUE,
+                 opacity => value(IF('Samples' IN UNNEST(hidden), 0, 1))),
+     mark_symbol(x => n, y => signal, size => 120, fill => '#dc5325', filled => TRUE,
+                 opacity => value(IF(n = frame AND 'Cursor' NOT IN UNNEST(hidden), 1, 0))),
+     controls => [layers(&hidden, id => 'options'), player(&frame, id => 'player')],
+     height => 140
+   ) AS chart
+```
+
+## Compare two positions
+
+The same player can stand alone. Drag it to move the blue reference point. The orange point follows the first player. Both points use the same 240 × 100 canvas, even as the window resizes.
+
+```{avenger-sql}
+#| echo: false
+#| label: fig-reference
+DECLARE reference INT64 DEFAULT 70;
+FROM one_row |> SELECT player(&reference, id => 'compare') AS chart
+```
+
+```{avenger-sql}
+#| echo: false
+#| label: fig-field
+FROM samples
+|> WHERE n = frame OR n = reference
+|> AGGREGATE layer(
+     mark_canvas_rect(fill => '#e1f2ef', coord => canvas(view_box => [240, 100])),
+     mark_canvas_rule(y => 50, stroke => '#8fbcb4'),
+     mark_canvas_symbol(
+       x => 10 + 2.2 * n, y => 90 - 40 * (signal - 1), size => 100,
+       fill => value(IF(n = frame, '#dc5325', '#326492')), filled => TRUE
+     ), height => 180
+   ) AS chart
+```
+
+## Read the values
+
+The two plots on the left use `hconcat`. The labels on the right use a `vstack`. The outer `hstack` gives the plots the space left after measuring the labels.
+
+```{avenger-sql}
+#| echo: false
+#| label: fig-readings
+FROM samples
+|> AGGREGATE
+     mark_bar(x => n, y => signal, fill => value(IF(n <= frame, '#dc5325', '#f5dfd4')), height => 90) AS current_plot,
+     mark_bar(x => n, y => signal, fill => value(IF(n <= reference, '#326492', '#dde6f2')), height => 90) AS reference_plot,
+     MAX(IF(n = frame, signal, NULL)) AS a,
+     MAX(IF(n = reference, signal, NULL)) AS b
+|> SELECT hstack(
+     track(hconcat(current_plot, reference_plot), share => 1),
+     vstack(text_box(a, format => 'Now %.2f', measure_over => [3.0]),
+            text_box(b, format => 'Ref %.2f', measure_over => [3.0])),
+     gap => 12
+   ) AS chart
+```

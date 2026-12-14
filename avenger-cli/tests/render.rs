@@ -55,6 +55,26 @@ fn svg_size(svg: &str) -> [f32; 2] {
 }
 
 #[test]
+fn natural_height_includes_controls_that_wrap_at_the_final_width() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let report = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/canvas/reports/signal.av.qmd#1"
+    );
+    let render = |extra: &[&str]| {
+        let mut args = vec!["render", report, "-o", "signal.svg"];
+        args.extend_from_slice(extra);
+        let (code, _, error) = avenger(root, &args);
+        assert_eq!(code, 0, "{error}");
+        svg_size(&std::fs::read_to_string(root.join("signal.svg")).unwrap())
+    };
+    // The axis takes enough space to wrap the last checkbox above the player.
+    let [width, height] = render(&[]);
+    assert_eq!(height, render(&["--size", &format!("{width}x")])[1]);
+}
+
+#[test]
 fn a_chart_renders_to_svg_and_pdf_at_its_size() {
     let (_directory, root) = project();
     let (status, stdout, stderr) = avenger(
