@@ -1143,3 +1143,168 @@ async fn stack_capture_follows_the_pressed_key_and_only_clicks_the_same_item() {
         assert!(rows.iter().all(|r| r.ty != types::CLICK), "{rows:?}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overlay_passes_through_decoration_and_keeps_a_base_drag() {
+    use avenger_chart::proto::{Anchored, OverlayAnchor, OverlayStretch, Panel, TextBox};
+    let canvas = |id: &str, interactive| {
+        Plot::canvas([CanvasLayer::rect(
+            cars().slice(0, 1),
+            CanvasRectMark::builder()
+                .x(Encoding::direct_value(20.))
+                .y(Encoding::direct_value(0.))
+                .width(300.)
+                .height(200.),
+        )
+        .id(id)
+        .interactive(interactive)])
+    };
+    let decorated = Anchored::builder()
+        .stretch(OverlayStretch::Both)
+        .children([canvas("game", true), canvas("paint", false)]);
+    let button = Panel::new(Direction::Row)
+        .id("button")
+        .interactive(true)
+        .padding(4.)
+        .children([TextBox::new("Click").min_width(60.)]);
+    let chart = Chart::builder(
+        Anchored::builder()
+            .anchor(OverlayAnchor::TopLeft)
+            .inset(10.)
+            .children([NodeBuilder::from(decorated), button.into()]),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .padding_top(0.)
+    .padding_bottom(0.)
+    .build()
+    .unwrap();
+    let (mut app, updates, _) = app(chart.clone()).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    let game = [110., 60.];
+    let button = [15., 15.];
+    for (at, id) in [(game, "game"), (button, "button")] {
+        send(
+            &mut app,
+            [
+                moved(at),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let rows = events(&mut app);
+        let clicks = rows
+            .iter()
+            .filter(|r| r.ty == types::CLICK)
+            .collect::<Vec<_>>();
+        assert_eq!(clicks.len(), 1, "{rows:?}");
+        assert_eq!(clicks[0].mark_id.as_deref(), Some(id));
+    }
+    // Cross the edge of the game mark without leaving the button.
+    send(
+        &mut app,
+        [
+            moved(button),
+            mouse(ElementState::Pressed),
+            moved([25., 15.]),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    assert!(events(&mut app)
+        .iter()
+        .any(|r| r.ty == types::CLICK && r.mark_id.as_deref() == Some("button")));
+    send(
+        &mut app,
+        [
+            moved(game),
+            mouse(ElementState::Pressed),
+            moved(button),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    let up = rows.iter().find(|r| r.ty == types::MOUSE_UP).unwrap();
+    assert_eq!(up.plot_marks, [Some("game".into())]);
+    assert!(!rows.iter().any(|r| r.ty == types::CLICK));
+
+    let plain = Chart::builder(canvas("game", true)).build().unwrap();
+    for (at, held) in [(button, false), (game, true)] {
+        send(&mut app, [moved(at), mouse(ElementState::Pressed)]).await;
+        for next in [&plain, &chart] {
+            updates.send(next.clone());
+            refresh_until(&mut app, |app| app.state().chart() == next).await;
+        }
+        send(&mut app, [mouse(ElementState::Released)]).await;
+        let rows = events(&mut app);
+        let up = rows.iter().find(|row| row.ty == types::MOUSE_UP).unwrap();
+        if held {
+            assert_eq!(up.plot_marks, [Some("game".into())]);
+        } else {
+            assert!(up.mark_id.is_none() && up.plot_marks.is_empty());
+            assert!(!rows.iter().any(|row| row.ty == types::CLICK));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overlay_plot_misses_and_clipped_marks_leave_the_base_inversion_available() {
+    use avenger_chart::proto::{Anchored, OverlayAnchor, OverlayStretch};
+    let shape = |id: &str, interactive| {
+        Plot::canvas([CanvasLayer::rect(
+            cars().slice(0, 1),
+            CanvasRectMark::builder()
+                .x(Encoding::direct_value(0.))
+                .y(Encoding::direct_value(0.))
+                .width(12.)
+                .height(12.),
+        )
+        .interactive(interactive)
+        .id(id)])
+    };
+    let base = Anchored::builder()
+        .stretch(OverlayStretch::Both)
+        .children([shape("game", true), shape("decoration", false)]);
+    let chart = Chart::builder(
+        Anchored::builder()
+            .anchor(OverlayAnchor::TopLeft)
+            .relative_to(avenger_chart::proto::OverlayReference::Plot)
+            .stretch(OverlayStretch::Both)
+            .dx(-6.)
+            .children([NodeBuilder::from(base), shape("badge", true).into()]),
+    )
+    .padding_left(10.)
+    .padding_top(0.)
+    .build()
+    .unwrap();
+    let mut app = capturing(chart).await;
+    for (x, mark, plot) in [
+        (7., None, None),
+        (12., Some("badge"), Some("badge")),
+        (55., None, Some("game")),
+    ] {
+        send(
+            &mut app,
+            [
+                moved([x, 6.]),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let rows = events(&mut app);
+        let click = rows.iter().find(|e| e.ty == types::CLICK).unwrap();
+        assert_eq!(click.mark_id.as_deref(), mark, "{x}");
+        assert_eq!(
+            click.plot_marks.first().and_then(|s| s.as_deref()),
+            plot,
+            "{x}"
+        );
+        if x == 55. {
+            assert!(click.inverted_texts[0].is_some());
+        }
+    }
+}

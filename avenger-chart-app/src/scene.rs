@@ -115,7 +115,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
         state.min_width = min_width(state, width).map_err(app_error)?;
         state.plots = evaluated.plots;
         state.boxes = evaluated.boxes;
-        state.capture.cancel_collapsed_canvas(&state.plots);
+        state.capture.reconcile(&state.plots, &state.boxes);
         state.stops = crate::focus::stops(&state.plots, &state.boxes);
         // An instance that the chart no longer draws loses the focus.
         if let Some(crate::focus::KeyboardFocus::Instance(id)) = &state.keyboard {

@@ -147,8 +147,12 @@ fn navigated(
         .filter(|declared| declared.plot_tools && accepts(state, declared.index))
         .filter_map(|declared| {
             navigation_of(state, declared.owner)?;
-            let [x, y, width, height] = declared.plot.rect;
-            Some((declared.owner.clone(), Rect::new(x, y, width, height)))
+            let [x, y, _, _] = declared.plot.rect;
+            let [[x0, y0], [x1, y1]] = declared.plot.input_bounds()?;
+            Some((
+                declared.owner.clone(),
+                Rect::new(x + x0, y + y0, x1 - x0, y1 - y0),
+            ))
         })
         .collect()
 }

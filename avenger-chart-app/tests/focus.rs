@@ -700,3 +700,71 @@ async fn stack_tab_order_includes_a_plotless_concat_after_a_plot() {
         assert_eq!(rings(&app).len(), 1);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overlay_button_focus_and_click_follow_the_same_sibling_order() {
+    use avenger_chart::proto::{Anchored, OverlayAnchor, Panel, ScopeKind, TextBox};
+    let plot = |id: &str| {
+        Plot::canvas([
+            CanvasLayer::rect(cars().slice(0, 1), CanvasRectMark::builder())
+                .interactive(false)
+                .id(id),
+        ])
+    };
+    let left = Chart::builder(
+        Anchored::builder()
+            .children([
+                NodeBuilder::from(plot("left")),
+                Panel::new(Direction::Row)
+                    .id("button")
+                    .interactive(true)
+                    .padding(6.)
+                    .children([TextBox::new("Go").min_width(100.)])
+                    .into(),
+            ])
+            .anchor(OverlayAnchor::Right)
+            .dx(56.),
+    )
+    .build()
+    .unwrap()
+    .with_scope("hud", ScopeKind::Component)
+    .focusable();
+    let right = Chart::builder(plot("right")).build().unwrap();
+    let mut app = capturing(
+        Chart::builder(
+            Concat::new(Direction::Row)
+                .children([NodeBuilder::from(left), NodeBuilder::from(right)]),
+        )
+        .build()
+        .unwrap(),
+    )
+    .await;
+    let [x, y, w, h] = app.state().plots()[0].rect;
+    let next = app.state().plots()[1].rect[0];
+    assert!(next - x - w < 44.);
+    for (at, focus) in [(x + w - 10., types::FOCUS), (next + 10., types::BLUR)] {
+        send(
+            &mut app,
+            [
+                moved([at, y + h / 2.]),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let events = app.state_mut().take_events();
+        assert!(
+            events
+                .iter()
+                .any(|r| r.ty == focus && r.mark_id.as_deref() == Some("hud")),
+            "{events:?}"
+        );
+        let click = events.iter().find(|r| r.ty == types::CLICK).unwrap();
+        if focus == types::FOCUS {
+            assert_eq!(click.mark_id.as_deref(), Some("hud.button"));
+        } else {
+            assert_eq!(click.plot_marks, [Some("right".into())]);
+            assert!(click.mark_id.is_none());
+        }
+    }
+}
