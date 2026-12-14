@@ -221,6 +221,12 @@ impl ColumnView {
         self.links.events().set_capture(on);
     }
 
+    /// Identify the egui input frames that produced the results being applied.
+    /// Clear after installing them so later replacements cannot take focus.
+    pub fn responding_to(&self, frames: Option<std::ops::RangeInclusive<u64>>) {
+        self.links.events().responding_to(frames);
+    }
+
     /// Whether the column has no section.
     pub fn is_empty(&self) -> bool {
         self.sections.is_empty()

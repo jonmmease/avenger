@@ -980,6 +980,10 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
         with_state!(self, own, inner, state => inner.sync(app, state))
     }
 
+    fn sync_focus(&self, own: &mut ControlState, focused: bool) -> bool {
+        with_state!(self, own, inner, state => inner.sync_focus(state, focused))
+    }
+
     fn view(&self, app: &State, own: &ControlState) -> ControlView {
         match (self, own) {
             (Control::Slider(inner), ControlState::Slider(own)) => {

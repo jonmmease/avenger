@@ -15,19 +15,36 @@ use crate::{
 pub(crate) struct WidgetControls {
     pub(crate) widgets: Vec<EvaluatedWidget>,
     list: WidgetList<ChartAppState>,
+    editors: crate::updates::Editors,
 }
 
 impl WidgetControls {
+    pub(crate) fn new(editors: crate::updates::Editors) -> Self {
+        Self {
+            editors,
+            ..Self::default()
+        }
+    }
+
     /// Keep the controls across layout and value changes. On a new definition, keep
     /// interaction state only for the same widget writing to the same target.
     pub(crate) fn set(
         &mut self,
         widgets: Vec<EvaluatedWidget>,
         keyboard: &mut Option<KeyboardFocus>,
+        mounted: Option<crate::updates::Editors>,
+        capture: &crate::events::Capture,
     ) {
+        let old_editors = mounted.map(|next| std::mem::replace(&mut self.editors, next));
+        let appeared = |id: &str| {
+            old_editors
+                .as_ref()
+                .is_some_and(|old| old.generation(id) != self.editors.generation(id))
+        };
         let unchanged = self.widgets.len() == widgets.len()
             && self.widgets.iter().zip(&widgets).all(|(a, b)| {
                 a.id == b.id
+                    && !appeared(&a.id)
                     && a.target == b.target
                     && a.spec == b.spec
                     && a.title == b.title
@@ -44,7 +61,7 @@ impl WidgetControls {
         for (index, widget) in self.widgets.iter().enumerate() {
             list.push_styled(control(index, widget), widget.style.clone());
             if let Some(i) = self.list.index(&widget.id) {
-                if !same_binding(&old[i], widget) {
+                if appeared(&widget.id) || !same_binding(&old[i], widget) {
                     list.reset(&widget.id);
                 }
             }
@@ -55,32 +72,35 @@ impl WidgetControls {
                 None => *keyboard = None,
             }
         }
+        if let Some(widget) = self.widgets.iter().position(|w| {
+            matches!(
+                w.spec,
+                avenger_chart_eval::WidgetSpec::TextInput {
+                    autofocus: true,
+                    ..
+                }
+            ) && w.rect[2] > 0.
+                && w.rect[3] > 0.
+                && appeared(&w.id)
+                && capture.current(self.editors.interaction(&w.id))
+        }) {
+            *keyboard = Some(KeyboardFocus::Widget(avenger_widgets::WidgetFocus {
+                widget,
+                visible: true,
+            }));
+        }
         self.list = list;
     }
 }
 
 fn same_binding(a: &EvaluatedWidget, b: &EvaluatedWidget) -> bool {
-    use avenger_chart_eval::WidgetSpec::{ModeGroup, ModeToggle, TextInput};
+    use avenger_chart_eval::WidgetSpec::{ModeGroup, ModeToggle};
 
     // All mode controls share WidgetTarget::Modes. Their specs name the actual modes.
     a.target == b.target
         && match (&a.spec, &b.spec) {
             (ModeToggle { mode: a }, ModeToggle { mode: b }) => a == b,
             (ModeGroup { modes: a, .. }, ModeGroup { modes: b, .. }) => a == b,
-            (
-                TextInput {
-                    submit,
-                    clear,
-                    submissions,
-                    ..
-                },
-                TextInput {
-                    submit: next,
-                    clear: next_clear,
-                    submissions: next_count,
-                    ..
-                },
-            ) => (submit, clear, submissions) == (next, next_clear, next_count),
             (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
         }
 }
@@ -117,6 +137,14 @@ impl ChartAppState {
     /// its end.
     fn write_widget(&mut self, index: usize, value: WidgetValue, settled: bool) -> Option<Rebuild> {
         let widget = self.controls.widgets[index].clone();
+        // Reject input from an editor that a pending chart already retired.
+        if matches!(value, WidgetValue::Submit(_) | WidgetValue::Text(_))
+            && !self
+                .updates
+                .current_editor(&widget.id, &self.controls.editors)
+        {
+            return None;
+        }
         let on = |state: &Self| -> Vec<String> {
             state.modes().into_iter().map(str::to_string).collect()
         };

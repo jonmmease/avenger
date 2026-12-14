@@ -165,6 +165,12 @@ impl ResultView {
         self.links.events().set_capture(on);
     }
 
+    /// Identify the egui input frames that produced the results being applied.
+    /// Clear after installing them so later replacements cannot take focus.
+    pub fn responding_to(&self, frames: Option<std::ops::RangeInclusive<u64>>) {
+        self.links.events().responding_to(frames);
+    }
+
     /// Has the live charts of the view that build from now on write their events to `events`,
     /// the events of the column around the view.
     pub(crate) fn join_events(&mut self, events: &Events) {

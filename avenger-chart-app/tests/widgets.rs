@@ -1254,3 +1254,72 @@ async fn initial_text_is_private_and_sampled_once_per_mount() {
     send(&mut app, [keypress(Escape)]).await;
     assert!(text_at(&scene(&app, false), "seed").is_some());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn autofocus_selects_before_input_and_resets_even_if_close_never_paints() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let (mut app, updates, changes) = app(guess_chart(false)).await;
+    send(&mut app, click([1., 1.])).await;
+    let token = app.state_mut().take_interaction().unwrap();
+    updates.send(ChartUpdate::new(seeded_chart("same")).after_input(Some(token)));
+    refresh_until(&mut app, |a| a.state().widgets()[0].id == "editor").await;
+    assert_eq!(app.copy_text(), "same");
+    assert!(app.text_entry().is_some());
+    send(&mut app, [Paste("do not carry".into())]).await;
+    updates.send(guess_chart(false));
+    updates.send(seeded_chart("same"));
+    refresh_until(&mut app, |a| {
+        !a.state().kept_keys().focused && a.state().widgets()[0].id == "editor"
+    })
+    .await;
+    send(&mut app, [keypress(Tab)]).await;
+    assert_eq!(app.copy_text(), "same");
+    send(&mut app, [Paste("fresh".into()), keypress(Enter)]).await;
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("fresh".into()));
+    assert_eq!(changes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tab_supersedes_a_delayed_focus_request() {
+    let (mut app, updates, _) = app(guess_chart(false)).await;
+    send(&mut app, click([1., 1.])).await;
+    let token = app.state_mut().take_interaction().unwrap();
+    send(&mut app, [keypress(NamedKey::Tab)]).await;
+    updates.send(ChartUpdate::new(seeded_chart("late")).after_input(Some(token)));
+    refresh_until(&mut app, |a| a.state().widgets()[0].id == "editor").await;
+    assert!(!app.state().kept_keys().focused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn composition_keys_cannot_cancel_or_submit_an_inline_edit_in_sql() {
+    use avenger_eventstream::window::{NamedKey::*, WindowComposing};
+    let (mut app, updates, changes) = app(seeded_chart("seed")).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    let preedit = |s: &str| {
+        WindowEvent::Composing(WindowComposing {
+            text: s.into(),
+            cursor: None,
+        })
+    };
+    send(
+        &mut app,
+        [
+            keypress(Tab),
+            preedit("漢"),
+            keypress(Enter),
+            keypress(Escape),
+            preedit(""),
+            keypress(Escape),
+        ],
+    )
+    .await;
+    assert!(changes.lock().unwrap().is_empty());
+    let rows = app.state_mut().take_events();
+    let keys: Vec<_> = rows
+        .iter()
+        .filter(|e| e.ty == "key_press" && e.focused.as_deref() == Some("editor"))
+        .map(|e| e.key.as_deref())
+        .collect();
+    assert_eq!(keys, [Some("Tab"), Some("Escape")]);
+}

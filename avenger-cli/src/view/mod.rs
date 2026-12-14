@@ -77,6 +77,8 @@ pub(crate) enum Message {
     /// What a change did to the chart, and whether its charts hold their layouts: they hold them
     /// after a gesture, so their plots stay still, and refit them after a change of a file.
     Outcome(Outcome, Layout),
+    /// A replacement resulting from a batch of captured egui frames.
+    AfterInput(Outcome, std::ops::RangeInclusive<u64>),
     /// The window's title: the chart's file, with its statement's line now, its cell, and what
     /// its statement shows.
     Title(String),
@@ -123,7 +125,7 @@ pub(crate) struct Sink {
     events: crossbeam_channel::Receiver<WindowEvent>,
     changes: crossbeam_channel::Receiver<(u64, ChartChange)>,
     foci: crossbeam_channel::Receiver<ChartFocus>,
-    frames: crossbeam_channel::Receiver<RecordBatch>,
+    frames: crossbeam_channel::Receiver<(u64, RecordBatch)>,
     ticks: crossbeam_channel::Receiver<()>,
 }
 
@@ -167,7 +169,7 @@ impl Sink {
 
     /// The frames of the events of the live charts of the window, one for each frame of the
     /// window in which a chart captured events, in the order of their capture.
-    pub(crate) fn frames(&self) -> &crossbeam_channel::Receiver<RecordBatch> {
+    pub(crate) fn frames(&self) -> &crossbeam_channel::Receiver<(u64, RecordBatch)> {
         &self.frames
     }
 
@@ -305,8 +307,9 @@ impl Window {
         // the session pushes to the graph of its charts.
         let (captured, frames) = crossbeam_channel::unbounded();
         {
+            let ctx = cc.egui_ctx.clone();
             let on_events = move |frame: RecordBatch| {
-                let _ = captured.send(frame);
+                let _ = captured.send((ctx.cumulative_frame_nr(), frame));
             };
             view.set_on_events(on_events.clone());
             column.set_on_events(on_events);
@@ -446,6 +449,13 @@ impl Window {
         state: &eframe::egui_wgpu::RenderState,
     ) {
         match message {
+            Message::AfterInput(outcome, frames) => {
+                self.view.responding_to(Some(frames.clone()));
+                self.column.responding_to(Some(frames));
+                self.take(Message::Outcome(outcome, Layout::Hold), ctx, state);
+                self.view.responding_to(None);
+                self.column.responding_to(None);
+            }
             Message::Title(title) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
             }
@@ -753,7 +763,7 @@ fn follow(chart: String, sink: Sink) {
         return;
     }
     // The frames of events that wait for the next pass, in the order of their capture.
-    let mut held: Vec<RecordBatch> = Vec::new();
+    let mut held: Vec<(u64, RecordBatch)> = Vec::new();
     let (wake, wakes) = crossbeam_channel::unbounded();
     let watch_project = |session: &Session| {
         let wake = wake.clone();
@@ -873,9 +883,17 @@ fn follow(chart: String, sink: Sink) {
         ticked = tick.or(ticked);
         // One pass: the frames of events go to the graph in their order, the statements that
         // are due run, and the graph runs once after them.
-        let frames = std::mem::take(&mut held);
+        let batch = held
+            .first()
+            .zip(held.last())
+            .map(|(first, last)| first.0..=last.0);
+        let frames = held.drain(..).map(|(_, frame)| frame).collect();
         if let Some(outcome) = runtime.block_on(session.pass_from(changes, frames, tick)) {
-            if !send(Message::Outcome(outcome, Layout::Hold)) {
+            let message = match batch {
+                Some(frames) => Message::AfterInput(outcome, frames),
+                None => Message::Outcome(outcome, Layout::Hold),
+            };
+            if !send(message) {
                 return;
             }
         }

@@ -7,7 +7,7 @@
 //! arrived as the frame started.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -37,6 +37,7 @@ pub struct ChartUpdate {
     chart: Option<Chart>,
     styles: Option<Arc<Cascade>>,
     options: UpdateOptions,
+    interaction: Option<u32>,
 }
 
 impl ChartUpdate {
@@ -60,6 +61,13 @@ impl ChartUpdate {
     /// The update with new style inputs too.
     pub fn with_styles(mut self, cascade: Arc<Cascade>) -> Self {
         self.styles = Some(cascade);
+        self
+    }
+
+    /// The input batch that produced this replacement in the active view.
+    /// Omitting it leaves keyboard focus alone when new fields appear.
+    pub fn after_input(mut self, interaction: Option<u32>) -> Self {
+        self.interaction = interaction;
         self
     }
 
@@ -117,12 +125,78 @@ pub(crate) struct PreparedUpdate {
     pub(crate) options: UpdateOptions,
 }
 
+// Track text-field lifetimes when charts arrive. A newer chart can overtake
+// preparation of an intermediate chart where the editor was absent.
+#[derive(Clone, Default)]
+pub(crate) struct Editors(Arc<BTreeMap<String, Editor>>);
+
+#[derive(Clone)]
+struct Editor {
+    binding: (String, Option<String>, bool, bool),
+    generation: u64,
+    interaction: Option<u32>,
+}
+
+impl Editors {
+    fn next(chart: &Chart, previous: &Self, generation: u64, interaction: Option<u32>) -> Self {
+        use avenger_chart::proto::{self, widget::Kind, TextInputUpdate};
+        if chart.variables().is_empty() {
+            return Self::default();
+        }
+        // Read only declarations, without resolving scales and layout on the
+        // sender's thread. Chart validation already checked copies agree.
+        fn visit(node: &proto::Node, widget: &mut impl FnMut(&proto::Widget)) {
+            use proto::node::Node;
+            match &node.node {
+                Some(Node::Widget(leaf)) => leaf.widget.iter().for_each(widget),
+                Some(Node::Plot(plot)) => plot.widgets.iter().for_each(widget),
+                Some(Node::Concat(c)) => c.children.iter().for_each(|n| visit(n, widget)),
+                Some(Node::Wrap(w)) => w.children.iter().for_each(|n| visit(n, widget)),
+                Some(Node::Empty(_)) | None => {}
+            }
+        }
+        let mut editors = BTreeMap::new();
+        visit(chart.root(), &mut |widget| {
+            let Some(Kind::TextInput(input)) = &widget.kind else {
+                return;
+            };
+            let binding = (
+                widget.variable().unwrap().to_owned(),
+                input.submissions.clone(),
+                input.update() == TextInputUpdate::Submit,
+                input.clear_on_submit(),
+            );
+            let editor = previous
+                .0
+                .get(&widget.id)
+                .filter(|old| old.binding == binding)
+                .cloned()
+                .unwrap_or(Editor {
+                    binding,
+                    generation,
+                    interaction,
+                });
+            editors.insert(widget.id.clone(), editor);
+        });
+        Self(Arc::new(editors))
+    }
+
+    pub(crate) fn generation(&self, id: &str) -> Option<u64> {
+        self.0.get(id).map(|e| e.generation)
+    }
+
+    pub(crate) fn interaction(&self, id: &str) -> Option<u32> {
+        self.0.get(id)?.interaction
+    }
+}
+
 /// A command that waits for the app's next build, in the order of the calls.
 enum Command {
     /// An update: the sequence number of its chart, which the task of the handle prepares, and its
     /// style inputs.
     Update {
         chart: Option<u64>,
+        editors: Editors,
         styles: Option<Arc<Cascade>>,
     },
     Mode(String, bool),
@@ -149,7 +223,7 @@ enum Command {
 /// state of a selection, the value of a variable, or the reader's preferences, in the order of
 /// the calls.
 pub(crate) enum Applied {
-    Chart(Box<PreparedUpdate>),
+    Chart(Box<PreparedUpdate>, Editors),
     Styles(Arc<Cascade>),
     Mode(String, bool),
     Selection(String, Option<SelectionState>),
@@ -173,6 +247,7 @@ struct Unprepared {
 #[derive(Default)]
 struct Queue {
     commands: VecDeque<Command>,
+    editors: Editors,
     /// The sequence number of the next chart.
     next: u64,
     /// The newest chart sent before an app bound the handle.
@@ -203,12 +278,26 @@ impl ChartUpdates {
         Self::default()
     }
 
+    pub(crate) fn initial_editors(&self, chart: &Chart) -> Editors {
+        let initial = Editors::next(chart, &Editors::default(), 0, None);
+        let mut queue = self.queue();
+        if queue.next == 0 {
+            queue.editors = initial.clone();
+        }
+        initial
+    }
+
+    pub(crate) fn current_editor(&self, id: &str, installed: &Editors) -> bool {
+        self.queue().editors.generation(id) == installed.generation(id)
+    }
+
     /// Sends `update`, such as a bare chart with the default options.
     pub fn send(&self, update: impl Into<ChartUpdate>) {
         let ChartUpdate {
             chart,
             styles,
             options,
+            interaction,
         } = update.into();
         let (waker, request) = {
             let mut queue = self.queue();
@@ -217,8 +306,15 @@ impl ChartUpdates {
                 queue.next += 1;
                 sequence
             });
+            let editors = if let Some(chart) = &chart {
+                queue.editors = Editors::next(chart, &queue.editors, queue.next, interaction);
+                queue.editors.clone()
+            } else {
+                Editors::default()
+            };
             queue.commands.push_back(Command::Update {
                 chart: sequence,
+                editors,
                 styles,
             });
             let request = match (sequence.zip(chart), &queue.preparer) {
@@ -426,7 +522,11 @@ impl ChartUpdates {
                     applied.push(Applied::Preferences(preferences))
                 }
                 Command::CaptureEvents(on) => applied.push(Applied::CaptureEvents(on)),
-                Command::Update { chart, styles } => {
+                Command::Update {
+                    chart,
+                    styles,
+                    editors,
+                } => {
                     if let Some(styles) = styles {
                         applied.push(Applied::Styles(styles));
                     }
@@ -438,7 +538,9 @@ impl ChartUpdates {
                         let update = (done.value.lock())
                             .unwrap_or_else(PoisonError::into_inner)
                             .take();
-                        applied.extend(update.map(|update| Applied::Chart(Box::new(update))));
+                        applied.extend(
+                            update.map(|update| Applied::Chart(Box::new(update), editors.clone())),
+                        );
                         continue;
                     }
                     let preparing = self.task.pending() == Some(sequence)
@@ -448,6 +550,7 @@ impl ChartUpdates {
                     if preparing {
                         queue.commands.push_front(Command::Update {
                             chart: Some(sequence),
+                            editors,
                             styles: None,
                         });
                         break;

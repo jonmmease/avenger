@@ -121,7 +121,11 @@ export async function createClient(options = {}) {
       request.id = group.id;
       request.sequence = ++group.sequence;
     }
-    active = { group, request, order };
+    // Keep the originating view on this side of the worker. Input-only
+    // steps must not acknowledge frames held until the next scheduled tick.
+    const activation = request.frames?.length ? group.activation : group?.retryActivation;
+    if (request.frames?.length) group.activation = undefined;
+    active = { group, request, order, activation };
     try {
       worker.postMessage(request, transfers);
     } catch {
@@ -170,7 +174,11 @@ export async function createClient(options = {}) {
         if (group.state) view.setState(group.state, { variables: false, modes: false, views: false });
       },
       focus(view, bytes) { queue(group, bytes, { view }); },
-      push(frame) { if (group.readsEvents !== false) queue(group, frame); },
+      push(frame, origin, interaction) {
+        if (group.readsEvents === false) return;
+        if (interaction !== undefined) group.activation = { origin, interaction };
+        queue(group, frame);
+      },
       setActive(enabled) {
         group.enabled = enabled;
         if (enabled) schedule(group);
@@ -296,7 +304,7 @@ export async function createClient(options = {}) {
     if (stopped) return;
     if (reply?.fatal) return stop(reply.fatal === "init" ? "init" : "worker");
     if (!active || reply?.version !== version) return stop("protocol");
-    const { group, request, order } = active;
+    const { group, request, order, activation } = active;
     if (reply.id !== request.id || reply.sequence !== request.sequence || reply.kind !== request.kind) {
       return stop("protocol");
     }
@@ -311,6 +319,7 @@ export async function createClient(options = {}) {
     group.open = true;
     if (group.failed) return enqueue(group);
     group.retryOrder = reply.retry ? order : undefined;
+    group.retryActivation = reply.retry ? activation : undefined;
     const outputs = reply.outputs ?? [];
     const restyled = reply.state !== undefined;
     if ((opening && (!Array.isArray(reply.outputs) || typeof reply.readsEvents !== "boolean" ||
@@ -357,7 +366,7 @@ export async function createClient(options = {}) {
       ? new Set(request.inputs.filter(input => input.restore).map(input => input.origin))
       : undefined;
     if (!group.failed && (restyled || restore || (!opening && slots.size))) {
-      group.update(slots, order, restyled, restore);
+      group.update(slots, order, restyled, restore, activation);
     }
     for (const phase of reply.warnings) {
       if (group.failed) break;
@@ -457,13 +466,13 @@ function open(client, source, onError, remove) {
     }
   }
 
-  function update(slots, order, restyled, restore) {
+  function update(slots, order, restyled, restore, activation) {
     for (const { output, view, id } of views) {
       if (!view) continue;
       const bytes = session.charts[output];
       const replaced = slots.has(output) && bytes;
       try {
-        if (replaced) view.setChart(bytes);
+        if (replaced) view.setChart(bytes, activation?.origin === id ? { interaction: activation.interaction } : undefined);
         if (replaced || restyled || restore?.has(id)) session.applyState(view);
       } catch {
         error("view", true);
@@ -525,9 +534,9 @@ function open(client, source, onError, remove) {
           session.focus(id, focus.bytes);
           onFocus?.(focus);
         },
-        onEvents: session.readsEvents || onEvents ? frame => {
+        onEvents: session.readsEvents || onEvents ? (frame, interaction) => {
           if (!live()) return;
-          session.push(frame);
+          session.push(frame, id, interaction);
           onEvents?.(frame);
         } : undefined,
       });

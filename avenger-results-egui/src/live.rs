@@ -120,6 +120,7 @@ pub struct LiveChart {
     events: Events,
     /// Whether the app captures its events, as the chart last asked it.
     capturing: bool,
+    interaction: std::cell::Cell<Option<(u64, u32)>>,
 }
 
 impl LiveChart {
@@ -213,6 +214,7 @@ impl LiveChart {
             window_focused: true,
             events: events.clone(),
             capturing: false,
+            interaction: Default::default(),
         })
     }
 
@@ -240,7 +242,19 @@ impl LiveChart {
     /// again, and with `Layout::Refit` it lays out at the sizes of its content, as a new version
     /// of the chart does.
     pub fn set_chart(&self, chart: Chart, layout: Layout) {
-        self.updates.send(ChartUpdate::new(chart).layout(layout));
+        let interaction = self
+            .interaction
+            .get()
+            .filter(|(frame, _)| self.events.processed(*frame))
+            .map(|(_, token)| {
+                self.interaction.set(None);
+                token
+            });
+        self.updates.send(
+            ChartUpdate::new(chart)
+                .layout(layout)
+                .after_input(interaction),
+        );
     }
 
     /// Restyles the chart for a new theme: the cascade of its background and the reader's
@@ -408,6 +422,13 @@ impl LiveChart {
             self.apply(&changes);
         }
         // One take in each frame, so the moves of the frame make one row.
+        let token = self.app.state_mut().take_interaction();
+        if !response.has_focus() || !self.window_focused {
+            self.interaction.set(None);
+        } else if let Some(token) = token {
+            self.interaction
+                .set(Some((ui.ctx().cumulative_frame_nr(), token)));
+        }
         let rows = self.app.state_mut().take_events();
         if !rows.is_empty() {
             self.events.push(rows);

@@ -28,6 +28,9 @@ use crate::{
 pub(crate) struct Capture {
     /// Whether the host asked for the rows.
     on: bool,
+    interaction: u32,
+    pending: Option<u32>,
+    composing: bool,
     /// The rows that the host has not taken.
     rows: Vec<Event>,
     /// The plot of the press, by identity so a layout change can reorder the panels.
@@ -38,9 +41,24 @@ pub(crate) struct Capture {
     seen: Option<Option<KeyboardFocus>>,
 }
 
+impl ChartAppState {
+    /// Take the focus request associated with this batch of captured inputs.
+    /// Only the originating view should pass it back on the resulting chart.
+    pub fn take_interaction(&mut self) -> Option<u32> {
+        self.capture.pending.take()
+    }
+}
+
 impl Capture {
+    pub(crate) fn current(&self, token: Option<u32>) -> bool {
+        token == Some(self.interaction)
+    }
+
     /// A chart update can move or remove the focused widget between inputs.
     pub(crate) fn sync_focus(&mut self, focus: &Option<KeyboardFocus>) {
+        if self.seen.as_ref().is_some_and(|old| old != focus) {
+            self.composing = false;
+        }
         if let Some(seen) = &mut self.seen {
             seen.clone_from(focus);
         }
@@ -135,6 +153,46 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             }
             SceneGraphEvent::MouseUp(_) | SceneGraphEvent::MouseCancel(_) => released = true,
             _ => {}
+        }
+        // A click can open an editor. A later focus decision, even before
+        // the reply is prepared, invalidates the earlier request.
+        let editing = matches!(&before, Some(KeyboardFocus::Widget(f))
+            if state.widgets().get(f.widget).is_some_and(|w| matches!(w.spec, avenger_chart_eval::WidgetSpec::TextInput { .. })));
+        let capture = &mut state.capture;
+        let mut activate = false;
+        match &input.event {
+            SceneGraphEvent::Composing(event) => {
+                capture.composing = !event.text.is_empty() && editing;
+            }
+            SceneGraphEvent::Composed(_) => capture.composing = false,
+            SceneGraphEvent::MouseDown(_) | SceneGraphEvent::WindowFocused(false) => {
+                capture.composing = false;
+                capture.interaction = capture.interaction.wrapping_add(1);
+                capture.pending = None;
+            }
+            SceneGraphEvent::KeyPress(key) if key.key == Key::Named(NamedKey::Tab) => {
+                capture.composing = false;
+                capture.interaction = capture.interaction.wrapping_add(1);
+                capture.pending = None;
+            }
+            SceneGraphEvent::KeyPress(key)
+                if matches!(key.key, Key::Named(NamedKey::Enter | NamedKey::Escape))
+                    && editing
+                    && capture.composing =>
+            {
+                // Candidate acceptance/cancellation belongs to the IME. The
+                // editor ignores it too. Do not deliver a second action to SQL.
+                continue;
+            }
+            SceneGraphEvent::Click(_) | SceneGraphEvent::DoubleClick(_) => activate = true,
+            SceneGraphEvent::KeyPress(key) if key.key == Key::Named(NamedKey::Enter) => {
+                activate = true
+            }
+            _ => {}
+        }
+        if activate {
+            capture.interaction = capture.interaction.wrapping_add(1);
+            capture.pending = Some(capture.interaction);
         }
         let focused = (before.as_ref()).and_then(|focus| focus::id_of(state, focus));
         if state.capture.on {

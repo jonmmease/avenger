@@ -459,7 +459,19 @@ impl<State: Send + Sync + 'static> Widget<State> for TextInput<State> {
     fn sync(&self, app: &State, own: &mut TextInputState) {
         if self.draft.is_some() {
             self.sync_draft(&self.current(app), own);
+        } else {
+            own.edit.sync(&self.current(app));
         }
+    }
+
+    fn sync_focus(&self, own: &mut TextInputState, focused: bool) -> bool {
+        if focused {
+            own.edit.select_all();
+        } else {
+            own.drag = None;
+        }
+        own.composition = None;
+        true
     }
 
     fn view(&self, app: &State, own: &TextInputState) -> TextInputView {
@@ -641,12 +653,10 @@ impl<State: Send + Sync + 'static> Widget<State> for TextInput<State> {
         let mut rebuild = Rebuild::none();
         match event {
             WidgetEvent::Focus => {
-                own.edit.select_all();
-                own.composition = None;
+                self.sync_focus(own, true);
             }
             WidgetEvent::Blur | WidgetEvent::Cancel => {
-                own.drag = None;
-                own.composition = None;
+                self.sync_focus(own, false);
             }
             WidgetEvent::Input(SceneGraphEvent::KeyPress(press)) => {
                 rebuild = self.key(press, app, own);

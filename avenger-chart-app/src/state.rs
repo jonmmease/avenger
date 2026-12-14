@@ -444,6 +444,7 @@ impl ChartAppState {
         on_focus: Option<OnFocus>,
     ) -> Result<Self, EvalError> {
         let declarations = declarations(&chart);
+        let editors = updates.initial_editors(&chart);
         Ok(Self {
             evaluator: ChartEvaluator::new(chart, cascade, engine.clone(), registry.clone())?,
             declarations,
@@ -463,7 +464,7 @@ impl ChartAppState {
             now: Instant::now(),
             reported: None,
             lassos: Vec::new(),
-            controls: WidgetControls::default(),
+            controls: WidgetControls::new(editors),
             preferences: Preferences::default(),
             capture: Capture::default(),
             keyboard: None,

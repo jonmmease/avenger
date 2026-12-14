@@ -65,9 +65,13 @@ impl AppBuild<ChartAppState> for ChartBuild {
         state: &mut ChartAppState,
         scenes: &mut Scenes<'_>,
     ) -> Result<(), AvengerAppError> {
+        let mut mounted = None;
         for applied in state.updates.take() {
             match applied {
-                Applied::Chart(update) => state.install(*update).map_err(app_error)?,
+                Applied::Chart(update, editors) => {
+                    state.install(*update).map_err(app_error)?;
+                    mounted = Some(editors);
+                }
                 Applied::Styles(cascade) => state.evaluator.set_cascade(cascade),
                 Applied::Mode(mode, on) => state.evaluator.set_mode(mode, on),
                 Applied::Selection(name, selection) => state.set_selection(&name, selection),
@@ -118,7 +122,12 @@ impl AppBuild<ChartAppState> for ChartBuild {
             }
         }
         state.warnings = evaluated.warnings;
-        state.controls.set(evaluated.widgets, &mut state.keyboard);
+        state.controls.set(
+            evaluated.widgets,
+            &mut state.keyboard,
+            mounted,
+            &state.capture,
+        );
         state.capture.sync_focus(&state.keyboard);
         selections::refocus(state);
         scenes.set(

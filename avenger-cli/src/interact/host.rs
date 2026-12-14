@@ -86,6 +86,7 @@ pub(super) struct Host {
     pub input: usize,
     pub renderer: Renderer,
     pub driver: Driver,
+    interaction: Option<u32>,
     pub clock: Arc<ReplayClock>,
     pub origin: Instant,
     reports: Arc<Mutex<Reports>>,
@@ -238,6 +239,7 @@ impl Host {
             origin,
             reports,
             driver: Driver::default(),
+            interaction: None,
             timeout: options.timeout,
             json,
         })
@@ -272,6 +274,9 @@ impl Host {
             cell.settle(now, self.timeout).await?;
             captured.extend(cell.app.state_mut().take_events());
         }
+        if let Some(token) = self.cells[self.input].app.state_mut().take_interaction() {
+            self.interaction = Some(token);
+        }
         let reports = std::mem::take(&mut *self.reports.lock().unwrap());
         if !reports.foci.is_empty() {
             self.session.focused(reports.foci).await;
@@ -283,6 +288,11 @@ impl Host {
         };
         // Opening the session already ran the schedules for frame zero.
         let at = (!elapsed.is_zero() && self.session.next_tick().is_some()).then_some(elapsed);
+        let interaction = if at.is_some() || self.session.next_tick().is_none() {
+            self.interaction.take()
+        } else {
+            None
+        };
         let mut changed = Vec::new();
         if let Some(outcome) = self.session.pass_from(reports.changes, frames, at).await {
             let published = match &outcome {
@@ -303,8 +313,11 @@ impl Host {
                         continue;
                     }
                     cell.chart = chart.clone();
-                    cell.updates
-                        .send(ChartUpdate::new(chart.clone()).layout(Layout::Hold));
+                    cell.updates.send(
+                        ChartUpdate::new(chart.clone())
+                            .layout(Layout::Hold)
+                            .after_input(interaction.filter(|_| i == self.input)),
+                    );
                     cell.settle(now, self.timeout).await?;
                     changed.push(i);
                 }

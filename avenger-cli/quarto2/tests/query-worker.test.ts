@@ -606,3 +606,26 @@ test("standalone open rejects once and later failures identify the affected grap
   assert.ok(errors[0].recoverable);
   runtime.close();
 });
+
+test("an opening frame requests focus only on its own reply and view", async t => {
+  const p = await page(t);
+  const a = p.mount(), b = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  const focus = [];
+  a.view.setChart = (_, opts) => focus.push(["a", opts?.interaction]);
+  b.view.setChart = (_, opts) => focus.push(["b", opts?.interaction]);
+  p.frame();
+  a.view.callbacks.onEvents(Uint8Array.of(8), 17);
+  p.frame();
+  for (const output of [2, 3, 4]) {
+    p.options.output = output;
+    await p.finish();
+    if (output === 3) p.frame();
+  }
+  assert.deepEqual(focus, [
+    ["a", undefined], ["b", undefined],
+    ["a", 17], ["b", undefined],
+    ["a", undefined], ["b", undefined],
+  ]);
+});
