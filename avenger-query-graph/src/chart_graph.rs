@@ -89,7 +89,8 @@ pub use writers::{ChartRun, ChartWriter, FirstDraw, WriterSnapshot};
 use writers::{History, Writer};
 
 /// The version of a graph's file, which a reader checks before it reads the rest.
-pub const FILE_VERSION: u32 = 5;
+pub const FILE_VERSION: u32 = 6;
+const PRIOR_VERSION: u32 = 5;
 
 /// The bytes of the results that a baked graph's store keeps, and of the largest that it keeps.
 const STORE: StoreConfig = StoreConfig {
@@ -185,7 +186,7 @@ impl ChartGraphFile {
     /// The file of `bytes`, of a version that this reader reads.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let file = ChartGraphFile::decode(bytes).map_err(invalid)?;
-        if file.version != FILE_VERSION {
+        if !matches!(file.version, PRIOR_VERSION | FILE_VERSION) {
             return Err(invalid(format!(
                 "version {} of the file, which this reader, of version {FILE_VERSION}, does not read",
                 file.version
@@ -287,6 +288,8 @@ pub struct ChartValue {
 pub enum Period {
     /// The table runs on its first read and after an input changes.
     OnChange,
+    /// Run once at startup and on changes to current inputs.
+    Input,
     Millis(u64),
     Frame,
     Plan(LogicalPlan),
@@ -785,6 +788,8 @@ struct Schedule {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Every {
     OnChange,
+    /// Run once at startup and on changes to current inputs.
+    Input,
     Millis(u64),
     Frame,
     Value(usize),
@@ -808,6 +813,8 @@ struct Held {
     reported: BTreeMap<(u64, String), Vec<Clause>>,
     delivered: Option<Inputs>,
     installed: HashMap<usize, Vec<crate::key::NodeKey>>,
+    input_keys: HashMap<usize, InputKey>,
+    restored: HashMap<usize, u64>,
     started: bool,
     log: usize,
     enabled: BTreeSet<usize>,
@@ -817,6 +824,16 @@ struct Held {
     previous: HashMap<String, ScalarValue>,
     moved: BTreeSet<usize>,
     ticked: Option<Ticked>,
+}
+
+/// Only current dependencies can wake a statement. The execution cache still
+/// sees every parameter and source, including the previous snapshot.
+#[derive(Default, PartialEq, Eq, Clone)]
+struct InputKey {
+    params: Vec<ScalarValue>,
+    selections: Vec<crate::key::SelectionKey>,
+    versions: Vec<u64>,
+    log: Option<usize>,
 }
 
 /// The inputs of a run that a tick computed, with what they read: the fingerprints of the
@@ -864,6 +881,7 @@ fn fingerprints(clauses: &BTreeMap<String, Vec<Clause>>) -> BTreeMap<String, Vec
 #[derive(Default)]
 struct Walked {
     history: History,
+    deferred_input: bool,
     changed: bool,
     rows: Vec<(String, ScalarValue)>,
 }
@@ -884,6 +902,7 @@ enum Pass {
     /// A tick, at the time that its host gave it, which the start of a run does not have:
     /// each statement that is due runs.
     Tick(Option<Duration>),
+    Input,
 }
 
 /// The graph of the plan `plan` of `owner`, which `store` compiles in `state`, and the plan
@@ -1402,7 +1421,8 @@ impl ChartGraph {
                 let every = match of.period {
                     Period::Millis(millis) => Every::Millis(millis),
                     Period::Frame => Every::Frame,
-                    Period::OnChange => return plan_err!("Only a table can run on input changes"),
+                    Period::Input => Every::Input,
+                    Period::OnChange => return plan_err!("Only a table supports the on-change cache"),
                     Period::Plan(plan) => {
                         Every::Value(option_at(of.statement, "every", &value.name, plan))
                     }
@@ -1544,6 +1564,7 @@ impl ChartGraph {
                 Period::OnChange => Every::OnChange,
                 Period::Millis(millis) => Every::Millis(millis),
                 Period::Frame => Every::Frame,
+                Period::Input => Every::Input,
                 Period::Plan(plan) => Every::Value(option("every", plan)?),
             };
             let enabled = match table.enabled {
@@ -1783,6 +1804,7 @@ impl ChartGraph {
             Ok(match every {
                 Every::Millis(millis) => Period::Millis(millis),
                 Every::Frame => Period::Frame,
+                Every::Input => Period::Input,
                 Every::OnChange => Period::OnChange,
                 Every::Value(position) => Period::Plan(over(&values[position])?),
             })
@@ -2362,11 +2384,11 @@ impl ChartGraph {
         // that gives them.
         let millis = |every: Every| match every {
             Every::Millis(millis) => Some(millis),
-            Every::OnChange | Every::Frame | Every::Value(_) => None,
+            Every::Input | Every::OnChange | Every::Frame | Every::Value(_) => None,
         };
         let every = |every: Every| match every {
             Every::Value(position) => Some(position as u32),
-            Every::OnChange | Every::Millis(_) | Every::Frame => None,
+            Every::Input | Every::OnChange | Every::Millis(_) | Every::Frame => None,
         };
         let mut values = Vec::with_capacity(self.values.len());
         for (position, (value, plan)) in self.values.iter().zip(value_plans).enumerate() {
@@ -2382,6 +2404,7 @@ impl ChartGraph {
                 first: value_bytes(first)?,
                 plan: None,
                 schedule: value.schedule.map(|schedule| ScheduleFile {
+                    input: schedule.every == Every::Input,
                     statement: schedule.statement as u32,
                     millis: millis(schedule.every),
                     events: schedule.events,
@@ -2419,6 +2442,7 @@ impl ChartGraph {
         let mut scheduled = Vec::with_capacity(self.tables.len());
         for (table, plan) in self.tables.iter().zip(scheduled_plans) {
             let mut file = ScheduledTableFile {
+                input: table.schedule.every == Every::Input,
                 on_change: table.schedule.every == Every::OnChange,
                 first_ipc: table
                     .first
@@ -2463,7 +2487,11 @@ impl ChartGraph {
             })
             .collect::<Result<Vec<_>>>()?;
         let file = ChartGraphFile {
-            version: FILE_VERSION,
+            version: if self.has_input_statements() {
+                FILE_VERSION
+            } else {
+                PRIOR_VERSION
+            },
             tables,
             charts,
             selections: (self.selections.iter())
@@ -2615,6 +2643,29 @@ impl ChartGraph {
             .collect::<Result<Vec<_>>>()?;
         let mut values = Vec::with_capacity(file.values.len());
         let mut value_plans = Vec::with_capacity(file.values.len());
+        let mut groups = BTreeMap::new();
+        for value in &file.values {
+            let Some(schedule) = &value.schedule else {
+                continue;
+            };
+            if schedule.input
+                && (file.version < FILE_VERSION
+                    || schedule.millis.is_some()
+                    || schedule.every.is_some()
+                    || schedule.enabled.is_some()
+                    || schedule.immediate
+                    || schedule.events
+                    || schedule.previous.is_none())
+            {
+                return Err(invalid("invalid input schedule for a value"));
+            }
+            if groups
+                .insert(schedule.statement, schedule.input)
+                .is_some_and(|mode| mode != schedule.input)
+            {
+                return Err(invalid("inconsistent input schedules in one SET"));
+            }
+        }
         let period = |millis: Option<u64>, every: Option<u32>| match (every, millis) {
             (Some(position), _) => Every::Value(position as usize),
             (None, Some(millis)) => Every::Millis(millis),
@@ -2629,7 +2680,11 @@ impl ChartGraph {
                 graph: None,
                 schedule: schedule.map(|schedule| Schedule {
                     statement: schedule.statement as usize,
-                    every: period(schedule.millis, schedule.every),
+                    every: if schedule.input {
+                        Every::Input
+                    } else {
+                        period(schedule.millis, schedule.every)
+                    },
                     enabled: schedule.enabled.map(|position| position as usize),
                     immediate: schedule.immediate,
                     events: schedule.events,
@@ -2652,6 +2707,18 @@ impl ChartGraph {
                 return Err(invalid("duplicate or out-of-order table declaration"));
             }
             preceding = table.values;
+            if table.input
+                && (file.version < FILE_VERSION
+                    || table.on_change
+                    || table.millis.is_some()
+                    || table.every.is_some()
+                    || table.enabled.is_some()
+                    || table.immediate
+                    || table.first_ipc.is_some()
+                    || groups.contains_key(&table.statement))
+            {
+                return Err(invalid("invalid input schedule for a table"));
+            }
             if table.on_change
                 && (table.millis.is_some()
                     || table.every.is_some()
@@ -2675,7 +2742,9 @@ impl ChartGraph {
                 graph: None,
                 schedule: Schedule {
                     statement: table.statement as usize,
-                    every: if table.on_change {
+                    every: if table.input {
+                        Every::Input
+                    } else if table.on_change {
                         Every::OnChange
                     } else {
                         period(table.millis, table.every)
@@ -2715,7 +2784,7 @@ impl ChartGraph {
         for schedule in schedules {
             let every = match schedule.every {
                 Every::Value(position) => Some(("every", position)),
-                Every::OnChange | Every::Millis(_) | Every::Frame => None,
+                Every::Input | Every::OnChange | Every::Millis(_) | Every::Frame => None,
             };
             let enabled = schedule.enabled.map(|position| ("enabled", position));
             for (option, position) in every.into_iter().chain(enabled) {
@@ -3044,6 +3113,21 @@ impl ChartGraph {
                 let seed = handoff.as_ref().map(|d| d.tables[index].as_slice());
                 if table.schedule.every == Every::OnChange {
                     done.changed |= self.step(index, &params, &selections, seed).await?;
+                } else if table.schedule.every == Every::Input {
+                    if matches!(pass, Pass::Tick(_) | Pass::Input) {
+                        let key = self.input_key(
+                            table.schedule.statement,
+                            std::iter::once(Of::Table(index)),
+                            &params,
+                            &selections,
+                        )?;
+                        let id = table.schedule.statement;
+                        if self.input_due(id, &key) {
+                            self.freeze_input(done, &mut params).await?;
+                            done.changed |= self.step(index, &params, &selections, seed).await?;
+                            self.held().input_keys.insert(id, key);
+                        }
+                    }
                 } else if let Pass::Tick(at) = pass {
                     let events = table.new_events.as_ref();
                     if self
@@ -3094,12 +3178,28 @@ impl ChartGraph {
                 params.insert(value.placeholder.clone(), current.clone().into());
             }
             let events = group.iter().find_map(|value| value.new_events.as_ref());
+            let mut input = None;
             let turn = match pass {
+                Pass::Tick(_) | Pass::Input if schedule.every == Every::Input => {
+                    let key = self.input_key(
+                        schedule.statement,
+                        (position..end).map(Of::Value),
+                        &params,
+                        &selections,
+                    )?;
+                    if !self.input_due(schedule.statement, &key) {
+                        None
+                    } else {
+                        self.freeze_input(done, &mut params).await?;
+                        input = Some(key);
+                        Some(None)
+                    }
+                }
                 Pass::Tick(at) => {
                     let turn = self.turn(schedule, events, at, &params, &selections);
                     turn.await?.then_some(at)
                 }
-                Pass::First | Pass::Hold => None,
+                Pass::Input | Pass::First | Pass::Hold => None,
             };
             if let Some(at) = turn {
                 let read = match events {
@@ -3134,7 +3234,11 @@ impl ChartGraph {
                     assigned.push((value.placeholder.clone(), next));
                 }
                 self.held().values.extend(assigned);
-                self.renew(schedule, at, &params, &selections).await?;
+                if let Some(key) = input {
+                    self.held().input_keys.insert(schedule.statement, key);
+                } else {
+                    self.renew(schedule, at, &params, &selections).await?;
+                }
             }
             position = end;
         }
@@ -3149,6 +3253,140 @@ impl ChartGraph {
             selections,
             ..Inputs::default()
         })
+    }
+
+    /// An unrelated timer must leave the last input snapshot visible. When
+    /// a timer changes a current input, freeze the inferred state just before
+    /// the first inferred write. No inferred statement has written yet.
+    async fn freeze_input(
+        &self,
+        done: &mut Walked,
+        params: &mut HashMap<String, ScalarAndMetadata>,
+    ) -> Result<()> {
+        if std::mem::take(&mut done.deferred_input) {
+            done.changed |= self.begin(false, true).await;
+            for (name, value) in self.previous_values(false)? {
+                params.insert(name, value.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Reloads rebuild provider versions and plan identities. Compare the
+    /// logical definitions and effective parameters once, then adopt the new
+    /// graph's source versions without executing the transition again.
+    fn input_fingerprint(&self, statement: usize, key: &InputKey) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        let values = self
+            .values
+            .iter()
+            .filter(|v| v.schedule.is_some_and(|s| s.statement == statement))
+            .map(|v| (&v.name, &v.graph));
+        let tables = self
+            .tables
+            .iter()
+            .filter(|t| t.schedule.statement == statement)
+            .map(|t| (&t.name, &t.graph));
+        for (name, graph) in values.chain(tables) {
+            name.hash(&mut hash);
+            if let Some(graph) = graph {
+                for node in graph.inner.direct.nodes.iter() {
+                    node.plan().hash(&mut hash);
+                }
+            }
+        }
+        key.params.hash(&mut hash);
+        key.selections.hash(&mut hash);
+        key.log.hash(&mut hash);
+        hash.finish()
+    }
+
+    fn input_due(&self, statement: usize, key: &InputKey) -> bool {
+        let mut held = self.held();
+        if let Some(last) = held.input_keys.get(&statement) {
+            return last != key;
+        }
+        if let Some(old) = held.restored.remove(&statement) {
+            if old == self.input_fingerprint(statement, key) {
+                held.input_keys.insert(statement, key.clone());
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Compare a whole assignment before filling its event table. The table
+    /// changes on fill, so use the log position for it instead of its version.
+    fn input_key(
+        &self,
+        statement: usize,
+        plans: impl Iterator<Item = Of>,
+        params: &HashMap<String, ScalarAndMetadata>,
+        selections: &BTreeMap<String, SelectionState>,
+    ) -> Result<InputKey> {
+        let mut key = InputKey::default();
+        let mut current = |name: &str| {
+            let name = name.trim_start_matches('$');
+            if !self.values.iter().any(|v| {
+                v.previous.as_deref() == Some(name)
+                    || (v.placeholder == name
+                        && v.schedule.is_some_and(|s| s.statement == statement))
+            }) {
+                if let Some(value) = params.get(name) {
+                    key.params.push(value.value.clone());
+                }
+            }
+        };
+        let inputs = Inputs {
+            selections: selections.clone(),
+            ..Inputs::default()
+        };
+        for of in plans {
+            let (graph, delta) = match of {
+                Of::Value(i) => (&self.values[i].graph, &self.values[i].new_events),
+                Of::Table(i) => (&self.tables[i].graph, &self.tables[i].new_events),
+                Of::Charts => unreachable!(),
+            };
+            if let Some(events) = &self.events {
+                if delta.is_some() {
+                    key.log = Some(events.log.len());
+                }
+                for front in events.plans.iter().filter(|p| of.holds(p.owner)) {
+                    key.log = Some(events.log.len());
+                    for name in &front.reads {
+                        current(name);
+                    }
+                }
+            }
+            let Some(graph) = graph else { continue };
+            let state = graph.inner.store.state();
+            for node in graph.inner.direct.nodes.iter() {
+                for name in &node.reads.params {
+                    current(name);
+                }
+                for (name, owners) in &node.reads.selections {
+                    key.selections
+                        .push(crate::run::selection_key(&inputs, name, owners)?);
+                }
+                for (_, source) in &node.sources {
+                    if delta
+                        .as_ref()
+                        .is_some_and(|d| Arc::ptr_eq(source, &d.table()))
+                        || self
+                            .tables
+                            .iter()
+                            .any(|t| Arc::ptr_eq(source, &t.rows.previous()))
+                    {
+                        continue;
+                    }
+                    let address = crate::key::address(source);
+                    key.versions
+                        .push(state.sources.get(&address).map_or(0, |s| s.version));
+                }
+            }
+        }
+        Ok(key)
     }
 
     /// Whether the statement of `schedule` runs in a tick at the time `at`, which the start
@@ -3239,7 +3477,7 @@ impl ChartGraph {
         selections: &BTreeMap<String, SelectionState>,
     ) -> Result<Option<Duration>> {
         let position = match schedule.every {
-            Every::OnChange | Every::Frame => return Ok(None),
+            Every::Input | Every::OnChange | Every::Frame => return Ok(None),
             Every::Millis(millis) => return Ok(Some(period_of(millis))),
             Every::Value(position) => position,
         };
@@ -3294,7 +3532,7 @@ impl ChartGraph {
     ) -> Result<()> {
         let statement = schedule.statement;
         let length = match schedule.every {
-            Every::OnChange | Every::Frame => return Ok(()),
+            Every::Input | Every::OnChange | Every::Frame => return Ok(()),
             Every::Millis(_) => Ok(None),
             Every::Value(position) => match self.every(position, params, selections).await {
                 Ok(Some(length)) => Ok(Some(length)),
@@ -3412,10 +3650,15 @@ impl ChartGraph {
     /// before, and each variable with a schedule keeps its value likewise. Returns whether a
     /// plan without a schedule, of a chart or of a value, reads rows or a value of the tick
     /// before that changed, so the rows of a chart can differ.
-    async fn begin(&self) -> bool {
+    async fn begin(&self, clock: bool, input: bool) -> bool {
+        let include = |every| if every == Every::Input { input } else { clock };
         let moved = std::mem::take(&mut self.held().moved);
         let mut tables = Vec::with_capacity(moved.len());
         for index in moved {
+            if !include(self.tables[index].schedule.every) {
+                self.held().moved.insert(index);
+                continue;
+            }
             let rows = &self.tables[index].rows;
             rows.keep().await;
             self.store.provider_changed(&rows.previous());
@@ -3425,6 +3668,9 @@ impl ChartGraph {
         {
             let mut held = self.held();
             for (position, value) in self.values.iter().enumerate() {
+                if !value.schedule.is_some_and(|s| include(s.every)) {
+                    continue;
+                }
                 let Some(placeholder) = &value.previous else {
                     continue;
                 };
@@ -3539,7 +3785,7 @@ impl ChartGraph {
                 return Some(NextTick::Frame);
             }
             let length = match schedule.every {
-                Every::OnChange => continue,
+                Every::Input | Every::OnChange => continue,
                 Every::Frame => return Some(NextTick::Frame),
                 Every::Millis(millis) => period_of(millis),
                 Every::Value(_) => match held.lengths.get(&schedule.statement) {
@@ -3578,16 +3824,23 @@ impl ChartGraph {
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
-        at: Option<Duration>,
+        pass: Pass,
+        input: bool,
     ) -> Result<bool> {
         self.held().ticked = None;
-        let read = self.begin().await;
-        let mut done = Walked::default();
-        let walked = (self.walk(clauses, variables, Pass::Tick(at), &mut done)).await;
+        let clock = matches!(pass, Pass::Tick(_));
+        let read = self.begin(clock, input).await;
+        let mut done = Walked {
+            deferred_input: !input,
+            ..Default::default()
+        };
+        let walked = (self.walk(clauses, variables, pass, &mut done)).await;
         let changes = self.store.changes();
         // A statement that the next tick enables reads the events from here.
         let log = self.events.as_ref().map(|events| events.log.len());
-        self.held().log = log.unwrap_or_default();
+        if clock {
+            self.held().log = log.unwrap_or_default();
+        }
         let wrote = self.write_rows(done.rows).await?;
         let walked = walked?;
         let changed = read || wrote || done.changed;
@@ -3625,7 +3878,15 @@ impl ChartGraph {
         if std::mem::replace(&mut self.held().started, true) {
             return Ok(None);
         }
-        Ok(Some(self.ticked(clauses, variables, at).await?))
+        Ok(Some(
+            self.ticked(clauses, variables, Pass::Tick(at), true)
+                .await?,
+        ))
+    }
+
+    /// Whether the host must deliver input batches even without a timer.
+    pub fn has_input_statements(&self) -> bool {
+        self.schedules().any(|s| s.every == Every::Input)
     }
 
     /// A tick of the graph at the time `at`: runs the statements on a schedule that are due,
@@ -3686,11 +3947,25 @@ impl ChartGraph {
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<bool> {
+        self.advance(Some(at), false, clauses, variables).await
+    }
+
+    /// Deliver a complete host batch. A deadline and input can coincide.
+    /// With neither, a poll never advances the previous snapshot.
+    pub async fn advance(
+        &self,
+        at: Option<Duration>,
+        input: bool,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+        variables: &BTreeMap<String, ScalarValue>,
+    ) -> Result<bool> {
+        let clock = at.is_some_and(|t| !self.idle(t));
+        let idle = !(clock || input && self.has_input_statements());
         let _pass = if self.has_writers() {
             let pass = self.serial.lock().await;
             // An idle poll of the very same inputs must not supersede a
             // candidate that the host has yet to accept.
-            if self.idle(at) {
+            if idle {
                 let changes = self.store.changes();
                 let held = self.held();
                 if let Some(t) = held
@@ -3706,10 +3981,10 @@ impl ChartGraph {
         } else {
             None
         };
-        if let Some(changed) = self.start(clauses, variables, Some(at)).await? {
+        if let Some(changed) = self.start(clauses, variables, at).await? {
             return Ok(changed);
         }
-        if self.idle(at) {
+        if idle {
             if self.has_writers() {
                 let (_, pending) = self.inputs(clauses, variables).await?;
                 return Ok(pending.differs(&self.held().accepted));
@@ -3717,7 +3992,13 @@ impl ChartGraph {
             self.held().ticked = None;
             return Ok(false);
         }
-        self.ticked(clauses, variables, Some(at)).await
+        self.ticked(
+            clauses,
+            variables,
+            if clock { Pass::Tick(at) } else { Pass::Input },
+            input,
+        )
+        .await
     }
 
     /// The values that the graph holds of its statements on a schedule, by the names of their
@@ -3816,18 +4097,21 @@ impl ChartGraph {
     /// with the number of the log's events that the runs of its statement have read, and
     /// with the start of the period of its statement.
     pub async fn scheduled(&self) -> Scheduled {
-        let (enabled, starts, lengths, log) = {
+        let (enabled, starts, lengths, log, inputs) = {
             let held = self.held();
             (
                 held.enabled.clone(),
                 held.starts.clone(),
                 held.lengths.clone(),
                 held.log,
+                held.input_keys.clone(),
             )
         };
         // A statement that is not enabled reads no event from before the latest tick ended.
         let read = |events: &Option<NewEvents>, statement: usize| match events {
-            Some(events) if enabled.contains(&statement) => events.read(),
+            Some(events) if enabled.contains(&statement) || inputs.contains_key(&statement) => {
+                events.read()
+            }
             Some(events) => events.read().max(log),
             None => 0,
         };
@@ -3838,6 +4122,9 @@ impl ChartGraph {
                 continue;
             };
             let held = KeptStatement {
+                input: inputs
+                    .get(&schedule.statement)
+                    .map(|key| self.input_fingerprint(schedule.statement, key)),
                 held: current.clone(),
                 read: read(&value.new_events, schedule.statement),
                 enabled: enabled.contains(&schedule.statement),
@@ -3852,6 +4139,9 @@ impl ChartGraph {
             }
             let statement = table.schedule.statement;
             let held = KeptStatement {
+                input: inputs
+                    .get(&statement)
+                    .map(|key| self.input_fingerprint(statement, key)),
                 held: table.rows.rows().await,
                 read: read(&table.new_events, statement),
                 enabled: enabled.contains(&statement),
@@ -3917,6 +4207,12 @@ impl ChartGraph {
     /// a statement that was enabled stays so, with the start of its period and, for a period
     /// whose length a plan gives, the length of the period in progress.
     fn keep_schedule<T>(&self, schedule: Schedule, kept: &KeptStatement<T>) {
+        if schedule.every == Every::Input {
+            if let Some(identity) = kept.input {
+                self.held().restored.insert(schedule.statement, identity);
+            }
+            return;
+        }
         if !kept.enabled {
             return;
         }
@@ -4050,7 +4346,7 @@ impl ChartGraph {
             }
         }
         for (index, table) in self.tables.iter().enumerate() {
-            if table.schedule.every == Every::OnChange {
+            if matches!(table.schedule.every, Every::Input | Every::OnChange) {
                 if let Some(graph) = &table.graph {
                     read.extend(params(graph));
                 }
@@ -4059,13 +4355,13 @@ impl ChartGraph {
         }
         // A value reads the variables and the values before it.
         for (position, value) in self.values.iter().enumerate().rev() {
-            // A value with a schedule follows its ticks, and no variable that its plan reads.
-            if value.schedule.is_some() {
+            if value.schedule.is_some_and(|s| s.every != Every::Input) {
                 continue;
             }
             // Inspection also follows a widget that drives a computed value
             // outside the charts. A widget target alone still needs no run.
-            let needed = read.contains(&value.placeholder)
+            let needed = value.schedule.is_some()
+                || read.contains(&value.placeholder)
                 || (self.inspection.is_some() && value.auxiliary.is_none());
             if let (true, Some(graph)) = (needed, &value.graph) {
                 read.extend(params(graph));

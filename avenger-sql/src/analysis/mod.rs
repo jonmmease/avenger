@@ -195,6 +195,8 @@ pub struct Analysis {
     /// of events: on the fast path, at a cost that grows, or as a batch plan over every event.
     /// A read that is not on the fast path has a warning for each of its causes.
     pub event_outcomes: Vec<EventRead>,
+    /// Statements that retain state without a timer, in script order.
+    pub input_statements: Vec<InputStatement>,
     /// The marks of the script that have an `id`, in the order of the text: a read of [`EVENTS`]
     /// holds the fields of those that its statement names in `keys`, `inverted`, and `domain`.
     pub event_marks: Vec<EventMark>,
@@ -278,6 +280,14 @@ pub fn widget_value(
         count => Err(format!("a widget sets one value, not {count}")),
     };
     scalar.map_err(|error| format!("the value of the variable `{name}`: {error}"))
+}
+
+/// How one input-driven statement reacts. A tuple has one set of triggers.
+#[derive(Clone, Debug)]
+pub struct InputStatement {
+    pub range: TextRange,
+    pub names: Vec<String>,
+    pub initial_only: bool,
 }
 
 /// A statement of a script and its plan.
@@ -368,7 +378,7 @@ impl StatementPlan {
         };
         let every = every.and_then(|every| match every {
             Every::Plan(plan) => Some(plan),
-            Every::Millis(_) | Every::Frame | Every::OnChange => None,
+            Every::Input | Every::Millis(_) | Every::Frame | Every::OnChange => None,
         });
         let clause = match self {
             Self::Clause(clause) => Some(clause),
@@ -407,14 +417,37 @@ fn scheduled_tables(
     instances: &[component::Instance],
 ) -> Vec<ScheduledTable> {
     use avenger_sql_syntax::ast::CreateStmt;
+    // Previous rows need a schema even when their reader precedes the definition.
+    // Inspect only relation paths, in the scope of the expanded statement.
+    let mut previous = std::collections::BTreeSet::new();
+    for entry in entries {
+        let Some(stmt) = entry.statement() else {
+            continue;
+        };
+        if matches!(stmt, ast::Stmt::CreateComponentStmt(_)) {
+            continue;
+        }
+        for source in stmt
+            .syntax()
+            .descendants()
+            .filter_map(ast::TableSource::cast)
+        {
+            let Some(path) = source.path().and_then(|p| p.names()) else {
+                continue;
+            };
+            if path.len() >= 3
+                && path[0].eq_ignore_ascii_case("avenger")
+                && path[1].eq_ignore_ascii_case("previous")
+            {
+                previous.insert((entry.instance(), path[2..].join(".").to_ascii_lowercase()));
+            }
+        }
+    }
     let mut tables: Vec<ScheduledTable> = Vec::new();
     for (statement, entry) in entries.iter().enumerate() {
         let Some(ast::Stmt::CreateTableStmt(create)) = entry.statement() else {
             continue;
         };
-        if !(create.options()).is_some_and(|options| script::names_every(options.syntax())) {
-            continue;
-        }
         let Some(path) = create.name_path() else {
             continue;
         };
@@ -422,6 +455,14 @@ fn scheduled_tables(
             continue;
         };
         let local = names.join(".");
+        if !create
+            .options()
+            .is_some_and(|o| script::names_every(o.syntax()))
+            && (create.column_list().is_none()
+                || !previous.contains(&(entry.instance(), local.to_ascii_lowercase())))
+        {
+            continue;
+        }
         let name = match entry.instance() {
             Some(i) => component::own_name(&instances[i].id, &local),
             None => local,
@@ -2055,8 +2096,10 @@ pub fn analyze(
     let instance_reads = pass.instance_reads();
     let widget_variables = pass.check_variables(&mut statements);
     let event_outcomes = pass.check_event_queries(&statements, &widget_variables);
+    let input_statements = pass.input_statements(&statements, &instances);
     let event_variables = pass.row_variables();
     Analysis {
+        input_statements,
         panels: pass.panels,
         writer_positions,
         stylesheets: stylesheet_imports(root),
@@ -2261,6 +2304,7 @@ impl<'a> Round<'a> {
                 });
             }
         }
+        pass.infer_schedules(&mut round.statements, &entries);
         for (entry_index, entry) in entries.iter().enumerate() {
             if let Some(i) = entry.instance() {
                 let root = pass.root_instance(i);
@@ -2642,18 +2686,88 @@ impl<'a> Pass<'a> {
 }
 
 impl Pass<'_> {
+    fn input_statements(
+        &self,
+        statements: &[Statement],
+        instances: &[Option<usize>],
+    ) -> Vec<InputStatement> {
+        let mut result = Vec::new();
+        for group in statements.chunk_by(|a, b| a.index == b.index) {
+            let mut names = Vec::new();
+            let mut own = Vec::new();
+            let mut plans = Vec::new();
+            for stmt in group {
+                match &stmt.plan {
+                    StatementPlan::Variable {
+                        name,
+                        every: Some(Every::Input),
+                        plan,
+                        id,
+                        ..
+                    } => {
+                        own.push(id.trim_start_matches('$'));
+                        names.push(name.clone());
+                        plans.push(plan);
+                    }
+                    StatementPlan::Table {
+                        name,
+                        every: Every::Input,
+                        plan,
+                        ..
+                    } => {
+                        names.push(name.clone());
+                        plans.push(plan);
+                    }
+                    _ => {}
+                }
+            }
+            if names.is_empty() {
+                continue;
+            }
+            let initial_only = !plans.iter().any(|plan| {
+                reads_new_events(plan)
+                    || self
+                        .events
+                        .as_ref()
+                        .is_some_and(|log| avenger_streaming::reads_events(plan, log))
+                    || !selection::reads(plan).is_empty()
+                    || scheduled_reads(plan)
+                        .iter()
+                        .any(|(_, tick)| *tick == Tick::Now)
+                    || crate::bake::variable_placeholders(plan).iter().any(|id| {
+                        !id.starts_with(&previous_placeholder("")) && !own.contains(&id.as_str())
+                    })
+            });
+            let stmt = &group[0];
+            let range = instances[stmt.index].map_or(stmt.range, |i| {
+                self.instances[self.root_instance(i)].range()
+            });
+            result.push(InputStatement {
+                range,
+                names,
+                initial_only,
+            });
+        }
+        result
+    }
+
     /// The plans of the statement `stmt` of a script, whose tables of files `data` analyzes.
     fn script_statement(&mut self, stmt: &ast::Stmt, data: &mut DataScript) -> Vec<StatementPlan> {
         let plans = self.statement_plans(stmt, data);
         // The events since the last tick are those of a statement with a schedule.
         let reads = std::mem::take(&mut self.statement_new_events);
-        if !script::has_schedule(stmt) {
+        if !script::has_schedule(stmt)
+            && !plans.iter().any(|p| {
+                matches!(
+                    p,
+                    StatementPlan::Table { .. } | StatementPlan::Variable { default: false, .. }
+                )
+            })
+        {
             for range in &reads {
                 self.error(
                     *range,
-                    "avenger.new_events holds the events since the last tick of the statement \
-                     that reads it, so only the query of a statement with a schedule reads it: \
-                     a CREATE TABLE or a SET with `OPTIONS (every = ...)`",
+                    "avenger.new_events needs a statement that keeps its place in the event log. Read it in a variable SET or a typed CREATE TABLE, or use avenger.events for the full log.",
                 );
             }
         }

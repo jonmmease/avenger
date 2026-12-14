@@ -193,6 +193,8 @@ message ScheduledTableFile {
   // Arrow IPC stream of the rows used to draw the initial charts. Only for
   // on_change tables. Absent in older files, which recompute on first use.
   optional bytes first_ipc = 12;
+  // Version 6. Hold state between changes to current inputs.
+  bool input = 13;
 }
 
 // The schedule of a value.
@@ -226,6 +228,8 @@ message ScheduleFile {
   // true. A statement without it is enabled from the first tick. The values of one statement
   // have one position.
   optional uint32 enabled = 8;
+  // Version 6. Hold state between changes to current inputs.
+  bool input = 9;
 }
 
 // A writer runs after both prefixes. Its auxiliary value plans are contiguous,

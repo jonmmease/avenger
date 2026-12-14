@@ -535,6 +535,7 @@ fn scans(plan: &LogicalPlan) -> Vec<TableReference> {
 fn scheduled(every: &Every) -> Param {
     match every {
         Every::OnChange => unreachable!("an unscheduled table follows its inputs"),
+        Every::Input => Param::Value,
         Every::Frame => Param::EachFrame,
         Every::Millis(_) | Every::Plan(_) => Param::Frame,
     }

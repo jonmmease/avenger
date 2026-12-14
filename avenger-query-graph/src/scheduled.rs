@@ -213,6 +213,9 @@ pub struct KeptStatement<T> {
     pub enabled: bool,
     pub start: Option<Duration>,
     pub period: Option<Duration>,
+    /// Identity of an input-driven definition and its last successful inputs
+    /// for reload within the same process.
+    pub input: Option<u64>,
 }
 
 impl Scheduled {

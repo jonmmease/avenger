@@ -572,13 +572,10 @@ impl Pass<'_> {
                 (self.temp_tables.iter()).any(|table| table.name.eq_ignore_ascii_case(&wanted));
             let message = match unscheduled {
                 true => format!(
-                    "`{wanted}` has no schedule, so it holds no rows of a tick before: \
-                     `avenger.previous` names a temporary table with `OPTIONS (every = ...)`"
+                    "`{wanted}` needs a column list for its previous rows. Declare the columns before AS."
                 ),
                 false => format!(
-                    "No table with a schedule has the name `{wanted}`: \
-                     `avenger.previous.{wanted}` is the rows that a temporary table with \
-                     `OPTIONS (every = ...)` held when the latest tick began"
+                    "No typed temporary table has the name `{wanted}`. Declare it with CREATE TABLE {wanted} (x INT64) AS (...)."
                 ),
             };
             self.error(path_range, message);

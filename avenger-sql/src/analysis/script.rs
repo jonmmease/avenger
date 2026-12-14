@@ -99,6 +99,8 @@ pub struct WidgetVariable {
 /// When a statement with a schedule runs again: the `every` of its `OPTIONS`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Every {
+    /// Keep state between changes to current inputs. Previous reads are passive.
+    Input,
     /// Evaluate a table on demand when an input changes. No timer is armed.
     OnChange,
     /// After each period of this many milliseconds, a literal.
@@ -120,7 +122,7 @@ impl Every {
     /// a statement whose `OPTIONS` hold `immediate = TRUE`. Another statement first runs
     /// one period after the first tick.
     pub fn runs_first(&self, immediate: bool) -> bool {
-        immediate || matches!(self, Every::Frame | Every::OnChange)
+        immediate || matches!(self, Every::Input | Every::Frame | Every::OnChange)
     }
 }
 
@@ -1398,9 +1400,7 @@ impl Pass<'_> {
                 errors.push((
                     *at,
                     format!(
-                        "`{local}` has no SET with a schedule, so it has no value of a tick \
-                         before: `avenger.previous.{local}` is the value that a variable with a \
-                         SET with `OPTIONS (every = ...)` held when the latest tick began"
+                        "`{local}` has no SET to supply its previous value. Assign it with SET or read `{local}` directly."
                     ),
                 ));
             }
@@ -1560,6 +1560,109 @@ impl Pass<'_> {
         StatementPlan::Definition
     }
 
+    /// Name resolution distinguishes a previous value from a field of a struct.
+    /// Use those bindings after the whole script, including later writers, is known.
+    pub(super) fn infer_schedules(
+        &mut self,
+        statements: &mut [super::Statement],
+        entries: &[super::component::Entry],
+    ) {
+        use std::collections::BTreeSet;
+        if self.previous_reads.is_empty()
+            && self.new_event_reads.is_empty()
+            && self.scheduled.is_empty()
+        {
+            return;
+        }
+        let mut inputs = BTreeSet::new();
+        let mut previous = BTreeSet::new();
+        let mut tables = BTreeSet::new();
+        for stmt in statements.iter() {
+            match &stmt.plan {
+                StatementPlan::Variable {
+                    name,
+                    every: None,
+                    default: false,
+                    ..
+                } if self.previous_reads.iter().any(|(n, _, instance)| {
+                    n == name && *instance == entries[stmt.index].instance()
+                }) =>
+                {
+                    inputs.insert(stmt.index);
+                }
+                StatementPlan::Table {
+                    name,
+                    every: Every::Input,
+                    ..
+                } => {
+                    tables.insert(name.clone());
+                }
+                _ => {}
+            }
+        }
+        for stmt in statements.iter() {
+            if inputs.contains(&stmt.index) {
+                if let StatementPlan::Variable { name, .. } = &stmt.plan {
+                    previous.insert(previous_placeholder(name));
+                }
+            }
+        }
+        for stmt in statements.iter() {
+            let plan = match &stmt.plan {
+                StatementPlan::Variable {
+                    plan,
+                    every: None,
+                    default: false,
+                    ..
+                }
+                | StatementPlan::Table {
+                    plan,
+                    every: Every::OnChange,
+                    ..
+                } => plan,
+                _ => continue,
+            };
+            if super::reads_new_events(plan)
+                || (!previous.is_empty()
+                    && crate::bake::variable_placeholders(plan)
+                        .iter()
+                        .any(|p| previous.contains(p.trim_start_matches('$'))))
+                || (!tables.is_empty()
+                    && super::scheduled_reads(plan).iter().any(|(name, tick)| {
+                        *tick == super::Tick::Previous && tables.contains(name)
+                    }))
+            {
+                inputs.insert(stmt.index);
+            }
+        }
+        for stmt in statements {
+            if !inputs.contains(&stmt.index) {
+                continue;
+            }
+            let entry = &entries[stmt.index];
+            match &mut stmt.plan {
+                StatementPlan::Variable { name, every, .. } => {
+                    *every = Some(Every::Input);
+                    self.scheduled_sets.push(ScheduledSet {
+                        names: vec![name.clone()],
+                        statement: stmt.range,
+                        instance: entry.instance(),
+                    });
+                }
+                StatementPlan::Table { every, .. } => {
+                    if let Some(ast::Stmt::CreateTableStmt(create)) = entry.statement() {
+                        if create.column_list().is_none() {
+                            let (at,msg)=self.check_span(entry.instance(),create.name_path().map_or(stmt.range,|path|path.syntax().text_range()),"A table that keeps input state needs a column list. Declare the columns before AS, as in CREATE TABLE points (x INT64) AS (...)".to_string());
+                            self.error(at, msg);
+                        }
+                    }
+                    *every = Every::Input;
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Bind later reads to a typed stand-in for the result at this statement.
     pub(super) fn create_table(&mut self, create: &ast::CreateTableStmt) -> StatementPlan {
         let range = create.syntax().text_range();
@@ -1580,6 +1683,19 @@ impl Pass<'_> {
             if scheduled {
                 return self.scheduled_table(create, name, path_range, schedule);
             }
+        }
+        if self
+            .scheduled
+            .iter()
+            .any(|table| table.statement == self.statement)
+        {
+            let schedule = Schedule {
+                every: Every::Input,
+                events: false,
+                immediate: false,
+                enabled: None,
+            };
+            return self.scheduled_table(create, name, path_range, Some(schedule));
         }
         if create.or_replace() || create.if_not_exists() {
             self.error(

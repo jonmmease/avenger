@@ -70,8 +70,12 @@ fn event_reads(document: &Document, file: &File) -> Vec<EventRead> {
         let start = range(at).start;
         format!("{}:{}", start.line, start.column)
     };
-    (document.analysis().into_iter())
-        .flat_map(|analysis| &analysis.event_outcomes)
+    let Some(analysis) = document.analysis() else {
+        return Vec::new();
+    };
+    let mut reads: Vec<_> = analysis
+        .event_outcomes
+        .iter()
         .map(|read| EventRead {
             path: file.path.to_path_buf(),
             range: range(read.range),
@@ -90,7 +94,26 @@ fn event_reads(document: &Document, file: &File) -> Vec<EventRead> {
                 .collect(),
             text: read.line(place),
         })
-        .collect()
+        .collect();
+    for statement in &analysis.input_statements {
+        let current = !statement.initial_only;
+        let detail = if current {
+            "runs when its inputs change"
+        } else {
+            "runs once at startup. To repeat, read a current input or set every"
+        };
+        reads.push(EventRead {
+            path: file.path.to_path_buf(),
+            range: range(statement.range),
+            outcome: if current { "input" } else { "initial" },
+            front: None,
+            variables: Vec::new(),
+            bounds: Vec::new(),
+            causes: Vec::new(),
+            text: format!("{} {detail}", statement.names.join(", ")),
+        });
+    }
+    reads
 }
 
 /// The reports of the selected files of a project, after its load, with the reads of

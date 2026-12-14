@@ -134,3 +134,28 @@ fn invalid_writer_references_and_recipes_are_rejected_at_decode() {
         );
     }
 }
+
+#[test]
+fn an_input_table_requires_v6_and_excludes_timer_and_cache_fields() {
+    use avenger_query_graph::proto::ChartGraphFile;
+    use prost::Message;
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let mut file =
+        ChartGraphFile::from_bytes(include_bytes!("baselines/chart_graph/held.graph")).unwrap();
+    file.scheduled[0].on_change = false;
+    file.scheduled[0].input = true;
+    file.scheduled[0].first_ipc = None;
+    assert!(ChartGraph::decode(&file.encode_to_vec(), &session.state()).is_err());
+    file.version = 6;
+    for i in 0..4 {
+        let mut bad = file.clone();
+        let table = &mut bad.scheduled[0];
+        match i {
+            0 => table.on_change = true,
+            1 => table.immediate = true,
+            2 => table.first_ipc = Some(vec![]),
+            _ => table.millis = Some(100),
+        }
+        assert!(ChartGraph::decode(&bad.encode_to_vec(), &session.state()).is_err());
+    }
+}

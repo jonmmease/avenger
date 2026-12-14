@@ -687,6 +687,7 @@ impl ChartQuery {
             // The plan of an option reads the values as the plans of the statement do.
             let period = match &schedule.every {
                 Every::Millis(millis) => Period::Millis(*millis),
+                Every::Input => Period::Input,
                 Every::Frame => Period::Frame,
                 Every::OnChange => Period::OnChange,
                 Every::Plan(plan) => {
