@@ -571,7 +571,7 @@ fn slabs_alike<Id>(tree: &Tree<Id>, a: usize, b: usize) -> bool {
 }
 
 fn check_wrap(grid: &GridNode, wrap: &WrapNode, path: &[PathStep]) -> Result<(), LayoutError> {
-    if let Some(gap) = &grid.gaps[0] {
+    for gap in grid.gaps.iter().flatten() {
         check_gap(gap, path)?;
     }
     non_negative(path, "minimum column width", wrap.min_column)?;
@@ -620,6 +620,30 @@ fn check_gap(gap: &Gap, path: &[PathStep]) -> Result<(), LayoutError> {
 
 fn check_track_size(size: TrackSize, path: &[PathStep]) -> Result<(), LayoutError> {
     match size {
+        TrackSize::Preferred {
+            min,
+            preferred,
+            weight,
+            max,
+        } => {
+            non_negative(path, "minimum", min)?;
+            if let Some(p) = preferred {
+                non_negative(path, "preferred", p)?;
+            }
+            if let Some(m) = max {
+                non_negative(path, "maximum", m)?;
+            }
+            if weight.is_some_and(|w| !w.is_finite() || w <= 0.)
+                || preferred.unwrap_or(min) < min
+                || max.is_some_and(|m| m < preferred.unwrap_or(min) || weight.is_none())
+            {
+                return Err(LayoutError::InvalidValue {
+                    path: path.to_vec(),
+                    field: "preferred track",
+                });
+            }
+            Ok(())
+        }
         TrackSize::Auto => Ok(()),
         TrackSize::Px(length) => non_negative(path, "px track size", length),
         TrackSize::FitContent(limit) => non_negative(path, "fit-content limit", limit),

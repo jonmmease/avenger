@@ -162,6 +162,14 @@ pub enum TrackSize {
         basis: f32,
         max: Option<f32>,
     },
+    /// Grow from the content minimum toward a preference in proportion to
+    /// the distance between them. Only weighted tracks take any surplus.
+    Preferred {
+        min: f32,
+        preferred: Option<f32>,
+        weight: Option<f32>,
+        max: Option<f32>,
+    },
     /// A row as tall as `column`'s final width divided by `ratio`, where `ratio` is width over
     /// height. Valid only for rows. Items larger than the row overflow it.
     Aspect { column: usize, ratio: f32 },
@@ -1143,6 +1151,8 @@ impl<Id> From<Wrap<Id>> for Layout<Id> {
 /// and its children cannot span. A solve without a canvas size puts every child on one line.
 #[derive(Clone, Debug)]
 pub struct Flow<Id = usize> {
+    pub(crate) column: bool,
+    pub(crate) row_gap: Option<Gap>,
     pub(crate) common: Common<Id>,
     pub(crate) children: Vec<Layout<Id>>,
     pub(crate) rows: Track,
@@ -1158,9 +1168,17 @@ impl<Id> Flow<Id> {
             children: children.into_iter().map(Into::into).collect(),
             rows: Track::fr(1.0),
             gap: None,
+            column: false,
+            row_gap: None,
             distribute: [Distribute::Start, Distribute::Stretch],
             matches: Vec::new(),
         }
+    }
+
+    /// Switch to one item per line as soon as the whole row no longer fits.
+    pub fn column(mut self, column: bool) -> Self {
+        self.column = column;
+        self
     }
 
     /// The size and tag of every line's row. Rows are `Fr(1)` unless declared otherwise.
@@ -1172,6 +1190,12 @@ impl<Id> Flow<Id> {
     /// The gaps between the children of a line and between the lines.
     pub fn gap(mut self, gap: Gap) -> Self {
         self.gap = Some(gap);
+        self
+    }
+
+    /// Override the gap between lines without changing the horizontal gap.
+    pub fn row_gap(mut self, gap: Gap) -> Self {
+        self.row_gap = Some(gap);
         self
     }
 

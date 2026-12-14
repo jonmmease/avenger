@@ -143,6 +143,7 @@ pub(crate) struct WrapNode {
     pub max_columns: Option<usize>,
     pub rows: Track,
     pub flow: bool,
+    pub column: bool,
     pub arrangement: Arrangement,
 }
 
@@ -290,11 +291,12 @@ impl<Id: Clone> Tree<Id> {
         };
         // A Wrap and a Flow start at one column, so that the width pass measures every child
         // as one column, whatever the arrangement that it then takes.
-        let wrap_node = |flow, min_column, max_columns, rows: &Track| WrapNode {
+        let wrap_node = |flow, column, min_column, max_columns, rows: &Track| WrapNode {
             min_column,
             max_columns,
             rows: rows.clone(),
             flow,
+            column,
             arrangement: Arrangement::Columns(1),
         };
         let kind = match layout {
@@ -322,6 +324,7 @@ impl<Id: Clone> Tree<Id> {
                 rules: wrap.rules.clone(),
                 kind: GridKind::Wrap(wrap_node(
                     false,
+                    false,
                     wrap.min_column,
                     wrap.max_columns,
                     &wrap.rows,
@@ -330,13 +333,16 @@ impl<Id: Clone> Tree<Id> {
             Layout::Flow(flow) => NodeKind::Grid(Box::new(GridNode {
                 tracks: [Vec::new(), Vec::new()],
                 children: Vec::new(),
-                gaps: [flow.gap.clone(), flow.gap.clone()],
+                gaps: [
+                    flow.gap.clone(),
+                    flow.row_gap.clone().or_else(|| flow.gap.clone()),
+                ],
                 distribute: flow.distribute,
                 rules: Rules {
                     matches: flow.matches.clone(),
                     ..Rules::default()
                 },
-                kind: GridKind::Wrap(wrap_node(true, 0.0, None, &flow.rows)),
+                kind: GridKind::Wrap(wrap_node(true, flow.column, 0.0, None, &flow.rows)),
             })),
         };
         self.nodes.push(Node {

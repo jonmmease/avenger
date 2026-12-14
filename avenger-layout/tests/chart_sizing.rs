@@ -76,3 +76,36 @@ fn a_solve_without_a_size_takes_the_natural_size_with_its_padding() {
     assert_eq!(wide.size(), Size::new(500.0, 170.0));
     assert_eq!(wide.region(&"plot").unwrap().content.width, 480.0);
 }
+
+#[test]
+fn stack_tracks_interpolate_then_share_the_surplus() {
+    use avenger_layout::{Grid, GridSlot, TrackSize};
+    let track = |min, p, w, max| {
+        Track::sized(TrackSize::Preferred {
+            min,
+            preferred: Some(p),
+            weight: Some(w),
+            max,
+        })
+    };
+    let layout: Layout<Id> = Grid::new(
+        [track(60., 160., 1., Some(185.)), track(40., 90., 2., None)],
+        [Track::auto()],
+    )
+    .child(GridSlot::new(0, 0), Leaf::new().id("a"))
+    .child(GridSlot::new(1, 0), Leaf::new().id("b"))
+    .into();
+    for (width, want) in [
+        (80., [60., 40.]),
+        (175., [110., 65.]),
+        (250., [160., 90.]),
+        (310., [180., 130.]),
+        (340., [185., 155.]),
+    ] {
+        let solution = layout.solve(&SolveOptions::sized(width, 40.)).unwrap();
+        assert_eq!(
+            ["a", "b"].map(|id| solution.region(&id).unwrap().content.width),
+            want
+        );
+    }
+}

@@ -233,7 +233,7 @@ fn grows(size: TrackSize) -> bool {
 
 /// Whether a track takes its items' sizes: an Auto, fit-content or Fr track.
 fn intrinsic(size: TrackSize) -> bool {
-    grows(size) || matches!(size, TrackSize::Fr { .. })
+    grows(size) || matches!(size, TrackSize::Fr { .. } | TrackSize::Preferred { .. })
 }
 
 /// The base size and growth limit of each track. Px sizes and Aspect sizes from `aspect` are
@@ -263,6 +263,7 @@ pub(crate) fn track_sizes(
         sizes.base[index] = match track {
             TrackSize::Px(pixels) => f64::from(pixels),
             TrackSize::Aspect { .. } => aspect.get(index).copied().flatten().unwrap_or(0.0),
+            TrackSize::Preferred { min, .. } => f64::from(min),
             TrackSize::Fr { basis, .. } => f64::from(basis),
             TrackSize::Auto | TrackSize::FitContent(_) => 0.0,
         };
@@ -314,6 +315,9 @@ pub(crate) fn track_sizes(
         for (index, &track) in problem.tracks.iter().enumerate() {
             let limit = match track {
                 TrackSize::FitContent(cap) => sizes.limits[index].min(f64::from(cap)),
+                TrackSize::Preferred { preferred, max, .. } => preferred
+                    .map_or(sizes.limits[index], f64::from)
+                    .min(max.map_or(f64::INFINITY, f64::from)),
                 TrackSize::Auto | TrackSize::Fr { .. } => sizes.limits[index],
                 _ => 0.0,
             };
@@ -401,7 +405,7 @@ fn spread_over(problem: &TrackOwnerProblem, tracks: Range<usize>) -> Vec<usize> 
                 if auto {
                     grows(size)
                 } else {
-                    matches!(size, TrackSize::Fr { .. })
+                    matches!(size, TrackSize::Fr { .. } | TrackSize::Preferred { .. })
                 }
             })
             .collect()
@@ -506,10 +510,36 @@ pub(crate) fn allocate(
     let mut sizes = sizes.base.clone();
     let mut leftover = available - extent(&sizes, gaps);
     if leftover > 0.0 {
+        let needs = |i: usize| {
+            if matches!(tracks[i], TrackSize::Preferred { .. }) {
+                limits[i] - sizes[i]
+            } else {
+                0.0
+            }
+        };
+        let total = (0..tracks.len()).map(needs).sum::<f64>();
+        if total > 0.0 {
+            let fraction = (leftover / total).min(1.0);
+            for (i, size) in sizes.iter_mut().enumerate() {
+                if matches!(tracks[i], TrackSize::Preferred { .. }) {
+                    *size += (limits[i] - *size) * fraction;
+                }
+            }
+            leftover = (leftover - total).max(0.0);
+        }
         leftover = maximize(tracks, &mut sizes, limits, leftover);
     }
     let fr: Vec<usize> = (0..tracks.len())
-        .filter(|&track| matches!(tracks[track], TrackSize::Fr { .. }))
+        .filter(|&track| {
+            matches!(
+                tracks[track],
+                TrackSize::Fr { .. }
+                    | TrackSize::Preferred {
+                        weight: Some(_),
+                        ..
+                    }
+            )
+        })
         .collect();
     if leftover > 0.0 && !fr.is_empty() {
         share_fr(tracks, &fr, &mut sizes, leftover, cap);
@@ -609,11 +639,17 @@ fn share_fr(tracks: &[TrackSize], fr: &[usize], sizes: &mut [f64], leftover: f64
         .iter()
         .zip(&base)
         .map(|(&track, &base)| {
-            let TrackSize::Fr { weight, basis, max } = tracks[track] else {
-                unreachable!("only Fr tracks share")
+            let (weight, basis, max) = match tracks[track] {
+                TrackSize::Fr { weight, basis, max } => (weight, f64::from(basis), max),
+                TrackSize::Preferred {
+                    weight: Some(weight),
+                    max,
+                    ..
+                } => (weight, base, max),
+                _ => unreachable!("only weighted tracks share"),
             };
             let limit = max.map_or(f64::INFINITY, f64::from).min(cap).max(base);
-            (f64::from(weight).max(0.0), f64::from(basis), limit)
+            (f64::from(weight).max(0.0), basis, limit)
         })
         .collect();
     let space = leftover + base.iter().sum::<f64>();

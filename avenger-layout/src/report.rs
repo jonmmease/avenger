@@ -379,6 +379,7 @@ pub(crate) fn ranges(rect: &Rect) -> [(f32, f32); 2] {
 fn track_size(size: &TrackSize) -> String {
     match size {
         TrackSize::Auto => "Auto".to_string(),
+        TrackSize::Preferred { .. } => format!("{size:?}"),
         TrackSize::Px(length) => format!("{}px", number(*length)),
         TrackSize::FitContent(limit) => format!("fit-content {}", number(*limit)),
         TrackSize::Fr { weight, basis, max } => {

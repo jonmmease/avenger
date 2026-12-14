@@ -1568,7 +1568,9 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let node = owner_plan.node;
         let settings = (direction == H).then(|| tree.wrap(node)).flatten();
         let mut allocation = match settings {
-            Some(settings) if settings.flow => self.flow_lines(node, range.1 - range.0),
+            Some(settings) if settings.flow => {
+                self.flow_lines(node, range.1 - range.0, settings.column)
+            }
             Some(_) => self.wrap_columns(node, range.1 - range.0),
             None => self.owner_allocation(direction, owner, range.1 - range.0),
         };
@@ -1704,7 +1706,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
     /// A flow's lines in `width`: each child at its fit-content width, a line breaking before a
     /// child that would pass the width, and each line's leftover space placed by the flow's
     /// distribution. Records the lines, and returns one span per child.
-    fn flow_lines(&mut self, node: usize, width: f64) -> Allocation {
+    fn flow_lines(&mut self, node: usize, width: f64, column: bool) -> Allocation {
         let tree = self.tree;
         let state = &self.states[0];
         let gap = state.column_gap[node];
@@ -1718,6 +1720,14 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let lines = match &self.arrangements[position] {
             // The last attempt keeps its tree's lines, so that the rows match them.
             Arrangement::Lines(lines) if !self.recount => lines.clone(),
+            _ if column => {
+                let total = sizes.iter().sum::<f64>() + gap * sizes.len().saturating_sub(1) as f64;
+                if total > width + 1e-4 {
+                    (0..sizes.len()).collect()
+                } else {
+                    vec![0; sizes.len()]
+                }
+            }
             _ => break_lines(&sizes, |_| gap, width),
         };
         let mut starts = vec![0.0f64; children.len()];
@@ -1965,6 +1975,21 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                     }
                     TrackSize::FitContent(limit) => (min, fit.min(f64::from(limit)).max(min)),
                     // Validation rejects Aspect tracks in a stack.
+                    TrackSize::Preferred {
+                        min: floor,
+                        preferred,
+                        max,
+                        ..
+                    } => {
+                        let min = min.max(f64::from(floor));
+                        (
+                            min,
+                            preferred
+                                .map_or(fit, f64::from)
+                                .min(max.map_or(f64::INFINITY, f64::from))
+                                .max(min),
+                        )
+                    }
                     TrackSize::Auto | TrackSize::Aspect { .. } => (min, fit.max(min)),
                 }
             })
