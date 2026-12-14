@@ -1,6 +1,9 @@
 //! The clauses of a selection: the part of the selection that each owner wrote.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    hash::{Hash, Hasher},
+};
 
 use arrow::array::ArrayRef;
 use avenger_scales::scalar::Scalar;
@@ -9,8 +12,36 @@ use crate::{Condition, Result, SelectionError};
 
 /// The typed grouping values that identify one panel of a selection writer.
 /// An ungrouped writer has an empty partition.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, Eq)]
 pub struct Partition(pub(crate) BTreeMap<String, Scalar>);
+
+// Compare the elapsed length without changing the values carried by a
+// selection clause. Retain the original type to distinguish decimal keys.
+fn panel_value(value: &ArrayRef) -> (&arrow::datatypes::DataType, Scalar) {
+    let key = avenger_interval::keys(value).unwrap_or_else(|_| value.clone());
+    (value.data_type(), Scalar(key))
+}
+
+impl PartialEq for Partition {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(&other.0)
+                .all(|((k, a), (j, b))| k == j && panel_value(a.array()) == panel_value(b.array()))
+    }
+}
+
+impl Hash for Partition {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+        for (name, value) in &self.0 {
+            name.hash(state);
+            panel_value(value.array()).hash(state);
+        }
+    }
+}
 
 impl Partition {
     /// Each named column supplies one value, which may be null.
@@ -42,7 +73,11 @@ impl Partition {
     pub fn matches(&self, columns: &BTreeMap<String, ArrayRef>) -> bool {
         self.0.len() == columns.len()
             && columns.iter().all(|(name, value)| {
-                value.len() == 1 && self.0.get(name) == Some(&Scalar(value.clone()))
+                value.len() == 1
+                    && self
+                        .0
+                        .get(name)
+                        .is_some_and(|v| panel_value(v.array()) == panel_value(value))
             })
     }
 }

@@ -435,9 +435,13 @@ impl<'a> Values<'a> {
 /// The key of `value`, an array of one element: its type and the row of its value, which are
 /// equal exactly when two values are equal.
 pub(crate) fn value_key(value: &ArrayRef) -> std::result::Result<Vec<u8>, String> {
-    let converter = RowConverter::new(vec![SortField::new(value.data_type().clone())])
+    // Retain the declared type in the key. Only the comparable row changes,
+    // so equivalent intervals route events to the same panel after a reload.
+    let normalized = avenger_interval::keys(value).map_err(|error| error.to_string())?;
+    let converter = RowConverter::new(vec![SortField::new(normalized.data_type().clone())])
         .map_err(|error| error.to_string())?;
-    let rows = (converter.convert_columns(std::slice::from_ref(value)))
+    let rows = converter
+        .convert_columns(&[normalized])
         .map_err(|error| error.to_string())?;
     let mut key = format!("{}", value.data_type()).into_bytes();
     key.push(0);

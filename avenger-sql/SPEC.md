@@ -551,6 +551,8 @@ The call with `id => 'mass'` owns `mass.range`. Inside that instance, `exclude =
 
 #### Repeat a brush by panel
 
+An interval key uses elapsed time. For example, `INTERVAL 1 MONTH` and `INTERVAL 30 DAY` share a panel, its private state and its selection writer. The panel keeps an original interval value for display and calendar arithmetic.
+
 In [the island example](../examples/selection-set/reports/panels.av.qmd), each island has a mass brush. Both brushes contribute to `picked`. A row on Dream should ignore the Dream brush and still satisfy the Biscoe brush. Use `selected(picked, exclude_partition => 'mass')` in the `WHERE` before `GROUP BY island`.
 
 | Filter | Clauses the row must satisfy for an intersect selection |

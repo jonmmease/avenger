@@ -4,6 +4,7 @@ use super::{
     component, held, initial_rows, previous_id, rows, selection, with_tables, Analysis, Every,
     Held, Pass, Rows, ScheduledRows, StatementPlan,
 };
+use crate::library::interval_key;
 use avenger_datafusion_shared::transform_down_shared;
 use avenger_selection::Partition;
 use avenger_sql_syntax::TextRange;
@@ -83,10 +84,19 @@ impl Pass<'_> {
             }
             let ty = input.schema().data_type(c).ok()?.clone();
             let key = slot(format!("{prefix}{index}"), ty.clone());
+            // Compare with the same keys as GROUP BY. Keep the original value
+            // in the projected panel column for labels and calendar arithmetic.
+            let compare = |value| {
+                if interval_key::has_interval(&ty) {
+                    interval_key::key(value)
+                } else {
+                    value
+                }
+            };
             let eq = Expr::BinaryExpr(BinaryExpr::new(
-                Box::new(Expr::Column(c.clone())),
+                Box::new(compare(Expr::Column(c.clone()))),
                 Operator::IsNotDistinctFrom,
-                Box::new(key.clone()),
+                Box::new(compare(key.clone())),
             ));
             predicate = Some(match predicate {
                 Some(p) => p.and(eq),
@@ -124,8 +134,8 @@ impl Pass<'_> {
         }
         let domain = LogicalPlanBuilder::from(base)
             .project(projected)
-            .and_then(|b| b.distinct())
             .and_then(|b| b.build())
+            .and_then(super::intervals::distinct)
             .map_err(|e| self.datafusion_error(at, e))
             .ok()?;
         *rows = rows::filter(rows.clone(), predicate?)

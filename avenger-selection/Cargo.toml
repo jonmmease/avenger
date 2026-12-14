@@ -7,6 +7,7 @@ description = "Selections of rows: clauses and their conditions, pixel grids, ma
 readme = "README.md"
 
 [dependencies]
+avenger-interval = { path = "../avenger-interval" }
 arrow = { workspace = true }
 foldhash = "0.2"
 avenger-scales = { path = "../avenger-scales" }

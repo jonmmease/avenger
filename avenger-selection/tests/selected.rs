@@ -327,3 +327,21 @@ fn a_partition_requires_distinct_named_scalar_columns() {
     assert!(Partition::try_from_arrays([("x".into(), numbers(&[]))]).is_err());
     assert!(Partition::try_from_arrays([("x".into(), numbers(&[1., 2.]))]).is_err());
 }
+
+#[test]
+fn equivalent_interval_partitions_have_one_writer() {
+    use arrow::{array::IntervalMonthDayNanoArray, datatypes::IntervalMonthDayNano};
+    use std::collections::HashSet;
+
+    let panel = |months, days| {
+        let span = IntervalMonthDayNano::new(months, days, 0);
+        let value = Arc::new(IntervalMonthDayNanoArray::from(vec![span])) as ArrayRef;
+        Partition::try_from_arrays([("span".into(), value)]).unwrap()
+    };
+    let month = panel(1, 0);
+    let days = panel(0, 30);
+    let longer = panel(0, 31);
+    assert!(month.matches(&days.arrays().collect()));
+    assert!(!month.matches(&longer.arrays().collect()));
+    assert_eq!(HashSet::from([month, days, longer]).len(), 2);
+}

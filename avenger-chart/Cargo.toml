@@ -14,6 +14,7 @@ descriptors = []
 functions = []
 
 [dependencies]
+avenger-interval = { path = "../avenger-interval" }
 arrow = { workspace = true }
 prost = { workspace = true }
 thiserror = { workspace = true }

@@ -20,6 +20,7 @@ use crate::{
     Clause, Condition, Partition, Predicate, PreparedCondition, Resolution, Result, SelectionError,
     SelectionState,
 };
+use avenger_interval as interval;
 
 /// The options of the test of one selection.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -422,6 +423,15 @@ where
 fn not_distinct_from(column: &ArrayRef, value: &ArrayRef) -> Result<BooleanBuffer> {
     let DataType::Dictionary(_, _) = column.data_type() else {
         let value = cast_to(value, column.data_type())?;
+        if interval::has_interval(column.data_type()) {
+            let keys = interval::keys(column)?;
+            let key = interval::keys(&value)?;
+            let cmp =
+                arrow::array::make_comparator(keys.as_ref(), key.as_ref(), Default::default())?;
+            return Ok(BooleanBuffer::collect_bool(column.len(), |i| {
+                cmp(i, 0).is_eq()
+            }));
+        }
         return Ok(not_distinct(column, &Scalar::new(value))?.values().clone());
     };
     let dictionary = column.as_any_dictionary();

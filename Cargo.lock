@@ -636,6 +636,7 @@ name = "avenger-chart"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "avenger-interval",
  "prost",
  "prost-build",
  "prost-types",
@@ -1424,6 +1425,7 @@ name = "avenger-selection"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "avenger-interval",
  "avenger-scales",
  "foldhash 0.2.0",
  "thiserror 2.0.21",
