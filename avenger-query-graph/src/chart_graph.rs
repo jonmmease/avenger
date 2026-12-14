@@ -43,6 +43,7 @@ use avenger_selection::{Clause, Resolution, SelectionState};
 pub use avenger_selection::{Focus, FocusDimension};
 use avenger_selection_datafusion::preaggregate;
 use avenger_streaming::{reads_events, EventLog, Fallbacks, Fronts, Mode, Param, Reason};
+use chrono::{DateTime, Utc};
 use datafusion::{
     arrow::{
         array::{AsArray, RecordBatch},
@@ -2148,7 +2149,7 @@ impl ChartGraph {
             .filter(|index| reached[*index] && !follows[*index])
             .map(|index| (index, columns[index].clone()))
             .collect();
-        let resolved = resolve(&cut, &inputs, &extra, lazy.clone()).await?;
+        let resolved = resolve(&cut, &inputs, &extra, lazy.clone(), None).await?;
         let bake = Bake {
             nodes: &nodes,
             follows,
@@ -2999,6 +3000,7 @@ impl ChartGraph {
         position: usize,
         params: &HashMap<String, ScalarAndMetadata>,
         selections: &BTreeMap<String, SelectionState>,
+        statement_time: Option<DateTime<Utc>>,
     ) -> Result<ScalarValue> {
         let value = &self.values[position];
         match (&value.graph, &value.first) {
@@ -3027,7 +3029,7 @@ impl ChartGraph {
                     ..Inputs::default()
                 };
                 self.bind(of, &inputs.params).await?;
-                let run = graph.run(&inputs).await?;
+                let run = crate::run::run(graph, &inputs, statement_time).await?;
                 let schema = graph.inner.plans[0].schema();
                 first_value(&run.batches[0], schema.as_arrow())
             }
@@ -3179,7 +3181,7 @@ impl ChartGraph {
                         self.bind_seed(position, &params).await?;
                         seed.clone()
                     }
-                    None => self.computed(position, &params, &selections).await?,
+                    None => self.computed(position, &params, &selections, None).await?,
                 };
                 params.insert(value.placeholder.clone(), computed.into());
                 position += 1;
@@ -3237,6 +3239,9 @@ impl ChartGraph {
                     Some(events) => Some(self.fill(events).await),
                     None => None,
                 };
+                // Each output has its own query graph, but CURRENT_TIMESTAMP()
+                // must be constant across the entire SET.
+                let statement_time = (group.len() > 1).then(Utc::now);
                 let mut next = Vec::with_capacity(end - position);
                 for position in position..end {
                     let seeded = handoff
@@ -3247,7 +3252,10 @@ impl ChartGraph {
                             self.bind_seed(position, &params).await?;
                             v.clone()
                         }
-                        None => self.computed(position, &params, &selections).await?,
+                        None => {
+                            self.computed(position, &params, &selections, statement_time)
+                                .await?
+                        }
                     });
                 }
                 if let (Some(events), Some(read)) = (events, read) {
@@ -3530,7 +3538,7 @@ impl ChartGraph {
         }
         let on = match schedule.enabled {
             Some(position) => {
-                let condition = self.computed(position, params, selections).await?;
+                let condition = self.computed(position, params, selections, None).await?;
                 condition == ScalarValue::Boolean(Some(true))
             }
             None => true,
@@ -3611,7 +3619,7 @@ impl ChartGraph {
         params: &HashMap<String, ScalarAndMetadata>,
         selections: &BTreeMap<String, SelectionState>,
     ) -> Result<Option<Duration>> {
-        let value = self.computed(position, params, selections).await?;
+        let value = self.computed(position, params, selections, None).await?;
         match value.cast_to(&DataType::Int64)? {
             ScalarValue::Int64(Some(millis)) if millis > 0 => {
                 Ok(Some(Duration::from_millis(millis as u64)))

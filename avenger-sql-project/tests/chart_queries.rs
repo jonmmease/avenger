@@ -3885,6 +3885,28 @@ async fn the_variables_of_one_scheduled_set_step_as_one() {
     }
 }
 
+#[tokio::test]
+async fn one_scheduled_set_has_one_timestamp_across_its_outputs() {
+    // Use the live clock. Replay already freezes time for an entire frame.
+    let text = "DECLARE a INT64; DECLARE b INT64;
+                SET (a, b) = (FROM one_row
+                    |> EXTEND UNIX_MICROS(CURRENT_TIMESTAMP()) AS t
+                    |> SELECT AS STRUCT t, t) OPTIONS (every = 'frame');
+                FROM one_row |> SELECT text_box(CAST(a AS STRING)) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        first_chart(graph).await;
+        let before = scheduled(graph, "a");
+        assert_eq!(before, scheduled(graph, "b"), "{kind}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        tick(graph, 16).await;
+        let after = scheduled(graph, "a");
+        assert_eq!(after, scheduled(graph, "b"), "{kind}");
+        assert_ne!(before, after, "{kind}");
+    }
+}
+
 /// A `SET` with a schedule whose value is a query over a table follows a change of the table at
 /// its tick, and not at a run before it.
 #[tokio::test]

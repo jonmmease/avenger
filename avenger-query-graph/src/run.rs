@@ -15,6 +15,7 @@ use avenger_datafusion_group_rows as group_rows;
 use avenger_datafusion_if::leaf_name;
 use avenger_selection::SelectionState;
 use avenger_selection_datafusion::{bind_selections, preaggregate::Focus, Owners};
+use chrono::{DateTime, Utc};
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
     catalog::TableProvider,
@@ -404,7 +405,7 @@ fn result() -> (FlightResult, oneshot::Sender<crate::task::Task>) {
     (result, sender)
 }
 
-/// The states of the session of a run, each with the time where the run first planned a node.
+/// The session states of a run share one query start time.
 struct States {
     /// The state of the graph.
     session: SessionState,
@@ -418,12 +419,12 @@ struct States {
 }
 
 impl States {
-    /// The states of the graph `inner`, with now as the time of the run.
-    fn start(inner: &GraphInner) -> Arc<Self> {
+    fn start(inner: &GraphInner, statement_time: Option<DateTime<Utc>>) -> Arc<Self> {
         let mut session = inner.state.clone();
         session.mark_start_execution();
-        if let Some(clock) = crate::ReplayClock::of(&session) {
-            session.execution_props_mut().query_execution_start_time = Some(clock.time());
+        let replay = crate::ReplayClock::of(&session).map(|clock| clock.time());
+        if let Some(time) = replay.or(statement_time) {
+            session.execution_props_mut().query_execution_start_time = Some(time);
         }
         let mut small = inner.small.clone();
         *small.execution_props_mut() = session.execution_props().clone();
@@ -682,8 +683,12 @@ pub(crate) struct Resolved {
     pub results: Vec<Option<Arc<Kept>>>,
 }
 
-pub(crate) async fn run(graph: &QueryGraph, inputs: &Inputs) -> Result<Run> {
-    let resolved = resolve(graph, inputs, &[], 0..0).await?;
+pub(crate) async fn run(
+    graph: &QueryGraph,
+    inputs: &Inputs,
+    statement_time: Option<DateTime<Utc>>,
+) -> Result<Run> {
+    let resolved = resolve(graph, inputs, &[], 0..0, statement_time).await?;
     let nodes = &resolved.nodes;
     let batches = (nodes.tops.iter())
         .map(|top| {
@@ -712,6 +717,7 @@ pub(crate) async fn resolve(
     inputs: &Inputs,
     extra: &[(usize, BTreeSet<usize>)],
     deferred: std::ops::Range<usize>,
+    statement_time: Option<DateTime<Utc>>,
 ) -> Result<Resolved> {
     let inner = &graph.inner;
     let read: BTreeSet<usize> = (inner.direct.nodes.iter())
@@ -727,9 +733,9 @@ pub(crate) async fn resolve(
     };
     let forced = !Arc::ptr_eq(&nodes, &inner.direct);
     // The run makes its states when it first plans a node, so a run whose nodes all hit makes
-    // none. Both states have the time of that moment.
+    // none. A multi-output SET supplies the start time of the whole statement.
     let started = OnceLock::new();
-    let states = || started.get_or_init(|| States::start(inner));
+    let states = || started.get_or_init(|| States::start(inner, statement_time));
 
     let versions = versions(inner);
     let keys = (nodes.nodes.iter())

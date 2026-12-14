@@ -435,7 +435,7 @@ impl ChartGraph {
             }
         }
         count_work!(graph_inputs);
-        self.computed(slot, params, selections).await
+        self.computed(slot, params, selections, None).await
     }
 
     pub(super) async fn evaluate_writer(
