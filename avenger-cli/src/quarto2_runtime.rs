@@ -284,7 +284,7 @@ mod tests {
     /// The crates whose sources the runtime's build records: the library, the crates that read the
     /// graphs that this avenger writes and run their events, and the crates that evaluate and draw
     /// a chart, its widgets, its maps, and its images.
-    const TREES: [&str; 22] = [
+    const TREES: &[&str] = &[
         "avenger-chart-web",
         "avenger-query-web",
         "avenger-query-graph",
@@ -332,7 +332,7 @@ mod tests {
         }
         // The build saw the committed sources of the library, of the graphs' readers, and of the
         // chart's evaluation. A checkout without Git skips it.
-        for name in TREES {
+        for &name in TREES {
             let recorded = RUNTIME
                 .lines()
                 .find_map(|line| line.strip_prefix(&format!("{name} ")))
