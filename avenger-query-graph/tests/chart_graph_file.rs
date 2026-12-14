@@ -9,12 +9,13 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use avenger_query_graph::chart_graph::ChartGraph;
+use avenger_query_graph::{chart_graph::ChartGraph, proto::ChartGraphFile};
 use avenger_selection::{Clause, Condition};
 use datafusion::{
     arrow::array::{AsArray, Int64Array, RecordBatch},
     scalar::ScalarValue,
 };
+use prost::Message;
 
 const FILE: &[u8] = include_bytes!("baselines/chart_graph/bars.graph");
 const BRUSHED: &[u8] = include_bytes!("baselines/chart_graph/bars-brushed.chart");
@@ -71,47 +72,38 @@ async fn a_checked_in_file_follows_its_variable() {
     assert_eq!(chart(&moved[0]), chart(&first[0]));
 }
 
-#[tokio::test]
-async fn older_files_compute_missing_initial_table_rows_on_first_use() {
-    let session = avenger_sql::bake::baked_session().unwrap();
-    let bytes = include_bytes!("baselines/chart_graph/held.graph");
-    let graph = ChartGraph::decode(bytes, &session.state()).unwrap();
-    // The fixture computes (sum(1,2,3,4) + bins) * 2 through two held tables.
-    let moved = BTreeMap::from([("bins".to_string(), ScalarValue::from(8_i64))]);
-    let rows = graph.run(&BTreeMap::new(), &moved, None).await.unwrap();
-    assert_eq!(
-        ScalarValue::try_from_array(rows[0][0].column(0), 0).unwrap(),
-        ScalarValue::from(36_i64)
-    );
+#[test]
+fn only_the_current_graph_format_is_accepted() {
+    let mut file = ChartGraphFile::from_bytes(FILE).unwrap();
+    assert_eq!(file.version, 0);
+    file.version = 1;
+    assert!(ChartGraphFile::from_bytes(&file.encode_to_vec()).is_err());
 }
 
 #[test]
-fn a_held_table_cannot_claim_a_timer_or_another_tables_name() {
-    use avenger_query_graph::proto::ChartGraphFile;
-    use prost::Message;
+fn a_held_table_requires_initial_rows_and_a_unique_name_without_a_timer() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let bytes = include_bytes!("baselines/chart_graph/held.graph");
     let file = ChartGraphFile::from_bytes(bytes).unwrap();
     assert_eq!(file.scheduled.len(), 2);
     assert!(file.scheduled.iter().all(|t| t.on_change));
-    for (index, mut file) in [file.clone(), file].into_iter().enumerate() {
-        if index == 0 {
-            file.scheduled[0].millis = Some(1000);
-        } else {
-            file.scheduled[1].name = file.scheduled[0].name.clone();
+    ChartGraph::decode(bytes, &session.state()).unwrap();
+    for change in 0..3 {
+        let mut bad = file.clone();
+        match change {
+            0 => bad.scheduled[0].first_ipc = None,
+            1 => bad.scheduled[0].millis = Some(1000),
+            _ => bad.scheduled[1].name = bad.scheduled[0].name.clone(),
         }
-        assert!(ChartGraph::decode(&file.encode_to_vec(), &session.state()).is_err());
+        assert!(ChartGraph::decode(&bad.encode_to_vec(), &session.state()).is_err());
     }
 }
 
 #[test]
 fn invalid_writer_references_and_recipes_are_rejected_at_decode() {
-    use avenger_query_graph::proto::ChartGraphFile;
-    use prost::Message;
     let session = avenger_sql::bake::baked_session().unwrap();
     let bytes = include_bytes!("baselines/chart_graph/writers.graph");
     let file = ChartGraphFile::from_bytes(bytes).unwrap();
-    assert_eq!(file.version, 5);
     ChartGraph::decode(bytes, &session.state()).unwrap();
     for change in 0..10 {
         let mut bad = file.clone();
@@ -136,17 +128,14 @@ fn invalid_writer_references_and_recipes_are_rejected_at_decode() {
 }
 
 #[test]
-fn an_input_table_requires_v6_and_excludes_timer_and_cache_fields() {
-    use avenger_query_graph::proto::ChartGraphFile;
-    use prost::Message;
+fn an_input_table_excludes_timer_and_cache_fields() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let mut file =
         ChartGraphFile::from_bytes(include_bytes!("baselines/chart_graph/held.graph")).unwrap();
     file.scheduled[0].on_change = false;
     file.scheduled[0].input = true;
     file.scheduled[0].first_ipc = None;
-    assert!(ChartGraph::decode(&file.encode_to_vec(), &session.state()).is_err());
-    file.version = 6;
+    ChartGraph::decode(&file.encode_to_vec(), &session.state()).unwrap();
     let mut collision = file.clone();
     collision.scheduled[1].on_change = false;
     collision.scheduled[1].first_ipc = None;
@@ -158,7 +147,7 @@ fn an_input_table_requires_v6_and_excludes_timer_and_cache_fields() {
         match i {
             0 => table.on_change = true,
             1 => table.immediate = true,
-            2 => table.first_ipc = Some(vec![]),
+            2 => table.first_ipc = file.scheduled[1].first_ipc.clone(),
             _ => table.millis = Some(100),
         }
         assert!(ChartGraph::decode(&bad.encode_to_vec(), &session.state()).is_err());

@@ -89,8 +89,7 @@ pub use writers::{ChartRun, ChartWriter, FirstDraw, WriterSnapshot};
 use writers::{History, Writer};
 
 /// The version of a graph's file, which a reader checks before it reads the rest.
-pub const FILE_VERSION: u32 = 6;
-const PRIOR_VERSION: u32 = 5;
+pub const FILE_VERSION: u32 = 0;
 
 /// The bytes of the results that a baked graph's store keeps, and of the largest that it keeps.
 const STORE: StoreConfig = StoreConfig {
@@ -186,7 +185,7 @@ impl ChartGraphFile {
     /// The file of `bytes`, of a version that this reader reads.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let file = ChartGraphFile::decode(bytes).map_err(invalid)?;
-        if !matches!(file.version, PRIOR_VERSION | FILE_VERSION) {
+        if file.version != FILE_VERSION {
             return Err(invalid(format!(
                 "version {} of the file, which this reader, of version {FILE_VERSION}, does not read",
                 file.version
@@ -2510,11 +2509,7 @@ impl ChartGraph {
             })
             .collect::<Result<Vec<_>>>()?;
         let file = ChartGraphFile {
-            version: if self.has_input_statements() {
-                FILE_VERSION
-            } else {
-                PRIOR_VERSION
-            },
+            version: FILE_VERSION,
             tables,
             charts,
             selections: (self.selections.iter())
@@ -2591,12 +2586,11 @@ impl ChartGraph {
         let mut rows = Vec::with_capacity(file.scheduled.len());
         for table in &file.scheduled {
             let schema = schema_of(&table.schema)?;
-            let first = match &table.first_ipc {
-                None => None,
-                Some(_) if !table.on_change => {
-                    return Err(invalid("initial rows on a timer table"))
-                }
-                Some(bytes) => {
+            let first = match (table.on_change, &table.first_ipc) {
+                (false, None) => None,
+                (false, Some(_)) => return Err(invalid("initial rows require an on-change table")),
+                (true, None) => return Err(invalid("missing initial rows for an on-change table")),
+                (true, Some(bytes)) => {
                     let reader = StreamReader::try_new(bytes.as_slice(), None)?;
                     if reader.schema() != schema {
                         return Err(invalid("initial rows do not match the table schema"));
@@ -2672,8 +2666,7 @@ impl ChartGraph {
                 continue;
             };
             if schedule.input
-                && (file.version < FILE_VERSION
-                    || schedule.millis.is_some()
+                && (schedule.millis.is_some()
                     || schedule.every.is_some()
                     || schedule.enabled.is_some()
                     || schedule.immediate
@@ -2734,13 +2727,11 @@ impl ChartGraph {
                 return Err(invalid("duplicate statement for a scheduled table"));
             }
             if table.input
-                && (file.version < FILE_VERSION
-                    || table.on_change
+                && (table.on_change
                     || table.millis.is_some()
                     || table.every.is_some()
                     || table.enabled.is_some()
-                    || table.immediate
-                    || table.first_ipc.is_some())
+                    || table.immediate)
             {
                 return Err(invalid("invalid input schedule for a table"));
             }
