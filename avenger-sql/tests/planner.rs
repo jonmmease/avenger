@@ -1469,3 +1469,77 @@ async fn group_keys_remain_local_in_unnest_and_function_arguments() {
             |> AGGREGATE COUNT(*) AS n) AS cnt GROUP BY k";
     assert_eq!(json(query).await, r#"[{"k":1,"cnt":1}]"#);
 }
+
+// The GoogleSQL evaluator omits null fields from JSON. Keep them explicit
+// here to distinguish an unknown comparison from false.
+#[tokio::test]
+async fn struct_comparison_is_positional_and_preserves_nulls() {
+    let query = "FROM UNNEST([1, 2, 3]) AS n |> ORDER BY n
+        |> SELECT STRUCT(n AS x, 2 AS y) = STRUCT(1 AS y, 2 AS x) AS eq,
+          STRUCT(n AS x, 2 AS y) <> (1, 2) AS ne,
+          STRUCT(n AS x, 2 AS y) IN ((1, CAST(NULL AS INT64)), (2, 2)) AS member,
+          (n, 2) NOT IN UNNEST([STRUCT(1 AS a, CAST(NULL AS INT64) AS b), (2, 2)]) AS excluded";
+    assert_eq!(
+        json(query).await,
+        concat!(
+            r#"[{"eq":true,"ne":false,"member":null,"excluded":null},"#,
+            r#"{"eq":false,"ne":true,"member":true,"excluded":false},"#,
+            r#"{"eq":false,"ne":true,"member":false,"excluded":true}]"#
+        )
+    );
+    let query = "FROM UNNEST([1]) AS n |> SELECT
+        STRUCT(n AS x) = CAST(NULL AS STRUCT<y INT64>) AS missing,
+        CAST(NULL AS STRUCT<x INT64>) IS DISTINCT FROM STRUCT(CAST(NULL AS INT64) AS y) AS different,
+        STRUCT(n AS x) IN UNNEST([CAST(NULL AS STRUCT<y INT64>), STRUCT(n AS z)]) AS found,
+        STRUCT(n AS x) IN UNNEST(ARRAY<STRUCT<y INT64>>[]) AS empty_set";
+    assert_eq!(
+        json(query).await,
+        r#"[{"missing":null,"different":true,"found":true,"empty_set":false}]"#
+    );
+}
+
+#[tokio::test]
+async fn struct_membership_preserves_field_order_in_columns_and_subqueries() {
+    let query = "FROM UNNEST([1,2,3]) AS n |> EXTEND [STRUCT(n AS y,2 AS x)] AS points
+        |> ORDER BY n |> SELECT STRUCT(1 AS x,2 AS y) IN UNNEST(points) AS found";
+    assert_eq!(
+        json(query).await,
+        r#"[{"found":true},{"found":false},{"found":false}]"#
+    );
+    let query = "FROM UNNEST([1,2,3]) AS x |> WHERE STRUCT(x AS a,2 AS b) NOT IN
+        (FROM UNNEST([1,2]) AS y |> SELECT (y, IF(y=1,NULL,2))) |> SELECT x";
+    assert_eq!(json(query).await, r#"[{"x":3}]"#);
+}
+
+#[tokio::test]
+async fn struct_join_keys_exclude_null_fields_but_keep_signed_zero() {
+    let query = "FROM UNNEST([1, 2, NULL]) AS x |> EXTEND STRUCT(x AS a) AS s
+        |> SELECT x, ARRAY(FROM UNNEST([1, 2, NULL]) AS y |> EXTEND STRUCT(y AS b) AS t
+            |> WHERE s=t |> SELECT y) AS matches |> ORDER BY x";
+    assert_eq!(
+        json(query).await,
+        r#"[{"x":null,"matches":[]},{"x":1,"matches":[1]},{"x":2,"matches":[2]}]"#
+    );
+    let query = "FROM UNNEST([-0.0, 1.0]) AS x
+        |> WHERE STRUCT(x AS a) IN (FROM UNNEST([0.0]) AS z |> SELECT STRUCT(z AS k))
+        |> SELECT 1 AS v";
+    assert_eq!(json(query).await, r#"[{"v":1}]"#);
+}
+
+#[test]
+fn struct_matching_still_requires_compatible_fields() {
+    for predicate in [
+        "STRUCT(x AS a) = (x, x)",
+        "STRUCT(x AS a) IN (STRUCT('text' AS b), STRUCT(x AS c))",
+        "STRUCT(x AS a) IN UNNEST([STRUCT('text' AS b)])",
+        "STRUCT(x AS a, s AS b) = STRUCT(s AS b, x AS a)",
+    ] {
+        let query = format!("FROM t |> WHERE {predicate}");
+        assert!(
+            pass::errors(&query)
+                .iter()
+                .any(|(message, _)| message.contains("No matching signature")),
+            "{query}"
+        );
+    }
+}

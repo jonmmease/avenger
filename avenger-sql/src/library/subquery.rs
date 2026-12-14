@@ -324,7 +324,7 @@ impl ScalarUDFImpl for ReadRows {
         };
         if let Some(probes) = args.args.get(3) {
             let probes = probes.to_array(1)?;
-            let equal = sql_equal(probes.as_ref(), groups.values().as_ref())?;
+            let equal = sql_equal(probes.as_ref(), groups.values().as_ref(), false)?;
             let result = BooleanArray::from_iter((0..rows).map(|i| {
                 // A match wins over an unknown comparison. No rows, even
                 // with a null probe, gives false.
@@ -413,14 +413,73 @@ impl ScalarUDFImpl for Single {
     }
 }
 
+/// Compare two whole columns without materializing an array of one
+/// candidate for each row. A constant operand has just one physical row.
+pub(crate) fn struct_equal(left: Expr, right: Expr) -> Expr {
+    STRUCT_EQUAL.call(vec![left, right])
+}
+
+pub(super) static STRUCT_EQUAL: LazyLock<Arc<ScalarUDF>> =
+    LazyLock::new(|| struct_comparison(false));
+pub(super) static STRUCT_SAME: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| struct_comparison(true));
+
+fn struct_comparison(null_safe: bool) -> Arc<ScalarUDF> {
+    Arc::new(ScalarUDF::new_from_impl(StructEqual {
+        signature: Signature::any(2, Volatility::Immutable),
+        null_safe,
+    }))
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct StructEqual {
+    signature: Signature,
+    null_safe: bool,
+}
+
+impl ScalarUDFImpl for StructEqual {
+    fn name(&self) -> &str {
+        if self.null_safe {
+            "$struct_same"
+        } else {
+            "$struct_equal"
+        }
+    }
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+    fn return_type(&self, _: &[DataType]) -> Result<DataType> {
+        Ok(DataType::Boolean)
+    }
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        use datafusion::arrow::array::BooleanArray;
+        let a = args.args[0].to_array(1)?;
+        let b = args.args[1].to_array(1)?;
+        let equal = sql_equal(a.as_ref(), b.as_ref(), self.null_safe)?;
+        let rows = if a.len() == 1 && b.len() == 1 {
+            1
+        } else {
+            args.number_rows
+        };
+        let result = BooleanArray::from_iter((0..rows).map(|i| {
+            equal(
+                if a.len() == 1 { 0 } else { i },
+                if b.len() == 1 { 0 } else { i },
+            )
+        }));
+        super::columnar(Arc::new(result), &args.args)
+    }
+}
+
 type Equality<'a> = Box<dyn Fn(usize, usize) -> Option<bool> + 'a>;
 
 /// Prepare one comparison per batch. Comparing positions avoids allocating a
 /// scalar for each candidate in each row, especially for strings and structs.
 /// Arrow sort equality differs for nulls, NaNs, signed zero and intervals.
+/// IS NOT DISTINCT FROM treats two nulls or two NaNs as equal at any depth.
 fn sql_equal<'a>(
     left: &'a dyn datafusion::arrow::array::Array,
     right: &'a dyn datafusion::arrow::array::Array,
+    null_safe: bool,
 ) -> Result<Equality<'a>> {
     use datafusion::arrow::{
         array::{make_comparator, AsArray},
@@ -428,16 +487,29 @@ fn sql_equal<'a>(
     };
     use DataType::{Float32, Float64, Interval, List, Null, Struct};
     let compare: Equality<'a> = match (left.data_type(), right.data_type()) {
-        (Null, _) | (_, Null) => return Ok(Box::new(|_, _| None)),
+        (Null, _) | (_, Null) => {
+            return Ok(Box::new(move |i, j| {
+                null_safe.then(|| {
+                    (left.data_type() == &Null || left.is_null(i))
+                        && (right.data_type() == &Null || right.is_null(j))
+                })
+            }))
+        }
         (Float32, Float32) => {
             let a = left.as_primitive::<Float32Type>();
             let b = right.as_primitive::<Float32Type>();
-            Box::new(move |i, j| Some(a.value(i) == b.value(j)))
+            Box::new(move |i, j| {
+                let (x, y) = (a.value(i), b.value(j));
+                Some(x == y || (null_safe && x.is_nan() && y.is_nan()))
+            })
         }
         (Float64, Float64) => {
             let a = left.as_primitive::<Float64Type>();
             let b = right.as_primitive::<Float64Type>();
-            Box::new(move |i, j| Some(a.value(i) == b.value(j)))
+            Box::new(move |i, j| {
+                let (x, y) = (a.value(i), b.value(j));
+                Some(x == y || (null_safe && x.is_nan() && y.is_nan()))
+            })
         }
         (Interval(IntervalUnit::MonthDayNano), Interval(IntervalUnit::MonthDayNano)) => {
             use super::interval::comparison_nanos;
@@ -448,7 +520,7 @@ fn sql_equal<'a>(
         (List(_), List(_)) => {
             let a = left.as_list::<i32>();
             let b = right.as_list::<i32>();
-            let equal = sql_equal(a.values().as_ref(), b.values().as_ref())?;
+            let equal = sql_equal(a.values().as_ref(), b.values().as_ref(), null_safe)?;
             Box::new(move |i, j| {
                 if a.value_length(i) != b.value_length(j) {
                     return Some(false);
@@ -464,7 +536,7 @@ fn sql_equal<'a>(
                 .columns()
                 .iter()
                 .zip(right.as_struct().columns())
-                .map(|(a, b)| sql_equal(a.as_ref(), b.as_ref()))
+                .map(|(a, b)| sql_equal(a.as_ref(), b.as_ref(), null_safe))
                 .collect::<Result<Vec<_>>>()?;
             Box::new(move |i, j| all_equal(fields.iter().map(|field| field(i, j))))
         }
@@ -475,7 +547,7 @@ fn sql_equal<'a>(
     };
     Ok(Box::new(move |i, j| {
         if left.is_null(i) || right.is_null(j) {
-            None
+            null_safe.then(|| left.is_null(i) && right.is_null(j))
         } else {
             compare(i, j)
         }
