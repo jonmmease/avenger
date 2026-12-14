@@ -765,7 +765,8 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
             "playback",
             "radio",
             "range_slider",
-            "slider"
+            "slider",
+            "text_input"
         ]
     );
 
@@ -808,7 +809,8 @@ fn standard_tools_and_controls_import_completion_hover_and_signature() {
             "playback",
             "radio",
             "range_slider",
-            "slider"
+            "slider",
+            "text_input"
         ]
     );
 
