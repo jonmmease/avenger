@@ -440,6 +440,45 @@ fn plot_at(state: &ChartAppState, at: [f32; 2], name: Option<&str>) -> Option<us
     }
 }
 
+/// A tool uses the full plot as the projection origin, even if an overlay clips
+/// its left edge. Only the visible part can start a gesture. Captured drags
+/// keep their original owner when they cross a foreground control.
+pub(crate) fn tool_hit(
+    state: &ChartAppState,
+    owner: &Identity,
+    at: [f32; 2],
+    trees: Option<&avenger_eventstream::manager::SceneTrees<'_>>,
+) -> bool {
+    use avenger_geometry::query::{Query, QueryShape, Relation};
+    let Some(plot) = state.tool_plot(owner) else {
+        return false;
+    };
+    if plot.kind == avenger_chart::CoordKind::Canvas
+        && !plot.input_bounds().is_some_and(|[lo, hi]| {
+            (0..2).all(|i| (lo[i]..=hi[i]).contains(&(at[i] - plot.rect[i])))
+        })
+    {
+        return false;
+    }
+    if plot.clip.is_some_and(|r| !r.contains(at))
+        || stack_at(state, at).is_some_and(|b| b.order > plot.order)
+    {
+        return false;
+    }
+    if let Some(trees) = trees.filter(|_| state.plots.iter().any(|p| p.foreground)) {
+        // Navigation runs on the chart scene. Brushes and selection focus
+        // run above it. In both cases the chart is the bottom scene.
+        let tree = trees.below().first().unwrap_or(trees);
+        let query = Query::new(QueryShape::Point(at), Relation::Intersects).limit(1);
+        let hits = tree.query(&query);
+        let name = hits.first().map(|h| h.mark_instance.name.as_str());
+        if plot_at(state, at, name).is_some_and(|i| state.plots[i].order > plot.order) {
+            return false;
+        }
+    }
+    true
+}
+
 fn stack_at(state: &ChartAppState, at: [f32; 2]) -> Option<&avenger_chart_eval::EvaluatedBox> {
     state
         .boxes

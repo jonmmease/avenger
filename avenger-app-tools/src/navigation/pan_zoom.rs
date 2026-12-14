@@ -190,6 +190,7 @@ impl<State: Send + Sync + 'static> Tool<State> for PanZoom<State> {
 pub struct KeyedPanZoom<State, K> {
     scene: String,
     areas: Areas<State, K>,
+    hit: Option<crate::AreaHit<State, K>>,
     /// The x and y scales that the tool moves.
     scales: [Option<Select<State, K>>; 2],
     home: Option<Home<State, K>>,
@@ -239,6 +240,7 @@ where
             scene: scene.to_string(),
             areas,
             scales,
+            hit: None,
             home: None,
             on_settle: None,
             bounds: None,
@@ -302,6 +304,12 @@ where
         self
     }
 
+    /// Restrict new gestures to visible targets without changing a captured drag.
+    pub fn hit_test(mut self, hit: crate::AreaHit<State, K>) -> Self {
+        self.hit = Some(hit);
+        self
+    }
+
     /// Set the idle time before a drag or wheel gesture settles. Defaults to 100 ms.
     pub fn with_settle_delay(mut self, delay: Duration) -> Self {
         self.settle_delay = delay;
@@ -320,6 +328,7 @@ where
     fn install(&self, tool: &mut ToolInstall<'_, State, Self::State>) {
         let scales = Scales {
             areas: self.areas.clone(),
+            hit: self.hit,
             scales: self.scales.clone(),
             home: self.home.clone(),
             on_settle: self.on_settle.clone(),
@@ -338,6 +347,7 @@ where
 /// The scales that a [`KeyedPanZoom`] moves.
 struct Scales<State, K> {
     areas: Areas<State, K>,
+    hit: Option<crate::AreaHit<State, K>>,
     scales: [Option<Select<State, K>>; 2],
     home: Option<Home<State, K>>,
     on_settle: Option<Settle<State, K>>,
@@ -420,6 +430,10 @@ where
 {
     type Key = K;
     type View = View;
+
+    fn hit_test(&self) -> Option<crate::AreaHit<State, K>> {
+        self.hit
+    }
 
     fn areas(&self, app: &State) -> Vec<(K, Rect)> {
         let mut areas = (self.areas)(app);

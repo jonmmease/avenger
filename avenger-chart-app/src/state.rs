@@ -637,6 +637,13 @@ impl ChartAppState {
         (self.plots.iter().enumerate()).find(|(_, plot)| plot.identity == *identity)
     }
 
+    /// Find a tool's plot without assembling its mark and tooltip lists on each pointer move.
+    pub(crate) fn tool_plot(&self, owner: &Identity) -> Option<&EvaluatedPlot> {
+        self.plots
+            .iter()
+            .find(|p| &p.identity == owner || p.layers.iter().any(|l| &l.identity == owner))
+    }
+
     /// The declaration of the last evaluation whose owner is `owner`.
     pub(crate) fn declared(&self, owner: &Identity) -> Option<Declared<'_>> {
         self.declaring().find(|declared| declared.owner == owner)

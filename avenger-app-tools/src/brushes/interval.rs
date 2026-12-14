@@ -246,6 +246,18 @@ where
         }
     }
 
+    /// Restrict new gestures to visible targets without changing a captured drag.
+    pub fn hit_test(mut self, hit: crate::AreaHit<State, A>) -> Self {
+        self.binding.hit = Some(hit);
+        self
+    }
+
+    /// Clip brush drawing in scene coordinates, independently of the projection origin.
+    pub fn with_clip(mut self, clip: fn(&State, &A) -> Option<Rect>) -> Self {
+        self.binding.clip = clip;
+        self
+    }
+
     /// Set the areas where the brush draws boxes, each with its key and its rectangle in scene
     /// coordinates. Where areas overlap, a press edits the box of the last one.
     pub fn areas(
@@ -496,8 +508,18 @@ where
     }
 
     /// The box that a press at `at` would edit, in the last area that has one there.
-    fn target(&self, app: &State, at: [f32; 2]) -> Option<Target<A>> {
-        (self.binding.pressable_areas(app).into_iter().rev()).find_map(|(key, area)| {
+    fn target(
+        &self,
+        app: &State,
+        at: [f32; 2],
+        trees: Option<&SceneTrees<'_>>,
+    ) -> Option<Target<A>> {
+        (self
+            .binding
+            .pressable_areas(app, at, trees)
+            .into_iter()
+            .rev())
+        .find_map(|(key, area)| {
             let value = (self.binding.value)(app, &key)?;
             let coords = self.area_coords(app, &key, area)?;
             let ranges = self.ranges(&coords, &value).ok()?;
@@ -517,8 +539,13 @@ where
 
     /// The first area where a press at `at` would draw a new box, with the press in the area's
     /// pixels and its position, which the area shows.
-    fn new_area(&self, app: &State, at: [f32; 2]) -> Option<(A, [f32; 2], [f64; 2])> {
-        (self.binding.pressable_areas(app).into_iter()).find_map(|(key, area)| {
+    fn new_area(
+        &self,
+        app: &State,
+        at: [f32; 2],
+        trees: Option<&SceneTrees<'_>>,
+    ) -> Option<(A, [f32; 2], [f64; 2])> {
+        (self.binding.pressable_areas(app, at, trees).into_iter()).find_map(|(key, area)| {
             if !area.contains(at) {
                 return None;
             }
@@ -721,6 +748,7 @@ where
         View {
             area,
             clip: coords.clip(area),
+            outer: None,
             fill,
             outline,
             handles: points,
@@ -743,7 +771,11 @@ where
             stroked("brush_outline", &edges, style),
         ];
         marks.extend(handle_marks(&view.handles, style));
-        vec![clipped(&self.id, view.area, view.clip.clone(), marks)]
+        vec![avenger_geometry::place_mark(
+            clipped(&self.id, view.area, view.clip.clone(), marks),
+            0,
+            view.outer,
+        )]
     }
 }
 
@@ -899,6 +931,7 @@ struct Target<A> {
 struct View {
     area: Rect,
     clip: Clip,
+    outer: Option<Rect>,
     /// The rings of the box's fill, or none without a box.
     fill: Vec<Vec<[f32; 2]>>,
     /// The lines of the box's outline, each with whether it closes.
@@ -911,6 +944,7 @@ impl View {
         Self {
             area,
             clip: rect_clip(area),
+            outer: None,
             fill: Vec::new(),
             outline: Vec::new(),
             handles: Vec::new(),
@@ -927,11 +961,11 @@ where
         Box::new(IntervalState::<A>::default())
     }
 
-    fn claim(&self, app: &State, at: [f32; 2]) -> Option<Claim> {
-        if let Some(target) = self.target(app, at) {
+    fn claim(&self, app: &State, at: [f32; 2], trees: Option<&SceneTrees<'_>>) -> Option<Claim> {
+        if let Some(target) = self.target(app, at, trees) {
             return Some(Claim::Edit(target.cursor));
         }
-        self.new_area(app, at).map(|_| Claim::New)
+        self.new_area(app, at, trees).map(|_| Claim::New)
     }
 
     fn press(
@@ -941,12 +975,14 @@ where
         claim: Claim,
         at: [f32; 2],
         _shift: bool,
-        _trees: &SceneTrees<'_>,
+        trees: &SceneTrees<'_>,
     ) {
         state_mut::<IntervalState<A>>(own).gesture = match claim {
-            Claim::Edit(_) => (self.target(app, at)).and_then(|target| self.edit(app, target)),
+            Claim::Edit(_) => {
+                (self.target(app, at, Some(trees))).and_then(|target| self.edit(app, target))
+            }
             Claim::New => self
-                .new_area(app, at)
+                .new_area(app, at, Some(trees))
                 .map(|(key, pointer, position)| Gesture {
                     op: Op::New,
                     cursor: CursorIcon::Crosshair,
@@ -997,7 +1033,7 @@ where
 
     fn hover(&self, app: &State, own: &mut Own, at: Option<[f32; 2]>) -> bool {
         let hot = at
-            .and_then(|at| self.target(app, at))
+            .and_then(|at| self.target(app, at, None))
             .map(|target| target.key);
         let own = state_mut::<IntervalState<A>>(own);
         let changed = own.hot != hot;
@@ -1032,7 +1068,7 @@ where
                 let finite = ranges.as_flattened().iter().all(|end| end.is_finite());
                 Ok(finite.then(|| self.view(&coords, &ranges, area, handles)))
             });
-            let view = match mapped {
+            let mut view = match mapped {
                 Some(Ok(Some(view))) => view,
                 Some(Err(error)) => {
                     drawing.error.get_or_insert(error);
@@ -1040,6 +1076,7 @@ where
                 }
                 _ => View::empty(area),
             };
+            view.outer = (self.binding.clip)(app, &key);
             views.push((key, view));
         }
         (own.drawn).update(views, &mut drawing, |view| self.marks(view, style));

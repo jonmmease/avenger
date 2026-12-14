@@ -207,16 +207,16 @@ fn grids(declared: &Declared, covers: [bool; 2]) -> [Option<PixelGrid>; 2] {
 /// The focus that a press at `at` would start, when a brush takes presses there: the last area
 /// there of a point selection or of a box that selects cells, as a brush takes the last area
 /// under a press.
-fn focus_at(state: &ChartAppState, at: [f32; 2]) -> Option<SelectionFocus> {
+fn focus_at(state: &ChartAppState, at: [f32; 2], trees: &SceneTrees<'_>) -> Option<SelectionFocus> {
     let mut found = None;
     for (area, rect) in areas(state, Form::Points, true) {
-        if rect.contains(at) {
+        if rect.contains(at) && brush_hit(state, &area, at, Some(trees)) {
             found = focus_of(state, &area, Form::Points).or(found);
         }
     }
     for covers in [[true, false], [false, true], [true, true]] {
         for (area, rect) in areas(state, Form::Interval(covers), true) {
-            if rect.contains(at) {
+            if rect.contains(at) && brush_hit(state, &area, at, Some(trees)) {
                 found = focus_of(state, &area, Form::Interval(covers)).or(found);
             }
         }
@@ -356,9 +356,9 @@ impl ToolHandler<ChartAppState, Held> for FollowFocus {
         event: &SceneGraphEvent,
         state: &mut ChartAppState,
         held: &mut Held,
-        _trees: &SceneTrees<'_>,
+        trees: &SceneTrees<'_>,
     ) -> Rebuild {
-        let under = event.position().and_then(|at| focus_at(state, at));
+        let under = event.position().and_then(|at| focus_at(state, at, trees));
         match self {
             FollowFocus::Rest if !held.0 => state.focus(under),
             FollowFocus::Leave if !held.0 => state.focus(None),
@@ -422,12 +422,25 @@ fn areas(state: &ChartAppState, kind: Form, active: bool) -> Vec<(Area, Rect)> {
             (0..2).all(|dimension| !covers[dimension] || usable(declared, dimension))
         })
         .filter_map(|declared| {
-            let [x, y, _, _] = declared.plot.rect;
-            let [[x0, y0], [x1, y1]] = declared.plot.input_bounds()?;
+            let [x, y, w, h] = declared.plot.rect;
+            declared.plot.input_bounds()?;
             let area = (declared.identity.clone(), declared.select.selection.clone());
-            Some((area, Rect::new(x + x0, y + y0, x1 - x0, y1 - y0)))
+            Some((area, Rect::new(x, y, w, h)))
         })
         .collect()
+}
+
+fn brush_hit(
+    state: &ChartAppState,
+    area: &Area,
+    at: [f32; 2],
+    trees: Option<&SceneTrees<'_>>,
+) -> bool {
+    crate::events::tool_hit(state, &area.0, at, trees)
+}
+
+fn brush_clip(state: &ChartAppState, area: &Area) -> Option<Rect> {
+    state.tool_plot(&area.0)?.clip
 }
 
 /// The coordinates of the owner of `area`, which convert the data of its positional dimensions to
@@ -452,6 +465,8 @@ fn interval(covers: [bool; 2], active: bool) -> KeyedIntervalBrush<ChartAppState
     };
     brush
         .areas(move |state| areas(state, Form::Interval(covers), active))
+        .hit_test(brush_hit)
+        .with_clip(brush_clip)
         .coords(coords)
         .cells(move |state, area| {
             let declared = declaration(state, area, |kind| kind == Form::Interval(covers));
@@ -613,6 +628,8 @@ fn write_interval(
 fn lasso(active: bool) -> KeyedLassoBrush<ChartAppState, Area, ()> {
     KeyedLassoBrush::new(&format!("lasso {active}"))
         .areas(move |state| areas(state, Form::Lasso, active))
+        .hit_test(brush_hit)
+        .with_clip(brush_clip)
         .coords(coords)
         .value(|state, area| Lasso {
             polygons: shown_polygons(state, area).unwrap_or_default(),
@@ -848,6 +865,7 @@ fn span_tuples(
 fn points() -> KeyedPointBrush<ChartAppState, Area, Vec<Scalar>> {
     KeyedPointBrush::new()
         .areas(|state| areas(state, Form::Points, true))
+        .hit_test(brush_hit)
         .instances(|state, area| keyed_instances(state, area, Form::Points))
         .toggles(|state, area| {
             let declared = declaration(state, area, |form| form == Form::Points);
@@ -1113,6 +1131,8 @@ fn write_keys(
 fn keyed_lasso(active: bool) -> KeyedLassoBrush<ChartAppState, Area, Vec<Scalar>> {
     KeyedLassoBrush::new(&format!("keyed lasso {active}"))
         .areas(move |state| areas(state, Form::KeyedLasso, active))
+        .hit_test(brush_hit)
+        .with_clip(brush_clip)
         .coords(coords)
         .instances_in(|state, area| keyed_instances(state, area, Form::KeyedLasso))
         .value(shown_keyed_lasso)

@@ -71,6 +71,7 @@ pub(crate) fn navigation() -> KeyedPanZoom<ChartAppState, Identity> {
     })
     .bounds(|state, plot| scale_navigation(state, plot).map(|navigation| navigation.bounds))
     .min_span(|state, plot| scale_navigation(state, plot).map(|navigation| navigation.min_span))
+    .hit_test(crate::events::tool_hit)
     .on_settle(|state, plot| {
         settled(state, plot);
         Rebuild::none()
@@ -147,12 +148,9 @@ fn navigated(
         .filter(|declared| declared.plot_tools && accepts(state, declared.index))
         .filter_map(|declared| {
             navigation_of(state, declared.owner)?;
-            let [x, y, _, _] = declared.plot.rect;
-            let [[x0, y0], [x1, y1]] = declared.plot.input_bounds()?;
-            Some((
-                declared.owner.clone(),
-                Rect::new(x + x0, y + y0, x1 - x0, y1 - y0),
-            ))
+            let [x, y, w, h] = declared.plot.rect;
+            declared.plot.input_bounds()?;
+            Some((declared.owner.clone(), Rect::new(x, y, w, h)))
         })
         .collect()
 }
@@ -311,6 +309,7 @@ pub(crate) fn geo_navigation() -> KeyedGeoPanZoom<ChartAppState, Identity> {
         None
     })
     .with_scale_limits(|state, plot, _| geo_navigation_of(state, plot).1)
+    .hit_test(crate::events::tool_hit)
     .on_settle(|state, plot| {
         settled_projection(state, plot);
         Rebuild::none()

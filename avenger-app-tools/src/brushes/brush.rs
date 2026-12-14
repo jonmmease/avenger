@@ -54,7 +54,7 @@ pub(crate) trait ErasedBrush<State>: Send + Sync {
 
     /// What a left-button press at `at` would do, or `None` when the brush is inactive or the
     /// press lies outside its areas.
-    fn claim(&self, _app: &State, _at: [f32; 2]) -> Option<Claim> {
+    fn claim(&self, _app: &State, _at: [f32; 2], _trees: Option<&SceneTrees<'_>>) -> Option<Claim> {
         None
     }
 

@@ -110,6 +110,7 @@ impl<State: Send + Sync + 'static> Tool<State> for GeoPanZoom<State> {
 pub struct KeyedGeoPanZoom<State, K> {
     scene: String,
     areas: Areas<State, K>,
+    hit: Option<crate::AreaHit<State, K>>,
     projection: Select<State, K>,
     mode: Mode<State, K>,
     home: Option<Home<State, K>>,
@@ -138,6 +139,7 @@ where
         Self {
             scene: scene.to_string(),
             areas: Arc::new(areas),
+            hit: None,
             projection: Arc::new(projection),
             mode: Arc::new(mode),
             home: None,
@@ -177,6 +179,12 @@ where
         self
     }
 
+    /// Restrict new gestures to visible targets without changing a captured drag.
+    pub fn hit_test(mut self, hit: crate::AreaHit<State, K>) -> Self {
+        self.hit = Some(hit);
+        self
+    }
+
     /// Set the idle time before a drag or wheel gesture settles. Defaults to 100 ms.
     pub fn with_settle_delay(mut self, delay: Duration) -> Self {
         self.settle_delay = delay;
@@ -195,6 +203,7 @@ where
     fn install(&self, tool: &mut ToolInstall<'_, State, Self::State>) {
         let maps = Maps {
             areas: self.areas.clone(),
+            hit: self.hit,
             projection: self.projection.clone(),
             mode: self.mode.clone(),
             home: self.home.clone(),
@@ -212,6 +221,7 @@ where
 /// The projections that a [`KeyedGeoPanZoom`] moves.
 struct Maps<State, K> {
     areas: Areas<State, K>,
+    hit: Option<crate::AreaHit<State, K>>,
     projection: Select<State, K>,
     mode: Mode<State, K>,
     home: Option<Home<State, K>>,
@@ -247,6 +257,10 @@ where
 {
     type Key = K;
     type View = Projection;
+
+    fn hit_test(&self) -> Option<crate::AreaHit<State, K>> {
+        self.hit
+    }
 
     fn areas(&self, app: &State) -> Vec<(K, Rect)> {
         (self.areas)(app)
