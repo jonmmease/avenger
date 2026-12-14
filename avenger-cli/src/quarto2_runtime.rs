@@ -284,34 +284,7 @@ mod tests {
     /// The crates whose sources the runtime's build records: the library, the crates that read the
     /// graphs that this avenger writes and run their events, and the crates that evaluate and draw
     /// a chart, its widgets, its maps, and its images.
-    const TREES: &[&str] = &[
-        "avenger-chart-web",
-        "avenger-query-web",
-        "avenger-query-graph",
-        "avenger-streaming",
-        "avenger-chart-datafusion",
-        "avenger-selection",
-        "avenger-selection-datafusion",
-        "avenger-datafusion-shared",
-        "avenger-datafusion-recursive",
-        "avenger-datafusion-if",
-        "avenger-datafusion-group-rows",
-        "avenger-datafusion-transforms",
-        "avenger-sql",
-        "avenger-chart",
-        "avenger-chart-eval",
-        "avenger-layout",
-        "avenger-coords",
-        "avenger-guides",
-        "avenger-scales",
-        "avenger-chart-app",
-        "avenger-style",
-        "avenger-widgets",
-        "avenger-geo",
-        "avenger-guides-geo",
-        "avenger-image",
-        "avenger-wgpu",
-    ];
+    const TREES: &str = include_str!("../quarto2/scripts/runtime-crates.txt");
 
     #[test]
     fn the_runtime_is_a_build_of_the_libraries_of_this_checkout() {
@@ -332,7 +305,7 @@ mod tests {
         }
         // The build saw the committed sources of the library, of the graphs' readers, and of the
         // chart's evaluation. A checkout without Git skips it.
-        for &name in TREES {
+        for name in TREES.lines() {
             let recorded = RUNTIME
                 .lines()
                 .find_map(|line| line.strip_prefix(&format!("{name} ")))
