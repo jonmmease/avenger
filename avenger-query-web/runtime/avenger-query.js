@@ -148,7 +148,9 @@ export async function createClient(options = {}) {
     window.addEventListener("pagehide", (event) => {
       if (!event.persisted) return stop("teardown");
       suspended = true;
+      if (active) active.activation = undefined;
       for (const group of groups) {
+        group.activation = group.retryActivation = undefined;
         cancelWake(group);
         group.tick = false;
       }
@@ -218,6 +220,7 @@ export async function createClient(options = {}) {
   function discardFrames(group) {
     for (const frame of group.frames) group.queuedBytes -= frame.byteLength;
     group.frames = [];
+    group.activation = undefined;
   }
 
   function deadline(group) {

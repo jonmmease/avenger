@@ -629,3 +629,23 @@ test("an opening frame requests focus only on its own reply and view", async t =
     ["a", undefined], ["b", undefined],
   ]);
 });
+
+test("restoring a page cannot focus an editor from an old frame", async t => {
+  const p = await page(t);
+  const a = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  const focus = [];
+  a.view.setChart = (_, opts) => focus.push(opts?.interaction);
+  a.view.callbacks.onEvents(Uint8Array.of(8), 17);
+  p.frame();
+  a.view.callbacks.onEvents(Uint8Array.of(9), 18);
+  p.listeners.pagehide({ persisted: true });
+  p.listeners.pageshow({ persisted: true });
+  p.frame();
+  for (const output of [2, 3]) {
+    p.options.output = output;
+    await p.finish();
+  }
+  assert.deepEqual(focus, [undefined, undefined]);
+});

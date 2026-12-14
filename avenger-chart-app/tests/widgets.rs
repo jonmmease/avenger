@@ -1268,6 +1268,8 @@ async fn autofocus_selects_before_input_and_resets_even_if_close_never_paints() 
     send(&mut app, [Paste("do not carry".into())]).await;
     updates.send(guess_chart(false));
     updates.send(seeded_chart("same"));
+    send(&mut app, [keypress(Enter)]).await;
+    assert!(changes.lock().unwrap().is_empty());
     refresh_until(&mut app, |a| {
         !a.state().kept_keys().focused && a.state().widgets()[0].id == "editor"
     })
@@ -1277,6 +1279,84 @@ async fn autofocus_selects_before_input_and_resets_even_if_close_never_paints() 
     send(&mut app, [Paste("fresh".into()), keypress(Enter)]).await;
     assert_eq!(shown(&app, "guess"), WidgetValue::Text("fresh".into()));
     assert_eq!(changes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_removal_rejects_both_parts_of_a_late_submission() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let (mut app, updates, changes) = app(guess_chart(false)).await;
+    send(&mut app, [keypress(Tab), Paste("late".into())]).await;
+    updates.send(seeded_chart("different"));
+    updates.send(guess_chart(false));
+    send(&mut app, [keypress(Enter)]).await;
+    refresh_until(&mut app, |a| {
+        !a.state().kept_keys().focused && a.state().widgets()[0].id == "field"
+    })
+    .await;
+    assert!(changes.lock().unwrap().is_empty());
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("".into()));
+    send(&mut app, [keypress(Tab), Paste("valid".into())]).await;
+    updates.send(guess_chart(true));
+    send(&mut app, [keypress(Enter)]).await;
+    assert_eq!(changes.lock().unwrap().len(), 1);
+    let report = last(&changes);
+    assert_eq!(report.variables.len(), 2);
+    assert_eq!(
+        report
+            .variable("attempts")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0),
+        1
+    );
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("valid".into()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_replacement_keeps_the_mounted_editor_writable() {
+    use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
+    let (mut app, updates, changes) = app(seeded_chart("seed")).await;
+    send(&mut app, [keypress(Tab), Paste("draft".into())]).await;
+    let symbols = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
+    updates.send(
+        Chart::builder(Plot::cartesian([symbols]))
+            .number_format_syntax("icu")
+            .datetime_format_syntax("d3")
+            .build()
+            .unwrap(),
+    );
+    refresh_until(&mut app, |_| updates.error().is_some()).await;
+    app.refresh().await;
+    send(&mut app, [keypress(Enter)]).await;
+    assert_eq!(shown(&app, "guess"), WidgetValue::Text("draft".into()));
+    assert_eq!(changes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn autofocus_picks_the_first_new_field_in_tab_order() {
+    let (mut app, updates, _) = app(guess_chart(false)).await;
+    send(&mut app, click([1., 1.])).await;
+    let token = app.state_mut().take_interaction().unwrap();
+    let field = |name: &str| {
+        Widget::text_input(
+            TextInputWidget::new(WidgetTarget::variable(name))
+                .update(TextInputUpdate::Submit)
+                .initial_text(name)
+                .autofocus(true),
+        )
+        .id(name)
+    };
+    let chart = leaves(
+        vec![field("z"), field("a")],
+        vec![Variable::new("z", ""), Variable::new("a", "")],
+    );
+    updates.send(ChartUpdate::new(chart).after_input(Some(token)));
+    refresh_until(&mut app, |a| a.state().widgets().len() == 2).await;
+    assert_eq!(app.copy_text(), "z");
+    send(&mut app, [keypress(NamedKey::Tab)]).await;
+    assert_eq!(app.copy_text(), "a");
 }
 
 #[tokio::test(flavor = "multi_thread")]

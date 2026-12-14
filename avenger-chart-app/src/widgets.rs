@@ -16,6 +16,7 @@ pub(crate) struct WidgetControls {
     pub(crate) widgets: Vec<EvaluatedWidget>,
     list: WidgetList<ChartAppState>,
     editors: crate::updates::Editors,
+    pub(crate) pending: Option<crate::updates::Editors>,
 }
 
 impl WidgetControls {
@@ -32,10 +33,12 @@ impl WidgetControls {
         &mut self,
         widgets: Vec<EvaluatedWidget>,
         keyboard: &mut Option<KeyboardFocus>,
-        mounted: Option<crate::updates::Editors>,
         capture: &crate::events::Capture,
     ) {
-        let old_editors = mounted.map(|next| std::mem::replace(&mut self.editors, next));
+        let old_editors = self
+            .pending
+            .take()
+            .map(|next| std::mem::replace(&mut self.editors, next));
         let appeared = |id: &str| {
             old_editors
                 .as_ref()

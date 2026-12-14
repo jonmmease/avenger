@@ -248,6 +248,7 @@ struct Unprepared {
 struct Queue {
     commands: VecDeque<Command>,
     editors: Editors,
+    installed: Editors,
     /// The sequence number of the next chart.
     next: u64,
     /// The newest chart sent before an app bound the handle.
@@ -281,6 +282,7 @@ impl ChartUpdates {
     pub(crate) fn initial_editors(&self, chart: &Chart) -> Editors {
         let initial = Editors::next(chart, &Editors::default(), 0, None);
         let mut queue = self.queue();
+        queue.installed = initial.clone();
         if queue.next == 0 {
             queue.editors = initial.clone();
         }
@@ -538,9 +540,10 @@ impl ChartUpdates {
                         let update = (done.value.lock())
                             .unwrap_or_else(PoisonError::into_inner)
                             .take();
-                        applied.extend(
-                            update.map(|update| Applied::Chart(Box::new(update), editors.clone())),
-                        );
+                        if let Some(update) = update {
+                            queue.installed = editors.clone();
+                            applied.push(Applied::Chart(Box::new(update), editors));
+                        }
                         continue;
                     }
                     let preparing = self.task.pending() == Some(sequence)
@@ -554,6 +557,10 @@ impl ChartUpdates {
                             styles: None,
                         });
                         break;
+                    }
+                    // A failed replacement leaves the displayed editor in charge.
+                    if sequence + 1 == queue.next {
+                        queue.editors = queue.installed.clone();
                     }
                 }
             }
