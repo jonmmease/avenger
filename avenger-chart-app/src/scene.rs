@@ -124,7 +124,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
         state.warnings = evaluated.warnings;
         state
             .controls
-            .set(evaluated.widgets, &mut state.keyboard, &state.capture);
+            .set(evaluated.widgets, &mut state.keyboard, state.host_focused);
         state.capture.sync_focus(&state.keyboard);
         selections::refocus(state);
         scenes.set(

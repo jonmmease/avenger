@@ -86,7 +86,6 @@ pub(super) struct Host {
     pub input: usize,
     pub renderer: Renderer,
     pub driver: Driver,
-    interaction: Option<u32>,
     pub clock: Arc<ReplayClock>,
     pub origin: Instant,
     reports: Arc<Mutex<Reports>>,
@@ -224,6 +223,7 @@ impl Host {
                         app,
                         updates,
                     };
+                    cell.app.state_mut().set_host_focused(is_input);
                     cell.settle(origin, options.timeout).await?;
                     cells.push(cell);
                 }
@@ -239,7 +239,6 @@ impl Host {
             origin,
             reports,
             driver: Driver::default(),
-            interaction: None,
             timeout: options.timeout,
             json,
         })
@@ -274,10 +273,6 @@ impl Host {
             cell.settle(now, self.timeout).await?;
             captured.extend(cell.app.state_mut().take_events());
         }
-        let gesture = self.cells[self.input].app.state_mut().take_interaction();
-        if gesture.is_some() && self.session.reads_events() {
-            self.interaction = gesture;
-        }
         let reports = std::mem::take(&mut *self.reports.lock().unwrap());
         if !reports.foci.is_empty() {
             self.session.focused(reports.foci).await;
@@ -288,15 +283,7 @@ impl Host {
             vec![frame(&captured)]
         };
         // Opening the session already ran the schedules for frame zero.
-        let next = self.session.next_tick();
-        let at = (!elapsed.is_zero() && next.is_some()).then_some(elapsed);
-        let waiting =
-            matches!(next, Some(avenger_query_graph::chart_graph::NextTick::At(t)) if elapsed < t);
-        let interaction = if waiting {
-            gesture.and(self.interaction)
-        } else {
-            self.interaction.take()
-        };
+        let at = (!elapsed.is_zero() && self.session.next_tick().is_some()).then_some(elapsed);
         let mut changed = Vec::new();
         if let Some(outcome) = self.session.pass_from(reports.changes, frames, at).await {
             let published = match &outcome {
@@ -317,11 +304,8 @@ impl Host {
                         continue;
                     }
                     cell.chart = chart.clone();
-                    cell.updates.send(
-                        ChartUpdate::new(chart.clone())
-                            .layout(Layout::Hold)
-                            .after_input(interaction.filter(|_| i == self.input)),
-                    );
+                    cell.updates
+                        .send(ChartUpdate::new(chart.clone()).layout(Layout::Hold));
                     cell.settle(now, self.timeout).await?;
                     changed.push(i);
                 }

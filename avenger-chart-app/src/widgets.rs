@@ -33,7 +33,7 @@ impl WidgetControls {
         &mut self,
         widgets: Vec<EvaluatedWidget>,
         keyboard: &mut Option<KeyboardFocus>,
-        capture: &crate::events::Capture,
+        host_focused: bool,
     ) {
         let old_editors = self
             .pending
@@ -75,6 +75,10 @@ impl WidgetControls {
                 None => *keyboard = None,
             }
         }
+        self.list = list;
+        if !host_focused || matches!(keyboard, Some(KeyboardFocus::Widget(_))) {
+            return;
+        }
         if let Some(widget) = self.widgets.iter().position(|w| {
             matches!(
                 w.spec,
@@ -85,14 +89,12 @@ impl WidgetControls {
             ) && w.rect[2] > 0.
                 && w.rect[3] > 0.
                 && appeared(&w.id)
-                && capture.current(self.editors.interaction(&w.id))
         }) {
             *keyboard = Some(KeyboardFocus::Widget(avenger_widgets::WidgetFocus {
                 widget,
                 visible: true,
             }));
         }
-        self.list = list;
     }
 }
 

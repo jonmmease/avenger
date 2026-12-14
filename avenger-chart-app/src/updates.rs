@@ -37,7 +37,6 @@ pub struct ChartUpdate {
     chart: Option<Chart>,
     styles: Option<Arc<Cascade>>,
     options: UpdateOptions,
-    interaction: Option<u32>,
 }
 
 impl ChartUpdate {
@@ -61,13 +60,6 @@ impl ChartUpdate {
     /// The update with new style inputs too.
     pub fn with_styles(mut self, cascade: Arc<Cascade>) -> Self {
         self.styles = Some(cascade);
-        self
-    }
-
-    /// The input batch that produced this replacement in the active view.
-    /// Omitting it leaves keyboard focus alone when new fields appear.
-    pub fn after_input(mut self, interaction: Option<u32>) -> Self {
-        self.interaction = interaction;
         self
     }
 
@@ -134,11 +126,10 @@ pub(crate) struct Editors(Arc<BTreeMap<String, Editor>>);
 struct Editor {
     binding: (String, Option<String>, bool, bool),
     generation: u64,
-    interaction: Option<u32>,
 }
 
 impl Editors {
-    fn next(chart: &Chart, previous: &Self, generation: u64, interaction: Option<u32>) -> Self {
+    fn next(chart: &Chart, previous: &Self, generation: u64) -> Self {
         use avenger_chart::proto::{self, widget::Kind, TextInputUpdate};
         if chart.variables().is_empty() {
             return Self::default();
@@ -174,7 +165,6 @@ impl Editors {
                 .unwrap_or(Editor {
                     binding,
                     generation,
-                    interaction,
                 });
             editors.insert(widget.id.clone(), editor);
         });
@@ -183,10 +173,6 @@ impl Editors {
 
     pub(crate) fn generation(&self, id: &str) -> Option<u64> {
         self.0.get(id).map(|e| e.generation)
-    }
-
-    pub(crate) fn interaction(&self, id: &str) -> Option<u32> {
-        self.0.get(id)?.interaction
     }
 }
 
@@ -291,7 +277,7 @@ impl ChartUpdates {
             } => Some(editors),
             _ => None,
         });
-        let initial = Editors::next(chart, first.unwrap_or(&Editors::default()), 0, None);
+        let initial = Editors::next(chart, first.unwrap_or(&Editors::default()), 0);
         queue.installed = initial.clone();
         if queue.next == 0 {
             queue.editors = initial.clone();
@@ -309,7 +295,6 @@ impl ChartUpdates {
             chart,
             styles,
             options,
-            interaction,
         } = update.into();
         let (waker, request) = {
             let mut queue = self.queue();
@@ -319,7 +304,7 @@ impl ChartUpdates {
                 sequence
             });
             let editors = if let Some(chart) = &chart {
-                queue.editors = Editors::next(chart, &queue.editors, queue.next, interaction);
+                queue.editors = Editors::next(chart, &queue.editors, queue.next);
                 queue.editors.clone()
             } else {
                 Editors::default()

@@ -77,8 +77,6 @@ pub(crate) enum Message {
     /// What a change did to the chart, and whether its charts hold their layouts: they hold them
     /// after a gesture, so their plots stay still, and refit them after a change of a file.
     Outcome(Outcome, Layout),
-    /// A replacement resulting from a batch of captured egui frames.
-    AfterInput(Outcome, std::ops::RangeInclusive<u64>),
     /// The window's title: the chart's file, with its statement's line now, its cell, and what
     /// its statement shows.
     Title(String),
@@ -125,7 +123,7 @@ pub(crate) struct Sink {
     events: crossbeam_channel::Receiver<WindowEvent>,
     changes: crossbeam_channel::Receiver<(u64, ChartChange)>,
     foci: crossbeam_channel::Receiver<ChartFocus>,
-    frames: crossbeam_channel::Receiver<(u64, RecordBatch)>,
+    frames: crossbeam_channel::Receiver<RecordBatch>,
     ticks: crossbeam_channel::Receiver<()>,
 }
 
@@ -169,7 +167,7 @@ impl Sink {
 
     /// The frames of the events of the live charts of the window, one for each frame of the
     /// window in which a chart captured events, in the order of their capture.
-    pub(crate) fn frames(&self) -> &crossbeam_channel::Receiver<(u64, RecordBatch)> {
+    pub(crate) fn frames(&self) -> &crossbeam_channel::Receiver<RecordBatch> {
         &self.frames
     }
 
@@ -307,9 +305,8 @@ impl Window {
         // the session pushes to the graph of its charts.
         let (captured, frames) = crossbeam_channel::unbounded();
         {
-            let ctx = cc.egui_ctx.clone();
             let on_events = move |frame: RecordBatch| {
-                let _ = captured.send((ctx.cumulative_frame_nr(), frame));
+                let _ = captured.send(frame);
             };
             view.set_on_events(on_events.clone());
             column.set_on_events(on_events);
@@ -449,13 +446,6 @@ impl Window {
         state: &eframe::egui_wgpu::RenderState,
     ) {
         match message {
-            Message::AfterInput(outcome, frames) => {
-                self.view.responding_to(Some(frames.clone()));
-                self.column.responding_to(Some(frames));
-                self.take(Message::Outcome(outcome, Layout::Hold), ctx, state);
-                self.view.responding_to(None);
-                self.column.responding_to(None);
-            }
             Message::Title(title) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
             }
@@ -763,8 +753,7 @@ fn follow(chart: String, sink: Sink) {
         return;
     }
     // The frames of events that wait for the next pass, in the order of their capture.
-    let mut held: Vec<(u64, RecordBatch)> = Vec::new();
-    let mut pending_frames: Option<std::ops::RangeInclusive<u64>> = None;
+    let mut held: Vec<RecordBatch> = Vec::new();
     let (wake, wakes) = crossbeam_channel::unbounded();
     let watch_project = |session: &Session| {
         let wake = wake.clone();
@@ -785,7 +774,6 @@ fn follow(chart: String, sink: Sink) {
     while !sink.closed() {
         let wait = match watch.changed() {
             Burst::Ended(events) => {
-                pending_frames = None;
                 let paths: Vec<PathBuf> = events.iter().map(|path| canonical(path)).collect();
                 // The charts of a new version of a file lay out at the sizes of their content.
                 let root = session.watched_directory();
@@ -885,25 +873,9 @@ fn follow(chart: String, sink: Sink) {
         ticked = tick.or(ticked);
         // One pass: the frames of events go to the graph in their order, the statements that
         // are due run, and the graph runs once after them.
-        // A periodic graph can take event frames before the tick that reads them.
-        if let Some((first, last)) = held.first().zip(held.last()) {
-            let start = pending_frames.as_ref().map_or(first.0, |r| *r.start());
-            pending_frames = Some(start..=last.0);
-        }
-        let batch = if tick.is_some() || next.is_none() {
-            pending_frames.take()
-        } else if !held.is_empty() {
-            pending_frames.clone()
-        } else {
-            None
-        };
-        let frames = held.drain(..).map(|(_, frame)| frame).collect();
+        let frames = std::mem::take(&mut held);
         if let Some(outcome) = runtime.block_on(session.pass_from(changes, frames, tick)) {
-            let message = match batch {
-                Some(frames) => Message::AfterInput(outcome, frames),
-                None => Message::Outcome(outcome, Layout::Hold),
-            };
-            if !send(message) {
+            if !send(Message::Outcome(outcome, Layout::Hold)) {
                 return;
             }
         }

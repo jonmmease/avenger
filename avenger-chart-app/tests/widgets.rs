@@ -1259,13 +1259,13 @@ async fn initial_text_is_private_and_sampled_once_per_mount() {
 async fn autofocus_selects_before_input_and_resets_even_if_close_never_paints() {
     use avenger_eventstream::window::{NamedKey::*, WindowEvent::Paste};
     let (mut app, updates, changes) = app(guess_chart(false)).await;
-    send(&mut app, click([1., 1.])).await;
-    let token = app.state_mut().take_interaction().unwrap();
-    updates.send(ChartUpdate::new(seeded_chart("same")).after_input(Some(token)));
+    app.state_mut().set_host_focused(true);
+    updates.send(seeded_chart("same"));
     refresh_until(&mut app, |a| a.state().widgets()[0].id == "editor").await;
     assert_eq!(app.copy_text(), "same");
     assert!(app.text_entry().is_some());
     send(&mut app, [Paste("do not carry".into())]).await;
+    app.state_mut().set_host_focused(false);
     updates.send(guess_chart(false));
     updates.send(seeded_chart("same"));
     send(&mut app, [keypress(Enter)]).await;
@@ -1274,6 +1274,7 @@ async fn autofocus_selects_before_input_and_resets_even_if_close_never_paints() 
         !a.state().kept_keys().focused && a.state().widgets()[0].id == "editor"
     })
     .await;
+    app.state_mut().set_host_focused(true);
     send(&mut app, [keypress(Tab)]).await;
     assert_eq!(app.copy_text(), "same");
     send(&mut app, [Paste("fresh".into()), keypress(Enter)]).await;
@@ -1335,7 +1336,7 @@ async fn a_failed_replacement_keeps_the_mounted_editor_writable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn autofocus_selects_text_on_the_first_draw_after_a_checkbox_had_focus() {
+async fn autofocus_respects_a_focused_checkbox() {
     let make = |open: bool| {
         let mut fields =
             vec![
@@ -1358,22 +1359,22 @@ async fn autofocus_selects_text_on_the_first_draw_after_a_checkbox_had_focus() {
         )
     };
     let (mut app, updates, _) = app(make(false)).await;
+    app.state_mut().set_host_focused(true);
     send(
         &mut app,
         [keypress(NamedKey::Tab), keypress(NamedKey::Enter)],
     )
     .await;
-    let token = app.state_mut().take_interaction().unwrap();
-    updates.send(ChartUpdate::new(make(true)).after_input(Some(token)));
+    updates.send(make(true));
     refresh_until(&mut app, |a| a.state().widgets().len() == 2).await;
-    assert_eq!(app.copy_text(), "select me");
+    assert!(app.state().kept_keys().focused);
+    assert!(!app.state().kept_keys().text_input);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn autofocus_picks_the_first_new_field_in_tab_order() {
     let (mut app, updates, _) = app(guess_chart(false)).await;
-    send(&mut app, click([1., 1.])).await;
-    let token = app.state_mut().take_interaction().unwrap();
+    app.state_mut().set_host_focused(true);
     let field = |name: &str| {
         Widget::text_input(
             TextInputWidget::new(WidgetTarget::variable(name))
@@ -1387,7 +1388,7 @@ async fn autofocus_picks_the_first_new_field_in_tab_order() {
         vec![field("z"), field("a")],
         vec![Variable::new("z", ""), Variable::new("a", "")],
     );
-    updates.send(ChartUpdate::new(chart).after_input(Some(token)));
+    updates.send(chart);
     refresh_until(&mut app, |a| a.state().widgets().len() == 2).await;
     assert_eq!(app.copy_text(), "z");
     send(&mut app, [keypress(NamedKey::Tab)]).await;
@@ -1395,22 +1396,47 @@ async fn autofocus_picks_the_first_new_field_in_tab_order() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_click_inside_a_field_cannot_claim_another_views_opening_frame() {
-    let (mut app, _, _) = app(guess_chart(false)).await;
-    let [x, y, w, h] = app.state().widgets()[0].rect;
-    send(&mut app, click([x + w / 2., y + h / 2.])).await;
-    assert!(app.state().kept_keys().text_input);
-    assert_eq!(app.state_mut().take_interaction(), None);
+async fn autofocus_preserves_a_field_focused_while_the_editor_was_pending() {
+    let make = |open: bool| {
+        let mut fields =
+            vec![Widget::text_input(TextInputWidget::new(WidgetTarget::variable("add"))).id("add")];
+        if open {
+            fields.insert(
+                0,
+                Widget::text_input(
+                    TextInputWidget::new(WidgetTarget::variable("guess")).autofocus(true),
+                )
+                .id("editor"),
+            );
+        }
+        leaves(
+            fields,
+            vec![
+                Variable::new("add", "adding"),
+                Variable::new("guess", "editing"),
+            ],
+        )
+    };
+    let (mut app, updates, _) = app(make(false)).await;
+    app.state_mut().set_host_focused(true);
+    send(&mut app, [keypress(NamedKey::Tab)]).await;
+    assert_eq!(app.copy_text(), "adding");
+    updates.send(make(true));
+    refresh_until(&mut app, |a| a.state().widgets().len() == 2).await;
+    assert_eq!(app.copy_text(), "adding");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn tab_supersedes_a_delayed_focus_request() {
+async fn autofocus_checks_host_focus_at_mount_and_never_retries_on_redraw() {
     let (mut app, updates, _) = app(guess_chart(false)).await;
-    send(&mut app, click([1., 1.])).await;
-    let token = app.state_mut().take_interaction().unwrap();
-    send(&mut app, [keypress(NamedKey::Tab)]).await;
-    updates.send(ChartUpdate::new(seeded_chart("late")).after_input(Some(token)));
+    app.state_mut().set_host_focused(true);
+    updates.send(seeded_chart("late"));
+    app.state_mut().set_host_focused(false);
     refresh_until(&mut app, |a| a.state().widgets()[0].id == "editor").await;
+    assert!(!app.state().kept_keys().focused);
+    app.state_mut().set_host_focused(true);
+    updates.send(seeded_chart("redraw"));
+    refresh_until(&mut app, |a| matches!(&a.state().widgets()[0].spec, WidgetSpec::TextInput {initial_text: Some(s),..} if s=="redraw")).await;
     assert!(!app.state().kept_keys().focused);
 }
 

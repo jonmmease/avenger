@@ -77,7 +77,7 @@ export interface ViewOptions {
    * batch, with the columns of the events of a document. A page that runs the chart's queries
    * gives each frame to their graph, when the graph reads the events. An input without a row
    * gives no frame. */
-  onEvents?: (frame: Uint8Array, interaction?: number) => void;
+  onEvents?: (frame: Uint8Array) => void;
   /** Whether the page leaves the height of the canvas free. The chart then lays out at the
    * width of the canvas and at the height that it needs at that width, and `onLayout` hears the
    * size, so that the page can give the canvas that height. By default, the chart lays out at
@@ -148,8 +148,6 @@ export interface ApplyParts {
 
 /** What a new chart of `setChart` carries over from the chart that it replaces. */
 export interface UpdateOptions {
-  /** Input identifier from onEvents when this chart responds to that frame. */
-  interaction?: number;
   /** The domains of the scales: fitted to the new rows, the old ones, or both. */
   fit?: "refit" | "keep" | "extend";
   /** The views of pans and zooms: kept, or dropped for the fitted domains. */
@@ -277,7 +275,6 @@ impl NamedPart {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct UpdateOptionsJs {
-    interaction: Option<u32>,
     fit: Option<FitOption>,
     views: Option<ViewsOption>,
     selections: Option<CarryOption>,
@@ -467,7 +464,6 @@ struct View {
     /// the step. The app captures its events only for a view with the callback.
     on_events: Option<Function>,
     events: RefCell<Vec<events::Event>>,
-    interaction: Cell<Option<u32>>,
     /// The callback that hears the content size and the smallest width of the app, and what it
     /// last heard.
     on_layout: Option<Function>,
@@ -680,7 +676,6 @@ impl ChartView {
             on_focus: options.on_focus.dyn_into::<Function>().ok(),
             on_events,
             events: RefCell::default(),
-            interaction: Cell::default(),
             on_layout: options.on_layout.dyn_into::<Function>().ok(),
             layout: Cell::new(Layout::default()),
             state: RefCell::new(State::of(&app)),
@@ -752,8 +747,7 @@ impl ChartView {
             Some(options) => from_value(options.into())?,
             None => UpdateOptionsJs::default(),
         };
-        let mut update = ChartUpdate::new(chart)
-            .after_input(options.interaction.filter(|_| focused(&self.view.canvas)));
+        let mut update = ChartUpdate::new(chart);
         if let Some(fit) = options.fit {
             update = update.fit(match fit {
                 FitOption::Refit => Fit::Refit,
@@ -1054,6 +1048,14 @@ async fn drive(view: Rc<View>) {
         let Some(mut core) = view.core.take() else {
             break;
         };
+        // The canvas can remain the active element while its page is in the background.
+        core.app.state_mut().set_host_focused(
+            focused(&view.canvas)
+                && view
+                    .canvas
+                    .owner_document()
+                    .is_some_and(|doc| doc.has_focus().unwrap_or(false)),
+        );
         // A resize draws its frame in its own step, which the browser runs before it paints
         // the canvas at its new size, so the canvas does not show its last frame stretched to
         // that size. The other inputs draw in a frame of the browser.
@@ -1080,9 +1082,6 @@ async fn drive(view: Rc<View>) {
         };
         if let Some(changes) = changes {
             if view.on_events.is_some() {
-                if let Some(interaction) = core.app.state_mut().take_interaction() {
-                    view.interaction.set(Some(interaction));
-                }
                 let rows = core.app.state_mut().take_events();
                 view.events.borrow_mut().extend(rows);
             }
@@ -1196,10 +1195,6 @@ fn report_foci(view: &Rc<View>) {
 /// Passes the rows of the events that the app captured in the driver's last step to the page's
 /// `onEvents`, as one frame: the bytes of an Arrow IPC stream of one batch.
 fn report_events(view: &Rc<View>) {
-    let interaction = view
-        .interaction
-        .take()
-        .map_or(JsValue::UNDEFINED, JsValue::from);
     let rows = std::mem::take(&mut *view.events.borrow_mut());
     let Some(on_events) = (view.on_events.as_ref()).filter(|_| !rows.is_empty()) else {
         return;
@@ -1213,8 +1208,7 @@ fn report_events(view: &Rc<View>) {
             return;
         }
     };
-    if let Err(error) = on_events.call2(&JsValue::NULL, &Uint8Array::from(&bytes[..]), &interaction)
-    {
+    if let Err(error) = on_events.call1(&JsValue::NULL, &Uint8Array::from(&bytes[..])) {
         web_sys::console::error_2(
             &JsValue::from_str("avenger-chart-web: onEvents threw"),
             &error,

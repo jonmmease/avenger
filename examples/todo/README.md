@@ -26,4 +26,4 @@ The [script](edit.txt) renames and completes the first task, then checks both ti
 
 [The query](todo.av.sql) keeps the tasks in a scheduled table. The hit areas carry a stable `task_id`, so equal labels and changes in position are harmless. The center of the active row swaps a label for one submit-mode `text_input`. Both use the same track and [type size](styles/main.css).
 
-`initial_text` loads the task description without writing the submit variable. `autofocus` selects it when the editor appears. The count tells the next frame to save the text even when the user submitted an identical string. Several submissions between frames expose only the last string. The add field has a separate variable and count.
+`initial_text` loads the task description without writing the submit variable. `autofocus` selects it when the editor appears if the chart still has keyboard focus and the add field is unfocused. The count tells the next frame to save the text even when the user submitted an identical string. Several submissions between frames expose only the last string. The add field has a separate variable and count.

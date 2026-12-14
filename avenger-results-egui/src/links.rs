@@ -35,27 +35,9 @@ pub(crate) struct Events(Arc<Captured>);
 struct Captured {
     capture: AtomicBool,
     rows: Mutex<Vec<Event>>,
-    responding: Mutex<Option<std::ops::RangeInclusive<u64>>>,
 }
 
 impl Events {
-    pub(crate) fn responding_to(&self, frames: Option<std::ops::RangeInclusive<u64>>) {
-        *self
-            .0
-            .responding
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = frames;
-    }
-
-    pub(crate) fn processed(&self, frame: u64) -> bool {
-        self.0
-            .responding
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|frames| frames.contains(&frame))
-    }
-
     /// Has the live charts capture their events from their next frame, or stop.
     pub(crate) fn set_capture(&self, on: bool) {
         self.0.capture.store(on, Ordering::SeqCst);

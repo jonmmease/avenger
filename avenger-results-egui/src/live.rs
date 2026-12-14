@@ -120,7 +120,6 @@ pub struct LiveChart {
     events: Events,
     /// Whether the app captures its events, as the chart last asked it.
     capturing: bool,
-    interaction: std::cell::Cell<Option<(u64, u32)>>,
 }
 
 impl LiveChart {
@@ -214,7 +213,6 @@ impl LiveChart {
             window_focused: true,
             events: events.clone(),
             capturing: false,
-            interaction: Default::default(),
         })
     }
 
@@ -242,19 +240,7 @@ impl LiveChart {
     /// again, and with `Layout::Refit` it lays out at the sizes of its content, as a new version
     /// of the chart does.
     pub fn set_chart(&self, chart: Chart, layout: Layout) {
-        let interaction = self
-            .interaction
-            .get()
-            .filter(|(frame, _)| self.events.processed(*frame))
-            .map(|(_, token)| {
-                self.interaction.set(None);
-                token
-            });
-        self.updates.send(
-            ChartUpdate::new(chart)
-                .layout(layout)
-                .after_input(interaction),
-        );
+        self.updates.send(ChartUpdate::new(chart).layout(layout));
     }
 
     /// Restyles the chart for a new theme: the cascade of its background and the reader's
@@ -356,6 +342,7 @@ impl LiveChart {
             response.request_focus();
         }
         let focused = response.has_focus();
+        self.app.state_mut().set_host_focused(focused);
         // The chart hears keys while it has the focus, or while the pointer is over it and no
         // other widget has the focus.
         let on_top = response.hovered();
@@ -422,13 +409,6 @@ impl LiveChart {
             runtime,
         );
         // One take in each frame, so the moves of the frame make one row.
-        let token = self.app.state_mut().take_interaction();
-        if !response.has_focus() || !self.window_focused {
-            self.interaction.set(None);
-        } else if let Some(token) = token {
-            self.interaction
-                .set(Some((ui.ctx().cumulative_frame_nr(), token)));
-        }
         let rows = self.app.state_mut().take_events();
         if !rows.is_empty() {
             self.events.push(rows);
