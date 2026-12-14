@@ -1,0 +1,77 @@
+// Run after build-workers.sh with the path of the packaged SQL directory.
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { createServer } = require("node:http");
+const assert = require("node:assert/strict");
+const { once } = require("node:events");
+const playwright = require("playwright");
+
+async function check() {
+  const dir = process.argv[2];
+  const flights = join(__dirname, "../../examples/quarto-crossfilter/data/flights/flights-1m.parquet");
+  const server = createServer(({ url }, response) => {
+    if (url === "/") return response.end('<!doctype html><link rel="icon" href="data:,"><input type="file">');
+    if (!/^\/[a-z_-]+\.(mjs|js|wasm)$/.test(url)) return response.writeHead(404).end();
+    response.setHeader("Content-Type", url.endsWith(".wasm") ? "application/wasm" : "text/javascript");
+    response.end(readFileSync(join(dir, url.slice(1))));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+
+  let browser;
+  try {
+    const engine = process.env.ENGINE || "chromium";
+    browser = await playwright[engine].launch(engine === "chromium" ? { channel: "chrome" } : {});
+    const page = await browser.newPage();
+    page.on("pageerror", console.error);
+    page.on("console", m => { if (m.type() === "error") console.error(m.text()); });
+    await page.goto("http://127.0.0.1:" + server.address().port);
+    await page.setInputFiles("input", flights);
+    const size = await page.evaluate(async () => {
+      const { openProject } = await import("/client.mjs");
+      const [file] = document.querySelector("input").files;
+      const path = "charts/test.av.sql";
+      const probe = "charts/edit.av.sql";
+      const text = "IMPORT MODULE sources.*; FROM flights |> AGGREGATE SUM(DISTANCE) AS n |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart";
+      const project = await openProject("sales", {
+        "avenger.toml": "",
+        "data/flights.parquet": new Uint8Array(await file.arrayBuffer()),
+        "modules/sources.av.sql": "MODULE sources; CREATE PUBLIC EXTERNAL TABLE flights OPTIONS (format = 'PARQUET', uris = ['flights.parquet']);",
+        [path]: text,
+        [probe]: "FROM UNNEST([1]) AS n |> SELECT n",
+      }, { onError: e => console.error(String(e)) });
+      if (document.querySelectorAll("iframe").length !== 2) throw Error("Expected separate worker frames");
+
+      const cancelled = project.charts(path).then(() => false, e => e.name === "AbortError");
+      await project.setText(probe, "FROM (");
+      if (!(await project.language("diagnostics", probe)).length) throw Error("Missing syntax error");
+      if (!(await cancelled)) throw Error("Stale preview");
+
+      const stale = project.charts(path).then(() => false, e => e.name === "AbortError");
+      const [chart] = await project.charts(path);
+      if (!(await stale)) throw Error("An obsolete preview survived replacement");
+      if (!(await project.language("hover", path, text.indexOf("SUM") + 1))) throw Error("Missing hover");
+
+      const restart = project.restartLanguage();
+      const completion = await project.language("completions", path, text.indexOf("DISTANCE"));
+      await restart;
+      if (!completion?.items.some(item => item.label === "AIR_TIME")) throw Error("Lost schema");
+      if (!(await project.language("diagnostics", probe)).length) throw Error("Lost changes");
+
+      await project.restartQuery();
+      await project.setText(path, text.replace("DISTANCE", "AIR_TIME"));
+      if (!(await project.charts(path))[0]?.length) throw Error("The next preview failed");
+      project.close();
+      return chart.length;
+    });
+    assert.ok(size > 0);
+    assert.equal(await page.locator("iframe").count(), 0);
+    console.log(engine, browser.version(), { size });
+  } finally {
+    await browser?.close();
+    server.close();
+  }
+}
+
+const limit = setTimeout(() => { console.error("Browser test timed out"); process.exit(1); }, 110000);
+check().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => clearTimeout(limit));

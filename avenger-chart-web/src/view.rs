@@ -50,6 +50,8 @@ const TYPES: &str = r#"
 export interface ViewOptions {
   /** Directory URL for relative image paths, resolved against document.baseURI. */
   imageBaseUrl?: string;
+  /** Set to false to prevent image marks and raster tiles from making requests. */
+  fetchImages?: boolean;
   /** The project's stylesheets, which style the chart after the base stylesheet. */
   styles?: ProjectStyles;
   /** The reader's color scheme, which sets the chart's background and its scheme's styles. */
@@ -184,6 +186,7 @@ export interface StyleDiagnostic {
 #[serde(default, rename_all = "camelCase")]
 struct ViewOptions {
     image_base_url: Option<String>,
+    fetch_images: Option<bool>,
     styles: Option<ProjectStyles>,
     color_scheme: Option<Scheme>,
     transparent: Option<bool>,
@@ -622,11 +625,16 @@ impl ChartView {
         };
         let app = ChartApp::new(chart, styles, engine)
             .size(size)
-            .free_height(options.free_height.unwrap_or_default())
-            .images(ImageCache::with_options(ImageCacheOptions {
+            .free_height(options.free_height.unwrap_or_default());
+        let app = if options.fetch_images.unwrap_or(true) {
+            app.images(ImageCache::with_options(ImageCacheOptions {
                 image_base_url,
                 ..Default::default()
             }))
+        } else {
+            app
+        };
+        let app = app
             .updates(&updates)
             .reports(reports)
             .on_change(move |change| {

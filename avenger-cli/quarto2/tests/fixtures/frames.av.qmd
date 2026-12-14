@@ -1,0 +1,12 @@
+---
+title: Scheduled chart
+---
+
+```{avenger-sql}
+#| echo: false
+DECLARE frame_number INT64 DEFAULT 0;
+SET frame_number = MOD(frame_number + 1, 60) OPTIONS (every = 'frame');
+
+FROM UNNEST([0, 60]) AS n
+|> AGGREGATE mark_symbol(x => n, y => frame_number, size => 100) AS chart
+```

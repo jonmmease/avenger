@@ -1,0 +1,157 @@
+// One module worker per runtime. A request owns the graph across every await.
+// Publish chart bytes and SQL selection state together after a successful run.
+const version = 2;
+const sessions = new Map();
+let library;
+let tail = Promise.resolve();
+
+self.onmessage = ({ data }) => {
+  tail = tail.then(() => respond(data)).catch(() => self.postMessage({ fatal: "worker" }));
+};
+self.onmessageerror = () => self.postMessage({ fatal: "message" });
+
+function close(id) {
+  const session = sessions.get(id);
+  sessions.delete(id);
+  session?.graph.free();
+}
+
+async function respond(request) {
+  const { kind, id, sequence } = request;
+  const reply = { version, kind, id, sequence, warnings: [] };
+  try {
+    if (request.version !== version) throw Error("protocol mismatch");
+    if (kind === "init") {
+      library = await import(request.glue);
+      await library.default({ module_or_path: request.module });
+    } else if (kind === "open") {
+      const graph = new library.ChartGraph(request.bytes);
+      const session = { graph, charts: [], revision: 0, dirty: false };
+      sessions.set(id, session);
+      reply.readsEvents = graph.readsEvents;
+      reply.writes = graph.writes;
+      publish(session, await graph.run(), reply);
+    } else if (kind === "step") {
+      await step(sessions.get(id), request, reply);
+    } else if (kind === "close") {
+      close(id);
+    } else {
+      throw Error("invalid operation");
+    }
+    const session = sessions.get(id);
+    if (session) {
+      reply.framed = session.graph.ticksEachFrame;
+      reply.next = session.graph.nextTick;
+      reply.revision = session.revision;
+    }
+    const transfers = (reply.outputs ?? []).flatMap(([, bytes]) => bytes ? [bytes.buffer] : []);
+    if (reply.state) transfers.push(reply.state.buffer);
+    self.postMessage(reply, transfers);
+  } catch (error) {
+    // A trap can leave the entire instance unusable. Ordinary open errors and
+    // invalid changes (which can partially apply) invalidate only this graph.
+    if (error instanceof WebAssembly.RuntimeError || kind === "init" || request.version !== version) {
+      self.postMessage({ fatal: kind });
+    } else {
+      close(id);
+      self.postMessage({ version, kind, id, sequence, failed: reply.phase ?? kind });
+    }
+  }
+}
+
+function warn(reply, phase, error) {
+  if (error instanceof WebAssembly.RuntimeError) throw error;
+  // Keep exception text (which can contain query data) out of DOM events.
+  console.warn("avenger-query: graph " + phase + " failed", error);
+  if (!reply.warnings.includes(phase)) reply.warnings.push(phase);
+}
+
+async function step(session, { inputs, frames, at }, reply) {
+  const { graph } = session;
+  let warm = false;
+  for (const { view, origin, bytes } of inputs) {
+    if (view === undefined) {
+      // Apply every change even when an earlier change already needs a run.
+      reply.phase = "change";
+      session.dirty = graph.change(bytes, origin) || session.dirty;
+      delete reply.phase;
+    } else {
+      try {
+        warm = graph.focus(view, bytes) || warm;
+      } catch (error) {
+        warn(reply, "focus", error);
+      }
+    }
+  }
+  // Either operation can fail after committing a prefix. Reconcile once,
+  // without replaying events or running a scheduled statement twice.
+  if (frames.length) {
+    try {
+      session.dirty = (await graph.push(frames)) || session.dirty;
+    } catch (error) {
+      warn(reply, "push", error);
+      session.dirty = true;
+    }
+  }
+  if (at !== undefined) {
+    try {
+      session.dirty = (await graph.tick(at)) || session.dirty;
+    } catch (error) {
+      warn(reply, "tick", error);
+      session.dirty = true;
+    }
+  }
+  if (!session.dirty) {
+    // Warming the focus must not consume a pending SQL writer result.
+    if (warm) {
+      try {
+        await graph.warm();
+      } catch (error) {
+        warn(reply, "warm", error);
+      }
+    }
+    return;
+  }
+  let charts;
+  try {
+    charts = await graph.run();
+  } catch (error) {
+    warn(reply, "run", error);
+    return;
+  }
+  if (!charts) {
+    // A newer gesture superseded this run. Let the page supply any
+    // queued changes before retrying, without replaying events or ticks.
+    reply.retry = true;
+    return;
+  }
+  publish(session, charts, reply);
+  session.dirty = false;
+}
+
+// Keep the comparison snapshot in this heap. Transfer an independent buffer
+// for each changed slot, including a null marker if an output disappeared.
+function publish(session, charts, reply) {
+  if (reply.kind === "step" && charts.length !== session.charts.length) throw Error("output count");
+  reply.outputs = [];
+  for (const [index, chart] of charts.entries()) {
+    const before = session.charts[index];
+    if (chart === before) continue;
+    if (chart && before && chart.length === before.length && same(chart, before)) continue;
+    reply.outputs.push([index, chart?.slice() ?? null]);
+  }
+  // A SQL selection can restyle a chart without replacing its bytes.
+  const before = session.charts.state;
+  if (charts.state && (!before || before.length !== charts.state.length || !same(charts.state, before))) {
+    reply.state = charts.state.slice();
+  }
+  session.charts = charts;
+  if (reply.outputs.length || reply.state) session.revision++;
+}
+
+function same(a, b) {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+export {};

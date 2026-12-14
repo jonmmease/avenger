@@ -88,6 +88,8 @@ assert.equal(config.version, readFileSync(join(project, "_avenger", "runtime", "
 const runtime = readdirSync(join(project, "_avenger", "runtime"));
 assert.ok(runtime.includes("avenger_chart_web_bg.wasm.gz"));
 assert.ok(runtime.includes("avenger_query_web_bg.wasm.gz"));
+const baseline = process.argv.includes("--baseline");
+if (!baseline) assert.ok(runtime.includes("avenger-query.js") && runtime.includes("avenger-query-worker.js"));
 assert.equal(config.library, "avenger_chart_web");
 assert.doesNotMatch(page, /avenger-runtime/);
 // A slide of one interactive chart has its element in its figure, with its caption.
@@ -176,6 +178,20 @@ run("q2", ["render", "static.av.qmd"]);
 const fixed = readFileSync(join(project, "static.av.html"), "utf8");
 assert.doesNotMatch(fixed, /avenger-runtime|<avenger-chart /);
 assert.match(fixed, /<img src="static.av_files\/figure-html\/[^"]+\.svg"[^>]*style="width:60%"/);
+cpSync(join(here, "fixtures", "frames.av.qmd"), join(project, "frames.av.qmd"));
+run("q2", ["render", "frames.av.qmd"]);
+assert.match(readFileSync(join(project, "frames.av.html"), "utf8"), /<avenger-chart [^>]*graph="/);
+// Optional large reports for the browser responsiveness check.
+if (process.env.STRESS) {
+  const example = join(here, "../../../examples/quarto-crossfilter");
+  const parquet = readFileSync(join(example, "data/flights/flights-1m.parquet"));
+  assert.equal(parquet.subarray(0, 4).toString(), "PAR1", "fetch the flights data with Git LFS");
+  for (const dir of ["data", "modules"]) cpSync(join(example, dir), join(project, dir), { recursive: true });
+  cpSync(join(example, "reports/flights.av.qmd"), join(project, "flights.av.qmd"));
+  const slider = readFileSync(join(project, "widgets.av.qmd"), "utf8");
+  writeFileSync(join(project, "heavy.av.qmd"), slider.replace("1, 200)", "1, 1500000)"));
+  for (const name of ["flights", "heavy"]) run("q2", ["render", name + ".av.qmd"]);
+}
 // Check the actual resources of a nested page after q2 copies them into its output tree.
 writeFileSync(join(project, "_quarto.yml"), 'project:\n  type: default\n  output-dir: _output\n  resources: ["_avenger/**"]\n');
 mkdirSync(join(project, "reports"));
@@ -189,6 +205,12 @@ run("q2", ["render", "reports/logos.av.qmd"]);
 const reports = join(project, "_output", "reports");
 const logos = readFileSync(join(reports, "logos.av.html"), "utf8");
 const settings = JSON.parse(logos.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1]);
+if (!baseline) for (const name of ["avenger-query.js", "avenger-query-worker.js"]) {
+  assert.deepEqual(
+    readFileSync(join(reports, settings.runtime, name)),
+    readFileSync(join(project, "_avenger", "runtime", name)),
+  );
+}
 assert.match(settings.imageBaseUrl, /^\.\.\/_avenger\/images\/[^/]+\/$/);
 for (const name of ["a.svg", "later #1%.SVG"]) {
   assert.equal(readFileSync(join(reports, settings.imageBaseUrl, "logos", name), "utf8"), logo);
