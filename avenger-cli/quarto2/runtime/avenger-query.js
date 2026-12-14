@@ -174,7 +174,11 @@ export async function createClient(options = {}) {
       setActive(enabled) {
         group.enabled = enabled;
         if (enabled) schedule(group);
-        else unschedule(group);
+        else {
+          unschedule(group);
+          // Finish any gesture already captured by the last disconnected view.
+          if (group.inputDriven && group.framed && !group.flushing) enqueue(group);
+        }
       },
       close() { fail(group, "teardown"); },
     };
@@ -204,7 +208,7 @@ export async function createClient(options = {}) {
   function unschedule(group) {
     cancelWake(group);
     group.tick = false;
-    if (group.framed) discardFrames(group);
+    if (group.framed && !group.inputDriven) discardFrames(group);
   }
 
   function discardFrames(group) {
@@ -245,10 +249,16 @@ export async function createClient(options = {}) {
     group.task = task;
   }
 
+  function waitForFrame(group) {
+    return group.framed && (group.enabled || !group.inputDriven);
+  }
+
   function eligible(group) {
     if (group.failed) return group.open;
     if (!group.open) return !!group.bytes;
-    return group.retryOrder !== undefined || group.inputs.length || group.tick || (!group.framed && group.frames.length);
+    if (group.retryOrder !== undefined || group.tick) return true;
+    if (waitForFrame(group)) return !group.inputDriven && group.inputs.length > 0;
+    return group.inputs.length > 0 || group.frames.length > 0;
   }
 
   function enqueue(group) {
@@ -271,8 +281,8 @@ export async function createClient(options = {}) {
       const now = performance.now();
       const retry = group.retryOrder !== undefined;
       const due = !retry && (group.tick || (!group.framed && group.enabled && now >= deadline(group)));
-      const inputs = group.inputs.splice(0);
-      const frames = !retry && (!group.framed || due) ? group.frames.splice(0) : [];
+      const inputs = retry && (group.inputDriven || group.readsEvents) ? [] : group.inputs.splice(0);
+      const frames = !retry && (!waitForFrame(group) || due) ? group.frames.splice(0) : [];
       if (due) {
         if (!group.tick) group.tickOrder = ++inputOrder;
         group.tick = false;
@@ -314,7 +324,7 @@ export async function createClient(options = {}) {
     const outputs = reply.outputs ?? [];
     const restyled = reply.state !== undefined;
     if ((opening && (!Array.isArray(reply.outputs) || typeof reply.readsEvents !== "boolean" ||
-                     !Array.isArray(reply.writes))) ||
+                     typeof reply.inputDriven !== "boolean" || !Array.isArray(reply.writes))) ||
         (restyled && !(reply.state instanceof Uint8Array)) ||
         !Array.isArray(outputs) || reply.revision !== group.revision + Number(outputs.length > 0 || restyled) ||
         typeof reply.framed !== "boolean" || !(reply.next === undefined || Number.isFinite(reply.next)) ||
@@ -345,6 +355,7 @@ export async function createClient(options = {}) {
     if (opening) {
       group.writes = new Set(reply.writes);
       group.readsEvents = reply.readsEvents;
+      group.inputDriven = reply.inputDriven;
       if (!group.readsEvents) discardFrames(group);
       group.resolve();
     }
@@ -382,7 +393,15 @@ export async function createClient(options = {}) {
       group.frameOrder = ++inputOrder;
       group.frames.push(copy);
     }
-    enqueue(group);
+    // One view update can emit events, focus and a widget change in that order.
+    if (!group.inputDriven) return enqueue(group);
+    if (!group.flushing) {
+      group.flushing = true;
+      queueMicrotask(() => {
+        group.flushing = false;
+        enqueue(group);
+      });
+    }
   }
 
   return {

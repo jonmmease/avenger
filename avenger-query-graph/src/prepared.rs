@@ -266,7 +266,11 @@ pub(crate) fn prepared(
         }
     }
     for read in &node.selections {
-        (key.selections).push(selection_key(inputs, &read.parameter, &read.owners)?);
+        (key.selections).push(selection_key(
+            &inputs.selections,
+            &read.parameter,
+            &read.owners,
+        )?);
     }
     let entry = match node.plans.find(&key) {
         Some(entry) => entry,

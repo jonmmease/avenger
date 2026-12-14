@@ -1,11 +1,8 @@
 dblclick 68 50
 type "Buy eggs"
 key Enter
-wait 3f
 dblclick 68 82
 type "Keep the original"
 key Escape
-wait 3f
 click 18 50
-wait 3f
 show query FROM tasks |> ORDER BY pos

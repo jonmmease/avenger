@@ -99,6 +99,8 @@ pub struct WidgetVariable {
 /// When a statement with a schedule runs again: the `every` of its `OPTIONS`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Every {
+    /// Keep state between changes to current inputs. Previous reads are passive.
+    Input,
     /// Evaluate a table on demand when an input changes. No timer is armed.
     OnChange,
     /// After each period of this many milliseconds, a literal.
@@ -120,7 +122,7 @@ impl Every {
     /// a statement whose `OPTIONS` hold `immediate = TRUE`. Another statement first runs
     /// one period after the first tick.
     pub fn runs_first(&self, immediate: bool) -> bool {
-        immediate || matches!(self, Every::Frame | Every::OnChange)
+        immediate || matches!(self, Every::Input | Every::Frame | Every::OnChange)
     }
 }
 
@@ -139,6 +141,7 @@ struct Schedule {
 /// range of the statement.
 #[derive(Clone, Debug)]
 pub(super) struct ScheduledSet {
+    pub input: bool,
     pub names: Vec<String>,
     pub statement: TextRange,
     /// The instance whose body holds the `SET`.
@@ -761,6 +764,7 @@ impl Pass<'_> {
         };
         if every.is_some() {
             self.scheduled_sets.push(ScheduledSet {
+                input: false,
                 names: variables.iter().map(|v| v.name.clone()).collect(),
                 statement: set.syntax().text_range(),
                 instance: self.instance,
@@ -1347,11 +1351,11 @@ impl Pass<'_> {
             .map(|(name, at, _)| (name, *at))
             .collect();
         let widgets = checked.widgets;
-        let mut first: Vec<(&str, TextRange)> = Vec::new();
+        let mut first: Vec<(&str, TextRange, bool)> = Vec::new();
         for set in (checked.scheduled.iter()).filter(|set| set.instance == scope) {
             for name in &set.names {
-                if !first.iter().any(|(known, _)| known == name) {
-                    first.push((name, set.statement));
+                if !first.iter().any(|(known, _, _)| known == name) {
+                    first.push((name, set.statement, set.input));
                 }
             }
         }
@@ -1394,21 +1398,25 @@ impl Pass<'_> {
                 changing.push((*at, variable, what));
                 continue;
             }
-            if !first.iter().any(|(known, _)| known == *name) {
+            if !first.iter().any(|(known, _, _)| known == *name) {
                 errors.push((
                     *at,
                     format!(
-                        "`{local}` has no SET with a schedule, so it has no value of a tick \
-                         before: `avenger.previous.{local}` is the value that a variable with a \
-                         SET with `OPTIONS (every = ...)` held when the latest tick began"
+                        "`{local}` has no SET to supply its previous value. Assign it with SET or read `{local}` directly."
                     ),
                 ));
             }
         }
-        for (name, statement) in first {
+        for (name, statement, input) in first {
             let local = shown(name);
             for (set, at) in &sets {
                 if *set == name && !statement.contains_range(*at) {
+                    if input {
+                        errors.push((*at,format!(
+                            "`{local}` keeps its value between input changes and can have only one SET. Give it an initial value with DEFAULT in DECLARE or assign another variable."
+                        )));
+                        continue;
+                    }
                     errors.push((
                         *at,
                         format!(
@@ -1436,11 +1444,17 @@ impl Pass<'_> {
                     || previous.iter().any(|(_, at)| *at == used.range);
                 if variable == name && !declares && !assigned {
                     if let Some(default) = default_of(used.range) {
-                        let what = format!("`{local}`, which a SET with a schedule changes");
+                        let what = if input {
+                            format!("`{local}`, which a SET changes on input")
+                        } else {
+                            format!("`{local}`, which a SET with a schedule changes")
+                        };
                         changing.push((used.range, default, what));
                         continue;
                     }
-                    if above {
+                    if above && input {
+                        errors.push((used.range, format!("`{local}` is read above its input-driven SET. Move the read below the SET or use `avenger.previous.{local}` to read its earlier value.")));
+                    } else if above {
                         errors.push((
                             used.range,
                             format!(
@@ -1560,6 +1574,120 @@ impl Pass<'_> {
         StatementPlan::Definition
     }
 
+    /// Name resolution distinguishes a previous value from a field of a struct.
+    /// Use those bindings after the whole script, including later writers, is known.
+    pub(super) fn infer_schedules(
+        &mut self,
+        statements: &mut [super::Statement],
+        entries: &[super::component::Entry],
+    ) {
+        use std::collections::BTreeSet;
+        if self.previous_reads.is_empty()
+            && self.new_event_reads.is_empty()
+            && self.scheduled.is_empty()
+        {
+            return;
+        }
+        let mut inputs = BTreeSet::new();
+        let mut previous = BTreeSet::new();
+        let mut tables = BTreeSet::new();
+        for stmt in statements.iter() {
+            match &stmt.plan {
+                StatementPlan::Variable {
+                    name,
+                    every: None,
+                    default: false,
+                    ..
+                } if self.previous_reads.iter().any(|(n, _, instance)| {
+                    n == name && *instance == entries[stmt.index].instance()
+                }) =>
+                {
+                    inputs.insert(stmt.index);
+                }
+                StatementPlan::Table {
+                    name,
+                    every: Every::Input,
+                    ..
+                } => {
+                    tables.insert(name.clone());
+                }
+                _ => {}
+            }
+        }
+        for stmt in statements.iter() {
+            if inputs.contains(&stmt.index) {
+                if let StatementPlan::Variable { name, .. } = &stmt.plan {
+                    previous.insert(previous_placeholder(name));
+                }
+            }
+        }
+        for stmt in statements.iter() {
+            let plan = match &stmt.plan {
+                StatementPlan::Variable {
+                    plan,
+                    every: None,
+                    default: false,
+                    ..
+                }
+                | StatementPlan::Table {
+                    plan,
+                    every: Every::OnChange,
+                    ..
+                } => plan,
+                _ => continue,
+            };
+            if super::reads_new_events(plan)
+                || (!previous.is_empty()
+                    && crate::bake::variable_placeholders(plan)
+                        .iter()
+                        .any(|p| previous.contains(p.trim_start_matches('$'))))
+                || (!tables.is_empty()
+                    && super::scheduled_reads(plan).iter().any(|(name, tick)| {
+                        *tick == super::Tick::Previous && tables.contains(name)
+                    }))
+            {
+                inputs.insert(stmt.index);
+            }
+        }
+        for stmt in statements {
+            if !inputs.contains(&stmt.index) {
+                continue;
+            }
+            let entry = &entries[stmt.index];
+            match &mut stmt.plan {
+                StatementPlan::Variable { name, every, .. } => {
+                    *every = Some(Every::Input);
+                    self.scheduled_sets.push(ScheduledSet {
+                        input: true,
+                        names: vec![name.clone()],
+                        statement: stmt.range,
+                        instance: entry.instance(),
+                    });
+                }
+                StatementPlan::Table { every, .. } => {
+                    if let Some(ast::Stmt::CreateTableStmt(create)) = entry.statement() {
+                        if let Some(list) = create.column_list() {
+                            // Types were checked at the declaration. Only now do
+                            // we know this table has to retain its rows.
+                            let mut columns = column_list(&list, &mut Vec::new());
+                            self.check_held_columns(&list, &mut columns);
+                        } else {
+                            let at = create
+                                .name_path()
+                                .map_or(stmt.range, |path| path.syntax().text_range());
+                            let message = "A table that keeps input state needs a column list. Declare the columns before AS, as in CREATE TABLE points (x INT64) AS (...)";
+                            let (at, msg) =
+                                self.check_span(entry.instance(), at, message.to_string());
+                            self.error(at, msg);
+                        }
+                    }
+                    *every = Every::Input;
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Bind later reads to a typed stand-in for the result at this statement.
     pub(super) fn create_table(&mut self, create: &ast::CreateTableStmt) -> StatementPlan {
         let range = create.syntax().text_range();
@@ -1580,6 +1708,19 @@ impl Pass<'_> {
             if scheduled {
                 return self.scheduled_table(create, name, path_range, schedule);
             }
+        }
+        if self
+            .scheduled
+            .iter()
+            .any(|table| table.statement == self.statement)
+        {
+            let schedule = Schedule {
+                every: Every::Input,
+                events: false,
+                immediate: false,
+                enabled: None,
+            };
+            return self.scheduled_table(create, name, path_range, Some(schedule));
         }
         if create.or_replace() || create.if_not_exists() {
             self.error(
@@ -1672,6 +1813,24 @@ impl Pass<'_> {
         }
     }
 
+    fn check_held_columns(&mut self, list: &ast::ColumnList, columns: &mut [ColumnDef]) {
+        // The pass reads a table with a schedule before it plans the statement, so its columns
+        // take only descriptions.
+        for (column, def) in columns.iter_mut().zip(list.column_defs()) {
+            if let (false, Some(options)) = (column.channel.is_empty(), def.options()) {
+                self.report(
+                    options.syntax().text_range(),
+                    format!(
+                        "A column of a table with a schedule takes only a description among its options, not {}",
+                        (column.channel.iter()).map(|(name, _)| format!("`{name}`")).collect::<Vec<_>>().join(" or ")
+                    ),
+                )
+                .help("set the title and the options of a channel in the channel function of a mark");
+                column.channel.clear();
+            }
+        }
+    }
+
     /// The temporary table `name` with a schedule, of the statement `create`, whose schedule
     /// is `schedule`, or `None` after an error of its `OPTIONS`. The query of the statement is the
     /// plan of the table, with the columns of its column list, and the statements after it
@@ -1703,21 +1862,7 @@ impl Pass<'_> {
             return StatementPlan::Definition;
         };
         let mut columns = column_list(&list, &mut self.diagnostics);
-        // The pass reads a table with a schedule before it plans the statement, so its columns
-        // take only descriptions.
-        for (column, def) in columns.iter_mut().zip(list.column_defs()) {
-            if let (false, Some(options)) = (column.channel.is_empty(), def.options()) {
-                self.report(
-                    options.syntax().text_range(),
-                    format!(
-                        "A column of a table with a schedule takes only a description among its options, not {}",
-                        (column.channel.iter()).map(|(name, _)| format!("`{name}`")).collect::<Vec<_>>().join(" or ")
-                    ),
-                )
-                .help("set the title and the options of a channel in the channel function of a mark");
-                column.channel.clear();
-            }
-        }
+        self.check_held_columns(&list, &mut columns);
         let Some(query) = create.query() else {
             self.error(
                 range,

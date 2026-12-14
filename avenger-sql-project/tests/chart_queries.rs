@@ -3621,10 +3621,12 @@ async fn a_counter_adds_one_at_each_tick_and_at_no_run_between() {
                 .map(|(name, value)| {
                     let kept = avenger_query_graph::chart_graph::KeptStatement {
                         held: value.clone(),
+                        previous: None,
                         read: 0,
                         enabled: true,
                         start: start.map(Duration::from_millis),
                         period: None,
+                        input: None,
                     };
                     (name.to_string(), kept)
                 })
@@ -6392,4 +6394,339 @@ async fn text_input_seed_survives_a_saved_graph_without_writing_the_output() {
         assert_eq!(input.initial_text.as_deref(), Some("draft"));
         assert!(input.autofocus());
     }
+}
+
+#[tokio::test]
+async fn input_driven_previous_reads_never_schedule_work() {
+    let text = "IMPORT MODULE fixture.*;
+        DECLARE x, delta, runs, initial INT64 DEFAULT 0;
+        SET x = avenger.previous.x + (FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET (delta, runs) = (x - avenger.previous.x, avenger.previous.runs + 1);
+        SET initial = avenger.previous.x;
+        FROM host |> WHERE v <= x + delta + runs + initial |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        assert!(graph.has_input_statements());
+        assert_eq!(graph.next_tick(), None);
+        let state = || ["x", "delta", "runs", "initial"].map(|name| scheduled(&graph, name));
+        first_chart(&graph).await;
+        assert_eq!(state(), [0_i64, 0, 1, 0].map(ScalarValue::from));
+        let frames = clicks(&["a"]);
+        for (batch, expected) in [
+            (vec![frames[2].clone()], [1_i64, 1, 2, 0]),
+            (vec![frames[0].clone()], [1, 1, 2, 0]),
+            (frames.clone(), [3, 2, 3, 0]),
+        ] {
+            graph.push_frames(batch).await.unwrap();
+            graph
+                .advance(None, true, &Default::default(), &Default::default())
+                .await
+                .unwrap();
+            assert_eq!(state(), expected.map(ScalarValue::from));
+            first_chart(&graph).await;
+            assert!(!tick(&graph, 100).await);
+            assert_eq!(state(), expected.map(ScalarValue::from));
+        }
+    }
+}
+
+#[tokio::test]
+async fn input_driven_tables_use_the_same_snapshot_as_later_writers() {
+    let text = "IMPORT MODULE fixture.*;
+        DECLARE started BOOL DEFAULT FALSE;
+        DECLARE n INT64 DEFAULT 0;
+        CREATE TABLE items (i INT64) AS (
+            FROM avenger.previous.items
+            |> UNION ALL (FROM one_row |> WHERE NOT avenger.previous.started |> SELECT 1 AS i)
+            |> UNION ALL (FROM avenger.new_events |> WHERE type='click' |> SELECT 2 AS i)
+        );
+        SET n = (FROM items |> AGGREGATE COUNT(*)) + 0 * avenger.previous.n;
+        SET started = TRUE;
+        FROM host |> WHERE v <= n |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        first_chart(&graph).await;
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::from(1_i64));
+        assert_eq!(graph.next_tick(), None);
+        for n in [2_i64, 3] {
+            graph.push_frames(clicks(&[])).await.unwrap();
+            assert!(graph
+                .advance(None, true, &Default::default(), &Default::default())
+                .await
+                .unwrap());
+            assert_eq!(scheduled(&graph, "n"), ScalarValue::from(n));
+        }
+    }
+}
+
+#[tokio::test]
+async fn input_driven_reload_adopts_state_once_and_detects_an_edited_definition() {
+    let text = "IMPORT MODULE fixture.*;
+        DECLARE n INT64 DEFAULT 0;
+        SET n = avenger.previous.n + 1;
+        FROM host |> WHERE v <= n |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let (_root, project) = one_partition().await;
+    let mut kept = Default::default();
+    for (step, expected) in [(1, 1_i64), (1, 1), (2, 3)] {
+        let sql = text.replace("+ 1", &format!("+ {step}"));
+        let queries = [project.run_chart(CHART, &sql).await.unwrap()];
+        let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+        graph.set_scheduled(&kept).await;
+        first_chart(&graph).await;
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::from(expected));
+        kept = graph.scheduled().await;
+    }
+}
+
+#[tokio::test]
+async fn input_driven_mixed_clocks_only_advance_on_their_own_dependencies() {
+    let text = "IMPORT MODULE fixture.*;
+        DECLARE time_step, n, old_time, total INT64 DEFAULT 0;
+        SET time_step = time_step + 1 OPTIONS(every=100);
+        SET n = avenger.previous.n + (FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET old_time = avenger.previous.time_step + 0 * n + 0 * avenger.previous.old_time;
+        SET total = time_step + avenger.previous.total;
+        FROM host |> WHERE v <= n + total + old_time |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        tick(&graph, 100).await;
+        for i in [1_i64, 2] {
+            graph.push_frames(clicks(&[])).await.unwrap();
+            graph
+                .advance(None, true, &Default::default(), &Default::default())
+                .await
+                .unwrap();
+            assert_eq!(scheduled(&graph, "total"), ScalarValue::from(1_i64));
+            assert_eq!(scheduled(&graph, "old_time"), ScalarValue::from(0_i64));
+            assert_eq!(scheduled(&graph, "n"), ScalarValue::from(i));
+        }
+        tick(&graph, 200).await;
+        assert_eq!(scheduled(&graph, "total"), ScalarValue::from(3_i64));
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::from(2_i64));
+    }
+}
+
+#[tokio::test]
+async fn input_driven_failure_retries_unread_events_without_replaying_the_prefix() {
+    let text = "DECLARE a, b, c INT64 DEFAULT 0;
+        SET a=avenger.previous.a+(FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET b=avenger.previous.b+(FROM avenger.new_events |> AGGREGATE COUNT(*))+DIV(4,1-a);
+        SET c=avenger.previous.c+(FROM avenger.new_events |> AGGREGATE COUNT(*));
+        FROM one_row |> SELECT a,b,c";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        first_rows(&graph).await;
+        let state = || ["a", "b", "c"].map(|name| scheduled(&graph, name));
+        for i in 1..=2 {
+            graph.push_frames(clicks(&[])).await.unwrap();
+            let result = graph
+                .advance(None, true, &Default::default(), &Default::default())
+                .await;
+            if i == 1 {
+                assert!(result.is_err());
+                assert_eq!(state(), [1_i64, 4, 0].map(ScalarValue::from));
+                assert!(!tick(&graph, 100).await);
+            } else {
+                assert!(result.unwrap());
+                assert_eq!(state(), [2_i64, 2, 2].map(ScalarValue::from));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn input_driven_widget_changes_skip_equal_intermediates_and_supply_empty_deltas() {
+    let text = "IMPORT MODULE fixture.*;
+        IMPORT MODULE avenger.controls.*;
+        DECLARE least, bucket, runs, last_delta INT64 DEFAULT 0;
+        SET bucket=DIV(least,2);
+        SET (runs,last_delta)=(avenger.previous.runs+1+bucket,(FROM avenger.new_events |> AGGREGATE COUNT(*)));
+        FROM host |> AGGREGATE slider(&least,domain=>[0,5]) AS controls;
+        FROM one_row |> SELECT runs,last_delta";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        assert!(graph.variable_reads().contains("least"));
+        first_rows(&graph).await;
+        for (i, runs, delta) in [(0_i64, 2_i64, 1_i64), (1, 2, 1), (2, 4, 0), (3, 4, 0)] {
+            if i == 0 {
+                graph.push_frames(clicks(&[])).await.unwrap();
+            }
+            let vars =
+                std::collections::BTreeMap::from([("least".to_owned(), ScalarValue::from(i))]);
+            graph
+                .advance(None, true, &Default::default(), &vars)
+                .await
+                .unwrap();
+            assert_eq!(scheduled(&graph, "runs"), ScalarValue::from(runs));
+            assert_eq!(scheduled(&graph, "last_delta"), ScalarValue::from(delta));
+        }
+    }
+}
+
+#[tokio::test]
+async fn input_driven_component_instances_keep_independent_cursors() {
+    let text="IMPORT MODULE fixture.*;
+        DECLARE a,b INT64;
+        CREATE COMPONENT ticker(OUT n INT64, step INT64 NOT AGGREGATE) BEGIN
+          DECLARE k INT64 DEFAULT 0;
+          SET k=avenger.previous.k + step * (FROM avenger.new_events |> AGGREGATE COUNT(*));
+          SET n=k;
+          FROM one_row |> AGGREGATE mark_text(x=>value(0.5),y=>value(0.5),text=>CAST(k AS STRING)) AS chart;
+        END;
+        FROM host |> WHERE v <= IFNULL(a,0)+IFNULL(b,0)
+        |> AGGREGATE vconcat(ticker(&a,1,id=>'one'), ticker(&b,10,id=>'two'),mark_bar(x=>k,y=>SUM(v))) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        first_chart(&graph).await;
+        graph.push_frames(clicks(&[])).await.unwrap();
+        graph
+            .advance(None, true, &Default::default(), &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(scheduled(&graph, "one.k"), ScalarValue::from(1_i64));
+        assert_eq!(scheduled(&graph, "two.k"), ScalarValue::from(10_i64));
+    }
+}
+
+#[tokio::test]
+async fn a_timer_samples_the_last_committed_input_even_without_a_new_gesture() {
+    let text = "DECLARE x, sampled, fast INT64 DEFAULT 0;
+        SET x=avenger.previous.x+(FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET fast=fast+1 OPTIONS(every=50);
+        SET sampled=avenger.previous.x OPTIONS(every=100);
+        FROM one_row |> SELECT x,sampled,fast,avenger.previous.x AS old_x";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        graph.push_frames(clicks(&[])).await.unwrap();
+        graph
+            .advance(None, true, &Default::default(), &Default::default())
+            .await
+            .unwrap();
+        tick(&graph, 50).await;
+        assert_eq!(
+            first_rows(&graph).await,
+            table("x,sampled,fast,old_x", &["1,0,1,0"])
+        );
+        tick(&graph, 100).await;
+        assert_eq!(scheduled(&graph, "sampled"), ScalarValue::from(1_i64));
+    }
+}
+
+#[tokio::test]
+async fn input_driven_reload_detects_changes_to_a_current_table() {
+    let (_root, project) = one_partition().await;
+    let mut kept = Default::default();
+    for (value, expected) in [(1, 1_i64), (1, 1), (2, 3)] {
+        let sql = format!(
+            "DECLARE n INT64 DEFAULT 0;
+            CREATE TABLE source_values AS (FROM one_row |> SELECT {value} AS v);
+            SET n=avenger.previous.n+(FROM source_values |> AGGREGATE MAX(v));
+            FROM one_row |> SELECT n"
+        );
+        let queries = [project.run_chart(CHART, &sql).await.unwrap()];
+        let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+        graph.set_scheduled(&kept).await;
+        first_rows(&graph).await;
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::from(expected));
+        kept = graph.scheduled().await;
+    }
+}
+
+#[tokio::test]
+async fn input_driven_snapshot_survives_unrelated_updates_and_reload() {
+    let text = "DECLARE x INT64 DEFAULT 0;
+        SET x=avenger.previous.x+1;
+        FROM one_row |> SELECT x, avenger.previous.x AS old_x";
+    let (_root, project) = one_partition().await;
+    let mut kept = Default::default();
+    for _ in 0..2 {
+        let queries = [project.run_chart(CHART, text).await.unwrap()];
+        let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+        graph.set_scheduled(&kept).await;
+        assert_eq!(first_rows(&graph).await, table("x,old_x", &["1,0"]));
+        assert!(!graph
+            .advance(None, true, &Default::default(), &Default::default())
+            .await
+            .unwrap());
+        assert_eq!(first_rows(&graph).await, table("x,old_x", &["1,0"]));
+        kept = graph.scheduled().await;
+    }
+}
+
+#[tokio::test]
+async fn input_driven_mixed_snapshot_is_independent_of_timer_order() {
+    let text = "DECLARE t, a, before_a, after_a INT64 DEFAULT 0;
+        SET t=t+1 OPTIONS(every=100);
+        SET before_a=avenger.previous.a OPTIONS(every=100);
+        SET a=t+avenger.previous.a;
+        SET after_a=avenger.previous.a OPTIONS(every=100);
+        FROM one_row |> SELECT a,before_a,after_a";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        for at in [0, 100, 200] {
+            tick(&graph, at).await;
+        }
+        for name in ["before_a", "after_a"] {
+            assert_eq!(scheduled(&graph, name), ScalarValue::from(1_i64));
+        }
+    }
+}
+
+#[tokio::test]
+async fn input_driven_reload_detects_an_edited_csv() {
+    let (root, project) = one_partition().await;
+    let text = "IMPORT MODULE observed.*;
+        DECLARE n INT64 DEFAULT 0;
+        SET n=avenger.previous.n+(FROM events |> AGGREGATE COUNT(*));
+        FROM one_row |> SELECT n";
+    let mut kept = Default::default();
+    for expected in [6_i64, 6, 7] {
+        if expected == 7 {
+            write(root.path(), "data/events.csv", "k,v,d\na,1,2024-01-15\n");
+        }
+        let queries = [project.run_chart(CHART, text).await.unwrap()];
+        let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+        graph.set_scheduled(&kept).await;
+        first_rows(&graph).await;
+        graph
+            .advance(None, true, &Default::default(), &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::from(expected));
+        kept = graph.scheduled().await;
+    }
+}
+
+#[tokio::test]
+async fn input_driven_reload_retains_events_after_a_failed_first_batch() {
+    let (_root, project) = one_partition().await;
+    let text = "DECLARE a,b INT64 DEFAULT 0;
+        SET a=(FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET b=(FROM avenger.new_events |> AGGREGATE COUNT(*))+DIV(1,1-a);
+        FROM one_row |> SELECT a,b";
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    graph.push_frames(clicks(&[])).await.unwrap();
+    assert!(graph
+        .run(&Default::default(), &Default::default(), None)
+        .await
+        .is_err());
+    let kept = graph.scheduled().await;
+    assert_eq!(kept.values["a"].read, 1);
+    assert_eq!(kept.values["b"].read, 0);
+    let fixed = text.replace("+DIV(1,1-a)", "");
+    let queries = [project.run_chart(CHART, &fixed).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    graph.set_scheduled(&kept).await;
+    assert_eq!(first_rows(&graph).await, table("a,b", &["1,1"]));
 }

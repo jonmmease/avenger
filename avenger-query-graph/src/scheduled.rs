@@ -111,10 +111,17 @@ impl TableRows {
         })
     }
 
+    pub(crate) async fn previous_rows(&self) -> Vec<RecordBatch> {
+        rows(&self.previous).await
+    }
+
+    pub(crate) async fn set_previous(&self, rows: Vec<RecordBatch>) {
+        *self.previous.batches[0].write().await = rows;
+    }
+
     /// Keeps the rows of now as the rows of the tick before, as the start of a tick does.
     pub(crate) async fn keep(&self) {
-        let now = self.rows().await;
-        *self.previous.batches[0].write().await = now;
+        self.set_previous(self.rows().await).await;
     }
 }
 
@@ -197,6 +204,14 @@ pub struct Scheduled {
     pub rows: BTreeMap<String, KeptStatement<Vec<RecordBatch>>>,
 }
 
+/// Inputs used only to match a statement across a reload. Arrow batches
+/// share their buffers with the old graph until the new one takes over.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InputState {
+    pub(crate) fingerprint: u64,
+    pub(crate) tables: BTreeMap<String, Vec<RecordBatch>>,
+}
+
 /// What a graph holds of one statement on a schedule: the value of its variable or the rows of
 /// its table, `held`, the number `read` of the log's events that the runs of the statement
 /// have read, which is 0 for a statement that does not read the events since its last tick,
@@ -209,10 +224,15 @@ pub struct Scheduled {
 #[derive(Clone, Debug)]
 pub struct KeptStatement<T> {
     pub held: T,
+    /// Snapshot visible to readers before the next input batch.
+    pub previous: Option<T>,
     pub read: usize,
     pub enabled: bool,
     pub start: Option<Duration>,
     pub period: Option<Duration>,
+    /// Identity of an input-driven definition and its last successful inputs
+    /// for reload within the same process.
+    pub input: Option<InputState>,
 }
 
 impl Scheduled {

@@ -100,7 +100,7 @@ pub struct EventRead {
     pub path: PathBuf,
     /// The read, or the call whose body holds it.
     pub range: Range,
-    /// `fast`, `grows`, or `batch`.
+    /// `fast`, `grows`, or `batch` for a log read. `input` or `initial` for held state.
     pub outcome: &'static str,
     /// The kind of the front over the read, or `None` for a `batch` read.
     pub front: Option<&'static str>,
@@ -259,6 +259,7 @@ impl Output {
                 let _ = writeln!(out, "{}: events: {}", self.paint(&place, "1"), read.text);
             }
         } else if warned {
+            reads.retain(|r| !matches!(r.outcome, "initial" | "input"));
             let slow = reads.iter().filter(|read| read.outcome != "fast").count();
             let total = reads.len();
             let noun = match total {

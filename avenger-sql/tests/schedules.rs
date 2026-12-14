@@ -581,12 +581,12 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
             "CREATE TABLE once AS (FROM one_row |> SELECT 1 AS n);\n\
              FROM avenger.previous.once"
                 .into(),
-            "`once` has no schedule, so it holds no rows of a tick before",
+            "`once` needs a column list",
             "avenger.previous.once",
         ),
         (
             "FROM avenger.previous.nothing".into(),
-            "No table with a schedule has the name `nothing`",
+            "No typed temporary table has the name `nothing`",
             "avenger.previous.nothing",
         ),
         (
@@ -597,7 +597,7 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
         // The value of a tick before is that of a variable with a schedule.
         (
             "DECLARE n INT64 DEFAULT 0;\nFROM one_row |> SELECT avenger.previous.n".into(),
-            "`n` has no SET with a schedule, so it has no value of a tick before",
+            "`n` has no SET to supply its previous value",
             "n",
         ),
         (
@@ -608,7 +608,7 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
         // The events since the last tick are those of a statement with a schedule.
         (
             "FROM avenger.new_events |> SELECT seq".into(),
-            "only the query of a statement with a schedule reads it",
+            "avenger.new_events needs a statement",
             "avenger.new_events",
         ),
         (
@@ -616,8 +616,8 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
              CREATE TABLE steps (n INT64) OPTIONS (every = 16) AS (\
              FROM clicks |> SELECT seq AS n);\nFROM steps"
                 .into(),
-            "only the query of a statement with a schedule reads it",
-            "avenger.new_events",
+            "A table that keeps input state needs a column list",
+            "clicks",
         ),
     ];
     for (text, message, at) in cases {
@@ -759,7 +759,7 @@ fn a_period_is_a_literal_or_an_expression_of_whole_milliseconds() {
                     assert_eq!(fields[0].data_type(), &DataType::Int64, "{text}");
                     true
                 }
-                Every::Millis(_) | Every::Frame | Every::OnChange => false,
+                Every::Input | Every::Millis(_) | Every::Frame | Every::OnChange => false,
             })
             .collect()
     };
@@ -1076,4 +1076,43 @@ fn a_default_below_a_scheduled_set_is_an_error_at_the_read() {
         .collect();
     let message = "the `DEFAULT` of `snapshot` reads `tick`, which a SET with a schedule changes, and a `DEFAULT` is computed once, when the script opens";
     assert_eq!(errors, [(message, "tick")]);
+}
+
+#[test]
+fn inferred_schedules_follow_resolved_names_and_tuple_members() {
+    assert_eq!(
+        schedules(
+            "DECLARE x, y, z INT64 DEFAULT 0;
+        SET x=avenger.previous.y;
+        SET (y,z)=(2,3);
+        FROM one_row |> SELECT x,y,z"
+        ),
+        [
+            None,
+            None,
+            None,
+            Some(Every::Input),
+            Some(Every::Input),
+            Some(Every::Input)
+        ]
+    );
+    assert_eq!(
+        schedules(
+            "DECLARE x INT64 DEFAULT 0;
+        SET x=1;
+        FROM one_row |> SELECT 'avenger.previous.x' AS example, x"
+        ),
+        [None, None]
+    );
+}
+
+#[test]
+fn an_inferred_table_checks_channel_options() {
+    let errors=pass::errors("CREATE TABLE clicks (seq INT64 OPTIONS (title = 'Seq')) AS (FROM avenger.new_events |> SELECT seq); FROM clicks");
+    assert!(
+        errors
+            .iter()
+            .any(|(message, _)| message.contains("takes only a description")),
+        "{errors:?}"
+    );
 }

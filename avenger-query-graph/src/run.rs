@@ -182,7 +182,7 @@ pub(crate) fn node_key(
         .map(|id| Ok(inputs.params.get_placeholders_with_values(id)?.value))
         .collect::<Result<Vec<_>>>()?;
     let selections = (node.reads.selections.iter())
-        .map(|(parameter, owners)| selection_key(inputs, parameter, owners))
+        .map(|(parameter, owners)| selection_key(&inputs.selections, parameter, owners))
         .collect::<Result<Vec<_>>>()?;
     let versions = (node.sources.iter())
         .map(|(_, provider)| versions.get(&address(provider)).copied().unwrap_or(0))
@@ -199,11 +199,11 @@ pub(crate) fn node_key(
 /// The part of a key for the clauses of `owners` of the selection whose placeholder is
 /// `parameter`.
 pub(crate) fn selection_key(
-    inputs: &Inputs,
+    selections: &BTreeMap<String, SelectionState>,
     parameter: &str,
     owners: &Owners,
 ) -> Result<SelectionKey> {
-    let state = selection_state(inputs, parameter)?;
+    let state = selection_state(selections, parameter)?;
     let clauses: Vec<u64> = (state.clauses.iter())
         .filter(|clause| owners.reads(&clause.owner))
         .map(|clause| clause.fingerprint())
@@ -220,8 +220,11 @@ pub(crate) fn selection_key(
 }
 
 /// The state of the selection whose placeholder is `parameter`.
-fn selection_state<'a>(inputs: &'a Inputs, parameter: &str) -> Result<&'a SelectionState> {
-    match inputs.selections.get(parameter.trim_start_matches('$')) {
+fn selection_state<'a>(
+    selections: &'a BTreeMap<String, SelectionState>,
+    parameter: &str,
+) -> Result<&'a SelectionState> {
+    match selections.get(parameter.trim_start_matches('$')) {
         Some(state) => Ok(state),
         None => plan_err!("no state for the selection {parameter}"),
     }
@@ -717,7 +720,7 @@ pub(crate) async fn resolve(
     sources::check(&inner.store, &read.into_iter().collect::<Vec<_>>()).await?;
 
     let nodes: Arc<Nodes> = match &inputs.focus {
-        Some(focus) if focus.serves(selection_state(inputs, &focus.parameter)?) => {
+        Some(focus) if focus.serves(selection_state(&inputs.selections, &focus.parameter)?) => {
             graph.resolved(Some(focus))?
         }
         _ => inner.direct.clone(),

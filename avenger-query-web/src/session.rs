@@ -55,7 +55,8 @@ pub struct Push {
 /// session while it waits.
 pub struct Tick {
     graph: ChartGraph,
-    at: Duration,
+    at: Option<Duration>,
+    input: bool,
     clauses: BTreeMap<String, Vec<Clause>>,
     variables: BTreeMap<String, ScalarValue>,
 }
@@ -135,10 +136,22 @@ impl GraphSession {
     /// does not go back, as `performance.now()` is, with the clauses and the values that the
     /// session holds. A time that is no number, and a time below 0, count as 0.
     pub fn tick(&self, at: f64) -> Tick {
-        let millis = if at.is_finite() { at.max(0.0) } else { 0.0 };
+        self.advance(Some(at), false)
+    }
+
+    /// Whether the worker needs complete input batches between clock ticks.
+    pub fn has_input_statements(&self) -> bool {
+        self.graph.has_input_statements()
+    }
+
+    /// Capture inputs after the worker applies all reports for the batch.
+    pub fn advance(&self, at: Option<f64>, input: bool) -> Tick {
         Tick {
             graph: self.graph.clone(),
-            at: Duration::from_secs_f64(millis / 1000.0),
+            at: at.map(|t| {
+                Duration::from_secs_f64(if t.is_finite() { t.max(0.) / 1000. } else { 0. })
+            }),
+            input,
             clauses: self.clauses.clone(),
             variables: self.variables.clone(),
         }
@@ -268,7 +281,7 @@ impl Tick {
     /// statement with `immediate`, and starts the periods.
     pub async fn run(self) -> Result<bool, String> {
         (self.graph)
-            .tick(self.at, &self.clauses, &self.variables)
+            .advance(self.at, self.input, &self.clauses, &self.variables)
             .await
             .map_err(|error| error.to_string())
     }

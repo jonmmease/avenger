@@ -1336,3 +1336,32 @@ fn counters(keys: &str) -> String {
         |> AGGREGATE counter(x,id=>'t') AS chart GROUP BY island
         |> AGGREGATE facet_wrap(chart,island) AS chart")
 }
+
+#[tokio::test]
+async fn input_state_survives_a_rejected_writer_candidate() {
+    let (_root, p) = project().await;
+    let text="DECLARE native SELECTION;
+        DECLARE b SELECTION;
+        DECLARE cutoff, runs INT64 DEFAULT 0;
+        SET (cutoff,runs)=((FROM UNNEST([1,2,3]) AS v |> WHERE native |> AGGREGATE MAX(v)),avenger.previous.runs+1);
+        SET b = x >= cutoff OPTIONS (id='cutoff');
+        FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x |> ORDER BY x";
+    for graph in graphs(&p, text).await {
+        let empty = Map::new();
+        let first = graph
+            .run_candidate(&Map::new(), &empty, None)
+            .await
+            .unwrap();
+        assert!(graph.accept(&first));
+        assert_eq!(result_ids(&first.batches[0]), [3]);
+        let inputs = Map::from([("native".to_owned(), vec![brush("plot", "v", 2)])]);
+        graph.advance(None, true, &inputs, &empty).await.unwrap();
+        let stale = graph.run_candidate(&inputs, &empty, None).await.unwrap();
+        graph.invalidate();
+        assert!(!graph.accept(&stale));
+        let current = graph.run_candidate(&inputs, &empty, None).await.unwrap();
+        assert!(graph.accept(&current));
+        assert_eq!(result_ids(&current.batches[0]), [2, 3]);
+        assert_eq!(graph.scheduled_values()["runs"], ScalarValue::from(2_i64));
+    }
+}

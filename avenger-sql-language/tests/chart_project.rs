@@ -159,3 +159,16 @@ fn a_chart_whose_files_the_loader_has_not_read_has_no_errors_at_them() {
         hover.markdown
     );
 }
+
+#[test]
+fn input_state_uses_the_same_scope_and_schema_checks_as_the_runner() {
+    let valid="DECLARE x INT64 DEFAULT 0; SET x=avenger.previous.x+(FROM avenger.new_events |> AGGREGATE COUNT(*)); FROM one_row |> SELECT x";
+    let project = project_with(&[], valid);
+    assert_eq!(project.diagnostics(SALES), Vec::new());
+    let invalid = "CREATE TABLE clicks AS (FROM avenger.new_events |> SELECT seq); FROM clicks";
+    let errors = project_with(&[], invalid).diagnostics(SALES);
+    assert!(
+        errors.iter().any(|d| d.message.contains("column list")),
+        "{errors:?}"
+    );
+}

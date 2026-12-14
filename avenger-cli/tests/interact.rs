@@ -1793,3 +1793,11 @@ show query FROM tasks |> ORDER BY task_id |> SELECT description"#,
         .unwrap()
     );
 }
+
+#[test]
+fn todo_keeps_the_last_submission_during_idle_frames_and_inspection() {
+    let replies=todo("dblclick 68 50\ntype \"Tea\"\nkey Enter\nshow variable submissions\nwait 90f\nshow variable submissions\nshow query FROM tasks |> ORDER BY pos\n");
+    assert_eq!(replies[0], serde_json::json!({"submissions":1}));
+    assert_eq!(replies[0], replies[1]);
+    assert_eq!(replies[2][0]["description"], "Tea");
+}

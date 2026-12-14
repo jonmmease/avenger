@@ -709,3 +709,23 @@ fn selection_set_check_explains_unsupported_predicates() {
     assert!(stdout.contains("set.av.sql:2:9: error:"), "{stdout}");
     assert!(stdout.contains("= help: Use IN"), "{stdout}");
 }
+
+#[test]
+fn check_explains_input_driven_and_initial_only_assignments() {
+    let (_directory, root) = project();
+    let file = "charts/input.av.sql";
+    std::fs::write(
+        root.join(file),
+        "DECLARE x, y INT64 DEFAULT 0;
+        DECLARE k INT64 DEFAULT 2;
+        SET x=avenger.previous.x+(FROM avenger.new_events |> AGGREGATE COUNT(*));
+        CREATE TABLE constants AS (FROM one_row |> SELECT k AS v);
+        SET y=avenger.previous.x + k + (FROM constants |> AGGREGATE MAX(v));
+        FROM one_row |> SELECT x,y",
+    )
+    .unwrap();
+    let (status, out, err) = avenger(&root, &["check", "--events", file]);
+    assert_eq!(status, 0, "{out}{err}");
+    assert!(out.contains("x runs when its inputs change"), "{out}");
+    assert!(out.contains("y runs once at startup"), "{out}");
+}
