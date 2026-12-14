@@ -748,6 +748,7 @@ impl super::Pass<'_> {
         }
         let mut orient: Option<(String, TextRange)> = None;
         let mut inherit_scales = Vec::new();
+        let mut seen_inherit = false;
         let mut focusable = false;
         let mut focus_ring: Option<(bool, TextRange)> = None;
         if let Some(options) = create.options() {
@@ -797,16 +798,21 @@ impl super::Pass<'_> {
                 }
                 if option.eq_ignore_ascii_case("inherit_scales") {
                     let range = entry.syntax().text_range();
+                    if seen_inherit {
+                        self.error(range, "duplicate option `inherit_scales`");
+                        continue;
+                    }
+                    seen_inherit = true;
                     if is_tool {
                         self.error(range, "only a component can request `inherit_scales`");
-                        return;
+                        continue;
                     }
                     let Some(ast::Expr::ArrayExpr(array)) = entry.expr() else {
                         self.error(
                             range,
                             "`inherit_scales` takes an array of channel names such as ['color']",
                         );
-                        return;
+                        continue;
                     };
                     for expr in array.exprs() {
                         let name = super::expr::literal_string(&expr);
@@ -814,14 +820,14 @@ impl super::Pass<'_> {
                             .find(|c| Some(c.field_name()) == name.as_deref())
                         else {
                             self.error(expr.syntax().text_range(),"`inherit_scales` needs a non-position channel with its own scale, such as 'color' or 'size'");
-                            return;
+                            continue;
                         };
                         if inherit_scales.contains(&channel) {
                             self.error(
                                 expr.syntax().text_range(),
                                 "duplicate channel in `inherit_scales`",
                             );
-                            return;
+                            continue;
                         }
                         inherit_scales.push(channel);
                     }
