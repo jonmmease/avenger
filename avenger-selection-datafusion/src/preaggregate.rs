@@ -134,11 +134,8 @@ impl Preaggregation {
 }
 
 impl Focus {
-    /// Whether the focus's rollups serve the selection's state `state`: the moving owner's clauses
-    /// check only the focused columns, a gridded range with the focus's grid, a polygon with cells
-    /// with the focus's grids of both of its columns, and a set with value keys, and the selection
-    /// resolves by intersection when the owner has clauses. Every rollup of a focus serves the
-    /// same states.
+    /// Every rollup of a focus serves the same states. See [`avenger_selection::focus_serves`]
+    /// for the requirements on the selection and the moving owner's clauses.
     pub fn serves(&self, state: &SelectionState) -> bool {
         avenger_selection::focus_serves(&self.owner, &self.dimensions, state)
     }
@@ -188,8 +185,8 @@ fn rollup(
         .dimensions
         .iter()
         .map(|d| {
-            let kind = if d.grid.is_some() {
-                KeyKind::Pixel
+            let kind = if let Some(grid) = &d.grid {
+                KeyKind::Pixel(grid.fingerprint())
             } else {
                 KeyKind::Value
             };
@@ -237,6 +234,11 @@ fn rollup(
 /// has a strategy. Bind the prepared plan's selections before optimizing it, and cut the plan at
 /// each cells subplan before the optimizer moves the rollup's filter into it.
 pub fn prepare(plan: &LogicalPlan, focus: &Focus) -> Result<Prepared> {
+    for (i, dim) in focus.dimensions.iter().enumerate() {
+        if focus.dimensions[..i].iter().any(|d| d.column == dim.column) {
+            return plan_err!("repeated focus column {}", dim.column);
+        }
+    }
     let mut sites: Vec<LogicalPlan> = Vec::new();
     plan.apply_with_subqueries(|node| {
         if let LogicalPlan::Filter(filter) = node {

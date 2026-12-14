@@ -702,11 +702,25 @@ async fn concatenated_plots_prepare_each_of_their_aggregates() {
 #[tokio::test]
 async fn the_guard_rejects_states_that_the_rollup_cannot_serve() {
     let focus = delay_focus();
+    let (direct, plan, _) = prepared(
+        &context(),
+        "SELECT count(*) FROM flights WHERE selected($s)",
+        &focus,
+    )
+    .await;
     let serves = |state: SelectionState| focus.serves(&state);
     assert!(serves(delay_state(10.0, 50.0)));
     let resized =
         PixelGrid::new(LinearScale::configured((-20.0, 100.0), (0.0, 300.0)), 4.0).unwrap();
+    let mut strict = gridded("delay", delay_grid(), 10.0, 50.0);
+    if let Condition::Range { exclude_end, .. } = &mut strict {
+        *exclude_end = true;
+    }
     let cases = [
+        vec![Clause::new("delay").condition(strict)],
+        vec![Clause::new("delay")
+            .partition("carrier", "AA")
+            .condition(gridded("delay", delay_grid(), 10.0, 50.0))],
         // Another grid, after a resize.
         vec![Clause::new("delay").condition(gridded("delay", resized, 10.0, 50.0))],
         // An exact range, which has no cells.
@@ -715,12 +729,19 @@ async fn the_guard_rejects_states_that_the_rollup_cannot_serve() {
         vec![Clause::new("delay").condition(exact("distance", 0.0, 10.0))],
     ];
     for clauses in cases {
-        assert!(!serves(SelectionState::new(Resolution::Intersect, clauses)));
+        let state = SelectionState::new(Resolution::Intersect, clauses);
+        assert!(bind_selections(plan.clone(), &[("s", &state)]).is_err());
+        assert!(!serves(state));
     }
+    let mut duplicate = focus.clone();
+    duplicate.dimensions.push(focus.dimensions[0].clone());
+    assert!(!duplicate.serves(&delay_state(10., 50.)));
+    assert!(prepare(&direct, &duplicate).is_err());
     let union = SelectionState::new(
         Resolution::Union,
         vec![Clause::new("delay").condition(gridded("delay", delay_grid(), 10.0, 50.0))],
     );
+    assert!(bind_selections(plan, &[("s", &union)]).is_err());
     assert!(!serves(union));
 }
 
@@ -836,6 +857,7 @@ async fn exact_value_rollups_keep_ends_and_nulls_across_changes() {
         (Some(1.), Some(8.), false, false),
         (Some(1.), Some(8.), true, true),
         (Some(1.), Some(1.), false, false),
+        (Some(8.), Some(1.), false, false),
         (Some(1.), None, false, false),
         (None, Some(1.), false, true),
         (None, None, false, false),
@@ -862,6 +884,17 @@ async fn exact_value_rollups_keep_ends_and_nulls_across_changes() {
         }
     }
     assert!(!focus.serves(&delay_state(10., 50.)));
+    assert!(!focus.serves(&SelectionState::new(Resolution::Union, vec![])));
+    let mut incomplete = exact("delay", 1., 8.);
+    if let Condition::Range { ends, .. } = &mut incomplete {
+        *ends = ends.slice(0, 1);
+    }
+    let state = SelectionState::new(
+        Resolution::Intersect,
+        vec![Clause::new("delay").condition(incomplete)],
+    );
+    assert!(!focus.serves(&state));
+    assert!(bind_selections(rolled, &[("s", &state)]).is_err());
 }
 
 #[tokio::test]

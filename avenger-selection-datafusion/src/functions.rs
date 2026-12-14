@@ -312,7 +312,7 @@ impl ScalarUDFImpl for PixelCell {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum KeyKind {
     Value,
-    Pixel,
+    Pixel(u64),
 }
 
 /// `in_keys(state, owner, keys)`: whether each row of a table of cells matches every clause of
@@ -348,19 +348,39 @@ impl InKeys {
             Some((_, field)) => Ok(field.data_type().clone()),
             None => plan_err!("`in_keys` has no key of the column {column}"),
         };
+        if clauses.iter().any(|c| !c.partition.is_empty()) {
+            return plan_err!("a moving clause cannot be partitioned");
+        }
         let mut conditions = Vec::new();
         for condition in clauses.iter().flat_map(|clause| &clause.conditions) {
-            let expected = match condition {
-                Condition::Set { .. } | Condition::Range { cells: None, .. } => KeyKind::Value,
-                Condition::Range { cells: Some(_), .. }
-                | Condition::Polygon { cells: Some(_), .. } => KeyKind::Pixel,
-                _ => return plan_err!("unsupported condition for a preaggregated key"),
+            let pixel = |name: &str, grid: &PixelGrid| {
+                self.kinds.get(name) == Some(&KeyKind::Pixel(grid.fingerprint()))
             };
-            if condition
-                .columns()
-                .iter()
-                .any(|name| self.kinds.get(*name) != Some(&expected))
-            {
+            let value = |name: &str| self.kinds.get(name) == Some(&KeyKind::Value);
+            let compatible = match condition {
+                Condition::Set { columns, .. } => columns.iter().all(|name| value(name)),
+                Condition::Range {
+                    column,
+                    ends,
+                    cells: None,
+                    ..
+                } => ends.len() == 2 && value(column),
+                Condition::Range {
+                    column,
+                    exclude_start: false,
+                    exclude_end: false,
+                    cells: Some(span),
+                    ..
+                } => pixel(column, &span.grid),
+                Condition::Polygon {
+                    x_column,
+                    y_column,
+                    cells: Some(cells),
+                    ..
+                } => pixel(x_column, &cells.grids[0]) && pixel(y_column, &cells.grids[1]),
+                _ => false,
+            };
+            if !compatible {
                 return plan_err!("selection condition does not match the preaggregation keys");
             }
             let types = (condition.columns().into_iter())
@@ -389,6 +409,7 @@ impl InKeys {
 impl std::fmt::Debug for InKeys {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         (formatter.debug_struct("InKeys"))
+            .field("kinds", &self.kinds)
             .field("fingerprint", &self.fingerprint())
             .finish()
     }
