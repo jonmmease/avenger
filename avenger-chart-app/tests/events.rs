@@ -823,9 +823,14 @@ async fn drag_guide(in_stack: bool) {
     };
     let guide = guide.as_guide(avenger_chart::proto::Side::Bottom).unwrap();
     let chart = Chart::builder(Plot::overlay([
-        NodeBuilder::from(Plot::cartesian([points(cars())])),
+        NodeBuilder::from(
+            Plot::cartesian([points(cars())])
+                .id("host")
+                .tools([Select::interval("brush", IntervalSelect::builder())]),
+        ),
         NodeBuilder::from(guide),
     ]))
+    .selections([Selection::new("brush", SelectionResolution::Union)])
     .build()
     .unwrap();
     let mut app = capturing(chart).await;
@@ -870,6 +875,9 @@ async fn drag_guide(in_stack: bool) {
             types::MOUSE_UP
         ]
     );
+    assert!(app.state().evaluator().selections()["brush"]
+        .clauses
+        .is_empty());
     assert_eq!(rows[1].mark_id.as_deref(), Some(mark));
     for row in &rows[1..4] {
         assert_eq!(row.plot_marks, texts(&[Some(mark)]));

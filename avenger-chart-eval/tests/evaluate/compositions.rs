@@ -1317,3 +1317,50 @@ fn reading_a_host_color_scale_adds_no_categories_or_legends() {
     }
     assert_eq!(count(&chart, size, "other"), 0);
 }
+
+#[test]
+fn repeated_stacks_reflow_at_fractional_widths_without_moving_the_labels() {
+    use avenger_chart::proto::{FlowPanel, Panel, TextBox};
+    let items = (0..48).map(|i| {
+        Panel::new(Direction::Row)
+            .id(format!("item{i}"))
+            .interactive(true)
+            .padding(4.)
+            .children([TextBox::new("A").min_width(52.5)])
+    });
+    let chart = Chart::builder(FlowPanel::builder().children(items).gap(6.))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let mut eval = evaluator(&chart);
+    // Three items at 60.5 px each and two gaps at 6 px each.
+    for (width, columns) in [(193.5, 3), (193.25, 2), (525.5, 7), (193.5, 3)] {
+        let out = eval
+            .evaluate(&HostInputs {
+                width: Some(width),
+                ..Default::default()
+            })
+            .unwrap();
+        let first = &out.boxes[0];
+        assert_eq!(out.boxes.len(), 48);
+        assert_eq!(first.rect[2], 60.5);
+        assert_eq!(
+            out.boxes
+                .iter()
+                .take_while(|item| item.rect[1] == first.rect[1])
+                .count(),
+            columns
+        );
+        assert_eq!(out.boxes[1].rect[0] - first.rect[0], 66.5);
+        assert_eq!(
+            scene_texts(&out.scene.marks)
+                .iter()
+                .filter(|s| *s == "A")
+                .count(),
+            48
+        );
+        let [_, y, _, h] = out.boxes[47].rect;
+        assert!(y + h <= out.scene.height);
+    }
+}
