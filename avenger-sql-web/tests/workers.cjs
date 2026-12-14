@@ -27,7 +27,8 @@ async function check() {
     page.on("console", m => { if (m.type() === "error") console.error(m.text()); });
     await page.goto("http://127.0.0.1:" + server.address().port);
     await page.setInputFiles("input", flights);
-    const size = await page.evaluate(async () => {
+    const canvas = join(__dirname, "../../examples/canvas");
+    const size = await page.evaluate(async ({ source, transport }) => {
       const { openProject } = await import("/client.mjs");
       const [file] = document.querySelector("input").files;
       const path = "charts/test.av.sql";
@@ -73,7 +74,27 @@ async function check() {
       await project.setText(path, text.replace("DISTANCE", "AIR_TIME"));
       if (!(await project.charts(path))[0]?.length) throw Error("The next preview failed");
       project.close();
+
+      const player = "hosted-player.av.sql";
+      const controls = await openProject("canvas", {
+        "avenger.toml": "",
+        "modules/transport.av.sql": transport,
+        [player]: source,
+      });
+      const errors = await controls.language("diagnostics", player);
+      if (errors.length) throw Error(JSON.stringify(errors));
+      const [before] = await controls.charts(player);
+      await controls.setText(player, source.replace("DEFAULT 35", "DEFAULT 85"));
+      const [after] = await controls.charts(player);
+      if (!before?.length || !after?.length ||
+          (before.length === after.length && before.every((v, i) => v === after[i]))) {
+        throw Error("The player preview did not change with the frame");
+      }
+      controls.close();
       return chart.length;
+    }, {
+      source: readFileSync(join(canvas, "hosted-player.av.sql"), "utf8"),
+      transport: readFileSync(join(canvas, "modules/transport.av.sql"), "utf8"),
     });
     assert.ok(size > 0);
     assert.equal(await page.locator("iframe").count(), 0);

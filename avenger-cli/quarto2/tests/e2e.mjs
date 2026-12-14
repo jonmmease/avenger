@@ -191,6 +191,15 @@ if (!baseline) {
   assert.deepEqual(readers.map(m => m[2]), ["0", "1"]);
   assert.equal(readers[0][1], readers[1][1]);
 }
+
+if (!baseline) {
+  const canvas = join(here, "../../../examples/canvas");
+  cpSync(join(canvas, "modules"), join(project, "modules"), { recursive: true });
+  cpSync(join(canvas, "reports/signal.av.qmd"), join(project, "signal.av.qmd"));
+  run("q2", ["render", "signal.av.qmd"]);
+  const signal = readFileSync(join(project, "signal.av.html"), "utf8");
+  assert.equal(signal.match(/<avenger-chart [^>]*graph="/g)?.length, 4);
+}
 // Optional large reports for the browser responsiveness check.
 if (process.env.STRESS) {
   const example = join(here, "../../../examples/quarto-crossfilter");
