@@ -231,10 +231,16 @@ impl Placed {
             marks.extend(parts.into_iter().map(|(_, m)| m));
             return;
         }
+        // Interactive hosts draw built-in widgets in a separate scene above the
+        // chart. Give them the same priority in still exports.
+        let widget_order = lowered.order.values().copied().max().unwrap_or_default() + 1;
         for (id, mark) in parts {
             // Chart backgrounds use -2 and axes use +1. A range of four
             // keeps all parts of each foreground above its base.
-            let order = lowered.order.get(&id).copied().unwrap_or_default();
+            let order = match id {
+                SlabId::Leaf(_) | SlabId::Widget(_) if !lowered.overlays.is_empty() => widget_order,
+                _ => lowered.order.get(&id).copied().unwrap_or_default(),
+            };
             marks.push(avenger_geometry::place_mark(
                 mark,
                 order as i32 * 4,

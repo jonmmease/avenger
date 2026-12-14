@@ -872,7 +872,9 @@ foreground leaves the base unchanged.
   and `dy` moves it down. Use negative values to move left or up. All three distances
   default to zero CSS pixels.
 - `clip` limits drawing and hits to the original reference box. It defaults to `TRUE`
-  for `'plot'` and `FALSE` for `'chart'`. The outermost foreground draws last.
+  for `'plot'` and `FALSE` for `'chart'`. The outermost foreground draws above the
+  other chart marks. Built-in widgets occupy a separate layer above all chart
+  marks in the viewer, on a page and in still exports.
   If the pointer misses its interactive targets, the chart underneath receives the event.
   Only a hit on an interactive mark targets a foreground plot. Its empty
   background passes the pointer through. Set `interactive => FALSE` on decorative marks.
