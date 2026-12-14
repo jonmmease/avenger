@@ -823,3 +823,59 @@ async fn a_component_receives_focus_through_its_foreground_mark() {
         "{rows:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosted_label_and_slider_each_get_one_focus_stop() {
+    use avenger_chart::proto::{Panel, ScopeKind, Side, TextBox};
+    let host = Plot::cartesian([CartesianLayer::symbol(
+        cars(),
+        SymbolMark::builder().x("weight"),
+    )]);
+    let own = |view: Chart, id: &str| {
+        view.with_scope(id, ScopeKind::Component)
+            .focusable()
+            .as_guide(Side::Bottom)
+    };
+    let label = own(
+        Chart::builder(Panel::new(Direction::Row).children([TextBox::new("check")]))
+            .build()
+            .unwrap(),
+        "check",
+    );
+    let slider = own(
+        Chart::builder(
+            Panel::new(Direction::Row).children([
+                NodeBuilder::from(TextBox::new("Frame")),
+                Plot::cartesian([CartesianLayer::symbol(
+                    cars(),
+                    SymbolMark::builder().x("weight"),
+                )])
+                .width(120.)
+                .height(24.)
+                .into(),
+            ]),
+        )
+        .build()
+        .unwrap(),
+        "slider",
+    );
+    let mut app = capturing(
+        Chart::builder(host.overlay([label, slider]))
+            .build()
+            .unwrap(),
+    )
+    .await;
+    for id in ["check", "slider"] {
+        let rows = moves(&mut app, [tab(), press(Key::Named(NamedKey::End))]).await;
+        assert!(
+            rows.contains(&row(types::FOCUS, Some(id), Some(id))),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|(ty, _, focus)| ty == types::KEY_PRESS && focus.as_deref() == Some(id)),
+            "{rows:?}"
+        );
+        assert_eq!(rings(&app).len(), 1);
+    }
+}

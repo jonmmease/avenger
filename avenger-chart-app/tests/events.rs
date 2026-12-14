@@ -783,6 +783,12 @@ async fn a_row_holds_the_position_through_the_scales_of_a_mark_without_rows() {
 /// the position through the guide's scales, at the edge of the guide where the pointer leaves it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_drag_from_a_mark_of_a_guide_keeps_the_guide() {
+    drag_guide(false).await;
+    drag_guide(true).await;
+}
+
+async fn drag_guide(in_stack: bool) {
+    use avenger_chart::proto::{Direction, Panel, ScopeKind, TextBox};
     let knobs = RecordBatch::try_from_iter([
         (
             "v",
@@ -794,14 +800,28 @@ async fn a_drag_from_a_mark_of_a_guide_keeps_the_guide() {
         ),
     ])
     .unwrap();
-    let guide = Chart::builder(Plot::cartesian([CartesianLayer::symbol(
+    let slider = Plot::cartesian([CartesianLayer::symbol(
         knobs.clone(),
         SymbolMark::builder().x("v").y("y"),
     )
-    .id("knob")]))
-    .build()
-    .unwrap()
-    .as_guide(avenger_chart::proto::Side::Bottom);
+    .id("knob")]);
+    let (guide, mark) = if in_stack {
+        let row = Panel::new(Direction::Row).padding(4.).children([
+            NodeBuilder::from(TextBox::new("Start")),
+            slider.width(120.).height(32.).into(),
+            TextBox::new("End").into(),
+        ]);
+        (
+            Chart::builder(row)
+                .build()
+                .unwrap()
+                .with_scope("player", ScopeKind::Component),
+            "player.knob",
+        )
+    } else {
+        (Chart::builder(slider).build().unwrap(), "knob")
+    };
+    let guide = guide.as_guide(avenger_chart::proto::Side::Bottom);
     let chart = Chart::builder(Plot::overlay([
         NodeBuilder::from(Plot::cartesian([points(cars())])),
         NodeBuilder::from(guide),
@@ -818,7 +838,11 @@ async fn a_drag_from_a_mark_of_a_guide_keeps_the_guide() {
         top >= host_top + host_height,
         "{top} under {host_top} + {host_height}"
     );
-    assert_eq!((left, width), (host_left, host_width));
+    if in_stack {
+        assert!(left > host_left && left + width < host_left + host_width);
+    } else {
+        assert_eq!((left, width), (host_left, host_width));
+    }
     let [x, y] = plots[1]
         .coords
         .pixels([&knobs.column(0).slice(0, 1), &knobs.column(1).slice(0, 1)])
@@ -846,9 +870,9 @@ async fn a_drag_from_a_mark_of_a_guide_keeps_the_guide() {
             types::MOUSE_UP
         ]
     );
-    assert_eq!(rows[1].mark_id.as_deref(), Some("knob"));
+    assert_eq!(rows[1].mark_id.as_deref(), Some(mark));
     for row in &rows[1..4] {
-        assert_eq!(row.plot_marks, texts(&[Some("knob")]));
+        assert_eq!(row.plot_marks, texts(&[Some(mark)]));
     }
     // The pointer is over the plot, and the row has the right edge of the guide, at the end of
     // its scale of `x`, past the knob at 10.
@@ -1141,7 +1165,22 @@ async fn layout_hits_include_padding_and_gaps_but_skip_space_between_items() {
     .padding_top(0.)
     .build()
     .unwrap();
+    check_stack_hits(chart.clone(), false).await;
+    let view = chart
+        .with_scope("picker", avenger_chart::proto::ScopeKind::Component)
+        .as_guide(avenger_chart::proto::Side::Bottom);
+    let host = Plot::cartesian(CartesianPlot::new([points(cars())]).no_guides());
+    check_stack_hits(Chart::builder(host.overlay([view])).build().unwrap(), true).await;
+}
+
+async fn check_stack_hits(chart: Chart, hosted: bool) {
     let mut app = capturing(chart).await;
+    let (left, top, id) = if hosted {
+        let [x, y, _, height] = app.state().plots()[0].rect;
+        (x, y + height + 12., "picker.choice")
+    } else {
+        (0., 0., "choice")
+    };
     for (x, want) in [
         (1., Some("9")),
         (20., Some("9")),
@@ -1153,7 +1192,7 @@ async fn layout_hits_include_padding_and_gaps_but_skip_space_between_items() {
         send(
             &mut app,
             [
-                moved([x, 5.]),
+                moved([left + x, top + 5.]),
                 mouse(ElementState::Pressed),
                 mouse(ElementState::Released),
             ],
@@ -1164,7 +1203,7 @@ async fn layout_hits_include_padding_and_gaps_but_skip_space_between_items() {
             .iter()
             .find(|e| e.ty == types::CLICK)
             .unwrap_or_else(|| panic!("missing click at {x}: {rows:?}"));
-        assert_eq!(click.mark_id.as_deref(), want.map(|_| "choice"), "{x}");
+        assert_eq!(click.mark_id.as_deref(), want.map(|_| id), "{x}");
         if let Some(key) = want {
             assert_eq!(click.key_texts, texts(&[Some(key)]));
             assert_eq!(click.mark_type.as_deref(), Some("layout"));

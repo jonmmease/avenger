@@ -1507,3 +1507,70 @@ fn outer_widget_width_is_the_flex_basis_and_obeys_absolute_bounds() {
         assert_eq!(out.widgets[0].rect[2], size);
     }
 }
+
+#[test]
+fn a_component_and_checkbox_keep_their_order_on_each_side() {
+    use avenger_chart::proto::{Panel, ScopeKind, TextBox};
+    for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
+        let vertical = matches!(side, Side::Left | Side::Right);
+        let item = |id: &str| {
+            Chart::builder(
+                Panel::new(if vertical {
+                    Direction::Column
+                } else {
+                    Direction::Row
+                })
+                .padding(3.)
+                .children([TextBox::new(id)]),
+            )
+            .build()
+            .unwrap()
+            .with_scope(id, ScopeKind::Component)
+            .focusable()
+            .as_guide(side)
+        };
+        let check = Widget::checkbox(
+            CheckboxWidget::new(SelectionTarget::new("filter", "cylinders")).value(8_i64),
+        )
+        .id("eight")
+        .title("Eight")
+        .orient(side);
+        let base = Plot::cartesian([CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder().x("weight").y("mpg"),
+        )]);
+        let chart = Chart::builder(base.overlay([
+            NodeBuilder::from(item("start")),
+            WidgetNode::new(check).into(),
+            item("end").into(),
+        ]))
+        .selections([Selection::new("filter", SelectionResolution::Intersect)])
+        .build()
+        .unwrap();
+        let mut eval = evaluator(&chart);
+        for len in [500., if vertical { 70. } else { 120. }, 500.] {
+            let size = if vertical { [410., len] } else { [len, 410.] };
+            let out = eval.evaluate(&host(size)).unwrap();
+            let [first, last] = out.boxes.as_slice() else {
+                panic!()
+            };
+            let rect = out.widgets[0].rect;
+            let axis = usize::from(vertical);
+            let cross = 1 - axis;
+            if len > 120. {
+                assert!(
+                    first.rect[axis] < rect[axis] && rect[axis] < last.rect[axis],
+                    "{side:?}: {:?} {rect:?} {:?}",
+                    first.rect,
+                    last.rect
+                );
+            } else {
+                assert_ne!(
+                    first.rect[cross], last.rect[cross],
+                    "{side:?}: {:?} {rect:?} {:?}",
+                    first.rect, last.rect
+                );
+            }
+        }
+    }
+}
