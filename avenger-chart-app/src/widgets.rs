@@ -60,13 +60,27 @@ impl WidgetControls {
 }
 
 fn same_binding(a: &EvaluatedWidget, b: &EvaluatedWidget) -> bool {
-    use avenger_chart_eval::WidgetSpec::{ModeGroup, ModeToggle};
+    use avenger_chart_eval::WidgetSpec::{ModeGroup, ModeToggle, TextInput};
 
     // All mode controls share WidgetTarget::Modes. Their specs name the actual modes.
     a.target == b.target
         && match (&a.spec, &b.spec) {
             (ModeToggle { mode: a }, ModeToggle { mode: b }) => a == b,
             (ModeGroup { modes: a, .. }, ModeGroup { modes: b, .. }) => a == b,
+            (
+                TextInput {
+                    submit,
+                    clear,
+                    submissions,
+                    ..
+                },
+                TextInput {
+                    submit: next,
+                    clear: next_clear,
+                    submissions: next_count,
+                    ..
+                },
+            ) => (submit, clear, submissions) == (next, next_clear, next_count),
             (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
         }
 }
@@ -77,7 +91,11 @@ fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
     Control::new(
         widget,
         move |state: &ChartAppState| state.widget_value(index),
-        move |state: &mut ChartAppState, value| state.write_widget(index, value, false),
+        move |state: &mut ChartAppState, value| {
+            state
+                .write_widget(index, value, false)
+                .unwrap_or_else(Rebuild::none)
+        },
         move |state: &mut ChartAppState, value| state.write_widget(index, value, true),
     )
 }
@@ -97,7 +115,7 @@ impl ChartAppState {
     /// variable, or the chart's modes. Reports the selection, the variable, or the modes that are
     /// on, as settled when `settled` holds or the widget is not a slider, whose gesture settles at
     /// its end.
-    fn write_widget(&mut self, index: usize, value: WidgetValue, settled: bool) -> Rebuild {
+    fn write_widget(&mut self, index: usize, value: WidgetValue, settled: bool) -> Option<Rebuild> {
         let widget = self.controls.widgets[index].clone();
         let on = |state: &Self| -> Vec<String> {
             state.modes().into_iter().map(str::to_string).collect()
@@ -110,10 +128,16 @@ impl ChartAppState {
                 self.touch(name);
                 None
             }
-            Some(Written::Variable(name)) => {
-                self.touch_variable(name);
+            Some(Written::Variables(names)) => {
+                if names.is_empty() {
+                    return Some(Rebuild::none());
+                }
+                for name in names {
+                    self.touch_variable(name);
+                }
                 None
             }
+            None if matches!(value, WidgetValue::Submit(_) | WidgetValue::Text(_)) => return None,
             None => Some(on(self)).filter(|after| *after != before),
         };
         let turned = modes.is_some();
@@ -122,14 +146,14 @@ impl ChartAppState {
             modes,
             ..ChartChange::default()
         });
-        match (turned, written) {
+        Some(match (turned, written) {
             // New modes change the tools that are active: the handles of the boxes and the
             // tooltips that show.
             (true, _) => Rebuild::scene(BRUSH_SCENE).and_scene(TOOLTIP_SCENE),
             // Nothing in the chart reads a variable, so only the widgets draw again.
-            (false, Some(Written::Variable(_))) => Rebuild::none(),
+            (false, Some(Written::Variables(_))) => Rebuild::none(),
             (false, _) => Rebuild::scene(CHART_SCENE),
-        }
+        })
     }
 }
 

@@ -155,7 +155,7 @@ const COMMON: [Source; 6] = [
 const PLACES: &str = "The chart of the call is the widget alone, which a concat places in a cell \
      of its own and a layer moves into the guide area of its plot.";
 
-const SPECS: [Spec; 5] = [
+const SPECS: [Spec; 6] = [
     Spec {
         name: "slider",
         kind: "Slider",
@@ -246,6 +246,13 @@ const SPECS: [Spec; 5] = [
               title is its label.",
         options: &[VALUE],
     },
+    Spec {
+        name: "text_input",
+        kind: "TextInput",
+        message: "TextInputWidget",
+        doc: "A single-line STRING editor. Publish each edit by default or choose `update => 'submit'` to publish on Enter. Escape restores the last submitted value in submit mode.",
+        options: &[Source::Kind("placeholder", None), Source::Kind("update", None), Source::Kind("clear_on_submit", None)],
+    },
 ];
 
 /// The documentation of `id`.
@@ -274,7 +281,13 @@ pub(super) fn widget_functions(model: &Model) -> Result<String, String> {
         let kind = message(spec.message)?;
         let mut items = Vec::new();
         let mut arms = Vec::new();
-        for (index, source) in spec.options.iter().chain(&COMMON).enumerate() {
+        for (index, source) in spec
+            .options
+            .iter()
+            .chain(&COMMON)
+            .filter(|source| spec.kind != "TextInput" || !matches!(source, Source::SelectionField))
+            .enumerate()
+        {
             let (owner, target, name, renamed, doc) = match source {
                 Source::Scale(name, doc) => (scale, "scale", *name, *name, Some(*doc)),
                 Source::Kind(name, doc) => (kind, "kind", *name, *name, *doc),

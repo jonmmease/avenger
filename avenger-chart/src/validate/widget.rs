@@ -188,6 +188,53 @@ impl Checker<'_> {
                     DataType::List(arrow::datatypes::Field::new("item", data_type, true).into())
                 })
             }
+            widget::Kind::TextInput(input) => {
+                let Target::Variable(name, initial) = &target else {
+                    return Err(fail(&kind_path, "text_input requires a STRING variable"));
+                };
+                if initial.is_null(0)
+                    || !super::is_string(initial.data_type())
+                    || arrow::util::display::array_value_to_string(initial.as_ref(), 0)
+                        .map_or(true, |text| text.contains(['\r', '\n']))
+                {
+                    return Err(fail(
+                        &kind_path,
+                        format!("`{name}` must have a non-null single-line STRING value"),
+                    ));
+                }
+                if proto::TextInputUpdate::try_from(input.update).is_err() {
+                    return Err(fail(
+                        format!("{kind_path}.update"),
+                        "update must be input or submit",
+                    ));
+                }
+                if input.clear_on_submit() && input.update() != proto::TextInputUpdate::Submit {
+                    return Err(fail(
+                        format!("{kind_path}.clear_on_submit"),
+                        "clear_on_submit requires update => 'submit'",
+                    ));
+                }
+                if let Some(count) = &input.submissions {
+                    let path = format!("{kind_path}.submissions");
+                    let count_target = widget_target::Target::Variable(count.clone());
+                    let Target::Variable(_, value) = self.target(&count_target, &path)? else {
+                        unreachable!()
+                    };
+                    if count == *name
+                        || value.is_null(0)
+                        || value
+                            .as_any()
+                            .downcast_ref::<arrow::array::Int64Array>()
+                            .is_none_or(|a| a.value(0) < 0)
+                    {
+                        return Err(fail(
+                            path,
+                            "submissions requires a separate non-negative INT64 variable",
+                        ));
+                    }
+                }
+                None
+            }
             widget::Kind::Checkbox(checkbox) => {
                 let path = format!("{kind_path}.value");
                 match (&target, checkbox.value.as_ref()) {
@@ -404,6 +451,7 @@ fn kind_name(kind: &widget::Kind) -> &'static str {
         widget::Kind::RangeSlider(_) => "range_slider",
         widget::Kind::Radio(_) => "radio",
         widget::Kind::Checkboxes(_) => "checkboxes",
+        widget::Kind::TextInput(_) => "text_input",
         widget::Kind::Checkbox(_) => "checkbox",
         widget::Kind::Mode(_) => "mode",
     }

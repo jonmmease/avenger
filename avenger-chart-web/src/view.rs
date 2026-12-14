@@ -32,9 +32,9 @@ use serde_wasm_bindgen::{from_value, to_value};
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
 use wasm_bindgen_futures::{future_to_promise, spawn_local, JsFuture};
 use web_sys::{
-    AddEventListenerOptions, ClipboardEvent, Event, FocusEvent, FocusOptions, HtmlCanvasElement,
-    KeyboardEvent, MouseEvent, Node, PointerEvent, ResizeObserver, ResizeObserverEntry, TouchEvent,
-    WheelEvent,
+    AddEventListenerOptions, ClipboardEvent, Event, EventTarget, FocusEvent, FocusOptions,
+    HtmlCanvasElement, KeyboardEvent, MouseEvent, Node, PointerEvent, ResizeObserver,
+    ResizeObserverEntry, TouchEvent, WheelEvent,
 };
 
 use crate::{
@@ -507,6 +507,7 @@ struct State {
     /// The keys that the chart keeps from the page, whose action the listener of `keydown`
     /// stops before the key reaches the chart.
     keys: avenger_chart_app::KeptKeys,
+    selected_text: String,
 }
 
 /// What the layout of an app asks of its canvas: the content size of the app, and the smallest
@@ -528,7 +529,8 @@ impl Layout {
 }
 
 impl State {
-    fn of(app: &ChartAppState) -> Self {
+    fn of(view: &AvengerApp<ChartAppState>) -> Self {
+        let app = view.state();
         Self {
             selections: (app.evaluator().selections().iter())
                 .map(|(name, state)| (name.clone(), state.clauses.clone()))
@@ -542,6 +544,7 @@ impl State {
                 .then(|| app.modes().into_iter().map(str::to_string).collect()),
             views: app.evaluator().scale_views(),
             keys: app.kept_keys(),
+            selected_text: view.copy_text().to_owned(),
         }
     }
 }
@@ -549,8 +552,8 @@ impl State {
 /// The resize observer of a view's canvas, with the callback that it calls.
 type Observer = (ResizeObserver, Closure<dyn FnMut(Array)>);
 
-/// A listener of a view's canvas: the kind of its events, and its callback.
-type Listener = (&'static str, Closure<dyn FnMut(Event)>);
+/// Retain the target so release removes listeners from the canvas and the document.
+type Listener = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
 
 /// A chart in a canvas, with the tools that the chart declares. `free()` removes the view's
 /// listeners and its resize observer, and frees its GPU resources.
@@ -675,7 +678,7 @@ impl ChartView {
             events: RefCell::default(),
             on_layout: options.on_layout.dyn_into::<Function>().ok(),
             layout: Cell::new(Layout::default()),
-            state: RefCell::new(State::of(app.state())),
+            state: RefCell::new(State::of(&app)),
             sheet: RefCell::new(sheet),
             scheme: Cell::new(scheme),
             transparent,
@@ -932,10 +935,9 @@ impl View {
         if self.destroyed.replace(true) {
             return;
         }
-        for (kind, callback) in self.listeners.take() {
-            let _ = self
-                .canvas
-                .remove_event_listener_with_callback(kind, callback.as_ref().unchecked_ref());
+        for (target, kind, callback) in self.listeners.take() {
+            let _ =
+                target.remove_event_listener_with_callback(kind, callback.as_ref().unchecked_ref());
         }
         if let Some((observer, _)) = self.observer.take() {
             observer.disconnect();
@@ -1076,7 +1078,7 @@ async fn drive(view: Rc<View>) {
                 view.events.borrow_mut().extend(rows);
             }
             let changed = install(&view, &mut core, changes);
-            *view.state.borrow_mut() = State::of(core.app.state());
+            *view.state.borrow_mut() = State::of(&core.app);
             // A resize that changes what the layout asks of the canvas draws in a frame of the
             // browser too: the page gives the canvas another size when it hears the layout,
             // which it cannot do in the step of a resize.
@@ -1367,13 +1369,11 @@ fn position(canvas: &HtmlCanvasElement, event: &MouseEvent) -> [f32; 2] {
 }
 
 fn focused(canvas: &HtmlCanvasElement) -> bool {
-    let active = web_sys::window()
-        .and_then(|window| window.document())
-        .and_then(|document| document.active_element());
+    let active = canvas.owner_document().and_then(|doc| doc.active_element());
     active.is_some_and(|active| active == ***canvas)
 }
 
-/// Adds the view's DOM listeners to its canvas.
+/// Adds the view's DOM listeners.
 fn listen(view: &Rc<View>) -> Result<(), JsValue> {
     let on = |kind: &'static str, passive: bool, handle: fn(&Rc<View>, Event)| {
         let weak = Rc::downgrade(view);
@@ -1384,13 +1384,21 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
         });
         let options = AddEventListenerOptions::new();
         options.set_passive(passive);
-        view.canvas
-            .add_event_listener_with_callback_and_add_event_listener_options(
-                kind,
-                callback.as_ref().unchecked_ref(),
-                &options,
-            )?;
-        view.listeners.borrow_mut().push((kind, callback));
+        // Copy and cut can target selected prose outside the focused canvas.
+        let target: EventTarget = match kind {
+            "copy" | "cut" => view
+                .canvas
+                .owner_document()
+                .ok_or_else(|| JsError::new("the canvas has no owner document"))?
+                .into(),
+            _ => view.canvas.clone().into(),
+        };
+        target.add_event_listener_with_callback_and_add_event_listener_options(
+            kind,
+            callback.as_ref().unchecked_ref(),
+            &options,
+        )?;
+        view.listeners.borrow_mut().push((target, kind, callback));
         Ok::<(), JsValue>(())
     };
     on("pointerdown", false, pointer_down)?;
@@ -1449,6 +1457,33 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
         }
         push(view, Input::Event(WindowEvent::WindowFocused(false)))
     })?;
+    for kind in ["copy", "cut"] {
+        on(kind, false, |view, event| {
+            let state = view.state.borrow();
+            if !state.keys.text_input
+                || state.selected_text.is_empty()
+                || event.default_prevented()
+                || !focused(&view.canvas)
+            {
+                return;
+            }
+            let Some(data) = event
+                .dyn_ref::<ClipboardEvent>()
+                .and_then(ClipboardEvent::clipboard_data)
+            else {
+                return;
+            };
+            if data.set_data("text/plain", &state.selected_text).is_ok() {
+                event.prevent_default();
+                drop(state);
+                // If an earlier input is still pending, it could change the focused
+                // field or selection. Copy only, so we never delete different text.
+                if event.type_() == "cut" && !view.driving.get() {
+                    push(view, Input::Event(WindowEvent::Paste(String::new())));
+                }
+            }
+        })?;
+    }
     on("paste", true, |view, event| {
         let text = event
             .dyn_ref::<ClipboardEvent>()
@@ -1548,12 +1583,30 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
         return;
     };
     let name = keyboard.key();
+    if state == ElementState::Released {
+        view.entered.borrow_mut().retain(|entered| *entered != name);
+    }
+    let keys = view.state.borrow().keys;
+    if keyboard.is_composing() {
+        return;
+    }
+    // Let the clipboard event copy the selection before it deletes anything.
+    if keys.text_input
+        && (keyboard.meta_key() || (keyboard.ctrl_key() && !keyboard.alt_key()))
+        && name.eq_ignore_ascii_case("x")
+    {
+        return;
+    }
     // The chart keeps the Tab key when it moves the focus to an instance or a widget of the
     // chart, and Space and the arrow keys while something in the chart has the focus, as of its
     // last frame.
     if state == ElementState::Pressed {
-        let keys = view.state.borrow().keys;
         let kept = match name.as_str() {
+            "Escape" => keys.revert,
+            "Home" | "End" | "Backspace" | "Delete" => keys.text_input,
+            "a" | "A" if keyboard.meta_key() || (keyboard.ctrl_key() && !keyboard.alt_key()) => {
+                keys.text_input
+            }
             "Tab" if keyboard.shift_key() => keys.shift_tab,
             "Tab" => keys.tab,
             " " | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" => keys.focused,
@@ -1562,9 +1615,6 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
         if kept {
             event.prevent_default();
         }
-    }
-    if state == ElementState::Released {
-        view.entered.borrow_mut().retain(|entered| *entered != name);
     }
     if let Some(event) = input::key(&name, state) {
         let modifiers = ModifiersState {
@@ -1576,7 +1626,7 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
         push(view, Input::WithModifiers(event, modifiers));
     }
     // Escape gives the focus back to the page after the chart has the key.
-    if name == "Escape" && state == ElementState::Pressed {
+    if name == "Escape" && !keys.revert && state == ElementState::Pressed {
         let _ = view.canvas.blur();
     }
 }

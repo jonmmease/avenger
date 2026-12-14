@@ -146,6 +146,11 @@ pub const BUILTINS: &[StandardBuiltin] = &[
         key: "#avenger.controls",
         name: "checkbox",
     },
+    StandardBuiltin {
+        module: &["avenger", "controls"],
+        key: "#avenger.controls",
+        name: "text_input",
+    },
 ];
 
 /// The standard module that exports the Rust-implemented built-in `name`, if any.

@@ -758,3 +758,57 @@ fn a_leaf_takes_a_cell_of_a_wrap() {
     assert_ne!(cell(0).table, cell(1).table);
     assert_eq!(cell(0).tracks, [0..1, 0..1]);
 }
+
+#[test]
+fn text_input_copies_agree_on_effective_behavior_and_optional_bindings() {
+    use arrow::array::{Int64Array, StringViewArray};
+    use proto::TextInputUpdate::{Input, Submit, Unspecified};
+    let field = |mode: proto::TextInputUpdate, clear: Option<bool>, count: bool| proto::Widget {
+        id: "field".into(),
+        kind: Some(proto::widget::Kind::TextInput(proto::TextInputWidget {
+            target: variable_target("q"),
+            submissions: count.then(|| "n".into()),
+            update: mode as i32,
+            clear_on_submit: clear,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let pair = |a, b| {
+        let row = concat(proto::Direction::Row, vec![declaring(a), declaring(b)]);
+        let mut parts = with_filters(
+            row,
+            vec![
+                Arc::new(StringViewArray::from(vec![""])),
+                Arc::new(Int64Array::from(vec![4])),
+            ],
+        );
+        parts.0.variables = vec![variable("q", 0), variable("n", 1)];
+        read(parts)
+    };
+    pair(
+        field(Unspecified, None, true),
+        field(Input, Some(false), true),
+    )
+    .unwrap();
+    for (a, b, name) in [
+        (
+            field(Input, None, true),
+            field(Input, None, false),
+            "submissions",
+        ),
+        (
+            field(Unspecified, None, true),
+            field(Submit, None, true),
+            "update",
+        ),
+        (
+            field(Submit, None, true),
+            field(Submit, Some(true), true),
+            "clear_on_submit",
+        ),
+    ] {
+        let error = pair(a, b).unwrap_err().to_string();
+        assert!(error.contains(name), "{error}");
+    }
+}

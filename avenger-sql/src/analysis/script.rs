@@ -69,6 +69,10 @@ pub(crate) struct Variable {
 #[derive(Clone, Debug)]
 pub(super) struct VariableWidget {
     pub statement: usize,
+    pub output: Option<&'static avenger_chart::functions::WidgetOutput>,
+    pub bindings: Vec<Option<String>>,
+    pub submit: Option<bool>,
+    pub clear: Option<bool>,
     /// The name of the variable, as its `DECLARE` writes it.
     pub variable: String,
     /// The id of the widget, its own or the one that the pass generated.
@@ -1049,29 +1053,15 @@ impl Pass<'_> {
     /// without a `DEFAULT` is `NULL`, which only a radio group shows, as no chosen item. The
     /// checks run after the pass, so a widget in one statement or one Quarto cell checks the
     /// `SET`s and the widgets of every other.
-    pub(super) fn check_variables(&mut self) -> Vec<WidgetVariable> {
+    pub(super) fn check_variables(
+        &mut self,
+        statements: &mut [super::Statement],
+    ) -> Vec<WidgetVariable> {
         let widgets = std::mem::take(&mut self.variable_widgets);
         let sets = std::mem::take(&mut self.variable_sets);
         let mut targeted: Vec<(WidgetVariable, &VariableWidget)> = Vec::new();
-        for (index, widget) in widgets.iter().enumerate() {
+        for widget in &widgets {
             let name = &widget.variable;
-            // The calls of one id are copies of one widget, which sets one variable.
-            let copy = (widgets[..index].iter())
-                .find(|earlier| earlier.id == widget.id && &earlier.variable != name);
-            if let Some(copy) = copy {
-                let (at, message) = self.check_span(
-                    widget.instance,
-                    widget.target,
-                    format!(
-                        "the calls of the id `{}` are copies of one widget, which sets `{}`, \
-                         and this call sets `{name}`: give this widget an `id` of its own, or \
-                         the variable of its copies",
-                        widget.id, copy.variable
-                    ),
-                );
-                self.error(at, message);
-                continue;
-            }
             let first = targeted.iter().find(|(variable, _)| &variable.name == name);
             if let Some((_, first)) = first {
                 if first.id != widget.id {
@@ -1097,7 +1087,26 @@ impl Pass<'_> {
                 name: variable.name.clone(),
                 data_type: variable.ty.clone(),
             };
-            if !variable.default && widget.kind != WidgetKind::Radio {
+            if let Some(output) = widget.output {
+                let initial = (output.initial)();
+                let inout = self
+                    .component_targets
+                    .iter()
+                    .any(|t| &t.variable == name && t.inout);
+                if variable.default || variable.ty != *initial.data_type() || inout {
+                    let ty = Ty::of_arrow(initial.data_type()).expect("widget output type");
+                    let hint = if inout {
+                        " Forward it through OUT instead of INOUT."
+                    } else {
+                        ""
+                    };
+                    let (at,message) = self.check_span(widget.instance,widget.target,format!(
+                        "`{}` requires an OUT {ty} variable without DEFAULT, as `DECLARE {name} {ty};`.{hint}",output.name
+                    ));
+                    self.error(at, message);
+                    continue;
+                }
+            } else if !variable.default && widget.kind != WidgetKind::Radio {
                 let fname = avenger_chart::functions::widgets()
                     .iter()
                     .find(|function| function.kind == widget.kind)
@@ -1136,8 +1145,8 @@ impl Pass<'_> {
         }
         let targets = std::mem::take(&mut self.component_targets);
         self.check_component_targets(&targets, &targeted, &sets);
-        for (name, at, instance) in sets {
-            let widget = targeted.iter().find(|(variable, _)| variable.name == name);
+        for &(ref name, at, instance) in &sets {
+            let widget = targeted.iter().find(|(variable, _)| &variable.name == name);
             let Some((_, widget)) = widget else {
                 continue;
             };
@@ -1165,6 +1174,31 @@ impl Pass<'_> {
                             widget.id
                         ),
                     );
+                }
+            }
+        }
+        // A bound output supplies the initial value of its declaration, including
+        // private OUT variables synthesized for omitted component arguments.
+        for (variable, widget) in &targeted {
+            let Some(output) = widget.output else {
+                continue;
+            };
+            let Some(declared) = self.variables.iter().find(|v| v.name == variable.name) else {
+                continue;
+            };
+            if sets.iter().any(|(name, _, _)| name == &variable.name)
+                || widgets
+                    .iter()
+                    .any(|other| other.variable == variable.name && other.id != widget.id)
+            {
+                continue;
+            }
+            let stmt = statements.iter_mut().map(|s|&mut s.plan).find(|s|matches!(s,StatementPlan::Variable{name,id,default:true,..} if name==&variable.name && id==&declared.id));
+            if let Some(StatementPlan::Variable { plan, .. }) = stmt {
+                let initial = ScalarValue::try_from_array(&(output.initial)(), 0)
+                    .expect("typed widget initial value");
+                if let Some(value) = self.value_plan(Expr::Literal(initial, None), widget.target) {
+                    *plan = value;
                 }
             }
         }

@@ -1931,3 +1931,156 @@ fn a_call_marks_the_target_that_it_writes() {
     let text = "FROM penguins |> SELECT ABS(&body_mass_g) AS a";
     assert_eq!(found(text)[0].1, "&");
 }
+
+#[tokio::test]
+async fn text_input_binds_only_supplied_outputs_in_role_order() {
+    let live=chart("DECLARE q STRING DEFAULT 'hi'; FROM penguins |> WHERE FALSE |> AGGREGATE text_input(&q, placeholder => 'Find') AS chart").await;
+    assert_eq!(leaf(&live).variable_names().collect::<Vec<_>>(), ["q"]);
+    assert_eq!(live.variables().len(), 1);
+    let submit=chart("DECLARE q STRING DEFAULT ''; DECLARE n INT64; FROM penguins |> AGGREGATE text_input(&q, update => 'submit', clear_on_submit => TRUE, submissions => &n) AS chart").await;
+    assert_eq!(
+        leaf(&submit).variable_names().collect::<Vec<_>>(),
+        ["q", "n"]
+    );
+    let count = submit.variables().iter().find(|v| v.name == "n").unwrap();
+    assert_eq!(
+        array_value_to_string(submit.value(count.initial.as_ref().unwrap()), 0).unwrap(),
+        "0"
+    );
+}
+
+#[tokio::test]
+async fn text_input_tracks_writes_by_the_folded_widget_id() {
+    let sql = "DECLARE q STRING DEFAULT ''; DECLARE n INT64;
+        FROM one_row |> AGGREGATE text_input(&q, id => 'fi' || 'eld', submissions => &n) AS chart";
+    let result = chart(sql).await;
+    let count = result.variables().iter().find(|v| v.name == "n").unwrap();
+    assert_eq!(
+        array_value_to_string(result.value(count.initial.as_ref().unwrap()), 0).unwrap(),
+        "0"
+    );
+    let copy = "FROM one_row |> AGGREGATE text_input(&q, id => ('field')) AS chart";
+    let errors = pass::errors(&with_imports(&format!("{sql}; {copy}")));
+    assert!(
+        errors.iter().any(|(m, _)| m.contains("copies of widget")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn text_input_rejects_invalid_output_bindings_and_modes() {
+    for (declaration, option, reason) in [
+        (
+            "DECLARE n INT64 DEFAULT 1;",
+            "submissions => &n",
+            "without DEFAULT",
+        ),
+        ("DECLARE n STRING;", "submissions => &n", "INT64"),
+        ("DECLARE n INT64;", "submissions => n", "&"),
+        ("DECLARE n INT64;", "submissions => &missing", "variable"),
+        ("", "clear_on_submit => TRUE", "submit"),
+        ("", "id => q", "constant string id"),
+        ("", "update => 'blur'", "submit"),
+        ("", "update => NULL", "submit"),
+        ("", "submissions => &q", "separate"),
+        ("DECLARE n INT64;", "&n", "argument"),
+        ("", "domain => ['x']", "domain"),
+    ] {
+        let sql=with_imports(&format!("DECLARE q STRING DEFAULT ''; {declaration} FROM one_row |> AGGREGATE text_input(&q, {option}) AS chart"));
+        let errors = pass::errors(&sql);
+        assert!(
+            errors.iter().any(|(message, _)| message.contains(reason)),
+            "{option}: {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn text_input_forwards_a_component_output_even_when_the_caller_omits_it() {
+    let sql = "DECLARE q STRING DEFAULT ''; DECLARE n INT64;
+IMPORT MODULE avenger.controls.*;
+CREATE COMPONENT entry(INOUT phrase STRING, OUT count_out INT64) BEGIN
+FROM one_row |> AGGREGATE text_input(&phrase,submissions => &count_out) AS chart;
+END;
+FROM one_row |> SELECT entry(&q, &n) AS chart";
+    for query in [sql.to_string(), sql.replace("entry(&q, &n)", "entry(&q)")] {
+        let result = chart(&query).await;
+        assert!(result.variables().iter().any(|v| array_value_to_string(
+            result.value(v.initial.as_ref().unwrap()),
+            0
+        )
+        .unwrap()
+            == "0"));
+    }
+    let errors = pass::errors(&sql.replace(", OUT count_out", ", INOUT count_out"));
+    assert!(!errors.is_empty());
+}
+
+#[tokio::test]
+async fn text_input_initializes_the_count_before_dependent_defaults() {
+    use datafusion::common::ScalarValue;
+    let text = "DECLARE q STRING DEFAULT ''; DECLARE attempts INT64;
+        DECLARE seen INT64 DEFAULT attempts + 1;
+        IMPORT MODULE avenger.controls.*;
+        FROM one_row |> SELECT seen;
+        FROM one_row |> AGGREGATE text_input(&q, submissions => &attempts) AS chart";
+    let analysis = pass::analysis(text);
+    assert_eq!(pass::errors(text), []);
+    let values = analysis
+        .variables(&Default::default(), &pass::session(), &Default::default())
+        .await
+        .unwrap();
+    assert!(values.contains(&("seen".into(), ScalarValue::from(1_i64))));
+}
+
+#[test]
+fn text_input_checks_copy_options_and_one_writer_for_each_output() {
+    let script = |tail: &str| {
+        with_imports(&format!(
+            "DECLARE q STRING DEFAULT ''; DECLARE n INT64; DECLARE m INT64;
+         FROM one_row |> AGGREGATE text_input(&q, id => 'field', submissions => &n,
+             update => 'submit', clear_on_submit => TRUE) AS chart; {tail}"
+        ))
+    };
+    let copy = |opts: &str| {
+        script(&format!(
+            "FROM one_row |> AGGREGATE text_input(&q, id => 'field', {opts}) AS chart"
+        ))
+    };
+    let same = copy("submissions => &n, update => 'submit', clear_on_submit => (TRUE)");
+    assert_eq!(pass::errors(&same), vec![]);
+    for opts in [
+        "submissions => &n",
+        "submissions => &n, update => 'submit'",
+        "submissions => &n, update => 'submit', clear_on_submit => NULL",
+        "submissions => &m, update => 'submit', clear_on_submit => TRUE",
+        "update => 'submit', clear_on_submit => TRUE",
+    ] {
+        let errors = pass::errors(&copy(opts));
+        assert!(
+            errors.iter().any(|(m, _)| m.contains("copies of widget")),
+            "{errors:?}"
+        );
+    }
+    let errors = pass::errors(&script("SET n = 3"));
+    assert!(
+        errors.iter().any(|(m, _)| m.contains("SET can't assign")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn text_input_checks_later_copies_when_the_first_mode_is_unknown() {
+    let sql = with_imports(
+        "DECLARE q STRING DEFAULT ''; DECLARE u STRING DEFAULT 'submit';
+        FROM one_row |> AGGREGATE text_input(&q, id => 'field', update => u) AS a;
+        FROM one_row |> AGGREGATE text_input(&q, id => 'field', update => 'input') AS b;
+        FROM one_row |> AGGREGATE text_input(&q, id => 'field', update => 'submit') AS c",
+    );
+    let errors = pass::errors(&sql);
+    assert!(
+        errors.iter().any(|(m, _)| m.contains("copies of widget")),
+        "{errors:?}"
+    );
+    assert_eq!(pass::errors(&sql.replace("'input'", "'submit'")), vec![]);
+}

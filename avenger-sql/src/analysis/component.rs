@@ -65,6 +65,7 @@ pub(crate) struct ComponentParam {
 /// A target of an instance, which the checks of one writer read after the pass.
 #[derive(Clone, Debug)]
 pub(super) struct Target {
+    pub inout: bool,
     /// The name of the script's variable that the target binds.
     pub variable: String,
     /// The name that the call writes, in the scope of the caller: the script's, or the view of
@@ -1880,6 +1881,7 @@ impl super::Pass<'_> {
                 }
             }
             self.component_targets.push(Target {
+                inout: param.mode == Mode::InOut,
                 variable: variable.name.clone(),
                 written: target.clone(),
                 instance,

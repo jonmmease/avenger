@@ -130,13 +130,6 @@ pub(crate) fn target_of(expr: &Expr) -> Option<Target> {
     }
 }
 
-/// Whether `function` is the registered function of a widget, whose call the simplifier has
-/// not bound.
-fn declares(function: &AggregateUDF) -> bool {
-    let inner: &dyn std::any::Any = function.inner().as_ref();
-    inner.is::<WidgetDeclaration>()
-}
-
 /// The ids of the placeholders whose values the rows of `plan` read, in its subqueries too. The
 /// target of a widget call is not such a read: it names the variable that the widget sets, and
 /// gives the chart of the widget the first value of the variable, so the rows of the charts
@@ -148,9 +141,15 @@ pub(crate) fn placeholders(plan: &LogicalPlan) -> HashSet<String> {
                 Expr::Placeholder(placeholder) => {
                     ids.insert(placeholder.id.clone());
                 }
-                Expr::AggregateFunction(call) if declares(&call.func) => {
+                Expr::AggregateFunction(call) => {
                     let params = &call.params;
-                    let read = (params.args.iter().skip(1)).chain(params.filter.as_deref());
+                    let inner: &dyn std::any::Any = call.func.inner().as_ref();
+                    let Some(widget) = inner.downcast_ref::<WidgetDeclaration>() else {
+                        return Ok(TreeNodeRecursion::Continue);
+                    };
+                    let spec = widget.spec;
+                    let read = (params.args.iter().skip(1 + spec.outputs().len()))
+                        .chain(params.filter.as_deref());
                     read.for_each(|expr| collect(expr, ids));
                     return Ok(TreeNodeRecursion::Jump);
                 }
@@ -182,29 +181,45 @@ pub(crate) struct WidgetDeclaration {
 
 impl WidgetDeclaration {
     pub(crate) fn new(spec: &'static WidgetFunction) -> Self {
-        let names: Vec<&str> = ([TARGET, COLUMN].into_iter())
+        let names: Vec<&str> = std::iter::once(TARGET)
+            .chain(spec.outputs().iter().map(|o| o.name))
+            .chain(spec.has_column().then_some(COLUMN))
             .chain(spec.params.iter().map(|param| param.name))
             .collect();
         let signature = Signature::user_defined(Volatility::Immutable)
             .with_parameter_names(names.clone())
             .expect("the parameter names of a widget are distinct");
-        let options: Vec<String> = (spec.params.iter())
+        let mut options: Vec<String> = (spec.params.iter())
             .map(|param| format!("{} => value", param.name))
             .collect();
+        if spec.has_column() {
+            options.insert(0, COLUMN.into());
+        }
+        for output in spec.outputs().iter().rev() {
+            options.insert(0, format!("{} => &variable", output.name));
+        }
         let mut documentation = DocumentationBuilder::new_with_details(
             SECTION,
             spec.doc,
-            format!("{}(&{TARGET}, {COLUMN}, {})", spec.name, options.join(", ")),
+            format!("{}(&{TARGET}, {})", spec.name, options.join(", ")),
         )
         .with_argument(
             TARGET,
-            "The selection that the widget writes, or the variable that it sets.",
-        )
-        .with_argument(
-            COLUMN,
-            "The column whose values the widget's clause tests, and to whose values the widget \
-             fits its domain.",
+            if spec.kind == avenger_chart::functions::WidgetKind::TextInput {
+                "A STRING variable with a non-null single-line DEFAULT."
+            } else {
+                "The selection that the widget writes, or the variable that it sets."
+            },
         );
+        for output in spec.outputs() {
+            documentation = documentation.with_argument(output.name, output.doc);
+        }
+        if spec.has_column() {
+            documentation = documentation.with_argument(
+                COLUMN,
+                "The column whose values the widget's clause tests, and to whose values the widget fits its domain.",
+            );
+        }
         for param in spec.params {
             documentation = documentation.with_argument(param.name, param.doc);
         }
@@ -250,7 +265,10 @@ impl AggregateUDFImpl for WidgetDeclaration {
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
         // The target, the column, the options, and the script's selections after them, which the
         // pass appends.
-        let (name, count) = (self.spec.name, self.spec.params.len() + 3);
+        let (name, count) = (
+            self.spec.name,
+            self.spec.params.len() + self.spec.options_start() + 1,
+        );
         if arg_types.len() > count {
             return plan_err!(
                 "{name}() takes {count} arguments at most, not {}",
@@ -318,9 +336,27 @@ fn bind(
     };
     let mut args = params.args.into_iter();
     let target = args.next();
-    let column = args.next();
-    let options: Vec<Expr> = args.by_ref().take(spec.params.len()).collect();
     let mut widget = spec.call();
+    for output in spec.outputs() {
+        match args.next() {
+            None => {}
+            Some(Expr::Literal(value, _)) if value.is_null() => {}
+            Some(expr) => {
+                let Some(Target::Variable {
+                    name: variable,
+                    value: Expr::Literal(initial, _),
+                }) = target_of(&expr)
+                else {
+                    return plan_err!("{name}() requires a bound variable for {}", output.name);
+                };
+                widget
+                    .output(output.name, &variable, initial.to_array()?)
+                    .map_err(failed)?;
+            }
+        }
+    }
+    let column = if spec.has_column() { args.next() } else { None };
+    let options: Vec<Expr> = args.by_ref().take(spec.params.len()).collect();
     if let Some(selections) = args.next() {
         widget.selections(declared_selections(&selections)?);
     }

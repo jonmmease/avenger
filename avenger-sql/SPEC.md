@@ -372,7 +372,7 @@ FROM penguins
 
 ## Widgets
 
-A widget is an aggregate function in `avenger.controls` that returns a `CHART`, as a mark is: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox` (imported via `IMPORT MODULE avenger.controls;` or `IMPORT MODULE avenger.controls.slider;` / `IMPORT MODULE avenger.controls.*;`). It acts as a built-in component with an `INOUT` target, which the call marks with `&`: the widget of a variable starts from the variable's `DEFAULT` and writes it. Its first argument is its target, a selection or a variable that the script declares, and its second is its column, an expression of the rows. A widget of a selection writes a clause of its selection over its column, as a select tool of a mark does, so a query that filters by the selection and a channel that restyles by it follow the widget. A widget of a variable sets the variable, so a query that reads the variable follows the widget.
+A widget is an aggregate function in `avenger.controls` that returns a `CHART`, as a mark is: `slider`, `range_slider`, `radio`, `checkboxes`, `checkbox`, and `text_input` (imported via `IMPORT MODULE avenger.controls;` or `IMPORT MODULE avenger.controls.slider;` / `IMPORT MODULE avenger.controls.*;`). It acts as a built-in component with an `INOUT` target, which the call marks with `&`: the widget of a variable starts from the variable's `DEFAULT` and writes it. Its first argument is its target, a selection or a variable that the script declares, and a widget that takes a column accepts it as the second argument. A widget of a selection writes a clause of its selection over its column, as a select tool of a mark does, so a query that filters by the selection and a channel that restyles by it follow the widget. A widget of a variable sets the variable, so a query that reads the variable follows the widget.
 
 ```sql
 IMPORT MODULE fixture.*;
@@ -398,8 +398,8 @@ FROM penguins
 - A widget draws in one place of its chart. One `id` in two cells of one chart, or in a cell and in `controls => [...]`, is an error of the chart. The calls of one `id` in the charts of several statements or cells are one widget: a window shows one of them, and a page keeps them in step, so a document can show a widget in a sidebar and again beside a chart.
 - A widget is a writer of its selection, by the rules of a select tool: its column is a field of the selection, so a read over rows that lack the column is an error, and `exclude` takes its id. A query that filters the rows of a widget by the widget's own selection, without `exclude` of the widget, is a warning when the widget fits its domain to those rows, since the domain shrinks to the rows that the widget kept. A widget with an explicit `domain` gets none.
 - A widget of a variable sets the value of its kind, and the type of the variable is the type of that value: the value at the thumb of a `slider`, in the type of its domain, a number, a date, or a timestamp, `STRUCT<low T, high T>` of the values at the two thumbs of a `range_slider`, the chosen item of a `radio`, or `NULL` with the item of its `clear_label` chosen, `ARRAY<T>` of the checked items of `checkboxes`, in the order of the domain, and `BOOL` of a `checkbox`. A constant of a `domain` takes the type of the variable as a literal does, so `domain => [0, 1]` fits a `FLOAT64` variable.
-- A widget of a variable takes a column, to whose values it fits its domain, as `slider(&min_hp, horsepower)`, or a `domain`, as `slider(&bins, domain => [5, 50], step => 5)`, and not both. `checkbox(&show_trend)` takes its target alone. Such a widget writes no clause, so it takes no `comparison`, `selection_field`, or `value`, and a slider without a `step` moves continuously. Without a `title`, its title is the name of the variable.
-- The variable of a widget starts from its `DEFAULT`, which can be a query, and an image draws the widget at that value. A first value outside the domain is no error: a slider extends its extent to hold it, and a radio group draws no chosen item. Only the variable of a `radio` can lack a `DEFAULT`: it starts as `NULL`, with no chosen item.
+- A widget of a variable takes a column, to whose values it fits its domain, as `slider(&min_hp, horsepower)`, or a `domain`, as `slider(&bins, domain => [5, 50], step => 5)`, and not both. Neither `checkbox(&show_trend)` nor `text_input(&search)` takes a column or a domain. Such a widget writes no clause, so it takes no `comparison`, `selection_field`, or `value`, and a slider without a `step` moves continuously. Without a `title`, its title is the name of the variable.
+- The primary variable of a widget starts from its `DEFAULT`, which can be a query, and an image draws the widget at that value. A first value outside the domain is no error: a slider extends its extent to hold it, and a radio group draws no chosen item. Only the variable of a `radio` can lack a `DEFAULT`: it starts as `NULL`, with no chosen item.
 - One widget sets a variable. `SET` can't assign the variable, before the widget or after it, and two widgets of different ids on one variable are an error, so the calls that show the widget in two cells of a document take one `id`. A `SET` of another variable can read the variable, and is computed again when the widget moves, as is each query that reads either. A `DEFAULT` that reads it keeps the value from the widget's first value. A window of `avenger view` runs the graph of its chart again with the widget's value, and so does a Quarto page, for the charts of every cell of its document.
 - A widget alone, or a widget of `hconcat` or `vconcat`, draws in a cell of its own, so a `vconcat` of widgets is a panel. Passing widgets in `controls => [...]` on a mark or a `layer` places them in the guide area of that plot, with the plot's legends, on the side of each widget's `orient`. Widgets are not positional arguments of `layer(...)`, and a `layer` with only `controls` and no marks is an error, since no plot holds them. A facet or a concat of the charts of a mark or `layer` with `controls => [...]`, as `|> AGGREGATE mark_symbol(..., controls => [range_slider(&f, body_mass_g)]) AS chart GROUP BY island |> AGGREGATE facet_wrap(chart, island)`, draws one widget for its plots, whose domain fits the rows of every group and whose clause tests the rows of them all. A widget in a cell of its own stands once: a concat of the charts of groups that each hold such a cell is an error, so write the widget once, beside the concat.
 
@@ -433,6 +433,34 @@ FROM penguins
 |> WHERE body_mass_g >= least
 |> AGGREGATE mark_bar(x => bin(flipper_length_mm, maxbins => bins), y => COUNT(*)) AS chart
 ```
+
+### Text input
+
+`text_input(&search)` edits one line of text. Declare the `INOUT` variable with a non-null `STRING` default. The field preserves case and whitespace. The `placeholder` is plain text that appears when the field is empty. The usual `title`, `width`, `orient`, `id` and `classes` options apply. If you supply an `id`, use a string the checker can evaluate, such as `id => 'search'`.
+
+`update => 'input'` is the default. Each edit updates the variable. Use `update => 'submit'` to keep edits in the field until Enter. Tab and loss of focus preserve the draft. Escape restores the last published string. In submit mode, `clear_on_submit => TRUE` clears the field after Enter and leaves the variable at the submitted value. Clearing defaults to `FALSE`.
+
+`submissions` is an optional named `OUT INT64` parameter. Declare its variable without a default. The widget supplies zero before the first query runs. Enter increments the count in either mode, including for empty or repeated text. A component that forwards this output declares it as `OUT`. Omit the argument when the count is unnecessary.
+
+```sql
+IMPORT MODULE avenger.controls.*;
+DECLARE search STRING DEFAULT '';
+DECLARE guess STRING DEFAULT '';
+DECLARE attempts INT64;
+
+FROM one_row
+|> AGGREGATE vconcat(
+    text_input(&search, placeholder => 'Search movies…'),
+    text_input(&guess, submissions => &attempts, update => 'submit',
+               clear_on_submit => TRUE, title => 'Guess', width => 240)
+) AS controls;
+
+FROM one_row |> SELECT search, guess, attempts
+```
+
+The submitted text and count change together. Two submissions of `apple` leave `guess` at `apple` and advance `attempts` twice. A query that runs after several submissions sees the latest string and the total count. It cannot recover intermediate strings. Copies share published variables. Each mounted editor keeps its own draft. In a browser, copy and cut use the selection from the last completed update. If an earlier input is still pending, cut copies the selection and skips deletion. A canvas does not provide a full input method editor.
+
+Run [the movie filter and guessing example](../examples/text-input/fields.av.sql) with `avenger view examples/text-input/fields.av.sql`. Type `z` in the filter to clear the results, then delete it to bring them back. In the second field, submit the same title twice to see the count advance.
 
 ## Components
 

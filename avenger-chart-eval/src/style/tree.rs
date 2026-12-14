@@ -520,7 +520,7 @@ fn widget_nodes(tree: &mut Styled, widget: NodeId, kind: Option<&widget::Kind>) 
                 nodes.label = Some(tree.add(widget, Element::Label));
             }
         }
-        Some(widget::Kind::Checkbox(_)) | None => {}
+        Some(widget::Kind::Checkbox(_) | widget::Kind::TextInput(_)) | None => {}
     }
     nodes
 }

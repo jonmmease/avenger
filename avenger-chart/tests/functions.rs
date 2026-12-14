@@ -1708,3 +1708,32 @@ fn a_widget_of_a_variable_fails_by_the_rules_of_a_variable() {
         assert!(found.contains(expected), "{found}");
     }
 }
+
+#[test]
+fn text_input_checks_both_initial_values_and_round_trips_its_template() {
+    use arrow::array::{Int64Array, StringArray};
+    use avenger_chart::functions::{widget, WidgetTemplate};
+    let field = |text: Option<&str>, count: i64| {
+        let mut call = widget("text_input").unwrap().call();
+        call.variable("q", Arc::new(StringArray::from(vec![text])), false);
+        call.output("submissions", "n", Arc::new(Int64Array::from(vec![count])))
+            .unwrap();
+        call.bind(NONE)
+    };
+    let template = field(Some("  Case  "), 4).unwrap();
+    let decoded = WidgetTemplate::from_bytes(&template.to_bytes()).unwrap();
+    assert_eq!(decoded, template);
+    let chart = decoded.chart(None, NONE).unwrap();
+    assert_eq!(chart.variables().len(), 2);
+    assert_eq!(
+        leaf(&chart).variable_names().collect::<Vec<_>>(),
+        ["q", "n"]
+    );
+    for invalid in [
+        field(None, 0),
+        field(Some("two\nlines"), 0),
+        field(Some(""), -1),
+    ] {
+        assert!(invalid.is_err());
+    }
+}

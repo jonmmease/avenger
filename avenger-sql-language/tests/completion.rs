@@ -904,7 +904,13 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
         .as_deref()
         .unwrap()
         .contains("## `slider`"));
-    for name in ["range_slider", "radio", "checkboxes", "checkbox"] {
+    for name in [
+        "range_slider",
+        "radio",
+        "checkboxes",
+        "checkbox",
+        "text_input",
+    ] {
         assert!(item(&completions, name).is_some(), "{name}");
     }
     // A widget's options complete by name, after its target and its column.
@@ -1223,4 +1229,19 @@ fn selection_targets_complete_in_assignments_and_calls() {
             "{suffix}"
         );
     }
+}
+#[test]
+fn text_input_offers_named_outputs_but_no_column() {
+    let (values,_) = complete("DECLARE q STRING DEFAULT ''; DECLARE attempts INT64; IMPORT MODULE avenger.controls.*; FROM penguins |> AGGREGATE text_input(&q, submissions => &$0) AS chart");
+    assert!(item(&values, "attempts").is_some());
+    let (items,_)=complete("DECLARE q STRING DEFAULT ''; IMPORT MODULE avenger.controls.*; FROM penguins |> AGGREGATE text_input(&q, $0) AS chart");
+    assert_eq!(
+        item(&items, "submissions").unwrap().insert,
+        "submissions => &"
+    );
+    let params = labels(&items, CompletionKind::Parameter);
+    for name in ["submissions", "update", "placeholder", "clear_on_submit"] {
+        assert!(params.contains(&name), "{params:?}");
+    }
+    assert!(!params.contains(&"column") && !params.contains(&"domain"));
 }

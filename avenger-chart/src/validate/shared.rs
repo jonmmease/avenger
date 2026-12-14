@@ -112,23 +112,22 @@ impl Checker<'_> {
     fn variable_ids(&self, tree: &Tree) -> Result<()> {
         let mut ids: HashMap<&str, (&str, &str)> = HashMap::new();
         for declaration in &tree.widgets {
-            let Some(variable) = declaration.widget.variable() else {
-                continue;
-            };
-            let id = declaration.widget.id.as_str();
-            match ids.get(variable) {
-                Some((known, first)) if *known != id => {
-                    return Err(fail(
-                        format!("{}.id", declaration.path),
-                        format!(
-                            "the widgets `{known}` at `{first}` and `{id}` here set the variable \
-                             `{variable}`, and one widget sets a variable"
-                        ),
-                    ));
-                }
-                Some(_) => {}
-                None => {
-                    ids.insert(variable, (id, &declaration.path));
+            for variable in declaration.widget.variable_names() {
+                let id = declaration.widget.id.as_str();
+                match ids.get(variable) {
+                    Some((known, first)) if *known != id => {
+                        return Err(fail(
+                            format!("{}.id", declaration.path),
+                            format!(
+                                "the widgets `{known}` at `{first}` and `{id}` here set the variable \
+                                 `{variable}`, and one widget sets a variable"
+                            ),
+                        ));
+                    }
+                    Some(_) => {}
+                    None => {
+                        ids.insert(variable, (id, &declaration.path));
+                    }
                 }
             }
         }

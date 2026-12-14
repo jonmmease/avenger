@@ -678,6 +678,10 @@
           "function": "slider"
         },
         {
+          "argument": "title",
+          "function": "text_input"
+        },
+        {
           "argument": "subtitle",
           "function": "title",
           "unless": {
@@ -698,6 +702,15 @@
           "function": "vconcat_agg"
         }
       ]
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
+      "function": "text_input"
     },
     {
       "arguments": [
@@ -974,6 +987,10 @@
         {
           "argument": "legend",
           "function": "stroke_width"
+        },
+        {
+          "argument": "title",
+          "function": "text_input"
         },
         {
           "argument": "axis",

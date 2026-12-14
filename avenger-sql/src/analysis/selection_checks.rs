@@ -11,7 +11,7 @@ use super::{
     selection::{named, single_name},
     Diagnostic, Pass,
 };
-use avenger_chart::functions::WidgetKind;
+use avenger_chart::functions::{WidgetFunction, WidgetKind};
 use avenger_sql_syntax::{
     ast::{self, AstNode},
     SyntaxNode, TextRange,
@@ -21,6 +21,16 @@ use datafusion::{
     common::DFSchema,
     logical_expr::{Expr, ExprSchemable},
 };
+
+/// A widget's identity, primary binding and the text editor options known
+/// at analysis time. Copies must agree on each known option.
+#[derive(Default)]
+pub(super) struct WidgetCall {
+    pub id: Option<String>,
+    pub target: Option<(String, TextRange)>,
+    pub submit: Option<bool>,
+    pub clear: Option<bool>,
+}
 
 /// The positional channels, whose columns a box or a lasso tests when its tool names none.
 const POSITIONS: [&str; 6] = ["x", "y", "theta", "radius", "longitude", "latitude"];
@@ -399,7 +409,7 @@ impl Pass<'_> {
         }
     }
 
-    /// Records the widget call `fname` at `range`, whose arguments are `list`, whose target reads
+    /// Records the widget call of `spec` at `range`, whose arguments are `list`, whose target reads
     /// the name `target` at its range, and whose planned column is `column`, as a writer of the
     /// selection of its target, or as the widget of the variable of its target, and returns the
     /// id that the pass generates for a call without an `id`. The clause of a widget of a
@@ -407,20 +417,20 @@ impl Pass<'_> {
     pub(super) fn widget_writes(
         &mut self,
         list: Option<&ast::ArgList>,
-        fname: &str,
-        target: Option<(String, TextRange)>,
+        spec: &'static WidgetFunction,
+        call: WidgetCall,
         column: Option<&Expr>,
         propagated_field: Option<&str>,
         range: TextRange,
     ) -> Option<String> {
-        let own = named(list, "id").and_then(|expr| string(&expr));
-        let generated = match named(list, "id") {
-            Some(_) => None,
-            None => Some(self.next_id(fname, range)),
-        };
-        let id = own.or_else(|| generated.clone());
-        let kind = avenger_chart::functions::widget(fname).map(|function| function.kind);
-        let Some((name, at)) = target else {
+        // The writer and its owner must use the same folded id as the chart.
+        let generated = named(list, "id")
+            .is_none()
+            .then(|| self.next_id(spec.name, range));
+        let id = call.id.or_else(|| generated.clone());
+        self.owner_id(list, id.as_deref(), Owner::Widget, range);
+        let kind = spec.kind;
+        let Some((name, at)) = call.target else {
             return generated;
         };
         // Inside a component body, resolve targets through the instance's own bindings alone so an
@@ -441,10 +451,53 @@ impl Pass<'_> {
             let known = (self.variable_widgets.iter())
                 .any(|widget| widget.call == range && widget.instance == self.instance);
             let id = id.map(|id| self.instance_qualified(&id));
-            if let (false, Some(variable), Some(id), Some(kind)) =
-                (known, self.declared_variable(&name), id, kind)
-            {
-                self.variable_widgets.push(VariableWidget {
+            if let (false, Some(variable), Some(id)) = (known, self.declared_variable(&name), id) {
+                let outputs: Vec<_> = spec
+                    .outputs()
+                    .iter()
+                    .map(|output| {
+                        let (name, at) = single_name(&named(list, output.name)?)?;
+                        Some((self.declared_variable(&name)?, at, output))
+                    })
+                    .collect();
+                let bindings = outputs
+                    .iter()
+                    .map(|o| o.as_ref().map(|(name, _, _)| name.clone()))
+                    .collect();
+                let submit = call.submit;
+                let clear = call.clear;
+                // An earlier copy may leave an option unknown until evaluation.
+                // Compare every known setting, even when the first copy lacks it.
+                let differs = |a: Option<bool>, b: Option<bool>| matches!((a, b), (Some(a), Some(b)) if a != b);
+                for previous in self
+                    .variable_widgets
+                    .iter()
+                    .filter(|w| w.id == id && w.output.is_none())
+                {
+                    if previous.variable != variable {
+                        let message = format!(
+                            "the calls of the id `{id}` are copies of one widget, which sets `{}`, \
+                             and this call sets `{variable}`: give this widget an `id` of its own, \
+                             or the variable of its copies",
+                            previous.variable
+                        );
+                        self.error(at, message);
+                        return generated;
+                    }
+                    if previous.kind != kind
+                        || previous.bindings != bindings
+                        || differs(previous.submit, submit)
+                        || differs(previous.clear, clear)
+                    {
+                        let message = format!(
+                            "copies of widget `{id}` must have the same kind, output bindings, \
+                             update mode and clear_on_submit setting"
+                        );
+                        self.error(at, message);
+                        return generated;
+                    }
+                }
+                let primary = VariableWidget {
                     statement: self.statement,
                     variable,
                     id,
@@ -452,14 +505,37 @@ impl Pass<'_> {
                     call: range,
                     target: at,
                     instance: self.instance,
-                });
+                    output: None,
+                    bindings,
+                    submit,
+                    clear,
+                };
+                self.variable_widgets.push(primary.clone());
+                for (name, at, output) in outputs.into_iter().flatten() {
+                    if name == primary.variable {
+                        self.error(
+                            at,
+                            format!(
+                                "each output of `{}` requires a separate variable",
+                                primary.id
+                            ),
+                        );
+                        continue;
+                    }
+                    self.variable_widgets.push(VariableWidget {
+                        variable: name,
+                        target: at,
+                        output: Some(output),
+                        ..primary.clone()
+                    });
+                }
             }
             return generated;
         };
         let id = id.map(|id| self.instance_qualified(&id));
         let known = (self.selection_writes.iter())
             .any(|write| write.mark == range && write.instance == self.instance);
-        if !known && !self.defining {
+        if !known && !self.defining && kind != WidgetKind::TextInput {
             let field = named(list, "selection_field")
                 .and_then(|field| string(&field))
                 .or_else(|| propagated_field.map(str::to_string))
@@ -468,7 +544,7 @@ impl Pass<'_> {
                     _ => None,
                 });
             // A check box has no domain, and another widget fits its domain without `domain`.
-            let fits = kind.is_some_and(|kind| kind != WidgetKind::Checkbox);
+            let fits = kind != WidgetKind::Checkbox;
             self.selection_writes.push(Write {
                 selection,
                 fields: field.map(|field| vec![field]),

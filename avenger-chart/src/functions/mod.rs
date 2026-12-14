@@ -45,7 +45,8 @@ pub use call::{ChannelArg, Conditional, MarkCall, MarkTemplate};
 pub use compose::{composition, compositions, Child, ChildOrder, Composition, CompositionKind};
 pub use error::{ArgError, Expected, Reason};
 pub use widget::{
-    widget, widgets, WidgetCall, WidgetFunction, WidgetKind, WidgetSummary, WidgetTemplate,
+    widget, widgets, WidgetCall, WidgetFunction, WidgetKind, WidgetOutput, WidgetSummary,
+    WidgetTemplate,
 };
 
 use crate::{

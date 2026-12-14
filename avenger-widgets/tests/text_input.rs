@@ -625,3 +625,20 @@ fn the_caret_stays_in_the_box_in_right_to_left_text() {
         }
     });
 }
+
+#[test]
+fn enter_accepting_a_composition_does_not_submit_the_field() {
+    pollster::block_on(async {
+        let mut field = fixture("caf").await;
+        field.focus().await;
+        field
+            .send([
+                composing("é", None),
+                typing(Key::Named(NamedKey::Enter), Some('\n')),
+                WindowEvent::Composed("é".into()),
+            ])
+            .await;
+        assert!(field.state().submitted.is_empty());
+        assert_eq!(field.query(), "café");
+    });
+}

@@ -55,7 +55,7 @@ pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 3] = [
 /// The messages of the widget functions, each with its structural fields: the kind of a widget,
 /// and the target and the domain of a kind, which a widget function sets from its target, its
 /// column, and its domain. Their other fields are options of the widget functions.
-pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 6] = [
+pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 7] = [
     (
         "Widget",
         &[
@@ -64,6 +64,7 @@ pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 6] = [
             "radio",
             "checkboxes",
             "checkbox",
+            "text_input",
             "mode",
         ],
     ),
@@ -72,6 +73,7 @@ pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 6] = [
     ("RadioWidget", &["target", "domain"]),
     ("CheckboxesWidget", &["target", "domain"]),
     ("CheckboxWidget", &["target"]),
+    ("TextInputWidget", &["target", "submissions"]),
 ];
 
 /// The layer of the mark functions, with the fields that a mark call takes: its id, its classes,
