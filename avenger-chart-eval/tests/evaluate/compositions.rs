@@ -1371,3 +1371,45 @@ fn relative_offsets_use_the_container_even_with_sizing_and_alignment_wrappers() 
         assert_eq!(out.boxes[1].rect[0], width - 10.);
     }
 }
+
+#[test]
+fn flex_shrinks_plot_preferences_and_wraps_at_their_natural_widths() {
+    use avenger_chart::proto::{FlexWrap, Layout, LayoutItem};
+    let rails = || {
+        [(60., 160.), (40., 90.)].map(|(min, preferred)| {
+            let layer = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight"));
+            Plot::cartesian(CartesianPlot::new([layer]).no_guides())
+                .min_width(min)
+                .preferred_width(preferred)
+                .height(20.)
+        })
+    };
+    let row = Layout::builder().gap(6.).children(rails().into_iter().zip([2.,1.]).map(|(rail,grow)| NodeBuilder::from(rail).item(LayoutItem::builder().flex_grow(grow))));
+    let chart = Chart::builder(row)
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let mut eval = evaluator(&chart);
+    for (width, expected) in [
+        (181., [112., 63.]),
+        (106., [60., 40.]),
+        (286., [180., 100.]),
+    ] {
+        let out = eval.evaluate(&host([width, 100.])).unwrap();
+        assert_eq!(
+            [out.plots[0].rect[2], out.plots[1].rect[2]],
+            expected,
+            "{width}"
+        );
+    }
+    let chart = Chart::builder(Layout::builder().gap(6.).flex_wrap(FlexWrap::Wrap).children(rails()))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    for width in [256., 255.] {
+        let out = evaluate(&chart, [width, 100.]);
+        assert_eq!(out.plots[0].rect[1] == out.plots[1].rect[1], width == 256.);
+    }
+}

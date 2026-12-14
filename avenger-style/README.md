@@ -204,6 +204,8 @@ On a canvas, `plot[type=canvas] > plot-area` sizes the rectangle that contains t
 
 With `aspect-ratio: auto`, a geo plot uses the aspect of what its projection fits. A Cartesian plot has no intrinsic aspect. The value `none` removes the aspect constraint. A polar plot keeps the shape of its sector, whatever its `aspect-ratio`.
 
+On plots, `min-width` and `min-height` constrain the drawing area inside the guides. A fixed size takes precedence over either bound. When style rules combine to give a minimum above the maximum, the minimum wins.
+
 On marks, `stroke-linecap` styles the ends of the lines and outlines of line, area, path, shape, and rule marks and of polar bars and rects on the canvas route, and `stroke-linejoin` styles their corners, which a Cartesian rule does not have. `pad-angle` pads the sectors of polar bars and rects. A number of `line-height` multiplies the font size of a text, and `max-width` is the most width of a text mark without a `width` channel. `band-position` places a mark in a band where its encoding does not.
 
 <!-- properties -->
