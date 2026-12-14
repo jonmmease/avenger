@@ -914,6 +914,8 @@ async fn focus_and_a_held_key_follow_the_binding_across_a_reorder() {
         )
     };
     let (mut app, updates, _) = app(chart(true, "a")).await;
+    updates.capture_events(true);
+    app.refresh().await;
     send(
         &mut app,
         [
@@ -929,6 +931,12 @@ async fn focus_and_a_held_key_follow_the_binding_across_a_reorder() {
     .await;
     assert!(!app.state().kept_keys().tab);
     send(&mut app, [key(NamedKey::Space, ElementState::Released)]).await;
+    let events = app.state_mut().take_events();
+    let release = events
+        .iter()
+        .find(|row| row.ty == avenger_chart::events::types::KEY_RELEASE)
+        .unwrap();
+    assert_eq!(release.focused.as_deref(), Some("toggle"));
     assert_eq!(shown(&app, "a"), WidgetValue::Checked(true));
     assert_eq!(shown(&app, "other"), WidgetValue::Checked(false));
 
@@ -942,4 +950,30 @@ async fn focus_and_a_held_key_follow_the_binding_across_a_reorder() {
     assert!(!app.state().kept_keys().focused);
     send(&mut app, [key(NamedKey::Space, ElementState::Released)]).await;
     assert_eq!(shown(&app, "b"), WidgetValue::Checked(false));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_key_cannot_toggle_a_different_mode_after_a_chart_update() {
+    let chart = |target: &str| {
+        let widget = Widget::mode(ModeWidget::toggle(target)).id("toggle");
+        Chart::builder(WidgetNode::new(widget))
+            .modes([Mode::new("one"), Mode::new("two")])
+            .build()
+            .unwrap()
+    };
+    let (mut app, updates, _) = app(chart("one")).await;
+    send(
+        &mut app,
+        [
+            key(NamedKey::Tab, ElementState::Pressed),
+            key(NamedKey::Space, ElementState::Pressed),
+        ],
+    )
+    .await;
+    assert!(app.state().kept_keys().focused);
+    updates.send(ChartUpdate::new(chart("two")));
+    refresh_until(&mut app, |app| matches!(&app.state().widgets()[0].spec, WidgetSpec::ModeToggle {mode} if mode == "two")).await;
+    send(&mut app, [key(NamedKey::Space, ElementState::Released)]).await;
+    assert!(app.state().modes().is_empty());
+    assert!(!app.state().kept_keys().focused);
 }

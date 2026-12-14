@@ -54,6 +54,8 @@ struct Probe {
     id: String,
     log: Arc<Mutex<Log>>,
     focusable: bool,
+    clear_on_click: bool,
+    replace_on_blur: bool,
 }
 
 impl Probe {
@@ -63,6 +65,8 @@ impl Probe {
             id: id.to_string(),
             log: log.clone(),
             focusable: true,
+            clear_on_click: false,
+            replace_on_blur: false,
         };
         (probe, log)
     }
@@ -152,11 +156,23 @@ impl Widget<State> for Probe {
         event: WidgetEvent<'_>,
         _placed: &Placed,
         _cx: &WidgetContext<'_>,
-        _app: &mut State,
+        app: &mut State,
         own: &mut String,
     ) -> Rebuild {
         if let WidgetEvent::Input(SceneGraphEvent::Paste(paste)) = event {
             own.clone_from(&paste.text);
+        }
+        if self.replace_on_blur && matches!(event, WidgetEvent::Blur) {
+            app.controls = WidgetList::default();
+            app.controls.push(
+                avenger_widgets::Button::new("b").on_press(|app: &mut State| {
+                    app.heard.push("activated".into());
+                    Rebuild::none()
+                }),
+            );
+        }
+        if self.clear_on_click && matches!(event, WidgetEvent::Input(SceneGraphEvent::Click(_))) {
+            app.controls = WidgetList::default();
         }
         let event = match event {
             WidgetEvent::Input(event) => name(event),
@@ -626,6 +642,94 @@ fn groups(f: &Fixture, index: usize) -> Vec<(String, usize)> {
         .collect()
 }
 
+async fn dynamic_app(controls: WidgetList<State>) -> AvengerApp<State> {
+    let widgets = Widgets::dynamic(
+        CONTROLS,
+        10,
+        |s: &State| &s.controls,
+        |s, id| s.rects.get(id).copied(),
+    );
+    let mut state = placed();
+    state.controls = controls;
+    AvengerApp::builder(state, Chart, bundled_label_engine())
+        .size([200.0, 200.0])
+        .tool(widgets)
+        .build()
+        .await
+        .unwrap()
+}
+
+#[test]
+fn resetting_a_widget_only_affects_the_next_reconciliation() {
+    pollster::block_on(async {
+        let mut controls = WidgetList::default();
+        controls.push(Probe::new("a").0);
+        let mut app = dynamic_app(controls).await;
+        async fn paste(app: &mut AvengerApp<State>, text: &str) {
+            app.update(&key(TAB, ElementState::Pressed), Instant::now())
+                .await;
+            app.update(&WindowEvent::Paste(text.into()), Instant::now())
+                .await;
+            assert_eq!(app.copy_text(), text);
+        }
+        paste(&mut app, "old").await;
+        app.state_mut().controls.reset("a");
+        app.waker().request(avenger_app::waker::Refresh::Rebuild);
+        app.refresh().await;
+        assert_eq!(app.copy_text(), "");
+        paste(&mut app, "new").await;
+
+        app.state_mut().controls.push(Probe::new("b").0);
+        app.waker().request(avenger_app::waker::Refresh::Rebuild);
+        app.refresh().await;
+        assert_eq!(app.copy_text(), "new");
+    });
+}
+
+#[test]
+fn replacing_controls_on_blur_does_not_press_the_new_button() {
+    pollster::block_on(async {
+        let mut controls = WidgetList::default();
+        let (mut first, _) = Probe::new("a");
+        first.replace_on_blur = true;
+        controls.push(first);
+        controls.push(avenger_widgets::Button::new("b"));
+        let mut app = dynamic_app(controls).await;
+        for event in tap(TAB).into_iter().chain(press_at(B)).chain([release()]) {
+            app.update(&event, Instant::now()).await;
+        }
+        assert_eq!(app.scene(CONTROLS).unwrap().marks.len(), 1);
+        assert!(!app.state().heard.iter().any(|s| s == "activated"));
+        for event in press_at(B).into_iter().chain([release()]) {
+            app.update(&event, Instant::now()).await;
+        }
+        assert!(app.state().heard.iter().any(|s| s == "activated"));
+    });
+}
+
+#[test]
+fn clearing_the_list_on_click_does_not_capture_the_next_press() {
+    pollster::block_on(async {
+        let mut controls = WidgetList::default();
+        let (mut first, _) = Probe::new("a");
+        first.clear_on_click = true;
+        controls.push(first);
+        let mut app = dynamic_app(controls).await;
+        for event in press_at(A).into_iter().chain([release()]) {
+            app.update(&event, Instant::now()).await;
+        }
+        assert!(app.scene(CONTROLS).unwrap().marks.is_empty());
+        let (next, log) = Probe::new("b");
+        app.state_mut().controls.push(next);
+        app.waker().request(avenger_app::waker::Refresh::Rebuild);
+        app.refresh().await;
+        for event in press_at(B) {
+            app.update(&event, Instant::now()).await;
+        }
+        assert!(log.lock().unwrap().look.pressed);
+    });
+}
+
 #[test]
 fn a_dynamic_list_keeps_a_press_and_private_state_by_id() {
     pollster::block_on(async {
@@ -634,25 +738,12 @@ fn a_dynamic_list_keeps_a_press_and_private_state_by_id() {
             let mut logs = Vec::new();
             for id in ids {
                 let (probe, log) = Probe::new(id);
-                list.push(probe, Default::default());
+                list.push(probe);
                 logs.push(log);
             }
             (list, logs)
         };
-        let widgets = Widgets::dynamic(
-            CONTROLS,
-            10,
-            |s: &State| &s.controls,
-            |s, id| s.rects.get(id).copied(),
-        );
-        let mut state = placed();
-        state.controls = list(&["a", "b"]).0;
-        let mut app = AvengerApp::builder(state, Chart, bundled_label_engine())
-            .size([200.0, 200.0])
-            .tool(widgets)
-            .build()
-            .await
-            .unwrap();
+        let mut app = dynamic_app(list(&["a", "b"]).0).await;
         for event in press_at(A) {
             app.update(&event, Instant::now()).await;
         }
@@ -675,13 +766,10 @@ fn a_dynamic_list_keeps_a_press_and_private_state_by_id() {
 
         // The same id with a different concrete type cannot inherit the probe's String.
         let mut buttons = WidgetList::default();
-        buttons.push(
-            avenger_widgets::Button::new("a").on_press(|s: &mut State| {
-                s.controls = WidgetList::default();
-                Rebuild::none()
-            }),
-            Default::default(),
-        );
+        buttons.push(avenger_widgets::Button::new("a").on_press(|s: &mut State| {
+            s.controls = WidgetList::default();
+            Rebuild::none()
+        }));
         app.state_mut().controls = buttons;
         app.waker().request(avenger_app::waker::Refresh::Rebuild);
         app.refresh().await;

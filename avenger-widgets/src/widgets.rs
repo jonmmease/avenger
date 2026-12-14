@@ -23,11 +23,23 @@ type Place<State> = Arc<dyn Fn(&State, &str) -> Option<Rect> + Send + Sync>;
 /// match widgets on replacement without retaining old controls or their callbacks.
 pub(crate) type WidgetIndex = Arc<HashMap<String, Definition>>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Definition {
     pub(crate) position: usize,
-    pub(crate) kind: TypeId,
-    pub(crate) fresh: bool,
+    kind: TypeId,
+    // Cloning or extending the list must not repeat a reset the router has already seen.
+    reset: Option<Arc<()>>,
+}
+
+impl Definition {
+    pub(crate) fn retains(&self, old: &Self) -> bool {
+        self.kind == old.kind
+            && self.reset.as_ref().is_none_or(|reset| {
+                old.reset
+                    .as_ref()
+                    .is_some_and(|previous| Arc::ptr_eq(reset, previous))
+            })
+    }
 }
 
 /// An ordered collection of controls for [`Widgets::dynamic`]. Build a new list when
@@ -64,8 +76,20 @@ impl<State> WidgetList<State> {
         self.index.get(id).map(|item| item.position)
     }
 
-    /// Add a widget with its own style. Panics if its id is already present.
-    pub fn push(&mut self, widget: impl Widget<State>, style: WidgetStyle) {
+    /// Find the new position of a previous focus or press if its control survived.
+    pub fn remap(&self, previous: &Self, position: usize) -> Option<usize> {
+        let id = previous.widgets.get(position)?.id();
+        let new = self.index.get(id)?;
+        new.retains(&previous.index[id]).then_some(new.position)
+    }
+
+    /// Add a widget that inherits the tool style. Panics for duplicate ids.
+    pub fn push(&mut self, widget: impl Widget<State>) {
+        self.insert(widget, None);
+    }
+
+    /// Add a widget with its own style. Panics for duplicate ids.
+    pub fn push_styled(&mut self, widget: impl Widget<State>, style: WidgetStyle) {
         self.insert(widget, Some(Arc::new(style)));
     }
 
@@ -75,7 +99,7 @@ impl<State> WidgetList<State> {
         Arc::make_mut(&mut self.index)
             .get_mut(id)
             .expect("unknown widget")
-            .fresh = true;
+            .reset = Some(Arc::new(()));
     }
 
     fn insert<W: Widget<State>>(&mut self, widget: W, style: Option<Arc<WidgetStyle>>) {
@@ -89,7 +113,7 @@ impl<State> WidgetList<State> {
             Definition {
                 position: self.widgets.len(),
                 kind: TypeId::of::<W>(),
-                fresh: false,
+                reset: None,
             },
         );
         self.widgets.push(Arc::new(widget));
@@ -176,10 +200,11 @@ impl<State: Send + Sync + 'static> Widgets<State> {
         }
     }
 
-    /// Read the current widget list from app state. Replace it between updates. Widgets
+    /// Read the current widget list from app state. Request a rebuild after replacing it.
+    /// Only the final list at each update participates in reconciliation. Widgets
     /// with the same id and concrete type keep focus, presses and private state unless
     /// [`WidgetList::reset`] marks a replacement. A [`FocusHost`] owns its focus index
-    /// and must update it along with the list.
+    /// and can update it with [`WidgetList::remap`].
     pub fn dynamic(
         scene: &str,
         z: i32,
@@ -206,7 +231,7 @@ impl<State: Send + Sync + 'static> Widgets<State> {
     /// Panics on a dynamic tool or if another widget has the same id.
     pub fn with(mut self, widget: impl Widget<State>) -> Self {
         assert!(self.dynamic.is_none(), "add dynamic widgets to their list");
-        self.fixed.insert(widget, None);
+        self.fixed.push(widget);
         self
     }
 

@@ -39,6 +39,13 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    /// A chart update can move or remove the focused widget between inputs.
+    pub(crate) fn sync_focus(&mut self, focus: &Option<KeyboardFocus>) {
+        if let Some(seen) = &mut self.seen {
+            seen.clone_from(focus);
+        }
+    }
+
     /// Starts or stops the capture. The rows that the host has not taken stay.
     pub(crate) fn set(&mut self, on: bool) {
         self.on = on;

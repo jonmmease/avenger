@@ -42,7 +42,7 @@ impl WidgetControls {
 
         let mut list = WidgetList::default();
         for (index, widget) in self.widgets.iter().enumerate() {
-            list.push(control(index, widget), widget.style.clone());
+            list.push_styled(control(index, widget), widget.style.clone());
             if let Some(i) = self.list.index(&widget.id) {
                 if !same_binding(&old[i], widget) {
                     list.reset(&widget.id);
@@ -50,11 +50,7 @@ impl WidgetControls {
             }
         }
         if let Some(KeyboardFocus::Widget(focus)) = keyboard {
-            let previous = &old[focus.widget];
-            match list
-                .index(&previous.id)
-                .filter(|&i| same_binding(previous, &self.widgets[i]))
-            {
+            match list.remap(&self.list, focus.widget) {
                 Some(i) => focus.widget = i,
                 None => *keyboard = None,
             }
@@ -64,7 +60,15 @@ impl WidgetControls {
 }
 
 fn same_binding(a: &EvaluatedWidget, b: &EvaluatedWidget) -> bool {
-    a.target == b.target && std::mem::discriminant(&a.spec) == std::mem::discriminant(&b.spec)
+    use avenger_chart_eval::WidgetSpec::{ModeGroup, ModeToggle};
+
+    // All mode controls share WidgetTarget::Modes. Their specs name the actual modes.
+    a.target == b.target
+        && match (&a.spec, &b.spec) {
+            (ModeToggle { mode: a }, ModeToggle { mode: b }) => a == b,
+            (ModeGroup { modes: a, .. }, ModeGroup { modes: b, .. }) => a == b,
+            (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+        }
 }
 
 /// The control of the widget `index` of the app, which reads its value from the widget's clause,

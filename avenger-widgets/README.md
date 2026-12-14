@@ -76,14 +76,19 @@ let widgets = Widgets::dynamic(
 );
 ```
 
-Build a new list with `WidgetList::default()` and `list.push(widget, style)` when definitions
-change. Update the rectangles alone for layout changes. The app supplies the measurements
+Build a new list with `WidgetList::default()` and `list.push(widget)` when definitions
+change. Use `list.push_styled(widget, style)` to override the tool style.
+Update the rectangles alone for layout changes. The app supplies the measurements
 for these controls. Each id must be unique.
 
 The tool moves private state, focus and an active press with the same id and widget type.
 Call `list.reset(id)` on the new list when an id now controls a different value. Dropping a
-widget discards its state. Apps that use a `FocusHost` must update their own focus index
-when they replace the list.
+widget discards its state. Apps that use a `FocusHost` can use `list.remap(&previous, index)`
+to update the focus index when they replace the list.
+
+If another event handler replaces the list, request a rebuild. The tool compares the
+last drawn list with the list it receives on the next update. If you prepare several
+lists before that update, apply any resets to the final list.
 
 ## How the tool handles input
 

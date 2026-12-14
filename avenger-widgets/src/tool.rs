@@ -92,9 +92,9 @@ impl WidgetsState {
             .iter()
             .enumerate()
             .map(|(index, widget)| {
-                let new = list.index[widget.id()];
+                let new = &list.index[widget.id()];
                 let own = match self.index.get(widget.id()) {
-                    Some(old) if !new.fresh && old.kind == new.kind => {
+                    Some(old) if new.retains(old) => {
                         moved[old.position] = Some(index);
                         entries[old.position].take().unwrap().own
                     }
@@ -298,7 +298,10 @@ fn tracked(event: &SceneGraphEvent) -> bool {
 /// What holds the focus of `widgets`: what the app's host says, or the tool's own focus.
 fn host_focus<State>(widgets: &Widgets<State>, app: &State, own: &WidgetsState) -> HostFocus {
     match &widgets.host {
-        Some(host) => host.focus(app),
+        Some(host) => match host.focus(app) {
+            HostFocus::Widget(focus) if focus.widget >= own.entries.len() => HostFocus::Nothing,
+            focus => focus,
+        },
         None => own.focus.map_or(HostFocus::Nothing, HostFocus::Widget),
     }
 }
@@ -318,6 +321,10 @@ struct Router<State> {
 }
 
 impl<State: Send + Sync + 'static> Router<State> {
+    fn current(&self, app: &State, own: &WidgetsState) -> bool {
+        own.current(self.widgets.list(app))
+    }
+
     fn host_focus(&self, app: &State, own: &WidgetsState) -> HostFocus {
         host_focus(&self.widgets, app, own)
     }
@@ -373,7 +380,7 @@ impl<State: Send + Sync + 'static> Router<State> {
         own: &mut WidgetsState,
     ) -> Rebuild {
         // An earlier callback in the same event can replace the controls.
-        if !own.current(self.widgets.list(app)) {
+        if !self.current(app, own) {
             return Rebuild::tree(&self.widgets.scene);
         }
         let erased = self.widgets.widget(app, widget).clone();
@@ -391,8 +398,32 @@ impl<State: Send + Sync + 'static> Router<State> {
         let state = &mut own.entries[widget].own;
         let before = erased.view(app, state);
         let rebuild = erased.event(event, &placed, &cx, app, state);
-        own.changed |= !own.current(self.widgets.list(app))
+        own.changed |= !self.current(app, own)
             || !erased.same_view(&before, &erased.view(app, &own.entries[widget].own));
+        rebuild
+    }
+
+    /// A callback replaced the controls mid-event. End a release even if the
+    /// matching control moved. Its old hit region is no longer valid.
+    fn interrupted(
+        &self,
+        event: &SceneGraphEvent,
+        engine: &LabelEngine,
+        app: &mut State,
+        own: &mut WidgetsState,
+    ) -> Rebuild {
+        let mut rebuild = Rebuild::tree(&self.widgets.scene);
+        if matches!(
+            event,
+            SceneGraphEvent::MouseUp(_) | SceneGraphEvent::MouseCancel(_)
+        ) {
+            own.reconcile(self.widgets.list(app));
+            own.pressed_elsewhere = false;
+            own.hovered = None;
+            if let Some(widget) = own.pressed.take() {
+                rebuild.merge(self.deliver(widget, WidgetEvent::Cancel, engine, app, own));
+            }
+        }
         rebuild
     }
 
@@ -405,16 +436,18 @@ impl<State: Send + Sync + 'static> Router<State> {
         app: &mut State,
         own: &mut WidgetsState,
     ) -> Rebuild {
-        let previous = self.focus_of(app, own);
-        self.set_focus(app, own, Some(WidgetFocus { widget, visible }));
-        let mut rebuild = Rebuild::none();
-        match previous {
-            Some(previous) if previous.widget == widget => {}
-            Some(previous) => {
-                rebuild.merge(self.deliver(previous.widget, WidgetEvent::Blur, engine, app, own));
-                rebuild.merge(self.deliver(widget, WidgetEvent::Focus, engine, app, own));
-            }
-            None => rebuild.merge(self.deliver(widget, WidgetEvent::Focus, engine, app, own)),
+        let next = Some(WidgetFocus { widget, visible });
+        if self
+            .focus_of(app, own)
+            .is_some_and(|focus| focus.widget == widget)
+        {
+            self.set_focus(app, own, next);
+            return Rebuild::none();
+        }
+        let mut rebuild = self.blur(engine, app, own);
+        if self.current(app, own) {
+            self.set_focus(app, own, next);
+            rebuild.merge(self.deliver(widget, WidgetEvent::Focus, engine, app, own));
         }
         rebuild
     }
@@ -423,9 +456,8 @@ impl<State: Send + Sync + 'static> Router<State> {
     fn blur(&self, engine: &LabelEngine, app: &mut State, own: &mut WidgetsState) -> Rebuild {
         match self.focus_of(app, own) {
             Some(focus) => {
-                let rebuild = self.deliver(focus.widget, WidgetEvent::Blur, engine, app, own);
                 self.set_focus(app, own, None);
-                rebuild
+                self.deliver(focus.widget, WidgetEvent::Blur, engine, app, own)
             }
             None => Rebuild::none(),
         }
@@ -441,8 +473,21 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
         own: &WidgetsState,
         _trees: &SceneTrees<'_>,
     ) -> Disposition {
-        if !own.current(self.widgets.list(app)) {
-            return Disposition::Ignore;
+        if !self.current(app, own) {
+            // Click runs before MouseUp and may replace the list. Still end the press.
+            return match event {
+                SceneGraphEvent::MouseUp(_) | SceneGraphEvent::MouseCancel(_)
+                    if own.pressed.is_some() =>
+                {
+                    Disposition::Consume
+                }
+                SceneGraphEvent::MouseUp(_) | SceneGraphEvent::MouseCancel(_)
+                    if own.pressed_elsewhere =>
+                {
+                    Disposition::Handle
+                }
+                _ => Disposition::Ignore,
+            };
         }
         let focus = self.host_focus(app, own);
         let disposition = match own.route(&self.widgets, event, app, focus) {
@@ -480,13 +525,13 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
         own: &mut WidgetsState,
         _trees: &SceneTrees<'_>,
     ) -> Rebuild {
-        if !own.current(self.widgets.list(app)) {
-            return Rebuild::none();
-        }
         let Some(engine) = own.engine.clone() else {
             return Rebuild::none();
         };
         let engine = &engine;
+        if !self.current(app, own) {
+            return self.interrupted(event, engine, app, own);
+        }
         let before = (own.hovered, own.pressed, self.focus_of(app, own));
         own.changed = false;
         match event {
@@ -501,8 +546,8 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
             rebuild.merge(self.deliver(widget, WidgetEvent::Cancel, engine, app, own));
             own.pressed = None;
         }
-        if !own.current(self.widgets.list(app)) {
-            rebuild.merge(Rebuild::tree(&self.widgets.scene));
+        if !self.current(app, own) {
+            rebuild.merge(self.interrupted(event, engine, app, own));
             return rebuild;
         }
         if (self.focus_of(app, own)).is_some_and(|focus| !self.alive(focus.widget, app)) {
@@ -513,9 +558,20 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
         if let Some(widget) = own.delivered.filter(|widget| Some(*widget) != focus) {
             rebuild.merge(self.deliver(widget, WidgetEvent::Blur, engine, app, own));
         }
-        if !own.current(self.widgets.list(app)) {
-            rebuild.merge(Rebuild::tree(&self.widgets.scene));
+        if !self.current(app, own) {
+            rebuild.merge(self.interrupted(event, engine, app, own));
             return rebuild;
+        }
+        // A host can also assign focus directly when it replaces the controls.
+        if let Some(focus) = self
+            .focus_of(app, own)
+            .filter(|focus| own.delivered != Some(focus.widget))
+        {
+            rebuild.merge(self.deliver(focus.widget, WidgetEvent::Focus, engine, app, own));
+            if !self.current(app, own) {
+                rebuild.merge(self.interrupted(event, engine, app, own));
+                return rebuild;
+            }
         }
         // A key shows the focus that a press gave, so the widget draws its ring.
         if let Some(focus) = self.hidden_focus(event, app, own) {
@@ -550,7 +606,11 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
                         let cancel = WidgetEvent::Cancel;
                         rebuild.merge(self.deliver(focus.widget, cancel, engine, app, own));
                     }
-                    rebuild.merge(self.blur(engine, app, own));
+                    if self.current(app, own) {
+                        rebuild.merge(self.blur(engine, app, own));
+                    } else {
+                        self.set_focus(app, own, None);
+                    }
                 }
                 _ => own.hovered = None,
             },
@@ -571,9 +631,14 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
                         } else {
                             rebuild.merge(self.blur(engine, app, own));
                         }
-                        own.pressed = Some(widget);
-                        own.hovered = Some(widget);
-                        rebuild.merge(self.deliver(widget, input, engine, app, own));
+                        if self.current(app, own) {
+                            own.pressed = Some(widget);
+                            own.hovered = Some(widget);
+                            rebuild.merge(self.deliver(widget, input, engine, app, own));
+                        } else {
+                            own.pressed_elsewhere = true;
+                            own.hovered = None;
+                        }
                     }
                     MouseDown(_) => {
                         rebuild.merge(self.blur(engine, app, own));
