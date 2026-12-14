@@ -2755,3 +2755,93 @@ async fn repeated_components_bind_their_own_previous_tables() {
     assert_eq!(names, ["fast.counts", "slow.counts"]);
     chart(sql).await;
 }
+
+#[tokio::test]
+async fn only_requested_host_scales_are_read_without_fitting_or_merging() {
+    use avenger_chart::proto::Channel;
+    let head = "CREATE COMPONENT sample()
+        OPTIONS (inherit_scales = ['color', 'size'])
+        BEGIN
+          FROM UNNEST(['local']) AS k
+          |> AGGREGATE hstack(
+              mark_symbol(color => color(k, scale => scale(range => ['red']), legend => title('Local')), size => size(datum(80)), id => 'dot'),
+              mark_symbol(color => value('green'), id => 'direct')
+          ) AS chart;
+        END;";
+    let call = "sample(id => 'sample')";
+    let standalone = chart(&format!(
+        "{head} FROM one_row |> SELECT {call} AS c |> SELECT vstack(c) AS chart"
+    ))
+    .await;
+    assert!(standalone
+        .resolve()
+        .tree
+        .plots
+        .iter()
+        .all(|p| p.host.is_none()));
+    for channel in ["color", "fill"] {
+        let text = format!("{head} FROM UNNEST(['host']) AS k |> AGGREGATE layer(
+            mark_symbol({channel} => {channel}(k, scale => scale(range => ['blue']), legend => title('Host'))),
+            mark_symbol({channel} => k),
+            controls => [{call}]) AS chart");
+        let built = chart(&text).await;
+        let resolved = built.resolve();
+        let color = resolved
+            .scales
+            .iter()
+            .find(|g| g.channel == Channel::Color)
+            .unwrap();
+        let size = resolved
+            .scales
+            .iter()
+            .find(|g| g.channel == Channel::Size)
+            .unwrap();
+        assert!(size.members[0].fits);
+        assert_eq!(color.members.len(), if channel == "color" { 3 } else { 1 });
+        assert_eq!(color.members.last().unwrap().fits, channel == "fill");
+        assert_eq!(
+            color.legend.as_ref().unwrap().title.as_ref().unwrap().text,
+            if channel == "fill" { "Local" } else { "Host" }
+        );
+    }
+    let text = format!(
+        "{head} FROM UNNEST(['host']) AS k
+        |> AGGREGATE layer(
+            mark_symbol(color => k), mark_symbol(color => k),
+            resolve => resolve(color => 'independent'),
+            controls => [{call}]) AS chart"
+    );
+    let msg = format!("{:?}", pass::run(&text).await.unwrap_err());
+    assert!(
+        msg.contains("multiple independent scales") && msg.contains("sample"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn control_options_reject_invalid_channels_and_bare_stack_calls() {
+    for option in [
+        "['x']",
+        "['text']",
+        "['color','color']",
+        "['unknown']",
+        "'fill'",
+    ] {
+        let sql = format!(
+            "CREATE COMPONENT tags() OPTIONS(inherit_scales = {option})
+            BEGIN FROM one_row |> SELECT text_box('here') AS chart; END;"
+        );
+        assert!(
+            pass::analysis(&sql)
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("inherit_scales")),
+            "{option}"
+        );
+    }
+    let bad = "FROM one_row |> AGGREGATE mark_symbol(x => 1,controls => [hstack(text_box('A'))]) AS chart";
+    assert!(pass::analysis(bad)
+        .diagnostics
+        .iter()
+        .any(|d| d.message.contains("controls")));
+}
