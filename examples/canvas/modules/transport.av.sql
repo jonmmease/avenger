@@ -6,22 +6,27 @@ OPTIONS (focusable = TRUE)
 BEGIN
   SET current_frame = COALESCE((
     FROM avenger.events
-    |> EXTEND
-         MAX(IF(type = 'mouse_down' AND button = 'left' AND inverted.thumb.x IS NOT NULL, seq, NULL))
-           OVER (ORDER BY seq) AS pressed,
-         MAX(IF(type IN ('mouse_up', 'mouse_cancel'), seq, NULL))
-           OVER (ORDER BY seq) AS released
-    |> WHERE (type IN ('mouse_down', 'cursor_moved') AND pressed IS NOT NULL
-                AND (released IS NULL OR pressed > released) AND inverted.thumb.x IS NOT NULL)
+    |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel')
+          OR (type = 'cursor_moved' AND inverted.thumb.x IS NOT NULL)
           OR (type = 'click' AND mark_id = 'reset')
           OR (type = 'key_press' AND key IN ('Home', 'End'))
-    |> ORDER BY seq DESC
-    |> LIMIT 1
-    |> SELECT CASE
+    |> EXTEND CASE
          WHEN type = 'click' OR key = 'Home' THEN 0
          WHEN key = 'End' THEN 100
          ELSE CAST(ROUND(inverted.thumb.x) AS INT64)
-       END
+       END AS next_frame
+    |> MATCH_RECOGNIZE(
+         ORDER BY seq
+         MEASURES MAX(seq) AS latest, LAST(next_frame) AS position
+         PATTERN (press (move | jump)* | jump)
+         DEFINE
+           press AS type = 'mouse_down' AND button = 'left' AND next_frame IS NOT NULL,
+           move AS type = 'cursor_moved',
+           jump AS type IN ('key_press', 'click')
+       )
+    |> ORDER BY latest DESC
+    |> LIMIT 1
+    |> SELECT position
   ), current_frame);
 
   FROM one_row
