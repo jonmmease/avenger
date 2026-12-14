@@ -11,7 +11,6 @@ use avenger_chart::{
     resolve::{PlotRef, Resolved, ScaleGroup, WidgetSite},
     Chart, FitKind,
 };
-use avenger_guides::GuideSide;
 use avenger_style::{Element, NodeId, StyleTree};
 
 use crate::{
@@ -131,6 +130,7 @@ pub(crate) fn build(
         chart_node,
         chart.root(),
         "root",
+        None,
         resolved,
         kinds,
         &mut nodes,
@@ -300,13 +300,11 @@ fn guide_plot_nodes(
     nodes: &mut HashMap<String, NodeNodes>,
 ) {
     let plot_node = tree.add(chart_node, Element::Plot);
-    let side = match crate::layout::guide_side(guide) {
-        GuideSide::Top => "top",
-        GuideSide::Left => "left",
-        GuideSide::Right => "right",
-        GuideSide::Bottom => "bottom",
-    };
-    tree.set_attribute(plot_node, "guide", side);
+    guide_attribute(
+        tree,
+        plot_node,
+        guide.guide.as_ref().expect("guide placement"),
+    );
     plot_attributes(tree, plot_node, guide, path, resolved, kinds);
     nodes.insert(
         path.to_string(),
@@ -353,6 +351,16 @@ fn plot_attributes(
     inline::plot(tree, plot_node, plot);
 }
 
+fn guide_attribute(tree: &mut Styled, plot_node: NodeId, guide: &proto::Guide) {
+    let side = match guide.orient() {
+        proto::Side::Top => "top",
+        proto::Side::Left => "left",
+        proto::Side::Right => "right",
+        _ => "bottom",
+    };
+    tree.set_attribute(plot_node, "guide", side);
+}
+
 /// The nodes of `node` at `path`, whose `chart` is `chart_node`, and of the nodes below it: a
 /// `plot` with the node's type, its title, and the `chart` of each child under the `plot`.
 #[allow(clippy::too_many_arguments)]
@@ -361,6 +369,7 @@ fn composition(
     chart_node: NodeId,
     node: &proto::Node,
     path: &str,
+    placement: Option<&proto::Guide>,
     resolved: &Resolved,
     kinds: &[FitKind],
     nodes: &mut HashMap<String, NodeNodes>,
@@ -400,6 +409,9 @@ fn composition(
         None => (None, None),
     };
     let plot_node = tree.add(chart_node, Element::Plot);
+    if let Some(guide) = placement {
+        guide_attribute(tree, plot_node, guide);
+    }
     let (mut sphere, mut graticule) = (None, None);
     match kind {
         Node::Plot(plot) => {
@@ -510,6 +522,23 @@ fn composition(
     );
     // Each guide of a plot has a `plot` of its own, in a `chart` under the `plot` of its host.
     if let Node::Plot(plot) = kind {
+        for (index, view) in plot.guide_views.iter().enumerate() {
+            let guide_chart = tree.add(plot_node, Element::Chart);
+            composition(
+                tree,
+                guide_chart,
+                view,
+                &format!("{path}.guide_views[{index}]"),
+                view.node
+                    .as_ref()
+                    .and_then(Node::view)
+                    .and_then(|v| v.guide.as_ref()),
+                resolved,
+                kinds,
+                nodes,
+                facets,
+            );
+        }
         for (index, guide) in plot.guides.iter().enumerate() {
             let guide_chart = tree.add(plot_node, Element::Chart);
             guide_plot_nodes(
@@ -533,6 +562,7 @@ fn composition(
             child_chart,
             child,
             &format!("{path}.children[{index}]"),
+            placement,
             resolved,
             kinds,
             nodes,
@@ -627,6 +657,10 @@ fn guide_nodes(
     kind: FitKind,
     null: bool,
 ) -> Option<GuideNodes> {
+    let plot = &resolved.tree.plots[resolved.tree.layers[group.lead().layer].plot];
+    if plot.host.is_some() && group.axis.is_none() && group.legend.is_none() {
+        return None;
+    }
     let attributes = |tree: &mut StyleTree, node: NodeId| {
         tree.set_attribute(node, "channel", group.channel.field_name());
         tree.set_attribute(node, "scale", scale_type(&group.spec));

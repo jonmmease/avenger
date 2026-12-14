@@ -24,6 +24,8 @@
 //! A guide's computed `offset` widens its slab on the side of what is inside it, so the guide
 //! stands that far from it.
 
+mod controls;
+use controls::Control;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
@@ -86,6 +88,8 @@ const FACET_RULE_PARTS: [Part; 2] = [Part::FacetLabels, Part::FacetTitle];
 pub(crate) enum SlabId {
     /// A plot, by its position in `Tree::plots`.
     Plot(usize),
+    /// The outer slot of a component in a host guide area.
+    Control(usize),
     /// A part of an axis: what hosts it, the axis in `Guides::axes`, and the part in
     /// [`AXIS_PARTS`].
     Axis {
@@ -196,23 +200,12 @@ fn plot_align(style: &ComputedStyle) -> Position {
 }
 
 /// The side of the host that the guide `guide` stands on, the bottom when its `orient` is unset.
-pub(crate) fn guide_side(guide: &proto::Plot) -> GuideSide {
-    let side =
-        (guide.guide.as_ref()).and_then(|placement| proto::Side::try_from(placement.orient).ok());
-    match side {
-        Some(proto::Side::Top) => GuideSide::Top,
-        Some(proto::Side::Left) => GuideSide::Left,
-        Some(proto::Side::Right) => GuideSide::Right,
+fn guide_side(guide: &proto::Guide) -> GuideSide {
+    match guide.orient() {
+        proto::Side::Top => GuideSide::Top,
+        proto::Side::Left => GuideSide::Left,
+        proto::Side::Right => GuideSide::Right,
         _ => GuideSide::Bottom,
-    }
-}
-
-/// The size `thickness` across a guide on `side`: a width on the left or the right, and a height
-/// on the top or the bottom.
-fn across(side: GuideSide, thickness: f32) -> Size {
-    match side.is_vertical() {
-        true => Size::new(thickness, 0.0),
-        false => Size::new(0.0, thickness),
     }
 }
 
@@ -273,6 +266,7 @@ pub(crate) struct Lowering<'a> {
     pub(crate) guides: &'a Guides,
     pub(crate) geo_plots: &'a GeoPlots,
     pub(crate) widgets: &'a [PreparedWidget],
+    pub(crate) engine: &'a LabelEngine,
     pub(crate) labels: &'a crate::boxes::Labels,
     pub(crate) nodes: &'a StyleNodes,
     pub(crate) styles: &'a ComputedStyles,
@@ -297,10 +291,7 @@ pub(crate) struct Lowered {
     /// The content key of each strip that has one. The layout asks one answer for the strips of
     /// one key.
     pub(crate) contents: HashMap<SlabId, String>,
-    /// The thickness and the offset of each guide plot that stands in a widget stack, by its plot
-    /// index. Its slab spans its line, and the guide keeps its own thickness at the line's edge
-    /// nearest its host, past its offset.
-    pub(crate) stacked: HashMap<usize, (f32, f32)>,
+    pub(crate) controls: Vec<Control>,
 }
 
 /// The ids that the lowering hands out, with the tracks that take the sizes of their contents.
@@ -317,7 +308,8 @@ struct Ids {
     content: HashSet<(usize, usize, usize)>,
     strips: HashMap<SlabId, StripKey>,
     contents: HashMap<SlabId, String>,
-    stacked: HashMap<usize, (f32, f32)>,
+    controls: Vec<Control>,
+    error: Option<avenger_layout::LayoutError>,
 }
 
 impl Ids {
@@ -350,13 +342,6 @@ impl Ids {
 enum Hosted {
     Slab(Slab<SlabId>),
     Stack(SlabStack<SlabId>),
-}
-
-/// A member of a stack of widgets: a widget by its index, or a guide plot by its index, with the
-/// length that its view sets.
-enum Member {
-    Widget(usize),
-    Guide(usize, f32),
 }
 
 /// A rule that a concat or a wrap declares for a tag.
@@ -433,7 +418,7 @@ enum Root {
 }
 
 /// The layout of a chart.
-pub(crate) fn lower(lowering: &Lowering) -> Lowered {
+pub(crate) fn lower(lowering: &Lowering) -> Result<Lowered, avenger_layout::LayoutError> {
     let mut ids = Ids {
         content: content_tracks(lowering.chart, lowering.resolved),
         ..Ids::default()
@@ -445,7 +430,10 @@ pub(crate) fn lower(lowering: &Lowering) -> Lowered {
         Some(Root::Chart),
         &mut ids,
     );
-    Lowered {
+    if let Some(error) = ids.error {
+        return Err(error);
+    }
+    Ok(Lowered {
         layout,
         overlays: ids.overlays,
         order: ids.order,
@@ -453,8 +441,8 @@ pub(crate) fn lower(lowering: &Lowering) -> Lowered {
         nodes: ids.nodes,
         strips: ids.strips,
         contents: ids.contents,
-        stacked: ids.stacked,
-    }
+        controls: ids.controls,
+    })
 }
 
 /// The node at the path `path` of a plot, a concat, a wrap, or an empty cell, such as
@@ -490,6 +478,18 @@ fn node_rules<'a>(chart: &'a Chart, path: &str) -> Option<(Option<&'a proto::Par
         Some(Node::Concat(concat)) => Some((concat.parts.as_ref(), false)),
         Some(Node::Wrap(wrap)) => Some((wrap.parts.as_ref(), true)),
         _ => None,
+    }
+}
+
+/// A stack accepts surplus space on a shared track, or across stretched children.
+fn grows(panel: &proto::Panel, style: &ComputedStyle, vertical: bool) -> bool {
+    if vertical == (panel.direction == proto::Direction::Column as i32) {
+        panel
+            .tracks
+            .iter()
+            .any(|t| matches!(t.size, Some(track::Size::Share(_))))
+    } else {
+        style.keyword(Property::AlignItems) == Some("stretch")
     }
 }
 
@@ -558,124 +558,6 @@ impl Lowering<'_> {
         let key = StripKey::Widget(self.widgets[widget].evaluated.id.clone());
         ids.strip(id, Some(key), Some(&content));
         content
-    }
-
-    /// The widgets `members` and the guide plots `guides` with their lengths, by their sides, in a
-    /// stack on each side that wraps: the widgets first, then the guides, each at its length, apart
-    /// by the largest offset among the widgets and the guides of the side along a line, and each
-    /// line past the offset that its members' thickness holds, with the id of each widget from
-    /// `id`. A guide takes its own thickness and stands at most at the length that its view sets.
-    fn widget_stacks(
-        &self,
-        members: impl Iterator<Item = usize>,
-        guides: impl Iterator<Item = (usize, f32)>,
-        id: impl Fn(usize) -> SlabId,
-        ids: &mut Ids,
-    ) -> Vec<(Side, SlabStack<SlabId>)> {
-        let members = (members.map(|widget| (self.widgets[widget].side, Member::Widget(widget))))
-            .chain(guides.map(|(guide, length)| {
-                let side = guide_side(self.resolved.tree.plots[guide].plot);
-                (side, Member::Guide(guide, length))
-            }));
-        let mut sides: Vec<(GuideSide, Vec<Member>)> = Vec::new();
-        for (side, member) in members {
-            match sides.iter_mut().find(|(known, _)| *known == side) {
-                Some((_, members)) => members.push(member),
-                None => sides.push((side, vec![member])),
-            }
-        }
-        sides
-            .into_iter()
-            .map(|(side, members)| {
-                let gap = (members.iter())
-                    .map(|member| match *member {
-                        Member::Widget(widget) => self.widgets[widget].offset,
-                        Member::Guide(guide, _) => self.guide_offset(guide),
-                    })
-                    .fold(0.0f32, f32::max);
-                let slabs = members.iter().map(|member| match *member {
-                    Member::Widget(widget) => {
-                        let id = ids.slab(id(widget));
-                        Slab::new()
-                            .id(id)
-                            .content_key(self.widget_strip(widget, id, ids))
-                    }
-                    Member::Guide(guide, length) => {
-                        let thickness = self.guide_thickness(guide);
-                        let offset = self.guide_offset(guide);
-                        let id = ids.slab(SlabId::Plot(guide));
-                        let path = &self.resolved.tree.plots[guide].path;
-                        ids.nodes.insert(path.clone(), id);
-                        ids.stacked.insert(guide, (thickness, offset));
-                        Slab::new()
-                            .id(id)
-                            .min_size(across(side, thickness + offset))
-                            .max_content(length)
-                            .max_length(length)
-                    }
-                });
-                let stack = SlabStack::new(slabs.collect::<Vec<_>>())
-                    .tracks(Track::auto())
-                    .gap(Gap::new(gap))
-                    .wrap(Gap::new(0.0));
-                (layout_side(side), stack)
-            })
-            .collect()
-    }
-
-    /// The thickness of the guide plot `guide` across its side: its height on the top or the
-    /// bottom, and its width on the left or the right.
-    fn guide_thickness(&self, guide: usize) -> f32 {
-        self.guide_extent(guide, true).unwrap_or(GUIDE_THICKNESS)
-    }
-
-    /// The offset of the guide plot `guide` from what stands inside it and from its neighbors in
-    /// its stack: the computed `offset` of the instance whose view it draws.
-    fn guide_offset(&self, guide: usize) -> f32 {
-        let layers = self.resolved.tree.layers.iter().enumerate();
-        (layers.filter(|(_, layer)| layer.plot == guide))
-            .find_map(|(index, _)| self.nodes.components[index])
-            .and_then(|node| self.styles[node].number(Property::Offset))
-            .unwrap_or(0.0)
-            .max(0.0)
-    }
-
-    /// The length that the view of the guide plot `guide` sets along its side, its width on the
-    /// top or the bottom and its height on the left or the right, or `None` for a guide that
-    /// spans its plot's length.
-    fn guide_length(&self, guide: usize) -> Option<f32> {
-        self.guide_extent(guide, false)
-    }
-
-    /// The largest length that the view of the guide plot `guide` sets along its side, its
-    /// `max-width` on the top or the bottom and its `max-height` on the left or the right, or
-    /// `None` when unset (`none`).
-    fn guide_max_length(&self, guide: usize) -> Option<f32> {
-        let guide_ref = &self.resolved.tree.plots[guide];
-        let property = match guide_side(guide_ref.plot).is_vertical() {
-            true => Property::MaxHeight,
-            false => Property::MaxWidth,
-        };
-        self.plot_style(&guide_ref.path).number(property)
-    }
-
-    /// Where a guide plot capped by `max-width` or `max-height` stands along its side: centered by
-    /// default (`auto` or `center`), or at the start (`left`) or end (`right`).
-    fn guide_align(&self, guide: usize) -> Position {
-        let guide_ref = &self.resolved.tree.plots[guide];
-        plot_align(self.plot_style(&guide_ref.path))
-    }
-
-    /// The size that the view of the guide plot `guide` sets across its side when `across`
-    /// holds, and along its side otherwise: its width when the two agree on the left or the
-    /// right, and its height otherwise.
-    fn guide_extent(&self, guide: usize, across: bool) -> Option<f32> {
-        let guide_ref = &self.resolved.tree.plots[guide];
-        let property = match guide_side(guide_ref.plot).is_vertical() == across {
-            true => Property::Width,
-            false => Property::Height,
-        };
-        self.plot_style(&guide_ref.path).number(property)
     }
 
     /// The computed style of the `plot` of the node at `path`.
@@ -800,11 +682,8 @@ impl Lowering<'_> {
                     };
                     grid = grid.child(cell, self.stack_child(child, &path, i, cross, ids));
                 }
-                let fit_main = !p
-                    .tracks
-                    .iter()
-                    .any(|t| matches!(t.size, Some(track::Size::Share(_))));
-                let fit_cross = style.keyword(Property::AlignItems) != Some("stretch");
+                let fit_main = !grows(p, style, !row);
+                let fit_cross = !grows(p, style, row);
                 boxed!(
                     grid,
                     fit_main
@@ -939,15 +818,7 @@ impl Lowering<'_> {
             let stack = self.legend_stack(&members, SlabId::HeldLegend, path, ids);
             slabs.push((layout_side(side), Hosted::Stack(stack)));
         }
-        let held =
-            (0..self.widgets.len()).filter(|&widget| self.widget_owner(widget) == Some(path));
-        let plots = &self.resolved.tree.plots;
-        let guides = (0..plots.len())
-            .filter(|&guide| (plots[guide].host).is_some_and(|host| plots[host].path == path))
-            .filter_map(|guide| Some((guide, self.guide_length(guide)?)));
-        for (side, stack) in self.widget_stacks(held, guides, SlabId::Widget, ids) {
-            slabs.push((side, Hosted::Stack(stack)));
-        }
+        slabs.extend(self.control_slabs(path, ids));
         if let Some(index) = self.guides.title_of.get(path) {
             let id = ids.slab(SlabId::Title(*index));
             ids.strip(id, Some(StripKey::Title(path.to_string())), None);
@@ -1461,10 +1332,9 @@ impl Lowering<'_> {
         })
     }
 
-    /// The leaf of a plot with its guides: the slabs of its axes nearest the plot, then the guide
-    /// plots without a length, then a stack of the legends and colorbars of each owner and part
-    /// on each side that has some, then its attribution, and the facets, the stacks of widgets
-    /// and guide plots with a length, and the title that it holds, outermost.
+    /// The plot holds its axes nearest the marks, followed by its legend stacks
+    /// and attribution. The outer slabs hold facets, shared legends, controls
+    /// in declaration order and the title.
     fn plot(&self, plot: usize, ids: &mut Ids) -> Layout<SlabId> {
         let guides = self.guides;
         let plot_guides = &guides.plots[plot];
@@ -1570,36 +1440,24 @@ impl Lowering<'_> {
                 Property::ContainIntrinsicHeight,
             ),
         ];
+        let mut intrinsic = intrinsic;
+        if let (Some(_), Some(guide)) = (plot_ref.host, &plot_ref.plot.guide) {
+            let across = usize::from(!guide_side(guide).is_vertical());
+            let hint = if across == 0 {
+                plot_ref.plot.preferred_width
+            } else {
+                plot_ref.plot.preferred_height
+            };
+            if hint.is_none() {
+                intrinsic[across] = Some(GUIDE_THICKNESS);
+            }
+        }
         if intrinsic.iter().any(Option::is_some) {
             let [width, height] = intrinsic.map(|size| size.unwrap_or(0.0));
             leaf = leaf.max_content(Size::new(width, height));
         }
         for (side, slab) in self.axis_slabs(AxisHost::Plot(plot), &plot_guides.axes, ids) {
             leaf = leaf.slab(side, slab);
-        }
-        // Each guide of the plot whose view sets no length along its side stands past its axes on
-        // its side, along the plot's length, at its own thickness. A guide with a length stands
-        // in the stack of the plot's widgets on its side, which `host_slabs` adds.
-        for (guide, guide_ref) in self.resolved.tree.plots.iter().enumerate() {
-            if guide_ref.host != Some(plot) || self.guide_length(guide).is_some() {
-                continue;
-            }
-            let side = guide_side(guide_ref.plot);
-            let thickness = self.guide_thickness(guide);
-            let offset = self.guide_offset(guide);
-            let id = ids.slab(SlabId::Plot(guide));
-            ids.nodes.insert(guide_ref.path.clone(), id);
-            ids.stacked.insert(guide, (thickness, offset));
-            let mut slab = Slab::new()
-                .id(id)
-                .min_size(across(side, thickness + offset))
-                .space();
-            if let Some(max_length) = self.guide_max_length(guide) {
-                slab = slab
-                    .max_length(max_length)
-                    .place(Placement::stretch(self.guide_align(guide)));
-            }
-            leaf = leaf.slab(layout_side(side), slab);
         }
         // The legends of the scales that the plot owns stand in one stack on each side, and those
         // of each node that owns a scale of the plot and keeps or collapses its legends stand in a
@@ -1702,6 +1560,7 @@ fn placement(guides: &Guides, id: &SlabId) -> Option<(GuideSide, f32)> {
         }
         SlabId::Facet { facet, .. } => (guides.facets[*facet].side, 0.0),
         SlabId::Plot(_)
+        | SlabId::Control(_)
         | SlabId::Node(_)
         | SlabId::Graticule { .. }
         | SlabId::Widget(_)
@@ -1711,6 +1570,9 @@ fn placement(guides: &Guides, id: &SlabId) -> Option<(GuideSide, f32)> {
 
 /// The answers of a chart's guides to the layout.
 pub(crate) struct Measurer<'a> {
+    pub(crate) controls: &'a [Control],
+    pub(crate) solutions: HashMap<usize, (f32, avenger_layout::Solution<SlabId>)>,
+    pub(crate) error: Option<avenger_layout::LayoutError>,
     pub(crate) guides: &'a Guides,
     pub(crate) geo_plots: &'a GeoPlots,
     pub(crate) widgets: &'a [PreparedWidget],
@@ -1827,6 +1689,7 @@ impl Measurer<'_> {
                 .guide
                 .extent(FACET_PARTS[*part], length),
             SlabId::Plot(_)
+            | SlabId::Control(_)
             | SlabId::Node(_)
             | SlabId::Graticule { .. }
             | SlabId::Widget(_)
@@ -1870,6 +1733,7 @@ impl Measure<SlabId> for Measurer<'_> {
     /// a slab at its length.
     fn height(&mut self, id: &SlabId, width: f32) -> Option<Measurement> {
         let measured = match id {
+            SlabId::Control(index) => self.control_measure(*index, width),
             SlabId::Leaf(widget) => Some(self.widgets[*widget].height(self.engine, width)),
             _ => self.extent(id, width).map(answer),
         };
@@ -1880,6 +1744,7 @@ impl Measure<SlabId> for Measurer<'_> {
     /// its length.
     fn width(&mut self, id: &SlabId, height: f32) -> Option<Measurement> {
         let measured = match id {
+            SlabId::Control(index) => self.control_measure(*index, height),
             SlabId::Leaf(widget) => {
                 let widget = &self.widgets[*widget];
                 match widget.width {
@@ -2041,6 +1906,7 @@ pub(crate) fn draw(
                 })
             }
             SlabId::Plot(_)
+            | SlabId::Control(_)
             | SlabId::Node(_)
             | SlabId::Graticule { .. }
             | SlabId::Widget(_)

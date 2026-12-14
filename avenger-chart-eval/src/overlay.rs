@@ -80,6 +80,7 @@ struct Plane {
     solution: Solution<SlabId>,
     origin: [f32; 2],
     clip: Option<Rect>,
+    foreground: bool,
 }
 impl Plane {
     fn translate(&self, mut r: Rect) -> Rect {
@@ -112,6 +113,7 @@ impl Placed {
                 solution: base,
                 origin: [0., 0.],
                 clip: None,
+                foreground: false,
             }],
             owners: HashMap::new(),
         };
@@ -154,8 +156,31 @@ impl Placed {
                     .filter_map(|r| r.id.map(|id| (id, index))),
             );
             placed.planes.push(Plane {
+                foreground: true,
                 solution: solution.clone(),
                 origin,
+                clip,
+            });
+        }
+        if let Some(error) = measurer.error.take() {
+            return Err(error.into());
+        }
+        for (index, control) in lowered.controls.iter().enumerate() {
+            let id = SlabId::Control(index);
+            let slot = placed.region(&id).expect("hosted control slot").content;
+            let (solution, frame) = control.place(index, slot, measurer)?;
+            // The control owns its margins and focus outline. Only an enclosing overlay clips it.
+            let clip = placed.clip(&id);
+            let owner = placed.planes.len();
+            placed.owners.extend(
+                solution
+                    .regions()
+                    .filter_map(|r| r.id.map(|id| (id, owner))),
+            );
+            placed.planes.push(Plane {
+                solution,
+                origin: [frame.x, frame.y],
+                foreground: placed.foreground(&id),
                 clip,
             });
         }
@@ -165,7 +190,7 @@ impl Placed {
         self.owners.get(id).copied().unwrap_or(0)
     }
     pub fn foreground(&self, id: &SlabId) -> bool {
-        self.owners.contains_key(id)
+        self.planes[self.owner(id)].foreground
     }
     pub fn clip(&self, id: &SlabId) -> Option<Rect> {
         self.planes[self.owner(id)].clip
@@ -202,7 +227,7 @@ impl Placed {
         parts: Vec<(SlabId, SceneMark)>,
         marks: &mut Vec<SceneMark>,
     ) {
-        if lowered.overlays.is_empty() {
+        if lowered.overlays.is_empty() && lowered.controls.is_empty() {
             marks.extend(parts.into_iter().map(|(_, m)| m));
             return;
         }

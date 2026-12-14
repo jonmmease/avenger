@@ -577,6 +577,7 @@ impl ChartEvaluator {
         if changed {
             prepared.lowered = layout::lower(&Lowering {
                 labels: &prepared.labels,
+                engine: &self.engine,
                 chart,
                 resolved: &resolved,
                 guides: &prepared.guides,
@@ -586,7 +587,7 @@ impl ChartEvaluator {
                 styles,
                 natural: &prepared.natural,
                 identities: &self.identities,
-            });
+            })?;
         }
         let prepared = self.prepared.as_ref().expect("the chart is prepared");
 
@@ -596,6 +597,9 @@ impl ChartEvaluator {
         // The floors hold during the solve, and grow to its answers after it.
         let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
         let mut measurer = Measurer {
+            controls: &prepared.lowered.controls,
+            solutions: Default::default(),
+            error: None,
             guides: &prepared.guides,
             geo_plots: &prepared.geo_plots,
             widgets: &prepared.widgets,
@@ -652,21 +656,12 @@ impl ChartEvaluator {
             });
         }
 
-        // A guide plot in a stack of widgets keeps its own thickness at the edge of its line
-        // nearest its host, past its offset.
-        let rects: Vec<avenger_layout::Rect> = (0..resolved.tree.plots.len())
+        let rects: Vec<_> = (0..resolved.tree.plots.len())
             .map(|plot| {
-                let rect = solution
+                solution
                     .region(&SlabId::Plot(plot))
                     .expect("the layout has every plot")
-                    .content;
-                match prepared.lowered.stacked.get(&plot) {
-                    Some(&(thickness, offset)) => {
-                        let side = layout::guide_side(resolved.tree.plots[plot].plot);
-                        layout::nearest_edge(rect, side, thickness, offset)
-                    }
-                    None => rect,
-                }
+                    .content
             })
             .collect();
 
@@ -1297,6 +1292,9 @@ impl ChartEvaluator {
         let options = layout::solve_options([width, None], &styles[self.nodes.chart]);
         let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
         let mut measurer = Measurer {
+            controls: &prepared.lowered.controls,
+            solutions: Default::default(),
+            error: None,
             guides: &prepared.guides,
             geo_plots: &prepared.geo_plots,
             widgets: &prepared.widgets,
@@ -1305,6 +1303,9 @@ impl ChartEvaluator {
             raised: false,
         };
         let measured = prepared.lowered.layout.measure(&options, &mut measurer)?;
+        if let Some(error) = measurer.error {
+            return Err(error.into());
+        }
         let size = measured.solution().size();
         Ok(Some([size.width, size.height]))
     }
@@ -2314,6 +2315,7 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
     let labels = crate::boxes::labels(resolved, chart, nodes, styles, engine)?;
     let lowered = layout::lower(&Lowering {
         labels: &labels,
+        engine,
         chart,
         resolved,
         guides: &guides,
@@ -2323,7 +2325,7 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
         styles,
         natural: &natural,
         identities,
-    });
+    })?;
     Ok(Prepared {
         positions,
         scales,
