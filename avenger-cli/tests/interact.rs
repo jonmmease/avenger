@@ -1615,7 +1615,7 @@ fn todo(script: &str) -> Vec<Value> {
     .unwrap();
     fs::write(
         dir.path().join("todo.css"),
-        include_str!("../../examples/todo/todo.css"),
+        include_str!("../../examples/todo/styles/main.css"),
     )
     .unwrap();
     fs::write(dir.path().join("keys.txt"), script).unwrap();
@@ -1651,8 +1651,6 @@ fn todo_submit_count_survives_remount_and_identical_text() {
 show variable submissions
 dblclick 68 50
 wait 3f
-key Tab
-key Tab
 type "Buy eggs"
 key Enter
 wait 3f
@@ -1660,8 +1658,6 @@ show query FROM tasks |> ORDER BY task_id |> SELECT description
 show variable submissions
 dblclick 68 82
 wait 3f
-key Tab
-key Tab
 type "Buy eggs"
 key Enter
 wait 3f
@@ -1677,6 +1673,85 @@ show variable editing"#,
             {"submissions":1},
             [{"description":"Buy eggs"},{"description":"Buy eggs"}],
             {"submissions":2}, {"editing":null}
+        ])
+        .as_array()
+        .unwrap()
+    );
+}
+
+#[test]
+fn todo_replay_saves_one_title_cancels_the_other_and_keeps_both_ids() {
+    let replies = todo(include_str!("../../examples/todo/edit.txt"));
+    assert_eq!(
+        replies,
+        vec![serde_json::json!([
+            {"task_id":1,"description":"Buy eggs","done":true,"pos":1},
+            {"task_id":2,"description":"Buy milk","done":false,"pos":2}
+        ])]
+    );
+}
+
+#[test]
+fn todo_side_actions_survive_a_draft_and_an_empty_list_can_grow_again() {
+    let replies = todo(
+        r#"dblclick 68 82
+type "Private"
+click 10 72
+wait 2f
+click 295 50
+wait 2f
+show variable editing
+show query FROM tasks
+click 295 50
+wait 4f
+show variable editing
+show variable submissions
+show query FROM tasks
+click 48 18
+type "   "
+key Enter
+wait 2f
+type "Pears"
+key Enter
+wait 2f
+type "Pears"
+key Enter
+wait 2f
+show query FROM tasks |> ORDER BY task_id |> SELECT task_id, description"#,
+    );
+    assert_eq!(
+        replies,
+        *serde_json::json!([
+            {"editing":2}, [{"task_id":2,"description":"Buy milk","done":true,"pos":2}],
+            {"editing":null},{"submissions":0},[],
+            [{"task_id":4,"description":"Pears"},{"task_id":5,"description":"Pears"}]
+        ])
+        .as_array()
+        .unwrap()
+    );
+}
+
+#[test]
+fn todo_unchanged_and_blank_renames_close_and_keep_the_original() {
+    let replies = todo(
+        r#"dblclick 68 50
+key Enter
+wait 3f
+show variable submitted_text
+show variable editing
+dblclick 68 82
+type "   "
+key Enter
+wait 5f
+show variable submissions
+show variable editing
+show query FROM tasks |> SELECT description"#,
+    );
+    assert_eq!(
+        replies,
+        *serde_json::json!([
+            {"submitted_text":"Buy milk"},{"editing":null},{"submissions":2},{"editing":null},
+            [{"description":"Buy milk"},{"description":"Buy milk"}]
         ])
         .as_array()
         .unwrap()

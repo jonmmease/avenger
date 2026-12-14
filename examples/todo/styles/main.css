@@ -1,4 +1,3 @@
 facet { display: none; }
 plot { border-color: transparent; }
 mark, widget { font-size: 14px; }
-mark#toggle, mark#remove { font-size: 22px; }
