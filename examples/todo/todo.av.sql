@@ -11,8 +11,7 @@ DECLARE started BOOL DEFAULT FALSE;
 
 -- A submission is a snapshot. Consume the latest text once even if several
 -- Enter presses arrived together. Only the previous editor owns that text.
-CREATE TABLE tasks (task_id INT64, description STRING, done BOOL, pos INT64)
-OPTIONS (every = 'frame') AS (
+CREATE TABLE tasks (task_id INT64, description STRING, done BOOL, pos INT64) AS (
     FROM avenger.previous.tasks AS tasks
     |> LEFT JOIN (
         FROM avenger.new_events
@@ -77,10 +76,10 @@ SET editing = CASE
         |> LIMIT 1
         |> SELECT keys.description.task_id
     )
-END OPTIONS (every = 'frame');
-SET seen = submissions OPTIONS (every = 'frame');
-SET seen_adds = adds OPTIONS (every = 'frame');
-SET started = TRUE OPTIONS (every = 'frame');
+END;
+SET seen = submissions;
+SET seen_adds = adds;
+SET started = TRUE;
 
 SET seed = ifnull(
     (

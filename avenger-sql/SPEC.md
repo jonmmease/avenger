@@ -946,6 +946,31 @@ FROM avenger.events
 - The variable has a number, a string, a boolean, a date, or a timestamp. A run that leaves the value as it is adds no row, and a variable without `events = TRUE` makes none, so a path in `value` that names it is an error.
 - The rows of a tick are one frame of events after its statements. A `SET` with `events = TRUE` that reads the events, its own rows among them, runs at its periods only. So a `SET` of each frame keeps a condition among the events: the frame in which it comes true writes one row, which a pattern reads between the clicks.
 
+## State that changes on input
+
+A variable `SET` or a typed temporary `CREATE TABLE` can remember a value or rows between interactions. Omit `every` to run it once when the script opens, then only when a current input changes. Use `avenger.previous.name` for the value or rows at the start of the update. Use `avenger.new_events` for the events this statement has yet to consume.
+
+```sql
+DECLARE clicks INT64 DEFAULT 0;
+DECLARE delta INT64 DEFAULT 0;
+SET clicks = avenger.previous.clicks + (
+    FROM avenger.new_events
+    |> WHERE type = 'click'
+    |> AGGREGATE COUNT(*)
+);
+SET delta = clicks - avenger.previous.clicks;
+FROM one_row |> SELECT clicks, delta
+```
+
+Two clicks in one batch increase `clicks` by two. The current value of `clicks` changes, so `delta` becomes two. A pointer move gives the counter another event. Its value stays the same, so `delta` stays two. An idle chart needs no timer.
+
+- A previous read supplies state to a statement that is already running. It never requests an update. `SET old = avenger.previous.clicks` alone samples once when the script opens. To sample on changes to `clicks`, assign `SET (now_count, old_count) = (clicks, avenger.previous.clicks)` to two declared variables.
+- Statements run in script order. Current names give the results of earlier statements in the batch. Previous values start at the declared defaults or typed nulls. Previous tables start empty. Give the table a column list and give a variable one `SET`. A previous read can refer to a later writer.
+- A statement that supplies previous state, reads previous input state or consumes `avenger.new_events` keeps its result. Its current inputs include variables, tables and the selection clauses it reads. A change to any member's inputs runs an entire tuple assignment once. A constant such as `SET started = TRUE` can provide a previous value for a one-time initialization guard.
+- Each reader of `avenger.new_events` keeps its own place in the log. All new rows wake that reader, even when a filter discards them. A change to a different input can give it an empty delta. A successful statement consumes its rows once. A failed statement leaves its position unchanged and stops the batch. Earlier statements keep their results.
+- A host can deliver several reports and event frames together. Event rows retain their order. A variable reader sees the final value. For repeated submissions of the same text, read the submission count too. See the [todo example](../examples/todo/README.md).
+- Use `OPTIONS (every = 'frame')` for animation and `OPTIONS (every = 100)` to run every 100 milliseconds. Input alone does not tick these clocks. An ordinary query of a timer's previous value still follows its ticks. Use `avenger check --events` to see which statements run on input and which only initialize.
+
 ## Statements on a schedule
 
 A `SET` and a `CREATE TABLE` with `OPTIONS (every = ...)` run on a schedule. The options `every`, `enabled`, and `immediate` make the schedule a timer: one that repeats while a condition holds, starts again when the condition turns true, and takes a new period at each run.
@@ -997,7 +1022,7 @@ FROM balls
 - The statement takes the list of the table's columns, `AS`, and a query, and no `OR REPLACE` or `IF NOT EXISTS`. `every`, `enabled`, and `immediate` are those of a `SET`, and the table is the one table of its name. The table has no row before its first run, which comes when its first period ends without `immediate`, and `avenger.previous.balls` has none during it. In an option of the statement, the plain name of the table is the rows that the table holds. A branch of the query gives the first rows, beside the step: one that an event guards, as the clicks above, or one that a variable guards, as `FROM one_row |> WHERE NOT avenger.previous.started |> SELECT ...` with `SET started = TRUE OPTIONS (every = 'frame')`.
 - The plain name of the table is its rows of now, in the statements below the table. `avenger.previous.name` in a `FROM` is the rows that the table `name` held when the latest tick began, in any statement, its own among them. In an expression, `avenger.previous.name` is the value that the variable `name` of a `SET` on a schedule had then, which is its `DEFAULT` before the first tick.
 - A tick runs the statements on a schedule that are due, tables and `SET`s, in the order of the script. A statement reads the new rows and the new values of the statements above it by their plain names, and the rows and the values of before the tick through `avenger.previous`. So two tables that each read the other through `avenger.previous` step together.
-- `avenger.new_events` has the columns of `avenger.events`, and holds the events since the latest run of the statement that reads it, so each event reaches the statement once. A statement gets no event that arrived while it was not enabled: in the tick that enables it, it reads the events of that tick. Only the query of a table or of a `SET` on a schedule reads it.
+- `avenger.new_events` has the columns of `avenger.events`, and holds the events since the latest run of the statement that reads it, so each event reaches the statement once. A statement gets no event that arrived while it was not enabled: in the tick that enables it, it reads the events of that tick. A variable `SET` or a typed temporary table can also consume it on input changes.
 - What reads the table is computed again when a run changed its rows, and a run that gives the same rows runs nothing. A run that fails ends its tick: its table keeps its rows, the statements below it wait for the next tick, and the statements above it keep their new rows and values.
 - A run that happens once, as `avenger render` does, runs each statement once, in the order of the script, from no row and no event. A window of `avenger view` keeps the rows of a table through an edit of its script while the columns stay the same.
 
