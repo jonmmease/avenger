@@ -758,6 +758,44 @@ FROM one_row
 - `&` says that the call writes the target, and nothing of whether it reads it: `OUT` and `INOUT` targets both take it.
 - A selection that a body passes on to a tool or a widget takes `&` again, as `select(&sel, ...)` in the body of `brush_histogram(&picked, ...)`.
 
+## Cartesian insets and flexible plot sizes
+
+Use `coord => cartesian(inset_x => 7)` on a mark to reserve 7 CSS pixels at
+each end of its horizontal scale. A 14 px thumb can reach both ends of a
+100 px plot with its center at 7 or 93. A resize to 300 px moves the right
+endpoint to 293. The plot still accepts input over its entire width.
+
+```sql
+FROM one_row
+|> EXTEND 50 AS position_x
+|> AGGREGATE mark_symbol(
+     x => x(position_x, scale => scale(domain => [0, 100]), axis => FALSE),
+     size => 196, stroke_width => 0,
+     coord => cartesian(inset_x => 7),
+     min_width => 60, preferred_width => 160, max_width => 320, height => 20
+   ) AS chart
+```
+
+- `inset_x` and `inset_y` are finite, nonnegative distances. Both default to
+  zero. Reversing a scale also reverses its inset endpoints. The axes and
+  grids use the same positions as the marks. Grid lines and marks that span
+  an unspecified dimension still cross the whole plot. Band and point padding
+  apply inside the inset interval. Set `coord` on a mark in a layer. Plots sharing
+  a position scale must agree on its inset.
+- In an inset margin, pointer inversion uses the nearest endpoint. The event's
+  raw `px` and `py` stay unchanged. If the two margins meet or overlap, the
+  chart warns and suspends drawing marks and pointer input there until the
+  scale has room again. A zoomed domain survives the resize.
+- `min_width`, `preferred_width` and `max_width` size the drawing area. Axes,
+  legends and titles need extra room. Use the corresponding `_height` options
+  vertically. A minimum can be zero. A preference must be positive and lie
+  within the bounds. It takes priority over a discrete scale's step size or
+  a canvas's natural size. Without a preference, those sizes still take
+  priority over the stylesheet's intrinsic size. Use a fixed `width` or
+  `height` without a minimum or preference on that axis.
+- On a stack, a `track` sizes the entire child including its guides. Use
+  `track(child, share => 1)` to let a child grow past its preferred size.
+
 ## Drawing in canvas coordinates
 
 Use `mark_canvas_rect`, `mark_canvas_rule`, `mark_canvas_symbol`, `mark_canvas_line`,

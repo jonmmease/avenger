@@ -596,7 +596,7 @@ fn row(
     // among the marks of the plot tells the place of its texts.
     event.inverted_texts = (plot.layers.iter())
         .flat_map(|layer| {
-            let position = layer.coords.projection().position(local);
+            let position = layer.coords.projection().pointer_position(local);
             [0, 1].map(|dimension| {
                 let datum = layer.coords.datum(dimension, position?[dimension])?;
                 text(&datum, 0)

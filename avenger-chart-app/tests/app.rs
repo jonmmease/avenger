@@ -2081,3 +2081,67 @@ async fn a_gutter_click_leaves_the_canvas_selection_alone() {
     click_at(&mut app, [x + 200., y + 150.]).await;
     assert!(brush(&app).is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_brush_in_the_margin_starts_at_the_inset_grid_origin() {
+    let layer = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
+    let plot = Plot::cartesian(
+        CartesianPlot::new([layer]).options(Cartesian::builder().inset_x(7.).inset_y(4.)),
+    )
+    .id("plot")
+    .tools([Select::interval(
+        "brush",
+        IntervalSelect::builder().cell(10.),
+    )]);
+    let chart = Chart::builder(plot)
+        .selections([Selection::new("brush", SelectionResolution::Union)])
+        .build()
+        .unwrap();
+    let (mut app, _, _) = app(chart).await;
+    let [x, y, _, _] = app.state().plots()[0].rect;
+    send(&mut app, drag([x + 1., y + 2.], [x + 60., y + 51.])).await;
+    let clauses = brush(&app);
+    assert_eq!(clauses.len(), 1);
+    assert_eq!(clauses[0].conditions.len(), 2);
+    for condition in &clauses[0].conditions {
+        let avenger_selection::Condition::Range {
+            column,
+            cells: Some(cells),
+            ..
+        } = condition
+        else {
+            panic!()
+        };
+        assert_eq!(cells.grid.origin, if column == "weight" { 7. } else { 4. });
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pan_tracks_the_full_drag_past_an_inset_margin() {
+    let layer = CartesianLayer::symbol(
+        cars(),
+        SymbolMark::builder()
+            .x(Encoding::scaled_field("weight").scale(Scale::explicit([1800., 4800.])))
+            .y("mpg"),
+    );
+    let plot = Plot::cartesian(
+        CartesianPlot::new([layer])
+            .options(Cartesian::builder().inset_x(7.))
+            .no_guides(),
+    )
+    .id("rail")
+    .tools(navigate_x())
+    .width(100.);
+    let (mut app, _, _) = app(Chart::builder(plot).build().unwrap()).await;
+    let [x, y, _, h] = app.state().plots()[0].rect;
+    send(
+        &mut app,
+        drag([x + 50., y + h / 2.], [x + 136., y + h / 2.]),
+    )
+    .await;
+    let [(low, high), _] = domains(&app, 0);
+    assert!(
+        (low + 1200.).abs() < 1e-5 && (high - 1800.).abs() < 1e-5,
+        "{low}..{high}"
+    );
+}
