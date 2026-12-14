@@ -247,7 +247,7 @@ pub(crate) fn validate<Id: Eq + Hash>(
             });
         }
         match &node.kind {
-            NodeKind::Leaf { aspect } => {
+            NodeKind::Leaf { aspect, .. } => {
                 check_size(path, node.min, node.max)?;
                 check_max_content(path, node.max_content)?;
                 if let Some(ratio) = aspect {

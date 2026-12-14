@@ -707,11 +707,32 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 solves -= 1;
                 break;
             }
+            // Width normally comes first. With only a height, use the allocated
+            // heights to set preferred widths. Wrapped titles can change them again.
+            let mut resized = false;
+            if available[0].is_none() && available[1].is_some() {
+                for node in self.tree.members(root) {
+                    if let NodeKind::Leaf {
+                        aspect: Some(ratio),
+                        natural_aspect: true,
+                    } = self.tree.nodes[node].kind
+                    {
+                        let width = length(self.states[1].content[node]) * f64::from(ratio);
+                        if self
+                            .max_content_of(node, H)
+                            .is_none_or(|old| (old - width).abs() > GROWTH)
+                        {
+                            self.measurements.max_content[node][0] = Some(width);
+                            resized = true;
+                        }
+                    }
+                }
+            }
             self.contain_fit(root);
             let fitted = self.measure_fitted_heights(root)?;
             let widths = self.measure_widths(root)?;
             let lines = self.measure_stack_lines(root);
-            let grew = widths || lines || fitted || self.overhang_grew;
+            let grew = resized || widths || lines || fitted || self.overhang_grew;
             if !grew {
                 break;
             }
@@ -853,6 +874,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
     fn height_of_width(&self, node: usize, direction: Direction) -> Option<f64> {
         let NodeKind::Leaf {
             aspect: Some(ratio),
+            ..
         } = self.tree.nodes[node].kind
         else {
             return None;
@@ -2425,6 +2447,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         for node in tree.members(root) {
             let NodeKind::Leaf {
                 aspect: Some(ratio),
+                natural_aspect: false,
             } = tree.nodes[node].kind
             else {
                 continue;

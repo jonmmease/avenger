@@ -81,6 +81,7 @@ impl<Id> Default for Extras<Id> {
 pub(crate) enum NodeKind {
     Leaf {
         aspect: Option<f32>,
+        natural_aspect: bool,
     },
     Grid(Box<GridNode>),
     /// A slab, or a member of the stack `stack`. A member's `extent` is what it declares, which
@@ -299,6 +300,7 @@ impl<Id: Clone> Tree<Id> {
         let kind = match layout {
             Layout::Leaf(leaf) => NodeKind::Leaf {
                 aspect: leaf.aspect,
+                natural_aspect: leaf.natural_aspect,
             },
             Layout::Row(row) => sequence_kind(&row.sequence, Direction::Horizontal),
             Layout::Column(column) => sequence_kind(&column.sequence, Direction::Vertical),

@@ -262,3 +262,18 @@ fn default_tangents_follow_the_pixels() {
     assert!(close(y, [0.0, 1.0]));
     assert_eq!(Hidden.tangents([6.0, 1.0]), None);
 }
+
+#[test]
+fn canvas_coordinates_round_trip_inside_the_fitted_rectangle() {
+    use avenger_coords::{CanvasProjection, PlotProjection};
+    let direct = CanvasProjection::new([200., 80.], None);
+    assert_eq!(direct.pixel([17., 20.]), Some([17., 20.]));
+    let fitted = CanvasProjection::new([300., 300.], Some([-20., 5., 100., 50.]));
+    assert_eq!(fitted.bounds(), Some([[0., 75.], [300., 225.]]));
+    assert_eq!(fitted.pixel([30., 30.]), Some([150., 150.]));
+    assert_eq!(fitted.position([150., 150.]), Some([30., 30.]));
+    assert_eq!(fitted.position([150., 74.]), None);
+    let collapsed = CanvasProjection::new([0., 100.], Some([0., 0., 100., 50.]));
+    assert_eq!(collapsed.position([0., 50.]), None);
+    assert_eq!(collapsed.pixel([0., 10.]), None);
+}

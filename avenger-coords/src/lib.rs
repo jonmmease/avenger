@@ -19,6 +19,7 @@
 //! [`pixels`](PlotCoords::pixels) places a batch of rows, through the scales and the projection's
 //! [`pixels`](PlotProjection::pixels), which takes the [`Positions`] of the rows as Arrow arrays.
 
+pub mod canvas;
 pub mod cartesian;
 pub mod coords;
 #[cfg(feature = "geo")]
@@ -27,6 +28,7 @@ pub mod polar;
 pub mod positions;
 pub mod projection;
 
+pub use canvas::CanvasProjection;
 pub use cartesian::CartesianProjection;
 pub use coords::{Dimension, PlotCoords};
 #[cfg(feature = "geo")]
