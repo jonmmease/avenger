@@ -19,8 +19,6 @@ fn numbers(values: &[f64]) -> ArrayRef {
 #[test]
 fn a_change_names_its_selections_scales_and_modes() {
     let brush = Clause {
-        owner: "plot".into(),
-        partition: BTreeMap::new(),
         conditions: vec![Condition::Range {
             column: "Horsepower".into(),
             channel: Some("x".into()),
@@ -29,6 +27,7 @@ fn a_change_names_its_selections_scales_and_modes() {
             exclude_end: false,
             cells: None,
         }],
+        ..Clause::new("plot")
     };
     let click = Clause {
         conditions: vec![Condition::Set {
@@ -37,7 +36,7 @@ fn a_change_names_its_selections_scales_and_modes() {
             values: vec![Arc::new(StringArray::from(vec!["USA", "Japan"]))],
             complement: false,
         }],
-        ..brush.clone()
+        ..Clause::new("plot")
     };
     let change = ChartChange {
         selections: vec![("brush".into(), vec![brush]), ("pick".into(), vec![click])],
