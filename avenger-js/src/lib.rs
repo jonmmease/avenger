@@ -2,6 +2,7 @@
 mod aggregate;
 mod codec;
 mod columnar;
+mod decimal;
 mod execution;
 mod packet;
 use datafusion::{
@@ -50,6 +51,8 @@ pub enum ValueType {
     Int64,
     Float64,
     String,
+    Numeric,
+    BigNumeric,
 }
 
 impl ValueType {
@@ -58,12 +61,19 @@ impl ValueType {
             Self::Boolean => DataType::Boolean,
             Self::Int64 => DataType::Int64,
             Self::Float64 => DataType::Float64,
+            Self::Numeric => DataType::Decimal128(38, 9),
+            Self::BigNumeric => DataType::Decimal256(76, 38),
             Self::String => DataType::Utf8View,
         }
     }
 
     pub(crate) fn accepts(&self, physical: &DataType) -> bool {
         match self {
+            Self::Numeric => matches!(
+                physical,
+                DataType::Decimal32(..) | DataType::Decimal64(..) | DataType::Decimal128(..)
+            ),
+            Self::BigNumeric => matches!(physical, DataType::Decimal256(..)),
             Self::String => matches!(
                 physical,
                 DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View

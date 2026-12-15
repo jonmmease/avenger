@@ -49,3 +49,8 @@ try {
 assert.deepEqual(restored,saved);
 for (const invalid of [{x:undefined},{x:1n<<64n},{get x(){return 1;}}])
     assert.throws(()=>encode(invalid,charge));
+
+const decimal = bind('["Scalar",[],"Numeric"]');
+const single = new Uint8Array(new Uint32Array([0,0,1,0,0,0,32,0]).buffer);
+assert.equal(decimal({default:()=>2**53},single)[0],2);
+assert.equal(decimal({default:()=>'9007199254740992'},single)[0],0);

@@ -327,7 +327,8 @@ impl Call {
             if !p.constant {
                 continue;
             }
-            let value = constant(arg)?.cast_to(&p.ty.arrow())?;
+            let value = constant(arg)?;
+            codec::check(&p.ty, &value.data_type())?;
             let bytes = option_bytes(&value)?;
             if p.allowed
                 .as_ref()
