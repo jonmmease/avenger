@@ -172,7 +172,7 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
             crate::apis::register(&ctx).map_err(|_| compile())?;
             let bind: Function = ctx.eval(BRIDGE).map_err(|_| compile())?;
             let bridge: Function = bind.call((job.def.descriptor(),)).map_err(|_| compile())?;
-            let (source, _) = job.def.module_source();
+            let (source, _) = job.def.module_source().ok_or_else(compile)?;
             let (module, promise) = Module::declare(ctx.clone(), "function.mjs", source)
                 .and_then(|m| m.eval())
                 .map_err(|_| compile())?;

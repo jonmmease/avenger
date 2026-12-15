@@ -2517,7 +2517,7 @@ impl Pass<'_> {
                 None if function.libraries.is_empty() => avenger_js::Source::Inline,
                 None => avenger_js::Source::Pending(function.libraries.clone()),
             },
-            source,
+            source: source.into(),
             kind: match function.kind {
                 Kind::Window => avenger_js::Kind::Window,
                 Kind::Scalar => avenger_js::Kind::Scalar,

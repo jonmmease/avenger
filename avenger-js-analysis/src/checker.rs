@@ -27,9 +27,12 @@ fn inspect(def: &Definition) -> Result<(String, Vec<String>), Problem> {
         offset: 0,
         message: e.to_string(),
     })?;
-    let (source, prefix) = def.module_source();
+    let (source, prefix) = def.module_source().ok_or_else(|| Problem {
+        offset: 0,
+        message: "Missing JavaScript source".into(),
+    })?;
     let problem = |at: usize, msg: &str| Problem {
-        offset: at.saturating_sub(prefix).min(def.source.len()),
+        offset: at.saturating_sub(prefix).min(def.source.byte_len()),
         message: msg.into(),
     };
     let allocator = Allocator::default();
@@ -182,7 +185,7 @@ fn inspect(def: &Definition) -> Result<(String, Vec<String>), Problem> {
     if let avenger_js::Source::Pending(requests) = &def.origin {
         return crate::libraries::lower(&checked.semantic, source.as_str(), requests).map_err(
             |mut e| {
-                e.offset = e.offset.saturating_sub(prefix).min(def.source.len());
+                e.offset = e.offset.saturating_sub(prefix).min(def.source.byte_len());
                 e
             },
         );

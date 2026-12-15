@@ -194,6 +194,42 @@ pub enum Source {
     Bundle,
 }
 
+/// The publisher emits the executable module once. The worker needs only
+/// the original source's digest for identity and its length for size limits.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Body {
+    Text(String),
+    Published { sha256: [u8; 32], length: usize },
+}
+
+impl From<String> for Body {
+    fn from(text: String) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl From<&str> for Body {
+    fn from(text: &str) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl Body {
+    pub fn byte_len(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Published { length, .. } => *length,
+        }
+    }
+
+    fn digest(&self) -> [u8; 32] {
+        match self {
+            Self::Text(text) => Sha256::digest(text.as_bytes()).into(),
+            Self::Published { sha256, .. } => *sha256,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Definition {
     pub name: String,
@@ -202,7 +238,7 @@ pub struct Definition {
     pub params: Vec<Parameter>,
     pub output: ValueType,
     pub origin: Source,
-    pub source: String,
+    pub source: Body,
     pub order_required: Option<bool>,
 }
 
@@ -293,15 +329,18 @@ impl Definition {
         .expect("serializable JS descriptor");
         hash.update((descriptor.len() as u64).to_le_bytes());
         hash.update(descriptor);
-        hash.update(Sha256::digest(self.source.as_bytes()));
+        hash.update(self.source.digest());
         format!("{:x}", hash.finalize())
     }
 
     /// The same module text is checked and evaluated. The offset maps diagnostics back
     /// to the body of the SQL literal.
-    pub fn module_source(&self) -> (String, usize) {
+    pub fn module_source(&self) -> Option<(String, usize)> {
+        let Body::Text(source) = &self.source else {
+            return None;
+        };
         if matches!(self.origin, Source::File(_) | Source::Bundle) || self.kind == Kind::Aggregate {
-            return (self.source.clone(), 0);
+            return Some((source.clone(), 0));
         }
         let args = self
             .params
@@ -310,7 +349,17 @@ impl Definition {
             .collect::<Vec<_>>()
             .join(",");
         let prefix = format!("export default function({args}){{\n");
-        (format!("{prefix}{}\n}}", self.source), prefix.len())
+        Some((format!("{prefix}{source}\n}}"), prefix.len()))
+    }
+
+    pub fn published(&self) -> Self {
+        Self {
+            source: Body::Published {
+                sha256: self.source.digest(),
+                length: self.source.byte_len(),
+            },
+            ..self.clone()
+        }
     }
     pub fn call(self: &Arc<Self>, respect_nulls: bool) -> Call {
         Call {
@@ -521,6 +570,13 @@ mod signature_tests {
             order_required: None,
         };
         let before = def.id();
+        let published = def.published();
+        assert_eq!(published.id(), before);
+        assert_eq!(published.source.byte_len(), def.source.byte_len());
+        assert!(published.module_source().is_none());
+        assert!(!serde_json::to_string(&published)
+            .unwrap()
+            .contains("return null"));
         let json = serde_json::to_string(&def).unwrap();
         let parsed: Definition = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.id(), before);

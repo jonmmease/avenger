@@ -79,7 +79,8 @@ integrity = "sha512-${digest.toString("base64")}"
   ].join("\n"));
   // ChangeMessage::new(ChartChange::builder().variables([VariableValue::new("enabled", false)]))
   const change = await readFile(new URL("./javascript-disabled.bin", import.meta.url));
-  await checkDocument(project, documentPath, { outputs: 1, change: Array.from(change) });
+  const chapter = (await readFile(documentPath, "utf8")).replace('Error("precision")', 'Error("chapter two")');
+  await checkDocument(project, documentPath, { outputs: 1, change: Array.from(change), chapter });
 } finally {
   await rm(project, { recursive: true, force: true });
 }

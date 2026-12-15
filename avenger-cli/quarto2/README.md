@@ -6,14 +6,22 @@ The engine extension runs the `{avenger-sql}` cells of a Quarto 2 document throu
 
 - `_extensions/avenger/`: the extension. `src/avenger-engine.ts` is its source, and `dist/avenger-engine.js`, committed, is its bundle, which `q2 call build-ts-extension` builds in this folder, or `npm run build` here.
 - `grammars/avenger-sql/`: the grammar that q2 highlights the cells' code with, from tree-sitter-avenger-sql, which `quarto2-init` writes to a project's `_quarto/grammars/avenger-sql/`. `scripts/sync-grammar.mjs --grammar-root PATH` copies it from a checkout of tree-sitter-avenger-sql whose wasm is built (`node scripts/build_wasm.mjs` there), adds the export `tree_sitter_avenger-sql` that q2 looks for, renames the two captures that q2's palette names otherwise, and records the grammar's commit in `UPSTREAM`. `--check` compares a sync with the committed files.
-- `runtime/`: the runtime of interactive charts, which the binary embeds and the engine writes to a project's `_avenger/runtime/`, with its hash, which the pages' URLs carry: the WebAssembly modules of avenger-chart-web, which draws charts, and of avenger-query-web, which holds avenger-chart-web's library and runs the documents' graphs, each as gzip with its glue, of which a page loads avenger-query-web's when one of its charts runs again in it and the smaller avenger-chart-web's otherwise, avenger-chart-web's `<avenger-chart>` element, avenger-query-web's `avenger-query.js`, `avenger-query-worker.js` and `avenger-views.js`, and `RUNTIME`, the Git trees of the libraries, of the crates that read the graphs, and of the crates that evaluate and draw a chart, which the build saw, DataFusion's version, and the chart format's version, which a test checks against the checkout. `scripts/build-runtime.sh` builds it as one snapshot, after a committed change of those crates or a change of the chart format.
-- `loader.js`: the loader that the engine puts in a page's header, with the page's configuration, which imports the runtime when the page's first chart is within one screen of the screen.
+- `runtime/` contains the embedded Wasm libraries and their JavaScript modules. A page loads the smaller chart library unless it runs queries. The query library includes the drawing code. `RUNTIME` records the source trees, DataFusion version and chart format. Run `scripts/build-runtime.sh` after committing changes to the embedded libraries.
+- `loader.js` reads the page configuration and imports the chart element when the first chart approaches the viewport.
 - `tests/avenger-engine.test.ts`: its tests with a fake `avenger`, `node --test tests/*.test.ts` with Node 24, which runs TypeScript by stripping its types.
 - `tests/e2e.mjs`: renders of the documents of `tests/fixtures/` in a temporary project that takes the extension by `q2 add` of this folder, with `avenger` from `AVENGER` or `PATH`.
+
+## Shared assets
+
+Interactive pages share immutable files under `_avenger/published/`. The engine names each file by the SHA-256 hash of its contents. The page configuration in the HTML lists the URLs of the runtime files, fonts and any functions it needs. Changing a function gives that module and its graph new URLs. Other chapters can keep using earlier versions.
+
+Keep `"_avenger/**"` in Quarto's `project.resources`. Public sites can serve the hashed files with `Cache-Control: public, max-age=31536000, immutable`. To discard unused files, remove `_avenger/published/` before a full rebuild of the book.
 
 ## JavaScript functions
 
 Review the functions and [their dependencies](../README.md#javascript-libraries) before setting `AVENGER_ALLOW_JS=1`. Serve live documents over HTTPS or localhost. Functions run in the ordinary query worker with access to the site and network. The worker imports the bridge and function modules directly from the site. Serve the JavaScript files with a JavaScript MIME type. Readers need no access to jsDelivr.
+
+Quarto puts the function IDs, definitions, signatures and module URLs in the page configuration. When the page opens its graph, the worker binds its functions and checks that the graph uses exactly those IDs. The page trusts the site to serve the published modules.
 
 Use `AVENGER_OFFLINE=1` to require local copies at render time. The [soccer report](../../examples/quarto-soccer/) includes its dependencies in the project so it can render with an empty cache.
 

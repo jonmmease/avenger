@@ -1,130 +1,64 @@
-//! Publish the query runtime and trusted functions together for one document.
-use super::{relative_url, FILES, FOLDER, LOADER};
-use avenger_query_graph::javascript::{digest, Modules};
-use avenger_style::ColorScheme;
-use serde_json::{json, Value};
+//! Write immutable assets without overwriting files used by other pages.
+use super::FOLDER;
+use avenger_query_graph::javascript::digest;
 use std::{
-    collections::BTreeMap,
     fs,
-    path::{Path, PathBuf},
+    io::{self, Write},
+    path::Path,
 };
 
-pub(crate) struct Publication {
-    dir: PathBuf,
-    functions: BTreeMap<String, Value>,
-}
-
-pub(crate) fn publish(
+pub(crate) fn store(
     project: &Path,
-    modules: &Modules,
-    graph: &[u8],
-) -> Result<Publication, String> {
-    if crate::ALLOW_JS.get() != Some(&true) {
-        return Err("Publishing trusted JavaScript requires AVENGER_ALLOW_JS=1".into());
-    }
+    folder: &str,
+    suffix: &str,
+    bytes: &[u8],
+) -> io::Result<String> {
     let root = project.join(FOLDER);
-    let dir = root.join("published");
-    if root.is_symlink() || dir.is_symlink() {
-        return Err("Invalid publication directory".into());
+    let published = root.join("published");
+    let dir = published.join(folder);
+    let name = format!("{}.{suffix}", digest(bytes));
+    let target = dir.join(&name);
+    if root.is_symlink() || published.is_symlink() || dir.is_symlink() {
+        return Err(io::Error::other("Invalid publication directory"));
     }
-    let mut contents = BTreeMap::new();
-    let mut write = |path: &str, bytes: &[u8]| {
-        contents.insert(path.to_owned(), bytes.to_vec());
-    };
-    for &(name, data) in FILES {
-        if matches!(
-            name,
-            "avenger-query.js"
-                | "avenger-chart.js"
-                | "avenger-views.js"
-                | "avenger-query-worker.js"
-                | "avenger_query_web.js"
-                | "avenger_query_web_bg.wasm.gz"
-        ) {
-            write(name, data);
-        }
-    }
-    for (name, face) in avenger_fonts::FACES {
-        write(&format!("fonts/{name}"), &avenger_fonts::decompress(face));
-    }
-    write("loader.js", LOADER.as_bytes());
-    let bridge = format!("export default {};\n", avenger_js::BRIDGE);
-    write("bridge.js", bridge.as_bytes());
-    let mut functions = BTreeMap::new();
-    for (id, def) in modules {
-        avenger_js_analysis::check(def).map_err(|e| e.message)?;
-        let (source, _) = def.module_source();
-        write(&format!("functions/{id}.js"), source.as_bytes());
-        functions.insert(
-            id.clone(),
-            json!({"definition":def, "signature":def.descriptor()}),
-        );
-    }
-    write("document.graph", graph);
-    let hashes: BTreeMap<_, _> = contents
-        .iter()
-        .map(|(path, bytes)| (path, digest(bytes)))
-        .collect();
-    let id = digest(json!(hashes).to_string().as_bytes());
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stage = tempfile::tempdir_in(&dir).map_err(|e| e.to_string())?;
-    for (path, data) in &contents {
-        let file = stage.path().join(path);
-        fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-        fs::write(file, data).map_err(|e| e.to_string())?;
-    }
-    let dir = dir.join(&id);
-    if let Err(e) = fs::rename(stage.path(), &dir) {
-        if !dir.is_dir() {
-            return Err(e.to_string());
-        }
-    }
-    for (path, data) in contents {
-        let file = dir.join(path);
-        if dir.is_symlink()
-            || file.parent().unwrap().is_symlink()
-            || file.is_symlink()
-            || fs::read(file).map_err(|e| e.to_string())? != data
+    fs::create_dir_all(&dir)?;
+    if !target.try_exists()? {
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
         {
-            return Err("Publication verification failed".into());
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o644));
+        }
+        let mut temp = builder.tempfile_in(&dir)?;
+        temp.write_all(bytes)?;
+        if let Err(e) = temp.persist_noclobber(&target) {
+            if e.error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(e.error);
+            }
         }
     }
-    Ok(Publication { dir, functions })
+    let meta = fs::symlink_metadata(&target)?;
+    if !meta.is_file() || meta.len() != bytes.len() as u64 || fs::read(&target)? != bytes {
+        return Err(io::Error::other("Publication verification failed"));
+    }
+    Ok(name)
 }
 
-impl Publication {
-    pub(crate) fn header(
-        &self,
-        file: &Path,
-        images: &Path,
-        schemes: &[ColorScheme],
-        styles: Option<Value>,
-    ) -> String {
-        let from = file.parent().unwrap_or(Path::new(""));
-        let base = relative_url(from, &self.dir);
-        let mut functions = self.functions.clone();
-        for (id, entry) in &mut functions {
-            entry["url"] = json!(format!("{base}/functions/{id}.js"));
-        }
-        let config = json!({
-            "runtime":format!("{base}/avenger-query.js"),
-            "glue":format!("{base}/avenger_query_web.js"),
-            "worker":format!("{base}/avenger-query-worker.js"),
-            "wasm":format!("{base}/avenger_query_web_bg.wasm.gz"),
-            "graphs":format!("{base}/"),
-            "fonts":avenger_fonts::FACES.iter().map(|(name,_)|format!("{base}/fonts/{name}")).collect::<Vec<_>>(),
-            "javascript":{"bridge":format!("{base}/bridge.js"),"functions":functions},
-            "imageBaseUrl":format!("{}/",relative_url(from, images)), "styles":styles,
-            "colorSchemes":schemes.iter().map(|s|match s{ColorScheme::Light=>"light",ColorScheme::Dark=>"dark"}).collect::<Vec<_>>()
-        });
-        let safe = config.to_string().replace('<', "\\u003c");
-        let base = base
-            .replace('&', "&amp;")
-            .replace('"', "&quot;")
-            .replace('<', "&lt;");
-        format!(
-            r#"<script type="application/json" id="avenger-runtime">{safe}</script>
-<script type="module" src="{base}/loader.js"></script>"#,
-        )
+#[cfg(test)]
+mod tests {
+    use super::store;
+    use std::fs;
+
+    #[test]
+    fn reuse_requires_matching_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = || store(dir.path(), "functions", "js", b"one");
+        let path = dir
+            .path()
+            .join("_avenger/published/functions")
+            .join(write().unwrap());
+        fs::write(&path, b"two").unwrap();
+        assert!(write().is_err());
+        assert_eq!(fs::read(path).unwrap(), b"two");
     }
 }

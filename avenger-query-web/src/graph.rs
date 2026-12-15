@@ -66,6 +66,9 @@ impl WorkerGraph {
         let mut modules = javascript::Modules::new();
         let mut functions = std::collections::BTreeMap::new();
         for (id, def) in defs {
+            if !matches!(def.source, avenger_js::Body::Published { .. }) {
+                return Err(invalid());
+            }
             functions.insert(
                 id.clone(),
                 callbacks
