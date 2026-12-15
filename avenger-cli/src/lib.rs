@@ -352,6 +352,10 @@ pub fn main() -> ExitCode {
                     | Command::Check { run: true, .. }
             )
     };
+    if allow && !cfg!(feature = "javascript") {
+        eprintln!("This build of avenger omits the JavaScript engine");
+        return ExitCode::FAILURE;
+    }
     let _ = ALLOW_JS.set(allow);
     if let Command::Lsp = cli.command {
         return match lsp::serve_stdio() {
@@ -581,11 +585,18 @@ fn quarto2_engine_main() -> ExitCode {
 }
 
 static ALLOW_JS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn javascript_policy() -> Option<avenger_js::Policy> {
+    #[cfg(feature = "javascript")]
+    if ALLOW_JS.get() == Some(&true) {
+        return Some(avenger_js_quickjs::policy());
+    }
+    None
+}
 fn execution_session(
     mut config: datafusion::prelude::SessionConfig,
 ) -> datafusion::prelude::SessionContext {
-    if ALLOW_JS.get() == Some(&true) {
-        config.set_extension(std::sync::Arc::new(avenger_js_quickjs::policy()));
+    if let Some(policy) = javascript_policy() {
+        config.set_extension(std::sync::Arc::new(policy));
     }
     datafusion::prelude::SessionContext::new_with_config(config)
 }

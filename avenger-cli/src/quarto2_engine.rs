@@ -309,6 +309,15 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                     })
                     .collect();
                 // The browser's library draws the chart of an interactive request.
+                if live
+                    && project_dir.is_none()
+                    && query.as_ref().is_some_and(|q| {
+                        avenger_js::contains_js(q.frame().logical_plan()).unwrap_or(true)
+                            || q.chart_graph().is_ok_and(|g| g.has_javascript())
+                    })
+                {
+                    return Err("A live JavaScript report needs a publication directory".into());
+                }
                 let chart = value.filter(|_| project_dir.is_some());
                 if let (Some(chart), Some(size)) = (chart, size) {
                     let fixed = options.size.map(|side| side.is_some());
@@ -346,24 +355,42 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
     }
     warnings.extend(renderer.warnings());
     let mut acting = elements(drawable, &mut warnings)?;
+    let mut published = None;
+    let mut library = quarto2_runtime::Library::Chart;
+    if let Some(dir) = &project_dir {
+        library = graph(dir, &mut acting, &mut warnings, &mut published).await?;
+    }
     // A runtime that does not write leaves the page without its loader, so the charts keep their
     // images.
     let header = match (!acting.is_empty(), project_dir) {
-        (true, Some(dir)) => match quarto2_runtime::write(&dir).and_then(|folder| {
-            crate::quarto2_images::publish(&dir, &project, &mut warnings)
-                .map(|images| (folder, images))
-        }) {
+        (true, Some(dir)) => match crate::quarto2_images::publish(&dir, &project, &mut warnings)
+            .and_then(|images| {
+                let folder = if published.is_some() {
+                    None
+                } else {
+                    Some(quarto2_runtime::write(&dir)?)
+                };
+                Ok((folder, images))
+            }) {
             Ok((folder, images)) => {
-                let library = graph(&dir, &mut acting, &mut warnings).await?;
                 // A chart that acts in the page has its element in place of its images.
                 for element in acting {
                     responses[element.response]["outputs"] = json!([element.output]);
                 }
                 let entry = project.files.manifest().style.entry();
                 let styles = quarto2_runtime::styles(&project.root, &entry, &project.stylesheet);
-                Some(quarto2_runtime::header(
-                    &file, &folder, &images, library, &schemes, styles,
-                ))
+                Some(if let Some(publication) = published {
+                    publication.header(&file, &images, &schemes, styles)
+                } else {
+                    quarto2_runtime::header(
+                        &file,
+                        &folder.unwrap(),
+                        &images,
+                        library,
+                        &schemes,
+                        styles,
+                    )
+                })
             }
             Err(error) => {
                 warnings.push(format!("the charts stay images: {error}"));
@@ -483,6 +510,7 @@ async fn graph(
     dir: &std::path::Path,
     acting: &mut [Element],
     warnings: &mut Vec<String>,
+    published: &mut Option<quarto2_runtime::publication::Publication>,
 ) -> Result<quarto2_runtime::Library, String> {
     use quarto2_runtime::Library;
     let queries: Vec<ChartQuery> = (acting.iter())
@@ -492,21 +520,45 @@ async fn graph(
         return Ok(Library::Chart);
     }
     // The graph of the cells' charts, baked in the session of a page, as a file.
+    let mut javascript = queries
+        .iter()
+        .any(|q| avenger_js::contains_js(q.frame().logical_plan()).unwrap_or(true));
     let encoded = async {
         let session = avenger_sql::bake::baked_session()?;
         let graph = ChartQuery::chart_graph_of(&queries)?;
-        graph.bake(&session.state()).await?.encode().await
-    };
-    let name = match encoded.await {
-        Ok(encoded) => {
+        javascript |= graph.has_javascript();
+        let mut baked = graph.bake(&session.state()).await?;
+        let modules = match crate::javascript_policy() {
+            Some(policy) => baked.authorize_export(policy)?,
+            None if javascript => {
+                return Err(datafusion::common::DataFusionError::Execution(
+                    "JavaScript publication requires --allow-js".into(),
+                ))
+            }
+            None => Default::default(),
+        };
+        javascript = !modules.is_empty();
+        let file = baked.encode().await?;
+        Ok::<_, datafusion::common::DataFusionError>((file, modules))
+    }
+    .await;
+    let name = match encoded {
+        Err(error) if javascript => return Err(error.to_string()),
+        Ok((encoded, modules)) => {
             for warning in encoded.warnings {
                 warnings.push(format!("a chart does not follow in the page: {warning}"));
             }
-            // A writer can restyle a constant chart without changing its rows.
-            if encoded.plans == 0 && !encoded.has_writers {
+            if !modules.is_empty() {
+                let publication =
+                    quarto2_runtime::publication::publish(dir, &modules, &encoded.bytes)?;
+                let path = "document.graph".to_owned();
+                *published = Some(publication);
+                Ok(path)
+            } else if encoded.plans == 0 && !encoded.has_writers {
                 return Ok(Library::Chart);
+            } else {
+                quarto2_runtime::write_graph(dir, &encoded.bytes)
             }
-            quarto2_runtime::write_graph(dir, &encoded.bytes)
         }
         Err(datafusion::common::DataFusionError::External(error))
             if error.is::<avenger_query_graph::chart_graph::UnapprovedJavaScript>() =>

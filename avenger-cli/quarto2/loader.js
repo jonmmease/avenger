@@ -22,9 +22,9 @@ const observer = new IntersectionObserver(
     if (started || !entries.some((entry) => entry.isIntersecting)) return;
     started = true;
     observer.disconnect();
-    import(url("avenger-chart.js"))
+    import(config.javascript ? new URL("avenger-chart.js", base) : url("avenger-chart.js"))
       .then(({ start }) =>
-        start({
+        start(config.javascript ? config : {
           worker: config.library === "avenger_query_web" ? url("avenger-query-worker.js") : undefined,
           glue: url(`${config.library}.js`),
           wasm: url(`${config.library}_bg.wasm.gz`),
