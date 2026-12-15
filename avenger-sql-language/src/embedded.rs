@@ -1,8 +1,7 @@
-//! The strings in a language of their own: the string literals of Typst markup, of format
-//! patterns, and of regular expressions, as the analysis marks them, and the values of typed
-//! literals, such as `'2024-01-01'` in `DATE '2024-01-01'`. An editor's Tree-sitter grammar highlights them with grammars of their languages, by injection,
-//! so a language server leaves them to it, while [`Document::highlights`] keeps their classes for
-//! the tools that highlight without injections.
+//! Strings with their own language include inline JavaScript, Typst markup, format patterns,
+//! regular expressions and typed values such as `DATE '2024-01-01'`.
+//! The language server leaves these to the editor's Tree-sitter injections.
+//! [`Document::highlights`] keeps their classes for tools without injections.
 
 use avenger_sql_syntax::{SyntaxKind, TextRange};
 
@@ -22,6 +21,8 @@ pub enum Embedded {
     /// The value of a typed literal: a date, a time, a datetime, a timestamp, a range, a number of
     /// a decimal type, or JSON.
     TypedValue,
+    /// The inline body of a LANGUAGE js function.
+    JavaScript,
 }
 
 /// A string literal in a language of its own.
@@ -49,19 +50,25 @@ impl Document {
             range,
             language: Embedded::Regex,
         });
-        let typed = (self.root().descendants())
-            .filter(|node| node.kind() == SyntaxKind::TYPED_LITERAL)
-            .flat_map(|node| node.children_with_tokens())
-            .filter_map(|element| element.into_token())
-            .filter(|token| token.kind() == SyntaxKind::STRING)
-            .map(|token| EmbeddedString {
-                range: token.text_range(),
-                language: Embedded::TypedValue,
-            });
-        let mut strings: Vec<EmbeddedString> = (markup.chain(formats))
-            .chain(regexes)
-            .chain(typed)
-            .collect();
+        let mut strings: Vec<_> = markup.chain(formats).chain(regexes).collect();
+        for node in self.root().descendants() {
+            match node.kind() {
+                SyntaxKind::JS_INLINE => strings.push(EmbeddedString {
+                    range: node.text_range(),
+                    language: Embedded::JavaScript,
+                }),
+                SyntaxKind::TYPED_LITERAL => strings.extend(
+                    node.children_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .filter(|token| token.kind() == SyntaxKind::STRING)
+                        .map(|token| EmbeddedString {
+                            range: token.text_range(),
+                            language: Embedded::TypedValue,
+                        }),
+                ),
+                _ => {}
+            }
+        }
         strings.sort_by_key(|string| string.range.start());
         strings
     }
