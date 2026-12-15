@@ -6,7 +6,17 @@ async fn project(ctx: SessionContext) -> LoadedProject {
     let files=FileSource::embedded("test",[
         ("avenger.toml","[project]\nname = 'test'\nformat = 1"),
         ("modules/demo.av.sql","MODULE demo; CREATE PUBLIC FUNCTION from_file(x INT64) RETURNS INT64 LANGUAGE js AS FILE 'js/demo.mjs';"),
-        ("js/demo.mjs","function a(x){return x} export {a as default}"),
+        ("js/demo.mjs", r#"
+            const factors = { meters: 1n, kilometers: 1000n };
+            let scale;
+            function configure(unit) { scale = factors[unit]; }
+            configure("meters");
+            function a(x) { return x === null ? null : x * scale; }
+            export { a as default };
+        "#),
+        ("js/reassign.mjs", "let f = x => x; export default f; f = null;"),
+        ("js/redeclare.mjs", "var f = x => x; var f = 1; export default f;"),
+        ("js/import.mjs", "import './demo.mjs'; export default function f(x) { return x; }"),
     ]).await.unwrap();
     LoadedProject::load(ProjectFiles::open(files).await.unwrap(), ctx)
         .await
@@ -43,6 +53,10 @@ async fn javascript_is_checked_but_never_runs_during_analysis() {
         .contains("JavaScript execution is disabled"));
     for body in [
         "FILE './js/demo.mjs'",
+        "FILE 'js/import.mjs'",
+        "FILE 'js/reassign.mjs'",
+        "FILE 'js/redeclare.mjs'",
+        "'return import.meta.url'",
         "'const a = async () => 1; return a()'",
         "FILE '../demo.mjs'",
         "FILE 'https://example.org/f.js'",
