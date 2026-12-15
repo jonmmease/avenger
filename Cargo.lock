@@ -1271,6 +1271,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "avenger-lock"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "rustix 1.1.5",
+ "semver",
+ "serde",
+ "sha2",
+ "tempfile",
+ "toml",
+ "toml_edit",
+]
+
+[[package]]
 name = "avenger-pdf"
 version = "0.0.8"
 dependencies = [

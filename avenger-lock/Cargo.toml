@@ -1,0 +1,20 @@
+[package]
+name = "avenger-lock"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["store"]
+store = ["dep:toml", "dep:toml_edit", "dep:tempfile", "dep:sha2", "dep:serde", "dep:base64", "dep:semver", "dep:rustix"]
+
+[dependencies]
+toml = {version="0.8.23", default-features=false, features=["parse"], optional=true}
+toml_edit = {version="0.22.27", optional=true}
+tempfile = {version="3", optional=true}
+sha2 = {version="0.10", optional=true}
+base64 = {version="0.22", optional=true}
+serde = {workspace=true, optional=true}
+semver = {version="1", optional=true}
+
+[target.'cfg(unix)'.dependencies]
+rustix = {version="1",features=["fs"],optional=true}
