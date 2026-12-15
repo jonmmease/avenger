@@ -96,7 +96,7 @@ test("linked elements publish one accepted state across retries, warm-up and rem
   assert.equal(graph.origin, control.focusKey);
   assert.equal(control.view.bytes[0], 3);
   assert.deepEqual(sibling.view.changes, [1, 3]);
-  sibling.view.options.onFocus({ bytes: Uint8Array.of(1) });
+  sibling.view.options.onFocus({ selection: "b", bytes: Uint8Array.of(1) });
   await flush();
   assert.equal(graph.warmed, true);
   assert.equal(graph.runs, 3);

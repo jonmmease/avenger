@@ -228,7 +228,7 @@ test("a framed focus pass leaves events for the tick and errors release the work
   await p.finish("init");
   await p.finish("open");
   a.view.callbacks.onEvents(Uint8Array.of(1));
-  a.view.callbacks.onFocus({ bytes: Uint8Array.of(2) });
+  a.view.callbacks.onFocus({ selection: "brush", bytes: Uint8Array.of(2) });
   const focus = await p.finish();
   assert.equal(focus.at, undefined);
   assert.deepEqual(focus.frames, []);
@@ -315,7 +315,7 @@ test("a mode change releases queued events and cancels a stale tick", async t =>
   p.listeners.pageshow({ persisted: true });
   p.wake();
   assert.equal((await p.finish()).at, 120);
-  a.view.callbacks.onFocus({ bytes: Uint8Array.of(2) });
+  a.view.callbacks.onFocus({ selection: "brush", bytes: Uint8Array.of(2) });
   await p.finish();
   p.advance(20); // Disconnect after the deadline but before the timer fires.
   a.disconnectedCallback();
@@ -564,6 +564,13 @@ test("standalone views wait for SQL state even when chart bytes stay the same", 
   assert.equal(peer.view.value, 2);
   assert.deepEqual(peer.view.charts, [1]);
   assert.deepEqual(states, [1, 2]);
+  source.view.callbacks.onFocus({ selection: "brush", bytes: Uint8Array.of(1) });
+  await p.finish();
+  source.view.callbacks.onFocus({ selection: null, bytes: Uint8Array.of(0) });
+  source.close();
+  await p.finish();
+  assert.deepEqual(p.calls.filter(([op]) => op === "focus").map(([, , value]) => value), [1, 0]);
+  assert.equal(p.posts.length, 0);
   runtime.close();
 });
 

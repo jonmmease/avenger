@@ -391,7 +391,7 @@ class AvengerChart extends HTMLElement {
     this.group?.elements.delete(this);
     if (this.group?.url && !this.group.elements.size) this.group.session.setActive(false);
     // Clearing focus can dispatch immediately. Stop the last view's ticks first.
-    this.group?.focus(this, undefined);
+    this.group?.focus(this);
     this.focusKey = undefined;
     this.group = undefined;
     near.unobserve(this);
@@ -557,7 +557,7 @@ class AvengerChart extends HTMLElement {
         },
         onFocus: (focus) => {
           if (!current()) return;
-          group?.focus(this, focus.bytes);
+          group?.focus(this, focus);
           this.dispatchEvent(new CustomEvent("avenger-focus", { detail: focus, bubbles: true }));
         },
         // A host chart can draw before open tells us whether to keep events.
@@ -631,7 +631,7 @@ class AvengerChart extends HTMLElement {
     this.view.free();
     this.view = undefined;
     // A view that went away holds no focus.
-    this.group?.focus(this, undefined);
+    this.group?.focus(this);
     this.canvas?.remove();
     this.canvas = undefined;
     this.reserve();

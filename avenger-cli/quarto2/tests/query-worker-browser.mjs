@@ -113,11 +113,12 @@ async function probe({ runtime, workerName, gzip }) {
   await send("init", undefined, { module, glue });
   const equal = (a, b) => a === b || (a?.length === b?.length && a.every((v, i) => b[i] === v));
   const results = [];
-  for (const id of ["bars", "bins", "events", "steps", "counter", "restyle"]) {
+  const outputs = { bars: 1, bins: 5, events: 3, steps: 1, counter: 1, restyle: 3 };
+  for (const [id, count] of Object.entries(outputs)) {
     const bytes = await get("/fixtures/" + id + ".graph");
     const open = await send("open", id, { bytes });
-    results.push(!bytes.byteLength && !open.failed && open.outputs?.length > 0 &&
-      open.outputs.every(([index, chart], i) => index === i && chart?.length > 0) &&
+    results.push(!bytes.byteLength && !open.failed && open.outputs?.length === count &&
+      open.outputs.every(([index, chart], i) => index === i && (id === "steps" ? chart === null : chart?.length > 0)) &&
       open.readsEvents === (id === "events") &&
       (id !== "restyle" || (open.writes.includes("b") && open.state?.length > 0)));
   }

@@ -519,7 +519,7 @@ function open(client, source, onError, remove) {
     const live = () => views.has(entry) && !session.failed;
     function close() {
       if (!views.delete(entry)) return;
-      group.focus(entry, undefined);
+      group.focus(entry);
       entry.view?.free();
     }
     let view;
@@ -535,7 +535,7 @@ function open(client, source, onError, remove) {
         },
         onFocus(focus) {
           if (!live()) return;
-          group.focus(entry, focus.bytes);
+          group.focus(entry, focus);
           onFocus?.(focus);
         },
         onEvents: session.readsEvents || onEvents ? frame => {

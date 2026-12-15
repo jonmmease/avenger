@@ -205,7 +205,7 @@ run("q2", ["render", "reports/logos.av.qmd"]);
 const reports = join(project, "_output", "reports");
 const logos = readFileSync(join(reports, "logos.av.html"), "utf8");
 const settings = JSON.parse(logos.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1]);
-if (!baseline) for (const name of ["avenger-query.js", "avenger-query-worker.js"]) {
+if (!baseline) for (const name of ["avenger-query.js", "avenger-query-worker.js", "avenger-views.js"]) {
   assert.deepEqual(
     readFileSync(join(reports, settings.runtime, name)),
     readFileSync(join(project, "_avenger", "runtime", name)),

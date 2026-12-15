@@ -12,7 +12,9 @@ export class ViewGroup {
   }
 
   update(slots, order, restyled, restore) {
-    for (const entry of this.elements) {
+    // Reporting an error can synchronously disconnect or remount elements.
+    for (const entry of [...this.elements]) {
+      if (!this.elements.has(entry)) continue;
       const index = entry.output();
       const bytes = slots.has(index) && order > (entry.override ?? -1) && this.session.charts[index];
       if (!entry.view) {
@@ -51,11 +53,12 @@ export class ViewGroup {
     }
   }
 
-  focus(entry, bytes) {
-    if (!this.session || (bytes === undefined && !entry.focused)) return;
+  focus(entry, focus) {
+    if (!this.session || (!focus && !entry.focused)) return;
     entry.focusKey ??= this.nextFocus++;
-    entry.focused = bytes !== undefined;
-    this.session.focus(entry.focusKey, bytes);
+    // A clear has a message too. Only release a live focus on unmount.
+    entry.focused = focus?.selection != null;
+    this.session.focus(entry.focusKey, focus?.bytes);
   }
 
   // A sibling can change before this view finishes acquiring its GPU device.
