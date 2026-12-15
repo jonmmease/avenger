@@ -1126,3 +1126,14 @@ fn an_inferred_table_checks_channel_options() {
         "{errors:?}"
     );
 }
+
+#[tokio::test]
+async fn scheduled_array_updates_capture_script_inputs() {
+    let batches=pass::run("DECLARE dx INT64 DEFAULT 5;
+       DECLARE selected_index INT64 DEFAULT 1;
+       DECLARE players DEFAULT [STRUCT(1 AS x), STRUCT(2 AS x)];
+       SET players = ARRAY_TRANSFORM(players, (p,i)->IF(i=selected_index,REPLACE_FIELDS(p,p.x+dx AS x),p))
+           OPTIONS(every='frame', immediate=TRUE);
+       FROM one_row |> SELECT ARRAY_TRANSFORM(players,p->p.x) AS result").await.unwrap();
+    assert_eq!(pass::values::literal(batches[0].column(0), 0), "[1, 7]");
+}

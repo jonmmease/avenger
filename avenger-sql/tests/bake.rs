@@ -677,3 +677,46 @@ async fn by_keeps_the_payload_and_eligibility_in_a_baked_plan() {
         [Some(true)]
     );
 }
+
+#[tokio::test]
+async fn baked_array_lambdas_capture_the_current_row() {
+    let sql="FROM UNNEST([0,2,3]) AS threshold
+        |> EXTEND [STRUCT('a' AS k,1 AS seq),STRUCT('b',3)] AS commands,
+            [STRUCT(1 AS x),STRUCT(2 AS x)] AS players
+        |> SELECT
+           ARRAY_INCLUDES(commands,c -> c.seq>threshold)=(threshold<3) AS present,
+           COALESCE(SAFE.ARRAY_FIRST(ARRAY_FILTER(commands,c -> c.seq>threshold)).k,'-')=CASE threshold WHEN 0 THEN 'a' WHEN 2 THEN 'b' ELSE '-' END AS oldest,
+           ARRAY_TRANSFORM(players,(p,i)->IF(i=1, REPLACE_FIELDS(p,p.x+threshold AS x),p))[OFFSET(1)].x=2+threshold AS updated,
+           SAFE.ARRAY_INCLUDES([threshold,4], x -> IF(x<4,TRUE,ERROR('late'))) AS early,
+           ARRAY_LENGTH(SAFE.ARRAY_FILTER([threshold,2], (x,i) -> i=0))=1 AS kept,
+           SAFE.ARRAY_TRANSFORM([threshold],x->IF(x=2,CAST('bad' AS INT64),x))[SAFE_OFFSET(0)] IS NOT DISTINCT FROM NULLIF(threshold,2) AS guarded,
+           WITH(a AS threshold, ARRAY_INCLUDES([a],x->ARRAY_INCLUDES([x], y->y=a))) AS nested";
+    for batches in [pass::run(sql).await.unwrap(), baked_rows(sql).await] {
+        assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
+        for batch in batches {
+            for c in batch.columns() {
+                assert!(c.as_boolean().iter().all(|x| x == Some(true)), "{batch:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn array_lambdas_require_the_sql_registry() {
+    use datafusion::prelude::SessionContext;
+    let ctx = pass::session();
+    avenger_sql::register(&ctx).unwrap();
+    let q = pass::analysis("FROM t |> SELECT ARRAY_TRANSFORM([x],v->v+1) AS mapped")
+        .planned_query(&Default::default(), &ctx, &Overrides::new())
+        .await
+        .unwrap();
+    let sent = bake_plan(q.plan, &Default::default(), &ctx.state()).unwrap();
+    let codec = PlanCodec::new(Hosts::of(ctx.state().config()), tables(&sent));
+    let bytes = codec.encode(&sent).unwrap();
+    let bare = SessionContext::new();
+    let error = codec.decode(&bytes, &bare.task_ctx()).unwrap_err();
+    assert!(error.to_string().contains("$array_transform"), "{error}");
+    let sql = baked_session().unwrap();
+    avenger_sql::register(&sql).unwrap();
+    codec.decode(&bytes, &sql.task_ctx()).unwrap();
+}
