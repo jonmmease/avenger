@@ -1223,6 +1223,7 @@ name = "avenger-js-analysis"
 version = "0.1.0"
 dependencies = [
  "avenger-js",
+ "avenger-lock",
  "getrandom 0.3.4",
  "oxc_allocator",
  "oxc_ast",
@@ -1548,6 +1549,7 @@ dependencies = [
  "avenger-format-number-googlesql",
  "avenger-js",
  "avenger-js-analysis",
+ "avenger-lock",
  "avenger-render-fixtures",
  "avenger-scales",
  "avenger-scenegraph",

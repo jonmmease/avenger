@@ -383,3 +383,39 @@ async fn baked_javascript_requires_the_exact_host_approved_package() {
     stale.extend([120, 1]); // Valid unknown protobuf field, different digest.
     assert!(ChartGraph::decode(&stale, &state).is_err());
 }
+
+#[tokio::test]
+async fn inline_libraries_are_checked_without_resolving_packages() {
+    let project = project(SessionContext::new()).await;
+    let sql = |decl: &str| {
+        format!("CREATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js {decl}; FROM UNNEST([1]) AS x |> SELECT f(x) AS y")
+    };
+    let option = "OPTIONS (library = ['d3-array@3', '@scope/pkg@^0.1.0'])";
+    let body = r#"AS 'const { sum: total } = libraries["d3-array"]; return libraries["@scope/pkg"].default(total([x]));'"#;
+    let defaults = r#"AS 'let fn; [fn = libraries["d3-array"].sum] = []; return libraries["@scope/pkg"].default(fn([x]));'"#;
+    for decl in [
+        format!("{body} {option}"),
+        format!("{option} {body}"),
+        format!("{defaults} {option}"),
+    ] {
+        project.run_chart("test", &sql(&decl)).await.unwrap();
+    }
+    for decl in [
+        format!("AS FILE 'js/demo.mjs' {option}"),
+        "AS 'return x' OPTIONS(library=['a','a@1'])".into(),
+        "AS 'return x' OPTIONS(library=['a@latest'])".into(),
+        "AS 'return x' OPTIONS(library=[])".into(),
+        "AS 'return x' OPTIONS(library=[NULL])".into(),
+        format!("AS 'return libraries[x].sum([x])' {option}"),
+        format!("AS 'return libraries[\"missing\"].sum([x])' {option}"),
+        format!("AS 'let libraries = x; return x' {option}"),
+        format!("AS 'return libraries[\"d3-array\"]' {option}"),
+        format!("AS 'libraries[\"d3-array\"].sum = x' {option}"),
+        format!("AS 'for (libraries[\"d3-array\"].sum of []) {{}}' {option}"),
+    ] {
+        assert!(
+            project.run_chart("test", &sql(&decl)).await.is_err(),
+            "{decl}"
+        );
+    }
+}

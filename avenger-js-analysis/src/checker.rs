@@ -12,7 +12,17 @@ pub struct Problem {
     pub message: String,
 }
 
-pub fn check(def: &Definition) -> Result<(), Problem> {
+/// Return the declared requests that have no static reference.
+pub fn check(def: &Definition) -> Result<Vec<String>, Problem> {
+    inspect(def).map(|(_, unused)| unused)
+}
+
+/// Generate a virtual ESM entry from a checked inline declaration.
+pub fn entry(def: &Definition) -> Result<String, Problem> {
+    inspect(def).map(|(entry, _)| entry)
+}
+
+fn inspect(def: &Definition) -> Result<(String, Vec<String>), Problem> {
     def.validate().map_err(|e| Problem {
         offset: 0,
         message: e.to_string(),
@@ -170,12 +180,27 @@ pub fn check(def: &Definition) -> Result<(), Problem> {
             ),
         ));
     }
-    Ok(())
+    if let avenger_js::Source::Pending(requests) = &def.origin {
+        return crate::libraries::lower(&checked.semantic, source.as_str(), requests).map_err(
+            |mut e| {
+                e.offset = e.offset.saturating_sub(prefix).min(def.source.len());
+                e
+            },
+        );
+    }
+    drop(checked);
+    Ok((source, Vec::new()))
 }
 
 /// Build a lexical factory for one checked module. Only syntax nodes
 /// representing exports are rewritten. No loader or eval is required.
 pub fn factory(def: &Definition) -> Result<String, Problem> {
+    if matches!(def.origin, avenger_js::Source::Pending(_)) {
+        return Err(Problem {
+            offset: 0,
+            message: "Unresolved JavaScript libraries".into(),
+        });
+    }
     check(def)?;
     let (source, _) = def.module_source();
     let allocator = Allocator::default();

@@ -45,7 +45,11 @@ fn validate(modules: &Modules) -> Result<()> {
     for (id, def) in modules {
         def.validate()?;
         let size = def.source.len();
-        if id != &def.id() || size > SOURCE_LIMIT || size > left {
+        if matches!(def.origin, avenger_js::Source::Pending(_))
+            || id != &def.id()
+            || size > SOURCE_LIMIT
+            || size > left
+        {
             return plan_err!("Invalid JavaScript module or source limit exceeded");
         }
         left -= size;

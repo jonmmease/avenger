@@ -73,6 +73,16 @@ impl ValueType {
     }
 }
 
+/// Only a prepared module can carry npm code across the execution boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Source {
+    Inline,
+    File(String),
+    #[serde(skip)]
+    Pending(Vec<String>),
+    Bundle,
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Definition {
     pub name: String,
@@ -80,7 +90,7 @@ pub struct Definition {
     pub kind: Kind,
     pub params: Vec<Parameter>,
     pub output: ValueType,
-    pub file: Option<String>,
+    pub origin: Source,
     pub source: String,
     pub order_required: Option<bool>,
 }
@@ -156,7 +166,12 @@ impl Definition {
             self.kind,
             &self.params,
             &self.output,
-            &self.file,
+            &match &self.origin {
+                Source::Inline => ("inline", &[][..]),
+                Source::File(path) => ("file", std::slice::from_ref(path)),
+                Source::Pending(requests) => ("pending", requests.as_slice()),
+                Source::Bundle => ("bundle", &[][..]),
+            },
             self.order_required,
         ))
         .expect("serializable JS descriptor");
@@ -169,7 +184,7 @@ impl Definition {
     /// The same module text is checked and evaluated. The offset maps diagnostics back
     /// to the body of the SQL literal.
     pub fn module_source(&self) -> (String, usize) {
-        if self.file.is_some() || self.kind == Kind::Aggregate {
+        if matches!(self.origin, Source::File(_) | Source::Bundle) || self.kind == Kind::Aggregate {
             return (self.source.clone(), 0);
         }
         let args = self
@@ -256,42 +271,20 @@ impl Call {
     }
 }
 
-pub fn contains_js(plan: &LogicalPlan) -> Result<bool> {
-    let mut found = false;
-    plan.apply_with_subqueries(|node| {
-        if let LogicalPlan::TableScan(scan) = node {
-            if let Ok(provider) = datafusion::datasource::source_as_provider(&scan.source) {
-                use avenger_datafusion_shared::materialized::Materialized;
-                let inner = provider
-                    .downcast_ref::<Materialized>()
-                    .map(|t| &t.plan)
-                    .or_else(|| {
-                        provider
-                            .downcast_ref::<datafusion::datasource::ViewTable>()
-                            .map(|v| v.logical_plan())
-                    });
-                if let Some(plan) = inner {
-                    if contains_js(plan)? {
-                        found = true;
-                        return Ok(TreeNodeRecursion::Stop);
-                    }
-                }
+mod preparation;
+pub use preparation::*;
+impl Call {
+    fn install(self, expr: &mut Expr) {
+        match expr {
+            Expr::ScalarFunction(f) => f.func = Arc::new(ScalarUDF::from(self)),
+            Expr::AggregateFunction(f) => f.func = Arc::new(AggregateUDF::from(self)),
+            Expr::WindowFunction(w) => {
+                w.fun = WindowFunctionDefinition::WindowUDF(Arc::new(WindowUDF::from(self)))
             }
+            _ => unreachable!(),
         }
-        node.apply_expressions(|expr| {
-            expr.apply(|e| {
-                if Call::of(e).is_some() {
-                    found = true;
-                    Ok(TreeNodeRecursion::Stop)
-                } else {
-                    Ok(TreeNodeRecursion::Continue)
-                }
-            })
-        })
-    })?;
-    Ok(found)
+    }
 }
-
 macro_rules! identity {
     () => {
         fn name(&self) -> &str {

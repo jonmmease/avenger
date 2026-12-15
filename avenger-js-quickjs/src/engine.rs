@@ -134,6 +134,9 @@ struct Engine {
     runtime: Runtime,
 }
 fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
+    if matches!(job.def.origin, avenger_js::Source::Pending(_)) {
+        return Err(job.def.failure("preparation", "unresolved npm libraries"));
+    }
     let id = job.def.id();
     let compile = || {
         job.def
