@@ -142,3 +142,36 @@ pub fn install(
     state.config_mut().set_extension(Arc::new(policy));
     Ok(())
 }
+
+/// Chart capabilities admitted by an isolated JavaScript publication.
+/// The renderer must not resolve external resources on a guest's behalf.
+pub fn publication_safe(chart: &avenger_chart::Chart) -> bool {
+    use avenger_chart::proto::{self, node::Node, plot::Coord};
+    fn plot(p: &proto::Plot) -> bool {
+        let local = match &p.coord {
+            Some(Coord::Cartesian(c)) => c
+                .layers
+                .iter()
+                .all(|l| !matches!(&l.mark, Some(proto::cartesian_layer::Mark::Image(_)))),
+            Some(Coord::Geo(g)) => {
+                g.options.as_ref().is_none_or(|o| o.tiles.is_none())
+                    && g.layers
+                        .iter()
+                        .all(|l| !matches!(&l.mark, Some(proto::geo_layer::Mark::Image(_))))
+            }
+            Some(Coord::Polar(_)) => true,
+            None => false,
+        };
+        local && p.guides.iter().all(plot)
+    }
+    fn node(n: &proto::Node) -> bool {
+        match &n.node {
+            Some(Node::Plot(p)) => plot(p),
+            Some(Node::Concat(c)) => c.children.iter().all(node),
+            Some(Node::Wrap(w)) => w.children.iter().all(node),
+            Some(Node::Widget(_) | Node::Empty(_)) => true,
+            None => false,
+        }
+    }
+    node(chart.root())
+}

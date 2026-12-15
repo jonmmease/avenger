@@ -42,6 +42,8 @@ for build_of in avenger-chart-web:size avenger-query-web:speed; do
 done
 cp "$repo/avenger-chart-web/element/avenger-chart.js" "$out/"
 cp "$build/avenger-query-web/"{avenger-query,avenger-query-worker}.js "$out/"
+npm ci --prefix "$quarto2" --ignore-scripts --no-audit --no-fund
+node "$quarto2/scripts/classic.mjs" "$out"
 format=$(sed -n 's/^pub const FORMAT_VERSION: u32 = \([0-9]*\);/\1/p' "$repo/avenger-chart/src/codec.rs")
 datafusion=$(awk '/^name = "datafusion"$/ { getline; gsub(/version = |"/, ""); print; exit }' "$repo/Cargo.lock")
 : >"$out/RUNTIME"

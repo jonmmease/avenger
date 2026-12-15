@@ -179,3 +179,68 @@ pub fn check(def: &Definition) -> Result<(), Problem> {
     }
     Ok(())
 }
+
+/// Build a lexical factory for one checked module. Only syntax nodes
+/// representing exports are rewritten. No loader or eval is required.
+pub fn factory(def: &Definition) -> Result<String, Problem> {
+    check(def)?;
+    let (source, _) = def.module_source();
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, &source, SourceType::mjs()).parse();
+    let mut body = String::new();
+    let mut fields = Vec::new();
+    for stmt in &parsed.program.body {
+        let slice = |span: oxc_span::Span| &source[span.start as usize..span.end as usize];
+        match stmt {
+            Statement::ExportDefaultDeclaration(d) => {
+                let text = slice(d.declaration.span());
+                if let ExportDefaultDeclarationKind::FunctionDeclaration(f) = &d.declaration {
+                    if let Some(id) = &f.id {
+                        body.push_str(text);
+                        body.push_str("\n;");
+                        fields.push(format!("default:{}", id.name));
+                        continue;
+                    }
+                }
+                fields.push(format!("default:({text}\n)"));
+            }
+            Statement::ExportNamedDeclaration(d) => {
+                if let Some(Declaration::FunctionDeclaration(f)) = &d.declaration {
+                    body.push_str(slice(f.span()));
+                    body.push_str("\n;");
+                    let id = f.id.as_ref().ok_or_else(|| Problem {
+                        offset: 0,
+                        message: "Anonymous export".into(),
+                    })?;
+                    fields.push(format!("{}:{}", id.name, id.name));
+                }
+                for spec in &d.specifiers {
+                    fields.push(format!("{}:{}", spec.exported.name(), spec.local.name()));
+                }
+            }
+            _ => {
+                body.push_str(slice(stmt.span()));
+                body.push_str("\n;");
+            }
+        }
+    }
+    let factory = format!(
+        "(function(){{\"use strict\";\n{body}\nreturn {{{}}};\n}})",
+        fields.join(",")
+    );
+    let parsed = Parser::new(&allocator, &factory, SourceType::cjs()).parse();
+    if !parsed.errors.is_empty()
+        || parsed.program.body.len() != 1
+        || !SemanticBuilder::new()
+            .with_check_syntax_error(true)
+            .build(&parsed.program)
+            .errors
+            .is_empty()
+    {
+        return Err(Problem {
+            offset: 0,
+            message: "Invalid JavaScript publication wrapper".into(),
+        });
+    }
+    Ok(factory)
+}

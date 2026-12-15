@@ -120,7 +120,7 @@ let graphless = false;
  */
 export function start(options) {
   if (!start.started) {
-    config = { colorSchemes: ["light"], fonts: [], ...options };
+    config = { colorSchemes: ["light"], fonts: options.publication ? undefined : [], ...options };
     start.started = load().then(() => {
       // With two schemes, the charts follow the scheme of the page.
       if (config.colorSchemes.length > 1) {
@@ -146,8 +146,8 @@ async function fetchBody(url) {
 }
 
 async function load() {
-  const glue = await import(new URL(config.glue, document.baseURI).href);
-  if (glue.ChartGraph) {
+  const glue = config.publication ? null : await import(new URL(config.glue, document.baseURI).href);
+  if (config.publication || glue.ChartGraph) {
     const runtime = new URL("./avenger-query.js", import.meta.url);
     runtime.search = new URL(import.meta.url).search;
     const { createClient } = await import(config.runtime ? new URL(config.runtime, document.baseURI).href : runtime.href);
@@ -582,7 +582,8 @@ class AvengerChart extends HTMLElement {
     let view;
     try {
       view = await library.ChartView.create(canvas, bytes, {
-        imageBaseUrl: this.getAttribute("image-base-url") ?? config.imageBaseUrl,
+        ...(config.publication ? { fetchImages: false } :
+          { imageBaseUrl: this.getAttribute("image-base-url") ?? config.imageBaseUrl }),
         styles: config.styles ?? undefined,
         colorScheme: transparent ? pageScheme() : schemes[0],
         transparent,
