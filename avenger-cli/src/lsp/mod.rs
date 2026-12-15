@@ -690,6 +690,7 @@ impl Server {
                 }
                 let state = self.projects.get_mut(&root).expect("an open project");
                 match watched(&root, &state.files, path) {
+                    Some(Watched::Lock | Watched::Vendor(_)) => {}
                     Some(Watched::Data(relative)) => data.push(relative),
                     Some(Watched::Project(relative)) => {
                         let role = state.files.manifest().role(&relative);

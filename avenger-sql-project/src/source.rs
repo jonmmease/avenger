@@ -33,7 +33,7 @@ pub struct FileSource {
     /// The canonical path of the root on disk, for the files of a directory on disk, through
     /// which a listing finds the directories that it already reads.
     #[cfg(not(target_arch = "wasm32"))]
-    disk: Option<std::path::PathBuf>,
+    pub(crate) disk: Option<std::path::PathBuf>,
 }
 
 /// The files under a directory of a file source, as [`FileSource::list`] gives them.
@@ -245,6 +245,7 @@ impl FileSource {
         let start = match relative(directory).as_deref() {
             None => return Err(SourceError::Path(directory.into())),
             Some("") => self.root.clone(),
+            Some(path) if crate::manifest::managed(path) => return Ok(Listing::default()),
             Some(directory) => {
                 // A listing below a child manifest must agree with a walk from the root.
                 for (i, _) in directory.match_indices('/') {
@@ -286,6 +287,9 @@ impl FileSource {
                 continue;
             }
             for directory in level.common_prefixes.into_iter().filter(visible) {
+                if crate::manifest::managed(&self.path_of(&directory)) {
+                    continue;
+                }
                 let canonical = self.canonical(&directory);
                 if canonical.is_none_or(|canonical| read.insert(canonical)) {
                     pending.push_back((directory, true));

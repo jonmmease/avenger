@@ -3,7 +3,9 @@
 pub mod add;
 pub mod charts;
 pub mod information_schema;
+mod javascript;
 mod live;
+pub use javascript::{JavaScriptPreparer, Preparation};
 mod load;
 mod manifest;
 mod path;
@@ -21,8 +23,8 @@ pub use load::{
     TableChange,
 };
 pub use manifest::{
-    DataSection, ImagesSection, Manifest, ManifestError, ModulesSection, ProjectSection, Role,
-    StyleSection, DOCUMENT_SUFFIX, FORMAT, MANIFEST, SCRIPT_SUFFIX,
+    DataSection, ImagesSection, Manifest, ManifestError, ModulesSection, NpmSection,
+    ProjectSection, Role, StyleSection, DOCUMENT_SUFFIX, FORMAT, MANIFEST, SCRIPT_SUFFIX,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::find_root;
