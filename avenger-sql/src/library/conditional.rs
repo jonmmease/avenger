@@ -1,6 +1,9 @@
 //! The conditional functions.
 
-use datafusion::{functions::expr_fn as f, logical_expr::when};
+use datafusion::{
+    functions::expr_fn as f,
+    logical_expr::{case, lit, when},
+};
 
 use super::Function;
 
@@ -16,7 +19,16 @@ pub(super) fn functions() -> Vec<Function> {
             )
             .form(
                 "(condition: BOOL, true_result: T, else_result: T) -> T where T: ANY",
-                |call| Ok(when(call.arg(0), call.arg(1)).otherwise(call.arg(2))?),
+                |call| {
+                    // DataFusion rewrites a boolean searched CASE into AND/OR,
+                    // which can run the skipped branch in a mixed batch.
+                    if *call.var("T") == super::Ty::Bool {
+                        return Ok(case(call.arg(0))
+                            .when(lit(true), call.arg(1))
+                            .otherwise(call.arg(2))?);
+                    }
+                    Ok(when(call.arg(0), call.arg(1)).otherwise(call.arg(2))?)
+                },
             )
             .safe()
             .example("IF(1 < 2, 'yes', 'no')", "'yes'")

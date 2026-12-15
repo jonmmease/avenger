@@ -312,6 +312,16 @@ async fn a_run_that_happens_once_is_the_first_tick_of_a_schedule() {
         .await,
         ["2", "1"]
     );
+    assert_eq!(
+        rows(
+            "DECLARE n INT64 DEFAULT 2;
+             CREATE FUNCTION square_next(n INT64) AS (WITH(x AS n+1, x*x));
+             SET n = WITH(v AS square_next(n), v+v) OPTIONS (every = 'frame');
+             FROM one_row |> SELECT n"
+        )
+        .await,
+        ["18"]
+    );
     // A `SET` that waits, and a variable that the script computes from its variable.
     assert_eq!(
         rows(

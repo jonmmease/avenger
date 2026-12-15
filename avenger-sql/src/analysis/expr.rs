@@ -476,6 +476,7 @@ impl Pass<'_> {
     pub(crate) fn expr(&mut self, expr: &ast::Expr, scope: Scope) -> Option<Expr> {
         let range = expr.syntax().text_range();
         match expr {
+            ast::Expr::WithExpr(w) => self.with_expr(w, scope),
             ast::Expr::Literal(literal) => self.literal(literal),
             ast::Expr::TypedLiteral(literal) => self.typed_literal(literal),
             ast::Expr::IntervalExpr(interval) => self.interval(interval, scope),
@@ -564,7 +565,7 @@ impl Pass<'_> {
             ast::Expr::ParenExpr(paren) => self.child(paren.expr(), scope),
             ast::Expr::CallExpr(call) => self.call(call, scope),
             ast::Expr::SubqueryExpr(subquery) => {
-                let (rows, read) = self.subquery_rows(subquery.paren_query()?, scope)?;
+                let (rows, read) = self.subquery_rows(subquery.paren_query()?, scope, true)?;
                 if rows.columns.len() != 1 {
                     self.error(
                         range,
@@ -577,6 +578,9 @@ impl Pass<'_> {
                 }
                 let plan = rows.plan.as_ref()?;
                 self.check_limit(plan, range)?;
+                if let Some(value) = self.with_subquery(plan, range) {
+                    return value;
+                }
                 self.check_correlation(plan, scope, range)?;
                 if !plan.all_out_ref_exprs().is_empty() && scalar_aggregate(plan).is_none() {
                     let column = Expr::Column(rows.columns[0].column.clone());
@@ -607,7 +611,7 @@ impl Pass<'_> {
                 }
             }
             ast::Expr::ExistsExpr(exists) => {
-                let (rows, read) = self.subquery_rows(exists.paren_query()?, scope)?;
+                let (rows, read) = self.subquery_rows(exists.paren_query()?, scope, false)?;
                 if let Some(read) = read {
                     return self.group_rows_exists(rows, read, range);
                 }
@@ -662,7 +666,7 @@ impl Pass<'_> {
                 Some(Expr::Exists(Exists::new(subquery, false)))
             }
             ast::Expr::ArraySubqueryExpr(array) => {
-                let (rows, read) = self.subquery_rows(array.paren_query()?, scope)?;
+                let (rows, read) = self.subquery_rows(array.paren_query()?, scope, false)?;
                 if let Some(read) = read {
                     return self.group_rows_array(rows, read, range);
                 }
@@ -672,7 +676,7 @@ impl Pass<'_> {
     }
 
     /// The plan of an optional child, which the tree lacks after a syntax error.
-    fn child(&mut self, expr: Option<ast::Expr>, scope: Scope) -> Option<Expr> {
+    pub(super) fn child(&mut self, expr: Option<ast::Expr>, scope: Scope) -> Option<Expr> {
         self.expr(&expr?, scope)
     }
 
@@ -967,6 +971,7 @@ impl Pass<'_> {
         &mut self,
         paren: ast::ParenQuery,
         scope: Scope,
+        scalar: bool,
     ) -> Option<(Rows, Option<super::group_rows::Read>)> {
         let query = paren.query()?;
         let mut outer = Outer::of(scope);
@@ -976,6 +981,25 @@ impl Pass<'_> {
         let rows = self.query(&query);
         self.subqueries -= 1;
         let outer = self.outers.pop().expect("the outer of the subquery");
+        if !self.locals.is_empty() {
+            use datafusion::common::tree_node::TreeNode;
+            let plan = rows.plan.as_ref()?;
+            let input = match plan {
+                LogicalPlan::Projection(p) if scalar && outer.group_rows.is_none() => &p.input,
+                _ => plan,
+            };
+            if input
+                .exists(|node| Ok(node.expressions().iter().any(|e| self.reads_local(e))))
+                .unwrap_or(false)
+            {
+                self.report(
+                    paren.syntax().text_range(),
+                    "A subquery can read a WITH variable only in its final scalar projection",
+                )
+                .help("compute the value in an earlier pipe and use a column for correlation");
+                return None;
+            }
+        }
         Some((rows, outer.group_rows))
     }
 
@@ -1254,6 +1278,9 @@ impl Pass<'_> {
         let refs: Vec<ast::NameRef> = path.name_refs().collect();
         let names: Vec<String> = refs.iter().map(|name| name.text()).collect::<Option<_>>()?;
         let first = names.first()?.clone();
+        if let Some(value) = self.local_path(&names, &refs, scope) {
+            return value;
+        }
         // A parameter of the body of a function that the pass inlines. Inside a subquery over the
         // body's `GROUP ROWS`, an aggregate parameter is a column of the rows.
         let param = match self.group_rows_param(&first) {
@@ -2074,7 +2101,7 @@ impl Pass<'_> {
                 self.operator("$in_array", operands, range, scope)?
             }
             ast::InSet::InQuery(query) => {
-                let rows = self.subquery_rows(query.paren_query()?, scope);
+                let rows = self.subquery_rows(query.paren_query()?, scope, false);
                 let (value, value_range) = value?.pop()?;
                 let rows = match rows? {
                     (_, Some(_)) => {
@@ -2313,6 +2340,20 @@ impl Pass<'_> {
                 )
             }
         };
+        // Preserve branch evaluation for boolean results, as for IF.
+        // DataFusion rewrites one or two boolean WHENs into eager AND/OR.
+        // Longer cases can shrink to that size after constant folding.
+        if ty == Ty::Bool && base.is_none() {
+            use datafusion::logical_expr::{case, lit};
+            let mut result = otherwise;
+            for (condition, value) in conditions.into_iter().zip(values).rev() {
+                result = case(condition)
+                    .when(lit(true), value)
+                    .otherwise(result)
+                    .ok()?;
+            }
+            return Some(result);
+        }
         let when_then = (conditions.into_iter().zip(values))
             .map(|(when, then)| (Box::new(when), Box::new(then)))
             .collect();

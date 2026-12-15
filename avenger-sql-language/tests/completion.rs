@@ -1252,3 +1252,20 @@ fn text_input_offers_named_outputs_but_no_column() {
     }
     assert!(!params.contains(&"column") && !params.contains(&"domain"));
 }
+
+#[test]
+fn scalar_with_offers_only_preceding_bindings() {
+    let (items, _) = complete("FROM penguins |> SELECT WITH(dx AS 1, dy AS $0dx+1, dx+dy) AS v");
+    assert_eq!(item(&items, "dx").unwrap().detail.as_deref(), Some("INT64"));
+    assert!(item(&items, "dy").is_none());
+    let (items, _) = complete("FROM penguins |> SELECT WITH(dx AS 1, dx) + $0");
+    assert!(item(&items, "dx").is_none());
+}
+
+#[test]
+fn scalar_with_respects_aggregate_argument_scope() {
+    let (items, _) = complete("FROM penguins |> SELECT WITH(dx AS 1, SUM($0dx) OVER ()) AS v");
+    assert!(item(&items, "dx").is_none());
+    let (items, _) = complete("FROM penguins |> AGGREGATE SUM(WITH(dx AS 1, $0dx)) AS v");
+    assert!(item(&items, "dx").is_some());
+}

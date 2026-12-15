@@ -516,6 +516,50 @@ impl Document {
             // The values and the constructors of the argument's parameter come first, and the
             // items of the place after them.
             if let Some(before) = &before {
+                // Stop at a scope that cannot capture an enclosing binding.
+                // A WITH inside an aggregate argument is still visible there.
+                for node in before.parent_ancestors() {
+                    match node.kind() {
+                        SyntaxKind::PIPE_WHERE
+                        | SyntaxKind::TABLE_SOURCE
+                        | SyntaxKind::WINDOW_SPEC => break,
+                        SyntaxKind::CALL_EXPR
+                            if self.called(&node).is_some_and(|c| {
+                                matches!(
+                                    c.function.kind,
+                                    FunctionKind::Aggregate | FunctionKind::Window
+                                )
+                            }) =>
+                        {
+                            break
+                        }
+                        _ => {}
+                    }
+                    let Some(local) = ast::WithExpr::cast(node) else {
+                        continue;
+                    };
+                    if tables && !names {
+                        break;
+                    }
+                    for binding in local.with_bindings() {
+                        if binding.syntax().text_range().end() > start {
+                            break;
+                        }
+                        if let Some(Definition::Column(column)) = binding
+                            .name()
+                            .and_then(|name| {
+                                self.model().name_at(name.syntax().text_range().start())
+                            })
+                            .map(|usage| &usage.definition)
+                        {
+                            items.push(column_item(
+                                column,
+                                rank::COLUMN,
+                                place.and_then(|p| p.expected.as_ref()),
+                            ));
+                        }
+                    }
+                }
                 self.argument_values(&root, start, place, before, calls, &mut items);
             }
             if let Some(scope) = scope.filter(|_| place.is_none_or(Place::takes_columns)) {

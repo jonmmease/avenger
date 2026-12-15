@@ -225,7 +225,7 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
     };
     if name.kind() == NAME {
         let role = match parent.kind() {
-            ALIAS | PIPE_AS | RENAME_ITEM => NameRole::Alias,
+            ALIAS | PIPE_AS | RENAME_ITEM | WITH_BINDING => NameRole::Alias,
             REPLACE_ITEM | COLUMN_DEF => NameRole::Column,
             STRUCT_FIELD => match parent.parent().map(|node| node.kind()) {
                 Some(TABLE_TYPE) => NameRole::Column,

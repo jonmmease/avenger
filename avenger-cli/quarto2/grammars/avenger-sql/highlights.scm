@@ -152,6 +152,9 @@
 (alias
   (name) @variable)
 
+(with_binding
+  (name) @variable)
+
 (pipe_as
   (name) @variable)
 
@@ -399,6 +402,8 @@
   (time_zone (path_expr (path . (name_ref) @variable)))
   (tuple_expr (path_expr (path . (name_ref) @variable)))
   (when_clause (path_expr (path . (name_ref) @variable)))
+  (with_binding (path_expr (path . (name_ref) @variable)))
+  (with_expr (path_expr (path . (name_ref) @variable)))
 ]
 ; end generated
 

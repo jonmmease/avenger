@@ -432,10 +432,6 @@ FROM UNNEST([NUMERIC '9007199254740993',NUMERIC '1',NULL]) AS x
 ## decimal-safe
 FROM UNNEST([1e40,1.25,CAST('NaN' AS FLOAT64),NULL]) AS x
 |> SELECT SAFE_CAST(x AS NUMERIC) IS NULL AS invalid
-## decimal-empty-batch
-FROM UNNEST([1]) AS n |> WHERE n > 1 |> SELECT CAST(1e40 AS NUMERIC) AS v
-## decimal-skipped
-FROM UNNEST([1]) AS n |> SELECT IF(n = 1, NUMERIC '0', CAST(1e40 AS NUMERIC)) AS v
 
 ## interval-comparison
 FROM UNNEST([INTERVAL 720 HOUR, INTERVAL 30 DAY, INTERVAL 31 DAY, NULL]) AS d
@@ -500,6 +496,43 @@ FROM UNNEST([INTERVAL 720 HOUR, NULL]) AS a |> SELECT a
 FROM UNNEST([INTERVAL 720 HOUR,INTERVAL 31 DAY]) AS d
 |> SELECT ARRAY(FROM UNNEST([INTERVAL 30 DAY]) AS j |> WHERE j=d |> SELECT 1) AS hits
 
+## scalar-with-volatile
+FROM UNNEST([1]) AS n |> SELECT WITH(x AS RAND(), x = x) AS v
+
+## scalar-with-shadow
+FROM UNNEST([1]) AS n |> SELECT WITH(n AS n + 1, n) AS v
+
+## scalar-with-outer-branch
+FROM UNNEST([1]) AS n |> SELECT IF(n = 1, 2, WITH(x AS ERROR('branch'), x)) AS v
+
+## scalar-with-unused-duplicate
+FROM UNNEST([1]) AS n |> SELECT WITH(x AS n, X AS n + 1, n) AS v
+
+## scalar-with-null
+FROM UNNEST([1]) AS n |> SELECT WITH(x AS CAST(NULL AS INT64), x IS NULL) AS v
+
+## scalar-with-nested
+FROM UNNEST([1]) AS n |> SELECT WITH(x AS n, y AS WITH(x AS x + 1, x * 2), x + y) AS v
+
+## scalar-with-subquery
+FROM UNNEST([1]) AS n |> SELECT WITH(x AS n, (FROM UNNEST([1]) AS m |> SELECT x + m)) AS v
+
+## scalar-with-aggregate
+FROM UNNEST([1,2]) AS n |> AGGREGATE SUM(WITH(x AS n+1, x*x)) AS s |> WHERE s = 13 |> SELECT 1 AS v
+
+## scalar-with-join
+FROM UNNEST([1]) AS n |> JOIN UNNEST([2]) AS m ON WITH(x AS n + 1, x = m) |> SELECT n AS v
+
+## scalar-with-computed-subquery
+FROM UNNEST([1,2]) AS n |> SELECT WITH(x AS n+2, (FROM UNNEST([1]) AS m |> SELECT x + m)) AS v
+## scalar-with-empty-subquery
+FROM UNNEST([1]) AS n |> SELECT WITH(x AS n, (FROM UNNEST([1]) AS m |> WHERE FALSE |> SELECT x)) AS v
+
+## scalar-with-case
+FROM UNNEST([1,2]) AS n |> SELECT CASE WHEN n = 1 THEN TRUE ELSE WITH(x AS IF(n=1, ERROR('skipped'), RAND()), x-x=0) END AS v
+## scalar-with-struct
+FROM UNNEST([1,2]) AS n |> SELECT WITH(p AS STRUCT(n AS a), p.a + 2) AS v
+
 ## interval-sliding-extrema
 FROM UNNEST([INTERVAL 720 HOUR,INTERVAL 31 DAY,NULL,NULL]) AS d WITH OFFSET AS i
 |> SELECT i, MIN(d) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) = INTERVAL 30 DAY AS low,
@@ -548,6 +581,15 @@ FROM UNNEST([STRUCT(1 AS id, INTERVAL 720 HOUR AS d)]) AS t |> SELECT t.id, t.d
 ## interval-pivot-group
 FROM UNNEST([STRUCT(INTERVAL 720 HOUR AS k, 'a' AS p), STRUCT(INTERVAL 30 DAY AS k, 'b' AS p)]) AS t |> SELECT t.k,t.p
 |> PIVOT(COUNT(*) FOR p IN ('a', 'b')) |> SELECT a,b
+
+## scalar-with-constant-batch
+FROM UNNEST([1,2,3]) AS n |> SELECT WITH(x AS 1, n+x) AS v
+## scalar-with-group
+FROM UNNEST([1,2,3]) AS n |> AGGREGATE SUM(n) AS total GROUP BY WITH(x AS n, x+1) AS next_n
+## decimal-empty-batch
+FROM UNNEST([1]) AS n |> WHERE n > 1 |> SELECT CAST(1e40 AS NUMERIC) AS v
+## decimal-skipped
+FROM UNNEST([1]) AS n |> SELECT IF(n = 1, NUMERIC '0', CAST(1e40 AS NUMERIC)) AS v
 
 ## interval-match
 FROM UNNEST([INTERVAL 720 HOUR,INTERVAL 30 DAY,INTERVAL 31 DAY]) AS d WITH OFFSET AS i

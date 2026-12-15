@@ -275,6 +275,7 @@ fn spaced(prev: &SyntaxToken, next: &SyntaxToken) -> bool {
     }
     match n {
         // The columns of a table follow its name after a space, unlike a call's arguments.
+        K::L_PAREN if np == Some(K::WITH_EXPR) => false,
         K::L_PAREN if np == Some(K::COLUMN_LIST) => true,
         // The term of a recursive union follows the alias of its depth after a space.
         K::L_PAREN if parent_kind_of(next, 2) == Some(K::PIPE_RECURSIVE_UNION) => true,

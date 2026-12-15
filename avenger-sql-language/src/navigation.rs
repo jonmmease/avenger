@@ -100,6 +100,9 @@ impl Document {
     pub fn definition(&self, offset: Offset) -> Option<DefinitionLink> {
         let name = self.model().name_at(self.clamp(offset))?;
         let key = Key::of(&name.definition)?;
+        if name.range == key.range() {
+            return None;
+        }
         Some(DefinitionLink {
             origin: name.range,
             target: key.range(),
@@ -207,7 +210,10 @@ impl Document {
             .map(|reference| moved(reference.range))
             .collect();
         let resolved: Vec<TextRange> = (renamed_document.model().names.iter())
-            .filter(|name| Key::of(&name.definition).as_ref() == Some(&renamed))
+            .filter(|name| {
+                name.range != renamed.range()
+                    && Key::of(&name.definition).as_ref() == Some(&renamed)
+            })
             .map(|name| name.range)
             .collect();
         if !uses.iter().all(|range| resolved.contains(range)) || resolved.len() != uses.len() {

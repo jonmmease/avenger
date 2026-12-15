@@ -422,3 +422,22 @@ fn text_input_output_references_rename_with_the_counter() {
     let edits = doc.rename(find(&doc, "attempts", 1), "tries").unwrap();
     assert_eq!(edited(&doc, &edits), text.replace("attempts", "tries"));
 }
+
+#[test]
+fn with_uses_the_nearest_preceding_binding() {
+    let doc = document("FROM penguins |> SELECT WITH(dx AS 1, WITH(dx AS dx+1, dx)) AS v");
+    for (read, decl) in [(2, 0), (3, 1)] {
+        assert_eq!(
+            target(&doc, "dx", read),
+            Some(("dx", usize::from(find(&doc, "dx", decl))))
+        );
+    }
+}
+
+#[test]
+fn a_local_rename_skips_the_shadowing_binding() {
+    let doc = document("FROM penguins |> SELECT WITH(dx AS 1, WITH(dx AS dx+1, dx)) AS v");
+    let edits = doc.rename(find(&doc, "dx", 0), "distance").unwrap();
+    assert_eq!(edits.len(), 2);
+    assert!(doc.definition(find(&doc, "dx", 0)).is_none());
+}

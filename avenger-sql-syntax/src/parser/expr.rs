@@ -689,16 +689,26 @@ impl Parser<'_> {
                 INTERVAL_EXPR
             }
             "WITH" if next == L_PAREN => {
-                // GoogleSQL's WITH expression, `WITH(a AS 1, a + 1)`.
-                let range = self.range();
-                self.error(
-                    DiagnosticCode::Unsupported,
-                    range,
-                    "avenger-sql has no WITH expressions",
-                );
                 self.bump_keyword();
-                self.skip_balanced();
-                ERROR
+                self.parens(|p| {
+                    if !p.keyword_at(1, "AS") {
+                        p.error_expected("a name followed by AS");
+                    }
+                    while p.keyword_at(1, "AS") {
+                        let binding = p.start();
+                        let named = p.name(NameRole::Alias);
+                        if !named {
+                            binding.complete(p, WITH_BINDING);
+                            break;
+                        }
+                        p.expect_keyword("AS");
+                        p.expr();
+                        p.expect(COMMA, "`,`");
+                        binding.complete(p, WITH_BINDING);
+                    }
+                    p.expr();
+                });
+                WITH_EXPR
             }
             "EXISTS" => {
                 self.bump_keyword();

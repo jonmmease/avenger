@@ -2258,6 +2258,25 @@ fn inlining_does_not_repeat_the_field_ranges_of_a_replacement() {
 }
 
 #[tokio::test]
+async fn with_evaluates_each_binding_once_when_its_branch_runs() {
+    for body in ["n", "IF(n = 1, 2, x)"] {
+        let sql =
+            format!("FROM UNNEST([1]) AS n |> SELECT WITH(x AS ERROR('unused'), {body}) AS v");
+        assert!(pass::run_in(&pass::session(), &catalog(), &sql)
+            .await
+            .unwrap_err()
+            .iter()
+            .any(|err| err.contains("unused")));
+    }
+    let text = table(
+        "FROM UNNEST([1,2]) AS n
+        |> SELECT IF(n = 1, TRUE, WITH(x AS IF(n = 1, ERROR('skipped'), RAND()), x - x = 0)) AS v",
+    )
+    .await;
+    assert_eq!(text.matches("true").count(), 2, "{text}");
+}
+
+#[tokio::test]
 async fn membership_retains_avenger_numeric_widening_and_null_arrays() {
     use datafusion::arrow::array::AsArray;
     let result = pass::run(

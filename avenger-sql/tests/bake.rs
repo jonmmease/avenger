@@ -523,9 +523,11 @@ async fn baked_membership_and_struct_equality_keep_sql_results() {
     let text = "FROM UNNEST([1, 2]) AS x |> ORDER BY x
         |> SELECT x NOT IN UNNEST([1, NULL]) AS excluded,
             STRUCT(1 AS a, 2 AS b) = STRUCT(x AS b, 2 AS a) AS same,
+            WITH(a AS x + 1, b AS a + 1, a + b = 5) AS local_value,
             INTERVAL 1 YEAR = INTERVAL 12 MONTH AS same_duration,
             CAST(CAST(x AS FLOAT64) AS NUMERIC) = NUMERIC '1' AS cast_value,
             MIN(IF(x=1, INTERVAL 720 HOUR, INTERVAL 31 DAY)) OVER () = INTERVAL 30 DAY AS elapsed,
+            WITH(a AS x+1, (FROM UNNEST([1]) AS j |> SELECT a+j=3)) AS captured,
             ARRAY_LENGTH(ARRAY_AGG(DISTINCT IF(x=1, INTERVAL 720 HOUR, INTERVAL 30 DAY)) OVER ())=1 AS dedup,
             SAFE_CAST(1e40 * x AS NUMERIC) IS NULL AS safe_conversion";
     let batches = baked_rows(text).await;
@@ -540,11 +542,13 @@ async fn baked_membership_and_struct_equality_keep_sql_results() {
         .collect();
     assert_eq!(same, [Some(true), Some(false)]);
     for (column, expected) in [
-        (2, [true, true]),
-        (3, [true, false]),
-        (4, [true, true]),
+        (2, [true, false]),
+        (3, [true, true]),
+        (4, [true, false]),
         (5, [true, true]),
-        (6, [true, true]),
+        (6, [true, false]),
+        (7, [true, true]),
+        (8, [true, true]),
     ] {
         let actual: Vec<_> = batches
             .iter()
@@ -563,6 +567,7 @@ async fn optimization_keeps_one_volatile_call_per_interval_operand() {
         "v BETWEEN INTERVAL 0 DAY AND INTERVAL 1 DAY",
         "NULLIF(v, INTERVAL 1 DAY)",
         "MIN(v) OVER ()",
+        "WITH(x AS v, x = INTERVAL 1 DAY OR x = INTERVAL 2 DAY)",
     ] {
         let source = expr.replace('v', "(INTERVAL CAST(RAND()*3 AS INT64) DAY)");
         let text = format!("FROM UNNEST([1,2]) AS n |> SELECT {source} AS value");

@@ -1575,6 +1575,25 @@ fn decimal_membership_validates_each_literal_even_for_null_probes() {
 }
 
 #[test]
+fn with_diagnoses_invalid_references() {
+    for (expr, message) in [
+        (
+            "WITH(a AS later, later AS 1, 2)",
+            "Unrecognized name: later",
+        ),
+        ("WITH(a AS x, A AS a+1, a)", "ambiguous"),
+        ("WITH(a AS x, SUM(a) OVER ())", "aggregate or analytic"),
+        ("WITH(a AS x, a) + a", "Unrecognized name: a"),
+    ] {
+        let errors = pass::errors(&format!("FROM t |> SELECT {expr} AS v"));
+        assert!(
+            errors.iter().any(|(msg, _)| msg.contains(message)),
+            "{expr}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn interval_aggregates_check_the_written_window_modifiers() {
     for f in ["ARRAY_AGG", "MIN", "MAX"] {
         let q = format!("FROM UNNEST([INTERVAL 1 DAY]) AS d WITH OFFSET AS i |> SELECT {f}(DISTINCT d) OVER (ORDER BY i) AS v");

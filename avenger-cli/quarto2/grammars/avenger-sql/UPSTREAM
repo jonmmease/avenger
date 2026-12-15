@@ -1,4 +1,4 @@
 avenger-vis/tree-sitter-avenger-sql
-commit 4e4df0b724eec03a958c594e9c25fc7d8c7b133e
-41e4ec6bfcf06b5c8ce698171b9e06688e8ce886ddd4964757882a1c8f9b211f  target/tree-sitter-avenger-sql.wasm
-347a20ae2cdc51e0c0bb29becf77f40db90ebf26434123c55ade12b330622048  queries/highlights.scm
+commit 2e7dfeb5ce7d48118fd071f3a0bcc6a9926e66a4
+be16ed733a61408453c47e7f7cefb67c2d93fa9c6fd8d4ac454de20fd95509c1  target/tree-sitter-avenger-sql.wasm
+ee08dd31003318b43e72dbe3b67323c71fc7e87b5aeee6f5102a198930365dc7  queries/highlights.scm

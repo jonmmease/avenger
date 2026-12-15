@@ -336,6 +336,8 @@ pub const SOURCES: &str = "FROM a NATURAL LEFT OUTER JOIN b, c AS c2 WITH OFFSET
 
 /// Expressions of every form.
 pub const EXPRESSIONS: &[&str] = &[
+    "WITH(a AS 1, a + 1)",
+    "WITH(a AS 1, b AS a + 2, WITH(c AS b, c + a))",
     "x IN (1, 2, 3)",
     "x NOT IN (FROM t |> SELECT y)",
     "x IN UNNEST(arr)",
@@ -774,11 +776,7 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
         "PARTITION",
     ),
     ("FROM t |> SELECT **s", "no `**` unpack", "**"),
-    (
-        "FROM t |> SELECT WITH(a AS 1, a + 1) AS v",
-        "no WITH expressions",
-        "WITH",
-    ),
+    ("FROM t |> SELECT WITH(1)", "a name followed by AS", "1"),
     ("FROM t |> DROP **s", "no `**` unpack", "**"),
     (
         "FROM (t1 JOIN t2 JOIN t3 USING (x) USING (y))",

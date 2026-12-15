@@ -2503,6 +2503,8 @@ pub(crate) struct Pass<'a> {
     resolved: script::Resolved,
     /// The arguments of the parameters of the body of a function that the pass inlines.
     params: Vec<(String, datafusion::logical_expr::Expr)>,
+    /// Lexical bindings introduced by scalar WITH, in declaration order.
+    locals: Vec<locals::Local>,
     /// The record of each parameter of the body of the function that the pass inlines, by its
     /// name, beside `params`.
     param_records: Vec<(String, usize)>,
@@ -2657,6 +2659,7 @@ impl<'a> Pass<'a> {
             resolving: Vec::new(),
             resolved: script::Resolved::default(),
             params: Vec::new(),
+            locals: Vec::new(),
             param_records: Vec::new(),
             captures: Vec::new(),
             capture_error: None,

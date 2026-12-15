@@ -43,7 +43,7 @@
 //   the pipe `CALL`'s `PARTITION BY` and `ORDER BY`, and `LIMIT ALL`.
 // - `COLLATE` in order keys and after types, dot-star after an expression that isn't a path,
 //   and dot-star in `AGGREGATE`.
-// - Chained calls, quantified comparisons, lambdas, `WITH(...)` expressions, `::` casts, `@@`
+// - Chained calls, quantified comparisons, lambdas, `::` casts, `@@`
 //   system variables, argument aliases, and dotted type names.
 // - `OFFSET`, `LIMIT ALL`, `WHERE` and `GROUP BY` in an aggregate call.
 // - Graph queries, protocol buffers, `NEW`, `ENUM` and macros.
@@ -847,6 +847,7 @@ Expr =
 | InExpr
 | LikeExpr
 | CaseExpr
+| WithExpr
 | CastExpr
 | ExtractExpr
 | ArrayExpr
@@ -951,6 +952,14 @@ LikeExpr =
 /// `{ANY | SOME | ALL} (patterns)`
 QuantifiedPatterns =
   ('any' | 'some' | 'all') InSet
+
+/// `WITH(x AS value, ..., result)`
+WithExpr =
+  'with' '(' WithBinding* Expr ')'
+
+/// A scalar name visible in the expressions that follow.
+WithBinding =
+  Name 'as' Expr ','
 
 /// `CASE [value] WHEN ... THEN ... [ELSE ...] END`
 CaseExpr =
