@@ -13,7 +13,7 @@ const A: &str = "https://cdn.jsdelivr.net/npm/@s/a@1.0.0/+esm";
 const B: &str = "https://cdn.jsdelivr.net/npm/b@2.0.0/+esm";
 const META: &str = "https://data.jsdelivr.com/v1/packages/npm/@s/a/resolved?specifier=%5E1.0.0";
 
-fn client(entries: &[(&str, &str)]) -> Client {
+pub(super) fn client(entries: &[(&str, &str)]) -> Client {
     let mut c = Client::default();
     c.fake = Some(
         entries
