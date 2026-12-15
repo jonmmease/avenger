@@ -1406,11 +1406,65 @@ async fn in_unnest_uses_sql_equality() {
     );
 }
 
+#[tokio::test]
+async fn projected_membership_keeps_duplicates_and_unknown_results() {
+    let query = "FROM UNNEST([1, 2, 2, NULL]) AS x WITH OFFSET AS i
+        |> EXTEND x IN (FROM UNNEST([2, 2, NULL]) AS k |> SELECT k) AS hit
+        |> SET hit = CASE WHEN i=1 THEN x NOT IN (FROM UNNEST([2, NULL]) AS k |> SELECT k) ELSE hit END
+        |> SELECT i, hit, x NOT IN (FROM UNNEST([1]) AS k |> WHERE FALSE |> SELECT k) AS empty_set
+        |> ORDER BY i";
+    assert_eq!(
+        json(query).await,
+        r#"[{"i":0,"hit":null,"empty_set":true},{"i":1,"hit":false,"empty_set":true},{"i":2,"hit":true,"empty_set":true},{"i":3,"hit":null,"empty_set":true}]"#
+    );
+}
+
+#[tokio::test]
+async fn projected_membership_respects_ordered_limits_and_empty_aggregates() {
+    let query = "FROM UNNEST([0, 1, 2]) AS x
+        |> SELECT x,
+            x IN (FROM UNNEST([1.0, 0.0, 2.0]) AS k |> SELECT k |> ORDER BY k DESC |> LIMIT 1 OFFSET 1) AS hit,
+            x IN (FROM UNNEST([1]) AS k |> WHERE FALSE |> AGGREGATE COUNT(*)) AS is_zero
+        |> ORDER BY x";
+    assert_eq!(
+        json(query).await,
+        r#"[{"x":0,"hit":false,"is_zero":true},{"x":1,"hit":true,"is_zero":false},{"x":2,"hit":false,"is_zero":false}]"#
+    );
+}
+
+#[tokio::test]
+async fn projected_membership_limits_candidates_before_collecting_them() {
+    let query = "FROM UNNEST([1, 2]) AS x
+        |> SELECT x,
+            x IN (FROM UNNEST([1, 2]) AS k
+                |> SELECT IF(k=1, k, ERROR('late')) AS v |> LIMIT 1) AS hit,
+            x NOT IN (FROM UNNEST([1]) AS k
+                |> SELECT CAST(ERROR('unused') AS INT64) |> LIMIT 0) AS absent
+        |> ORDER BY x";
+    assert_eq!(
+        json(query).await,
+        r#"[{"x":1,"hit":true,"absent":true},{"x":2,"hit":false,"absent":true}]"#
+    );
+}
+
+#[tokio::test]
+async fn one_null_candidate_is_not_an_empty_set() {
+    let query = "FROM UNNEST([1, NULL]) AS x
+        |> SELECT x IN (FROM UNNEST([CAST(NULL AS INT64)]) AS k |> SELECT k) AS hit,
+            x NOT IN (FROM UNNEST([1]) AS k |> WHERE FALSE |> AGGREGATE MAX(k)) AS miss";
+    assert_eq!(
+        json(query).await,
+        r#"[{"hit":null,"miss":null},{"hit":null,"miss":null}]"#
+    );
+}
+
 #[test]
 fn unsupported_correlations_fail_during_analysis() {
     for (sql, at, message) in [
         ("FROM UNNEST([1,2,3]) AS n |> EXTEND [n,n+1] AS a |> SELECT ARRAY(FROM UNNEST(a) AS e |> SELECT e+1 AS v) AS arr", "a", "UNNEST"),
         ("FROM UNNEST([STRUCT(['a','b'] AS tags)]) AS p |> WHERE EXISTS(FROM UNNEST(p.tags) AS t |> WHERE t IN UNNEST(['b'])) |> SELECT p.tags", "p.tags", "UNNEST"),
+        ("FROM t |> SELECT t.x IN (FROM u |> WHERE u.x = t.x |> SELECT x) AS hit", "t.x IN", "outer column"),
+        ("FROM t |> ORDER BY t.x IN (FROM u |> SELECT x)", "t.x IN", "ORDER BY"),
         ("FROM t |> SELECT ARRAY(FROM u |> WHERE u.x >= t.x |> SELECT x) AS xs", "ARRAY(", "equality"),
         ("FROM t AS a |> WHERE EXISTS(FROM u |> WHERE EXISTS(FROM t AS c |> WHERE c.x = u.x AND c.x = a.x))", "a.x", "one query level"),
         ("FROM t |> SELECT ARRAY(FROM u |> WHERE u.x = t.x |> SELECT x |> LIMIT 1) AS xs", "ARRAY(", "LIMIT"),

@@ -524,6 +524,26 @@ async fn baked_recursive_distinct_keeps_the_original_calendar_interval() {
 }
 
 #[tokio::test]
+async fn baked_projected_membership_preserves_nulls() {
+    let text = "FROM UNNEST([1, 2, 3]) AS x |> ORDER BY x
+        |> SELECT STRUCT(x AS a) NOT IN (
+            FROM UNNEST([1, NULL]) AS k |> SELECT STRUCT(k AS b)
+        ) AS missed,
+        x IN (FROM u |> WHERE x=2 |> SELECT x) AS hit";
+    let batches = baked_rows(text).await;
+    for (column, expected) in [
+        (0, [Some(false), None, None]),
+        (1, [Some(false), Some(true), Some(false)]),
+    ] {
+        let actual: Vec<_> = batches
+            .iter()
+            .flat_map(|b| b.column(column).as_boolean().iter())
+            .collect();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[tokio::test]
 async fn baked_membership_and_struct_equality_keep_sql_results() {
     let text = "FROM UNNEST([1, 2]) AS x |> ORDER BY x
         |> SELECT x NOT IN UNNEST([1, NULL]) AS excluded,

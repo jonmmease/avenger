@@ -1192,7 +1192,22 @@ impl Pass<'_> {
                 plan,
             ))));
         }
-        let (plan, skip, fetch, order) = split_limit(plan);
+        // Keep an independent literal limit below collection so discarded
+        // projections need not run. Parameters still need checked_bound after
+        // binding, since a native LIMIT treats NULL as unbounded.
+        let (plan, skip, fetch, order) = match &plan {
+            LogicalPlan::Limit(limit)
+                if limit
+                    .skip
+                    .iter()
+                    .chain(&limit.fetch)
+                    .all(|n| matches!(n.as_ref(), Expr::Literal(..)))
+                    && !correlated(&limit.input) =>
+            {
+                (plan, int(0), int(i64::MAX), Vec::new())
+            }
+            _ => split_limit(plan),
+        };
         let values = Expr::AggregateFunction(AggregateFunction::new_udf(
             datafusion::functions_aggregate::array_agg::array_agg_udaf(),
             vec![value],
@@ -2305,21 +2320,28 @@ impl Pass<'_> {
                     return None;
                 };
                 self.interval_key(&ty, value_range, "IN subquery")?;
-                if matches!(
-                    scope.clause,
-                    "pipe SELECT"
-                        | "pipe EXTEND"
-                        | "pipe SET"
-                        | "pipe ORDER BY clause"
-                        | "JOIN ON clause"
-                        | WHERE_MODIFIER
-                        | ARGUMENT
-                ) {
-                    self.report(range, "IN and NOT IN subqueries are supported only in filters")
-                        .help("use |> WHERE to filter on membership, or use IN UNNEST with an array of values");
+                let projected = match scope.clause {
+                    "pipe SELECT" | "pipe EXTEND" | "pipe SET" => true,
+                    // A function body is checked again in its caller's scope.
+                    "pipe WHERE clause"
+                    | "Pipe IF condition expression"
+                    | super::script::FUNCTION_BODY => false,
+                    clause => {
+                        self.report(range, format!("Unsupported IN or NOT IN subquery in {clause}"))
+                            .help("compute membership in SELECT or EXTEND, or use IN UNNEST with an array of values");
+                        return None;
+                    }
+                };
+                let plan = rows.plan.as_ref()?;
+                let correlated = !plan.all_out_ref_exprs().is_empty();
+                if projected && correlated {
+                    self.report(
+                        range,
+                        "An IN or NOT IN subquery in a projection cannot read an outer column",
+                    )
+                    .help("put the outer value on the left and return candidates from an independent query");
                     return None;
                 }
-                let plan = rows.plan.as_ref()?;
                 self.check_limit(plan, range)?;
                 // A positive conjunct of WHERE can use a semi join. Under
                 // NOT or OR the three-valued result must survive.
@@ -2338,12 +2360,13 @@ impl Pass<'_> {
                     || in_expr.not_kw().is_some()
                     || matches!(plan, LogicalPlan::Limit(_))
                     || scalar_aggregate(plan).is_some())
-                    && !plan.all_out_ref_exprs().is_empty()
+                    && correlated
                     && scope.clause != "Pipe IF condition expression";
                 let semi_join = direct && in_expr.not_kw().is_none() && native_key(&ty);
-                // A semi join suffices for a positive filter. Elsewhere the
-                // presence of a null candidate can change the result.
-                let collect = grouped
+                // Projected membership must keep every outer row and distinguish
+                // an empty set from a miss against a set containing NULL.
+                let collect = projected
+                    || grouped
                     || ((ty.contains_struct() || ty.is_interval() || matches!(ty, Ty::Array(_)))
                         && !semi_join);
                 let value = if collect || ty.contains_struct() {

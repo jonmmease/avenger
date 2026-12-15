@@ -2064,16 +2064,25 @@ fn an_empty_array_preserves_its_declared_type_after_inlining() {
     }
 }
 
+#[tokio::test]
+async fn membership_can_compare_columns_of_two_tables_without_filtering() {
+    let query = "FROM t |> ORDER BY x |> SELECT x NOT IN (FROM u |> SELECT x) AS missing";
+    assert_eq!(values(&table(query).await), ["true", "false", "false"]);
+}
+
 #[test]
 fn unsupported_subqueries_point_to_their_use() {
     for (sql, frag) in [
         ("FROM t |> WHERE EXISTS(FROM u |> WHERE u.x = t.x |> LIMIT 1 OFFSET 1 |> SELECT x)", "EXISTS("),
         ("FROM t |> ORDER BY EXISTS(FROM u |> WHERE u.x=t.x)", "EXISTS("),
         ("FROM t |> JOIN u ON EXISTS(FROM one_row |> WHERE t.x=1)", "EXISTS("),
+        ("FROM t |> AGGREGATE COUNT(*) IN (FROM u |> SELECT x) AS hit", "COUNT(*) IN"),
+        ("FROM t |> AGGREGATE COUNT(*) AS n GROUP BY x IN (FROM u |> SELECT x) AS hit", "x IN"),
+        ("FROM UNNEST([1 IN (FROM u |> SELECT x)]) AS hit", "1 IN"),
+        ("DECLARE flag BOOL DEFAULT 1 IN (FROM u |> SELECT x); FROM t |> SELECT flag", "1 IN"),
         ("FROM t |> AGGREGATE SUM(x WHERE x IN (FROM u |> SELECT x)) AS v", "x IN"),
         ("CREATE FUNCTION f(e INT64) AS (EXISTS(FROM u |> WHERE x=e)); CREATE FUNCTION g(k INT64) AS (f(k)); FROM t |> AGGREGATE g(MAX(x)) AS v", "MAX(x)"),
         ("FROM t |> EXTEND EXISTS(FROM u |> WHERE u.x < t.x) AS hit", "EXISTS("),
-        ("FROM t |> SELECT x NOT IN (FROM u |> SELECT x) AS hit", "x NOT IN"),
         ("FROM t |> AGGREGATE SUM((FROM u |> WHERE u.x=t.x |> AGGREGATE COUNT(*))) AS v", "(FROM"),
         ("CREATE FUNCTION hurt(e INT64) AS (EXISTS(FROM u |> WHERE x=e)); FROM t |> AGGREGATE hurt(MAX(x)) AS v", "MAX(x)"),
     ] {
@@ -2155,6 +2164,19 @@ async fn table_queries_bind_independently_of_a_pipe_input() {
     ] {
         let sql = format!("{function} {call}");
         assert_eq!(values(&table(&sql).await), ["3"]);
+    }
+}
+
+#[tokio::test]
+async fn projected_membership_checks_bound_limits_and_offsets() {
+    for bound in ["-1", "NULL"] {
+        for clause in ["LIMIT k", "LIMIT 1 OFFSET k"] {
+            let sql = format!(
+                "DECLARE k INT64 DEFAULT {bound}; FROM t |> SELECT x IN (FROM u |> SELECT x |> {clause}) AS hit"
+            );
+            let errors = pass::run(&sql).await.unwrap_err().join(" ");
+            assert!(errors.contains("non-negative integer"), "{sql}: {errors}");
+        }
     }
 }
 
