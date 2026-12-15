@@ -101,6 +101,15 @@ fn a_name_prints_the_page_of_its_function_or_its_constructors() {
         kinds.iter().filter(|kind| **kind == "constructor").count() >= 2,
         "{kinds:?}"
     );
+    // Each form of track has its own callers.
+    let (_, stdout, _) = avenger(&here, &["docs", "track"]);
+    let pages: Vec<_> = stdout.split("## `track`").skip(1).collect();
+    assert_eq!(pages.len(), 2);
+    for page in pages {
+        let stack = page.contains("track(child:");
+        assert_eq!(page.contains("hstack(track("), stack, "{page}");
+        assert_eq!(page.contains("tracks => [track("), !stack, "{page}");
+    }
     // `--brief` and `--examples`.
     let (_, stdout, _) = avenger(&here, &["docs", "DATE_TRUNC", "--brief"]);
     assert!(
@@ -287,7 +296,31 @@ fn search_ranks_the_entries_and_names_an_alias() {
     assert!(stdout.starts_with("date_trunc "), "{stdout}");
     assert!(stderr.starts_with("no entry `date_trunk`"), "{stderr}");
     // Filters, with words and alone.
-    let (_, value) = json(&here, &["docs", "search", "date", "--kind", "scalar"]);
+    // Search displays the family of a chart function even when its SQL kind is scalar.
+    let (_, value) = json(&here, &["docs", "search", "hstack", "--kind", "scalar"]);
+    let results = value["results"].as_array().unwrap();
+    assert!(
+        results
+            .iter()
+            .any(|r| r["name"] == "hstack" && r["kind"] == "composition"),
+        "{value}"
+    );
+    assert!(
+        !results.iter().any(|r| r["name"] == "hstack_agg"),
+        "{value}"
+    );
+    let (_, value) = json(
+        &here,
+        &[
+            "docs",
+            "search",
+            "date",
+            "--kind",
+            "scalar",
+            "--family",
+            "googlesql",
+        ],
+    );
     let results = value["results"].as_array().unwrap();
     assert!(results.iter().all(|r| r["kind"] == "scalar"), "{value}");
     assert!(results.iter().any(|r| r["name"] == "date_trunc"), "{value}");

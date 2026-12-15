@@ -214,8 +214,8 @@ fn pages(library: &Library, name: &str, options: &Options) -> Result<Vec<Page>, 
         .collect();
     if !written.is_empty() {
         for (written, constructor) in written {
-            let places = library.constructor_places(written).to_vec();
-            pages.push(function_page(constructor, written, Some(&places), options));
+            let places = library.constructor_places_for(written, &constructor.name);
+            pages.push(function_page(constructor, written, Some(places), options));
         }
     } else if let Some(constructor) = library.constructor(name).filter(|constructor| {
         avenger_sql::library::standard::builtin_module(&constructor.name).is_none()
@@ -304,7 +304,12 @@ fn unique_places(library: &Library, unique: &str) -> Vec<String> {
         } = entry
         {
             if constructor.name == unique {
-                places.extend(library.constructor_places(written).iter().cloned());
+                places.extend(
+                    library
+                        .constructor_places_for(written, unique)
+                        .iter()
+                        .cloned(),
+                );
             }
         }
     }
@@ -401,8 +406,8 @@ fn path_page(library: &Library, path: &str, options: &Options) -> Result<Page, S
     }
     Ok(match node {
         Node::Function(function, written) => {
-            let places = library.constructor_places(&written).to_vec();
-            let mut page = function_page(function, &written, Some(&places), options);
+            let places = library.constructor_places_for(&written, &function.name);
+            let mut page = function_page(function, &written, Some(places), options);
             page.name = path.to_string();
             page
         }
@@ -655,7 +660,7 @@ fn all(library: &Library) -> Vec<Page> {
         else {
             continue;
         };
-        let places = library.constructor_places(written);
+        let places = library.constructor_places_for(written, &constructor.name);
         constructors.push('\n');
         constructors.push_str(&library::constructor_entry(constructor, written, places));
     }

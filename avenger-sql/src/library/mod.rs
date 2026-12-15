@@ -1612,6 +1612,14 @@ impl Resolved {
     }
 }
 
+/// Diagnostics know only the written name. Reference pages know the particular constructor,
+/// too, so they can distinguish e.g. a stack child from a concat size, both written `track`.
+#[derive(Default)]
+struct ConstructorPlaces {
+    examples: Vec<String>,
+    by_constructor: HashMap<String, Vec<String>>,
+}
+
 /// GoogleSQL's functions and avenger's, by name, and the constructors of avenger's charts, which
 /// only the arguments of a chart function take, by their unique names.
 pub struct Library {
@@ -1628,7 +1636,7 @@ pub struct Library {
     constructors: HashMap<String, Function>,
     /// The places of each name of a constructor, such as ``pin => pin(...)` in `scale(...)``,
     /// the first places that a walk from the chart functions finds.
-    places: HashMap<String, Vec<String>>,
+    places: HashMap<String, ConstructorPlaces>,
     /// The constructors by the names that calls write, from [`Library::find_written`].
     written: std::collections::BTreeMap<String, Vec<(String, String)>>,
     /// The references of the standard modules other than the prelude, whose functions a call
@@ -1717,8 +1725,8 @@ impl Library {
     /// functions first finds a parameter that takes it, as ``pin => pin(...)` in `scale(...)``.
     /// The walk reaches the widgets after the other chart functions and their constructors, so
     /// an option that a widget shares with a scale, such as `pin`, names the scale first.
-    fn find_places(&self) -> HashMap<String, Vec<String>> {
-        let mut places: HashMap<String, Vec<String>> = HashMap::new();
+    fn find_places(&self) -> HashMap<String, ConstructorPlaces> {
+        let mut places: HashMap<String, ConstructorPlaces> = HashMap::new();
         let mut seen = std::collections::HashSet::new();
         let mut queue: std::collections::VecDeque<(&Function, String)> = (self.functions.iter())
             .filter(|function| {
@@ -1756,10 +1764,20 @@ impl Library {
                         true => format!("[{}(...)]", builds.name),
                         false => format!("{}(...)", builds.name),
                     };
-                    let place = format!("`{} => {call}` in `{name}(...)`", param.name);
-                    let list = places.entry(builds.name.to_ascii_lowercase()).or_default();
-                    if list.len() < 3 && !list.contains(&place) {
-                        list.push(place);
+                    let place = if param.name == "chart" {
+                        format!("`{name}({call})`")
+                    } else {
+                        format!("`{} => {call}` in `{name}(...)`", param.name)
+                    };
+                    let entry = places.entry(builds.name.to_ascii_lowercase()).or_default();
+                    let specific = entry
+                        .by_constructor
+                        .entry(builds.constructor.clone())
+                        .or_default();
+                    for list in [&mut entry.examples, specific] {
+                        if list.len() < 3 && !list.contains(&place) {
+                            list.push(place.clone());
+                        }
                     }
                     if seen.insert(builds.constructor.clone()) {
                         if let Some(constructor) = self.constructors.get(&builds.constructor) {
@@ -1825,7 +1843,17 @@ impl Library {
     /// The places where a parameter of a chart function takes a constructor named `name`, such as
     /// ``pin => pin(...)` in `scale(...)``, or none when no constructor has the name.
     pub fn constructor_places(&self, name: &str) -> &[String] {
-        (self.places.get(&name.to_ascii_lowercase())).map_or(&[], Vec::as_slice)
+        self.places
+            .get(&name.to_ascii_lowercase())
+            .map_or(&[], |p| p.examples.as_slice())
+    }
+
+    /// Examples for just the constructor `unique` under the name `written`.
+    pub fn constructor_places_for(&self, written: &str, unique: &str) -> &[String] {
+        self.places
+            .get(&written.to_ascii_lowercase())
+            .and_then(|p| p.by_constructor.get(unique))
+            .map_or(&[], Vec::as_slice)
     }
 
     fn add(&mut self, function: Function) {
