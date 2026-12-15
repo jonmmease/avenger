@@ -242,12 +242,12 @@ impl WorkerGraph {
     }
 }
 
-#[wasm_bindgen(js_name=safeChart)]
+#[wasm_bindgen(js_name=safeChart, skip_typescript)]
 pub fn safe_chart(bytes: Vec<u8>) -> bool {
     avenger_chart::Chart::from_bytes(bytes)
         .is_ok_and(|c| avenger_query_graph::javascript::publication_safe(&c))
 }
-#[wasm_bindgen(js_name=safeChange)]
+#[wasm_bindgen(js_name=safeChange, skip_typescript)]
 pub fn safe_change(bytes: Vec<u8>) -> bool {
     avenger_chart::ChangeMessage::from_bytes(bytes)
         .is_ok_and(|m| avenger_chart_app::ChartChange::from_message(&m).is_ok())

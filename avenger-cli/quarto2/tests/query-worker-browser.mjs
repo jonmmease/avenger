@@ -28,7 +28,7 @@ const server = createServer(async (req, res) => {
     if (path === "/fixtures/" + name) {
       file = resolve(repo, "avenger-query-graph/tests/baselines/chart_graph", name);
     } else if (mode === "source" && path === runtime + name && ["avenger-chart.js", "avenger-views.js", "avenger-query.js", workerName].includes(name)) {
-      file = resolve(repo, name === "avenger-chart.js" ? "avenger-chart-web/element" : "avenger-query-web/runtime", name);
+      file = resolve(repo, ["avenger-chart.js", "avenger-views.js"].includes(name) ? "avenger-chart-web/element" : "avenger-query-web/runtime", name);
     }
     const type = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
     const body = path === "/probe.html" ? "<!doctype html>" :

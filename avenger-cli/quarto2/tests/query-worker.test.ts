@@ -473,6 +473,11 @@ test("a rejected replacement preserves pending state and a failed create waits f
   await turn();
   assert.equal(el.view.value, 5);
   assert.deepEqual(p.errors, ["view"]);
+  p.options.output = 3;
+  p.options.state = 6;
+  p.frame();
+  await p.finish();
+  assert.equal(el.view.value, 6);
   p.options.fail = "create";
   const peer = p.mount();
   await turn();

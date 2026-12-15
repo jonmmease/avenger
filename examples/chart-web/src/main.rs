@@ -54,7 +54,7 @@ fn main() {
     .expect("the element writes");
     std::fs::write(
         site.join("avenger-views.js"),
-        include_str!("../../../avenger-query-web/runtime/avenger-views.js"),
+        include_str!("../../../avenger-chart-web/element/avenger-views.js"),
     )
     .expect("the shared view code writes");
     let manifest = serde_json::to_string_pretty(&manifest).expect("the manifest encodes");

@@ -286,10 +286,12 @@ mod tests {
     /// the chart format's version that its library reads.
     const RUNTIME: &str = include_str!("../quarto2/runtime/RUNTIME");
 
-    /// The crates whose sources the runtime's build records: the library, the crates that read the
+    /// The bindings generator, its pinned dependencies and the crates in the runtime: the library, the crates that read the
     /// graphs that this avenger writes and run their events, and the crates that evaluate and draw
     /// a chart, its widgets, its maps, and its images.
-    const TREES: [&str; 24] = [
+    const TREES: [&str; 26] = [
+        "avenger-cli/quarto2/scripts/bindings.mjs",
+        "avenger-cli/quarto2/package-lock.json",
         "avenger-chart-web",
         "avenger-query-web",
         "avenger-query-graph",
@@ -320,7 +322,7 @@ mod tests {
     fn the_runtime_is_a_build_of_the_libraries_of_this_checkout() {
         for (directory, name) in [
             ("avenger-chart-web/element", "avenger-chart.js"),
-            ("avenger-query-web/runtime", "avenger-views.js"),
+            ("avenger-chart-web/element", "avenger-views.js"),
             ("avenger-query-web/runtime", "avenger-query.js"),
             ("avenger-query-web/runtime", "avenger-query-worker.js"),
         ] {
