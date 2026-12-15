@@ -336,3 +336,25 @@ fn an_import_reads_its_public_keyword_and_its_star() {
     assert!(math.public_kw().is_none() && math.star().is_none());
     assert_eq!(path(math).expect("a path"), ["charts", "math"]);
 }
+
+#[test]
+fn javascript_literals_keep_their_sql_source_ranges() {
+    use avenger_sql_syntax::{format::format, parse, Role};
+    let text = r#"CREATE FUNCTION f() RETURNS STRING LANGUAGE js AS '''return "⚽\u0021";''';"#;
+    let tree = parse(text);
+    assert!(tree.diagnostics().is_empty());
+    let body = tree
+        .syntax()
+        .descendants()
+        .find_map(ast::JsInline::cast)
+        .unwrap();
+    let value = body.literal().unwrap().decoded_string().unwrap();
+    let i = value.text.find('!').unwrap();
+    assert_eq!(&text[value.spans[i]], r"\u0021");
+    let formatted = format(text, Role::Script);
+    assert!(
+        formatted.contains(r#"'''return "⚽\u0021";'''"#),
+        "{formatted}"
+    );
+    assert!(parse(&formatted).diagnostics().is_empty());
+}

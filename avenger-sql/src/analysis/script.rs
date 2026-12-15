@@ -317,6 +317,7 @@ pub(crate) struct TempFunction {
     /// its `OPTIONS` names.
     pub mark_title: Option<String>,
     pub body: ast::FunctionBody,
+    pub js: Option<Arc<avenger_js::Definition>>,
     /// Whether a call from outside its module sees it.
     pub public: bool,
     /// The key of the import of its module, whose scope its body reads, or `None` for a
@@ -2328,6 +2329,7 @@ impl Pass<'_> {
             order_by,
             mark_title,
             body,
+            js: None,
             public,
             module: module.map(|m| m.path.clone()),
             definition: module.is_none().then(|| name_path.syntax().text_range()),
@@ -2335,6 +2337,152 @@ impl Pass<'_> {
             result: None,
         };
         Some((function, existing))
+    }
+
+    fn js_definition(
+        &mut self,
+        function: &TempFunction,
+        create: &ast::CreateFunctionStmt,
+    ) -> Option<avenger_js::Definition> {
+        use avenger_js::{Definition, Parameter, ValueType};
+        fn js_type(ty: &Ty) -> Option<ValueType> {
+            Some(match ty {
+                Ty::Bool => ValueType::Boolean,
+                Ty::Int64 => ValueType::Int64,
+                Ty::Float64 => ValueType::Float64,
+                Ty::String => ValueType::String,
+                _ => return None,
+            })
+        }
+        let at = create.js_language()?.syntax().text_range();
+        let Some(output) = function.returns.as_ref().and_then(js_type) else {
+            self.error(
+                at,
+                "LANGUAGE js requires RETURNS BOOL, FLOAT64, INT64 or STRING",
+            );
+            return None;
+        };
+        let mut params = Vec::new();
+        for (i, (p, node)) in function
+            .params
+            .iter()
+            .zip(create.param_list()?.parameters())
+            .enumerate()
+        {
+            let at = node.syntax().text_range();
+            let Some(ty) = (match &p.ty {
+                ParamTy::Value(ty) => js_type(ty),
+                _ => None,
+            }) else {
+                self.error(
+                    at,
+                    "JavaScript parameters require BOOL, FLOAT64, INT64 or STRING",
+                );
+                return None;
+            };
+            if function.params[..i]
+                .iter()
+                .any(|other| other.name.eq_ignore_ascii_case(&p.name))
+            {
+                self.error(at, format!("Duplicate JavaScript parameter {}", p.name));
+                return None;
+            }
+            if !avenger_js::binding_name(&p.name) {
+                self.error(at, "Expected a strict JavaScript parameter name");
+                return None;
+            }
+            if p.not_aggregate
+                && (function.kind == Kind::Scalar
+                    || (function.kind == Kind::Aggregate && i + 1 != function.params.len()))
+            {
+                self.error(
+                    at,
+                    "Only the final parameter of a JavaScript aggregate can be NOT AGGREGATE",
+                );
+                return None;
+            }
+            params.push(Parameter {
+                name: p.name.clone(),
+                ty,
+                constant: p.not_aggregate,
+            });
+        }
+        if function.kind != Kind::Scalar && params.iter().all(|p| p.constant) {
+            self.error(
+                at,
+                "JavaScript aggregates and windows require a row parameter",
+            );
+            return None;
+        }
+        let file = function.body.js_file();
+        let literal = if let Some(file) = &file {
+            file.literal()?
+        } else {
+            function.body.js_inline()?.literal()?
+        };
+        let at = literal.syntax().text_range();
+        let decoded = literal.decoded_string()?;
+        let file = file.map(|_| decoded.text.clone());
+        let source = match &file {
+            Some(path) => match self.catalog.javascript(path) {
+                Some(source) => source.to_owned(),
+                None => {
+                    self.error(
+                        at,
+                        "AS FILE requires a readable JavaScript module in this project",
+                    );
+                    return None;
+                }
+            },
+            None => decoded.text.clone(),
+        };
+        if source.len() > avenger_js::SOURCE_LIMIT {
+            self.error(at, "JavaScript source exceeds 256 KiB");
+            return None;
+        }
+        let def = Definition {
+            name: function.name.clone(),
+            module: function.module.clone(),
+            params,
+            output,
+            file,
+            source,
+            kind: match function.kind {
+                Kind::Window => avenger_js::Kind::Window,
+                Kind::Scalar => avenger_js::Kind::Scalar,
+                Kind::Aggregate => avenger_js::Kind::Aggregate,
+                Kind::Table => return None,
+            },
+            order_required: match function.order_by {
+                Need::Allowed => None,
+                Need::Required => Some(true),
+                Need::Forbidden => Some(false),
+            },
+        };
+        def.validate()
+            .map_err(|e| self.error(at, e.to_string()))
+            .ok()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(e) = avenger_js_analysis::check(&def) {
+            if let Some(file) = &def.file {
+                self.error(
+                    at,
+                    format!("JavaScript in {file} at byte {}: {}", e.offset, e.message),
+                );
+            } else {
+                self.error(
+                    decoded.spans.get(e.offset).copied().unwrap_or(at),
+                    format!("JavaScript: {}", e.message),
+                );
+            }
+            return None;
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.warnings.push(super::Diagnostic::new(
+            at,
+            "SQL checked. JavaScript syntax is unchecked in the browser.",
+        ));
+        Some(def)
     }
 
     /// Plans the body of `function`, which `create` defines, once for its errors, the model, and
@@ -2347,6 +2495,14 @@ impl Pass<'_> {
     ) -> bool {
         let range = create.syntax().text_range();
         let kind = function.kind;
+        if create.js_language().is_some() {
+            let Some(def) = self.js_definition(function, create) else {
+                return false;
+            };
+            function.result = Some(def.output.arrow());
+            function.js = Some(Arc::new(def));
+            return true;
+        }
         // The scope of the body, whose columns are the parameters that take values, for an
         // editor. A table function plans its body only where a query calls it.
         let input: Vec<super::model::Column> = (create.param_list().iter())
@@ -3212,11 +3368,20 @@ impl Pass<'_> {
         name_range: TextRange,
     ) -> Option<Expr> {
         let range = call.syntax().text_range();
-        if let Some(key) = function.module.clone() {
+        let function = if let Some(key) = function.module.clone() {
             if !self.resolve_member(Item::Function, &key, &function.name, name_range) {
                 return None;
             }
-        }
+            // Resolution checks the declaration and installs its typed JavaScript body.
+            self.functions
+                .iter()
+                .find(|f| {
+                    f.module == function.module && f.name.eq_ignore_ascii_case(&function.name)
+                })?
+                .clone()
+        } else {
+            function
+        };
         let definition = self.function_definition(&function);
         self.use_name(name_range, definition);
         self.planned_bodies.extend(function.definition);
@@ -3327,6 +3492,13 @@ impl Pass<'_> {
                     format!("Window function {} takes OVER", function.name),
                 )
                 .help(help);
+                return None;
+            }
+            (Kind::Aggregate, Some(over)) if function.js.is_some() => {
+                self.error(
+                    over.syntax().text_range(),
+                    "JavaScript aggregate functions take no OVER",
+                );
                 return None;
             }
             (Kind::Aggregate, Some(over))
@@ -3561,6 +3733,26 @@ impl Pass<'_> {
             }),
             _ => None,
         };
+        if let Some(def) = &function.js {
+            let (partition, order) = caller.map(|w| (w.partition, w.order)).unwrap_or_default();
+            let mut body = def.expression(values, partition, order);
+            self.check_records(&made);
+            for (arg, param) in guards {
+                body = values_guard(
+                    arg,
+                    param.values.as_deref().unwrap_or_default(),
+                    &param.name,
+                    body,
+                );
+            }
+            let result = types::googlesql_name(&def.output.arrow());
+            self.model.calls.push(CallForm {
+                range,
+                form: format!("{}({}) -> {result}", function.name, types.join(", ")),
+                index: None,
+            });
+            return Some(body);
+        }
         let body_scope = match caller {
             Some(_) => Scope {
                 aggregates: false,

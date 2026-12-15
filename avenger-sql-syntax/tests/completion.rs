@@ -120,7 +120,7 @@ fn completion_leaves_out_the_forms_that_avenger_sql_rejects() {
     none("CREATE ", &["PUBLIC", "PRIVATE"]);
     none("FROM t |> AGGREGATE COUNT(x ", &["GROUP"]);
     none("FROM t |> LIMIT ", &["ALL"]);
-    none("CREATE FUNCTION f(x INT64) RETURNS INT64 ", &["LANGUAGE"]);
+    assert!(words("CREATE FUNCTION f(x INT64) RETURNS INT64 ").contains(&"LANGUAGE".to_owned()));
     none("FROM t |> SELECT CAST(x AS ", &["RANGE"]);
     none("FROM t ", &["FOR"]);
     none("FROM t |> JOIN ", &["HASH", "LOOKUP"]);

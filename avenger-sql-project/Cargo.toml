@@ -6,6 +6,7 @@ description = "Projects of avenger-sql: the manifest, the file source, the roles
 readme = "README.md"
 
 [dependencies]
+avenger-js = { path = "../avenger-js" }
 avenger-query-graph = { path = "../avenger-query-graph" }
 avenger-streaming = { path = "../avenger-streaming" }
 avenger-selection = { path = "../avenger-selection" }
@@ -43,3 +44,6 @@ avenger-chart = { path = "../avenger-chart" }
 avenger-sql = { path = "../avenger-sql", features = ["compression"] }
 tempfile = "3.14"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+rustix = { version = "1", features = ["fs"] }

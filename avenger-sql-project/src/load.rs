@@ -605,9 +605,12 @@ impl LoadedProject {
             }
         }
         let modules = imported_modules(&references, &module);
+        let mut trees = Vec::new();
         let mut reads = file_reads(root);
         for (_, text) in &modules {
-            reads.extend(file_reads(&avenger_sql_syntax::parse_module(text).syntax()));
+            let tree = avenger_sql_syntax::parse_module(text).syntax();
+            reads.extend(file_reads(&tree));
+            trees.push(tree);
         }
 
         // An imported component can read the event log even when the script
@@ -622,6 +625,10 @@ impl LoadedProject {
         let mut catalog = ProjectCatalog::new(Arc::new(base))
             .with_module_tables(self.module_tables.clone())
             .with_information_schema(self.information_schema.clone());
+        self.files.resolve_js(root, &mut catalog).await;
+        for tree in trees {
+            self.files.resolve_js(&tree, &mut catalog).await;
+        }
         let mut files: Vec<(Files, FilesTable)> = Vec::new();
         for file_read in reads {
             if (files.iter()).any(|(read, _)| *read == file_read.files) {

@@ -6,6 +6,7 @@ use crate::{
 use std::sync::Arc;
 #[derive(Clone)]
 pub struct ProjectCatalog {
+    javascript: std::collections::BTreeMap<String, String>,
     tables: crate::data::ModuleTables,
     base: Arc<dyn Catalog + Send + Sync>,
     /// The tables of `INFORMATION_SCHEMA`, which a query of `avenger query` reads.
@@ -15,6 +16,12 @@ pub struct ProjectCatalog {
 }
 
 impl ProjectCatalog {
+    pub fn javascript_bytes(&self) -> usize {
+        self.javascript.values().map(String::len).sum()
+    }
+    pub fn insert_javascript(&mut self, path: String, source: String) {
+        self.javascript.insert(path, source);
+    }
     pub fn with_module_tables(mut self, tables: crate::data::ModuleTables) -> Self {
         self.tables = tables;
         self
@@ -22,6 +29,7 @@ impl ProjectCatalog {
     /// The catalog of the tables of `base` alone.
     pub fn new(base: Arc<dyn Catalog + Send + Sync>) -> ProjectCatalog {
         ProjectCatalog {
+            javascript: Default::default(),
             tables: base.module_tables(),
             base,
 
@@ -47,6 +55,12 @@ impl ProjectCatalog {
     }
 }
 impl Catalog for ProjectCatalog {
+    fn javascript(&self, path: &str) -> Option<&str> {
+        self.javascript
+            .get(path)
+            .map(String::as_str)
+            .or_else(|| self.base.javascript(path))
+    }
     fn mounts(&self) -> &[crate::catalog::ModuleMount] {
         self.base.mounts()
     }

@@ -228,6 +228,7 @@ node_kinds! { syntax_kinds! {
         ELSEIF_KW = "ELSEIF",
         EXTEND_KW = "EXTEND",
         EXTERNAL_KW = "EXTERNAL",
+        FILE_KW = "FILE",
         FILES_KW = "FILES",
         FIRST_KW = "FIRST",
         FORMAT_KW = "FORMAT",

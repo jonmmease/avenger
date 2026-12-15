@@ -1217,8 +1217,23 @@ impl Parser<'_> {
                     self.ty();
                     returns.complete(self, RETURNS_CLAUSE);
                 }
-                if self.language() {
-                    return;
+                let js = self.at_keyword("LANGUAGE");
+                if js {
+                    let language = self.start();
+                    self.bump_keyword();
+                    if !self.keyword_at(0, "js") {
+                        let at = self.range();
+                        self.error(
+                            DiagnosticCode::Unsupported,
+                            at,
+                            "Expected js after LANGUAGE",
+                        );
+                        language.complete(self, JS_LANGUAGE);
+                        self.skip_until(|p| p.current() == SEMICOLON);
+                        return;
+                    }
+                    self.bump();
+                    language.complete(self, JS_LANGUAGE);
                 }
                 // GoogleSQL's attributes of a function, as `DETERMINISTIC`.
                 let attribute = [
@@ -1251,9 +1266,21 @@ impl Parser<'_> {
                 }
                 let body = self.start();
                 self.expect_keyword("AS");
-                self.parens(|p| {
-                    p.expr();
-                });
+                if js {
+                    let source = self.start();
+                    let file = self.at_keyword("FILE");
+                    if file {
+                        self.bump_keyword();
+                    }
+                    let literal = self.start();
+                    self.expect(STRING, "one JavaScript source or path string");
+                    literal.complete(self, LITERAL);
+                    source.complete(self, if file { JS_FILE } else { JS_INLINE });
+                } else {
+                    self.parens(|p| {
+                        p.expr();
+                    });
+                }
                 body.complete(self, FUNCTION_BODY);
                 if !before {
                     self.options();
@@ -1271,7 +1298,7 @@ impl Parser<'_> {
         self.error(
             DiagnosticCode::Unsupported,
             range,
-            "avenger-sql's functions are SQL, so they take no LANGUAGE",
+            "Table functions take no LANGUAGE",
         );
         self.skip_until(|p| p.current() == SEMICOLON);
         true

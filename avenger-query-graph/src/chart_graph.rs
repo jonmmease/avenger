@@ -97,6 +97,15 @@ const STORE: StoreConfig = StoreConfig {
     max_result: 64 << 20,
 };
 
+#[derive(Debug)]
+pub struct UnapprovedJavaScript;
+impl std::fmt::Display for UnapprovedJavaScript {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cannot publish a live JavaScript function without an approved package")
+    }
+}
+impl std::error::Error for UnapprovedJavaScript {}
+
 fn invalid(error: impl std::fmt::Display) -> DataFusionError {
     exec_datafusion_err!("the file of a chart graph: {error}")
 }
@@ -2341,6 +2350,15 @@ impl ChartGraph {
         else {
             return plan_err!("a graph encodes after it bakes, since its file holds no source");
         };
+        for plan in plans
+            .iter()
+            .chain(value_plans.iter().flatten())
+            .chain(scheduled_plans.iter().flatten())
+        {
+            if avenger_js::contains_js(plan)? {
+                return Err(DataFusionError::External(Box::new(UnapprovedJavaScript)));
+            }
+        }
         let fields = fields(&self.selections);
         // The tables of the file, by their positions among the graph's.
         let mut used: Vec<usize> = Vec::new();

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use avenger_sql::{
     analysis::{Lifted, Options},
-    catalog::{references, FilesTable, MemoryCatalog},
+    catalog::{references, Catalog, FilesTable, MemoryCatalog, Table},
     data::Files,
     library::Library,
 };
@@ -227,6 +227,24 @@ pub struct Analysis {
     file_tables: Vec<(Files, FilesTable)>,
 }
 
+/// Keep source snapshots across editor revisions. Each revision needs the
+/// default fresh module table cache, even when its JavaScript is unchanged.
+struct EditorSources(avenger_sql::project::ProjectCatalog);
+
+impl Catalog for EditorSources {
+    fn javascript(&self, path: &str) -> Option<&str> {
+        self.0.javascript(path)
+    }
+
+    fn table(&self, _: &[String]) -> Option<Table> {
+        None
+    }
+
+    fn tables(&self) -> Vec<Table> {
+        Vec::new()
+    }
+}
+
 impl Analysis {
     /// Analyzes the files of `files`, the chart scripts, the modules, and the
     /// cells of the documents, with their texts from its file source, before any load: a set of
@@ -254,8 +272,29 @@ impl Analysis {
             texts.push((path.clone(), role(&document), document.script.text.clone()));
             documents.insert(path.clone(), document);
         }
+        let mut base = avenger_sql::project::ProjectCatalog::new(Arc::new(MemoryCatalog::new()));
+        for (_, role, text) in &texts {
+            let tree = if matches!(role, FileRole::Module { .. }) {
+                avenger_sql_syntax::parse_module(text)
+            } else {
+                avenger_sql_syntax::parse(text)
+            };
+            files.resolve_js(&tree.syntax(), &mut base).await;
+        }
+        // An editor can introduce a reference after startup. Give declarations
+        // already present first claim on the project source budget.
+        files
+            .snapshot_js(
+                files
+                    .files()
+                    .iter()
+                    .filter(|p| p.ends_with(".mjs") || p.ends_with(".js"))
+                    .cloned(),
+                &mut base,
+            )
+            .await;
         let project = Project::new(
-            Arc::new(MemoryCatalog::new()),
+            Arc::new(EditorSources(base)),
             Arc::new(Library::new()),
             Options::default(),
         )
