@@ -14,7 +14,10 @@ use datafusion::{
         array::{Array, ArrayRef, AsArray},
         datatypes::DataType,
     },
-    common::{exec_err, DataFusionError, Result, ScalarValue},
+    common::{
+        diagnostic::DiagnosticKind, exec_datafusion_err, exec_err, DataFusionError, Diagnostic,
+        Result, ScalarValue,
+    },
     logical_expr::{
         ColumnarValue, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
     },
@@ -24,19 +27,10 @@ use datafusion::{functions::expr_fn as f, logical_expr::lit};
 
 use super::{lit_str, null_when, Call, Function};
 
-// Evaluation of a physical scalar expression is synchronous. Tag SQL value
-// errors only while a SAFE lambda is evaluating, preserving the ordinary
-// DataFusion execution error (including its display and source) elsewhere.
-thread_local! { static IN_SAFE_BODY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-
-#[derive(Debug)]
-struct ValueError(String);
-impl std::fmt::Display for ValueError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl std::error::Error for ValueError {}
+// DataFusion's Execution carries only a string. Give SQL value failures a
+// fixed diagnostic title, separate from the message supplied by ERROR() or
+// a kernel. Display still prints the underlying execution error.
+const VALUE_ERROR: &str = "Avenger SQL value error";
 
 macro_rules! value_err {
     ($($arg:tt)*)=>{Err($crate::library::error::value_error(format!($($arg)*)))};
@@ -44,16 +38,18 @@ macro_rules! value_err {
 pub(crate) use value_err;
 
 pub(crate) fn value_error(message: String) -> DataFusionError {
-    if IN_SAFE_BODY.get() {
-        DataFusionError::External(Box::new(ValueError(message)))
-    } else {
-        datafusion::common::exec_datafusion_err!("{message}")
-    }
+    exec_datafusion_err!("{message}").with_diagnostic(Diagnostic::new_error(VALUE_ERROR, None))
 }
-fn catchable(error: &DataFusionError) -> bool {
+
+/// Only SQL value errors in the lambda body can null out a SAFE call.
+pub(crate) fn is_value_error(error: &DataFusionError) -> bool {
     use datafusion::arrow::error::ArrowError;
     match error {
-        DataFusionError::External(e) => e.is::<ValueError>(),
+        DataFusionError::Diagnostic(d, e)
+            if matches!(e.as_ref(), DataFusionError::Execution(_)) =>
+        {
+            d.kind == DiagnosticKind::Error && d.message == VALUE_ERROR
+        }
         DataFusionError::ArrowError(e, _) => matches!(
             e.as_ref(),
             ArrowError::CastError(_)
@@ -61,23 +57,9 @@ fn catchable(error: &DataFusionError) -> bool {
                 | ArrowError::ArithmeticOverflow(_)
                 | ArrowError::ParseError(_)
         ),
-        DataFusionError::Context(_, e) | DataFusionError::Diagnostic(_, e) => catchable(e),
-        DataFusionError::Shared(e) => catchable(e),
+        DataFusionError::Context(_, e) | DataFusionError::Diagnostic(_, e) => is_value_error(e),
+        DataFusionError::Shared(e) => is_value_error(e),
         _ => false,
-    }
-}
-pub(crate) fn safe_body<T>(eval: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            IN_SAFE_BODY.set(self.0)
-        }
-    }
-    let _restore = Restore(IN_SAFE_BODY.replace(true));
-    match eval() {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if catchable(&error) => Ok(None),
-        Err(error) => Err(error),
     }
 }
 
@@ -318,20 +300,19 @@ impl ScalarUDFImpl for ErrorWhen {
 
 #[test]
 fn safe_lambdas_catch_only_value_failures() {
-    for e in [
+    let error = value_error("bad".into());
+    assert_eq!(error.strip_backtrace(), "Execution error: bad");
+    assert!(matches!(error.find_root(), DataFusionError::Execution(_)));
+    assert!(is_value_error(&error.context("body")));
+
+    for error in [
         DataFusionError::ResourcesExhausted("limit".into()),
-        DataFusionError::Execution("unknown".into()),
-        DataFusionError::Internal("plan".into()),
+        DataFusionError::Execution(VALUE_ERROR.into()),
+        DataFusionError::Execution("bad".into())
+            .with_diagnostic(Diagnostic::new_error("unrelated", None)),
+        DataFusionError::Internal("plan".into())
+            .with_diagnostic(Diagnostic::new_error(VALUE_ERROR, None)),
     ] {
-        assert!(safe_body::<()>(|| Err(e)).is_err());
+        assert!(!is_value_error(&error));
     }
-    assert!(
-        safe_body::<()>(|| Err(value_error("bad".into()).context("body")))
-            .unwrap()
-            .is_none()
-    );
-    assert!(matches!(
-        value_error("bad".into()),
-        DataFusionError::Execution(_)
-    ));
 }

@@ -1,7 +1,7 @@
 //! Array functions with an expression evaluated in the scope of each element.
 //! DataFusion supplies only the captured columns and asks for the parameters it uses.
 use super::kernel::range;
-use crate::library::error::safe_body;
+use crate::library::error::is_value_error;
 use datafusion::{
     arrow::{
         array::{
@@ -289,26 +289,22 @@ impl Batch<'_> {
     // A safe call evaluates each parent only once. Catch errors at the body
     // boundary, never while building its arguments or assembling its output.
     fn one(&self, row: usize, start: usize, len: usize, safe: bool) -> Result<Option<ArrayRef>> {
-        let evaluate = || {
-            self.body.evaluate(
-                &[&|| Ok(self.a.values().slice(start, len)), &|| {
-                    Ok(Arc::new(Int64Array::from_iter_values(0..len as i64)))
-                }],
-                |cs| {
-                    Ok(take_arrays(
-                        cs,
-                        &UInt64Array::from(vec![row as u64; len]),
-                        None,
-                    )?)
-                },
-            )
+        let value = match self.body.evaluate(
+            &[&|| Ok(self.a.values().slice(start, len)), &|| {
+                Ok(Arc::new(Int64Array::from_iter_values(0..len as i64)))
+            }],
+            |cs| {
+                Ok(take_arrays(
+                    cs,
+                    &UInt64Array::from(vec![row as u64; len]),
+                    None,
+                )?)
+            },
+        ) {
+            Ok(value) => value,
+            Err(error) if safe && is_value_error(&error) => return Ok(None),
+            Err(error) => return Err(error),
         };
-        let value = if safe {
-            safe_body(evaluate)?
-        } else {
-            Some(evaluate()?)
-        };
-        let Some(value) = value else { return Ok(None) };
         let result = value.into_array(len)?;
         if result.len() != len {
             return internal_err!("Incorrect lambda result length");
