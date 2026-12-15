@@ -27,9 +27,12 @@ fn inspect(def: &Definition) -> Result<(String, Vec<String>), Problem> {
         offset: 0,
         message: e.to_string(),
     })?;
-    let (source, prefix) = def.module_source();
+    let (source, prefix) = def.module_source().ok_or_else(|| Problem {
+        offset: 0,
+        message: "Missing JavaScript source".into(),
+    })?;
     let problem = |at: usize, msg: &str| Problem {
-        offset: at.saturating_sub(prefix).min(def.source.len()),
+        offset: at.saturating_sub(prefix).min(def.source.byte_len()),
         message: msg.into(),
     };
     let allocator = Allocator::default();
@@ -183,7 +186,7 @@ fn inspect(def: &Definition) -> Result<(String, Vec<String>), Problem> {
     if let avenger_js::Source::Pending(requests) = &def.origin {
         return crate::libraries::lower(&checked.semantic, source.as_str(), requests).map_err(
             |mut e| {
-                e.offset = e.offset.saturating_sub(prefix).min(def.source.len());
+                e.offset = e.offset.saturating_sub(prefix).min(def.source.byte_len());
                 e
             },
         );
@@ -202,10 +205,27 @@ pub fn factory(def: &Definition) -> Result<String, Problem> {
         });
     }
     check(def)?;
-    let (source, _) = def.module_source();
+    let (source, _) = def.module_source().ok_or_else(|| Problem {
+        offset: 0,
+        message: "Missing JavaScript source".into(),
+    })?;
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, &source, SourceType::mjs()).parse();
+    // Managed dependencies collect their license notices at the start of the module.
+    // Keep them with the factory when the original source is omitted from publication.
     let mut body = String::new();
+    for comment in &parsed.program.comments {
+        if parsed
+            .program
+            .body
+            .first()
+            .is_some_and(|s| comment.span.end > s.span().start)
+        {
+            break;
+        }
+        body.push_str(&source[comment.span.start as usize..comment.span.end as usize]);
+        body.push('\n');
+    }
     let mut fields = Vec::new();
     for stmt in &parsed.program.body {
         let slice = |span: oxc_span::Span| &source[span.start as usize..span.end as usize];

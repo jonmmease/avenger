@@ -44,7 +44,7 @@ fn validate(modules: &Modules) -> Result<()> {
     let mut left = PROJECT_LIMIT;
     for (id, def) in modules {
         def.validate()?;
-        let size = def.source.len();
+        let size = def.source.byte_len();
         if matches!(def.origin, avenger_js::Source::Pending(_))
             || id != &def.id()
             || size > SOURCE_LIMIT

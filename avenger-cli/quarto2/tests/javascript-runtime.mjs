@@ -71,11 +71,12 @@ export async function checkDocument(project, documentPath, { outputs, tamper, pl
     await page.goto(origin);
     const sizes = await page.evaluate(async ({config, change}) => {
       const base = new URL(config.runtime, location.href);
-      const { createRuntime } = await import(new URL("avenger-query.js", base));
+      const { createRuntime } = await import(new URL(config.query, base));
       const { publication } = config;
       const runtime = await createRuntime({publication});
       try {
-        const url = new URL("document.graph", base);
+        const manifest = await (await fetch(publication.manifest)).json();
+        const url = new URL(manifest.graphs[0].path, base);
         const graphs = await Promise.all([runtime.openGraph(url), runtime.openGraph(url)]);
         if (document.querySelectorAll("iframe").length !== 1) throw Error("multiple supervisors");
         await graphs[0].createView(null,{fetchImages:true}).then(

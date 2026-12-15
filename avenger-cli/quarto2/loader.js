@@ -22,10 +22,11 @@ const observer = new IntersectionObserver(
     if (started || !entries.some((entry) => entry.isIntersecting)) return;
     started = true;
     observer.disconnect();
-    import(url("avenger-chart.js"))
+    import(config.publication ? new URL(config.element, base).href : url("avenger-chart.js"))
       .then(({ start }) =>
         start(config.publication ? {
           publication: config.publication,
+          runtime: new URL(config.query, base).href,
           graphs: base.href,
           styles: config.styles ?? undefined,
           colorSchemes: config.colorSchemes,

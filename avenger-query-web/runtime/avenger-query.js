@@ -69,7 +69,7 @@ export async function createClient(options = {}) {
   // registrations across runtimes. A failed face can be retried.
   const registrations = [];
   for (const font of fonts) {
-    const url = new URL(font, document.baseURI).href;
+    const url = assets ? font.path : new URL(font, document.baseURI).href;
     if (!page.fonts.has(url)) {
       const file = assets ? assets.pinned(font) : fetchBody(url).then(body => new Response(body).arrayBuffer());
       const added = Promise.all([registrations.at(-1), file])
@@ -673,10 +673,11 @@ async function bounded(stream, max) {
 
 async function publicationAssets({ origin, manifest, digest }) {
   const url = new URL(manifest, document.baseURI);
+  const root = new URL("../", url);
   if (!window.isSecureContext || origin === "null" || origin !== location.origin || url.origin !== origin ||
       !/^[0-9a-f]{64}$/.test(digest)) throw Error("publication origin");
   async function read(path, max) {
-    const target = new URL(path, url);
+    const target = new URL(path, root);
     if (target.origin !== origin || target.protocol !== location.protocol) throw Error("publication asset origin");
     const response = await fetch(target, { redirect: "error", credentials: "omit" });
     if (!response.ok || !response.body) throw Error("publication fetch");
@@ -686,21 +687,32 @@ async function publicationAssets({ origin, manifest, digest }) {
   if (await sha256(data) !== digest) throw Error("publication digest");
   const text = new TextDecoder("utf-8", { fatal: true });
   const meta = JSON.parse(text.decode(data));
-  if (meta.abi !== 1 || meta.origin !== origin || !meta.graphs.length) throw Error("publication ABI");
-  async function pinned(path, alt) {
-    const file = meta.files[path];
+  if (meta.version !== 0 || meta.origin !== origin || !meta.graphs.length) throw Error("publication ABI");
+  async function pinned(file, alt) {
     const max = Math.max(file.length, alt?.length ?? 0);
     if (!Number.isSafeInteger(max) || max > 256 << 20) throw Error("publication size");
-    const bytes = await read(path, max);
+    const bytes = await read(file.path, max);
     const hash = await sha256(bytes);
     if (alt && hash === alt.digest && bytes.length === alt.length) return bytes;
     if (bytes.length !== file.length || hash !== file.digest) throw Error("publication integrity");
     return bytes;
   }
-  const [worker, glue, compressed] = await Promise.all([
-    pinned("worker.js"), pinned("avenger_query_web.js"),
-    pinned("avenger_query_web_bg.wasm.gz", meta.raw),
+  // The supervisor starts one offline worker. Only verified bytes enter its
+  // script, with the factories outside the trusted bootstrap's lexical scope.
+  const { files, functions } = meta;
+  const entries = Object.values(functions);
+  if (entries.reduce((total, file) => total + file.length, 0) > 32 << 20) {
+    throw Error("publication function size");
+  }
+  const [bootstrap, glue, compressed, factories] = await Promise.all([
+    pinned(files["worker.js"]), pinned(files["avenger_query_web.js"]),
+    pinned(files["avenger_query_web_bg.wasm.gz"], meta.raw),
+    Promise.all(entries.map(file => pinned(file))),
   ]);
+  const parts = [bootstrap, "([\n"];
+  for (const factory of factories) parts.push(factory, ",\n");
+  parts.push("]);\n");
+  const worker = new Uint8Array(await new Blob(parts).arrayBuffer());
   let wasm = compressed;
   if (compressed[0] === 31 && compressed[1] === 139) {
     wasm = await bounded(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip")), meta.raw.length);
@@ -711,7 +723,7 @@ async function publicationAssets({ origin, manifest, digest }) {
   let library;
   try { library = await import(glueUrl); } finally { URL.revokeObjectURL(glueUrl); }
   await library.default({ module_or_path: await WebAssembly.compile(wasm) });
-  return { library, wasm, worker, meta, digest, url, pinned };
+  return { library, wasm, worker, meta, digest, pinned };
 }
 
 // This function is serialized into a scripts-only opaque frame. It has no

@@ -7,14 +7,18 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
 pub(crate) struct Publication {
     dir: PathBuf,
     origin: String,
-    digest: String,
+    manifest: Asset,
+    loader: String,
+    element: String,
+    query: String,
+    pub graph: String,
 }
 
 fn approved_origin(s: &str) -> bool {
@@ -27,21 +31,26 @@ fn approved_origin(s: &str) -> bool {
                 && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
 }
 
-fn worker(modules: &Modules) -> Result<String, String> {
-    let mut factories = Vec::new();
-    let mut defs = BTreeMap::new();
-    for (id, def) in modules {
-        let factory = avenger_js_analysis::factory(def).map_err(|e| e.message)?;
-        factories.push(format!("['{id}',{factory}]"));
-        defs.insert(id, def.as_ref());
-    }
+// Each file is an expression, not an import. The client joins the verified
+// expressions outside the trusted worker closure, without eval or network access.
+fn function(id: &str, def: &avenger_js::Definition) -> Result<String, String> {
+    let factory = avenger_js_analysis::factory(def).map_err(|e| e.message)?;
+    let descriptor = serde_json::to_string(&def.published()).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "[{},\n{factory},\nJSON.parse({}),{}]",
+        json!(id),
+        json!(descriptor),
+        json!(def.descriptor())
+    ))
+}
+
+fn worker() -> Result<String, String> {
     let source = include_str!("../../quarto2/runtime/avenger-query-worker.js");
     let body = source
         .strip_suffix("export {};\nrunWorker(self, null);\n")
         .ok_or("unexpected worker bootstrap")?;
     // Guest factories are siblings of the trusted closure, never its children.
-    let mut out =
-        String::from("\"use strict\";\n(function(factories, definitions, signatures) {\n");
+    let mut out = String::from("\"use strict\";\n(function(entries) {\n");
     out.push_str(body);
     out.push_str("\nconst library = ");
     out.push_str(CLASSIC);
@@ -50,9 +59,11 @@ fn worker(modules: &Modules) -> Result<String, String> {
     out.push_str(
         r#";
     const functions = new Map();
-    for (const [id, factory] of factories) {
+    const definitions = Object.create(null);
+    for (const [id, factory, definition, signature] of entries) {
+        definitions[id] = definition;
         let module;
-        const invoke = bind(signatures[id]);
+        const invoke = bind(signature);
         functions.set(id, input => {
             module ??= factory();
             return invoke(module, input);
@@ -64,20 +75,53 @@ fn worker(modules: &Modules) -> Result<String, String> {
         self.onmessage = null;
         runWorker(event.ports[0], { library, definitions, functions, hash });
     };
-})(["#,
+})"#,
     );
-    out.push_str(&factories.join(",\n"));
-    out.push_str("],JSON.parse(");
-    out.push_str(&json!(serde_json::to_string(&defs).map_err(|e| e.to_string())?).to_string());
-    out.push_str("),");
-    let signatures: BTreeMap<_, _> = modules.iter().map(|(id, d)| (id, d.descriptor())).collect();
-    out.push_str(&json!(signatures).to_string());
-    out.push_str(");\n");
     Ok(out)
 }
 
-fn info(bytes: &[u8]) -> Value {
-    json!({"digest":digest(bytes),"length":bytes.len()})
+#[derive(serde::Serialize)]
+struct Asset {
+    path: String,
+    digest: String,
+    length: usize,
+}
+
+// Publish each immutable file once. Concurrent chapter renders can race to
+// create the same file. Accept an existing file only if all its bytes match.
+fn store(root: &Path, folder: &str, suffix: &str, bytes: &[u8]) -> io::Result<Asset> {
+    let digest = digest(bytes);
+    let path = format!("{folder}/{digest}.{suffix}");
+    let dir = root.join(folder);
+    let target = root.join(&path);
+    if dir.is_symlink() {
+        return Err(io::Error::other("Invalid publication directory"));
+    }
+    fs::create_dir_all(&dir)?;
+    if !target.try_exists()? {
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o666));
+        }
+        let mut temp = builder.tempfile_in(&dir)?;
+        temp.write_all(bytes)?;
+        if let Err(e) = temp.persist_noclobber(&target) {
+            if e.error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(e.error);
+            }
+        }
+    }
+    let meta = fs::symlink_metadata(&target)?;
+    if !meta.is_file() || meta.len() != bytes.len() as u64 || fs::read(&target)? != bytes {
+        return Err(io::Error::other("Publication verification failed"));
+    }
+    Ok(Asset {
+        path,
+        digest,
+        length: bytes.len(),
+    })
 }
 
 pub(crate) fn publish(
@@ -91,77 +135,57 @@ pub(crate) fn publish(
     if crate::ALLOW_JS.get() != Some(&true) || !approved_origin(&origin) {
         return Err("Live JavaScript requires AVENGER_ALLOW_JS=1 and a canonical HTTPS or loopback AVENGER_JS_PUBLISH_ORIGIN".into());
     }
-    let mut files = BTreeMap::<String, Vec<u8>>::new();
+    let root = project.join(FOLDER);
+    let dir = root.join("sandbox");
+    if root.is_symlink() || dir.is_symlink() {
+        return Err("Invalid publication directory".into());
+    }
+    let write = |folder, suffix, bytes: &[u8]| {
+        store(&dir, folder, suffix, bytes).map_err(|e| e.to_string())
+    };
+    let mut files = BTreeMap::new();
     let mut raw = Vec::new();
-    for &(path, data) in FILES {
-        if matches!(
-            path,
-            "avenger-query.js"
-                | "avenger-chart.js"
-                | "avenger_query_web.js"
-                | "avenger_query_web_bg.wasm.gz"
-        ) {
-            if path.ends_with("wasm.gz") {
+    for &(name, data) in FILES {
+        let suffix = match name {
+            "avenger-query.js" | "avenger-chart.js" | "avenger_query_web.js" => "js",
+            "avenger_query_web_bg.wasm.gz" => {
                 flate2::read::GzDecoder::new(data)
                     .read_to_end(&mut raw)
                     .map_err(|e| e.to_string())?;
+                "wasm.gz"
             }
-            files.insert(path.into(), data.to_vec());
-        }
+            _ => continue,
+        };
+        files.insert(name, write("assets", suffix, data)?);
     }
     let mut fonts = Vec::new();
-    for (name, face) in avenger_fonts::FACES {
-        let path = format!("fonts/{name}");
-        files.insert(path.clone(), avenger_fonts::decompress(face).to_vec());
-        fonts.push(path);
+    for (_, face) in avenger_fonts::FACES {
+        fonts.push(write("assets", "ttf", &avenger_fonts::decompress(face))?);
     }
-    files.insert("loader.js".into(), LOADER.as_bytes().to_vec());
-    files.insert("worker.js".into(), worker(modules)?.into_bytes());
-    files.insert("document.graph".into(), graph.to_vec());
-    let records = files
-        .iter()
-        .map(|(k, v)| (k, info(v)))
-        .collect::<BTreeMap<_, _>>();
-    let manifest = json!({"abi":1,"origin":origin,"raw":info(&raw),"files":records,
-        "fonts":fonts,"graphs":[{"digest":digest(graph),"slots":slots,"writes":writes,
-        "ids":modules.keys().collect::<Vec<_>>()}]})
-    .to_string();
-    let id = digest(manifest.as_bytes());
-    files.insert("manifest.json".into(), manifest.into_bytes());
-    let root = project.join(FOLDER);
-    let sandbox = root.join("sandbox");
-    let dir = sandbox.join(&id);
-    if root.is_symlink() || sandbox.is_symlink() {
-        return Err("Invalid publication directory".into());
+    files.insert("loader.js", write("assets", "js", LOADER.as_bytes())?);
+    files.insert("worker.js", write("assets", "js", worker()?.as_bytes())?);
+    let mut functions = BTreeMap::new();
+    for (id, def) in modules {
+        let entry = function(id, def)?;
+        functions.insert(id, write("functions", "js", entry.as_bytes())?);
     }
-    let io = |e: std::io::Error| e.to_string();
-    fs::create_dir_all(&sandbox).map_err(io)?;
-    let stage = tempfile::Builder::new()
-        .prefix(".build-")
-        .tempdir_in(&sandbox)
-        .map_err(io)?;
-    fs::create_dir(stage.path().join("fonts")).map_err(io)?;
-    for (path, data) in &files {
-        fs::write(stage.path().join(path), data).map_err(io)?;
-    }
-    if let Err(e) = fs::rename(stage.path(), &dir) {
-        if !dir.is_dir() {
-            return Err(io(e));
-        }
-    }
-    if dir.is_symlink() || dir.join("fonts").is_symlink() {
-        return Err("Invalid publication directory".into());
-    }
-    for (path, data) in files {
-        let path = dir.join(path);
-        if path.is_symlink() || fs::read(&path).map_err(io)? != data {
-            return Err("Publication verification failed".into());
-        }
-    }
+    let graph = write("graphs", "graph", graph)?;
+    let manifest = json!({
+        "version":0, "origin":origin, "raw":{"digest":digest(&raw),"length":raw.len()},
+        "files":files, "fonts":fonts, "functions":functions,
+        "graphs":[{"digest":graph.digest, "path":graph.path, "length":graph.length,
+            "slots":slots,"writes":writes,"ids":functions.keys().collect::<Vec<_>>()}]
+    });
+    // Write the manifest last so published URLs always refer to complete files.
+    let manifest = write("manifests", "json", manifest.to_string().as_bytes())?;
     Ok(Publication {
         dir,
         origin,
-        digest: id,
+        manifest,
+        graph: graph.path,
+        loader: files["loader.js"].path.clone(),
+        element: files["avenger-chart.js"].path.clone(),
+        query: files["avenger-query.js"].path.clone(),
     })
 }
 
@@ -173,8 +197,8 @@ impl Publication {
         styles: Option<Value>,
     ) -> String {
         let base = relative_url(file.parent().unwrap_or(Path::new("")), &self.dir);
-        let config = json!({"runtime":format!("{base}/"),"version":self.digest,
-            "publication":{"manifest":format!("{base}/manifest.json"),"digest":self.digest,"origin":self.origin},
+        let config = json!({"runtime":format!("{base}/"),"element":self.element,"query":self.query,
+            "publication":{"manifest":format!("{base}/{}",self.manifest.path),"digest":self.manifest.digest,"origin":self.origin},
             "styles":styles,"colorSchemes":schemes.iter().map(|s|match s{ColorScheme::Light=>"light",ColorScheme::Dark=>"dark"}).collect::<Vec<_>>()});
         let safe = config.to_string().replace('<', "\\u003c");
         let base = base
@@ -183,7 +207,8 @@ impl Publication {
             .replace('<', "&lt;");
         format!(
             r#"<script type="application/json" id="avenger-runtime">{safe}</script>
-<script type="module" src="{base}/loader.js"></script>"#
+<script type="module" src="{base}/{}"></script>"#,
+            self.loader
         )
     }
 }

@@ -2,14 +2,14 @@
 //! Every resolve/load hook returns a module or an error. Falling through
 //! to the filesystem or the host's node_modules is never an option.
 use crate::Resolved;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use avenger_js::{Definition, Definitions, Source};
 use rolldown::{
-    Bundler, BundlerOptions, OutputFormat,
     plugin::{
         HookLoadArgs, HookLoadOutput, HookLoadReturn, HookResolveIdArgs, HookResolveIdOutput,
         HookResolveIdReturn, HookUsage, Plugin, PluginContext, SharedLoadPluginContext,
     },
+    Bundler, BundlerOptions, OutputFormat,
 };
 
 use std::{
@@ -205,7 +205,7 @@ async fn generate(graph: Arc<Resolved>, def: &Definition) -> Result<Definition> 
         avenger_js::SOURCE_LIMIT / 1024
     );
     let module = Definition {
-        source,
+        source: source.into(),
         origin: Source::Bundle,
         ..def.clone()
     };
@@ -225,7 +225,7 @@ pub async fn build(graph: Arc<Resolved>, functions: &Definitions) -> Result<Defi
             .await
             .with_context(|| format!("Bundling function {}", def.name))?;
         left = left
-            .checked_sub(module.source.len())
+            .checked_sub(module.source.byte_len())
             .context("Combined JavaScript size limit exceeded")?;
         out.insert(id.clone(), Arc::new(module));
     }
@@ -278,11 +278,15 @@ async fn verified_imports_and_notices() -> Result<()> {
     };
     let first = generate(graph.clone(), &def).await?;
     assert_eq!(first.id(), generate(graph.clone(), &def).await?.id());
+    let factory = avenger_js_analysis::factory(&first).unwrap();
     for notice in ["/*! notice */", "//! notice2", "/*! entry */"] {
-        assert_eq!(first.source.matches(notice).count(), 1, "{}", first.source);
+        assert_eq!(factory.matches(notice).count(), 1, "{factory}");
     }
-    assert!(!first.source.contains("sourceMappingURL"));
-    def.source = def.source.replace(".bar", ".missing");
+    assert!(!factory.contains("sourceMappingURL"));
+    let avenger_js::Body::Text(source) = &mut def.source else {
+        unreachable!()
+    };
+    *source = source.replace(".bar", ".missing");
     assert!(generate(graph, &def).await.is_err());
     Ok(())
 }
@@ -310,7 +314,11 @@ pub(super) async fn smoke(graph: Arc<Resolved>) -> Result<()> {
         .into(),
     };
     let first = generate(graph.clone(), &def).await?;
-    assert!(first.source.len() < 85000, "{} bytes", first.source.len());
+    assert!(
+        first.source.byte_len() < 85000,
+        "{} bytes",
+        first.source.byte_len()
+    );
     assert_eq!(first.id(), generate(graph.clone(), &def).await?.id());
     let mut other = def.clone();
     other.source = r#"

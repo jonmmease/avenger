@@ -554,14 +554,16 @@ async fn graph(
                         .into(),
                 );
             }
-            *published = Some(quarto2_runtime::publication::publish(
+            let publication = quarto2_runtime::publication::publish(
                 dir,
                 &modules,
                 &encoded.bytes,
                 queries.len(),
                 writes.iter().map(String::as_str).collect(),
-            )?);
-            Ok("document.graph".to_string())
+            )?;
+            let path = publication.graph.clone();
+            *published = Some(publication);
+            Ok(path)
         }
         Err(error) if javascript => return Err(error.to_string()),
         Ok((encoded, _, _)) => {
