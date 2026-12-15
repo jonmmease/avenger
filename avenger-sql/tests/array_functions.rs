@@ -710,6 +710,7 @@ fn lambda_diagnostics() {
         ("ARRAY_OFFSETS([1],(x,i)->i=0)", "one parameter"),
         ("ARRAY_FIND([1],x->x,NULL)", "BOOL"),
         ("ARRAY_FIND([],x->TRUE)", "element type"),
+        ("ARRAY_FIND(NULL,x->TRUE)", "element type"),
         ("ARRAY_OFFSET([1], x->TRUE, 'last')", "find mode"),
         ("ARRAY_OFFSET([1], x->TRUE, 3)", "find mode"),
         ("ARRAY_FIND([1], v->TRUE, +'FIRST')", "unary +"),
@@ -1006,6 +1007,7 @@ async fn predicate_search() {
 async fn predicate_search_isolates_failed_rows() {
     let rows = pass::run(
         "FROM t |> ORDER BY x |> SELECT
+        ARRAY_FIND([1,2,3], v -> v<=x, ('LAST')) AS found,
         ARRAY_OFFSET([1,2], v -> v>=x) AS pos,
         SAFE.ARRAY_FIND([1,2],v -> IF(x=v,ERROR('bad'),TRUE)) AS hit,
         SAFE.ARRAY_OFFSETS([1,2],v -> IF(x=v,ERROR('bad'),TRUE)) AS positions",
@@ -1024,5 +1026,28 @@ async fn predicate_search_isolates_failed_rows() {
             })
         })
         .collect();
-    assert_eq!(found, ["0/NULL/NULL", "1/NULL/NULL", "NULL/1/[0, 1]"]);
+    assert_eq!(found, ["1/0/NULL/NULL", "2/1/NULL/NULL", "3/NULL/1/[0, 1]"]);
+}
+
+#[tokio::test]
+async fn missed_searches_keep_nullable_result_fields() {
+    use arrow::datatypes::DataType;
+    let rows = pass::run(
+        "FROM one_row |> SELECT
+        ARRAY_FIND(ARRAY<STRING>[], x -> TRUE) AS empty_match,
+        ARRAY_FIND(['a'], x -> TRUE, NULL) AS no_mode,
+        ARRAY_OFFSET(['a'], x -> FALSE) AS pos",
+    )
+    .await
+    .unwrap();
+    let row = &rows[0];
+    for (i, field) in row.schema().fields().iter().enumerate() {
+        assert!(field.is_nullable() && row.column(i).is_null(0), "{field:?}");
+    }
+    assert_eq!(row.column(0).data_type(), row.column(1).data_type());
+    assert!(matches!(
+        row.column(0).data_type(),
+        DataType::Utf8View | DataType::Utf8
+    ));
+    assert_eq!(row.column(2).data_type(), &DataType::Int64);
 }

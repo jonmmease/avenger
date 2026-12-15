@@ -300,7 +300,11 @@ impl Pass<'_> {
         let [ast::Argument::Arg(input), ast::Argument::LambdaArg(lambda), rest @ ..] =
             args.as_slice()
         else {
-            let at = args.get(1).map_or(range, |a| a.syntax().text_range());
+            let at = args
+                .iter()
+                .find(|arg| matches!(arg, ast::Argument::LambdaArg(_)))
+                .or_else(|| args.get(1))
+                .map_or(range, |a| a.syntax().text_range());
             self.error(
                 at,
                 format!(
@@ -341,32 +345,6 @@ impl Pass<'_> {
                 ),
             );
             return None;
-        };
-        if let Some(extra) = rest.get(usize::from(op.has_mode())) {
-            self.error(
-                extra.syntax().text_range(),
-                format!("Too many arguments for {}", function.name),
-            );
-            return None;
-        }
-        let last = match rest.first() {
-            None => Some(false),
-            Some(ast::Argument::Arg(arg))
-                if arg.amp().is_none() && arg.replacement_path().is_none() =>
-            {
-                // Check operators and names in the caller's scope, as for a
-                // value search, before normalizing the literal.
-                let mode = arg.expr()?;
-                self.expr(&mode, scope)?;
-                self.find_mode(&mode)?
-            }
-            Some(arg) => {
-                self.error(
-                    arg.syntax().text_range(),
-                    "Expected a positional find mode, 'FIRST' or 'LAST'",
-                );
-                return None;
-            }
         };
         let at = input.syntax().text_range();
         let mut array = self.child(input.expr(), scope)?;
@@ -487,37 +465,74 @@ impl Pass<'_> {
             let body = lambda::defer_casts(body, &ids, self.locals[frame].expr()?)
                 .map_err(|e| self.datafusion_error(at, e))
                 .ok()?;
-            let value = op.call(safe, array, ids, body, last);
-            let output = value
-                .get_type(scope.schema?)
-                .map_err(|e| self.datafusion_error(at, e))
-                .ok()?;
-            let ty = crate::types::googlesql_name;
-            let args = if names.len() == 1 {
-                ty(field.data_type())
-            } else {
-                format!("({}, INT64)", ty(field.data_type()))
-            };
-            self.model.calls.push(model::CallForm {
-                range,
-                index: Some(index),
-                form: format!(
-                    "{}({}, FUNCTION<{}->{}>{}) -> {}",
-                    function.name,
-                    ty(&list),
-                    args,
-                    ty(&body_ty),
-                    if rest.is_empty() {
-                        ""
-                    } else {
-                        ", ARRAY_FIND_MODE"
-                    },
-                    ty(&output)
-                ),
-            });
-            Some(value)
+            Some((ids, body, body_ty, at))
         })();
         self.locals.truncate(frame);
-        result
+
+        // Analyze the mode outside the lambda. Keep the body's bindings and
+        // diagnostics available to editors even while the mode is incomplete.
+        if let Some(extra) = rest.get(usize::from(op.has_mode())) {
+            self.error(
+                extra.syntax().text_range(),
+                format!("Too many arguments for {}", function.name),
+            );
+            return None;
+        }
+        let last = match rest.first() {
+            None => Some(false),
+            Some(ast::Argument::Arg(arg))
+                if arg.amp().is_none() && arg.replacement_path().is_none() =>
+            {
+                // Check operators and names in the caller's scope, as for a
+                // value search, before normalizing the literal.
+                let mode = arg.expr()?;
+                self.expr(&mode, scope)?;
+                let last = self.find_mode(&mode)?;
+                if let Some(range) = super::expr::string_literal(&mode) {
+                    self.model.enum_values.push(model::EnumValue {
+                        range,
+                        param: "find_mode".into(),
+                    });
+                }
+                last
+            }
+            Some(arg) => {
+                self.error(
+                    arg.syntax().text_range(),
+                    "Expected a positional find mode, 'FIRST' or 'LAST'",
+                );
+                return None;
+            }
+        };
+        let (ids, body, body_ty, at) = result?;
+        let value = op.call(safe, array, ids, body, last);
+        let output = value
+            .get_type(scope.schema?)
+            .map_err(|e| self.datafusion_error(at, e))
+            .ok()?;
+        let ty = crate::types::googlesql_name;
+        let args = if names.len() == 1 {
+            ty(field.data_type())
+        } else {
+            format!("({}, INT64)", ty(field.data_type()))
+        };
+        self.model.calls.push(model::CallForm {
+            range,
+            index: Some(index),
+            form: format!(
+                "{}({}, FUNCTION<{}->{}>{}) -> {}",
+                function.name,
+                ty(&list),
+                args,
+                ty(&body_ty),
+                if rest.is_empty() {
+                    ""
+                } else {
+                    ", ARRAY_FIND_MODE"
+                },
+                ty(&output)
+            ),
+        });
+        Some(value)
     }
 }

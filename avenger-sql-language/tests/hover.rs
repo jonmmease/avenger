@@ -700,6 +700,14 @@ fn lambda_element_and_index_types() {
     let doc =
         document("FROM penguins |> SELECT ARRAY_FIND([STRUCT(1 AS seq)], cmd -> cmd.seq=1,'LAST')");
     assert!(hover(&doc, "cmd", 1).unwrap().1.contains("seq"));
+    let mode = hover(&doc, "'LAST'", 0).unwrap().1;
+    assert!(
+        mode.contains("find_mode") && mode.contains("'FIRST'"),
+        "{mode}"
+    );
+    let doc =
+        document("FROM penguins |> SELECT ARRAY_FIND([STRUCT(1 AS seq)], cmd -> cmd.seq=1,'L')");
+    assert!(hover(&doc, "cmd", 1).unwrap().1.contains("seq"));
     let doc =
         document("FROM penguins |> SELECT ARRAY_TRANSFORM(['a'],(value,idx)->IF(idx=0,value,''))");
     assert!(hover(&doc, "value", 1).unwrap().1.contains("STRING"));

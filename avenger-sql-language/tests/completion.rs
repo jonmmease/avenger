@@ -1297,6 +1297,9 @@ fn lambda_completions_use_the_body_and_nested_field_types() {
     let (items, _) =
         complete("FROM penguins |> SELECT ARRAY_FIND([STRUCT(1 AS seq)], cmd -> cmd.$0)");
     assert!(item(&items, "seq").is_some(), "{items:?}");
+    let (items, _) =
+        complete("FROM penguins |> SELECT ARRAY_FIND([STRUCT(1 AS seq)], cmd -> cmd.$0, 'L')");
+    assert!(item(&items, "seq").is_some(), "{items:?}");
     let (items, _) = complete("FROM penguins |> SELECT ARRAY_FIND([1], cmd -> cmd>0, $0)");
     assert!(item(&items, "cmd").is_none());
     let (items, _) = complete("FROM penguins AS P |> SELECT ARRAY_TRANSFORM([STRUCT(STRUCT(1 AS score) AS p)], p -> p.p.$0)");

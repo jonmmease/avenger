@@ -17,7 +17,7 @@ impl Function {
     fn predicate_search(self, op: lambda::Operation) -> Self {
         self.array_lambda(op, false)
             .param("predicate", "Write `x -> condition`. The predicate sees every element, including nulls. Only `TRUE` matches.")
-            .note("The predicate runs across the whole array, even for a single match. `SAFE.` returns `NULL` for that array on a predicate value error. Errors in the input array still propagate.")
+            .note("The predicate runs across the whole array, including elements after a match. Use a scalar expression without subqueries, aggregates or window functions. `SAFE.` returns `NULL` for the affected array on a predicate value error. Errors in the input array still propagate.")
     }
 
     fn array_lambda(mut self, op: lambda::Operation, indexed: bool) -> Self {

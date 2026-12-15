@@ -179,6 +179,14 @@ impl HigherOrderUDFImpl for ArrayLambda {
     }
     fn return_field_from_args(&self, args: HigherOrderReturnFieldArgs) -> Result<FieldRef> {
         let (input, body) = self.fields(args.arg_fields)?;
+        if self.op.has_mode()
+            && !matches!(
+                args.scalar_arguments.get(2),
+                Some(Some(ScalarValue::Boolean(_)))
+            )
+        {
+            return plan_err!("Expected a literal find mode for {}", self.name());
+        }
         let DataType::List(child) = input.data_type() else {
             return plan_err!("Expected a list");
         };
@@ -375,8 +383,10 @@ impl Batch<'_> {
             return lists.finish(ty, None);
         }
 
-        // Null parents and failed SAFE rows have empty mask ranges.
         let positions = (0..self.n).map(|row| {
+            if masks.is_null(row) {
+                return None;
+            }
             let mut matches = hits(row);
             if last {
                 matches.next_back()
@@ -692,6 +702,9 @@ mod tests {
                 let result = physical.evaluate(&batch)?.into_array(4)?;
                 assert_eq!(COUNT.load(Ordering::SeqCst), count);
                 assert!(result.is_null(1));
+                if last.is_none() {
+                    assert_eq!(result.null_count(), batch.num_rows());
+                }
                 if matches!(op, Filter | Transform | Offsets) {
                     let expected = if op == Transform {
                         [0, 3, 3, 3, 5]
@@ -763,6 +776,13 @@ mod tests {
             .is_err());
         assert!(find
             .lambda_parameters(0, &[Value(list.clone()), Body(None), Value(int.clone())])
+            .is_err());
+        let flag = Arc::new(Field::new("flag", DataType::Boolean, true));
+        assert!(find
+            .return_field_from_args(HigherOrderReturnFieldArgs {
+                arg_fields: &[Value(list.clone()), Body(flag.clone()), Value(flag)],
+                scalar_arguments: &[None, None, None]
+            })
             .is_err());
         assert!(f
             .return_field_from_args(HigherOrderReturnFieldArgs {
