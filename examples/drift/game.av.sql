@@ -571,7 +571,7 @@ BEGIN
             NULL,
             overlay(
                 layer(panel, width => 316, height => 152),
-                vstack(
+                flex_column(
                     text_box(
                         CASE
                             WHEN alive IS NULL THEN 'D R I F T'
@@ -595,7 +595,7 @@ BEGIN
                         classes => ['sub'],
                     ),
                     gap => 12,
-                    align => 'center',
+                    align_items => 'center',
                     padding => 12,
                 ),
             ),
@@ -603,19 +603,19 @@ BEGIN
         relative_to => 'plot',
         clip => FALSE,
        ) AS field
-    |> SELECT vstack(
-        track(field, share => 1),
-        hstack(
+    |> SELECT flex_column(
+        flex(field, grow => 1),
+        flex_row(
             text_box(
                 if(focused, '◆  D R I F T', '◇  D R I F T'),
                 font_weight => 800,
                 font_size => 16,
                 color => '#abffe6',
             ),
-            track(
+            flex(
                 overlay(
                     layer(spacer, height => 16, min_width => 0, preferred_width => 200),
-                    flow(
+                    flex_wrap(
                         text_box('↑ Thrust', classes => ['sub']),
                         text_box('← → Turn', classes => ['sub']),
                         text_box('Space Fire', classes => ['sub']),
@@ -625,15 +625,15 @@ BEGIN
                     stretch => 'x',
                     clip => TRUE,
                 ),
-                share => 1,
+                grow => 1,
             ),
             text_box(score, format => 'Score  %d', classes => ['readout']),
             text_box(wave, format => 'Wave  %d', classes => ['sub']),
-            hstack(button, role => 'fire', id => 'fire', interactive => TRUE, padding => 0),
+            flex_row(button, role => 'fire', id => 'fire', interactive => TRUE, padding => 0),
             gap => 12,
-            align => 'center',
+            align_items => 'center',
         ),
-        align => 'stretch',
+        align_items => 'stretch',
         gap => 8,
        ) AS chart;
 END;
