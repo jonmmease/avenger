@@ -10,6 +10,7 @@ const point = method(String.prototype.codePointAt);
 const has = method(Set.prototype.has), add = method(Set.prototype.add);
 const typed = getPrototypeOf(Uint8Array.prototype);
 const copyTo = method(typed.set);
+const tag = method(getOwnPropertyDescriptor(typed,Symbol.toStringTag).get);
 const getter = name => method(getOwnPropertyDescriptor(typed,name).get);
 const bufferOf = getter('buffer'), sizeOf = getter('byteLength'), offsetOf = getter('byteOffset');
 const setUint32 = method(DataView.prototype.setUint32);
@@ -22,6 +23,7 @@ const getUint32 = method(DataView.prototype.getUint32);
 
 // Saved state is portable plain data, separate from SQL vectors. The host
 // validates the same grammar and attaches the definition fingerprint.
+const NativeDate = Date, time = Date.prototype.getTime;
 const StateView = DataView, StateSet = Set;
 const fromPoint = String.fromCodePoint;
 const LIMIT = (1 << 20) - 40;
@@ -92,6 +94,23 @@ export function encode(state, charge) {
             write(value, typeof value);
             return;
         }
+        if (getPrototypeOf(value) === Uint8Array.prototype) {
+            if (tag(value) !== 'Uint8Array' || sizeOf(value) > LIMIT) fail();
+            const view = new Uint8Array(bufferOf(value),offsetOf(value),sizeOf(value));
+            byte(8);
+            const pos = reserve(4+view.length);
+            setUint32(out,pos,view.length,true);
+            copyTo(bytes,view,pos+4);
+            return;
+        }
+        if (getPrototypeOf(value) === NativeDate.prototype) {
+            const ms = apply(time,value,[]);
+            if (!isFinite(ms) || ownKeys(value).length) fail();
+            byte(11);
+            const pos = reserve(8);
+            setBigInt64(out,pos,BigInt(ms),true);
+            return;
+        }
         if (has(seen,value)) fail();
         add(seen,value);
         const array = isArray(value);
@@ -117,7 +136,7 @@ export function encode(state, charge) {
     return new Uint8Array(bufferOf(bytes),0,used);
 }
 
-export function decode(input) {
+export function decode(input, charge) {
     let offset = 0;
     function fail() { throw Error('state'); }
     const view = new StateView(bufferOf(input), offsetOf(input), sizeOf(input));
@@ -156,6 +175,18 @@ export function decode(input) {
     function restore(depth) {
         if (depth > 64) fail();
         const tag = input[offset];
+        if (tag === 8) {
+            offset++;
+            const n = u32(), pos = take(n);
+            charge(n);
+            const copy = new Uint8Array(n);
+            copyTo(copy,new Uint8Array(bufferOf(input),offsetOf(input)+pos,n));
+            return copy;
+        }
+        if (tag === 11) {
+            offset++;
+            return new NativeDate(Number(getBigInt64(view,take(8),true)));
+        }
         if (tag < 6) return read();
         if (tag !== 6 && tag !== 7) fail();
         offset++;

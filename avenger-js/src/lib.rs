@@ -5,6 +5,7 @@ mod columnar;
 mod decimal;
 mod execution;
 mod packet;
+mod time;
 use datafusion::{
     arrow::datatypes::{DataType, Field, FieldRef},
     common::{
@@ -53,6 +54,9 @@ pub enum ValueType {
     String,
     Numeric,
     BigNumeric,
+    Bytes,
+    Date,
+    Timestamp,
 }
 
 impl ValueType {
@@ -63,6 +67,12 @@ impl ValueType {
             Self::Float64 => DataType::Float64,
             Self::Numeric => DataType::Decimal128(38, 9),
             Self::BigNumeric => DataType::Decimal256(76, 38),
+            Self::Bytes => DataType::Binary,
+            Self::Date => DataType::Date32,
+            Self::Timestamp => DataType::Timestamp(
+                datafusion::arrow::datatypes::TimeUnit::Microsecond,
+                Some("UTC".into()),
+            ),
             Self::String => DataType::Utf8View,
         }
     }
@@ -74,6 +84,15 @@ impl ValueType {
                 DataType::Decimal32(..) | DataType::Decimal64(..) | DataType::Decimal128(..)
             ),
             Self::BigNumeric => matches!(physical, DataType::Decimal256(..)),
+            Self::Bytes => matches!(
+                physical,
+                DataType::Binary
+                    | DataType::BinaryView
+                    | DataType::LargeBinary
+                    | DataType::FixedSizeBinary(_)
+            ),
+            Self::Date => matches!(physical, DataType::Date32 | DataType::Date64),
+            Self::Timestamp => matches!(physical, DataType::Timestamp(_, Some(_))),
             Self::String => matches!(
                 physical,
                 DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View

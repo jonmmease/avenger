@@ -74,6 +74,16 @@ fn validate(bytes: &mut &[u8], depth: usize) -> Result<()> {
         5 => {
             string(bytes)?;
         }
+        8 => {
+            let n = length(bytes)?;
+            take(bytes, n)?;
+        }
+        11 => {
+            let ms = i64::from_le_bytes(take(bytes, 8)?.try_into().unwrap());
+            if ms.unsigned_abs() > 8_640_000_000_000_000 {
+                return Err(invalid());
+            }
+        }
         6 => {
             for _ in 0..length(bytes)? {
                 validate(bytes, depth + 1)?
