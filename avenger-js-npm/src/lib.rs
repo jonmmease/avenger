@@ -1,5 +1,7 @@
 //! Resolve public npm requests through jsDelivr without running guest code.
 #![cfg(not(target_arch = "wasm32"))]
+mod bundle;
+pub use bundle::build;
 mod client;
 mod module;
 mod storage;
