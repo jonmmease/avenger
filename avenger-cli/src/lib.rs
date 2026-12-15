@@ -37,6 +37,8 @@ mod query;
 mod render;
 mod report;
 pub mod statement;
+#[cfg(feature = "npm")]
+mod update;
 pub mod view;
 
 use std::path::{Path, PathBuf};
@@ -73,6 +75,25 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Refresh jsDelivr releases and prune unused requests in avenger.lock.
+    #[cfg(feature = "npm")]
+    Update {
+        /// Refresh only requests for npm:package or npm:@scope/package.
+        target: Option<String>,
+        /// Accept reviewed bytes for an existing module. Repeat for each changed ID.
+        #[arg(long, value_name = "ID=sha512-BASE64")]
+        accept_rebuild: Vec<String>,
+        /// Directory in the project. Defaults to the current directory.
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
+    /// Verify and copy all locked modules into vendor/avenger/jsdelivr.
+    #[cfg(feature = "npm")]
+    Vendor {
+        /// Directory in the project. Defaults to the current directory.
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
     /// Play a scripted chart interaction offscreen, inspect its state and capture frames.
     #[command(
         override_usage = "avenger interact [OPTIONS] <TARGET> --script <SCRIPT> [-- <FFMPEG_OPTIONS>...]
@@ -423,7 +444,10 @@ pub fn main() -> ExitCode {
     }
     let output = Output::new(cli.json);
     // The futures of a loaded project are not `Send`, so they run on this thread.
-    let runtime = match tokio::runtime::Builder::new_current_thread().build() {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("error: {error}");
@@ -431,6 +455,20 @@ pub fn main() -> ExitCode {
         }
     };
     let result = match cli.command {
+        #[cfg(feature = "npm")]
+        Command::Update {
+            target,
+            project,
+            accept_rebuild,
+        } => runtime.block_on(update::run(
+            project.as_deref(),
+            Some((target, accept_rebuild)),
+            &output,
+        )),
+        #[cfg(feature = "npm")]
+        Command::Vendor { project } => {
+            runtime.block_on(update::run(project.as_deref(), None, &output))
+        }
         Command::Check { paths, run, events } => {
             runtime.block_on(check::run(&paths, run, events, &output))
         }
