@@ -1,5 +1,6 @@
 // One set of linked views per graph, or per named group of static charts.
 // Elements own visibility and remounts. Canvas hosts own their view handles.
+// Keep this module self-contained for the verified publication blob.
 export class ViewGroup {
   elements = new Set();
   selections = new Map();
@@ -21,12 +22,17 @@ export class ViewGroup {
         if (bytes) entry.pendingChart?.(bytes);
         continue;
       }
-      try {
-        if (bytes) entry.view.setChart(bytes);
-        if (bytes || restyled || restore?.has(entry.focusKey)) this.session.applyState(entry.view);
-      } catch {
-        this.onError(entry);
+      // A failed replacement leaves the old chart visible. It still needs
+      // the SQL state delivered with this update.
+      const view = entry.view;
+      let failed = false;
+      if (bytes) {
+        try { view.setChart(bytes); } catch { failed = true; }
       }
+      if (bytes || restyled || restore?.has(entry.focusKey)) {
+        try { this.session.applyState(view); } catch { failed = true; }
+      }
+      if (failed) this.onError(entry);
     }
   }
 
@@ -38,8 +44,8 @@ export class ViewGroup {
     for (const name of local) this.selections.set(name, bytes);
     for (const name of change.variables) this.variables.set(name, bytes);
     if (local.length || change.variables.length) {
-      for (const other of this.elements) {
-        if (other === from || !other.view) continue;
+      for (const other of [...this.elements]) {
+        if (other === from || !other.view || !this.elements.has(other)) continue;
         try {
           other.view.setState(bytes, { selections: local, modes: false, views: false });
         } catch {

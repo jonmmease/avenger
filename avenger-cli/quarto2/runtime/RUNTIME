@@ -1,5 +1,7 @@
-avenger-chart-web 707d25264a583820a9cd9eec07cba818005ef57a
-avenger-query-web bc834cc6960f67c2a9751926d9d144b4b0773495
+avenger-cli/quarto2/scripts/bindings.mjs dc684dc48e0558e0ff17451f0db1dea337920ee2
+avenger-cli/quarto2/package-lock.json 8523387bb75077e005a1d7944ed043855a505192
+avenger-chart-web e8de2c94f52258074239bdad4ccafa792fa43f64
+avenger-query-web 7048626d6d824240aaa08912dc71216b42859a08
 avenger-query-graph 5686bc579ae2b243c7453e0cc204d7159b94c134
 avenger-js e116af793c0b8fa456a4e9d5d9d2ab4fc4e4dcc0
 avenger-lock f612fac5a479d1028eedf5e7d1a064ddbf6a9957

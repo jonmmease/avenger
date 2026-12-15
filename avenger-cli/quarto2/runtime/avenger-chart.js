@@ -145,12 +145,18 @@ async function fetchBody(url) {
   return body.pipeThrough(new DecompressionStream("gzip"));
 }
 
+function runtimeUrl(name) {
+  const base = config.runtime ? new URL(config.runtime, document.baseURI) : new URL(import.meta.url);
+  const url = new URL(name, base);
+  url.search = base.search;
+  return url;
+}
+
 async function load() {
   const glue = config.publication ? null : await import(new URL(config.glue, document.baseURI).href);
   if (config.publication || glue.WorkerGraph) {
-    const runtime = new URL("./avenger-query.js", import.meta.url);
-    runtime.search = new URL(import.meta.url).search;
-    const { createClient } = await import(config.runtime ? new URL(config.runtime, document.baseURI).href : runtime.href);
+    const runtime = config.runtime ? new URL(config.runtime, document.baseURI) : runtimeUrl("avenger-query.js");
+    const { createClient } = await import(runtime);
     client = await createClient(config);
     library = client.library;
     ViewGroup = client.ViewGroup;
@@ -448,9 +454,7 @@ class AvengerChart extends HTMLElement {
         // Standalone charts with a named group need linked views but no query runtime.
         if (!ViewGroup) {
           const mount = this.mount;
-          const url = new URL("./avenger-views.js", import.meta.url);
-          url.search = new URL(import.meta.url).search;
-          ({ ViewGroup } = await import(url.href));
+          ({ ViewGroup } = await import(runtimeUrl("avenger-views.js")));
           if (mount !== this.mount) return;
         }
         this.group ??= join(`group ${this.getAttribute("group")}`, this);
