@@ -1,0 +1,24 @@
+[package]
+name = "avenger-js-npm"
+version = "0.1.0"
+edition = "2024"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+oxc_allocator = "0.152"
+oxc_parser = "0.152"
+oxc_semantic = "0.152"
+oxc_ast = "0.152"
+oxc_span = "0.152"
+avenger-lock = { path = "../avenger-lock" }
+anyhow = "1"
+base64 = "0.22"
+sha2 = "0.10"
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+futures = "0.3"
+tokio = { workspace=true, features=["sync", "time", "rt-multi-thread", "macros"] }
+reqwest = {version="0.12",default-features=false,features=["rustls-tls"]}
+
+[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+rustix = { version="1",features=["fs"] }
