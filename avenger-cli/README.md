@@ -322,3 +322,11 @@ Remove `TEMP` or `TEMPORARY` from script definitions. In a load, replace `LOAD D
 ## Styles for a script
 
 Write `IMPORT STYLESHEET 'brand.css';` in a script or cell. Paths start at the styles root. CSS files resolve their own `@import` paths relative to the importing file. The project default comes first, then the script imports in order, then command-line overrides. Explicit mark options have priority. All cells in a document share the imports.
+
+### JavaScript columns and results
+
+Scalar functions receive one logical value per SQL argument for each row. A window receives each ordered partition as one column per varying argument and returns one result per row. An aggregate exports `initialState`, `update`, `merge` and `finalize`. Its `update(state, ...columns)` mutates state once per batch. A `NOT AGGREGATE` parameter stays a single value. Write functions that do not depend on batch boundaries, call order or retained module state.
+
+Read a column with `column.get(i)`, iterate it with `for ... of`, or materialize an ordinary array with `column.toArray()`. Each column has `length`, `nullCount`, `isValid(i)` and a packed `validity` bitmap (null when all rows are valid). Bit zero of the first byte describes row zero. SQL nulls read as `null`. Treat the input buffers as read-only. A dense FLOAT64 or INT64 column has a fast path through `.values` after checking `nullCount === 0`. Booleans expose packed `.bits` and strings expose `.offsets` and UTF-8 `.bytes`.
+
+Return a dense ordinary array from a window. FLOAT64 and INT64 also accept a matching `Float64Array` or `BigInt64Array`, optionally wrapped in `{values, validity}` with a packed `Uint8Array` mask. Logical INT64 inputs are bigints. Ordinary INT64 results can also be safe integers or signed decimal integer strings. JavaScript has already converted values assigned to typed arrays before Avenger can validate them.
