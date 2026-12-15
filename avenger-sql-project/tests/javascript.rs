@@ -102,12 +102,32 @@ async fn authorized_scalar_queries_preserve_sql_types_and_fail_atomically() {
             .collect::<Vec<_>>(),
         [Some("⚽2"), None, Some("⚽9007199254740994")]
     );
+    let text = r#"CREATE FUNCTION exact_i(x INT64) RETURNS INT64 LANGUAGE js AS 'return x===0n ? 0 : String(x < 0n ? -(2n**63n) : 2n**63n-1n)';
+      FROM UNNEST([-1,0,1]) AS x |> SELECT exact_i(x) AS n"#;
+    let rows = p
+        .run_chart("test", text)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(
+        rows[0]
+            .column(0)
+            .as_primitive::<Int64Type>()
+            .values()
+            .as_ref(),
+        &[i64::MIN, 0, i64::MAX]
+    );
     for body in [
         "return undefined",
         "throw Error(42)",
         "return Promise.resolve(x)",
         "return 1n<<63n",
-        "return 0",
+        "return 0.5",
+        "return 2**53",
+        "return \"9223372036854775808\"",
+        "return \"12x\"",
     ] {
         let sql=format!("CREATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js AS '{body}'; FROM UNNEST([1,2]) AS x |> SELECT f(x) AS y");
         let q = p.run_chart("test", &sql).await.unwrap();
@@ -173,7 +193,7 @@ async fn ordered_windows_return_one_value_for_each_original_row() {
     for body in [
         "return []",
         "return Array(xs.length)",
-        "return xs.toArray().map(Boolean)",
+        "return xs.toArray().map(() => 0.5)",
         "return new Float64Array(xs.length)",
     ] {
         let text=format!("CREATE FUNCTION f(xs INT64) OVER w RETURNS INT64 LANGUAGE js AS '{body}'; FROM UNNEST([1,2]) AS x |> SELECT f(x) OVER (ORDER BY x) AS y");
@@ -485,4 +505,26 @@ async fn library_preparation_precedes_variables_and_table_materialization() {
         );
     }
     assert_eq!(count.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn exact_integer_cells_include_window_and_aggregate_results() {
+    let p = project(authorized()).await;
+    let sql = r#"CREATE FUNCTION f(xs INT64) OVER w RETURNS INT64 LANGUAGE js AS 'return xs.toArray().map(String)';
+      CREATE AGGREGATE FUNCTION total(x INT64) RETURNS INT64 LANGUAGE js AS r"""
+        export function initialState(){return {n:0n}}
+        export function update(s,x){for(const v of x)s.n+=v}
+        export function merge(s,t){s.n+=t.n}
+        export function finalize(s){return String(s.n)}
+      """;
+      FROM UNNEST([1,2]) AS x |> EXTEND f(x) OVER (ORDER BY x) AS n |> AGGREGATE total(n) AS v"#;
+    let rows = p
+        .run_chart("test", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    use arrow::{array::AsArray, datatypes::Int64Type};
+    assert_eq!(rows[0].column(0).as_primitive::<Int64Type>().value(0), 3);
 }
