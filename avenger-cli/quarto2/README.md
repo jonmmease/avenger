@@ -11,6 +11,12 @@ The engine extension runs the `{avenger-sql}` cells of a Quarto 2 document throu
 - `tests/avenger-engine.test.ts`: its tests with a fake `avenger`, `node --test tests/*.test.ts` with Node 24, which runs TypeScript by stripping its types.
 - `tests/e2e.mjs`: renders of the documents of `tests/fixtures/` in a temporary project that takes the extension by `q2 add` of this folder, with `avenger` from `AVENGER` or `PATH`.
 
+## JavaScript functions
+
+Review the functions and [their dependencies](../README.md#javascript-libraries) before setting `AVENGER_ALLOW_JS=1`. Serve live documents over HTTPS or localhost. Functions run in the ordinary query worker with access to the site and network. The worker imports the bridge and function modules directly from the site. Serve the JavaScript files with a JavaScript MIME type. Readers need no access to jsDelivr.
+
+Use `AVENGER_OFFLINE=1` to require local copies at render time. The [soccer report](../../examples/quarto-soccer/) includes its dependencies in the project so it can render with an empty cache.
+
 ## Page images
 
 Use `image => 'logos/acme.png'` for `images/logos/acme.png` beside the project's `avenger.toml`. Scripts, native windows, Quarto stills and interactive pages resolve paths from the same directory. The image root is independent of `[data]`. To change it, configure a subdirectory of the Avenger project in `avenger.toml`. For example, this setting makes the same chart read `assets/photos/logos/acme.png`.
