@@ -747,11 +747,11 @@ async fn overlay_keeps_the_base_and_validates_options_before_nulls() {
         ("NULL, NULL, anchor => 'right_top'", "anchor"),
         ("text_box(1), text_box(2), dx => n", "constant"),
         (
-            "hstack(text_box(1)), text_box(2), relative_to => 'plot'",
+            "flex_row(text_box(1)), text_box(2), relative_to => 'plot'",
             "single plot",
         ),
         (
-            "hstack(text_box(1)), NULL, relative_to => 'plot'",
+            "flex_row(text_box(1)), NULL, relative_to => 'plot'",
             "single plot",
         ),
         ("text_box(1)", "overlay"),
