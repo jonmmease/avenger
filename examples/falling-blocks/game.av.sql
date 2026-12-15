@@ -422,51 +422,48 @@ BEGIN
         clip => FALSE,
        ) AS field
     |> SELECT hstack(
-        layer(NULL, NULL),
-        field,
-        -- Center the sidebar vertically while the board stretches to fit.
-        hstack(
-            vstack(
-                text_box('K I L N', font_size => 23, font_weight => 900, color => '#ffbe77'),
+        track(layer(NULL, NULL), share => 1),
+        track(field, share => 3, preferred => 240, max => 300),
+        track(
+            -- Center the sidebar vertically while the board stretches to fit.
+            hstack(
                 vstack(
-                    text_box('NEXT', classes => ['caption']),
-                    overlay(
-                        layer(tray, preview, width => 120, height => 68),
-                        if(
-                            playing IS NULL,
-                            text_box('?', font_size => 24, color => '#978d9d'),
-                            NULL,
+                    text_box('K I L N', font_size => 23, font_weight => 900, color => '#ffbe77'),
+                    vstack(
+                        text_box('NEXT', classes => ['caption']),
+                        overlay(
+                            layer(tray, preview, width => 120, height => 68),
+                            if(
+                                playing IS NULL,
+                                text_box('?', font_size => 24, color => '#978d9d'),
+                                NULL,
+                            ),
                         ),
                     ),
+                    vstack(
+                        text_box('SCORE', classes => ['caption']),
+                        text_box(points, font_size => 24, font_weight => 700),
+                        gap => 1,
+                    ),
+                    vstack(
+                        text_box('LINES', classes => ['caption']),
+                        text_box(cleared, font_size => 20, font_weight => 700),
+                        gap => 1,
+                    ),
+                    vstack(
+                        text_box('CONTROLS', classes => ['caption']),
+                        text_box('←  →   Move', classes => ['keys']),
+                        text_box('↑   Turn', classes => ['keys']),
+                        text_box('↓   Step', classes => ['keys']),
+                        text_box('Space   Drop', classes => ['keys']),
+                        gap => 7,
+                    ),
+                    gap => 20,
                 ),
-                vstack(
-                    text_box('SCORE', classes => ['caption']),
-                    text_box(points, font_size => 24, font_weight => 700),
-                    gap => 1,
-                ),
-                vstack(
-                    text_box('LINES', classes => ['caption']),
-                    text_box(cleared, font_size => 20, font_weight => 700),
-                    gap => 1,
-                ),
-                vstack(
-                    text_box('CONTROLS', classes => ['caption']),
-                    text_box('←  →   Move', classes => ['keys']),
-                    text_box('↑   Turn', classes => ['keys']),
-                    text_box('↓   Step', classes => ['keys']),
-                    text_box('Space   Drop', classes => ['keys']),
-                    gap => 7,
-                ),
-                gap => 20,
             ),
+            length => 120,
         ),
-        layer(NULL, NULL),
-        tracks => [
-            track(share => 1),
-            track(share => 3, preferred => 240, max => 300),
-            track(120),
-            track(share => 1),
-        ],
+        track(layer(NULL, NULL), share => 1),
         gap => 10,
         align => 'stretch',
        ) AS chart;
