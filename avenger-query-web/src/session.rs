@@ -69,6 +69,9 @@ impl GraphSession {
         let graph = avenger_sql::bake::baked_session()
             .and_then(|session| ChartGraph::decode(bytes, &session.state()))
             .map_err(|error| error.to_string())?;
+        Self::from_graph(graph)
+    }
+    pub(crate) fn from_graph(graph: ChartGraph) -> Result<Self, String> {
         Ok(Self {
             reads: graph.reads(),
             variable_reads: graph.variable_reads(),

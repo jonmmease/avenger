@@ -3,7 +3,7 @@
 // The library of avenger-chart-web, whose exports the module holds too.
 pub use avenger_chart_web::*;
 
-#[cfg(all(target_arch = "wasm32", test))]
+#[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
 mod graph;

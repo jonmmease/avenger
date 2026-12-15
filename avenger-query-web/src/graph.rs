@@ -26,6 +26,7 @@ fn run_error(error: RunError) -> JsValue {
 #[wasm_bindgen]
 pub struct ChartGraph {
     session: Rc<RefCell<GraphSession>>,
+    _owner: Option<crate::browser::Registration>,
 }
 
 #[wasm_bindgen]
@@ -38,6 +39,52 @@ impl ChartGraph {
         let session = GraphSession::new(bytes).map_err(|error| JsError::new(&error))?;
         Ok(ChartGraph {
             session: Rc::new(RefCell::new(session)),
+            _owner: None,
+        })
+    }
+
+    /// Internal entry for the isolated, host-approved worker. No module
+    /// bytes from the graph are parsed or evaluated as JavaScript.
+    #[wasm_bindgen(js_name=openApproved)]
+    pub fn open_approved(
+        bytes: &[u8],
+        expected: &str,
+        descriptors: &str,
+        callbacks: js_sys::Map,
+    ) -> Result<ChartGraph, JsError> {
+        use avenger_query_graph::{chart_graph, javascript};
+        let invalid = || JsError::new("Invalid JavaScript publication");
+        if !js_sys::global().is_instance_of::<web_sys::DedicatedWorkerGlobalScope>()
+            || expected != javascript::digest(bytes)
+            || descriptors.len() > 32 << 20
+        {
+            return Err(invalid());
+        }
+        let defs: std::collections::BTreeMap<String, avenger_js::Definition> =
+            serde_json::from_str(descriptors).map_err(|_| invalid())?;
+        let mut modules = javascript::Modules::new();
+        let mut functions = std::collections::BTreeMap::new();
+        for (id, def) in defs {
+            functions.insert(
+                id.clone(),
+                callbacks
+                    .get(&JsValue::from_str(&id))
+                    .dyn_into::<js_sys::Function>()
+                    .map_err(|_| invalid())?,
+            );
+            modules.insert(id, std::sync::Arc::new(def));
+        }
+        let (owner, policy) =
+            crate::browser::Registration::new(functions).map_err(|_| invalid())?;
+        let ctx = avenger_sql::bake::baked_session().map_err(|_| invalid())?;
+        let mut state = ctx.state();
+        javascript::install(&mut state, modules, Some(expected.into()), policy)
+            .map_err(|_| invalid())?;
+        let graph = chart_graph::ChartGraph::decode(bytes, &state).map_err(|_| invalid())?;
+        let session = GraphSession::from_graph(graph).map_err(|_| invalid())?;
+        Ok(Self {
+            session: Rc::new(RefCell::new(session)),
+            _owner: Some(owner),
         })
     }
 
