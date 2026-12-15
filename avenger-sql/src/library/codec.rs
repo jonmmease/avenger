@@ -113,7 +113,7 @@ impl State {
 }
 
 /// The library's functions without state.
-fn stateless() -> [Arc<ScalarUDF>; 26] {
+fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
     [
         super::array::lambda::DEPENDENT.clone(),
         Arc::new(string_format::FORMAT.clone()),
@@ -142,6 +142,8 @@ fn stateless() -> [Arc<ScalarUDF>; 26] {
         subquery::CHART.clone(),
         subquery::COMPONENT.clone(),
     ]
+    .into_iter()
+    .chain(error::checked_functions())
 }
 
 /// The bytes of the state of `udf`, when it is one of the library's functions.
@@ -176,7 +178,7 @@ pub(crate) fn encode_udf(udf: &ScalarUDF) -> Option<Result<Vec<u8>>> {
     if let Some(decode) = inner.downcast_ref::<encoding::Decode>() {
         return Some(Ok(State::bytes(Zone::UTC, None, decode.safe)));
     }
-    (stateless().iter())
+    stateless()
         .any(|function| function.name() == udf.name())
         .then(|| Ok(Vec::new()))
 }
@@ -220,7 +222,7 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
             let udf = encoding::decode_udf(encoding::Encoding::Base64, state()?.safe);
             Ok(Arc::new(udf))
         })(),
-        _ => return stateless().into_iter().find(|f| f.name() == name).map(Ok),
+        _ => return stateless().find(|f| f.name() == name).map(Ok),
     };
     Some(decoded)
 }

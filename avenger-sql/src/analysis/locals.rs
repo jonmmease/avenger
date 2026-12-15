@@ -410,9 +410,13 @@ impl Pass<'_> {
                     depth: self.outers.len(),
                 });
             }
+            let body_range = TextRange::new(
+                lambda.thin_arrow()?.text_range().start(),
+                lambda.syntax().text_range().end(),
+            );
+            self.place(body_range, model::PlaceKind::Argument, &body_scope, None);
             let syntax = lambda.expr()?;
             let at = syntax.syntax().text_range();
-            self.place(at, model::PlaceKind::Argument, &body_scope, None);
             let mut body = self.expr(&syntax, body_scope)?;
             let (_, out) = body
                 .to_field(scope.schema?)
@@ -428,9 +432,11 @@ impl Pass<'_> {
                         DataType::Boolean
                     },
                 );
-            } else if !mapped && out.data_type() != &DataType::Boolean {
+            } else if !mapped && Ty::of_arrow(out.data_type()) != Some(Ty::Bool) {
                 self.error(at, format!("{} requires a BOOL predicate", function.name));
                 return None;
+            } else if !mapped && out.data_type() != &DataType::Boolean {
+                body = library::cast(body, DataType::Boolean);
             } else if element_field(out.data_type()).is_some() {
                 self.error(
                     at,
@@ -440,8 +446,16 @@ impl Pass<'_> {
             } else if crate::functions::composition::is_chart(&out) {
                 self.error(at, "An array lambda cannot return a chart");
                 return None;
+            } else if Ty::of_arrow(out.data_type()).is_none() {
+                self.error(at, "Unsupported array lambda result type");
+                return None;
             }
             let body_ty = self.type_of(&body, body_scope)?;
+            if safe {
+                body = library::error::check_builtins(body)
+                    .map_err(|e| self.datafusion_error(at, e))
+                    .ok()?;
+            }
             let body = lambda::defer_casts(body, &ids, self.locals[frame].expr()?)
                 .map_err(|e| self.datafusion_error(at, e))
                 .ok()?;

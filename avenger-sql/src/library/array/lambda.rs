@@ -5,8 +5,8 @@ use crate::library::error::safe_body;
 use datafusion::{
     arrow::{
         array::{
-            new_empty_array, Array, ArrayRef, AsArray, BooleanArray, Int64Array, ListArray,
-            UInt32Array, UInt64Array,
+            new_empty_array, new_null_array, Array, ArrayRef, AsArray, BooleanArray, Int64Array,
+            ListArray, UInt32Array, UInt64Array,
         },
         buffer::{NullBuffer, OffsetBuffer},
         compute::{concat, filter, take, take_arrays},
@@ -15,8 +15,10 @@ use datafusion::{
     common::{
         internal_err, plan_datafusion_err, plan_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
-        utils::{adjust_offsets_for_slice, list_values, list_values_row_number},
-        DataFusionError, Result,
+        utils::{
+            adjust_offsets_for_slice, list_values, list_values_row_number, remove_list_null_values,
+        },
+        DataFusionError, Result, ScalarValue,
     },
     logical_expr::{
         expr::{HigherOrderFunction, Lambda, ScalarFunction},
@@ -96,6 +98,12 @@ impl HigherOrderUDFImpl for ArrayLambda {
     fn signature(&self) -> &HigherOrderSignature {
         &self.signature
     }
+    // The default expands scalar lists to every parent before we can check
+    // their size or stop a search. Only flat evaluation needs hidden children
+    // of null parents removed. The other paths skip those parents directly.
+    fn clear_null_values(&self) -> bool {
+        false
+    }
     fn short_circuits(&self) -> bool {
         true
     }
@@ -138,6 +146,9 @@ impl HigherOrderUDFImpl for ArrayLambda {
         }
         let ty = match self.op {
             Transform => {
+                if crate::library::Ty::of_arrow(body.data_type()).is_none() {
+                    return plan_err!("Unsupported array lambda result type");
+                }
                 if super::element_field(body.data_type()).is_some() {
                     return plan_err!("An array cannot contain arrays");
                 }
@@ -162,13 +173,21 @@ impl HigherOrderUDFImpl for ArrayLambda {
         if n == 0 {
             return Ok(ColumnarValue::Array(new_empty_array(args.return_type())));
         }
-        let scalar = matches!(input, ColumnarValue::Scalar(_));
-        let input = input.to_array(1)?;
-        let Some(a) = input.as_list_opt::<i32>() else {
-            return internal_err!("Expected a List array");
+        let (a, scalar) = match input {
+            ColumnarValue::Scalar(ScalarValue::List(list)) => (list.as_ref(), true),
+            ColumnarValue::Array(array) => {
+                let Some(list) = array.as_list_opt::<i32>() else {
+                    return internal_err!("Expected a List array");
+                };
+                (list, false)
+            }
+            _ => return internal_err!("Expected a List scalar"),
         };
-        if !scalar && a.len() != n {
+        if a.len() != if scalar { 1 } else { n } {
             return internal_err!("Wrong number of array rows");
+        }
+        if scalar && a.is_null(0) {
+            return Ok(ColumnarValue::Array(new_null_array(args.return_type(), n)));
         }
         let batch = Batch { a, body, n, scalar };
         let out: ArrayRef = match (self.op, args.return_type()) {
@@ -198,8 +217,14 @@ fn predicate(values: &ArrayRef) -> Result<&BooleanArray> {
 }
 
 // Ordinary filter and transform evaluate every live child in one batch.
-// The physical higher-order expression clears children of null parents.
 fn flat(a: &ListArray, body: &LambdaArgument, field: &FieldRef, keep: bool) -> Result<ListArray> {
+    let cleaned;
+    let a = if a.null_count() > 0 {
+        cleaned = remove_list_null_values(&(Arc::new(a.clone()) as ArrayRef))?;
+        cleaned.as_list::<i32>()
+    } else {
+        a
+    };
     let xs = list_values(a)?;
     let mut offsets = adjust_offsets_for_slice(a);
     let values = if xs.is_empty() {
@@ -468,9 +493,9 @@ pub(crate) fn defer_casts(body: Expr, params: &[String], element: Expr) -> Resul
             },
             |expr| {
                 if let Expr::Cast(mut cast) = expr {
-                    if !cast.expr.exists(|e| {
-                        Ok(matches!(e,Expr::LambdaVariable(v) if params.contains(&v.name)))
-                    })? {
+                    // A composite operand may simplify to a constant even when
+                    // one of its branches mentions a parameter.
+                    if !matches!(cast.expr.as_ref(), Expr::LambdaVariable(v) if params.contains(&v.name)) {
                         cast.expr = Box::new(Expr::ScalarFunction(ScalarFunction::new_udf(
                             DEPENDENT.clone(),
                             vec![*cast.expr, element.clone()],
@@ -564,6 +589,40 @@ mod tests {
                 assert_eq!(COUNT.load(Ordering::SeqCst), count);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn check_scalar_size_before_broadcast() -> Result<()> {
+        assert!(!Transform.udf(false).clear_null_values());
+        let a = ListArray::from_iter_primitive::<Int64Type, _, _>([Some(vec![Some(1); 32768])]);
+        let batch = RecordBatch::try_from_iter([(
+            "n",
+            Arc::new(Int64Array::from(vec![0; 65536])) as ArrayRef,
+        )])?;
+        let schema = DFSchema::try_from(batch.schema())?;
+        let ctx = SessionContext::new();
+        let input = lit(ScalarValue::List(Arc::new(a)));
+        let expr = Transform.call(
+            false,
+            input.clone(),
+            vec!["x".into()],
+            variable("x") + col("n"),
+        );
+        let physical = ctx.create_physical_expr(expr, &schema)?;
+        assert!(matches!(
+            physical.evaluate(&batch),
+            Err(DataFusionError::ResourcesExhausted(_))
+        ));
+        // Includes only needs the first element even though the repeated list
+        // would exceed Arrow's offset limit.
+        assert!(!Includes.udf(false).clear_null_values());
+        let expr = Includes.call(false, input, vec!["x".into()], variable("x").gt(col("n")));
+        let result = ctx
+            .create_physical_expr(expr, &schema)?
+            .evaluate(&batch)?
+            .into_array(batch.num_rows())?;
+        assert_eq!(result.as_boolean().true_count(), batch.num_rows());
         Ok(())
     }
 

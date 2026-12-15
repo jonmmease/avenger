@@ -489,7 +489,12 @@ async fn baked_rows(text: &str) -> Vec<datafusion::arrow::record_batch::RecordBa
         .planned_query(&Default::default(), &session, &Overrides::new())
         .await
         .unwrap();
-    let sent = bake_plan(query.plan, &Default::default(), &session.state()).unwrap();
+    let constants = query
+        .variables
+        .into_iter()
+        .map(|v| (v.id, avenger_sql::bake::Bound::Value(v.value)))
+        .collect();
+    let sent = bake_plan(query.plan, &constants, &session.state()).unwrap();
     let sources = tables(&sent);
     let codec = PlanCodec::new(Hosts::of(session.state().config()), sources.clone());
     let bytes = codec.encode(&sent).unwrap();
@@ -687,7 +692,9 @@ async fn baked_array_lambdas_capture_the_current_row() {
            ARRAY_INCLUDES(commands,c -> c.seq>threshold)=(threshold<3) AS present,
            COALESCE(SAFE.ARRAY_FIRST(ARRAY_FILTER(commands,c -> c.seq>threshold)).k,'-')=CASE threshold WHEN 0 THEN 'a' WHEN 2 THEN 'b' ELSE '-' END AS oldest,
            ARRAY_TRANSFORM(players,(p,i)->IF(i=1, REPLACE_FIELDS(p,p.x+threshold AS x),p))[OFFSET(1)].x=2+threshold AS updated,
+           ARRAY_INCLUDES([0,2,3,4], x -> IF(x>threshold,ERROR('late'), x=threshold)) AS before_error,
            SAFE.ARRAY_INCLUDES([threshold,4], x -> IF(x<4,TRUE,ERROR('late'))) AS early,
+           (SAFE.ARRAY_TRANSFORM([threshold], x->DATE(2020,2,x)) IS NULL) = (threshold=0) AS invalid_day,
            ARRAY_LENGTH(SAFE.ARRAY_FILTER([threshold,2], (x,i) -> i=0))=1 AS kept,
            SAFE.ARRAY_TRANSFORM([threshold],x->IF(x=2,CAST('bad' AS INT64),x))[SAFE_OFFSET(0)] IS NOT DISTINCT FROM NULLIF(threshold,2) AS guarded,
            WITH(a AS threshold, ARRAY_INCLUDES([a],x->ARRAY_INCLUDES([x], y->y=a))) AS nested";
@@ -719,4 +726,20 @@ async fn array_lambdas_require_the_sql_registry() {
     let sql = baked_session().unwrap();
     avenger_sql::register(&sql).unwrap();
     codec.decode(&bytes, &sql.task_ctx()).unwrap();
+}
+
+#[tokio::test]
+async fn bound_lambda_arrays_and_casts_survive_simplification() {
+    let batches = baked_rows(
+        "DECLARE players ARRAY<STRUCT<score INT64>> DEFAULT [STRUCT(1 AS score)];
+         DECLARE fail BOOL DEFAULT TRUE;
+         FROM UNNEST([1]) AS n |> SELECT
+            ARRAY_TRANSFORM(players,p -> p.score+n)=[2] AS captured,
+            SAFE.ARRAY_TRANSFORM(players,p -> CAST(IF(fail,'bad',CAST(p.score AS STRING)) AS INT64)) IS NULL AS caught,
+            ARRAY_LENGTH(ARRAY_TRANSFORM(ARRAY<INT64>[],x -> CAST(IF(fail,'bad',CAST(x AS STRING)) AS INT64)))=0 AS skipped",
+    ).await;
+    assert_eq!(batches.len(), 1);
+    for c in batches[0].columns() {
+        assert_eq!(c.as_boolean().iter().collect::<Vec<_>>(), [Some(true)]);
+    }
 }

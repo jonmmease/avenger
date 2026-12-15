@@ -81,6 +81,117 @@ pub(crate) fn safe_body<T>(eval: impl FnOnce() -> Result<T>) -> Result<Option<T>
     }
 }
 
+// These DataFusion kernels use untyped errors for value failures. Identify
+// the producing function in the plan, before the error loses its origin.
+// Never classify a generic execution or compute error at the SAFE boundary.
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+enum Domain {
+    Abs,
+    Date,
+    Timestamp,
+    Series,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Checked {
+    domain: Domain,
+    inner: Arc<ScalarUDF>,
+}
+
+type Builtin = (Arc<ScalarUDF>, Arc<ScalarUDF>);
+static CHECKED: LazyLock<[Builtin; 4]> = LazyLock::new(|| {
+    use datafusion::functions::{datetime, math};
+    [
+        (Domain::Abs, math::abs()),
+        (Domain::Date, datetime::make_date()),
+        (
+            Domain::Timestamp,
+            datetime::to_timestamp(&Default::default()),
+        ),
+        (
+            Domain::Series,
+            datafusion::functions_nested::range::gen_series_udf(),
+        ),
+    ]
+    .map(|(domain, inner)| {
+        (
+            inner.clone(),
+            Arc::new(ScalarUDF::new_from_impl(Checked { domain, inner })),
+        )
+    })
+});
+
+pub(super) fn checked_functions() -> impl Iterator<Item = Arc<ScalarUDF>> {
+    CHECKED.iter().map(|(_, checked)| checked.clone())
+}
+
+pub(crate) fn check_builtins(body: Expr) -> Result<Expr> {
+    use datafusion::common::tree_node::{Transformed, TreeNode};
+    Ok(body
+        .transform_up(|mut expr| {
+            if let Expr::ScalarFunction(f) = &mut expr {
+                if let Some((_, checked)) = CHECKED.iter().find(|(inner, _)| *inner == f.func) {
+                    f.func = checked.clone();
+                    return Ok(Transformed::yes(expr));
+                }
+            }
+            Ok(Transformed::no(expr))
+        })?
+        .data)
+}
+
+impl ScalarUDFImpl for Checked {
+    fn name(&self) -> &str {
+        match self.domain {
+            Domain::Abs => "$checked_abs",
+            Domain::Date => "$checked_date",
+            Domain::Timestamp => "$checked_timestamp",
+            Domain::Series => "$checked_series",
+        }
+    }
+
+    fn signature(&self) -> &Signature {
+        self.inner.signature()
+    }
+
+    fn return_type(&self, types: &[DataType]) -> Result<DataType> {
+        self.inner.return_type(types)
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        use datafusion::arrow::{datatypes::Int64Type, error::ArrowError};
+        // A zero step and a failed allocation are both Execution errors.
+        // Check the step on evaluated arguments, without repeating expressions.
+        if self.domain == Domain::Series {
+            let arrays = ColumnarValue::values_to_arrays(&args.args)?;
+            let [start, end, step] = arrays.as_slice() else {
+                return exec_err!("Expected GENERATE_ARRAY bounds and step");
+            };
+            let Some(step) = step.as_primitive_opt::<Int64Type>() else {
+                return exec_err!("Expected INT64 step");
+            };
+            if step
+                .iter()
+                .enumerate()
+                .any(|(i, s)| s == Some(0) && start.is_valid(i) && end.is_valid(i))
+            {
+                return value_err!("GENERATE_ARRAY step cannot be zero");
+            }
+        }
+        match (self.domain, self.inner.invoke_with_args(args)) {
+            (Domain::Abs, Err(DataFusionError::ArrowError(e, _)))
+                if matches!(e.as_ref(), ArrowError::ComputeError(_)) =>
+            {
+                value_err!("{e}")
+            }
+            (Domain::Date | Domain::Timestamp, Err(DataFusionError::Execution(msg))) => {
+                Err(value_error(msg))
+            }
+            (_, result) => result,
+        }
+    }
+}
+
 /// GoogleSQL's `ERROR`.
 pub(super) fn functions() -> Vec<Function> {
     vec![Function::scalar("ERROR", "Fails the query with a message.")

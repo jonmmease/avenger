@@ -341,6 +341,23 @@ async fn host_inputs() {
     };
     let columns: Vec<(&str, ArrayRef)> = vec![
         (
+            "flag",
+            Arc::new(DictionaryArray::<Int8Type>::new(
+                Int8Array::from(vec![0]),
+                Arc::new(arrow::array::BooleanArray::from(vec![true])),
+            )),
+        ),
+        (
+            "view_list",
+            Arc::new(arrow::array::ListViewArray::new(
+                Arc::new(Field::new("item", DataType::Int32, false)),
+                vec![1].into(),
+                vec![2].into(),
+                Arc::new(Int32Array::from(vec![5, 6, 7])),
+                None,
+            )),
+        ),
+        (
             "encoded",
             Arc::new(DictionaryArray::<Int8Type>::new(
                 Int8Array::from(vec![0]),
@@ -421,11 +438,13 @@ async fn host_inputs() {
         ARRAY_FILTER(big, x->x=4) AS kept, ARRAY_INCLUDES(encoded, x->x=8) AS hit,
         ARRAY_INCLUDES(encoded_floats,x -> x=1) AS floats_hit,
         SAFE.ARRAY_FILTER(prices,x->x>2) AS money, ARRAY_FILTER(words, x->x='x') AS strings,
-        SAFE.ARRAY_TRANSFORM(times,x->x) AS stamps",
+        SAFE.ARRAY_TRANSFORM(times,x->x) AS stamps,
+        ARRAY_FILTER(view_list,x->flag) AS flagged",
     )
     .await
     .unwrap();
     let row = &lambdas[0];
+    assert_eq!(literal(row.column(7), 0), "[6, 7]");
     assert_eq!(literal(row.column(0), 0), "[3, 5]");
     assert_eq!(row.column(1).as_list::<i32>().value_type(), DataType::Int32);
     assert_eq!(literal(row.column(1), 0), "[4]");
@@ -731,6 +750,7 @@ async fn lambda_evaluation_boundaries() {
     );
     check(&[
         ("ARRAY_TRANSFORM(IF(TRUE,[],[]),x->1)","[]"),
+        ("ARRAY_TRANSFORM(ARRAY<INT64>[], x -> CAST(IF(TRUE,'bad',CAST(x AS STRING)) AS INT64))","[]"),
         ("ARRAY_TRANSFORM(ARRAY<INT64>[],x->WITH(s AS 'bad', CAST(s AS INT64)))","[]"),
         ("ARRAY_TRANSFORM([1,2],x->CASE WHEN x=1 THEN x ELSE 2*x END)","[1, 4]"),
         ("ARRAY_FILTER([1,2],x->x IN UNNEST([1,3]))","[1]"),
@@ -740,6 +760,12 @@ async fn lambda_evaluation_boundaries() {
         ("SAFE.ARRAY_TRANSFORM([1],x->ARRAY_FIRST(ARRAY<INT64>[]))","NULL"),
         ("SAFE.ARRAY_TRANSFORM([1],x->DIV(1,x-1))","NULL"),
         ("SAFE.ARRAY_TRANSFORM([2],x->ACOS(x))","NULL"),
+        ("SAFE.ARRAY_TRANSFORM([-9223372036854775808],x->ABS(x))","NULL"),
+        ("SAFE.ARRAY_TRANSFORM([31],d->DATE(2020,2,d))","NULL"),
+        ("SAFE.ARRAY_TRANSFORM([31],d->DATETIME(2020,2,d,0,0,0))","NULL"),
+        ("SAFE.ARRAY_TRANSFORM([0],s->ARRAY_LENGTH(GENERATE_ARRAY(1,5,s)))","NULL"),
+        ("SAFE.ARRAY_TRANSFORM(['9999-01-01'],s->TIMESTAMP(s))","NULL"),
+        ("SAFE.ARRAY_TRANSFORM([1],x->ARRAY_FIRST(ARRAY_TRANSFORM([31],d->DATE(2020,2,d))))","NULL"),
         ("SAFE.ARRAY_TRANSFORM(['bad'],x->PARSE_DATE('%F',x))","NULL"),
         ("SAFE.ARRAY_TRANSFORM([STRUCT(CAST(NULL AS STRUCT<x INT64>) AS p)],s -> REPLACE_FIELDS(s,2 AS p.x))","NULL"),
         ("ARRAY_TRANSFORM([1,2],(x,i)->ARRAY_INCLUDES([x],y->i+y>1))","[FALSE, TRUE]"),
