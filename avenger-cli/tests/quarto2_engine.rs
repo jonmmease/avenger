@@ -1491,11 +1491,7 @@ fn a_cell_draws_the_image_file_at_a_path_from_the_image_root() {
 
 #[test]
 fn scheduled_lambdas_in_a_page_read_each_new_step() {
-    use arrow::array::AsArray;
-    use std::{collections::BTreeMap, time::Duration};
-    let (_directory, root) = project();
-    let graph = graph_of(
-        &root,
+    check_scheduled_labels(
         r#"```{avenger-sql}
 -- The first frame advances step to zero.
 DECLARE step INT64 DEFAULT -1;
@@ -1519,17 +1515,46 @@ FROM one_row
 |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => label, width => 400, height => 50) AS chart
 ```
 "#,
+        &[
+            "lambda:0:1,7:a:a:0:yes:2:ok:end",
+            "lambda:1:0,2:b:b:1:yes:3:caught:end",
+            "lambda:2:0,2:-:-:-:no:4:ok:end",
+        ],
     );
+}
+
+#[test]
+fn scheduled_array_groups_in_a_page() {
+    check_scheduled_labels(
+        r#"```{avenger-sql}
+DECLARE step INT64 DEFAULT -1;
+SET step = step + 1 OPTIONS(every = 'frame');
+FROM UNNEST([0,1]) AS i
+|> EXTEND IF(i=1 AND step=1, CAST(NULL AS ARRAY<INT64>),
+    ARRAY_ZIP([1,2], [step+i], transformation => (id,v) -> id+COALESCE(v,0), mode => 'PAD')) AS chunk,
+    SAFE.ARRAY_ZIP([i], [step], (x,y) -> IF(x=y,ERROR('bad'),x)) AS guarded
+|> AGGREGATE ARRAY_CONCAT_AGG(chunk ORDER BY i) AS joined, COUNT(guarded) AS valid_count
+|> EXTEND ARRAY_DISTINCT(joined) AS items
+|> EXTEND CONCAT('arrays:',FORMAT('%T',items),':', IF(ARRAY_IS_DISTINCT(joined),'unique','repeat'),':',CAST(valid_count AS STRING),':end') AS label
+|> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => label, width => 400, height => 50) AS chart
+```
+"#,
+        &[
+            "arrays:[1, 2]:repeat:1:end",
+            "arrays:[2]:repeat:1:end",
+            "arrays:[3, 2, 4]:repeat:2:end",
+        ],
+    );
+}
+
+fn check_scheduled_labels(text: &str, labels: &[&str]) {
+    use arrow::array::AsArray;
+    use std::{collections::BTreeMap, time::Duration};
+    let (_directory, root) = project();
+    let graph = graph_of(&root, text);
     let clauses = BTreeMap::new();
     let vars = BTreeMap::new();
-    for (i, label) in [
-        "lambda:0:1,7:a:a:0:yes:2:ok:end",
-        "lambda:1:0,2:b:b:1:yes:3:caught:end",
-        "lambda:2:0,2:-:-:-:no:4:ok:end",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (i, &label) in labels.iter().enumerate() {
         if i > 0 {
             assert!(block(graph.tick(
                 Duration::from_millis(i as u64 * 16),

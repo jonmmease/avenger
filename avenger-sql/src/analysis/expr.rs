@@ -3170,6 +3170,7 @@ impl Pass<'_> {
             return None;
         }
         let (fname, clauses) = (&function.name, function.clauses);
+        let concat_arrays = fname == "ARRAY_CONCAT_AGG";
         if !self.mr_call_allowed(fname, call, scope, safe) {
             return None;
         }
@@ -3238,6 +3239,22 @@ impl Pass<'_> {
             ok = false;
         }
         if let Some(list) = &list {
+            if concat_arrays && over.is_some() {
+                if let Some(order) = list.order_by() {
+                    self.error(
+                        order.range(),
+                        "ORDER BY in ARRAY_CONCAT_AGG arguments is not allowed with OVER",
+                    );
+                    ok = false;
+                }
+                if let Some(limit) = list.call_limit() {
+                    self.error(
+                        limit.range(),
+                        "LIMIT in ARRAY_CONCAT_AGG arguments is not allowed with OVER",
+                    );
+                    ok = false;
+                }
+            }
             if list.order_by().is_some() && !clauses.order_by {
                 self.error(
                     range,
@@ -4098,10 +4115,21 @@ impl Pass<'_> {
             None => Some(Vec::new()),
         };
         let over = match &over {
-            Some(over) => self.over(over, fname, clauses.over, window_scope).map(Some),
+            Some(over) => {
+                // Check the resolved window before applying the implicit frame.
+                let allowed = if concat_arrays && distinct {
+                    Over::Optional {
+                        order_by: Need::Forbidden,
+                        frame: false,
+                    }
+                } else {
+                    clauses.over
+                };
+                self.over(over, fname, allowed, window_scope).map(Some)
+            }
             None => Some(None),
         };
-        let (order_by, over) = (order_by?, over?);
+        let (mut order_by, over) = (order_by?, over?);
         if !ok {
             return None;
         }
@@ -4131,6 +4159,54 @@ impl Pass<'_> {
                 .collect();
             if syntax.len() == args.len() {
                 self.array_arguments(op, &syntax, &mut args, arg_scope)?;
+            }
+        }
+        if concat_arrays {
+            if let [(_, Arg::Value(value))] = args.as_slice() {
+                if self.type_of(value, arg_scope)? == DataType::Null {
+                    self.error(
+                        ranges[0],
+                        "ARRAY_CONCAT_AGG requires an array. Use CAST(NULL AS ARRAY<INT64>) for a null array",
+                    );
+                    return None;
+                }
+                if let Some(order) = list.as_ref().and_then(|list| list.order_by()) {
+                    for (syntax, key) in order.order_keys().zip(&mut order_by) {
+                        if distinct && key.expr != *value {
+                            self.error(
+                                syntax.range(),
+                                "ARRAY_CONCAT_AGG with DISTINCT can order only by the input array",
+                            );
+                            return None;
+                        }
+                        let raw = self.type_of(&key.expr, arg_scope)?;
+                        if is_chart_expr(&key.expr, arg_scope.schema)
+                            || library::array::element_field(&raw)
+                                .is_some_and(|f| library::array::contains_chart(f))
+                        {
+                            self.error(
+                                syntax.range(),
+                                "ARRAY_CONCAT_AGG cannot order by chart values",
+                            );
+                            return None;
+                        }
+                        let mut ty = &raw;
+                        while let Some(item) = library::array::element_field(ty) {
+                            ty = item.data_type();
+                        }
+                        if matches!(Ty::of_arrow(ty), Some(Ty::Struct(_))) {
+                            self.error(
+                                syntax.range(),
+                                "ARRAY_CONCAT_AGG cannot order by STRUCT values",
+                            );
+                            return None;
+                        }
+                        if ty != &raw || Ty::of_arrow(ty) == Some(Ty::Float64) {
+                            key.expr =
+                                library::array::concat::SORT_KEY.call(vec![key.expr.clone()]);
+                        }
+                    }
+                }
             }
         }
         let (planned, resolved) =
@@ -4215,8 +4291,11 @@ impl Pass<'_> {
                             );
                             return None;
                         }
-                        function.params.distinct = distinct;
+                        function.params.distinct = distinct && !concat_arrays;
                         function.params.filter = selected(filter).map(Box::new);
+                    }
+                    if concat_arrays {
+                        window = library::array::concat::finish(window, distinct, None);
                     }
                     Some(typed(window, result))
                 }
@@ -4272,14 +4351,26 @@ impl Pass<'_> {
                     let aggregate = AggregateFunction::new_udf(
                         func,
                         args,
-                        distinct,
+                        distinct && !concat_arrays,
                         filter.map(Box::new),
                         order_by,
                         null_treatment,
                     );
-                    let aggregate = match limit {
-                        Some(limit) => limited(fname, aggregate, limit?),
-                        None => Expr::AggregateFunction(aggregate),
+                    let aggregate = if concat_arrays {
+                        let limit = match limit {
+                            Some(n) => Some(n?),
+                            None => None,
+                        };
+                        library::array::concat::finish(
+                            Expr::AggregateFunction(aggregate),
+                            distinct,
+                            limit,
+                        )
+                    } else {
+                        match limit {
+                            Some(limit) => limited(fname, aggregate, limit?),
+                            None => Expr::AggregateFunction(aggregate),
+                        }
                     };
                     if marked {
                         let order: Vec<SortExpr> = match &aggregate {

@@ -1375,7 +1375,10 @@ impl Function {
     /// `planned` with the type of the form's result.
     fn typed(&self, form: &Form, call: &Call, planned: Planned) -> Result<Planned, CallError> {
         let want = form.signature.result_type(&call.resolution);
-        if want == Ty::Any {
+        // ARRAY_CONCAT_AGG collects a list of lists. Its finalizer restores
+        // the exact input array type, including field metadata and duplicate
+        // names. Casting the collection's result by name would lose both.
+        if want == Ty::Any || self.name == "ARRAY_CONCAT_AGG" {
             return Ok(planned);
         }
         let differs = |ty: &DataType| {

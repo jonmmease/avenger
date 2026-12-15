@@ -164,6 +164,12 @@ impl Pass<'_> {
         for (expr, _, at) in &aggregates {
             let inner = match expr {
                 Some(Expr::Cast(cast)) => Some(cast.expr.as_ref()),
+                // ARRAY_CONCAT_AGG flattens each group after collection.
+                Some(Expr::ScalarFunction(f))
+                    if f.func == *crate::library::array::concat::CONCAT =>
+                {
+                    f.args.first()
+                }
                 other => other.as_ref(),
             };
             if inner.is_some_and(|expr| !matches!(expr, Expr::AggregateFunction(_))) {

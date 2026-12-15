@@ -131,6 +131,26 @@ pub(super) fn functions() -> Vec<Function> {
         unary("ANY_VALUE", "Returns a value of the group, which can be any of them.", "(value: T) -> T where T: ANY", any_value_udaf)
             .keeps_scale()
             .example("FROM UNNEST([7, 7]) AS x |> AGGREGATE ANY_VALUE(x) AS one", "one\n7"),
+        Function::aggregate("ARRAY_CONCAT_AGG", "Concatenates arrays across a group or window.")
+            .description("Null arrays are skipped. Null elements are kept. With no contributing arrays the result is null. `ORDER BY` orders the arrays. `DISTINCT` removes repeated whole arrays. `LIMIT` counts arrays, including empty ones.")
+            .param("array", "The array from each row.")
+            .form("(array: ARRAY<T>) -> ARRAY<T> where T: ANY", |call| {
+                let mut array = call.arg(0);
+                let ty = call.type_of(&array)?;
+                let item = super::array::element_field(&ty)
+                    .ok_or_else(|| call.error_at(0, "Expected an array"))?;
+                if super::array::contains_chart(item) {
+                    return Err(call.error_at(0, "ARRAY_CONCAT_AGG cannot concatenate chart values"));
+                }
+                let target = DataType::List(super::array::decoded_field(item));
+                if ty != target {
+                    array = cast(array, target);
+                }
+                Ok(aggregate(array_agg_udaf(), vec![array]))
+            })
+            .distinct().order_by().limit().safe()
+            .note("The implementation collects the group or window frame before applying the limit.")
+            .example("FROM UNNEST([1, 2, 3]) AS x |> AGGREGATE ARRAY_CONCAT_AGG([x, x] ORDER BY x LIMIT 2) AS items", "items\n[1, 1, 2, 2]"),
         unary("ARRAY_AGG", "Returns an array of the values of the group.", "(value: T) -> ARRAY<T> where T: ANY", array_agg_udaf)
             .description("`ORDER BY` orders the elements, and `IGNORE NULLS` leaves out the `NULL` values.")
             .distinct()

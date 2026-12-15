@@ -754,3 +754,126 @@ async fn bound_lambda_arrays_and_casts_survive_simplification() {
         assert_eq!(c.as_boolean().iter().collect::<Vec<_>>(), [Some(true)]);
     }
 }
+
+#[tokio::test]
+async fn concatenated_groups_and_frames_survive_baking() {
+    let sql = "FROM UNNEST([0,1,2,3,4]) AS i
+ |> EXTEND CASE i
+        WHEN 0 THEN CAST(NULL AS ARRAY<INT64>)
+        WHEN 1 THEN []
+        WHEN 4 THEN [2,NULL]
+        ELSE [i,NULL]
+    END AS a
+ |> EXTEND ARRAY_CONCAT_AGG(a) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS joined,
+ ARRAY_LENGTH(ARRAY_CONCAT_AGG(DISTINCT a) OVER ()) AS count_items,
+ ARRAY_CONCAT_AGG(a WHERE i>=2) OVER (PARTITION BY MOD(i,2) ORDER BY i) AS part,
+ ARRAY_CONCAT_AGG(a) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) AS prev
+ |> ORDER BY i |> SELECT joined,count_items,part,prev";
+    for batches in [pass::run(sql).await.unwrap(), baked_rows(sql).await] {
+        let column = |index| {
+            batches
+                .iter()
+                .flat_map(|batch| {
+                    (0..batch.num_rows())
+                        .map(move |i| pass::values::literal(batch.column(index), i))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            column(0),
+            [
+                "NULL",
+                "[]",
+                "[2, NULL]",
+                "[2, NULL, 3, NULL]",
+                "[3, NULL, 2, NULL]"
+            ]
+        );
+        assert_eq!(column(1), ["4"; 5]);
+        assert_eq!(
+            column(2),
+            [
+                "NULL",
+                "NULL",
+                "[2, NULL]",
+                "[3, NULL]",
+                "[2, NULL, 2, NULL]"
+            ]
+        );
+        assert_eq!(
+            column(3),
+            ["NULL", "NULL", "[]", "[2, NULL]", "[2, NULL, 3, NULL]"]
+        );
+    }
+    let grouped = "FROM UNNEST([0,1,2,3]) AS i
+        |> AGGREGATE ARRAY_CONCAT_AGG([i] ORDER BY [i] LIMIT 1) AS a,
+                     ARRAY_CONCAT_AGG([i] ORDER BY [i] LIMIT 2) AS b
+           GROUP BY MOD(i,2) AS g
+        |> ORDER BY g |> SELECT a,b";
+    for batches in [pass::run(grouped).await.unwrap(), baked_rows(grouped).await] {
+        let rows = batches
+            .iter()
+            .flat_map(|b| {
+                (0..b.num_rows()).map(|i| {
+                    (
+                        pass::values::literal(b.column(0), i),
+                        pass::values::literal(b.column(1), i),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            vec![
+                ("[0]".to_string(), "[0, 2]".to_string()),
+                ("[1]".to_string(), "[1, 3]".to_string())
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn bound_concat_limits_are_checked_after_binding() {
+    use datafusion::common::{ParamValues, ScalarValue};
+    let sql = "FROM UNNEST([1,2]) AS i
+        |> AGGREGATE SAFE.ARRAY_CONCAT_AGG([i,i] ORDER BY i LIMIT @n) AS v";
+    let session = pass::session();
+    let q = pass::analysis(sql)
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await
+        .unwrap();
+    let run = |n: Option<i64>| {
+        let params = ParamValues::from(vec![("n", ScalarValue::Int64(n))]);
+        let plan = q.plan.clone().with_param_values(params).unwrap();
+        DataFrame::new(session.state(), plan).collect()
+    };
+    for n in [None, Some(-1)] {
+        let error = run(n).await.unwrap_err().to_string();
+        assert!(error.contains("LIMIT"), "{error}");
+    }
+    for (n, expected) in [(0, "NULL"), (1, "[1, 1]"), (2, "[1, 1, 2, 2]")] {
+        let result = run(Some(n)).await.unwrap();
+        assert_eq!(pass::values::literal(result[0].column(0), 0), expected);
+    }
+}
+
+#[tokio::test]
+async fn concatenating_zipped_rows_preserves_duplicate_fields_by_position() {
+    for clause in [
+        "AGGREGATE ARRAY_CONCAT_AGG(z)",
+        "SELECT ARRAY_CONCAT_AGG(z) OVER ()",
+    ] {
+        let sql = format!(
+            "FROM UNNEST([1]) AS n
+             |> EXTEND ARRAY_ZIP(['a'] AS x, [n] AS x) AS z
+             |> {clause} AS pairs"
+        );
+        for rows in [pass::run(&sql).await.unwrap(), baked_rows(&sql).await] {
+            let list = rows[0].column(0).as_list::<i32>();
+            let pair = list.values().as_struct();
+            assert_eq!(pair.column_names(), ["x", "x"]);
+            assert_eq!(pass::values::literal(pair.column(0), 0), "'a'");
+            assert_eq!(pass::values::literal(pair.column(1), 0), "1");
+        }
+    }
+}

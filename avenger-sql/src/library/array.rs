@@ -7,6 +7,7 @@ use datafusion::{
 };
 
 use super::{cast, lit_i64, Function};
+pub(crate) mod concat;
 mod distinct;
 mod kernel;
 pub(crate) mod lambda;

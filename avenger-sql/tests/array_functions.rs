@@ -322,7 +322,10 @@ async fn host_inputs() {
     use datafusion::datasource::MemTable;
     use std::sync::Arc;
     let ints: ArrayRef = Arc::new(Int32Array::from(vec![5, 6, 3, 4]));
-    let field = Arc::new(Field::new("element", DataType::Int32, false));
+    let field = Arc::new(
+        Field::new("element", DataType::Int32, false)
+            .with_metadata([("unit".into(), "px".into())].into()),
+    );
     let fixed = FixedSizeListArray::new(field.clone(), 2, ints.clone(), None).slice(1, 1);
     let large = LargeListArray::new(
         field,
@@ -416,6 +419,47 @@ async fn host_inputs() {
     let batch = RecordBatch::try_from_iter(columns).unwrap();
     let table = MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap();
     let catalog = pass::catalog().with_table(&["host"], Arc::new(table));
+    // A scan normalizes host DayTime intervals to microseconds.
+    // Both forms should preserve the resulting values and child fields.
+    let scanned = pass::run_in(
+        &pass::session(),
+        &catalog,
+        "FROM host |> SELECT periods, ARRAY_ZIP(fixed, big, (x,y)->x+y) AS pairs",
+    )
+    .await
+    .unwrap();
+    assert_eq!(literal(scanned[0].column(1), 0), "[6, 8]");
+    let concatenated = pass::run_in(
+        &pass::session(),
+        &catalog,
+        "FROM host |> AGGREGATE ARRAY_CONCAT_AGG(periods ORDER BY ARRAY_FIRST(periods)) AS a,
+         ARRAY_CONCAT_AGG(DISTINCT periods ORDER BY periods) AS b,
+         ARRAY_CONCAT_AGG(big) AS ints",
+    )
+    .await
+    .unwrap();
+    for column in &concatenated[0].columns()[..2] {
+        assert_eq!(column, scanned[0].column(0));
+    }
+    let DataType::List(item) = concatenated[0].column(2).data_type() else {
+        panic!("expected list")
+    };
+    assert_eq!(item.data_type(), &DataType::Int32);
+    assert_eq!(item.metadata()["unit"], "px");
+    assert!(!item.is_nullable());
+    for query in [
+        "SELECT ARRAY_DISTINCT(charts)",
+        "SELECT ARRAY_IS_DISTINCT(charts)",
+        "SELECT ARRAY_ZIP(charts, big)",
+        "AGGREGATE ARRAY_CONCAT_AGG(charts)",
+        "AGGREGATE ARRAY_CONCAT_AGG(big ORDER BY charts)",
+    ] {
+        let sql = format!("FROM host |> {query}");
+        assert!(
+            !pass::analysis_in(&catalog, &sql).diagnostics.is_empty(),
+            "{sql}"
+        );
+    }
     let errors =
         pass::analysis_in(&catalog, "FROM host |> SELECT ARRAY_MIN(charts) AS m").diagnostics;
     assert!(
@@ -1160,4 +1204,156 @@ async fn grouping_array_elements() {
     for batch in rows {
         assert!(batch.column(0).as_boolean().iter().all(|v| v == Some(true)));
     }
+}
+
+#[tokio::test]
+async fn concatenation_counts_arrays_before_flattening() {
+    const SOURCE:&str="FROM UNNEST([0,1,2,3,4]) AS i |> EXTEND CASE i WHEN 0 THEN CAST(NULL AS ARRAY<INT64>) WHEN 1 THEN [] WHEN 4 THEN [2,NULL] ELSE [i,NULL] END AS a";
+    for (expr, expected) in [
+        ("a ORDER BY i", "[2, NULL, 3, NULL, 2, NULL]"),
+        ("a ORDER BY i LIMIT 0", "NULL"),
+        ("a ORDER BY i LIMIT 1", "[]"),
+        ("a ORDER BY i LIMIT 2", "[2, NULL]"),
+        ("a ORDER BY i DESC LIMIT 2", "[2, NULL, 3, NULL]"),
+        ("a WHERE i>=2 ORDER BY i DESC LIMIT 1", "[2, NULL]"),
+        ("a WHERE FALSE", "NULL"),
+        ("a HAVING MIN i", "NULL"),
+        (
+            "a HAVING MAX IF(i>1,1,0) ORDER BY i LIMIT 2",
+            "[2, NULL, 3, NULL]",
+        ),
+        ("a WHERE i>0 HAVING MIN i", "[]"),
+        ("CAST(NULL AS ARRAY<INT64>)", "NULL"),
+        ("[]", "[]"),
+        ("[NULL] LIMIT 2", "[NULL, NULL]"),
+        ("DISTINCT [1,1] LIMIT 2", "[1, 1]"),
+        ("DISTINCT a ORDER BY a DESC", "[3, NULL, 2, NULL]"),
+    ] {
+        let sql = format!("{SOURCE} |> AGGREGATE ARRAY_CONCAT_AGG({expr}) AS v");
+        let b = pass::run(&sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        assert_eq!(literal(b[0].column(0), 0), expected, "{sql}");
+    }
+    for (arg, over, expected) in [
+        ("NULL", "", "array"),
+        ("i", "", "ARRAY_CONCAT_AGG"),
+        ("a IGNORE NULLS", "", "NULLS"),
+        ("a RESPECT NULLS", "", "NULLS"),
+        ("DISTINCT a ORDER BY i", "", "order"),
+        ("a LIMIT -1", "", "non-negative"),
+        ("a LIMIT NULL", "", "LIMIT"),
+        ("a HAVING MAX i", "OVER ()", "HAVING"),
+        ("a LIMIT 1", "OVER ()", "LIMIT"),
+        ("a ORDER BY i", "OVER ()", "ORDER BY"),
+        ("DISTINCT a", "OVER (ORDER BY i)", "ORDER BY"),
+        (
+            "DISTINCT a",
+            "OVER (ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+            "framing",
+        ),
+        (
+            "DISTINCT [IF(i=0,INTERVAL 1 MONTH,INTERVAL 30 DAY)]",
+            "",
+            "calendar months",
+        ),
+        (
+            "IF(i=1,CAST(ERROR('bad') AS ARRAY<INT64>),a) ORDER BY i DESC LIMIT 1",
+            "",
+            "bad",
+        ),
+    ] {
+        let op = if over.is_empty() {
+            "AGGREGATE"
+        } else {
+            "SELECT"
+        };
+        let sql = format!("{SOURCE} |> {op} ARRAY_CONCAT_AGG({arg}) {over} AS v");
+        let errors = pass::run(&sql).await.unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.contains(expected)),
+            "{sql} {errors:?}"
+        );
+    }
+    for (sql, want) in [
+        (
+            "FROM UNNEST(ARRAY<INT64>[]) AS i
+             |> AGGREGATE ARRAY_CONCAT_AGG([i]) AS v",
+            "NULL",
+        ),
+        (
+            "FROM UNNEST([3,1,2,3]) AS i
+             |> EXTEND [i] AS a
+             |> AGGREGATE ARRAY_CONCAT_AGG(DISTINCT a ORDER BY a DESC LIMIT 2) AS v",
+            "[3, 2]",
+        ),
+        (
+            "FROM UNNEST([3,1,2]) AS i
+             |> MATCH_RECOGNIZE(ORDER BY i
+                MEASURES ARRAY_CONCAT_AGG([i]) AS v
+                PATTERN (a+) DEFINE a AS TRUE)",
+            "[1, 2, 3]",
+        ),
+        (
+            "FROM UNNEST([1]) AS i
+             |> AGGREGATE ARRAY_LENGTH(ARRAY_CONCAT_AGG([INTERVAL 1 MONTH, INTERVAL 1 DAY])) AS v",
+            "2",
+        ),
+        (
+            "FROM UNNEST([1,2,3]) AS i
+             |> AGGREGATE ARRAY_LENGTH(ARRAY_CONCAT_AGG(DISTINCT [IF(i=1,-0.0,0.0)])) AS v",
+            "1",
+        ),
+    ] {
+        let result = pass::run(sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql} {e:?}"));
+        assert_eq!(literal(result[0].column(0), 0), want, "{sql}");
+    }
+}
+
+#[test]
+fn distinct_concat_rejects_inherited_frames() {
+    for sql in [
+        "FROM t |> EXTEND ARRAY_CONCAT_AGG(DISTINCT [x]) OVER w AS a
+         WINDOW w AS (ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        "CREATE FUNCTION f(x INT64) OVER w AS (
+            ARRAY_CONCAT_AGG(DISTINCT [x]) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+         );
+         FROM t |> SELECT f(x) OVER () AS vals",
+    ] {
+        let errors = pass::errors(sql);
+        assert!(
+            errors.iter().any(|(e, _)| e.contains("framing")),
+            "{errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn concatenation_orders_array_keys_and_pivots() {
+    let sql = "FROM UNNEST([1,2,3]) AS i
+        |> SELECT i, MOD(i,2) AS g
+        |> PIVOT(ARRAY_CONCAT_AGG([i] ORDER BY i) FOR g IN (0 AS evens,1 AS odds,2 AS absent))";
+    let result = pass::run(sql).await.unwrap();
+    for (index, want) in ["[2]", "[1, 3]", "NULL"].into_iter().enumerate() {
+        assert_eq!(literal(result[0].column(index), 0), want);
+    }
+    let sql = "FROM UNNEST([1,2,3]) AS i
+        |> EXTEND [IF(i=1,NULL,i)] AS a,
+            [IF(i=2,CAST('NaN' AS FLOAT64), CAST(i AS FLOAT64))] AS b,
+            [IF(i=1,0.0,-0.0),CAST(i AS FLOAT64)] AS c
+        |> AGGREGATE ARRAY_CONCAT_AGG(DISTINCT a ORDER BY a) AS sorted,
+            ARRAY_CONCAT_AGG(b ORDER BY b) AS floats,
+            ARRAY_CONCAT_AGG(c ORDER BY c) AS ties";
+    let result = pass::run(sql).await.unwrap();
+    let batch = &result[0];
+    assert_eq!(literal(batch.column(0), 0), "[NULL, 2, 3]");
+    let numbers = batch.column(1).as_list::<i32>().value(0);
+    assert!(numbers.as_primitive::<Float64Type>().value(0).is_nan());
+    let pairs = batch.column(2).as_list::<i32>().value(0);
+    assert_eq!(
+        pairs.as_primitive::<Float64Type>().values().as_ref(),
+        &[0., 1., 0., 2., 0., 3.]
+    );
 }
