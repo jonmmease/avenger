@@ -89,6 +89,27 @@ Save the query as `distance.av.sql` beside `avenger.toml`. Run `avenger update` 
 - Choose synchronous, browser-compatible modules. Avenger follows exact jsDelivr `+esm` imports. A CommonJS package can work if jsDelivr converts it completely. Node built-ins, dynamic imports and asynchronous functions are unavailable. Keep results independent of earlier calls. Each bundled function has a 256 KiB limit. The publication limit is 4 MiB.
 - For private packages, TypeScript, custom transforms or independent registry verification, build a self-contained module with your own tools and use `AS FILE 'js/example.mjs'`. Omit `library` and keep the build inputs and package lock separately.
 
+### Summing decimals in JavaScript
+
+NUMERIC and BIGNUMERIC arrive as exact decimal strings, including integer values. Columns also expose `scale`, `precision` and `coefficient(i)` for scaled bigint arithmetic. Keep large coefficients as strings in saved state because bigint state is limited to signed INT64. The partial state stores the sum as text so that each merge can reconstruct the decimal. The precision of 60 digits covers the two example inputs. For ordinary sums, use SQL `SUM`.
+
+```sql
+CREATE AGGREGATE FUNCTION exact_sum(x NUMERIC) RETURNS NUMERIC
+LANGUAGE js OPTIONS (library = ['decimal.js@10.6.0']) AS r"""
+  const Decimal = libraries["decimal.js"].default.clone({precision: 60});
+  export function initialState() { return {total: "0"}; }
+  function add(s, x) { s.total = new Decimal(s.total).plus(x).toFixed(); }
+  export function update(s, xs) { for (const x of xs) add(s, x); }
+  export function merge(s, other) { add(s, other.total); }
+  export function finalize(s) { return s.total; }
+""";
+
+FROM UNNEST([NUMERIC '9007199254740993', NUMERIC '0.000000001']) AS x
+|> AGGREGATE exact_sum(x) AS js_total, SUM(x) AS sql_total;
+```
+
+Both columns should contain `9007199254740993.000000001`.
+
 ### Pinning and updating modules
 
 Avenger resolves ranges through `data.jsdelivr.com` and downloads exact modules from `cdn.jsdelivr.net`. The first download trusts the CDN transformation. The npm section of `avenger.lock` records requests, exact module IDs, byte counts, SHA-512 digests and static imports. A response can contain code from other packages. The graph shows only imports visible in the transformed files. A digest detects changes to the bytes that Avenger received. Reviewers must also trust the lockfile and the compiler.

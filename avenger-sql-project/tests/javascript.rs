@@ -528,3 +528,58 @@ async fn exact_integer_cells_include_window_and_aggregate_results() {
     use arrow::{array::AsArray, datatypes::Int64Type};
     assert_eq!(rows[0].column(0).as_primitive::<Int64Type>().value(0), 3);
 }
+
+#[tokio::test]
+async fn decimal_strings_preserve_fractional_digits_and_large_integers() {
+    use arrow::{
+        array::AsArray,
+        datatypes::{Decimal128Type, Decimal256Type},
+    };
+    let p = project(authorized()).await;
+    let sql = r#"CREATE FUNCTION js_num(x NUMERIC) RETURNS DECIMAL LANGUAGE js AS r"""
+        if (typeof x !== "string") throw Error();
+        return x;
+    """;
+    CREATE FUNCTION js_big(x BIGDECIMAL) RETURNS BIGNUMERIC LANGUAGE js AS r"""
+        if (typeof x !== "string") throw Error();
+        return x;
+    """;
+    FROM UNNEST([NUMERIC '9007199254740992', NUMERIC '-9007199254740993', NUMERIC '0.5']) AS x
+    |> SELECT js_num(x) AS n, js_big(BIGNUMERIC '0.00000000000000000000000000000000000001') AS b"#;
+    let rows = p
+        .run_chart("test", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(
+        rows[0]
+            .column(0)
+            .as_primitive::<Decimal128Type>()
+            .values()
+            .as_ref(),
+        &[
+            9007199254740992000000000,
+            -9007199254740993000000000,
+            500000000
+        ]
+    );
+    assert_eq!(
+        rows[0]
+            .column(1)
+            .as_primitive::<Decimal256Type>()
+            .value(0)
+            .to_string(),
+        "1"
+    );
+    let bad = r#"CREATE FUNCTION bad_js(x INT64) RETURNS NUMERIC LANGUAGE js AS 'return "1e-10"';
+        FROM UNNEST([1]) AS x |> SELECT bad_js(x) AS n"#;
+    assert!(p
+        .run_chart("test", bad)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .is_err());
+}
