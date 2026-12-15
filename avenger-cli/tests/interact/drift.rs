@@ -43,6 +43,7 @@ fn play(sql: &str, fps: u32, keys: &str) -> Vec<Value> {
 #[test]
 fn thrust_and_coast_use_elapsed_time_even_while_turning() {
     // Put the rocks off the flight path.
+    assert!(GAME.contains("FROM launch"));
     let sql = GAME.replace(
         "FROM launch",
         "FROM launch |> SELECT id,tier,40.0 AS x,y,0.0 AS vx,vy,angle,spin",
@@ -65,7 +66,9 @@ key Tab
 wait 1s
 show query FROM ship |> SELECT age,y
 keydown Tab
-show query FROM ship |> SELECT age,y,thrust",
+show query FROM ship |> SELECT age,y,thrust
+wait 1f
+show query FROM ship |> SELECT age",
                 n = fps - 1
             ),
         );
@@ -80,7 +83,30 @@ show query FROM ship |> SELECT age,y,thrust",
         assert_eq!(rows[3]["age"], rows[4]["age"]);
         assert_eq!(rows[3]["y"], rows[4]["y"]);
         assert_eq!(rows[4]["thrust"], false);
+        let dt = rows[5]["age"].as_f64().unwrap() - rows[4]["age"].as_f64().unwrap();
+        assert!((dt - 1. / f64::from(fps)).abs() < 0.000002);
     }
+}
+
+#[test]
+fn launching_with_a_shot_and_a_short_tap_keeps_both() {
+    let rows = play(
+        GAME,
+        60,
+        "key Tab
+key Enter
+show query FROM ship |> AGGREGATE count(*) AS rounds
+click 410 280
+keydown Enter; keydown Space; keyup Space; keydown ArrowUp; keyup ArrowUp
+show query FROM pulses |> AGGREGATE count(*) AS shots
+keyup Enter
+wait 2f
+show query FROM ship |> SELECT vy,thrust",
+    );
+    assert_eq!(rows[0]["rounds"], 0);
+    assert_eq!(rows[1]["shots"], 1);
+    assert_eq!(rows[2]["thrust"], false);
+    assert!((rows[2]["vy"].as_f64().unwrap() + 200. / 60.).abs() < 0.001);
 }
 
 #[test]
@@ -111,6 +137,7 @@ show query FROM pulses |> AGGREGATE count(*) AS n",
 
 // Seed just the first frame. Use the real schedule for contacts, scoring and the next wave.
 fn encounter(rocks: &str, pulses: &str) -> String {
+    assert!(GAME.contains("FROM launch"));
     let mut sql = GAME.replace(
         "FROM launch",
         "FROM launch |> WHERE (FROM ship |> SELECT wave)>1",
@@ -135,8 +162,8 @@ fn pulses_cross_the_seam_before_expiry_and_score_each_rock_once() {
     let sql = encounter(
         "STRUCT(1 AS id,1 AS tier,0.0 AS x,0.0 AS y,
             0.0 AS vx,0.0 AS vy,0.0 AS angle,0.0 AS spin)",
-        "STRUCT(11 AS id,942.0 AS x,0.0 AS y,540.0 AS vx,0.0 AS vy,1.0 AS ttl),
-            (12,18.0,0.0,-540.0,0.0,1.0)",
+        "STRUCT(11 AS id,942.0 AS x,0.0 AS y,540.0 AS vx,0.0 AS vy,0.01 AS ttl),
+            (12,0.0,582.0,0.0,540.0,0.01)",
     );
     let rows = play(
         &sql,

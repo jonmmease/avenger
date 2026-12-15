@@ -24,7 +24,7 @@ Large rocks split into two medium rocks for 10 points. Each medium rock splits i
 
 In [the script](game.av.sql), the input `SET` reads `avenger.new_events` and remembers held keys and short taps. The scheduled `flight` table uses elapsed time to propose a turn and a displacement. The first frame after focus returns takes no time. A slow frame advances at most 1/15 of a second.
 
-The `contacts` table checks the entire path of each pulse and the ship against each moving rock, including across the field edges. Each pulse stops at its first contact. The `hits` table groups contacts by rock so two pulses cannot score the same rock twice. A pulse wins a tie with the ship. An earlier ship collision stops the frame at impact.
+The `contacts` table checks the entire path of each pulse and the ship against each moving rock, including across the field edges. Each pulse stops at its first contact with a rock present at the start of the frame. The `hits` view groups contacts by rock so two pulses cannot score the same rock twice. A pulse wins a tie with the ship. An earlier ship collision stops the frame at impact.
 
 The `ship`, `rocks` and `pulses` tables use the same results. The `sprites` view duplicates objects at the edges for drawing only. One ordered canvas path mark draws the moving objects from the shapes in `artwork`.
 

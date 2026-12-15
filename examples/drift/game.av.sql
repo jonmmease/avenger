@@ -10,7 +10,10 @@ DECLARE checked_seq INT64 DEFAULT 0;
 SET (focus_seq, request, fire_seq, held, taps) = (
     FROM one_row
     |> WITH
-        events AS (FROM avenger.new_events),
+        events AS (
+            FROM avenger.new_events
+            |> WHERE focused = 'game' OR mark_id = 'game'
+        ),
         keys AS (
             FROM UNNEST(avenger.previous.held) AS k
             |> SELECT k, 0 AS seq, TRUE AS down
@@ -54,7 +57,7 @@ SET (focus_seq, request, fire_seq, held, taps) = (
     |> SELECT AS STRUCT
         current_focus,
         if(
-            alive OR current_focus = 0,
+            ifnull(alive, FALSE) OR current_focus = 0,
             avenger.previous.request,
             ifnull(start_key, avenger.previous.request),
         ),
@@ -222,15 +225,13 @@ OPTIONS (every = 'frame', enabled = running) AS (
     |> SELECT object_id, r.id, r.tier, hit_at
 );
 
--- Resolve each rock once. A pulse wins an exact tie with the ship.
-CREATE TABLE hits (rock_id INT64, tier INT64, at_pulse FLOAT64, at_ship FLOAT64)
-OPTIONS (every = 'frame', enabled = running) AS (
+-- All pulses that strike the same rock in this step stop there. Score it once. A pulse wins an exact tie with the ship.
+CREATE VIEW hits AS (
     FROM contacts
     |> AGGREGATE
         min(hit_at WHERE object_id != 0) AS at_pulse,
         min(hit_at WHERE object_id = 0) AS at_ship,
        GROUP BY rock_id, tier
-    |> SELECT rock_id, tier, at_pulse, at_ship
 );
 
 CREATE TABLE ship (
@@ -337,11 +338,12 @@ OPTIONS (every = 'frame', enabled = running) AS (
         |> EXTEND side * cos(axis) AS ux, side * sin(axis) AS uy, dt * s.stop_at - elapsed AS remain
         |> EXTEND r.vx + ux * 48 AS wx, r.vy + uy * 48 AS wy
         |> EXTEND speed_factor(wx, wy, 150) AS ratio
+        |> EXTEND radius(r.tier) - radius(level) AS separation
         |> SELECT
             if(split, r.id + mod(r.id, 10) + if(side > 0, 1, 0), r.id),
             level,
-            wrap(r.x + r.vx * elapsed + ux * radius(level) + wx * ratio * remain, 960),
-            wrap(r.y + r.vy * elapsed + uy * radius(level) + wy * ratio * remain, 600),
+            wrap(r.x + r.vx * elapsed + ux * separation + wx * ratio * remain, 960),
+            wrap(r.y + r.vy * elapsed + uy * separation + wy * ratio * remain, 600),
             wx * ratio,
             wy * ratio,
             r.angle + dt * s.stop_at * r.spin,
@@ -367,7 +369,7 @@ OPTIONS (every = 'frame', enabled = running) AS (
     |> UNION ALL (
         FROM ship AS s
         |> CROSS JOIN flight AS f
-        |> WHERE alive AND firing AND NOT new_wave
+        |> WHERE alive AND firing
         |> SELECT
             fire_seq,
             wrap(s.x + 22 * cos(s.heading), 960),
@@ -392,7 +394,10 @@ OPTIONS (every = 'frame', enabled = running) AS (
         |> CROSS JOIN flight AS f
         |> CROSS JOIN ship AS s
         |> WHERE at_pulse <= stop_at
-        |> SELECT r.x + r.vx * dt * at_pulse, r.y + r.vy * dt * at_pulse, dt * (stop_at - at_pulse)
+        |> SELECT
+            wrap(r.x + r.vx * dt * at_pulse, 960),
+            wrap(r.y + r.vy * dt * at_pulse, 600),
+            dt * (stop_at - at_pulse),
        )
 );
 
@@ -414,25 +419,31 @@ CREATE TABLE stars AS (
 -- Edge copies only live in the drawing. One body can appear in four corners.
 CREATE VIEW sprites AS (
     FROM rocks
-    |> SELECT tier AS shape, x, y, angle, radius(tier) + 5 AS extent
+    |> SELECT tier AS shape, id AS rock_id, x, y, angle, radius(tier) + 5 AS extent
     |> UNION ALL (
         FROM ship
-        |> SELECT 0, x, y, heading * 180 / pi(), 40.0
+        |> SELECT 0, NULL, x, y, heading * 180 / pi(), 40.0
        )
     |> UNION ALL (
         FROM ship
         |> WHERE thrust AND alive
-        |> SELECT -3, x, y, heading * 180 / pi(), 40.0
+        |> SELECT -3, NULL, x, y, heading * 180 / pi(), 40.0
        )
     |> UNION ALL (
         FROM pulses
-        |> SELECT -1, x, y, atan2(vy, vx) * 180 / pi(), 16.0
+        |> SELECT -1, NULL, x, y, atan2(vy, vx) * 180 / pi(), 16.0
        )
     |> UNION ALL (
         FROM bursts
         |> CROSS JOIN UNNEST(generate_array(0, 6)) AS i
         |> EXTEND i * 2 * pi() / 7 + age AS a, 8 + age * 190 AS d
-        |> SELECT -2, wrap(x + d * cos(a), 960), wrap(y + d * sin(a), 600), a * 180 / pi(), 8.0
+        |> SELECT
+            -2,
+            NULL,
+            wrap(x + d * cos(a), 960),
+            wrap(y + d * sin(a), 600),
+            a * 180 / pi(),
+            8.0,
        )
     |> CROSS JOIN UNNEST(
         CASE WHEN x < extent THEN [0, 960] WHEN x > 960 - extent THEN [0, -960] ELSE [0] END,
@@ -440,7 +451,7 @@ CREATE VIEW sprites AS (
     |> CROSS JOIN UNNEST(
         CASE WHEN y < extent THEN [0, 600] WHEN y > 600 - extent THEN [0, -600] ELSE [0] END,
        ) AS ay
-    |> SELECT shape, x + ax AS cx, y + ay AS cy, angle
+    |> SELECT shape, rock_id, x + ax AS cx, y + ay AS cy, angle
 );
 
 -- One row per layer of artwork, with the nose of the ship pointing right.
@@ -548,9 +559,9 @@ BEGIN
             path => outline,
             fill => value(paint),
             stroke => value(edge),
-            stroke_width => 1.7,
+            stroke_width => value(if(edge = 'transparent', 0.0, 1.7)),
             interactive => FALSE,
-            ORDER BY z
+            ORDER BY rock_id NULLS LAST, z
            ) AS bodies
     ) CROSS JOIN status
     |> EXTEND overlay(
@@ -579,7 +590,10 @@ BEGIN
                         END,
                         font_size => 17,
                     ),
-                    text_box('←  →   Turn       ↑   Thrust       Space   Fire', classes => ['sub']),
+                    text_box(
+                        '← → Turn   ·   ↑ Thrust   ·   Space Fire   ·   Tab Pause',
+                        classes => ['sub'],
+                    ),
                     gap => 12,
                     align => 'center',
                     padding => 12,
