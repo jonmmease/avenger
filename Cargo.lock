@@ -789,6 +789,8 @@ dependencies = [
  "avenger-eventstream",
  "avenger-fonts",
  "avenger-image",
+ "avenger-js",
+ "avenger-js-analysis",
  "avenger-js-quickjs",
  "avenger-pdf",
  "avenger-png",
@@ -824,6 +826,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "url",
 ]
 
 [[package]]

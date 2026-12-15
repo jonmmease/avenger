@@ -24,7 +24,12 @@ const observer = new IntersectionObserver(
     observer.disconnect();
     import(url("avenger-chart.js"))
       .then(({ start }) =>
-        start({
+        start(config.publication ? {
+          publication: config.publication,
+          graphs: base.href,
+          styles: config.styles ?? undefined,
+          colorSchemes: config.colorSchemes,
+        } : {
           worker: config.library === "avenger_query_web" ? url("avenger-query-worker.js") : undefined,
           glue: url(`${config.library}.js`),
           wasm: url(`${config.library}_bg.wasm.gz`),

@@ -1,0 +1,14 @@
+{
+  "name": "avenger-soccer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node generate.mjs && esbuild hull.js area.js pressing.js --bundle --format=esm --target=es2020 --platform=neutral --outdir=js --out-extension:.js=.mjs --banner:js=\"/*! $(cat node_modules/d3-polygon/LICENSE) */\""
+  },
+  "dependencies": {
+    "d3-polygon": "3.0.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

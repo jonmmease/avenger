@@ -11,6 +11,7 @@
 //! cached file of another build, and a page that an older avenger rendered reads the newest
 //! runtime.
 
+pub(crate) mod publication;
 use std::{
     io::Write,
     path::{Component, Path, PathBuf},
@@ -51,6 +52,9 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../quarto2/runtime/avenger-query-worker.js"),
     ),
 ];
+
+/// A private classic wrapper over the same wasm-bindgen exports.
+pub(crate) const CLASSIC: &str = include_str!("../quarto2/runtime/avenger-query-classic.js");
 
 /// The library of the runtime that a page loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
