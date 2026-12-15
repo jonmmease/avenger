@@ -1,0 +1,35 @@
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+const bind = (0,eval)(readFileSync('bridge.js','utf8'));
+const call = bind('["Scalar",[["Float64",false]],"Float64"]');
+const data = new Uint8Array(96);
+new Uint32Array(data.buffer).set([0,0,3,1,1,0,96,0,3,1,64,1,0,0,72,24]);
+data[64] = 5;
+new Float64Array(data.buffer,72).set([2,0,3]);
+const identity = {default(x) { assert.equal(arguments.length,1); return x; }};
+const [status, reply] = call(identity, data);
+assert.equal(status,0);
+const expected = data.slice();
+expected[3] = 128;
+assert.deepEqual(reply,expected);
+for (const i of [0,24,56]) {
+    const bad = data.slice();
+    bad[i] ^= 1;
+    assert.deepEqual(call(identity,bad),[2,null,'']);
+}
+
+// A typed-array length argument silently truncates a partial element.
+const trailing = new Uint8Array(104);
+trailing.set(data);
+const words = new Uint32Array(trailing.buffer);
+words[6] = 104;
+words[15] = 25;
+assert.deepEqual(call(identity,trailing),[2,null,'']);
+let result;
+try {
+    Object.defineProperty(Array.prototype,1,{configurable:true,get(){throw Error();}});
+    result = call({default:x=>x},data);
+} finally {
+    delete Array.prototype[1];
+}
+assert.deepEqual(result,[0,expected]);

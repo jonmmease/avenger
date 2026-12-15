@@ -1,4 +1,7 @@
 //! JavaScript function definitions and their engine-independent DataFusion expressions.
+mod columnar;
+mod execution;
+mod packet;
 use datafusion::{
     arrow::datatypes::{DataType, Field, FieldRef},
     common::{
@@ -14,6 +17,7 @@ use datafusion::{
         Volatility, WindowUDF, WindowUDFImpl,
     },
 };
+pub use execution::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fmt, sync::Arc};
@@ -52,6 +56,16 @@ impl ValueType {
             Self::Int64 => DataType::Int64,
             Self::Float64 => DataType::Float64,
             Self::String => DataType::Utf8View,
+        }
+    }
+
+    pub(crate) fn accepts(&self, physical: &DataType) -> bool {
+        match self {
+            Self::String => matches!(
+                physical,
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+            ),
+            _ => self.arrow() == *physical,
         }
     }
 }
@@ -99,6 +113,19 @@ impl Definition {
         Ok(())
     }
 
+    /// Only the checked signature is captured by the bridge. No source or package data.
+    pub fn descriptor(&self) -> String {
+        serde_json::to_string(&(
+            self.kind,
+            self.params
+                .iter()
+                .map(|p| (&p.ty, p.constant))
+                .collect::<Vec<_>>(),
+            &self.output,
+        ))
+        .expect("serializable JavaScript signature")
+    }
+
     pub fn id(&self) -> String {
         let mut hash = Sha256::new();
         hash.update(b"avenger-js-arrow");
@@ -141,6 +168,7 @@ impl Definition {
         order: Vec<SortExpr>,
     ) -> Expr {
         let call = Call {
+            lease: Default::default(),
             definition: self.clone(),
             signature: if args.is_empty() {
                 Signature::nullary(Volatility::Volatile)
@@ -173,6 +201,7 @@ impl Definition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Call {
+    lease: execution::Lease,
     pub definition: Arc<Definition>,
     signature: Signature,
 }
@@ -200,6 +229,25 @@ impl Call {
 pub fn contains_js(plan: &LogicalPlan) -> Result<bool> {
     let mut found = false;
     plan.apply_with_subqueries(|node| {
+        if let LogicalPlan::TableScan(scan) = node {
+            if let Ok(provider) = datafusion::datasource::source_as_provider(&scan.source) {
+                use avenger_datafusion_shared::materialized::Materialized;
+                let inner = provider
+                    .downcast_ref::<Materialized>()
+                    .map(|t| &t.plan)
+                    .or_else(|| {
+                        provider
+                            .downcast_ref::<datafusion::datasource::ViewTable>()
+                            .map(|v| v.logical_plan())
+                    });
+                if let Some(plan) = inner {
+                    if contains_js(plan)? {
+                        found = true;
+                        return Ok(TreeNodeRecursion::Stop);
+                    }
+                }
+            }
+        }
         node.apply_expressions(|expr| {
             expr.apply(|e| {
                 if Call::of(e).is_some() {
@@ -229,8 +277,9 @@ impl ScalarUDFImpl for Call {
     fn return_type(&self, _: &[DataType]) -> Result<DataType> {
         Ok(self.definition.output.arrow())
     }
-    fn invoke_with_args(&self, _: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        self.denied()
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        self.evaluate(&args.args, args.number_rows)
+            .map(ColumnarValue::Array)
     }
 }
 impl AggregateUDFImpl for Call {

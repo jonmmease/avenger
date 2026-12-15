@@ -1034,7 +1034,13 @@ impl Project {
         statement: bool,
         text: Option<String>,
     ) -> Result<Project, String> {
-        Self::open_in(file, statement, text, SessionContext::new()).await
+        Self::open_in(
+            file,
+            statement,
+            text,
+            crate::execution_session(Default::default()),
+        )
+        .await
     }
 
     async fn open_in(
@@ -1092,7 +1098,12 @@ impl Project {
     pub(crate) async fn open_root(root: &Path) -> Result<Project, String> {
         let files =
             (ProjectFiles::find(root).await).map_err(|e| format!("{}: {e}", root.display()))?;
-        Project::load(files, root.to_path_buf(), SessionContext::new()).await
+        Project::load(
+            files,
+            root.to_path_buf(),
+            crate::execution_session(Default::default()),
+        )
+        .await
     }
 
     async fn load(

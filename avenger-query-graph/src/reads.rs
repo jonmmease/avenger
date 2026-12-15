@@ -106,6 +106,9 @@ impl Reads {
             _ => merge_schema(&plan.inputs()),
         };
         let mut reads = Reads::default();
+        if matches!(plan, LogicalPlan::TableScan(_)) {
+            reads.volatile |= avenger_js::contains_js(plan)?;
+        }
         for expr in plan.expressions() {
             reads.add(&Reads::of_expr(&expr, &schema)?);
         }

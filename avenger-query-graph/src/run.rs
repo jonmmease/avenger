@@ -355,7 +355,7 @@ fn job_plan(
     inputs: &Inputs,
     state: &SessionState,
 ) -> Result<Plan> {
-    if !prepared::prepares(node) {
+    if !prepared::prepares(node) || avenger_js::contains_js(&node.plan)? {
         return Ok(Plan::Optimized(direct(node, columns, inputs, state)?));
     }
     match prepared::prepared(node, columns, inputs, state) {
@@ -419,7 +419,7 @@ struct States {
 
 impl States {
     /// The states of the graph `inner`, with now as the time of the run.
-    fn start(inner: &GraphInner) -> Arc<Self> {
+    fn start(inner: &GraphInner, operation: Option<&Arc<avenger_js::Operation>>) -> Arc<Self> {
         let mut session = inner.state.clone();
         session.mark_start_execution();
         if let Some(clock) = crate::ReplayClock::of(&session) {
@@ -429,6 +429,11 @@ impl States {
         *small.execution_props_mut() = session.execution_props().clone();
         let mut reusable = inner.reusable.clone();
         *reusable.execution_props_mut() = session.execution_props().clone();
+        if let Some(op) = operation {
+            for state in [&mut session, &mut small, &mut reusable] {
+                state.config_mut().set_extension(op.clone());
+            }
+        }
         Arc::new(Self {
             session,
             small,
@@ -570,6 +575,30 @@ pub(crate) async fn fresh(
     state: &SessionState,
 ) -> Result<(Arc<dyn ExecutionPlan>, Vec<RecordBatch>)> {
     let plan = with_results(plan, results)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if avenger_js::contains_js(&plan)? {
+        // A synchronous UDF may wait on the interpreter. Keep the coordinator
+        // available to drop the run guard even with a current-thread Tokio host.
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let slot = SLOTS.acquire().await.expect("permanent execution pool");
+        let state = state.clone();
+        return tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(physical_batches(plan, &state))
+        })
+        .await
+        .map_err(|e| datafusion::common::DataFusionError::External(Box::new(e)))?;
+    }
+    physical_batches(plan, state).await
+}
+
+async fn physical_batches(
+    plan: LogicalPlan,
+    state: &SessionState,
+) -> Result<(Arc<dyn ExecutionPlan>, Vec<RecordBatch>)> {
     count_work!(physical);
     let physical = (state.query_planner())
         .create_physical_plan(&plan, state)
@@ -719,8 +748,21 @@ pub(crate) async fn resolve(
         .collect();
     sources::check(&inner.store, &read.into_iter().collect::<Vec<_>>()).await?;
 
+    let javascript = inner
+        .direct
+        .nodes
+        .iter()
+        .any(|node| node.reads.volatile && avenger_js::contains_js(&node.plan).unwrap_or(true));
+    let guard = avenger_js::CancelOnDrop(if javascript {
+        avenger_js::Operation::start(inner.state.config())
+    } else {
+        None
+    });
     let nodes: Arc<Nodes> = match &inputs.focus {
-        Some(focus) if focus.serves(selection_state(&inputs.selections, &focus.parameter)?) => {
+        Some(focus)
+            if !javascript
+                && focus.serves(selection_state(&inputs.selections, &focus.parameter)?) =>
+        {
             graph.resolved(Some(focus))?
         }
         _ => inner.direct.clone(),
@@ -729,11 +771,11 @@ pub(crate) async fn resolve(
     // The run makes its states when it first plans a node, so a run whose nodes all hit makes
     // none. Both states have the time of that moment.
     let started = OnceLock::new();
-    let states = || started.get_or_init(|| States::start(inner));
+    let states = || started.get_or_init(|| States::start(inner, guard.0.as_ref()));
 
     let versions = versions(inner);
     let keys = (nodes.nodes.iter())
-        .map(|node| match node.kept {
+        .map(|node| match node.kept && !javascript {
             true => node_key(inner, node, inputs, &versions).map(Some),
             false => Ok(None),
         })

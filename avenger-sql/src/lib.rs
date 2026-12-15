@@ -247,6 +247,7 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
             }
             plan = avenger_datafusion_if::choose(plan, &chosen)?;
         }
+        let plan = avenger_js::bind(plan, session.config())?;
         DefaultPhysicalPlanner::with_extension_planners(vec![
             Arc::new(TableFunctionExtensionPlanner),
             Arc::new(SharedExtensionPlanner::default()),

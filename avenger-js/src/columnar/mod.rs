@@ -1,0 +1,213 @@
+//! Normalized Arrow buffers. Offsets and bitmaps always start at row zero.
+//! No guest addresses, packet offsets or engine-specific types live here.
+use super::ValueType;
+use datafusion::{
+    arrow::{
+        array::{
+            Array, ArrayRef, AsArray, BooleanArray, Float64Array, Int64Array, StringViewBuilder,
+        },
+        buffer::{BooleanBuffer, NullBuffer},
+        datatypes::{DataType, Float64Type, Int64Type},
+    },
+    common::{DataFusionError, Result},
+};
+use std::sync::Arc;
+
+pub(super) fn invalid() -> DataFusionError {
+    DataFusionError::Execution("Invalid JavaScript column or buffer limit exceeded".into())
+}
+
+pub(super) struct Buffers {
+    pub len: usize,
+    pub nulls: usize,
+    pub validity: Vec<u8>,
+    pub offsets: Vec<u8>,
+    pub values: Vec<u8>,
+}
+
+pub(super) fn bit(bits: &[u8], i: usize) -> bool {
+    bits[i / 8] & (1 << (i % 8)) != 0
+}
+
+fn bitmap(bits: &[u8], n: usize) -> Result<BooleanBuffer> {
+    if bits.len() != n.div_ceil(8) || (n..bits.len() * 8).any(|i| bit(bits, i)) {
+        return Err(invalid());
+    }
+    Ok(BooleanBuffer::new(bits.to_vec().into(), 0, n))
+}
+
+pub(super) fn validity(bits: &[u8], n: usize, nulls: usize) -> Result<Option<NullBuffer>> {
+    if nulls == 0 && bits.is_empty() {
+        return Ok(None);
+    }
+    let buffer = NullBuffer::new(bitmap(bits, n)?);
+    if nulls == 0 || buffer.null_count() != nulls {
+        return Err(invalid());
+    }
+    Ok(Some(buffer))
+}
+
+pub(super) struct Selection<'a> {
+    pub start: usize,
+    pub len: usize,
+    pub rows: Option<&'a [usize]>,
+}
+impl Selection<'_> {
+    pub fn index(&self, i: usize) -> usize {
+        self.rows
+            .map_or(self.start + i, |rows| rows[self.start + i])
+    }
+}
+
+impl Buffers {
+    pub fn gather(ty: &ValueType, a: &ArrayRef, sel: &Selection<'_>, limit: usize) -> Result<Self> {
+        let n = sel.len;
+        if !ty.accepts(a.data_type()) || (0..n).any(|i| sel.index(i) >= a.len()) {
+            return Err(invalid());
+        }
+        let mut b = Self {
+            len: n,
+            nulls: 0,
+            validity: vec![],
+            offsets: vec![],
+            values: vec![],
+        };
+        if a.null_count() != 0 {
+            b.validity.resize(n.div_ceil(8), 0);
+            for i in 0..n {
+                if a.is_valid(sel.index(i)) {
+                    b.validity[i / 8] |= 1 << (i % 8)
+                } else {
+                    b.nulls += 1
+                }
+            }
+            if b.nulls == 0 {
+                b.validity.clear()
+            }
+        }
+        let limit = limit.checked_sub(b.validity.len()).ok_or_else(invalid)?;
+        let valid = |i| b.nulls == 0 || bit(&b.validity, i);
+        macro_rules! fixed {
+            ($t:ty) => {{
+                if n > limit / 8 {
+                    return Err(invalid());
+                }
+                let values = a.as_primitive::<$t>();
+                if cfg!(target_endian = "little") && b.nulls == 0 && sel.rows.is_none() {
+                    b.values.extend_from_slice(
+                        &values.values().inner().as_slice()[8 * sel.start..8 * (sel.start + n)],
+                    );
+                } else {
+                    b.values.reserve_exact(n * 8);
+                    for i in 0..n {
+                        b.values.extend(if valid(i) {
+                            values.value(sel.index(i)).to_le_bytes()
+                        } else {
+                            [0; 8]
+                        });
+                    }
+                }
+            }};
+        }
+        match ty {
+            ValueType::Float64 => fixed!(Float64Type),
+            ValueType::Int64 => fixed!(Int64Type),
+            ValueType::Boolean => {
+                if n.div_ceil(8) > limit {
+                    return Err(invalid());
+                }
+                b.values.resize(n.div_ceil(8), 0);
+                for i in 0..n {
+                    if valid(i) && a.as_boolean().value(sel.index(i)) {
+                        b.values[i / 8] |= 1 << (i % 8)
+                    }
+                }
+            }
+            ValueType::String => {
+                let room = limit.checked_sub((n + 1) * 4).ok_or_else(invalid)?;
+                b.offsets.reserve_exact((n + 1) * 4);
+                b.offsets.extend(0i32.to_le_bytes());
+                for i in 0..n {
+                    if valid(i) {
+                        let row = sel.index(i);
+                        let bytes = match a.data_type() {
+                            DataType::Utf8 => a.as_string::<i32>().value(row),
+                            DataType::LargeUtf8 => a.as_string::<i64>().value(row),
+                            _ => a.as_string_view().value(row),
+                        }
+                        .as_bytes();
+                        if bytes.len() > room - b.values.len() {
+                            return Err(invalid());
+                        }
+                        b.values.extend_from_slice(bytes);
+                    }
+                    b.offsets.extend((b.values.len() as i32).to_le_bytes());
+                }
+            }
+        }
+        Ok(b)
+    }
+}
+
+/// Reconstruct only from checked, canonical slices. Guest bytes may be unaligned.
+pub(super) fn array(
+    ty: &ValueType,
+    n: usize,
+    nulls: Option<NullBuffer>,
+    offsets: &[u8],
+    values: &[u8],
+) -> Result<ArrayRef> {
+    let valid = |i| nulls.as_ref().is_none_or(|b| b.is_valid(i));
+    if ty != &ValueType::String && !offsets.is_empty() {
+        return Err(invalid());
+    }
+    macro_rules! numbers {
+        ($t:ty,$a:ty) => {{
+            if values.len() != 8 * n {
+                return Err(invalid());
+            }
+            let mut data = Vec::with_capacity(n);
+            for (i, bytes) in values.chunks_exact(8).enumerate() {
+                if !valid(i) && bytes != [0; 8] {
+                    return Err(invalid());
+                }
+                data.push(<$t>::from_le_bytes(bytes.try_into().unwrap()));
+            }
+            Arc::new(<$a>::new(data.into(), nulls))
+        }};
+    }
+    Ok(match ty {
+        ValueType::Int64 => numbers!(i64, Int64Array),
+        ValueType::Float64 => numbers!(f64, Float64Array),
+        ValueType::Boolean => {
+            let data = bitmap(values, n)?;
+            if (0..n).any(|i| !valid(i) && data.value(i)) {
+                return Err(invalid());
+            }
+            Arc::new(BooleanArray::new(data, nulls))
+        }
+        ValueType::String => {
+            if offsets.len() != 4 * (n + 1) || offsets[..4] != [0; 4] {
+                return Err(invalid());
+            }
+            let mut start = 0;
+            let mut out = StringViewBuilder::with_capacity(n);
+            for (i, bytes) in offsets[4..].chunks_exact(4).enumerate() {
+                let end = u32::from_le_bytes(bytes.try_into().unwrap()) as usize;
+                let span = values.get(start..end).ok_or_else(invalid)?;
+                if valid(i) {
+                    out.append_value(std::str::from_utf8(span).map_err(|_| invalid())?);
+                } else if span.is_empty() {
+                    out.append_null()
+                } else {
+                    return Err(invalid());
+                }
+                start = end;
+            }
+            if start != values.len() {
+                return Err(invalid());
+            }
+            Arc::new(out.finish())
+        }
+    })
+}

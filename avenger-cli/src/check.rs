@@ -15,7 +15,7 @@ use avenger_sql_project::{
     qmd::{Cell, Qmd},
     Analysis, ChartError, Loader, Part, ProjectStylesheet, Role,
 };
-use datafusion::{common::DataFusionError, prelude::SessionContext};
+use datafusion::common::DataFusionError;
 
 use crate::{
     files::{select, ProjectSelection},
@@ -127,7 +127,8 @@ async fn check_project(
     let error = |error: &dyn std::fmt::Display| format!("{}: {error}", project.root.display());
     let mut analysis = Analysis::new(files).await.map_err(|e| error(&e))?;
     let (loader, state) =
-        (Loader::load(files.clone(), SessionContext::new()).await).map_err(|e| error(&e))?;
+        (Loader::load(files.clone(), crate::execution_session(Default::default())).await)
+            .map_err(|e| error(&e))?;
     analysis.apply(&state);
     let stylesheets = (project.paths.iter()).any(|(_, role)| *role == Role::Stylesheet);
     let stylesheet = match stylesheets {

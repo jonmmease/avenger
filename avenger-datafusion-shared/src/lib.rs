@@ -797,3 +797,5 @@ impl ExtensionPlanner for SharedExtensionPlanner {
         Ok(Some(Arc::new(SharedExec::new(state))))
     }
 }
+
+pub mod materialized;

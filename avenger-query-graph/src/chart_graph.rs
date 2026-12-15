@@ -4618,3 +4618,28 @@ impl ChartGraph {
             .collect()
     }
 }
+
+impl ChartGraph {
+    /// Speculative focus updates must never execute project code.
+    pub fn has_javascript(&self) -> bool {
+        let has = |p: &LogicalPlan| avenger_js::contains_js(p).unwrap_or(true);
+        match &self.source {
+            Source::Live {
+                plans,
+                values,
+                scheduled,
+                ..
+            } => plans.iter().chain(values).chain(scheduled).any(has),
+            Source::Baked {
+                plans,
+                values,
+                scheduled,
+                ..
+            } => plans
+                .iter()
+                .chain(values.iter().flatten())
+                .chain(scheduled.iter().flatten())
+                .any(has),
+        }
+    }
+}

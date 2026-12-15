@@ -1,0 +1,11 @@
+[package]
+name = "avenger-js-quickjs"
+version = "0.1.0"
+edition = "2021"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+avenger-js = { path = "../avenger-js" }
+avenger-js-analysis = { path = "../avenger-js-analysis" }
+llrt_util = { git = "https://github.com/awslabs/llrt", rev = "3d3a50131e861807c48037e7532de7d9f83e5999", default-features = false }
+llrt_utils = { git = "https://github.com/awslabs/llrt", rev = "3d3a50131e861807c48037e7532de7d9f83e5999", default-features = false }
+rquickjs = { version = "0.15", features = ["array-buffer"] }
