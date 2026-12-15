@@ -2,7 +2,7 @@
 //! variables, as the changes of its views write them, and the latest focus of its views. The
 //! graph holds the log of the document's events, which takes the frames of the views, and the
 //! values of the document's statements on a schedule, which it runs at the ticks of a page. The
-//! page's [`ChartGraph`](crate::ChartGraph) holds one, and the tests run one natively.
+//! query worker holds one, and the tests run one natively.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

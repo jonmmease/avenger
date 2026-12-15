@@ -44,6 +44,10 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../quarto2/runtime/avenger-chart.js"),
     ),
     (
+        "avenger-views.js",
+        include_bytes!("../quarto2/runtime/avenger-views.js"),
+    ),
+    (
         "avenger-query.js",
         include_bytes!("../quarto2/runtime/avenger-query.js"),
     ),
@@ -52,9 +56,6 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../quarto2/runtime/avenger-query-worker.js"),
     ),
 ];
-
-/// A private classic wrapper over the same wasm-bindgen exports.
-pub(crate) const CLASSIC: &str = include_str!("../quarto2/runtime/avenger-query-classic.js");
 
 /// The library of the runtime that a page loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -319,6 +320,7 @@ mod tests {
     fn the_runtime_is_a_build_of_the_libraries_of_this_checkout() {
         for (directory, name) in [
             ("avenger-chart-web/element", "avenger-chart.js"),
+            ("avenger-query-web/runtime", "avenger-views.js"),
             ("avenger-query-web/runtime", "avenger-query.js"),
             ("avenger-query-web/runtime", "avenger-query-worker.js"),
         ] {

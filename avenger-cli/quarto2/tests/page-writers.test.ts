@@ -38,8 +38,8 @@ test("linked elements publish one accepted state across retries, warm-up and rem
   // bytes on the retry, the second can only show the new state via setState.
   const glue = `
     export default function init() {}
-    export class ChartGraph {
-      constructor() { ChartGraph.instance = this; }
+    export class WorkerGraph {
+      constructor() { WorkerGraph.instance = this; }
       writes = ["b"];
       readsEvents = false;
       hasInputStatements = false;
@@ -83,7 +83,7 @@ test("linked elements publish one accepted state across retries, warm-up and rem
   }
   const control = await mount(0);
   const sibling = await mount(1);
-  const graph = (await import(url)).ChartGraph.instance;
+  const graph = (await import(url)).WorkerGraph.instance;
   const gesture = () => control.view.options.onChange({ selections: ["b"], variables: [], bytes: Uint8Array.of(99) });
   const flush = () => new Promise(resolve => setImmediate(resolve));
   gesture();

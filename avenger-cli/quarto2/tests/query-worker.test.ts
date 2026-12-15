@@ -1,5 +1,5 @@
 // The actual element and worker with a deterministic clock, a held message
-// queue and a tiny ChartGraph stand-in. The browser suite uses the real Wasm.
+// queue and a tiny WorkerGraph stand-in. The browser suite uses the real Wasm.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as turn } from "node:timers/promises";
@@ -119,7 +119,7 @@ async function page(t, { framed = true, next = undefined } = {}) {
   const query = new URL("../../../avenger-query-web/runtime/", import.meta.url);
   await import(new URL("avenger-query-worker.js?v=" + version, query));
   const { start } = await import(path + "avenger-chart.js?v=" + version);
-  const glue = "export default function init(){} export const ChartGraph=globalThis.Graph, ChartView=globalThis.View;";
+  const glue = "export default function init(){} export const WorkerGraph=globalThis.Graph, ChartView=globalThis.View;";
   const runtime = new URL("avenger-query.js?v=" + version, query);
   const config = { wasm: "module", glue: "data:text/javascript," + encodeURIComponent(glue) + "#" + version, fonts: [] };
   await start({ ...config, runtime });

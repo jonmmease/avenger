@@ -1,6 +1,6 @@
 //! A publication is immutable. The host pins the manifest before loading
 //! the worker and no graph supplies executable text.
-use super::{relative_url, CLASSIC, FILES, FOLDER, LOADER};
+use super::{relative_url, FILES, FOLDER, LOADER};
 use avenger_query_graph::javascript::{digest, Modules};
 use avenger_style::ColorScheme;
 use serde_json::{json, Value};
@@ -50,11 +50,9 @@ fn worker() -> Result<String, String> {
         .strip_suffix("export {};\nrunWorker(self, null);\n")
         .ok_or("unexpected worker bootstrap")?;
     // Guest factories are siblings of the trusted closure, never its children.
-    let mut out = String::from("\"use strict\";\n(function(entries) {\n");
+    let mut out = String::from("\"use strict\";\n(function(library, entries) {\n");
     out.push_str(body);
-    out.push_str("\nconst library = ");
-    out.push_str(CLASSIC);
-    out.push_str(";\nconst bind = ");
+    out.push_str("\nconst bind = ");
     out.push_str(avenger_js::BRIDGE);
     out.push_str(
         r#";
@@ -147,7 +145,16 @@ pub(crate) fn publish(
     let mut raw = Vec::new();
     for &(name, data) in FILES {
         let suffix = match name {
-            "avenger-query.js" | "avenger-chart.js" | "avenger_query_web.js" => "js",
+            "avenger-query.js" | "avenger-chart.js" | "avenger-views.js" => "js",
+            "avenger_query_web.js" => {
+                // Split only the boundary emitted by scripts/bindings.mjs.
+                let (factory, _) = std::str::from_utf8(data)
+                    .ok()
+                    .and_then(|s| s.split_once("\n// ES module exports\n"))
+                    .ok_or("unexpected query bindings")?;
+                files.insert(name, write("assets", "js", factory.as_bytes())?);
+                continue;
+            }
             "avenger_query_web_bg.wasm.gz" => {
                 flate2::read::GzDecoder::new(data)
                     .read_to_end(&mut raw)
