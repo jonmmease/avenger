@@ -12,9 +12,9 @@ The script uses wasm-pack to build `CRATE` (default `avenger-chart-web`) into `O
 
 `OPTIMIZE` selects the Rust profile. The default, `size`, uses `release-size`. The CLI uses `speed` (`release-perf`) for `avenger-query-web` because interactive charts can run queries on every frame.
 
-Both profiles and the SQL worker build run `scripts/optimize.sh` on the output of wasm-bindgen. Set `WASM_OPT` to the path of the wasm-opt executable or put it on `PATH`. The script also checks the wasm-pack cache on macOS and Linux. It prints the wasm-opt version before compiling.
+Both profiles and the SQL worker build use [Binaryen 134.a](https://github.com/WebAssembly/binaryen/releases/tag/version_134.a). Extract the release for your platform and set `WASM_OPT` to the path of its `bin/wasm-opt` executable. With no override, `scripts/optimize.sh` looks in `${XDG_CACHE_HOME:-$HOME/.cache}/avenger/binaryen/version_134.a/bin` and then on `PATH`. Run `avenger-chart-web/scripts/optimize.sh --check` to verify the version.
 
-We tested the two passes with Binaryen 117. The first keeps `-O3` but sets `--one-caller-inline-max-function-size=0`. This removes the extra inlining allowance for functions with one caller. Smaller function bodies reduce peak memory use when Chrome compiles the query module. The second pass uses `--merge-similar-functions` to reduce the size of the module. When you update Binaryen, check both browser memory use and frame rate.
+The first pass limits single-caller inlining to reduce peak memory while the browser compiles the module. The second merges similar functions. Binaryen 134.a uses tail calls for the resulting wrappers when enabled, which keeps deeply nested query plans such as playback within WebKit’s call stack. The script lists the supported features explicitly because `--all-features` also enables compact imports. When upgrading Binaryen, check WebKit playback, browser memory and frame rate.
 
 ## The element
 
