@@ -5,13 +5,14 @@ const View = DataView, get32 = View.prototype.getUint32;
 const U8 = Uint8Array, U32 = Uint32Array, I32 = Int32Array;
 const F64 = Float64Array, I64 = BigInt64Array;
 const {apply} = Reflect;
+const exec = RegExp.prototype.exec;
 const {getPrototypeOf, getOwnPropertyDescriptor: descriptor, defineProperty: define} = Object;
 const typed = getPrototypeOf(U8.prototype);
 const bufferOf = descriptor(typed, 'buffer').get;
 const sizeOf = descriptor(typed, 'byteLength').get;
 const offsetOf = descriptor(typed, 'byteOffset').get;
 const set = typed.set, codePoint = String.prototype.codePointAt;
-const {asIntN} = BigInt;
+const {asIntN} = BigInt, integer = BigInt, {isSafeInteger} = Number;
 const {ceil, max, min} = Math;
 const MAX = 64 << 20;
 const align = n => ceil(n / 8) * 8;
@@ -177,6 +178,9 @@ function writer(type, n, reserve, phase = 0) {
                     break;
                 case 'Float64': check(typeof v === 'number'); values[i] = v; break;
                 case 'Int64':
+                    if (isSafeInteger(v) || (typeof v === 'string' && v.length <= 20 && apply(exec, /^[+-]?[0-9]+$/, [v]))) {
+                        v = integer(v);
+                    }
                     check(typeof v === 'bigint' && asIntN(64,v) === v);
                     values[i] = v;
                     break;
