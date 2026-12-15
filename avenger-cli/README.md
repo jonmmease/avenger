@@ -131,7 +131,7 @@ For example, from the repository root, save these lines as `bird.txt`.
 key Space
 show variable phase
 wait 250ms
-show query FROM bird |> SELECT foot, head
+show query FROM bird |> SELECT foot, head, pitch
 repeat 4
   key Space
   wait 900ms
@@ -142,8 +142,8 @@ show variables
 ```
 
 ```sh
-avenger interact examples/quarto-events/reports/events.av.qmd:826 --script bird.txt
-avenger interact examples/quarto-events/reports/events.av.qmd:826 --script bird.txt --record bird.mp4 --video-scale 2
+avenger interact examples/quarto-events/reports/events.av.qmd#bird-game --script bird.txt
+avenger interact examples/quarto-events/reports/events.av.qmd#bird-game --script bird.txt --record bird.mp4 --video-scale 2
 ```
 
 The bird game calls `RAND()` to place each opening. The same script can encounter different pipes on each run.
@@ -196,7 +196,7 @@ Use a positive whole number followed by `f` to advance an exact number of simula
 
 `show variables` and `show query` use the last assignment to each variable before the chart query. They include variables in the script or selected cell even when the chart does not draw them. Reading a value does not advance the clock or run its `SET` again.
 
-A layered chart can have several data tables. `show rows [N]` previews only the first table of chart `N` (the input chart by default). In the bird example above, `show rows` returns the sky's single row, `far = 100`. Use `show query FROM bird |> SELECT foot, head` to inspect the bird's position or `show query FROM pipes |> ORDER BY edge` to inspect the pipes.
+A layered chart can have several data tables. `show rows [N]` previews only the first table of chart `N` (the input chart by default). The sky in the bird example comes from `one_row` and has no data columns. Use `show query FROM bird |> SELECT foot, head, pitch` to inspect the bird's position and tilt or `show query FROM pipes |> ORDER BY edge` to inspect the pipes.
 
 `show rows` and `show query` preview up to 10 rows. To choose a different page size, end `show query` with `|> LIMIT N`. For stable pages, order by a unique key and use `OFFSET` before sending more input. For example, these requests read up to 25 events each from the same point in time.
 

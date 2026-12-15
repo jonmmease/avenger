@@ -631,23 +631,24 @@ FROM turns
 
 ## A game of a bird and pipes
 
-Click the sky or press the space bar to start. The bird falls, and each click or press throws
-it up. Pipes come from the right, each with its opening at a height of its own, and the number
-counts the pipes that the bird passed. A crash stops the game, and one more click or press
-returns to the start.
+Click the sky or press Space to start. Flap again to fly through the openings. The score
+counts the pipes you pass. After a crash, click or press Space to return to the start.
 
-Three statements on a schedule drive the game. `moment` is the time of each frame of a game in
-progress, which moves the pipes and the bird. `gap` takes a new chance at the start of a game
-and every second and a half after, and each of its rows in the table of events is a pipe: the
-time of the row is when the pipe was made, and its value is the height of its opening. Both are
-enabled only while a game is in progress, so outside a game neither runs. `crashed` is computed
-in each frame and writes a row when it changes, so the crash stays among the events after the
-frame of the collision. One pattern over the clicks, the presses of the space bar, and the
-crashes finds the game: a click or a press that starts it, those that flap, a crash, and one
-that dismisses it. Each flap throws the bird up at one speed, so its height is a sum over the
-times between its flaps, with no state between frames.
+The clock (`moment`) advances each frame during play. Every second and a half, starting
+immediately, `gap` writes a random value to the event log. Each row gives a pipe its
+start time and the height of its opening. Both schedules stop when the game ends.
+The crash check still runs every frame. The FPS meter counts scheduled script updates
+per second, so it keeps updating even while the bird is still.
+
+One pattern matches the start, flaps, crash and dismissal in the event log. The bird's
+height depends on all its flaps, but its tilt depends only on the time since the last one.
+The sky, pipes and bird share a 480 by 360 canvas. The score, prompts and FPS meter
+stay the same text size as the canvas resizes.
 
 ```{avenger-sql}
+#| label: bird-game
+IMPORT MODULE avenger.controls.fps;
+
 DECLARE moment TIMESTAMP;
 DECLARE gap FLOAT64;
 DECLARE crashed BOOL DEFAULT FALSE;
@@ -664,7 +665,7 @@ CREATE TABLE latest_game (
     dismissed BOOL,
 ) AS (
     FROM avenger.events
-    |> WHERE (type = 'click' AND inverted.sky IS NOT NULL)
+    |> WHERE (type = 'click' AND inverted.sky.x IS NOT NULL)
         OR (type = 'key_press' AND key = 'Space')
         OR (variable = 'crashed' AND value.crashed)
     |> MATCH_RECOGNIZE(
@@ -701,11 +702,14 @@ SET phase = CASE
     ELSE 'over'
 END;
 
--- The time of each frame of a game in progress, and a new chance at the start of a game and
--- every second and a half after, whose rows are the pipes. Outside a game, neither runs.
+-- Only advance the clock and make new pipes during play.
 SET moment = current_timestamp() OPTIONS (every = 'frame', enabled = phase = 'playing');
-SET gap = rand()
-OPTIONS (every = 1500, enabled = phase = 'playing', immediate = TRUE, events = TRUE);
+SET gap = rand() OPTIONS (
+    every = 1500,
+    enabled = phase = 'playing',
+    immediate = TRUE,
+    events = TRUE,
+);
 
 -- The game in progress or over, with its clock, which stops at the crash, and no row at the
 -- start.
@@ -719,21 +723,25 @@ CREATE VIEW game AS (
         array_concat([began], ifnull(flaps, [])) AS flaps,
 );
 
--- The bird: each flap throws it up at one speed, so its height is a sum over its flaps. Its
--- foot and its head are the bottom and the top of the box that its mark draws.
+-- Each flap starts a new arc. The vertical speed on the last arc is 56 - 120 * elapsed.
+-- Positive angles point down on the canvas. Reverse the sign and cap the dive at 60 degrees.
 CREATE VIEW bird AS (
     FROM game
     |> CROSS JOIN UNNEST(flaps) AS flapped WITH OFFSET AS n
     |> WHERE flapped <= clock
     |> EXTEND timestamp_diff(ifnull(lead(flapped) OVER (ORDER BY n), clock), flapped, MILLISECOND)
         / 1000 AS secs
-    |> AGGREGATE ifnull(50 + sum(56 * secs - 60 * secs * secs), 50) AS height
-    |> SELECT height - 2.7 AS foot, height + 2.7 AS head
+    |> AGGREGATE
+        ifnull(50 + sum(56 * secs - 60 * secs * secs), 50) AS height,
+        timestamp_diff(max(clock), max(flapped), MILLISECOND) / 1000 AS elapsed,
+    |> SELECT
+        height - 2.7 AS foot,
+        height + 2.7 AS head,
+        height,
+        ifnull(least(60, (120 * elapsed - 56) * 0.6), 0) AS pitch,
 );
 
--- The pipes: each new value of `gap` since the game began is a pipe, made at the right edge
--- with its opening there. One aggregate keeps the pipes of the game, so a frame reads no
--- other row.
+-- Each gap event creates a pipe at the right edge. Keep only this game's pipes.
 CREATE VIEW pipes AS (
     FROM avenger.events
     |> WHERE variable = 'gap' AND ts >= since
@@ -744,9 +752,8 @@ CREATE VIEW pipes AS (
     |> SELECT pipe.middle, 100 - 25 * timestamp_diff(clock, pipe.made, MILLISECOND) / 1000 AS edge
 );
 
--- A crash: the bird touches an edge of the sky or a wall of a pipe. The bird is the box that
--- its mark draws, from 23 to 27 and from its foot to its head, and the walls are those that the
--- marks of a pipe draw, so the test and the picture agree at any size of the chart.
+-- Keep the collision box fixed as the bird tilts. The game uses percentages of the
+-- sky, measured from the bottom left. Only the drawing converts to canvas units.
 SET crashed = phase = 'playing'
     AND (
         FROM bird
@@ -756,72 +763,95 @@ SET crashed = phase = 'playing'
            )
     ) OPTIONS (every = 'frame', events = TRUE);
 
-CREATE TABLE words AS (
-    FROM UNNEST(
-        [
-            STRUCT(
-                CAST((
-                    FROM pipes
-                    |> AGGREGATE countif(edge + 8 < 23)
-                ) AS STRING) AS label,
-                92 AS level,
-                phase != 'ready' AS shown,
-            ),
-            STRUCT('Click to start' AS label, 55 AS level, phase = 'ready' AS shown),
-            STRUCT('Game over' AS label, 55 AS level, phase = 'over' AS shown),
-        ],
-    )
-    |> WHERE shown
-);
-
 FROM (
-    FROM UNNEST([100]) AS far
-    |> AGGREGATE mark_rect(
-        x => x(0, scale => scale(domain => [0, 100]), axis => FALSE),
-        x2 => far,
-        y => y(0, scale => scale(domain => [0, 100]), axis => FALSE),
-        y2 => far,
-        fill => 'lightskyblue',
-        id => 'sky',
-       ) AS sky
+    FROM one_row
+    |> AGGREGATE
+        mark_canvas_rect(
+            coord => canvas(view_box => [480, 360]),
+            id => 'sky',
+        ) AS sky,
+        mark_canvas_rect(classes => ['readout'], corner_radius => 6, interactive => FALSE) AS badge,
 ) CROSS JOIN (
     FROM pipes
-    |> WHERE edge > -8
-    |> AGGREGATE layer(
-        mark_rect(
-            x => x(edge, scale => scale(domain => [0, 100]), axis => FALSE),
-            x2 => edge + 8,
-            y => y(0, scale => scale(domain => [0, 100]), axis => FALSE),
-            y2 => middle - 15.6,
-            fill => 'seagreen',
-        ),
-        mark_rect(
-            x => x(edge, scale => scale(domain => [0, 100]), axis => FALSE),
-            x2 => edge + 8,
-            y => y(middle + 15.6, scale => scale(domain => [0, 100]), axis => FALSE),
-            y2 => 100,
-            fill => 'seagreen',
-        ),
+    |> EXTEND 4.8 * edge AS x0, 4.8 * (edge + 8) AS x1, 3.6 * (100 - middle) AS cy
+    |> WHERE x1 + 3 > 0
+    |> EXTEND cy - 3.6 * 15.6 AS upper_end, cy + 3.6 * 15.6 AS lower_end
+    -- The lips extend three units past each side without changing the collision box.
+    |> CROSS JOIN UNNEST(
+        [
+            STRUCT(0 AS outset, 0.0 AS y0, upper_end - 9 AS y1),
+            STRUCT(3 AS outset, upper_end - 9 AS y0, upper_end AS y1),
+            STRUCT(3 AS outset, lower_end AS y0, lower_end + 9 AS y1),
+            STRUCT(0 AS outset, lower_end + 9 AS y0, 360.0 AS y1),
+        ],
+       ) AS part
+    |> AGGREGATE mark_canvas_rect(
+        x => x0 - part.outset,
+        x2 => x1 + part.outset,
+        y => part.y0,
+        y2 => part.y1,
+        classes => ['pipe'],
+        interactive => FALSE,
        ) AS walls
 ) CROSS JOIN (
     FROM bird
-    |> AGGREGATE mark_rect(
-        x => x(23, scale => scale(domain => [0, 100]), axis => FALSE),
-        x2 => 27,
-        y => y(foot, scale => scale(domain => [0, 100]), axis => FALSE),
-        y2 => head,
-        fill => 'gold',
-        corner_radius => 4,
+    |> EXTEND 3.6 * (100 - height) AS cy
+    |> AGGREGATE layer(
+        mark_canvas_path(
+            x => 120,
+            y => cy,
+            angle => value(pitch),
+            path => 'M-6 -2 Q-3 -9 3 -8 Q8 -8 8 -3 L12 0 L8 1 Q6 8 0 8 Q-6 8 -8 3 L-11 -3 Z',
+            fill => '#ffcb39',
+            stroke => '#302641',
+            stroke_width => 1.4,
+            interactive => FALSE,
+        ),
+        mark_canvas_path(
+            x => 120,
+            y => cy,
+            angle => value(pitch),
+            path => 'M-8 0 Q-3 -2 1 1 Q-2 7 -8 0 Z M6 -3 A1.5 1.5 0 1 1 3 -3 A1.5 1.5 0 1 1 6 -3 Z',
+            fill => '#302641',
+            interactive => FALSE,
+        ),
        ) AS flyer
 ) CROSS JOIN (
-    FROM words
-    |> AGGREGATE mark_text(
-        x => x(50, scale => scale(domain => [0, 100]), axis => FALSE),
-        y => y(level, scale => scale(domain => [0, 100]), axis => FALSE),
-        text => label,
-        size => 20,
-        color => 'black',
-       ) AS notes
+    FROM pipes
+    |> AGGREGATE countif(edge + 8 < 23) AS score
 )
-|> SELECT layer(sky, walls, flyer, notes, width => 480, height => 360) AS chart
+|> EXTEND overlay(
+    layer(sky, walls, flyer),
+    overlay(
+        layer(badge, width => 88, height => 28),
+        text_box(score, format => 'Score %d', font_size => 16, font_weight => 600),
+    ),
+    relative_to => 'plot',
+    anchor => 'top_left',
+    inset => 8,
+   ) AS scored
+|> EXTEND overlay(
+    scored,
+    overlay(layer(badge, width => 64, height => 28), fps()),
+    relative_to => 'plot',
+    anchor => 'top_right',
+    inset => 8,
+   ) AS field
+|> SELECT overlay(
+    field,
+    CASE phase
+        WHEN 'ready' THEN text_box('Click or press Space', font_size => 20, font_weight => 600)
+        WHEN 'over' THEN overlay(
+            layer(badge, width => 216, height => 62),
+            flex_column(
+                text_box('Game over', font_size => 20, font_weight => 600),
+                text_box('Click or press Space to reset', font_size => 15),
+                align_items => 'center',
+                gap => 3,
+            ),
+        )
+    END,
+    relative_to => 'plot',
+    dy => -26,
+   ) AS chart
 ```
