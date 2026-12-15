@@ -793,8 +793,8 @@ FROM one_row
   a canvas's natural size. Without a preference, those sizes still take
   priority over the stylesheet's intrinsic size. Use a fixed `width` or
   `height` without a minimum or preference on that axis.
-- On a stack, a `track` sizes the entire child including its guides. Use
-  `track(child, share => 1)` to let a child grow past its preferred size.
+- In a flex row or column, `flex` sizes the entire child including its guides. Use
+  `flex(child, grow => 1)` to let a child grow past its preferred size.
 
 ## Drawing in canvas coordinates
 
