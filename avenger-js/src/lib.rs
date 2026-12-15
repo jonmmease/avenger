@@ -1,4 +1,5 @@
 //! JavaScript function definitions and their engine-independent DataFusion expressions.
+mod aggregate;
 mod codec;
 mod columnar;
 mod execution;
@@ -185,11 +186,13 @@ impl Definition {
         args: Vec<Expr>,
         partition: Vec<Expr>,
         order: Vec<SortExpr>,
+        respect_nulls: bool,
     ) -> Expr {
         let call = Call {
             lease: Default::default(),
             options: Vec::new(),
             definition: self.clone(),
+            respect_nulls,
             signature: if args.is_empty() {
                 Signature::nullary(Volatility::Volatile)
             } else {
@@ -214,7 +217,8 @@ impl Definition {
                 false,
                 None,
                 vec![],
-                None,
+                respect_nulls
+                    .then_some(datafusion::logical_expr::expr::NullTreatment::RespectNulls),
             )),
         }
     }
@@ -225,6 +229,7 @@ pub struct Call {
     lease: execution::Lease,
     options: Vec<Vec<u8>>,
     pub definition: Arc<Definition>,
+    pub respect_nulls: bool,
     signature: Signature,
 }
 
@@ -309,8 +314,33 @@ impl AggregateUDFImpl for Call {
     fn return_type(&self, _: &[DataType]) -> Result<DataType> {
         Ok(self.definition.output.arrow())
     }
-    fn accumulator(&self, _: AccumulatorArgs) -> Result<Box<dyn Accumulator>> {
-        self.denied()
+    fn accumulator(&self, args: AccumulatorArgs) -> Result<Box<dyn Accumulator>> {
+        if args.is_distinct || !args.order_bys.is_empty() {
+            return exec_err!("Unsupported JavaScript aggregate modifier");
+        }
+        Ok(Box::new(aggregate::Acc::new(self.clone())?))
+    }
+    fn state_fields(
+        &self,
+        args: datafusion::logical_expr::function::StateFieldsArgs,
+    ) -> Result<Vec<FieldRef>> {
+        Ok(vec![Arc::new(Field::new(
+            format!("{}[javascript]", args.name),
+            DataType::Binary,
+            false,
+        ))])
+    }
+    fn groups_accumulator_supported(&self, args: AccumulatorArgs) -> bool {
+        !args.is_distinct && args.order_bys.is_empty()
+    }
+    fn create_groups_accumulator(
+        &self,
+        args: AccumulatorArgs,
+    ) -> Result<Box<dyn datafusion::logical_expr::GroupsAccumulator>> {
+        if !self.groups_accumulator_supported(args) {
+            return exec_err!("Unsupported JavaScript aggregate modifier");
+        }
+        Ok(Box::new(aggregate::Groups::new(self.clone())?))
     }
 }
 impl WindowUDFImpl for Call {

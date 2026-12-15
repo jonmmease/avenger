@@ -33,3 +33,19 @@ try {
     delete Array.prototype[1];
 }
 assert.deepEqual(result,[0,expected]);
+
+// State validation must survive mutations made during the preceding callback.
+const {encode,decode} = await import('./state.js');
+const saved = {big: 2n, numbers:[4, null], name:'é'};
+const charge = () => {};
+const original = DataView.prototype.getUint32;
+let restored;
+try {
+    DataView.prototype.getUint32 = () => { throw Error(); };
+    restored = decode(encode(saved,charge),charge);
+} finally {
+    DataView.prototype.getUint32 = original;
+}
+assert.deepEqual(restored,saved);
+for (const invalid of [{x:undefined},{x:1n<<64n},{get x(){return 1;}}])
+    assert.throws(()=>encode(invalid,charge));

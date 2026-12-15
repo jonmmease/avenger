@@ -204,3 +204,109 @@ async fn window_uses_isolated_buffers_and_copies_only_the_returned_view() {
         [Some(1), None, Some(3)]
     );
 }
+
+const WEIGHTED: &str = r#"
+CREATE AGGREGATE FUNCTION weighted(x FLOAT64,w FLOAT64)
+RETURNS FLOAT64 LANGUAGE js AS r"""
+export function initialState(){return {sum:0,weight:0}}
+export function update(s,x,w){for(let i=0;i<x.length;i++){s.sum+=x.get(i)*w.get(i);s.weight+=w.get(i)}}
+export function merge(s,t){s.sum+=t.sum;s.weight+=t.weight}
+export function finalize(s){return s.weight===0?null:s.sum/s.weight}
+""";"#;
+
+#[tokio::test]
+async fn aggregate_keeps_groups_with_no_valid_rows() {
+    use arrow::datatypes::Float64Type;
+    use datafusion::arrow::array::{Array, AsArray};
+    let p = project(authorized()).await;
+    let sql = format!(
+        "{WEIGHTED} FROM UNNEST([2,10,NULL]) AS x
+        |> EXTEND IF(x IS NULL,'B','A') AS g
+        |> AGGREGATE weighted(x, IF(x=2,1,3)) AS v GROUP BY g |> ORDER BY g"
+    );
+    let batches = p
+        .run_chart("groups", &sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let v = batches[0]
+        .column_by_name("v")
+        .unwrap()
+        .as_primitive::<Float64Type>();
+    assert_eq!(v.value(0), 8.0);
+    assert!(v.is_null(1));
+    let sql =
+        format!("{WEIGHTED} FROM UNNEST([1,2]) AS x |> WHERE x=0 |> AGGREGATE weighted(x,1) AS v");
+    let batches = p
+        .run_chart("empty", &sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert!(batches[0].column(0).is_null(0));
+}
+
+#[tokio::test]
+async fn aggregate_merges_partials_across_partitions() {
+    use arrow::datatypes::Int64Type;
+    use datafusion::arrow::array::AsArray;
+    let config = datafusion::prelude::SessionConfig::new()
+        .with_target_partitions(4)
+        .with_batch_size(128)
+        .with_extension(std::sync::Arc::new(avenger_js_quickjs::policy()));
+    let p = project(SessionContext::new_with_config(config)).await;
+    let sql = r#"CREATE AGGREGATE FUNCTION js_count(x INT64) RETURNS INT64 LANGUAGE js AS r"""
+        export function initialState(){return {n:0n, merged:false}}
+        export function update(s,x){s.n+=BigInt(x.length)}
+        export function merge(s,t){s.n+=t.n;s.merged=true}
+        export function finalize(s){return s.merged?s.n:-1n}
+    """;
+    FROM UNNEST(GENERATE_ARRAY(1,2048)) AS x
+    |> UNION ALL (FROM UNNEST(GENERATE_ARRAY(1,2048)) AS x)
+    |> UNION ALL (FROM UNNEST(GENERATE_ARRAY(1,2048)) AS x)
+    |> UNION ALL (FROM UNNEST(GENERATE_ARRAY(1,2048)) AS x)
+    |> AGGREGATE js_count(x) AS n"#;
+    let q = p.run_chart("merge", sql).await.unwrap();
+    let physical = q.frame().clone().create_physical_plan().await.unwrap();
+    let plan = datafusion::physical_plan::displayable(physical.as_ref())
+        .indent(false)
+        .to_string();
+    assert!(plan.contains("Partial") && plan.contains("Final"), "{plan}");
+    let batches = q.collect().await.unwrap();
+    assert_eq!(
+        batches[0].column(0).as_primitive::<Int64Type>().value(0),
+        8192,
+        "{plan}"
+    );
+}
+
+#[tokio::test]
+async fn aggregate_null_treatments_are_distinct_columns() {
+    use arrow::datatypes::Int64Type;
+    use datafusion::arrow::array::AsArray;
+    let p = project(authorized()).await;
+    let sql = r#"CREATE AGGREGATE FUNCTION js_rows(x INT64) RETURNS INT64 LANGUAGE js AS r"""
+        export function initialState(){return {n:0n}}
+        export function update(s,x){s.n+=BigInt(x.length)}
+        export function merge(s,t){s.n+=t.n}
+        export function finalize(s){return s.n}
+    """;
+    FROM UNNEST([1,NULL]) AS x
+    |> AGGREGATE js_rows(x) AS a, js_rows(x RESPECT NULLS) AS b"#;
+    let batches = p
+        .run_chart("nulls", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    for (col, expected) in [(0, 1), (1, 2)] {
+        assert_eq!(
+            batches[0].column(col).as_primitive::<Int64Type>().value(0),
+            expected
+        );
+    }
+}

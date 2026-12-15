@@ -3432,6 +3432,11 @@ impl Pass<'_> {
             }
             return None;
         }
+        let js_aggregate = function.js.is_some() && function.kind == Kind::Aggregate;
+        if js_aggregate && !self.match_recognize.is_empty() {
+            self.error(range, "JavaScript aggregates cannot run in MATCH_RECOGNIZE");
+            return None;
+        }
         // A call of a SQL function passes its arguments to the body, which takes none of the
         // clauses of an aggregate's arguments.
         let clause = call.arg_list().and_then(|list| {
@@ -3439,6 +3444,7 @@ impl Pass<'_> {
                 (list.distinct_kw().map(|kw| kw.text_range()), "DISTINCT"),
                 (
                     list.null_treatment()
+                        .filter(|_| !js_aggregate)
                         .map(|nulls| nulls.syntax().text_range()),
                     "IGNORE NULLS or RESPECT NULLS",
                 ),
@@ -3747,7 +3753,12 @@ impl Pass<'_> {
         };
         if let Some(def) = &function.js {
             let (partition, order) = caller.map(|w| (w.partition, w.order)).unwrap_or_default();
-            let mut body = def.expression(values, partition, order);
+            let respect = js_aggregate
+                && call
+                    .arg_list()
+                    .and_then(|list| list.null_treatment())
+                    .is_some_and(|nulls| nulls.ignore_kw().is_none());
+            let mut body = def.expression(values, partition, order, respect);
             self.check_records(&made);
             for (arg, param) in guards {
                 body = values_guard(
