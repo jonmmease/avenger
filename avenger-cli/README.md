@@ -120,6 +120,22 @@ Commit the manifest, lock, module files, local `.gitattributes` and required lic
 
 For Quarto, set `AVENGER_ALLOW_JS=1` and optionally `AVENGER_LOCKED=1` or `AVENGER_OFFLINE=1`. Live pages also require `AVENGER_JS_PUBLISH_ORIGIN` with the approved origin. Readers receive the bundled functions and need no lock or CDN access. Avenger preserves notices in the code it receives. Check license terms and include any separate notices the CDN omitted before distributing the page.
 
+### Native JavaScript APIs
+
+Native functions run synchronously in QuickJS. Inline code, managed libraries and `AS FILE` modules see the same globals. Published charts use the browser worker’s implementations. The native engine includes the following APIs.
+
+| API | Native support |
+| --- | --- |
+| `TextEncoder`, `TextDecoder` | LLRT text conversion, including streaming UTF-8 decoding. Pass strings to `encode` and a boolean for `stream`. Native argument coercion differs from browsers. This build omits `encodeInto`. |
+| `URL`, `URLSearchParams` | LLRT parsing and query parameters. URL handling can differ from browsers. Creating a URL grants no network access. |
+| `Intl.DateTimeFormat` | LLRT provides date formatting, `Intl.supportedValuesOf` and `Date.prototype.toLocaleString` with bundled time zone data. Locale coverage and output can differ from browsers. Specify a time zone for reproducible results. |
+| `structuredClone` | The embedded core-js-pure implementation handles cycles, shared references, typed arrays and `ArrayBuffer` transfers. |
+
+The clone implementation can invoke getters and proxy traps. Do not rely on it to reject proxies like a browser. Deeply nested values can exhaust the JavaScript stack. Clone plain data instead of host objects. For example, a native `URL` can clone to an empty object. Transfer only `ArrayBuffer` instances.
+
+Native functions have no timers, DOM, network or filesystem APIs. Dependencies that require these facilities can fail during initialization. Supplying your own bundle does not add host APIs.
+
+
 ## Commands
 
 `avenger check [PATH ...]` reports syntax, analysis, file schema and stylesheet diagnostics for the selected files and cells. Use `--run` to exercise the queries. A plain check can succeed even when execution would fail, for example on a cast of a value in a file.
