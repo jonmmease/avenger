@@ -1614,3 +1614,204 @@ fn interval_aggregates_check_the_written_window_modifiers() {
         pass::errors(q)
     );
 }
+
+#[tokio::test]
+async fn by_returns_the_original_value_at_the_extreme_key() {
+    let source = "FROM UNNEST([STRUCT('a' AS g, 1 AS y, 2 AS seq), STRUCT('a',2,1), STRUCT('b',7,8)]) AS cmd";
+    for group in [
+        "",
+        " GROUP BY g",
+        " GROUP BY ROLLUP(g)",
+        " GROUP BY CUBE(g)",
+        " GROUP BY GROUPING SETS ((g), ())",
+    ] {
+        let call = |min: &str, max: &str| {
+            format!(
+                "{source} |> AGGREGATE {min} AS first_cmd, {max} AS latest, COUNT(*) AS n{group}"
+            )
+        };
+        assert_eq!(
+            rows(&call("min_by(cmd,cmd.seq)", "MAX_BY([y],seq)")).await,
+            rows(&call(
+                "ANY_VALUE(cmd HAVING MIN cmd.seq)",
+                "ANY_VALUE([y] HAVING MAX seq)"
+            ))
+            .await,
+            "{group}"
+        );
+    }
+    let grouped = format!("{source} |> AGGREGATE MIN_BY(y, seq) + 0 AS winner, GROUPING(g) AS total GROUP BY ROLLUP(g)");
+    assert_eq!(
+        rows(&grouped).await,
+        rows(&grouped.replace("MIN_BY(y, seq)", "ANY_VALUE(y HAVING MIN seq)")).await
+    );
+    let shadow = "CREATE FUNCTION min_by(a INT64, b INT64) AS (a+b);";
+    assert_eq!(
+        rows(&format!(
+            "{shadow} {source} |> AGGREGATE MIN_BY(SUM(y),1) AS n GROUP BY ROLLUP(g)"
+        ))
+        .await,
+        rows(&format!(
+            "{source} |> AGGREGATE SUM(y)+1 AS n GROUP BY ROLLUP(g)"
+        ))
+        .await
+    );
+    let sql = format!(
+        "{source} |> AGGREGATE MIN_BY(cmd,seq) AS tap, MAX_BY(cmd,seq) AS latest
+        |> SELECT tap.y,latest.seq"
+    );
+    let batch = run(&sql).await.unwrap();
+    assert_eq!(batch[0].column(0).as_primitive::<Int64Type>().value(0), 2);
+    assert_eq!(batch[0].column(1).as_primitive::<Int64Type>().value(0), 8);
+    assert_eq!(
+        column("FROM big |> AGGREGATE MAX_BY(y,i) AS winner", "winner").await,
+        [200000 - 7919]
+    );
+}
+
+#[tokio::test]
+async fn by_in_a_function_and_group_rows_uses_the_group_of_the_call() {
+    let query =
+        "CREATE AGGREGATE FUNCTION pick(label STRING, score INT64) AS (MAX_BY(label,score));
+        FROM sales |> AGGREGATE pick(isl,m) AS winner,
+            (FROM GROUP ROWS |> AGGREGATE MIN_BY(isl,m)) AS other GROUP BY sp";
+    let expected = "FROM sales |> AGGREGATE ANY_VALUE(isl HAVING MAX m) AS winner,
+        ANY_VALUE(isl HAVING MIN m) AS other GROUP BY sp";
+    assert_eq!(rows(query).await, rows(expected).await);
+}
+
+#[tokio::test]
+async fn by_handles_empty_groups_nulls_ties_and_nan() {
+    for (source, expr, expected) in [
+        ("[1,2]", "MIN_BY(NULL,NULL)", "NULL"),
+        (
+            "[1,2]",
+            "MIN_BY(CAST(NULL AS STRUCT<k STRING>),x) IS NULL",
+            "TRUE",
+        ),
+        ("[1,2]", "MAX_BY(STRUCT(STRUCT(x AS i) AS s),x).s.i", "2"),
+        ("[2,1]", "MIN_BY(IF(x=2,NULL,x),1)", "1"),
+        (
+            "[2,1]",
+            "MAX_BY(x,IF(x=1,CAST('NaN' AS FLOAT64),1.0))",
+            "NULL",
+        ),
+        ("[1,2]", "MIN_BY(x, x WHERE RAND()<1)", "1"),
+        (
+            "[1,2]",
+            "COUNT(* HAVING MIN IF(x=1,INTERVAL 720 HOUR,INTERVAL 30 DAY))",
+            "2",
+        ),
+        ("[1,2]", "MIN_BY(x,CAST(NULL AS INT64))", "NULL"),
+        ("[1,2]", "MAX_BY(x, IF(x=2,NULL,x))", "1"),
+        ("[1,2]", "MIN_BY(IF(x=1,NULL,x),x)", "NULL"),
+        ("[1,2]", "MAX_BY(IF(x=1,NULL,x),1)", "2"),
+        ("[1,2]", "MIN_BY(x,1) IN (1,2)", "TRUE"),
+        ("[1,2]", "MIN_BY(x,INTERVAL x DAY)", "1"),
+        (
+            "[1,2]",
+            "MAX_BY(x,IF(x=1,INTERVAL 720 HOUR,INTERVAL 31 DAY))",
+            "2",
+        ),
+        (
+            "[1,2]",
+            "MIN_BY(x,IF(x=1,NUMERIC '9007199254740993',NUMERIC '9007199254740992'))",
+            "2",
+        ),
+        ("[1,2]", "MAX_BY(x,x=1)", "1"),
+        (
+            "[1,2]",
+            "MAX_BY(x,IF(x=1,DATE '2026-01-01',DATE '2025-01-01'))",
+            "1",
+        ),
+        ("[1,2]", "MIN_BY(x,IF(x=1,'z','a'))", "2"),
+        ("ARRAY<INT64>[]", "MIN_BY(x,x)", "NULL"),
+        ("[1,2]", "MAX_BY(x,x WHERE FALSE)", "NULL"),
+        ("[1,2]", "MIN_BY(x,CAST('NaN' AS FLOAT64))", "NULL"),
+        (
+            "[1,2]",
+            "MAX_BY(x,IF(x=1,CAST('NaN' AS FLOAT64),1.0))",
+            "NULL",
+        ),
+        (
+            "[1,2]",
+            "MIN_BY(x,IF(x=1,CAST('NaN' AS FLOAT64),1.0))",
+            "NULL",
+        ),
+        (
+            "[1,2]",
+            "MIN_BY(x,IF(x=1,CAST('NaN' AS FLOAT64),1.0) WHERE x>1)",
+            "2",
+        ),
+        ("[1,2]", "MIN_BY(x,IF(x=1,CAST('inf' AS FLOAT64),1.0))", "2"),
+        ("[1,2]", "COUNT(* HAVING MIN IF(x=1,0.0,-0.0))", "2"),
+        (
+            "[1,2]",
+            "COUNT(* HAVING MAX IF(x=1,CAST('NaN' AS FLOAT64),2.0))",
+            "0",
+        ),
+        ("[1,2]", "MAX_BY(x,RAND()) IN (1,2)", "TRUE"),
+        ("[1,2]", "ANY_VALUE(x HAVING MIN RAND()) IN (1,2)", "TRUE"),
+    ] {
+        let sql = format!("FROM UNNEST({source}) AS x |> AGGREGATE {expr} AS v");
+        let b = run(&sql).await.unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        assert_eq!(pass::values::literal(b[0].column(0), 0), expected, "{sql}");
+    }
+}
+
+#[test]
+fn by_requires_a_scalar_key_and_an_aggregate_context() {
+    for (sql, message) in [
+        (
+            "FROM t |> AGGREGATE mark_bar(x=>s,y=>x) AS chart |> AGGREGATE MIN_BY(1,chart) AS v",
+            "orderable",
+        ),
+        (
+            "FROM t |> AGGREGATE MIN_BY(x,RAND()) AS v GROUP BY ROLLUP(s)",
+            "EXTEND",
+        ),
+        (
+            "FROM t |> EXTEND lump(s, keep => MIN_BY(x,x)>0) OVER () AS kept",
+            "lump",
+        ),
+    ] {
+        let diagnostics = errors(sql);
+        assert!(
+            diagnostics.iter().any(|(msg, _)| msg.contains(message)),
+            "{diagnostics:?}"
+        );
+    }
+    for key in ["STRUCT(x AS field)", "[x]"] {
+        let e = errors(&format!("FROM t |> AGGREGATE MIN_BY(s,{key}) AS v"));
+        assert!(
+            e.iter()
+                .any(|(msg, span)| span == key && msg.contains("orderable")),
+            "{e:?}"
+        );
+    }
+    for call in [
+        "MIN_BY(x)",
+        "MAX_BY(x,x,x)",
+        "MIN_BY(DISTINCT x,x)",
+        "MAX_BY(x,x ORDER BY x)",
+        "MIN_BY(x,x LIMIT 1)",
+        "MIN_BY(x,x HAVING MIN x)",
+        "MIN_BY(x,x IGNORE NULLS)",
+        "MAX_BY(x,key=>x)",
+        "MIN_BY(*)",
+        "SAFE.MAX_BY(x,x)",
+        "MIN_BY(SUM(x),x)",
+    ] {
+        assert!(
+            !errors(&format!("FROM t |> AGGREGATE {call} AS v")).is_empty(),
+            "{call}"
+        );
+    }
+    for sql in [
+        "FROM t |> SELECT MAX_BY(s,x) AS v",
+        "FROM t |> SELECT MIN_BY(s,x) OVER() AS v",
+        "FROM t |> WHERE MIN_BY(x,x)=1",
+    ] {
+        assert!(!errors(sql).is_empty(), "{sql}");
+    }
+}

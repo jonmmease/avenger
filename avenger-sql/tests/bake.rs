@@ -559,10 +559,10 @@ async fn baked_membership_and_struct_equality_keep_sql_results() {
 }
 
 #[tokio::test]
-async fn optimization_keeps_one_volatile_call_per_interval_operand() {
+async fn optimization_keeps_each_volatile_operand_once() {
     use datafusion::{common::tree_node::TreeNode, logical_expr::Expr};
     let session = pass::session();
-    for expr in [
+    let intervals = [
         "CASE v WHEN INTERVAL 1 DAY THEN 1 WHEN INTERVAL 2 DAY THEN 2 ELSE 0 END",
         "v BETWEEN INTERVAL 0 DAY AND INTERVAL 1 DAY",
         "NULLIF(v, INTERVAL 1 DAY)",
@@ -573,9 +573,21 @@ async fn optimization_keeps_one_volatile_call_per_interval_operand() {
         "RANGE_BUCKET(v,[INTERVAL 1 DAY])",
         "RANGE_BUCKET(INTERVAL 1 DAY,[v])",
         "WITH(x AS v, x = INTERVAL 1 DAY OR x = INTERVAL 2 DAY)",
-    ] {
+    ]
+    .map(|expr| {
         let source = expr.replace('v', "(INTERVAL CAST(RAND()*3 AS INT64) DAY)");
-        let text = format!("FROM UNNEST([1,2]) AS n |> SELECT {source} AS value");
+        (format!("SELECT {source}"), 1)
+    });
+    let aggregates = [
+        ("AGGREGATE MIN_BY(n,RAND() WHERE RAND()<1)".to_string(), 2),
+        ("AGGREGATE ANY_VALUE(n HAVING MAX RAND())".to_string(), 1),
+        (
+            "AGGREGATE MIN_BY(n,RAND()) + MIN_BY(n,RAND())".to_string(),
+            2,
+        ),
+    ];
+    for (op, expected) in intervals.into_iter().chain(aggregates) {
+        let text = format!("FROM UNNEST([1,2]) AS n |> {op} AS value");
         let query = pass::analysis(&text)
             .planned_query(&Default::default(), &session, &Overrides::new())
             .await
@@ -594,7 +606,7 @@ async fn optimization_keeps_one_volatile_call_per_interval_operand() {
             Ok(TreeNodeRecursion::Continue)
         })
         .unwrap();
-        assert_eq!(calls, 1, "{text}: {plan:?}");
+        assert_eq!(calls, expected, "{text}: {plan:?}");
     }
 }
 
@@ -648,5 +660,20 @@ async fn baked_buckets_validate_each_list() {
             ("3".into(), "NULL".into()),
             ("3".into(), "2".into())
         ]
+    );
+}
+
+#[tokio::test]
+async fn by_keeps_the_payload_and_eligibility_in_a_baked_plan() {
+    let batches = baked_rows(
+        "FROM UNNEST([STRUCT(1 AS seq,'a' AS k),STRUCT(2,'b')]) AS cmd
+    |> AGGREGATE MIN_BY(cmd,seq WHERE seq>1) AS tap, MAX_BY(k,INTERVAL seq DAY) AS latest,
+        MIN_BY(seq,RAND()) AS sampled, MAX_BY(seq,CAST('NaN' AS FLOAT64)) AS missing
+    |> SELECT tap.k='b' AND latest='b' AND sampled IN (1,2) AND missing IS NULL AS correct",
+    )
+    .await;
+    assert_eq!(
+        batches[0].column(0).as_boolean().iter().collect::<Vec<_>>(),
+        [Some(true)]
     );
 }

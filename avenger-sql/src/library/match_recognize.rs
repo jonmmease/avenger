@@ -81,6 +81,7 @@ fn end(name: &str, position: &str, udaf: fn() -> Arc<AggregateUDF>) -> Function 
         .param("value", &format!("The value of each row: of the match's rows, or of a pattern variable's rows, as `{name}(v.price)`."))
         .form("(value: T) -> T where T: ANY", move |call| {
             Ok(Planned::Aggregate {
+                    having: None,
                 func: udaf(),
                 args: vec![call.arg(0)],
                 filter: None,

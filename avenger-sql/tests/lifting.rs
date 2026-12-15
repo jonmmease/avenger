@@ -1224,3 +1224,19 @@ async fn a_lifted_call_of_a_column_with_options_plans_the_charts_of_its_stages()
     )
     .await;
 }
+
+#[tokio::test]
+async fn a_value_by_the_smallest_key_in_each_category() {
+    let source =
+        "FROM UNNEST([STRUCT('a' AS g, 1 AS y, 2 AS seq), STRUCT('a',2,1), STRUCT('b',7,8)])";
+    for call in ["MIN_BY(y, seq)", "ANY_VALUE(y HAVING MIN seq)"] {
+        same(
+            &format!("{source} |> AGGREGATE mark_bar(x => g, y => {call} ORDER BY g) AS chart"),
+            &format!(
+                "{source} |> AGGREGATE {call} AS `{call}` GROUP BY g
+                |> AGGREGATE mark_bar(x => g, y => `{call}` ORDER BY g) AS chart"
+            ),
+        )
+        .await;
+    }
+}

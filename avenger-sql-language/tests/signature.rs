@@ -314,3 +314,16 @@ fn text_input_signature_marks_both_writable_arguments() {
         signature.label
     );
 }
+
+#[test]
+fn by_functions_take_independent_value_and_key_types() {
+    for name in ["MIN_BY", "MAX_BY"] {
+        let help = help(&format!(
+            "FROM penguins |> AGGREGATE {name}(species, $0body_mass_g)"
+        ))
+        .unwrap();
+        let signature = &help.signatures[help.active_signature];
+        assert_eq!(active(signature), Some("key: K"));
+        assert!(signature.label.contains("value: T"));
+    }
+}

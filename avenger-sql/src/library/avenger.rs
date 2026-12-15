@@ -141,6 +141,7 @@ pub(super) fn functions() -> Vec<Function> {
             let mut values = call.values();
             values.truncate(mark_params);
             Ok(Planned::Aggregate {
+                having: None,
                 func: udaf.clone(),
                 args: positional(values),
                 filter: None,
@@ -741,6 +742,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                 ));
             }
             return Ok(Planned::Aggregate {
+                having: None,
                 func: udaf.clone(),
                 args: positional(call.values()),
                 filter: None,
@@ -839,6 +841,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                         ));
                     }
                     return Ok(Planned::Aggregate {
+                        having: None,
                         func: udaf.clone(),
                         args: positional(call.values()),
                         filter: None,
@@ -1032,6 +1035,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             ));
         }
         Ok(Planned::Aggregate {
+            having: None,
             func: udaf.clone(),
             args: positional(call.values()),
             filter: None,
@@ -1155,6 +1159,7 @@ fn aggregate_composition(spec: &'static Composition) -> Function {
     };
     function.with_signature(signature, move |call| {
         Ok(Planned::Aggregate {
+            having: None,
             func: udaf.clone(),
             args: positional(call.values()),
             filter: None,

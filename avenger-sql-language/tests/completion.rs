@@ -71,6 +71,7 @@ fn an_expression_completes_the_columns_of_its_input() {
     assert_eq!(completions.items[0].kind, CompletionKind::Column);
     assert!(item(&completions, "ABS").is_some());
     assert!(item(&completions, "COUNT").is_some());
+    assert!(item(&completions, "MIN_BY").is_none());
     assert!(item(&completions, "bar").is_none());
     // A `GROUP BY` takes no aggregate.
     let (completions, _) = complete("FROM penguins |> AGGREGATE COUNT(*) AS n GROUP BY $0");
@@ -80,7 +81,9 @@ fn an_expression_completes_the_columns_of_its_input() {
 #[test]
 fn an_aggregate_completes_marks_and_a_mark_its_parameters() {
     let (completions, _) = complete("FROM penguins |> AGGREGATE $0");
-    assert!(item(&completions, "COUNT").is_some());
+    for name in ["COUNT", "MIN_BY", "MAX_BY"] {
+        assert!(item(&completions, name).is_some(), "{name}");
+    }
     let bar = item(&completions, "mark_bar").unwrap();
     assert_eq!(bar.kind, CompletionKind::Function(FunctionRole::Mark));
     assert!(bar

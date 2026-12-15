@@ -1596,6 +1596,7 @@ fn constant_scope<'s>(empty: &'s DFSchema, clause: &'static str) -> Scope<'s> {
         aggregates: false,
         windows: false,
         groups: Some(&[]),
+        having_inputs: None,
         marked: false,
     }
 }

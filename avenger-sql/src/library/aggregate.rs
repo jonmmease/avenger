@@ -25,7 +25,9 @@ use datafusion::{
         rank::{dense_rank_udwf, percent_rank_udwf, rank_udwf},
         row_number::row_number_udwf,
     },
-    logical_expr::{expr::NullTreatment, AggregateUDF, Expr, WindowFunctionDefinition, WindowUDF},
+    logical_expr::{
+        expr::NullTreatment, AggregateUDF, Expr, ExprSchemable, WindowFunctionDefinition, WindowUDF,
+    },
 };
 
 use super::{
@@ -73,6 +75,7 @@ pub(super) fn functions() -> Vec<Function> {
             .param("condition", "The condition of each row. `FALSE` and `NULL` don't count.")
             .form("(condition: BOOL) -> INT64", |call| {
                 Ok(Planned::Aggregate {
+                    having: None,
                     func: count_udaf(),
                     args: vec![lit_i64(1)],
                     filter: Some(call.arg(0)),
@@ -123,6 +126,8 @@ pub(super) fn functions() -> Vec<Function> {
         spread("VAR_POP", "Returns the population variance of the values that are not `NULL`.", var_pop_udaf)
             .worded(Wording::Words("Variance of"))
             .example(&format!("{SPREAD} |> AGGREGATE VAR_POP(x) AS variance"), "variance\n2.6666666666666665"),
+        by("MIN_BY", false),
+        by("MAX_BY", true),
         unary("ANY_VALUE", "Returns a value of the group, which can be any of them.", "(value: T) -> T where T: ANY", any_value_udaf)
             .keeps_scale()
             .example("FROM UNNEST([7, 7]) AS x |> AGGREGATE ANY_VALUE(x) AS one", "one\n7"),
@@ -374,8 +379,41 @@ fn lag_lead(
         )
 }
 
+fn by(name: &str, max: bool) -> Function {
+    let (direction, extreme, example) = if max {
+        ("largest", "MAX", "last")
+    } else {
+        ("smallest", "MIN", "first")
+    };
+    Function::aggregate(name, &format!("Returns a value from a row with the {direction} key."))
+        .param("value", "The value to return from the selected row.")
+        .param("key", "An orderable value that selects the row.")
+        .form("(value: T, key: K) -> T where T: ANY, K: ANY", move |call| {
+            call.key("K")?;
+            let key = call.arg(1);
+            let (_, field) = key.to_field(call.context.schema)?;
+            if crate::functions::composition::is_chart(&field)
+                || matches!(super::Ty::of_arrow(field.data_type()), Some(super::Ty::Struct(_) | super::Ty::Array(_)))
+            {
+                return Err(call.error_at(1, "The key must be an orderable scalar"));
+            }
+            Ok(Planned::Aggregate {
+                func: any_value_udaf(),
+                args: vec![call.arg(0)],
+                having: Some(super::Having { max, key }),
+                filter: None,
+                result: None,
+            })
+        })
+        .without_window()
+        .keeps_scale()
+        .description(&format!("Equivalent to `ANY_VALUE(value HAVING {extreme} key)`. Avenger applies an optional `WHERE` condition before comparing keys. Null keys do not participate. An empty group, all-null keys or a NaN key gives `NULL`. Ties can return any non-null value among the winning rows, or `NULL` if all their values are null."))
+        .example(&format!("FROM UNNEST([STRUCT('first' AS k, 1 AS seq), STRUCT('last', 2)]) AS cmd |> AGGREGATE {name}(cmd.k, cmd.seq) AS event"), &format!("event\n'{example}'"))
+}
+
 fn aggregate(func: Arc<AggregateUDF>, args: Vec<Expr>) -> Planned {
     Planned::Aggregate {
+        having: None,
         func,
         args,
         filter: None,

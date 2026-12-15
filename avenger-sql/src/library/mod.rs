@@ -462,6 +462,17 @@ impl From<datafusion::error::DataFusionError> for CallError {
     }
 }
 
+pub(crate) fn is_by(name: &str) -> bool {
+    name.eq_ignore_ascii_case("MIN_BY") || name.eq_ignore_ascii_case("MAX_BY")
+}
+
+/// The key that selects rows for an aggregate before it reads the payload.
+#[derive(Clone, Debug)]
+pub struct Having {
+    pub max: bool,
+    pub key: Expr,
+}
+
 /// What a mapping plans a call to.
 #[derive(Clone, Debug)]
 pub enum Planned {
@@ -469,6 +480,8 @@ pub enum Planned {
     Aggregate {
         func: Arc<AggregateUDF>,
         args: Vec<Expr>,
+        /// An implicit `HAVING MIN` or `HAVING MAX` from the function signature.
+        having: Option<Having>,
         /// The rows of the group that the aggregate reads, as `COUNTIF` reads the rows of its
         /// condition.
         filter: Option<Expr>,
@@ -1174,6 +1187,12 @@ impl Function {
                 }
                 None => {}
                 Some(name) => {
+                    if is_by(&self.name) {
+                        return Err(CallError::arg(
+                            at,
+                            format!("{} takes positional arguments only", self.name),
+                        ));
+                    }
                     named_seen = true;
                     if self.param_named(name).is_none() {
                         return Err(CallError::arg(at, self.unknown_parameter(name)));
@@ -1359,7 +1378,11 @@ impl Function {
                 }
             }
             Planned::Aggregate {
-                func, args, filter, ..
+                func,
+                args,
+                filter,
+                having,
+                ..
             } => {
                 let ty = func.return_field(&fields(&args)?)?.data_type().clone();
                 let result = differs(&ty).then(|| want.arrow());
@@ -1367,6 +1390,7 @@ impl Function {
                     func,
                     args,
                     filter,
+                    having,
                     result,
                 }
             }

@@ -646,3 +646,12 @@ FROM UNNEST([NULL,-1,0,10,11,40,41]) AS x
 FROM UNNEST([1]) AS n |> SELECT RANGE_BUCKET(1.2,[1,2]) AS widened,
     RANGE_BUCKET(NUMERIC '9007199254740992',[9007199254740993.0]) AS rounded,
     RANGE_BUCKET(INTERVAL 1 YEAR,[INTERVAL 12 MONTH,INTERVAL 1 YEAR]) AS tied
+## by-command
+FROM UNNEST([STRUCT('Left' AS k, 12 AS seq), STRUCT('Down', 9)]) AS cmd
+|> AGGREGATE ANY_VALUE(cmd HAVING MIN cmd.seq) AS tap, ANY_VALUE(cmd HAVING MAX cmd.seq) AS latest
+|> SELECT tap.k AS first_key, latest.k AS last_key
+## having-nan-and-zero
+FROM UNNEST([1,2]) AS x
+|> AGGREGATE COUNT(* HAVING MIN IF(x=1,0.0,-0.0)) AS zeroes,
+    COUNT(* HAVING MAX IF(x=1,CAST('NaN' AS FLOAT64),2.0)) AS winners,
+    ANY_VALUE(x HAVING MIN IF(x=1,CAST('NaN' AS FLOAT64),2.0)) AS picked

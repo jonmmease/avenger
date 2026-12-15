@@ -55,6 +55,9 @@ use super::{
 };
 use crate::{functions::kind, library::WindowOrder};
 
+/// The partition for a channel aggregate depends on the keys of the whole mark.
+pub(super) const HAVING: &str = "__having";
+
 /// The qualifier of the column that stands for a window of a mark call in the partition of a
 /// window that names it, until the branch resolves it.
 const MARK_WINDOW: &str = "__mark_window";
@@ -871,6 +874,33 @@ pub(crate) fn branch(
         .chain(&calls.measures)
         .cloned()
         .collect();
+    // A channel's HAVING window has the same keys as the aggregate below.
+    // Expand its partition before finding inner windows, since keys can themselves be windows.
+    let group_keys = |values: &[Expr]| {
+        let mut keys = groups.to_vec();
+        for value in values {
+            if !aggregates(value) && !names_late(value) && !keys.contains(value) {
+                keys.push(value.clone());
+            }
+        }
+        keys
+    };
+    if lifting.aggregating && parts.iter().any(names_window) {
+        let keys = group_keys(&parts[..values.len()]);
+        parts = parts
+            .into_iter()
+            .map(|part| {
+                part.transform_up(|mut expr| match &mut expr {
+                    Expr::WindowFunction(window) if named(window) == Some(HAVING) => {
+                        window.params.partition_by = keys.clone();
+                        Ok(Transformed::yes(expr))
+                    }
+                    _ => Ok(Transformed::no(expr)),
+                })
+                .map(|changed| changed.data)
+            })
+            .collect::<Result<_>>()?;
+    }
     let split = |parts: &[Expr]| -> Vec<Vec<Expr>> {
         let mut rest = parts;
         lengths
@@ -943,12 +973,7 @@ pub(crate) fn branch(
     let mut staged_groups: Vec<Expr> = groups.to_vec();
     if lifting.aggregating {
         let split_parts = split(&parts);
-        let mut group_exprs: Vec<Expr> = groups.to_vec();
-        for value in &split_parts[0] {
-            if !aggregates(value) && !names_late(value) && !group_exprs.contains(value) {
-                group_exprs.push(value.clone());
-            }
-        }
+        let group_exprs = group_keys(&split_parts[0]);
         let read: Vec<&Expr> = split_parts[0].iter().chain(&split_parts[1]).collect();
         let aggregate_exprs = find_aggregate_exprs(read.iter().copied());
         let aggregated = LogicalPlanBuilder::from(plan)

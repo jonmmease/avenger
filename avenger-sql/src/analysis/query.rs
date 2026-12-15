@@ -1356,6 +1356,7 @@ impl Pass<'_> {
                         aggregates: false,
                         windows: false,
                         groups: Some(&[]),
+                        having_inputs: None,
                         marked: false,
                     };
                     self.place(on.syntax().text_range(), PlaceKind::Filter, &scope, None);
@@ -2181,6 +2182,26 @@ impl Pass<'_> {
         Ok((rows, Some(Expanded { keys, sets })))
     }
 
+    /// Each subquery plans its own grouping sets. SQL functions can shadow the aliases.
+    fn needs_having_window(&self, node: &avenger_sql_syntax::SyntaxNode) -> bool {
+        if ast::Query::can_cast(node.kind()) {
+            return false;
+        }
+        if ast::HavingClause::can_cast(node.kind()) {
+            return true;
+        }
+        if let Some(names) = ast::CallExpr::cast(node.clone()).and_then(|call| call.path()?.names())
+        {
+            if matches!(names.as_slice(), [name] if crate::library::is_by(name))
+                && self.temp_function(&names).is_none()
+            {
+                return true;
+            }
+        }
+        node.children()
+            .any(|child| self.needs_having_window(&child))
+    }
+
     /// The rows of a pipe `AGGREGATE`: one row for each group of the group items, with the group
     /// columns, then the items, each an expression over aggregate functions and the group items.
     /// A suffix `ASC` or `DESC`, or `GROUP AND ORDER BY`, orders the rows by its item: the group
@@ -2356,10 +2377,11 @@ impl Pass<'_> {
             .collect();
         // `HAVING MAX` and `HAVING MIN` take the extreme of each grouping set over its own keys,
         // so the rows of grouping sets expand to a copy for each set.
-        let having = (op.aggregate_items()).any(|item| {
-            (item.syntax().descendants()).any(|node| ast::HavingClause::can_cast(node.kind()))
-        });
-        let (rows, expanded) = match grouping && having && group_keys.len() == groups.len() {
+        let having = grouping
+            && op
+                .aggregate_items()
+                .any(|item| self.needs_having_window(item.syntax()));
+        let (rows, expanded) = match having && group_keys.len() == groups.len() {
             true => match self.expand_grouping_sets(rows.clone(), &group_keys, &item_sets) {
                 Ok(expansion) => expansion,
                 Err(error) => {
@@ -2377,15 +2399,18 @@ impl Pass<'_> {
         // The subqueries of the items over `GROUP ROWS` read the rows of the input.
         let frame_keys = groups.iter().map(|group| group.expr.clone()).collect();
         self.begin_group_rows(&rows, frame_keys);
+        let inputs = std::cell::RefCell::new(Vec::new());
+        let item_scope = |clause| Scope {
+            having_inputs: (!grouping).then_some(&inputs),
+            ..Scope::of(&rows, clause).aggregates().grouped(item_keys)
+        };
         let mut items = Vec::new();
         for item in op.aggregate_items() {
             let item_range = item.syntax().text_range();
             let expr = item.expr();
             // `expression.*` of an aggregate's struct: an item for each field.
             if let Some(wildcard) = item.wildcard() {
-                let scope = Scope::of(&rows, "pipe AGGREGATE")
-                    .aggregates()
-                    .grouped(item_keys);
+                let scope = item_scope("pipe AGGREGATE");
                 let fields = expr
                     .as_ref()
                     .and_then(|expr| self.expr(expr, scope))
@@ -2416,9 +2441,7 @@ impl Pass<'_> {
                 continue;
             }
             let (name, definition) = output_name(item.alias(), expr.as_ref());
-            let scope = Scope::of(&rows, AGGREGATE_ITEMS)
-                .aggregates()
-                .grouped(item_keys);
+            let scope = item_scope(AGGREGATE_ITEMS);
             let record = (expr.as_ref()).and_then(|expr| self.record_of(expr, scope));
             let planned = expr.and_then(|expr| self.expr(&expr, scope));
             if let (Some(expr), Some(order)) = (&planned, item.order_suffix()) {
@@ -2539,6 +2562,22 @@ impl Pass<'_> {
         if group_alias.is_some() && self.correlated_group_rows(&frame, &lifting_input) {
             return failed();
         }
+        let inputs = inputs.into_inner();
+        let plan = if inputs.is_empty() {
+            plan
+        } else {
+            let columns = plan.schema().columns().into_iter().map(Expr::Column);
+            match LogicalPlanBuilder::from(plan)
+                .project(columns.chain(inputs))
+                .and_then(|b| b.build())
+            {
+                Ok(plan) => plan,
+                Err(error) => {
+                    self.datafusion_error(range, error);
+                    return failed();
+                }
+            }
+        };
         // The windows of `HAVING MAX` and `HAVING MIN`, which a window node computes before the
         // aggregate.
         let windows = find_window_exprs(items.iter().filter_map(|item| item.expr.as_ref()));

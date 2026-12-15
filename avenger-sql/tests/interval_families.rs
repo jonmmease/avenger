@@ -299,3 +299,13 @@ async fn external_interval_columns_are_canonical_before_grouping() {
         .unwrap_err();
     assert!(err[0].contains("INTERVAL"), "{err:?}");
 }
+
+#[tokio::test]
+async fn by_checks_the_key_and_keeps_a_general_value() {
+    let from = "FROM UNNEST([INTERVAL 1 MONTH,INTERVAL 30 DAY]) AS d WITH OFFSET AS i";
+    rejects(&format!("{from} |> AGGREGATE MAX_BY(i,d) AS v"));
+    let bs = pass::run(&format!("{from} |> AGGREGATE MIN_BY(d,i) AS v"))
+        .await
+        .unwrap();
+    assert_eq!(pass::values::cell(bs[0].column(0), 0), "0-1 0 0:0:0");
+}

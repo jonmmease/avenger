@@ -410,6 +410,16 @@ fn the_forms_are_googlesqls() {
         if is_avenger(&function.name) {
             continue;
         }
+        // BigQuery exposes these aliases. The GoogleSQL evaluator lists only ANY_VALUE.
+        if matches!(function.name.as_str(), "MIN_BY" | "MAX_BY") {
+            assert_eq!(function.forms.len(), 1);
+            let signature = &function.forms[0].signature;
+            assert_eq!(signature.args.len(), 2);
+            assert_eq!(signature.args[0].accept, Accept::Value(Ty::Var("T".into())));
+            assert_eq!(signature.args[1].accept, Accept::Value(Ty::Var("K".into())));
+            assert_eq!(signature.result, Ty::Var("T".into()));
+            continue;
+        }
         // REPLACE_FIELDS has a grammar production for AS paths and no
         // ordinary function signature in Google's function catalog.
         if function.name == "REPLACE_FIELDS" {

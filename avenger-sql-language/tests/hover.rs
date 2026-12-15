@@ -680,3 +680,17 @@ fn hover_on_a_replacement_path_shows_the_input_field_type() {
     let (_, call) = hover(&doc, "REPLACE_FIELDS", 0).unwrap();
     assert!(call.contains("field.path"), "{call}");
 }
+
+#[test]
+fn by_functions_explain_which_row_supplies_the_value() {
+    for (name, extreme) in [("MIN_BY", "MIN"), ("MAX_BY", "MAX")] {
+        let document = document(&format!(
+            "FROM penguins |> AGGREGATE {name}(species, body_mass_g) AS picked"
+        ));
+        let (_, markdown) = hover(&document, name, 0).unwrap();
+        assert!(
+            markdown.contains(&format!("ANY_VALUE(value HAVING {extreme} key)")),
+            "{markdown}"
+        );
+    }
+}

@@ -251,6 +251,8 @@ pub(crate) struct Scope<'r> {
     /// The group expressions of the aggregate whose items the scope plans, over which `HAVING MAX`
     /// finds the greatest value, or `None` for grouping sets.
     pub groups: Option<&'r [Expr]>,
+    /// Volatile HAVING keys and filters to project before the partition windows.
+    pub having_inputs: Option<&'r std::cell::RefCell<Vec<Expr>>>,
     /// Whether the scope is in the channels of a mark call in an item of a pipe `AGGREGATE`,
     /// where windows run on the rows, even in the arguments of an aggregate or a window.
     pub marked: bool,
@@ -266,6 +268,7 @@ impl<'r> Scope<'r> {
             aggregates: false,
             windows: false,
             groups: Some(&[]),
+            having_inputs: None,
             marked: false,
         }
     }
@@ -281,6 +284,7 @@ impl<'r> Scope<'r> {
             aggregates: false,
             windows: false,
             groups: Some(&[]),
+            having_inputs: None,
             marked: false,
         }
     }
@@ -2788,6 +2792,82 @@ impl Pass<'_> {
         keys.into_iter().collect()
     }
 
+    fn having_filter(
+        &mut self,
+        having: library::Having,
+        filter: Option<Expr>,
+        scope: Scope,
+        range: TextRange,
+    ) -> Option<Expr> {
+        use datafusion::functions_aggregate::min_max::{max_udaf, min_udaf};
+        use datafusion::logical_expr::lit;
+
+        let Some(groups) = scope.groups else {
+            self.error(
+                range,
+                format!(
+                    "{} does not support HAVING MAX, HAVING MIN, MAX_BY or MIN_BY",
+                    scope.clause
+                ),
+            );
+            return None;
+        };
+        let ty = self.type_of(&having.key, scope)?;
+        self.check_key(&having.key, scope, range, "HAVING MIN/MAX")?;
+        let key = having.key;
+        // The partition window and its equality filter must see the same draw.
+        let mut once = |value: Expr| {
+            if !value.is_volatile() {
+                return Some(value);
+            }
+            let Some(inputs) = scope.having_inputs.filter(|_| !scope.marked) else {
+                self.error(range, format!("In {}, compute the volatile key or filter in a preceding |> EXTEND so each row uses one value", scope.clause));
+                return None;
+            };
+            let qualifier = self.qualifiers.fresh("__having");
+            inputs
+                .borrow_mut()
+                .push(value.alias_qualified(Some(qualifier.clone()), "value"));
+            Some(Expr::Column(datafusion::common::Column::new(
+                Some(qualifier),
+                "value",
+            )))
+        };
+        let key = once(key)?;
+        let filter = match filter {
+            Some(condition) => Some(once(condition)?),
+            None => None,
+        };
+        let partition = if scope.marked {
+            vec![lifting::mark_window(lifting::HAVING)]
+        } else {
+            groups.to_vec()
+        };
+        let window = |arg, max| {
+            let func = if max { max_udaf() } else { min_udaf() };
+            let mut w =
+                WindowFunction::new(WindowFunctionDefinition::AggregateUDF(func), vec![arg]);
+            w.params.partition_by = partition.clone();
+            w.params.window_frame = WindowFrame::new(None);
+            w.params.filter = filter.clone().map(Box::new);
+            Expr::from(w)
+        };
+        let winning = if ty.is_floating() {
+            // A NaN anywhere in the eligible rows invalidates both extrema.
+            // Adding zero gives both signs of zero the same Arrow comparison key.
+            let key = cast(key, DataType::Float64) + lit(0.0_f64);
+            let nan = datafusion::functions::expr_fn::isnan(key.clone());
+            let clean = window(nan, true).eq(lit(false));
+            clean.and(key.clone().eq(window(key, having.max)))
+        } else {
+            key.clone().eq(window(key, having.max))
+        };
+        Some(match filter {
+            Some(condition) => condition.and(winning),
+            None => winning,
+        })
+    }
+
     /// A call of the library through its function's forms, with its clauses and its `OVER`.
     fn call(&mut self, call: &ast::CallExpr, scope: Scope) -> Option<Expr> {
         let range = call.syntax().text_range();
@@ -4062,6 +4142,7 @@ impl Pass<'_> {
                 func,
                 args,
                 filter,
+                having: implicit,
                 result,
             } => match over {
                 Some(over) => {
@@ -4101,43 +4182,21 @@ impl Pass<'_> {
                         self.error(range, message);
                         return None;
                     }
-                    let mut filter = selected(filter);
-                    if let Some((max, value)) = having {
-                        let value = value?;
-                        self.check_key(&value, scope, range, "HAVING MIN/MAX")?;
-                        let Some(groups) = scope.groups else {
-                            self.error(
-                                range,
-                                "The keep of lump doesn't take HAVING MAX or HAVING MIN",
-                            );
+                    let having = match (implicit, having) {
+                        (Some(having), None) => Some(having),
+                        (None, Some((max, key))) => Some(library::Having { max, key: key? }),
+                        (None, None) => None,
+                        (Some(_), Some(_)) => {
+                            self.error(range, format!("{fname} already selects an extreme key"));
                             return None;
-                        };
-                        // The rows of the greatest or the least value of the rows of the group that
-                        // the `WHERE` modifier selects.
-                        let extreme = match max {
-                            true => datafusion::functions_aggregate::min_max::max_udaf(),
-                            false => datafusion::functions_aggregate::min_max::min_udaf(),
-                        };
-                        let mut extreme = Window {
-                            partition: groups.to_vec(),
-                            order: Vec::new(),
-                            interval_order: false,
-                            frame: WindowFrame::new(None),
                         }
-                        .window(
-                            WindowFunctionDefinition::AggregateUDF(extreme),
-                            vec![value.clone()],
-                            None,
-                        );
-                        if let Expr::WindowFunction(window) = &mut extreme {
-                            window.params.filter = condition.clone().map(Box::new);
+                    };
+                    let filter = match having {
+                        Some(having) => {
+                            Some(self.having_filter(having, selected(filter), scope, range)?)
                         }
-                        let condition = value.eq(extreme);
-                        filter = Some(match filter {
-                            Some(filter) => filter.and(condition),
-                            None => condition,
-                        });
-                    }
+                        None => selected(filter),
+                    };
                     let (order_by, null_treatment) = self.mr_aggregate_order(
                         fname,
                         clauses.order_by,
