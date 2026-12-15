@@ -1,6 +1,7 @@
 //! Normalized Arrow buffers. Offsets and bitmaps always start at row zero.
 //! No guest addresses, packet offsets or engine-specific types live here.
 use super::ValueType;
+use datafusion::arrow::array::{BinaryBuilder, Date32Array, TimestampMicrosecondArray};
 use datafusion::arrow::{
     array::{Decimal128Array, Decimal256Array},
     datatypes::{i256, Decimal128Type, Decimal256Type},
@@ -161,7 +162,58 @@ impl Buffers {
                     }
                 }
             }
-            ValueType::String => {
+            ValueType::Date | ValueType::Timestamp => {
+                let date = ty == &ValueType::Date;
+                let width = if date { 4 } else { 8 };
+                if n > limit / width {
+                    return Err(invalid());
+                }
+                b.values.reserve_exact(n * width);
+                use datafusion::arrow::datatypes::*;
+                for i in 0..n {
+                    if !valid(i) {
+                        b.values.resize(b.values.len() + width, 0);
+                        continue;
+                    }
+                    let row = sel.index(i);
+                    if date {
+                        let d = match a.data_type() {
+                            DataType::Date32 => a.as_primitive::<Date32Type>().value(row) as i64,
+                            DataType::Date64 => {
+                                let ms = a.as_primitive::<Date64Type>().value(row);
+                                if ms % 86400000 != 0 {
+                                    return Err(invalid());
+                                }
+                                ms / 86400000
+                            }
+                            _ => return Err(invalid()),
+                        };
+                        b.values.extend(crate::time::day(d)?.to_le_bytes());
+                    } else {
+                        let us = match a.data_type() {
+                            DataType::Timestamp(TimeUnit::Second, _) => a
+                                .as_primitive::<TimestampSecondType>()
+                                .value(row)
+                                .checked_mul(1_000_000),
+                            DataType::Timestamp(TimeUnit::Millisecond, _) => a
+                                .as_primitive::<TimestampMillisecondType>()
+                                .value(row)
+                                .checked_mul(1000),
+                            DataType::Timestamp(TimeUnit::Microsecond, _) => {
+                                Some(a.as_primitive::<TimestampMicrosecondType>().value(row))
+                            }
+                            DataType::Timestamp(TimeUnit::Nanosecond, _) => {
+                                let ns = a.as_primitive::<TimestampNanosecondType>().value(row);
+                                (ns % 1000 == 0).then_some(ns / 1000)
+                            }
+                            _ => None,
+                        }
+                        .ok_or_else(invalid)?;
+                        b.values.extend(crate::time::instant(us)?.to_le_bytes());
+                    }
+                }
+            }
+            ValueType::String | ValueType::Bytes => {
                 let room = limit.checked_sub((n + 1) * 4).ok_or_else(invalid)?;
                 b.offsets.reserve_exact((n + 1) * 4);
                 b.offsets.extend(0i32.to_le_bytes());
@@ -169,11 +221,15 @@ impl Buffers {
                     if valid(i) {
                         let row = sel.index(i);
                         let bytes = match a.data_type() {
-                            DataType::Utf8 => a.as_string::<i32>().value(row),
-                            DataType::LargeUtf8 => a.as_string::<i64>().value(row),
-                            _ => a.as_string_view().value(row),
-                        }
-                        .as_bytes();
+                            DataType::Utf8 => a.as_string::<i32>().value(row).as_bytes(),
+                            DataType::LargeUtf8 => a.as_string::<i64>().value(row).as_bytes(),
+                            DataType::Utf8View => a.as_string_view().value(row).as_bytes(),
+                            DataType::Binary => a.as_binary::<i32>().value(row),
+                            DataType::LargeBinary => a.as_binary::<i64>().value(row),
+                            DataType::BinaryView => a.as_binary_view().value(row),
+                            DataType::FixedSizeBinary(_) => a.as_fixed_size_binary().value(row),
+                            _ => return Err(invalid()),
+                        };
                         if bytes.len() > room - b.values.len() {
                             return Err(invalid());
                         }
@@ -196,7 +252,7 @@ pub(super) fn array(
     values: &[u8],
 ) -> Result<ArrayRef> {
     let valid = |i| nulls.as_ref().is_none_or(|b| b.is_valid(i));
-    if ty != &ValueType::String && !offsets.is_empty() {
+    if !matches!(ty, ValueType::String | ValueType::Bytes) && !offsets.is_empty() {
         return Err(invalid());
     }
     macro_rules! numbers {
@@ -235,19 +291,40 @@ pub(super) fn array(
             }
             Arc::new(BooleanArray::new(data, nulls))
         }
-        ValueType::String => {
+        ValueType::Date => {
+            let a = numbers!(i32, Date32Array);
+            for d in a.iter().flatten() {
+                crate::time::day(d as i64)?;
+            }
+            a
+        }
+        ValueType::Timestamp => {
+            let a = numbers!(i64, TimestampMicrosecondArray);
+            for t in a.iter().flatten() {
+                crate::time::instant(t)?;
+            }
+            Arc::new(Arc::unwrap_or_clone(a).with_timezone("UTC"))
+        }
+        ValueType::String | ValueType::Bytes => {
             if offsets.len() != 4 * (n + 1) || offsets[..4] != [0; 4] {
                 return Err(invalid());
             }
             let mut start = 0;
-            let mut out = StringViewBuilder::with_capacity(n);
+            let mut out = StringViewBuilder::new();
+            let mut binary = BinaryBuilder::new();
             for (i, bytes) in offsets[4..].chunks_exact(4).enumerate() {
                 let end = u32::from_le_bytes(bytes.try_into().unwrap()) as usize;
                 let span = values.get(start..end).ok_or_else(invalid)?;
-                if valid(i) {
+                if valid(i) && ty == &ValueType::Bytes {
+                    binary.append_value(span);
+                } else if valid(i) {
                     out.append_value(std::str::from_utf8(span).map_err(|_| invalid())?);
                 } else if span.is_empty() {
-                    out.append_null()
+                    if ty == &ValueType::Bytes {
+                        binary.append_null()
+                    } else {
+                        out.append_null()
+                    }
                 } else {
                     return Err(invalid());
                 }
@@ -256,7 +333,11 @@ pub(super) fn array(
             if start != values.len() {
                 return Err(invalid());
             }
-            Arc::new(out.finish())
+            if ty == &ValueType::Bytes {
+                Arc::new(binary.finish())
+            } else {
+                Arc::new(out.finish())
+            }
         }
     })
 }

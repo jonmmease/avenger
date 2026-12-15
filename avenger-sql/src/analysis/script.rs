@@ -2402,6 +2402,9 @@ impl Pass<'_> {
                 Ty::Float64 => ValueType::Float64,
                 Ty::Numeric => ValueType::Numeric,
                 Ty::BigNumeric => ValueType::BigNumeric,
+                Ty::Bytes => ValueType::Bytes,
+                Ty::Date => ValueType::Date,
+                Ty::Timestamp => ValueType::Timestamp,
                 Ty::String => ValueType::String,
                 _ => return None,
             })
@@ -2410,7 +2413,7 @@ impl Pass<'_> {
         let Some(output) = function.returns.as_ref().and_then(js_type) else {
             self.error(
                 at,
-                "LANGUAGE js requires RETURNS BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC or STRING",
+                "LANGUAGE js requires RETURNS BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE or TIMESTAMP",
             );
             return None;
         };
@@ -2428,7 +2431,7 @@ impl Pass<'_> {
             }) else {
                 self.error(
                     at,
-                    "JavaScript parameters require BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC or STRING",
+                    "JavaScript parameters require BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE or TIMESTAMP",
                 );
                 return None;
             };
@@ -3747,10 +3750,13 @@ impl Pass<'_> {
                         );
                         return None;
                     }
-                    // Keep the source scale until the JS codec can check for lost digits.
+                    // Preserve source units and scale until the JS codec checks precision.
                     if function.js.is_some()
                         && found == *want
-                        && matches!(want, Ty::Numeric | Ty::BigNumeric)
+                        && matches!(
+                            want,
+                            Ty::Numeric | Ty::BigNumeric | Ty::Date | Ty::Timestamp | Ty::Bytes
+                        )
                     {
                         value
                     } else {

@@ -1,6 +1,6 @@
 import {decimalText, parseDecimal} from './decimal.js';
 import {encode,decode} from './state.js';
-import {batchType, decimal128, decimal256, bool, float64, int64, utf8} from '@uwdata/flechette';
+import {batchType, binary, dateDay, timestamp, TimeUnit, decimal128, decimal256, bool, float64, int64, utf8} from '@uwdata/flechette';
 
 const View = DataView, get32 = View.prototype.getUint32;
 const U8 = Uint8Array, U32 = Uint32Array, I32 = Int32Array;
@@ -34,21 +34,21 @@ function memory(input) {
 
 // Binding chooses the batch type once. Physical vectors stay private.
 const Wide = BigUint64Array;
-const types = {Numeric: decimal128(38,9), BigNumeric: decimal256(76,38), Boolean: bool(), Float64: float64(), Int64: int64(), String: utf8()};
+const types = {Bytes: binary(), Date: dateDay(), Timestamp: timestamp(TimeUnit.MICROSECOND,'UTC'), Numeric: decimal128(38,9), BigNumeric: decimal256(76,38), Boolean: bool(), Float64: float64(), Int64: int64(), String: utf8()};
 const options = {useBigInt: true, useBigIntTimestamp: true, useDecimalInt: true};
 function reader([name, constant]) {
     const type = types[name];
     const Batch = batchType(type, options);
     const scale = name === 'Numeric' ? 9 : name === 'BigNumeric' ? 38 : 0;
     const words = scale === 9 ? 2 : scale === 38 ? 4 : 1;
-    const ArrayType = scale ? Wide : name === 'Float64' ? F64 : name === 'Int64' ? I64 : U8;
+    const ArrayType = name === 'Date' ? I32 : name === 'Timestamp' ? I64 : scale ? Wide : name === 'Float64' ? F64 : name === 'Int64' ? I64 : U8;
     return (src, n, scalar) => {
         const {length, nullCount, validity, data, offsets} = src.node();
         check(constant ? length === 1 : length === n || (scalar && length === 1));
         check(size(data) % ArrayType.BYTES_PER_ELEMENT === 0);
         const values = new ArrayType(apply(bufferOf,data,[]), apply(offsetOf,data,[]),
             size(data) / ArrayType.BYTES_PER_ELEMENT);
-        if (name === 'String') {
+        if (name === 'String' || name === 'Bytes') {
             check(offsets && offsets[length] === size(data));
             // No species lookup or replaceable prototype method on the private packet.
             define(values, 'subarray', {__proto__: null, value: (a,b) =>
@@ -59,14 +59,27 @@ function reader([name, constant]) {
         const batch = new Batch({type, length, nullCount, validity, values, offsets});
         if (scale) {
             const get = i => decimalText(batch.at(i),scale);
-            if (constant) return get(0);
+            if (constant) return src.kind === 'Aggregate' ? () => get(0) : get(0);
             if (scalar) return length === 1 ? () => get(0) : get;
             const base = column(name,length,nullCount,validity,null,null,get);
             return {...base, scale, precision: scale === 9 ? 38 : 76,
                 coefficient(i) { return base.isValid(i) ? batch.at(i) : null; }};
         }
-        const get = nullCount === 0 && ArrayType !== U8 ? i => values[i] : i => batch.at(i);
-        if (constant) return get(0);
+        if (name === 'Bytes') {
+            const get = i => {
+                const view = batch.at(i);
+                if (view === null) return null;
+                const copy = new U8(size(view));
+                apply(set,copy,[view]);
+                return copy;
+            };
+            if (constant) return src.kind === 'Aggregate' ? () => get(0) : get(0);
+            if (scalar) return length === 1 ? () => get(0) : get;
+            return column(name,length,nullCount,validity,values,offsets,get);
+        }
+        const get = name === 'Date' ? i => !validity || bit(validity,i) ? values[i] : null :
+            nullCount === 0 && ArrayType !== U8 ? i => values[i] : i => batch.at(i);
+        if (constant) return src.kind === 'Aggregate' ? () => get(0) : get(0);
         if (!scalar) return column(name,length,nullCount,validity,values,offsets,get);
         return length === 1 && n !== 1 ? () => get(0) : get;
     };
@@ -119,7 +132,7 @@ function packet(input, readers, reserve, kind, varying) {
         return isolated;
     }
     return {
-        rows, phase, states, first, varying,
+        rows, phase, states, first, varying, kind,
         node() {
             const length = words[index++], nullCount = words[index++];
             const mask = span(), off = span(), data = span();
@@ -139,12 +152,12 @@ function packet(input, readers, reserve, kind, varying) {
 }
 
 function writer(type, n, reserve, phase = 0) {
-    const variable = type === 'String', bits = type === 'Boolean';
+    const variable = type === 'String' || type === 'Bytes', bits = type === 'Boolean';
     const scale = type === 'Numeric' ? 9 : type === 'BigNumeric' ? 38 : 0;
     const words = scale === 9 ? 2 : scale === 38 ? 4 : 1;
-    const width = bits ? ceil(n/8) : variable ? 0 : n*8*words;
+    const width = bits ? ceil(n/8) : variable ? 0 : type === 'Date' ? n*4 : n*8*words;
     reserve(width + (variable ? (n+1)*4 : 0));
-    let values = scale ? new Wide(n*words) : bits || variable ? new U8(width) : type === 'Float64' ? new F64(n) : new I64(n);
+    let values = type === 'Date' ? new I32(n) : scale ? new Wide(n*words) : bits || variable ? new U8(width) : type === 'Float64' ? new F64(n) : new I64(n);
     const offsets = variable ? new I32(n+1) : null;
     let mask = null, nulls = 0, used = 0;
     function byte(c) {
@@ -194,6 +207,21 @@ function writer(type, n, reserve, phase = 0) {
                     }
                     break;
                 }
+                case 'Bytes': {
+                    const length = size(v);
+                    check(length <= MAX-used);
+                    const bytes = vector(v,U8,length, () => {});
+                    for (let j=0; j<length; j++) byte(bytes[j]);
+                    break;
+                }
+                case 'Date':
+                    check(isInteger(v) && v >= -719162 && v <= 2932896);
+                    values[i] = v;
+                    break;
+                case 'Timestamp':
+                    check(typeof v === 'bigint' && v >= -62135596800000000n && v < 253402300800000000n);
+                    values[i] = v;
+                    break;
                 case 'String': string(v); break;
                 case 'Boolean':
                     check(typeof v === 'boolean');
@@ -289,7 +317,7 @@ function windowResult(v, type, n, reserve) {
             catch { return [2,i,'']; }
         }
     } else {
-        const T = type === 'Float64' ? F64 : type === 'Int64' ? I64 : null;
+        const T = type === 'Float64' ? F64 : type === 'Int64' || type === 'Timestamp' ? I64 : type === 'Date' ? I32 : null;
         check(T);
         let validity;
         if (getPrototypeOf(v) === objectPrototype || getPrototypeOf(v) === null) {
@@ -315,19 +343,20 @@ function aggregate(module, src, args, output, reserve) {
     // Avoid slice/species and iterators on guest-modifiable prototypes.
     function argumentsFor(tail, start, ...prefix) {
         for (let i=start; i<tail.length; i++)
-            define(prefix, prefix.length, {__proto__:null, value:tail[i]});
+            define(prefix, prefix.length, {__proto__:null, value:typeof tail[i] === 'function' ? tail[i]() : tail[i]});
         return prefix;
     }
-    const options = phase === 2 ? argumentsFor(args,src.varying) : args;
+    // Materialize mutable constant cells afresh for each callback.
+    const start = phase === 2 ? src.varying : 0;
     try {
         check(fresh || states.length === (phase === 3 ? rows+1 : 1));
         let state;
         if (fresh) {
             status = 1;
-            state = apply(initialState, undefined, options);
+            state = apply(initialState, undefined, argumentsFor(args,start));
             status = 3;
             if (phase !== 1) encode(state,reserve);
-        } else state = decode(states[0]);
+        } else state = decode(states[0],reserve);
         if (phase === 2) {
             status = 1;
             const result = apply(update,undefined,argumentsFor(args,0,state));
@@ -335,16 +364,16 @@ function aggregate(module, src, args, output, reserve) {
             check(result === undefined);
         } else if (phase === 3) {
             for (row=0; row<rows; row++) {
-                const partial = decode(states[row + (fresh ? 0 : 1)]);
+                const partial = decode(states[row + (fresh ? 0 : 1)],reserve);
                 status = 1;
-                const result = apply(merge,undefined,argumentsFor(options,0,state,partial));
+                const result = apply(merge,undefined,argumentsFor(args,start,state,partial));
                 status = 3;
                 check(result === undefined);
             }
             row = null;
         } else if (phase === 4) {
             status = 1;
-            const result = apply(finalize,undefined,argumentsFor(options,0,state));
+            const result = apply(finalize,undefined,argumentsFor(args,start,state));
             status = 2;
             const out = writer(output,1,reserve,phase);
             out.append(0,result);
