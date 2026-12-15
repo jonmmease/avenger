@@ -103,7 +103,7 @@ fn store(root: &Path, folder: &str, suffix: &str, bytes: &[u8]) -> io::Result<As
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o666));
+            builder.permissions(fs::Permissions::from_mode(0o644));
         }
         let mut temp = builder.tempfile_in(&dir)?;
         temp.write_all(bytes)?;
@@ -165,9 +165,15 @@ pub(crate) fn publish(
     }
     files.insert("loader.js", write("assets", "js", LOADER.as_bytes())?);
     files.insert("worker.js", write("assets", "js", worker()?.as_bytes())?);
+    // Match publicationAssets in avenger-query.js so the engine never emits
+    // a manifest or set of factories too large for the browser to accept.
+    let mut remaining = 32usize << 20;
     let mut functions = BTreeMap::new();
     for (id, def) in modules {
         let entry = function(id, def)?;
+        remaining = remaining
+            .checked_sub(entry.len())
+            .ok_or("Published JavaScript functions exceed 32 MiB")?;
         functions.insert(id, write("functions", "js", entry.as_bytes())?);
     }
     let graph = write("graphs", "graph", graph)?;
@@ -178,7 +184,11 @@ pub(crate) fn publish(
             "slots":slots,"writes":writes,"ids":functions.keys().collect::<Vec<_>>()}]
     });
     // Write the manifest last so published URLs always refer to complete files.
-    let manifest = write("manifests", "json", manifest.to_string().as_bytes())?;
+    let manifest = manifest.to_string();
+    if manifest.len() > 1 << 20 {
+        return Err("JavaScript publication manifest exceeds 1 MiB".into());
+    }
+    let manifest = write("manifests", "json", manifest.as_bytes())?;
     Ok(Publication {
         dir,
         origin,

@@ -673,6 +673,7 @@ async function bounded(stream, max) {
 
 async function publicationAssets({ origin, manifest, digest }) {
   const url = new URL(manifest, document.baseURI);
+  // A manifest lives in manifests/<digest>.json. Its paths start at the shared sandbox root.
   const root = new URL("../", url);
   if (!window.isSecureContext || origin === "null" || origin !== location.origin || url.origin !== origin ||
       !/^[0-9a-f]{64}$/.test(digest)) throw Error("publication origin");
@@ -688,9 +689,13 @@ async function publicationAssets({ origin, manifest, digest }) {
   const text = new TextDecoder("utf-8", { fatal: true });
   const meta = JSON.parse(text.decode(data));
   if (meta.version !== 0 || meta.origin !== origin || !meta.graphs.length) throw Error("publication ABI");
+  function size(file) {
+    const n = file?.length;
+    if (!Number.isSafeInteger(n) || n < 0 || n > 256 << 20) throw Error("publication size");
+    return n;
+  }
   async function pinned(file, alt) {
-    const max = Math.max(file.length, alt?.length ?? 0);
-    if (!Number.isSafeInteger(max) || max > 256 << 20) throw Error("publication size");
+    const max = Math.max(size(file), alt === undefined ? 0 : size(alt));
     const bytes = await read(file.path, max);
     const hash = await sha256(bytes);
     if (alt && hash === alt.digest && bytes.length === alt.length) return bytes;
@@ -701,7 +706,7 @@ async function publicationAssets({ origin, manifest, digest }) {
   // script, with the factories outside the trusted bootstrap's lexical scope.
   const { files, functions } = meta;
   const entries = Object.values(functions);
-  if (entries.reduce((total, file) => total + file.length, 0) > 32 << 20) {
+  if (entries.reduce((total, file) => total + size(file), 0) > 32 << 20) {
     throw Error("publication function size");
   }
   const [bootstrap, glue, compressed, factories] = await Promise.all([
