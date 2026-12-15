@@ -107,6 +107,10 @@ impl Watch {
 /// A file under the root of a project that changed on disk, by its path relative to the root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Watched {
+    /// A new dependency snapshot requires a fresh generation.
+    Lock,
+    /// A managed module or an ancestor of the vendor directory.
+    Vendor(String),
     /// A file of the project's own, a script, a module, or a stylesheet, which a tool reads
     /// again.
     Project(String),
@@ -122,13 +126,14 @@ pub enum Watched {
 /// manifest, and a file outside the root are neither. A removed file, which has no canonical
 /// path, is found by its directory.
 pub fn watched(root: &Path, files: &ProjectFiles, path: &Path) -> Option<Watched> {
-    let canonical = || match std::fs::canonicalize(path) {
-        Ok(path) => Some(path),
-        Err(_) => Some(
-            std::fs::canonicalize(path.parent()?)
+    let canonical = || {
+        let parent = path.ancestors().find(|p| p.exists())?;
+        Some(
+            parent
+                .canonicalize()
                 .ok()?
-                .join(path.file_name()?),
-        ),
+                .join(path.strip_prefix(parent).ok()?),
+        )
     };
     let path = match path.strip_prefix(root) {
         Ok(_) => path.to_path_buf(),
@@ -139,8 +144,18 @@ pub fn watched(root: &Path, files: &ProjectFiles, path: &Path) -> Option<Watched
     if relative.is_empty() || hidden || relative == MANIFEST {
         return None;
     }
+    if crate::manifest::managed(&relative)
+        || crate::manifest::VENDOR
+            .strip_prefix(&relative)
+            .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return Some(Watched::Vendor(relative));
+    }
     if files.in_nested_project(&relative) {
         return None;
+    }
+    if relative == "avenger.lock" {
+        return Some(Watched::Lock);
     }
     if relative.ends_with(".mjs") || relative.ends_with(".js") {
         return Some(Watched::Project(relative));

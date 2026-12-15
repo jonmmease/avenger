@@ -814,6 +814,7 @@ dependencies = [
  "avenger-image",
  "avenger-js",
  "avenger-js-analysis",
+ "avenger-js-npm",
  "avenger-js-quickjs",
  "avenger-pdf",
  "avenger-png",

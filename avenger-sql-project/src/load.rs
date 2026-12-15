@@ -396,6 +396,36 @@ impl LoadedProject {
             .map_err(ChartError::Run)
     }
 
+    async fn prepare<'a>(
+        &self,
+        chart: &'a AnalyzedChart,
+        ranges: Option<&[(TextRange, Option<TextRange>)]>,
+        wanted: &[usize],
+    ) -> Result<std::borrow::Cow<'a, AnalyzedChart>, DataFusionError> {
+        use std::borrow::Cow;
+        let inputs = chart.script.analysis.javascript_inputs(ranges, wanted)?;
+        if inputs.functions.is_empty() {
+            return Ok(Cow::Borrowed(chart));
+        }
+        let config = self.ctx.state().config().clone();
+        if config.get_extension::<avenger_js::Policy>().is_none() {
+            return datafusion::common::exec_err!("JavaScript execution is disabled. Use --allow-js only for a trusted project and its dependencies.");
+        }
+        let Some(service) = config.get_extension::<crate::JavaScriptPreparer>() else {
+            return datafusion::common::exec_err!("This host does not support inline npm libraries. Enable npm or use a self-contained AS FILE module.");
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let root = self.files.source().disk.clone();
+        #[cfg(target_arch = "wasm32")]
+        let root = None;
+        let modules = (service.0)(root, inputs.functions.clone()).await?;
+        let mut copy = chart.clone();
+        Arc::make_mut(&mut copy.script)
+            .analysis
+            .prepare_javascript(inputs, &modules)?;
+        Ok(Cow::Owned(copy))
+    }
+
     async fn plan_parts(
         &self,
         path: &str,
@@ -428,10 +458,15 @@ impl LoadedProject {
             wanted.extend(analysis.part_file_tables_with_inspection(statement, scope));
             ranges.push((statement, scope));
         }
+        let wanted = wanted.into_iter().collect::<Vec<_>>();
+        let chart = self.prepare(chart, Some(&ranges), &wanted).await?;
+        let prepared = matches!(chart, std::borrow::Cow::Owned(_));
         let tables = self
-            .chart_tables(path, text, chart, &wanted.into_iter().collect::<Vec<_>>())
+            .chart_tables(path, text, &chart, &wanted, prepared)
             .await?;
-        let queries = analysis
+        let queries = chart
+            .script
+            .analysis
             .planned_statements(&ranges, &tables, &self.ctx, overrides)
             .await?;
 
@@ -461,8 +496,12 @@ impl LoadedProject {
             }
         }
         let mut results = Vec::with_capacity(queries.len());
+        // A new preparation may refer to different module bytes even
+        // when both the query text and the input data are unchanged.
+        let fresh = prepared.then(crate::query::store);
+        let store = fresh.as_ref().unwrap_or(&self.store);
         for query in queries {
-            results.push(ChartQuery::new(query, &self.ctx, &self.store, &self.events).await?);
+            results.push(ChartQuery::new(query, &self.ctx, store, &self.events).await?);
         }
         Ok(results)
     }
@@ -485,8 +524,16 @@ impl LoadedProject {
         };
         script_errors(text, errors)?;
         let wanted = analysis.variable_file_tables();
-        let tables = self.chart_tables(path, text, &chart, &wanted).await?;
-        analysis.variables(&tables, &self.ctx, overrides).await
+        let chart = self.prepare(&chart, None, &wanted).await?;
+        let prepared = matches!(chart, std::borrow::Cow::Owned(_));
+        let tables = self
+            .chart_tables(path, text, &chart, &wanted, prepared)
+            .await?;
+        chart
+            .script
+            .analysis
+            .variables(&tables, &self.ctx, overrides)
+            .await
     }
 
     /// The chart's own tables of files at the indices `wanted` of the definitions of `chart`,
@@ -500,6 +547,7 @@ impl LoadedProject {
         text: &str,
         chart: &AnalyzedChart,
         wanted: &[usize],
+        prepared: bool,
     ) -> Result<ScriptTables, DataFusionError> {
         let definitions = &chart.script.analysis.file_tables;
         if wanted.is_empty() {
@@ -508,14 +556,18 @@ impl LoadedProject {
         let statements: Vec<String> = (definitions.iter())
             .map(|definition| text[definition.range].to_string())
             .collect();
-        let built = self.chart(path).built;
+        let built = if prepared {
+            None
+        } else {
+            self.chart(path).built
+        };
         let mut tables = (built.filter(|(texts, _)| *texts == statements))
             .map(|(_, tables)| tables)
             .unwrap_or_default();
         let built = tables
             .build_more(&self.ctx, definitions, &chart.catalog, wanted)
             .await;
-        {
+        if !prepared {
             let mut charts = self.charts.lock().expect("the tables of the charts");
             let kept = charts.entry(path.to_string()).or_default();
             kept.built = Some((statements, tables.clone()));
