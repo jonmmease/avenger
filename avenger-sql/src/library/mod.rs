@@ -624,14 +624,29 @@ impl<'a> Call<'a> {
     }
 }
 
+type ValueMapping = Arc<dyn Fn(&Call) -> Result<Planned, CallError> + Send + Sync>;
+
 /// The mapping of a form.
-type Mapping = Arc<dyn Fn(&Call) -> Result<Planned, CallError> + Send + Sync>;
+#[derive(Clone)]
+enum Mapping {
+    Values(ValueMapping),
+    Lambda(array::lambda::Operation),
+}
 
 /// A form of a function: its signature and its mapping.
 #[derive(Clone)]
 pub struct Form {
     pub signature: Signature,
     mapping: Mapping,
+}
+
+impl Form {
+    pub(crate) fn lambda(&self) -> Option<array::lambda::Operation> {
+        match self.mapping {
+            Mapping::Lambda(op) => Some(op),
+            Mapping::Values(_) => None,
+        }
+    }
 }
 
 impl fmt::Debug for Form {
@@ -938,7 +953,7 @@ impl Function {
     ) -> Self {
         self.forms.push(Form {
             signature,
-            mapping: Arc::new(move |call| mapping(call).map(Into::into)),
+            mapping: Mapping::Values(Arc::new(move |call| mapping(call).map(Into::into))),
         });
         self
     }
@@ -1083,6 +1098,9 @@ impl Function {
         let mut failures = Vec::new();
         let mut unresolved = 0;
         for (index, form) in self.forms.iter().enumerate() {
+            if form.lambda().is_some() {
+                continue;
+            }
             let binding = match bind(&self.name, &form.signature, &args, star) {
                 Ok(binding) => binding,
                 Err(error) => {
@@ -1132,7 +1150,10 @@ impl Function {
         };
         let mut call = self.call(form, args, &binding, resolution, star, safe, context)?;
         call.nulls = nulls;
-        let planned = (form.mapping)(&call)?;
+        let Mapping::Values(mapping) = &form.mapping else {
+            return Err(CallError::call("A lambda needs a body"));
+        };
+        let planned = mapping(&call)?;
         let planned = self.typed(form, &call, planned)?;
         if let Planned::Scalar(expr) = &planned {
             if resolved.result == Ty::Interval {

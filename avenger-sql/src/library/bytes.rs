@@ -2,6 +2,7 @@
 //! two values of equal length, which fail on lengths that differ; and `<<` and `>>` of the bits of
 //! the bytes as one big-endian number, which keep the length and fail on a negative offset.
 
+use crate::library::error::value_err;
 use std::sync::{Arc, LazyLock};
 
 use datafusion::{
@@ -105,7 +106,7 @@ impl ScalarUDFImpl for BytesBitwise {
                     let y = offsets.as_ref().expect("an offset");
                     let offset = y.as_primitive::<Int64Type>().value(pick(y));
                     if offset < 0 {
-                        return exec_err!("Bitwise shift by negative offset.");
+                        return value_err!("Bitwise shift by negative offset.");
                     }
                     shifted(a, offset as usize, op == "<<")
                 }
@@ -113,7 +114,7 @@ impl ScalarUDFImpl for BytesBitwise {
                     let y = bytes.as_ref().expect("a value");
                     let b = y.as_binary::<i32>().value(pick(y));
                     if a.len() != b.len() {
-                        return exec_err!(
+                        return value_err!(
                             "Bitwise binary operator for BYTES requires equal length of the inputs. Got {} bytes on the left hand side and {} bytes on the right hand side.",
                             a.len(),
                             b.len()

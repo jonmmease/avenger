@@ -552,7 +552,7 @@ fn filter<'a>(results: Vec<Match<'a>>, options: &Options) -> Vec<Match<'a>> {
                         (form.signature.args.iter()).any(|arg| match &arg.accept {
                             Accept::Value(t) | Accept::Const(t) => same(&t.to_string(), ty),
                             Accept::OneOf(_) => same("STRING", ty),
-                            Accept::Part(_) => false,
+                            Accept::Lambda { .. } | Accept::Part(_) => false,
                         })
                     })
                 })

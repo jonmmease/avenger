@@ -6,6 +6,7 @@
 //! time zone, so `FORMAT_DATE('%H', d)` of a `DATETIME` prints its hour. A parse gives the type of
 //! its function.
 
+use crate::library::error::value_err;
 use std::sync::Arc;
 
 use avenger_format_datetime_googlesql::{
@@ -185,7 +186,7 @@ impl ScalarUDFImpl for FormatDatetime {
             match result {
                 Ok(text) => out.append_value(text),
                 Err(_) if self.safe => out.append_null(),
-                Err(error) => return exec_err!("{error}"),
+                Err(error) => return value_err!("{error}"),
             }
         }
         let out: StringArray = out.finish();
@@ -249,7 +250,7 @@ impl ScalarUDFImpl for ParseDatetime {
             match value {
                 Ok(value) => values.push(Some(value)),
                 Err(_) if self.safe => values.push(None),
-                Err(error) => return exec_err!("{error}"),
+                Err(error) => return value_err!("{error}"),
             }
         }
         let out: ArrayRef = match self.kind {

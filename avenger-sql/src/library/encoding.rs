@@ -2,6 +2,7 @@
 //! `TO_BASE64`, and `FROM_BASE64` write and read it, with GoogleSQL's errors for text outside the
 //! encoding.
 
+use crate::library::error::value_err;
 use std::sync::Arc;
 
 use datafusion::{
@@ -10,7 +11,7 @@ use datafusion::{
         compute::cast,
         datatypes::DataType,
     },
-    common::{exec_err, Result},
+    common::Result,
     logical_expr::{
         ColumnarValue, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
     },
@@ -215,7 +216,7 @@ impl ScalarUDFImpl for Decode {
             match decode(text.value(row), self.encoding) {
                 Ok(bytes) => out.append_value(bytes),
                 Err(_) if self.safe => out.append_null(),
-                Err(message) => return exec_err!("{message}"),
+                Err(message) => return value_err!("{message}"),
             }
         }
         let out: ArrayRef = Arc::new(out.finish());

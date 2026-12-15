@@ -8,7 +8,7 @@ use datafusion::{
             IntervalMonthDayNanoType, IntervalUnit, IntervalYearMonthType, TimeUnit,
         },
     },
-    common::{exec_datafusion_err, exec_err, Result},
+    common::{exec_err, Result},
 };
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive};
@@ -171,7 +171,9 @@ impl Rows<'_> {
                 let value = reduce(&mut items);
                 if value.is_none() && !self.safe {
                     let name = if self.avg { "ARRAY_AVG" } else { "ARRAY_SUM" };
-                    return Err(exec_datafusion_err!("{name} overflow"));
+                    return Err(crate::library::error::value_error(format!(
+                        "{name} overflow"
+                    )));
                 }
                 Ok(value)
             })

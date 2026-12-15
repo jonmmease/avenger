@@ -1,5 +1,6 @@
 //! The math functions.
 
+use crate::library::error::value_err;
 use std::sync::{Arc, LazyLock};
 
 use datafusion::{
@@ -462,7 +463,7 @@ pub(super) static TRIG: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
                 let y = kernel(x);
                 if x.is_finite() && !y.is_finite() {
                     if !safe {
-                        return exec_err!("{name} argument out of range: {x}");
+                        return value_err!("{name} argument out of range: {x}");
                     }
                     output.append_null();
                 } else {

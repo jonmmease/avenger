@@ -344,6 +344,8 @@ impl PartSet {
 /// What an argument of a form takes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Accept {
+    /// An array element, optionally its zero-based index, and the body type.
+    Lambda { indexed: bool, result: Ty },
     /// A value of the type.
     Value(Ty),
     /// A literal of the type.
@@ -421,6 +423,10 @@ impl Signature {
             .map(|(var, set)| (var.clone(), set[0].clone()))
             .collect();
         let accept = |accept: &Accept| match accept {
+            Accept::Lambda { indexed, result } => {
+                let params = if *indexed { "(T, INT64)" } else { "T" };
+                format!("FUNCTION<{params}->{result}>")
+            }
             Accept::Value(ty) => ty.substitute(&single).to_string(),
             Accept::Const(ty) => format!("CONST {}", ty.substitute(&single)),
             Accept::OneOf(values) => {
@@ -584,6 +590,7 @@ impl Signature {
         for (index, observed) in args {
             let arg = &self.args[*index];
             match (&arg.accept, observed) {
+                (Accept::Lambda { .. }, _) => return None,
                 (Accept::Part(_), Observed::Part(_)) => {}
                 (Accept::Part(_), _) | (_, Observed::Part(_)) => return None,
                 (Accept::OneOf(_), Observed::Value { ty, .. }) => {
@@ -631,7 +638,7 @@ impl Signature {
         match &self.args[index].accept {
             Accept::Value(ty) | Accept::Const(ty) => Some(ty.substitute(&resolution.vars)),
             Accept::OneOf(_) => Some(Ty::String),
-            Accept::Part(_) => None,
+            Accept::Lambda { .. } | Accept::Part(_) => None,
         }
     }
 

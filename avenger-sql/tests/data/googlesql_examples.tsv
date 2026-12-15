@@ -165,6 +165,9 @@ ARRAY_FIRST_N([4, 8, 3], 2)	["4", "8"]
 ARRAY_LAST_N([4, 8, 3], 2)	["8", "3"]
 ARRAY_REMOVE_FIRST_N([4, 8, 3], 2)	["3"]
 ARRAY_REMOVE_LAST_N([4, 8, 3], 2)	["4"]
+ARRAY_FILTER([4, NULL, 8], x -> x > 4)	["8"]
+ARRAY_TRANSFORM([4, 8], (x, i) -> x + i)	["4", "9"]
+ARRAY_INCLUDES([4, NULL], x -> x IS NULL)	true
 ARRAY_INCLUDES([4, NULL], 3)	false
 ARRAY_INCLUDES_ANY([4, 8], [8, 3])	true
 ARRAY_INCLUDES_ALL([4, 8], [8, 8])	true

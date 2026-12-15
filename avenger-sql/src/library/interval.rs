@@ -1,6 +1,7 @@
 //! SQL intervals retain their units through evaluation. A pure interval
 //! is already a native sort and hash key. Only general values need three parts.
 
+use crate::library::error::value_err;
 use std::sync::{Arc, LazyLock};
 
 use datafusion::{
@@ -291,7 +292,7 @@ impl ScalarUDFImpl for IntervalFunction {
             return super::columnar(Arc::new(months.iter().collect::<Int32Array>()), &args.args);
         }
         let factor = ints(&arrays[1])?;
-        let overflow = || datafusion::common::exec_datafusion_err!("the interval is out of range");
+        let overflow = || crate::library::error::value_error("the interval is out of range".into());
         let result: ArrayRef = match args.return_field.data_type() {
             DataType::Interval(IntervalUnit::MonthDayNano) => {
                 let parts = super::structure::convert(input, args.return_field.data_type())?;
@@ -327,7 +328,7 @@ impl ScalarUDFImpl for IntervalFunction {
                     v.zip(n)
                         .map(|(v, n)| match self.op {
                             Op::Divide if n == 0 => {
-                                exec_err!("division by zero: an interval divided by 0")
+                                value_err!("division by zero: an interval divided by 0")
                             }
                             Op::Divide => v.checked_div(n).ok_or_else(overflow),
                             _ => v.checked_mul(n).ok_or_else(overflow),
@@ -365,10 +366,10 @@ fn multiply_parts(value: IntervalMonthDayNano, n: i64) -> Result<IntervalMonthDa
         (Some(months), Some(days), Some(nanos)) => {
             match (i32::try_from(months), i32::try_from(days)) {
                 (Ok(months), Ok(days)) => Ok(IntervalMonthDayNano::new(months, days, nanos)),
-                _ => exec_err!("the interval is out of range"),
+                _ => value_err!("the interval is out of range"),
             }
         }
-        _ => exec_err!("the interval is out of range"),
+        _ => value_err!("the interval is out of range"),
     }
 }
 
@@ -377,7 +378,7 @@ fn multiply_parts(value: IntervalMonthDayNano, n: i64) -> Result<IntervalMonthDa
 /// hours each, in microseconds.
 fn divide_parts(value: IntervalMonthDayNano, n: i64) -> Result<IntervalMonthDayNano> {
     if n == 0 {
-        return exec_err!("division by zero: an interval divided by 0");
+        return value_err!("division by zero: an interval divided by 0");
     }
     let months = i64::from(value.months);
     let days = i64::from(value.days) + months % n * 30;
@@ -389,7 +390,7 @@ fn divide_parts(value: IntervalMonthDayNano, n: i64) -> Result<IntervalMonthDayN
         (micros * i128::from(NANOS_PER_MICRO)).try_into(),
     ) {
         (Ok(m), Ok(d), Ok(t)) => Ok(IntervalMonthDayNano::new(m, d, t)),
-        _ => exec_err!("the interval is out of range"),
+        _ => value_err!("the interval is out of range"),
     }
 }
 

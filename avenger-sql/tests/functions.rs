@@ -310,6 +310,7 @@ fn ours(name: &str, form: &Form) -> Vec<Vec<String>> {
                     "ARRAY_FIND_MODE".to_string()
                 }
                 Accept::OneOf(_) => "STRING".to_string(),
+                Accept::Lambda { .. } => return vec![], // Compared with the full result signature below.
                 Accept::Part(_) => "DATE_TIME_PART".to_string(),
             };
             match arg.arity {
@@ -546,4 +547,40 @@ fn the_reference_renders_each_part_of_an_entry() {
             written.display()
         );
     }
+}
+
+#[test]
+fn array_lambda_forms_match_google_sql() {
+    let library = Library::new();
+    let mut actual = vec![];
+    for name in ["ARRAY_FILTER", "ARRAY_TRANSFORM", "ARRAY_INCLUDES"] {
+        let f = library.get(name).unwrap();
+        for form in &f.forms {
+            let [array, body] = form.signature.args.as_slice() else {
+                panic!()
+            };
+            let Accept::Lambda { indexed, result } = &body.accept else {
+                continue;
+            };
+            assert_eq!(
+                array.accept,
+                Accept::Value(Ty::Array(Box::new(Ty::Var("T".into()))))
+            );
+            let params = if *indexed { "(T1, INT64)" } else { "T1" };
+            let signature = format!(
+                "{name}(ARRAY<T1>, FUNCTION<{params}->{}>) -> {}",
+                result, form.signature.result
+            );
+            actual.push(
+                signature
+                    .replace("<T>", "<T1>")
+                    .replace("<U>", "<T2>")
+                    .replace("->U>", "->T2>"),
+            );
+        }
+    }
+    let expected = include_str!("data/googlesql_lambda_forms.txt")
+        .lines()
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
 }

@@ -1,5 +1,6 @@
 //! Per-row array operations. Keep scalar lists as one list per batch. In
 //! particular, a constant list of search candidates need only be read once.
+use crate::library::error::value_err;
 use std::{cmp::Ordering, ops::Range, sync::Arc};
 
 use datafusion::{
@@ -134,15 +135,8 @@ impl Op {
             Ty::of_arrow(&ty)
                 .ok_or_else(|| call.error_at(0, "Expected a numeric or interval array"))?
                 .arrow()
-        } else if matches!(field.data_type(), DataType::Dictionary(..)) {
-            DataType::List(Arc::new(
-                field
-                    .as_ref()
-                    .clone()
-                    .with_data_type(unpack(field.data_type()).clone()),
-            ))
         } else {
-            DataType::List(field.clone())
+            DataType::List(decoded_field(field))
         };
         if ty != target {
             args[0] = cast(args[0].clone(), target);
@@ -240,6 +234,19 @@ fn unpack(mut ty: &DataType) -> &DataType {
     ty
 }
 
+pub(crate) fn decoded_field(field: &FieldRef) -> FieldRef {
+    if matches!(field.data_type(), DataType::Dictionary(..)) {
+        Arc::new(
+            field
+                .as_ref()
+                .clone()
+                .with_data_type(unpack(field.data_type()).clone()),
+        )
+    } else {
+        field.clone()
+    }
+}
+
 pub(crate) fn element_field(ty: &DataType) -> Option<&FieldRef> {
     match unpack(ty) {
         DataType::List(f)
@@ -276,7 +283,7 @@ impl Kernel {
             let index = if list.is_null(i) {
                 None
             } else if items.is_empty() && !self.safe {
-                return exec_err!("{} cannot read an empty array", self.op.name());
+                return value_err!("{} cannot read an empty array", self.op.name());
             } else if self.op == First {
                 items.next()
             } else {
@@ -317,7 +324,7 @@ impl Kernel {
                         out.null();
                         continue;
                     }
-                    return exec_err!("{} requires a nonnegative count", self.op.name());
+                    return value_err!("{} requires a nonnegative count", self.op.name());
                 }
                 let count = a.min(n);
                 match self.op {
@@ -567,7 +574,10 @@ fn bucket(list: &ListArray, points: &ArrayRef, rows: usize, safe: bool) -> Resul
                 };
                 if let Some(problem) = problem {
                     if !safe {
-                        return exec_err!("RANGE_BUCKET boundary at position {} {problem}", at + 1);
+                        return value_err!(
+                            "RANGE_BUCKET boundary at position {} {problem}",
+                            at + 1
+                        );
                     }
                     valid = false;
                     break;

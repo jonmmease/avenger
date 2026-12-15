@@ -105,7 +105,7 @@ impl Pass<'_> {
                     }
                 }
                 ast::Argument::LambdaArg(arg) => {
-                    self.unexpected_lambda(&arg);
+                    self.unexpected_lambda(arg);
                     ok = false;
                     continue;
                 }

@@ -414,6 +414,36 @@ async fn host_inputs() {
         errors.iter().any(|e| e.message.contains("orderable")),
         "{errors:?}"
     );
+    let lambdas = pass::run_in(
+        &pass::session(),
+        &catalog,
+        "FROM host |> SELECT ARRAY_TRANSFORM(fixed, (x,i)->x+i) AS mapped,
+        ARRAY_FILTER(big, x->x=4) AS kept, ARRAY_INCLUDES(encoded, x->x=8) AS hit,
+        ARRAY_INCLUDES(encoded_floats,x -> x=1) AS floats_hit,
+        SAFE.ARRAY_FILTER(prices,x->x>2) AS money, ARRAY_FILTER(words, x->x='x') AS strings,
+        SAFE.ARRAY_TRANSFORM(times,x->x) AS stamps",
+    )
+    .await
+    .unwrap();
+    let row = &lambdas[0];
+    assert_eq!(literal(row.column(0), 0), "[3, 5]");
+    assert_eq!(row.column(1).as_list::<i32>().value_type(), DataType::Int32);
+    assert_eq!(literal(row.column(1), 0), "[4]");
+    assert_eq!(literal(row.column(2), 0), "TRUE");
+    assert_eq!(literal(row.column(3), 0), "TRUE");
+    assert_eq!(
+        row.column(4).as_list::<i32>().value_type(),
+        DataType::Decimal128(10, 2)
+    );
+    assert_eq!(
+        row.column(6).as_list::<i32>().value_type(),
+        DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, Some("UTC".into()))
+    );
+    assert!(
+        !pass::analysis_in(&catalog, "FROM host |> SELECT ARRAY_TRANSFORM(charts,x->x)")
+            .diagnostics
+            .is_empty()
+    );
     let bins = pass::run_in(&pass::session(), &catalog,
         "FROM host |> SELECT RANGE_BUCKET(3,big) AS a, RANGE_BUCKET(4,fixed) AS b,
          RANGE_BUCKET('y',words) AS c, RANGE_BUCKET(6,encoded) AS d, SAFE.RANGE_BUCKET(0.0,floats) AS e",
@@ -604,6 +634,239 @@ async fn bucket_batches() {
     assert_eq!(
         values,
         ["1/2/NULL/NULL/0", "3/NULL/NULL/NULL/1", "4/2/NULL/NULL/2"]
+    );
+}
+
+#[tokio::test]
+async fn lambda_basics() {
+    check(&[
+        ("ARRAY_TRANSFORM([1,2,NULL],(x,i)->x+i)", "[1, 3, NULL]"),
+        ("ARRAY_FILTER([1,2,NULL], x->x is null)", "[NULL]"),
+        ("ARRAY_INCLUDES([NULL,1], x->x=2)", "FALSE"),
+        (
+            "ARRAY_INCLUDES([1,2], x -> IF(x=1,TRUE,ERROR('late')))",
+            "TRUE",
+        ),
+        ("ARRAY_TRANSFORM([NULL], x -> NULL)", "[NULL]"),
+        ("ARRAY_FILTER([NULL,2], x -> NULL)", "[]"),
+        (
+            "ARRAY_TRANSFORM(ARRAY<STRING>[], x -> CAST('bad' AS INT64))",
+            "[]",
+        ),
+        (
+            "SAFE.ARRAY_TRANSFORM([1], x -> CAST('bad' AS INT64))",
+            "NULL",
+        ),
+        ("SAFE.ARRAY_FILTER([1], x -> ERROR('bad'))", "NULL"),
+        (
+            "ARRAY_TRANSFORM([1,2],x->ARRAY_FIRST(ARRAY_TRANSFORM([3],y->x+y)))",
+            "[4, 5]",
+        ),
+        ("ARRAY_TRANSFORM([1,2],x->WITH(y AS x+1, y+y))", "[4, 6]"),
+        ("WITH(y AS 1, ARRAY_TRANSFORM([1,2],x -> x+y))", "[2, 3]"),
+    ])
+    .await;
+}
+
+#[test]
+fn lambda_diagnostics() {
+    for (expr, message) in [
+        ("ARRAY_FILTER([],x->TRUE)", "element type"),
+        ("ARRAY_TRANSFORM(NULL,x->x)", "element type"),
+        ("ARRAY_TRANSFORM([1],(x,X)->1)", "Duplicate"),
+        ("ARRAY_INCLUDES([1],(x,i)->TRUE)", "one parameter"),
+        ("ARRAY_FILTER([1],()->TRUE)", "one or two"),
+        ("ARRAY_TRANSFORM([1],(x,y,z)->x)", "one or two"),
+        ("ARRAY_FILTER([1],42)", "lambda"),
+        ("ARRAY_TRANSFORM([1],x->[x])", "array of arrays"),
+        ("ARRAY_FILTER([1],x->CAST(NULL AS INT64))", "BOOL"),
+        ("ARRAY_INCLUDES([1],x->1)", "BOOL"),
+        ("ABS(x->x)", "lambda"),
+        ("SAFE.ARRAY_FILTER([1],x -> missing_name)", "missing_name"),
+        ("ARRAY_TRANSFORM([1],v->(FROM t |> SELECT v))", "Subqueries"),
+        (
+            "ARRAY_TRANSFORM([1],v->ARRAY(FROM t |> SELECT v))",
+            "Subqueries",
+        ),
+        (
+            "ARRAY_FILTER([1],v->EXISTS(FROM t |> SELECT v))",
+            "Subqueries",
+        ),
+        (
+            "ARRAY_FILTER([1],v->v IN (FROM t |> SELECT x))",
+            "Subqueries",
+        ),
+        ("ARRAY_TRANSFORM([1],v->SUM(x))", "aggregate"),
+        ("ARRAY_TRANSFORM([1],v->ROW_NUMBER() OVER ())", "analytic"),
+        ("ARRAY_TRANSFORM([1],v->v)+v", "v"),
+    ] {
+        let errors = pass::errors(&format!("FROM t |> SELECT {expr} AS v1"));
+        assert!(
+            errors
+                .iter()
+                .any(|(msg, _)| msg.to_lowercase().contains(&message.to_lowercase())),
+            "{expr} {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn lambda_evaluation_boundaries() {
+    use arrow::datatypes::DataType;
+    assert_eq!(
+        value("ARRAY_TRANSFORM([NULL],x->x)")
+            .await
+            .unwrap()
+            .as_list::<i32>()
+            .value_type(),
+        DataType::Int64
+    );
+    assert_eq!(
+        value("ARRAY_TRANSFORM(ARRAY<STRING>[],x->ERROR('no'))")
+            .await
+            .unwrap()
+            .as_list::<i32>()
+            .value_type(),
+        DataType::Int64
+    );
+    check(&[
+        ("ARRAY_TRANSFORM(IF(TRUE,[],[]),x->1)","[]"),
+        ("ARRAY_TRANSFORM(ARRAY<INT64>[],x->WITH(s AS 'bad', CAST(s AS INT64)))","[]"),
+        ("ARRAY_TRANSFORM([1,2],x->CASE WHEN x=1 THEN x ELSE 2*x END)","[1, 4]"),
+        ("ARRAY_FILTER([1,2],x->x IN UNNEST([1,3]))","[1]"),
+        ("ARRAY_FILTER([1,2],x->SAFE.ARRAY_INCLUDES([2],y->IF(x=y,TRUE,ERROR('inner'))))","[2]"),
+        ("SAFE.ARRAY_FILTER([1,2],x->ARRAY_INCLUDES([2],y->IF(x=y,TRUE,ERROR('outer'))))","NULL"),
+        ("ARRAY_INCLUDES([1,2],x->IF(x=1,TRUE,CAST(CONCAT('ba','d') AS INT64)>0))","TRUE"),
+        ("SAFE.ARRAY_TRANSFORM([1],x->ARRAY_FIRST(ARRAY<INT64>[]))","NULL"),
+        ("SAFE.ARRAY_TRANSFORM([1],x->DIV(1,x-1))","NULL"),
+        ("SAFE.ARRAY_TRANSFORM([2],x->ACOS(x))","NULL"),
+        ("SAFE.ARRAY_TRANSFORM(['bad'],x->PARSE_DATE('%F',x))","NULL"),
+        ("SAFE.ARRAY_TRANSFORM([STRUCT(CAST(NULL AS STRUCT<x INT64>) AS p)],s -> REPLACE_FIELDS(s,2 AS p.x))","NULL"),
+        ("ARRAY_TRANSFORM([1,2],(x,i)->ARRAY_INCLUDES([x],y->i+y>1))","[FALSE, TRUE]"),
+        ("ARRAY_FILTER([INTERVAL 1 DAY],x -> x=INTERVAL 24 HOUR) IS NOT NULL","TRUE"),
+        ("ARRAY_INCLUDES(CAST(NULL AS ARRAY<INT64>),x->ERROR('skip'))","NULL"),
+        ("WITH(r AS RAND(), ARRAY_TRANSFORM([1,2],x->r)=[r,r])","TRUE"),
+        ("ARRAY_TRANSFORM([1,2],x->RAND())=ARRAY_TRANSFORM([1,2],x->RAND())","FALSE"),
+    ]).await;
+    for sql in [
+        "SAFE.ARRAY_TRANSFORM(CAST(ERROR('argument') AS ARRAY<INT64>),x->x)",
+        "ARRAY_TRANSFORM([1,2],x->IF(x=1,x,ERROR('late')))",
+        "ARRAY_FILTER([1,2],x->IF(x=1,TRUE,ERROR('late')))",
+    ] {
+        let error = value(sql).await.unwrap_err().join(" ");
+        assert!(
+            error.contains("Execution error:")
+                && (error.contains("late") || error.contains("argument")),
+            "{sql}: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn lambda_captures_and_safe_errors_are_per_parent() {
+    let rows=pass::run("FROM t |> ORDER BY x |> SELECT
+      ARRAY_TRANSFORM([1,2],(v,i)->v+i+x) AS mapped,
+      ARRAY_INCLUDES([1,2],v -> v=x) AS found,
+      SAFE.ARRAY_FILTER([1,2],v -> IF(x=2,ERROR('bad'),v=1)) AS kept,
+      SAFE.ARRAY_TRANSFORM([1,2],v -> CASE WHEN x=2 THEN CAST('bad' AS INT64) ELSE v+x END) AS guarded,
+      SAFE.ARRAY_INCLUDES([1,2],v -> IF(x=2,ERROR('bad'),x=v)) AS hit").await.unwrap();
+    let found: Vec<_> = rows
+        .iter()
+        .flat_map(|b| {
+            (0..b.num_rows()).map(|i| {
+                b.columns()
+                    .iter()
+                    .map(|a| literal(a, i))
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "[2, 4]/TRUE/[1]/[2, 3]/TRUE",
+            "[3, 5]/TRUE/NULL/NULL/NULL",
+            "[4, 6]/FALSE/[1]/[4, 5]/FALSE"
+        ]
+    );
+    for sql in ["FROM t |> AGGREGATE ARRAY_TRANSFORM(ARRAY_AGG(x),v->v+x) AS arr GROUP BY x",
+        "FROM t |> AGGREGATE SUM(ARRAY_LENGTH(ARRAY_FILTER([x,2], v->v=x))) AS n",
+        "CREATE FUNCTION inc(x INT64) AS (x+1); FROM t |> SELECT ARRAY_TRANSFORM([x],x->inc(x)) AS arr",
+        "CREATE FUNCTION f(x INT64) AS (ARRAY_TRANSFORM([x],x->x+1)); FROM t |> SELECT f(x) AS arr"]{
+        pass::run(sql).await.unwrap_or_else(|e|panic!("{sql}: {e:?}"));
+    }
+    assert!(
+        !pass::errors("FROM t |> AGGREGATE ARRAY_TRANSFORM(ARRAY_AGG(x),v->v+x) AS arr").is_empty()
+    );
+}
+
+#[tokio::test]
+async fn sliced_arrays_ignore_hidden_children() {
+    use arrow::{
+        array::{ArrayRef, Int64Array, ListArray, RecordBatch},
+        buffer::{NullBuffer, OffsetBuffer},
+        datatypes::{DataType, Field},
+    };
+    use datafusion::datasource::MemTable;
+    use std::sync::Arc;
+    let lists = ListArray::new(
+        Arc::new(Field::new("item", DataType::Int64, true)),
+        OffsetBuffer::new(vec![0, 1, 3, 4, 4, 6, 7].into()),
+        Arc::new(Int64Array::from(vec![
+            Some(99),
+            Some(1),
+            Some(2),
+            Some(99),
+            None,
+            Some(4),
+            Some(99),
+        ])),
+        Some(NullBuffer::from(vec![true, true, false, true, true, true])),
+    )
+    .slice(1, 4);
+    let batch = RecordBatch::try_from_iter([
+        ("a", Arc::new(lists) as ArrayRef),
+        (
+            "n",
+            Arc::new(Int64Array::from(vec![1, 2, 3, 4])) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let table = MemTable::try_new(batch.schema(), vec![vec![batch.clone(), batch]]).unwrap();
+    let catalog = pass::catalog().with_table(&["host"], Arc::new(table));
+    let rows = pass::run_in(
+        &pass::session(),
+        &catalog,
+        "FROM host |> SELECT
+        ARRAY_TRANSFORM(a,(x,i)->IF(x=99,ERROR('hidden'),x+i+n)) AS val,
+        ARRAY_FILTER(a,x->x IS NULL OR x=n) AS kept,
+        ARRAY_INCLUDES(a,x -> x=n) AS hit,
+        SAFE.ARRAY_FILTER(a,x->x IS NULL OR x=n) AS safe_kept",
+    )
+    .await
+    .unwrap();
+    let found: Vec<_> = rows
+        .iter()
+        .flat_map(|b| {
+            (0..b.num_rows()).map(|i| {
+                b.columns()
+                    .iter()
+                    .map(|a| literal(a, i))
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "[2, 4]/[1]/TRUE/[1]",
+            "NULL/NULL/NULL/NULL",
+            "[]/[]/FALSE/[]",
+            "[NULL, 9]/[NULL, 4]/TRUE/[NULL, 4]"
+        ]
+        .repeat(2)
     );
 }
 

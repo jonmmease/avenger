@@ -8,9 +8,53 @@ use datafusion::{
 
 use super::{cast, lit_i64, Function};
 mod kernel;
+pub(crate) mod lambda;
 mod reduce;
 pub(super) use kernel::Kernel;
-pub(crate) use kernel::{element_field, Op};
+pub(crate) use kernel::{decoded_field, element_field, Op};
+
+impl Function {
+    fn array_lambda(mut self, op: lambda::Operation, indexed: bool) -> Self {
+        use super::{Accept, Arity, Form, FormArg, Mapping, Signature, Ty};
+        use lambda::Operation::*;
+        let array = Ty::Array(Box::new(Ty::Var("T".into())));
+        let mut vars = vec![("T".into(), vec![])];
+        let (name, body, result) = match op {
+            Filter => ("predicate", Ty::Bool, array.clone()),
+            Includes => ("predicate", Ty::Bool, Ty::Bool),
+            Transform => {
+                vars.push(("U".into(), vec![]));
+                let u = Ty::Var("U".into());
+                ("transform", u.clone(), Ty::Array(Box::new(u)))
+            }
+        };
+        let required = |param: &str, accept| FormArg {
+            param: param.into(),
+            accept,
+            arity: Arity::Required,
+            named_only: false,
+            writes: false,
+        };
+        self.forms.push(Form {
+            signature: Signature {
+                args: vec![
+                    required("array", Accept::Value(array)),
+                    required(
+                        name,
+                        Accept::Lambda {
+                            indexed,
+                            result: body,
+                        },
+                    ),
+                ],
+                vars,
+                result,
+            },
+            mapping: Mapping::Lambda(op),
+        });
+        self
+    }
+}
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
@@ -83,11 +127,33 @@ pub(super) fn functions() -> Vec<Function> {
             .form("(array: ARRAY<T>, n: INT64) -> ARRAY<T> where T: ANY", |call| Op::RemoveLastN.plan(call))
             .safe()
             .example("ARRAY_REMOVE_LAST_N([4, 8, 3], 2)", "[4]"),
-        Function::scalar("ARRAY_INCLUDES", "Tests whether an element equals the search value.")
-            .description("A null argument gives `NULL`. Null elements never match. An empty array gives `FALSE`.")
+        Function::scalar("ARRAY_FILTER", "Keeps the elements for which a predicate returns true.")
+            .description("The result preserves order and duplicates. A null predicate result drops the element. A null array gives `NULL`.")
             .param("array", "The input array.")
-            .param("value","The value to find.")
+            .param("predicate", "Write `x -> condition` or `(x, i) -> condition`. The predicate sees null elements and the optional zero-based index in the original array.")
+            .note("`SAFE.` returns `NULL` for the affected array if the lambda raises a value error. It does not catch errors in the array argument. The body must be a scalar expression without subqueries, aggregates or window functions.")
+            .array_lambda(lambda::Operation::Filter, false)
+            .array_lambda(lambda::Operation::Filter, true)
+            .safe()
+            .example("ARRAY_FILTER([4, NULL, 8], x -> x > 4)", "[8]"),
+        Function::scalar("ARRAY_TRANSFORM", "Applies an expression to each element in order.")
+            .description("The result has one element per input element, including nulls. A null array gives `NULL`. The expression can return a struct but cannot return an array directly.")
+            .param("array", "The input array.")
+            .param("transform", "Write `x -> expression` or `(x, i) -> expression`. The optional index starts at zero.")
+            .note("`SAFE.` returns `NULL` for the affected array if the lambda raises a value error. It does not catch errors in the array argument. The body must be a scalar expression without subqueries, aggregates or window functions.")
+            .array_lambda(lambda::Operation::Transform, false)
+            .array_lambda(lambda::Operation::Transform, true)
+            .safe()
+            .example("ARRAY_TRANSFORM([4, 8], (x, i) -> x + i)", "[4, 9]"),
+        Function::scalar("ARRAY_INCLUDES", "Tests for an equal element or a true predicate.")
+            .description("A null array gives `NULL`. An empty array gives `FALSE`. A null search value gives `NULL` and null elements never equal a value. A predicate sees null elements and stops at the first true result.")
+            .param("array", "The input array.")
+            .param("value", "The value to find.")
+            .param("predicate", "Write `x -> condition`. A null result does not match.")
             .form("(array: ARRAY<T>, value: T) -> BOOL where T: ANY", |call| Op::Includes.plan(call))
+            .note("`SAFE.` returns `NULL` for the affected array if the lambda raises a value error. It does not catch errors in the array argument. The body must be a scalar expression without subqueries, aggregates or window functions.")
+            .array_lambda(lambda::Operation::Includes, false)
+            .example("ARRAY_INCLUDES([4, NULL], x -> x IS NULL)", "TRUE")
             .safe()
             .example("ARRAY_INCLUDES([4, NULL], 3)", "FALSE"),
         Function::scalar("ARRAY_INCLUDES_ANY", "Tests whether the arrays have a matching pair of elements.")
@@ -107,28 +173,28 @@ pub(super) fn functions() -> Vec<Function> {
         Function::scalar("ARRAY_FIND", "Returns the first or last matching element.")
             .description("A null argument gives `NULL`. Null elements never match. A missing match gives `NULL`.")
             .param("array", "The input array.")
-            .param("value","The value to find.").param("find_mode", "Use `'FIRST'` (the default) or `'LAST'`. The corresponding integer literals are 1 and 2.")
+            .param("value", "The value to find.").param("find_mode", "Use `'FIRST'` (the default) or `'LAST'`. The corresponding integer literals are 1 and 2.")
             .form("(array: ARRAY<T>, value: T[, find_mode: ONEOF('FIRST', 'LAST')]) -> T where T: ANY", |call| Op::Find.plan(call))
             .safe()
             .example("ARRAY_FIND([4, 8, 4], 4)", "4"),
         Function::scalar("ARRAY_OFFSET", "Returns the zero-based offset of the first or last match.")
             .description("A null argument gives `NULL`. Null elements never match. A missing match gives `NULL`.")
             .param("array", "The input array.")
-            .param("value","The value to find.").param("find_mode", "Use `'FIRST'` (the default) or `'LAST'`. The corresponding integer literals are 1 and 2.")
+            .param("value", "The value to find.").param("find_mode", "Use `'FIRST'` (the default) or `'LAST'`. The corresponding integer literals are 1 and 2.")
             .form("(array: ARRAY<T>, value: T[, find_mode: ONEOF('FIRST', 'LAST')]) -> INT64 where T: ANY", |call| Op::Offset.plan(call))
             .safe()
             .example("ARRAY_OFFSET([4, 8, 4], 4, 'LAST')", "2"),
         Function::scalar("ARRAY_FIND_ALL", "Returns every matching element in input order.")
             .description("A null argument gives `NULL`. Null elements never match. A missing match gives an empty array.")
             .param("array", "The input array.")
-            .param("value","The value to find.")
+            .param("value", "The value to find.")
             .form("(array: ARRAY<T>, value: T) -> ARRAY<T> where T: ANY", |call| Op::FindAll.plan(call))
             .safe()
             .example("ARRAY_FIND_ALL([4, 8, 4], 4)", "[4, 4]"),
         Function::scalar("ARRAY_OFFSETS", "Returns the zero-based offsets of all matches in input order.")
             .description("A null argument gives `NULL`. Null elements never match. A missing match gives an empty array.")
             .param("array", "The input array.")
-            .param("value","The value to find.")
+            .param("value", "The value to find.")
             .form("(array: ARRAY<T>, value: T) -> ARRAY<INT64> where T: ANY", |call| Op::Offsets.plan(call))
             .safe()
             .example("ARRAY_OFFSETS([4, 8, 4], 4)", "[0, 2]"),

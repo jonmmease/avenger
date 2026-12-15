@@ -2,6 +2,7 @@
 //! its original digits. A value in an inferred FLOAT64 array has already
 //! rounded to binary64, so scaling the token would give a different answer.
 use super::Ty;
+use crate::library::error::value_err;
 use datafusion::{arrow::datatypes::i256, common::ScalarValue};
 
 use datafusion::{
@@ -162,7 +163,7 @@ impl ScalarUDFImpl for DecimalCast {
             Some(x) => match from_float(x, &ty) {
                 Some(value) => Ok(Some(value)),
                 None if self.safe => Ok(None),
-                None => exec_err!("Cannot cast {x} to {ty}"),
+                None => value_err!("Cannot cast {x} to {ty}"),
             },
         });
         let array: datafusion::arrow::array::ArrayRef = match target {

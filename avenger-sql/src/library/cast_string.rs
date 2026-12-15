@@ -4,6 +4,7 @@
 //! digits, a `TIMESTAMP` as its civil time in the time zone, with its offset, and an `INTERVAL`
 //! as `Y-M D H:M:S`.
 
+use crate::library::error::value_err;
 use std::sync::Arc;
 
 use avenger_format_datetime_googlesql::Zone;
@@ -138,7 +139,7 @@ pub(crate) fn text(array: &ArrayRef, row: usize, zone: Zone) -> Result<String> {
         true => text.trim_end_matches('0').trim_end_matches('.').to_string(),
         false => text,
     };
-    let out_of_range = || exec_err!("a date and time out of range");
+    let out_of_range = || value_err!("a date and time out of range");
     Ok(match array.data_type() {
         DataType::Float64 => float_text(array.as_primitive::<Float64Type>().value(row)),
         DataType::Decimal128(precision, scale) => trimmed(Decimal128Type::format_decimal(

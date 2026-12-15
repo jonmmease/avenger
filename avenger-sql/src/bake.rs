@@ -320,7 +320,8 @@ impl OptimizerConfig for Timeless<'_> {
 /// The session in which the baked plans that a host sent run, and in which the host checks that
 /// they plan: one partition, DataFusion's functions, the scalar compositions, and the planner, the
 /// rules, and the host of [`register`](crate::register). A function with state reaches the session
-/// through the plan's codec, and not through the session's functions.
+/// through the plan's codec. Array lambdas decode by name and require the
+/// higher-order functions registered by this session.
 pub fn baked_session() -> Result<SessionContext> {
     let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
     crate::register(&ctx)?;

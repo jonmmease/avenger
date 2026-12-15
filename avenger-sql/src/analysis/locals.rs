@@ -1,4 +1,4 @@
-//! Ordered lexical bindings for scalar WITH expressions.
+//! Lexical bindings for scalar WITH expressions and array lambda parameters.
 
 use super::{
     build::subquery,
@@ -40,10 +40,29 @@ pub(super) fn bind(id: String, value: Expr, body: Expr) -> Expr {
     )
 }
 
+enum Binding {
+    With(Expr),
+    Parameter(datafusion::arrow::datatypes::FieldRef),
+}
+
+impl Local {
+    fn expr(&self) -> Option<Expr> {
+        Some(match &self.kind {
+            Binding::With(_) => variable(&self.id, self.column.ty.clone()?),
+            Binding::Parameter(field) => {
+                Expr::LambdaVariable(datafusion::logical_expr::expr::LambdaVariable::new(
+                    self.id.clone(),
+                    Some(field.clone()),
+                ))
+            }
+        })
+    }
+}
+
 pub(super) struct Local {
     column: model::Column,
     id: String,
-    value: Expr,
+    kind: Binding,
     frame: usize,
     bodies: usize,
     depth: usize,
@@ -51,7 +70,10 @@ pub(super) struct Local {
 
 impl Pass<'_> {
     pub(super) fn unexpected_lambda(&mut self, arg: &ast::LambdaArg) {
-        self.error(arg.thin_arrow().map_or_else(||arg.syntax().text_range(),|t| t.text_range()), "A lambda is only valid as the second argument of ARRAY_FILTER, ARRAY_TRANSFORM or ARRAY_INCLUDES");
+        let at = arg
+            .thin_arrow()
+            .map_or_else(|| arg.syntax().text_range(), |token| token.text_range());
+        self.error(at, "Only ARRAY_FILTER, ARRAY_TRANSFORM and ARRAY_INCLUDES take a lambda as their second argument");
     }
 
     pub(super) fn reads_local(&self, e: &Expr) -> bool {
@@ -160,7 +182,7 @@ impl Pass<'_> {
                 self.locals.push(Local {
                     column,
                     id: format!("$with_{}_{}", usize::from(at.start()), self.locals.len()),
-                    value,
+                    kind: Binding::With(value),
                     frame,
                     bodies: self.bodies,
                     depth: self.outers.len(),
@@ -186,7 +208,10 @@ impl Pass<'_> {
                     self.error(w.syntax().text_range(), message);
                     return None;
                 }
-                body = bind(local.id, local.value, body);
+                let Binding::With(value) = local.kind else {
+                    unreachable!("WITH bindings only")
+                };
+                body = bind(local.id, value, body);
             }
             Some(body)
         })();
@@ -234,7 +259,7 @@ impl Pass<'_> {
             self.error(at, format!("WITH variable {first} is ambiguous"));
             return Some(None);
         }
-        let expr = variable(&local.id, local.column.ty.clone()?);
+        let expr = local.expr()?;
         self.use_name(at, Definition::Column(local.column.clone()));
         Some(
             names
@@ -245,5 +270,207 @@ impl Pass<'_> {
                     self.field(expr, name, reference.syntax().text_range(), scope)
                 }),
         )
+    }
+}
+
+impl Pass<'_> {
+    pub(super) fn in_lambda(&self) -> bool {
+        self.locals
+            .iter()
+            .any(|local| matches!(local.kind, Binding::Parameter(_)))
+    }
+
+    pub(super) fn array_lambda(
+        &mut self,
+        call: &ast::CallExpr,
+        function: &library::Function,
+        safe: bool,
+        scope: Scope,
+    ) -> Option<Expr> {
+        use datafusion::logical_expr::ExprSchemable;
+        use library::{
+            array::{
+                element_field,
+                lambda::{self, Operation},
+            },
+            Accept, Ty,
+        };
+        let range = call.syntax().text_range();
+        let args: Vec<_> = call.arg_list()?.arguments().collect();
+        let [ast::Argument::Arg(input), ast::Argument::LambdaArg(lambda)] = args.as_slice() else {
+            let at = args.get(1).map_or(range, |a| a.syntax().text_range());
+            self.error(
+                at,
+                format!(
+                    "{} expects an array and a lambda, for example {}(items, x -> x IS NOT NULL)",
+                    function.name, function.name
+                ),
+            );
+            return None;
+        };
+        if input.amp().is_some() || input.replacement_path().is_some() {
+            self.error(input.syntax().text_range(), "Expected an array expression");
+            return None;
+        }
+        let names = lambda.names().collect::<Vec<_>>();
+        let Some((index, op)) = function.forms.iter().enumerate().find_map(|(i, form)| {
+            let op = form.lambda()?;
+            let Accept::Lambda { indexed, .. } = form.signature.args[1].accept else {
+                return None;
+            };
+            (names.len() == 1 + usize::from(indexed)).then_some((i, op))
+        }) else {
+            let count = if function
+                .forms
+                .iter()
+                .filter_map(library::Form::lambda)
+                .count()
+                == 1
+            {
+                "one parameter"
+            } else {
+                "one or two parameters"
+            };
+            self.error(
+                lambda.syntax().text_range(),
+                format!(
+                    "No matching signature for function {}. Expected a lambda with {count}",
+                    function.name
+                ),
+            );
+            return None;
+        };
+        let at = input.syntax().text_range();
+        let mut array = self.child(input.expr(), scope)?;
+        let ty = self.type_of(&array, scope)?;
+        let observed = library::observed_type(&array, &ty);
+        if matches!(observed, Some(Ty::Array(t)) if *t == Ty::Null) || ty == DataType::Null {
+            self.error(
+                at,
+                "Cannot infer the element type. Use ARRAY<INT64>[] or CAST(NULL AS ARRAY<INT64>)",
+            );
+            return None;
+        }
+        let Some(field) = element_field(&ty) else {
+            self.error(at, "Expected an array");
+            return None;
+        };
+        if crate::functions::composition::is_chart(field)
+            || Ty::of_arrow(field.data_type()).is_none()
+        {
+            self.error(at, "Unsupported array element type");
+            return None;
+        }
+        let field = library::array::decoded_field(field);
+        let list = DataType::List(field.clone());
+        if ty != list {
+            array = library::cast(array, list.clone())
+        }
+        let frame = self.locals.len();
+        let body_scope = Scope {
+            aggregates: false,
+            windows: false,
+            marked: false,
+            clause: "an array lambda",
+            ..scope
+        };
+        let result = (|| {
+            let mut ids = vec![];
+            for (i, name) in names.iter().enumerate() {
+                let at = name.syntax().text_range();
+                let name = name.text()?;
+                if self.locals[frame..]
+                    .iter()
+                    .any(|l| l.column.name.eq_ignore_ascii_case(&name))
+                {
+                    self.error(at, format!("Duplicate lambda parameter {name}"));
+                    return None;
+                }
+                let id = format!("$lambda_{}_{}", usize::from(at.start()), self.locals.len());
+                let param = if i == 0 {
+                    field.clone()
+                } else {
+                    Field::new("index", DataType::Int64, false).into()
+                };
+                let column = model::Column {
+                    name,
+                    qualifiers: vec![],
+                    definition: Some(at),
+                    ty: Some(param.data_type().clone()),
+                    description: None,
+                };
+                self.use_name(at, Definition::Column(column.clone()));
+                ids.push(id.clone());
+                self.locals.push(Local {
+                    column,
+                    id,
+                    kind: Binding::Parameter(param),
+                    frame,
+                    bodies: self.bodies,
+                    depth: self.outers.len(),
+                });
+            }
+            let syntax = lambda.expr()?;
+            let at = syntax.syntax().text_range();
+            self.place(at, model::PlaceKind::Argument, &body_scope, None);
+            let mut body = self.expr(&syntax, body_scope)?;
+            let (_, out) = body
+                .to_field(scope.schema?)
+                .map_err(|e| self.datafusion_error(at, e))
+                .ok()?;
+            let mapped = op == Operation::Transform;
+            if out.data_type() == &DataType::Null {
+                body = library::cast(
+                    body,
+                    if mapped {
+                        DataType::Int64
+                    } else {
+                        DataType::Boolean
+                    },
+                );
+            } else if !mapped && out.data_type() != &DataType::Boolean {
+                self.error(at, format!("{} requires a BOOL predicate", function.name));
+                return None;
+            } else if element_field(out.data_type()).is_some() {
+                self.error(
+                    at,
+                    "ARRAY_TRANSFORM cannot produce an array of arrays. Wrap the array in a STRUCT",
+                );
+                return None;
+            } else if crate::functions::composition::is_chart(&out) {
+                self.error(at, "An array lambda cannot return a chart");
+                return None;
+            }
+            let body_ty = self.type_of(&body, body_scope)?;
+            let body = lambda::defer_casts(body, &ids, self.locals[frame].expr()?)
+                .map_err(|e| self.datafusion_error(at, e))
+                .ok()?;
+            let value = op.call(safe, array, ids, body);
+            let output = value
+                .get_type(scope.schema?)
+                .map_err(|e| self.datafusion_error(at, e))
+                .ok()?;
+            let ty = crate::types::googlesql_name;
+            let args = if names.len() == 1 {
+                ty(field.data_type())
+            } else {
+                format!("({}, INT64)", ty(field.data_type()))
+            };
+            self.model.calls.push(model::CallForm {
+                range,
+                index: Some(index),
+                form: format!(
+                    "{}({}, FUNCTION<{}->{}>) -> {}",
+                    function.name,
+                    ty(&list),
+                    args,
+                    ty(&body_ty),
+                    ty(&output)
+                ),
+            });
+            Some(value)
+        })();
+        self.locals.truncate(frame);
+        result
     }
 }

@@ -984,6 +984,13 @@ impl Pass<'_> {
         scope: Scope,
         scalar: bool,
     ) -> Option<(Rows, Option<super::group_rows::Read>)> {
+        if self.in_lambda() {
+            self.error(
+                paren.syntax().text_range(),
+                "Subqueries inside array lambdas are not supported",
+            );
+            return None;
+        }
         let query = paren.query()?;
         let mut outer = Outer::of(scope);
         outer.match_recognize = self.mr_correlated_clause();
@@ -3121,6 +3128,21 @@ impl Pass<'_> {
                 },
             );
         }
+        let lambda = call.arg_list().and_then(|list| {
+            list.arguments().find_map(|arg| {
+                if let ast::Argument::LambdaArg(arg) = arg {
+                    Some(arg)
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(arg) = &lambda {
+            if !function.forms.iter().any(|form| form.lambda().is_some()) {
+                self.unexpected_lambda(arg);
+                return None;
+            }
+        }
         if function.name == "REPLACE_FIELDS" {
             if safe {
                 let prefix = TextRange::new(path_range.start(), name_range.start());
@@ -3293,6 +3315,18 @@ impl Pass<'_> {
             }
             _ => {}
         }
+        if lambda.is_some()
+            || (!function.forms.is_empty() && function.forms.iter().all(|f| f.lambda().is_some()))
+        {
+            if star {
+                self.error(range, format!("{fname} takes no `*`"));
+                return None;
+            }
+            if !ok {
+                return None;
+            }
+            return self.array_lambda(call, function, safe, scope);
+        }
         // The arguments, each by the kind of its parameter.
         let mut args = Vec::new();
         let mut ranges = Vec::new();
@@ -3399,7 +3433,7 @@ impl Pass<'_> {
                     arg.amp(),
                 ),
                 ast::Argument::LambdaArg(arg) => {
-                    self.unexpected_lambda(&arg);
+                    self.unexpected_lambda(arg);
                     ok = false;
                     continue;
                 }

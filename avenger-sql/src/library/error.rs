@@ -14,7 +14,7 @@ use datafusion::{
         array::{Array, ArrayRef, AsArray},
         datatypes::DataType,
     },
-    common::{exec_err, Result, ScalarValue},
+    common::{exec_err, DataFusionError, Result, ScalarValue},
     logical_expr::{
         ColumnarValue, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
     },
@@ -23,6 +23,63 @@ use datafusion::{
 use datafusion::{functions::expr_fn as f, logical_expr::lit};
 
 use super::{lit_str, null_when, Call, Function};
+
+// Evaluation of a physical scalar expression is synchronous. Tag SQL value
+// errors only while a SAFE lambda is evaluating, preserving the ordinary
+// DataFusion execution error (including its display and source) elsewhere.
+thread_local! { static IN_SAFE_BODY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+#[derive(Debug)]
+struct ValueError(String);
+impl std::fmt::Display for ValueError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for ValueError {}
+
+macro_rules! value_err {
+    ($($arg:tt)*)=>{Err($crate::library::error::value_error(format!($($arg)*)))};
+}
+pub(crate) use value_err;
+
+pub(crate) fn value_error(message: String) -> DataFusionError {
+    if IN_SAFE_BODY.get() {
+        DataFusionError::External(Box::new(ValueError(message)))
+    } else {
+        datafusion::common::exec_datafusion_err!("{message}")
+    }
+}
+fn catchable(error: &DataFusionError) -> bool {
+    use datafusion::arrow::error::ArrowError;
+    match error {
+        DataFusionError::External(e) => e.is::<ValueError>(),
+        DataFusionError::ArrowError(e, _) => matches!(
+            e.as_ref(),
+            ArrowError::CastError(_)
+                | ArrowError::DivideByZero
+                | ArrowError::ArithmeticOverflow(_)
+                | ArrowError::ParseError(_)
+        ),
+        DataFusionError::Context(_, e) | DataFusionError::Diagnostic(_, e) => catchable(e),
+        DataFusionError::Shared(e) => catchable(e),
+        _ => false,
+    }
+}
+pub(crate) fn safe_body<T>(eval: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IN_SAFE_BODY.set(self.0)
+        }
+    }
+    let _restore = Restore(IN_SAFE_BODY.replace(true));
+    match eval() {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if catchable(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
 
 /// GoogleSQL's `ERROR`.
 pub(super) fn functions() -> Vec<Function> {
@@ -142,8 +199,28 @@ impl ScalarUDFImpl for ErrorWhen {
                 let value = text(&array, if array.len() == 1 { 0 } else { row });
                 message = message.replacen("{}", &value, 1);
             }
-            return exec_err!("{message}");
+            return value_err!("{message}");
         }
         Ok(args.args[1].clone())
     }
+}
+
+#[test]
+fn safe_lambdas_catch_only_value_failures() {
+    for e in [
+        DataFusionError::ResourcesExhausted("limit".into()),
+        DataFusionError::Execution("unknown".into()),
+        DataFusionError::Internal("plan".into()),
+    ] {
+        assert!(safe_body::<()>(|| Err(e)).is_err());
+    }
+    assert!(
+        safe_body::<()>(|| Err(value_error("bad".into()).context("body")))
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        value_error("bad".into()),
+        DataFusionError::Execution(_)
+    ));
 }

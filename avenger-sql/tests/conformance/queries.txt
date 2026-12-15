@@ -655,3 +655,17 @@ FROM UNNEST([1,2]) AS x
 |> AGGREGATE COUNT(* HAVING MIN IF(x=1,0.0,-0.0)) AS zeroes,
     COUNT(* HAVING MAX IF(x=1,CAST('NaN' AS FLOAT64),2.0)) AS winners,
     ANY_VALUE(x HAVING MIN IF(x=1,CAST('NaN' AS FLOAT64),2.0)) AS picked
+## lambda-index
+FROM UNNEST([1,2]) AS n
+|> SELECT ARRAY_TRANSFORM([1,2,NULL], (x,i) -> x+i+n) AS mapped,
+    ARRAY_FILTER([1,2,NULL], (x,i) -> i=n OR x IS NULL) AS kept
+## lambda-includes
+FROM UNNEST([1,2]) AS n
+|> SELECT ARRAY_INCLUDES([NULL,1], x -> x=n) AS hit,
+    ARRAY_INCLUDES([1,2], x -> IF(x=1,TRUE,ERROR('late'))) AS early
+## lambda-safe
+FROM UNNEST([1,2,3]) AS n
+|> SELECT SAFE.ARRAY_TRANSFORM([n], x -> IF(x=2,ERROR('boom'),x)) AS mapped,
+    SAFE.ARRAY_FILTER([n], x -> IF(x=2,ERROR('boom'),TRUE)) AS kept
+## lambda-arity
+FROM UNNEST([1]) AS n |> SELECT ARRAY_INCLUDES([n], (x,i) -> x=i) AS bad
