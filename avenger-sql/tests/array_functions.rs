@@ -405,6 +405,27 @@ async fn host_inputs() {
         errors.iter().any(|e| e.message.contains("orderable")),
         "{errors:?}"
     );
+    let errors = pass::analysis_in(
+        &catalog,
+        "FROM host |> SELECT RANGE_BUCKET(NULL,charts) AS n",
+    )
+    .diagnostics;
+    assert!(
+        errors.iter().any(|e| e.message.contains("orderable")),
+        "{errors:?}"
+    );
+    let bins = pass::run_in(&pass::session(), &catalog,
+        "FROM host |> SELECT RANGE_BUCKET(3,big) AS a, RANGE_BUCKET(4,fixed) AS b,
+         RANGE_BUCKET('y',words) AS c, RANGE_BUCKET(6,encoded) AS d, SAFE.RANGE_BUCKET(0.0,floats) AS e",
+    ).await.unwrap();
+    assert_eq!(
+        bins[0]
+            .columns()
+            .iter()
+            .map(|a| literal(a, 0))
+            .collect::<Vec<_>>(),
+        ["1", "2", "2", "0", "NULL"]
+    );
     let b=pass::run_in(&pass::session(),&catalog,"FROM host |> SELECT ARRAY_FIRST(ARRAY_LAST_N(fixed,1)) AS f,
         ARRAY_SUM(big) AS n, ARRAY_INCLUDES(words,'y') AS hit, ARRAY_SUM(prices)=NUMERIC '3.5' AS correct,
         ARRAY_AVG(floats) AS mean, ARRAY_MIN(times)=ARRAY_LAST(times) AS earliest, ARRAY_MIN(periods)=INTERVAL 1 DAY AS shortest,
@@ -465,4 +486,131 @@ async fn array_interval_domains() {
         .unwrap();
     let v = mean.as_primitive::<IntervalMonthDayNanoType>().value(0);
     assert_eq!((v.months, v.days), (1, 15));
+}
+
+#[tokio::test]
+async fn bucket() {
+    check(&[
+        ("RANGE_BUCKET(3,[])", "0"),
+        ("RANGE_BUCKET(-1,[0,10])", "0"),
+        ("RANGE_BUCKET(0,[0,10])", "1"),
+        ("RANGE_BUCKET(10,[0,10,10,40])", "3"),
+        ("RANGE_BUCKET(11,[0,10,10,40])", "3"),
+        ("RANGE_BUCKET(40,[0,10,10,40])", "4"),
+        ("RANGE_BUCKET(41,[0,10,10,40])", "4"),
+        ("RANGE_BUCKET(NULL,[2,1])", "NULL"),
+        ("RANGE_BUCKET(1,CAST(NULL AS ARRAY<INT64>))", "NULL"),
+        ("RANGE_BUCKET(CAST('NaN' AS FLOAT64),[2.0,1.0])", "NULL"),
+        (
+            "RANGE_BUCKET(CAST('inf' AS FLOAT64),[0.0,CAST('inf' AS FLOAT64)])",
+            "2",
+        ),
+        ("RANGE_BUCKET(-0.0,[0.0,-0.0])", "2"),
+        ("RANGE_BUCKET('b',['a','b'])", "2"),
+        ("RANGE_BUCKET(b'b',[b'a',b'c'])", "1"),
+        ("RANGE_BUCKET(TRUE,[FALSE,TRUE])", "2"),
+        (
+            "RANGE_BUCKET(INTERVAL 1 YEAR,[INTERVAL 12 MONTH,INTERVAL 1 YEAR])",
+            "2",
+        ),
+        ("RANGE_BUCKET('2025-01-01',[DATE '2025-01-01'])", "1"),
+        ("RANGE_BUCKET(DATE '2025-01-01',['2025-01-01'])", "1"),
+        ("RANGE_BUCKET(1.2,[1,2])", "1"),
+        ("RANGE_BUCKET(1.1,[NUMERIC '1.1'])", "1"),
+        ("RANGE_BUCKET(0.5,[+1,++2])", "0"),
+        (
+            "RANGE_BUCKET(NUMERIC '9007199254740992',[9007199254740993.0])",
+            "1",
+        ),
+        ("SAFE.RANGE_BUCKET(1,[2,3,NULL])", "NULL"),
+        (
+            "SAFE.RANGE_BUCKET(1.0,[2.0,CAST('NaN' AS FLOAT64)])",
+            "NULL",
+        ),
+        ("IF(FALSE,RANGE_BUCKET(1,[2,1]),9)", "9"),
+    ])
+    .await;
+    for expr in [
+        "RANGE_BUCKET(1,[2,4,3])",
+        "RANGE_BUCKET(1,[2,3,NULL])",
+        "RANGE_BUCKET(1.0,[2.0,3.0,CAST('NaN' AS FLOAT64)])",
+    ] {
+        assert!(value(expr)
+            .await
+            .unwrap_err()
+            .join("")
+            .contains("position 3"));
+    }
+    assert!(
+        value("SAFE.RANGE_BUCKET(1,CAST(ERROR('argument') AS ARRAY<INT64>))")
+            .await
+            .unwrap_err()
+            .join("")
+            .contains("argument")
+    );
+}
+
+#[test]
+fn bucket_errors() {
+    for (expr, at) in [
+        ("RANGE_BUCKET(2,NULL)", "NULL"),
+        ("RANGE_BUCKET([1],[])", "[1]"),
+        (
+            "RANGE_BUCKET(CAST(1.1 AS FLOAT64),[NUMERIC '1.1'])",
+            "[NUMERIC '1.1']",
+        ),
+        (
+            "RANGE_BUCKET(DATETIME '2025-01-01 00:00:00',[DATE '2025-01-01'])",
+            "[DATE '2025-01-01']",
+        ),
+        ("RANGE_BUCKET(1,2)", "2"),
+        ("RANGE_BUCKET(1.2,ARRAY<INT64>[1,2])", "ARRAY<INT64>[1,2]"),
+        ("RANGE_BUCKET(1.2,[x,2])", "[x,2]"),
+        ("RANGE_BUCKET(STRUCT(1),[STRUCT(1)])", "STRUCT(1)"),
+        ("RANGE_BUCKET(1,boundaries=>[1])", "boundaries=>[1]"),
+        ("RANGE_BUCKET(DATE '2025-01-01',['invalid'])", "'invalid'"),
+    ] {
+        let errors = pass::errors(&format!("FROM t |> SELECT {expr} AS v"));
+        assert!(
+            errors.iter().any(|(_, loc)| loc == at),
+            "{expr}: {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bucket_batches() {
+    let rows = pass::run(
+        "FROM t |> ORDER BY x |> SELECT RANGE_BUCKET(x,[1,2,2,3]) AS fixed,
+       SAFE.RANGE_BUCKET(x,IF(x=2,[1,4,3],[1,x])) AS varying,
+       SAFE.RANGE_BUCKET(IF(x=1,NULL,x),[3,2]) AS invalid,
+       RANGE_BUCKET(IF(x>0,NULL,x),[3,2]) AS skipped,
+       RANGE_BUCKET(x,[1.5,2.5]) AS widened",
+    )
+    .await
+    .unwrap();
+    let values: Vec<_> = rows
+        .iter()
+        .flat_map(|b| {
+            (0..b.num_rows()).map(|i| {
+                b.columns()
+                    .iter()
+                    .map(|a| literal(a, i))
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+        })
+        .collect();
+    assert_eq!(
+        values,
+        ["1/2/NULL/NULL/0", "3/NULL/NULL/NULL/1", "4/2/NULL/NULL/2"]
+    );
+}
+
+#[tokio::test]
+async fn bucket_requires_compatible_units_even_for_nulls() {
+    let e = value("SAFE.RANGE_BUCKET(CAST(NULL AS INTERVAL),[INTERVAL 1 MONTH])")
+        .await
+        .unwrap_err();
+    assert!(e[0].contains("calendar months"), "{e:?}");
 }

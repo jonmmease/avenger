@@ -570,6 +570,8 @@ async fn optimization_keeps_one_volatile_call_per_interval_operand() {
         "ARRAY_LAST([v])",
         "ARRAY_FIND([v],INTERVAL 1 DAY)",
         "ARRAY_MAX([v,INTERVAL 1 DAY])",
+        "RANGE_BUCKET(v,[INTERVAL 1 DAY])",
+        "RANGE_BUCKET(INTERVAL 1 DAY,[v])",
         "WITH(x AS v, x = INTERVAL 1 DAY OR x = INTERVAL 2 DAY)",
     ] {
         let source = expr.replace('v', "(INTERVAL CAST(RAND()*3 AS INT64) DAY)");
@@ -618,4 +620,33 @@ async fn baked_arrays_keep_offsets_values_and_safe_errors() {
             assert!(c.as_boolean().iter().all(|v| v == Some(true)), "{c:?}");
         }
     }
+}
+
+#[tokio::test]
+async fn baked_buckets_validate_each_list() {
+    let batches = baked_rows(
+        "FROM UNNEST([1,2,3]) AS x |> ORDER BY x
+        |> SELECT RANGE_BUCKET(x,[1,2,2]) AS fixed,
+        SAFE.RANGE_BUCKET(x,IF(x=2,[2,1],[1,x])) AS varying",
+    )
+    .await;
+    let values: Vec<_> = batches
+        .iter()
+        .flat_map(|b| {
+            (0..b.num_rows()).map(move |i| {
+                (
+                    pass::values::literal(b.column(0), i),
+                    pass::values::literal(b.column(1), i),
+                )
+            })
+        })
+        .collect();
+    assert_eq!(
+        values,
+        [
+            ("1".into(), "2".into()),
+            ("3".into(), "NULL".into()),
+            ("3".into(), "2".into())
+        ]
+    );
 }

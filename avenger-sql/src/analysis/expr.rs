@@ -336,6 +336,13 @@ fn error_range(error: &CallError, ranges: &[TextRange], range: TextRange) -> Tex
     }
 }
 
+fn is_chart_expr(expr: &Expr, schema: Option<&DFSchema>) -> bool {
+    schema.is_some_and(|schema| {
+        expr.to_field(schema)
+            .is_ok_and(|(_, field)| crate::functions::composition::is_chart(&field))
+    })
+}
+
 fn is_null_literal(expr: &Expr) -> bool {
     matches!(expr, Expr::Literal(ScalarValue::Null, _))
 }
@@ -2124,6 +2131,7 @@ impl Pass<'_> {
             args[2].1 = Arg::Value(value);
         }
         let lists = match op {
+            Bucket => [false, true],
             Any | All => [true, true],
             Find | Offset | FindAll | Offsets | Includes => [true, false],
             _ => return Some(()),
@@ -2143,6 +2151,21 @@ impl Pass<'_> {
                 };
                 self.array_literals(syntax[i].clone(), *target, &element, &mut operands[i])?;
             }
+        } else if op == Bucket {
+            // Check chart metadata before coercion to the physical bytes type.
+            let boundaries = self.type_of(b, scope)?;
+            if is_chart_expr(a, scope.schema)
+                || library::array::element_field(&boundaries)
+                    .is_some_and(|f| crate::functions::composition::is_chart(f))
+            {
+                self.error(at(0), "RANGE_BUCKET requires orderable elements");
+                return None;
+            }
+            if boundaries == DataType::Null {
+                self.error(at(1),"The boundaries of RANGE_BUCKET must be an array. Give NULL an array type with CAST.");
+                return None;
+            }
+            self.membership_literals(syntax[0].clone(), syntax[1].clone(), &mut operands, scope)?;
         } else {
             operands.swap(0, 1);
             self.membership_literals(syntax[1].clone(), syntax[0].clone(), &mut operands, scope)?;
@@ -3278,12 +3301,6 @@ impl Pass<'_> {
             pass.imported_builtin(&names)
                 .filter(|builtin| builtin.is_tool())
                 .map(|_| names.join("."))
-        };
-        let is_chart_expr = |expr: &Expr, schema: Option<&DFSchema>| -> bool {
-            schema.is_some_and(|schema| {
-                expr.to_field(schema)
-                    .is_ok_and(|(_, field)| crate::functions::composition::is_chart(&field))
-            })
         };
         for (position, argument) in list.iter().flat_map(|list| list.arguments()).enumerate() {
             // An error of a target is at the target, without its marker.

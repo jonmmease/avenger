@@ -638,3 +638,11 @@ FROM UNNEST([1,2]) AS x |> EXTEND [x,x+1,x] AS a
 ## array-reductions
 FROM UNNEST([1,2]) AS x |> EXTEND [x,NULL,x+1] AS a
 |> SELECT ARRAY_MIN(a) AS lo, ARRAY_MAX(a) AS hi, ARRAY_AVG(a) AS mean, ARRAY_SUM(a) AS total
+## range-bucket
+FROM UNNEST([NULL,-1,0,10,11,40,41]) AS x
+|> SELECT RANGE_BUCKET(x,[0,10,10,40]) AS fixed,
+    SAFE.RANGE_BUCKET(x, IF(x=10,[1,3,2],[0,40])) AS varying
+## range-bucket-literals
+FROM UNNEST([1]) AS n |> SELECT RANGE_BUCKET(1.2,[1,2]) AS widened,
+    RANGE_BUCKET(NUMERIC '9007199254740992',[9007199254740993.0]) AS rounded,
+    RANGE_BUCKET(INTERVAL 1 YEAR,[INTERVAL 12 MONTH,INTERVAL 1 YEAR]) AS tied

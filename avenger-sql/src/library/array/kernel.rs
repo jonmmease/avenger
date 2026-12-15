@@ -10,7 +10,7 @@ use datafusion::{
         },
         buffer::{NullBuffer, OffsetBuffer},
         compute::take,
-        datatypes::{DataType, Float16Type, Float32Type, Float64Type, Int64Type},
+        datatypes::{DataType, FieldRef, Float16Type, Float32Type, Float64Type, Int64Type},
     },
     common::{exec_err, Result},
     logical_expr::{
@@ -41,6 +41,7 @@ pub(crate) enum Op {
     Max,
     Sum,
     Avg,
+    Bucket,
 }
 
 impl Op {
@@ -63,6 +64,7 @@ impl Op {
         (Max, "ARRAY_MAX"),
         (Sum, "ARRAY_SUM"),
         (Avg, "ARRAY_AVG"),
+        (Bucket, "RANGE_BUCKET"),
     ];
 
     pub(crate) fn named(name: &str) -> Option<Self> {
@@ -103,23 +105,21 @@ impl Op {
         }))
     }
 
-    pub(super) fn plan(self, call: &Call) -> Result<Expr, CallError> {
+    pub(in crate::library) fn plan(self, call: &Call) -> Result<Expr, CallError> {
         if matches!(
             self,
-            Includes | Any | All | Find | Offset | FindAll | Offsets | Min | Max
+            Includes | Any | All | Find | Offset | FindAll | Offsets | Min | Max | Bucket
         ) {
             call.key("T")?;
         }
         let mut args: Vec<_> = call.values().into_iter().flatten().collect();
+        // The array kernels take the list first, even for RANGE_BUCKET(point, list).
+        if self == Bucket {
+            args.swap(0, 1);
+        }
         let ty = call.type_of(&args[0])?;
-        let field = match unpack(&ty) {
-            DataType::List(f)
-            | DataType::LargeList(f)
-            | DataType::FixedSizeList(f, _)
-            | DataType::ListView(f) => f,
-            _ => return Err(call.error_at(0, "Expected an array")),
-        };
-        if matches!(self, Min | Max)
+        let field = element_field(&ty).ok_or_else(|| call.error_at(0, "Expected an array"))?;
+        if matches!(self, Min | Max | Bucket)
             && (crate::functions::composition::is_chart(field)
                 || matches!(
                     Ty::of_arrow(field.data_type()),
@@ -191,7 +191,9 @@ impl ScalarUDFImpl for Kernel {
             (Any | All, [DataType::List(other)]) if item == other.data_type() => DataType::Boolean,
             (Includes, [value]) if item == value => DataType::Boolean,
             (Find, [value, DataType::Boolean]) if item == value => item.clone(),
-            (Offset, [value, DataType::Boolean]) if item == value => DataType::Int64,
+            (Offset, [value, DataType::Boolean]) | (Bucket, [value]) if item == value => {
+                DataType::Int64
+            }
             (FindAll, [value]) if item == value => types[0].clone(),
             (Offsets, [value]) if item == value => Ty::Array(Box::new(Ty::Int64)).arrow(),
             _ => return exec_err!("Invalid argument types for {}: {types:?}", self.name),
@@ -221,6 +223,7 @@ impl ScalarUDFImpl for Kernel {
             Includes | Any | All | Find | FindAll | Offset | Offsets => {
                 self.search(list, &args.args[1..], rows, ty)?
             }
+            Bucket => bucket(list, &args.args[1].to_array(1)?, rows, self.safe)?,
             Min | Max => extreme(list, self.op == Max)?,
             Sum | Avg => super::reduce::reduce(list, self.op == Avg, self.safe, ty)?,
         };
@@ -235,6 +238,16 @@ fn unpack(mut ty: &DataType) -> &DataType {
         ty = value;
     }
     ty
+}
+
+pub(crate) fn element_field(ty: &DataType) -> Option<&FieldRef> {
+    match unpack(ty) {
+        DataType::List(f)
+        | DataType::LargeList(f)
+        | DataType::FixedSizeList(f, _)
+        | DataType::ListView(f) => Some(f),
+        _ => None,
+    }
 }
 
 // Scalar arguments have one slot. A column has one slot per row.
@@ -520,9 +533,84 @@ fn extreme(list: &ListArray, max: bool) -> Result<ArrayRef> {
     Ok(take(list.values(), &UInt32Array::from(indices), None)?)
 }
 
+/// Validate even the suffix beyond the first greater bound. A null point
+/// skips validation, including for a shared invalid boundary array.
+fn bucket(list: &ListArray, points: &ArrayRef, rows: usize, safe: bool) -> Result<ArrayRef> {
+    let bounds = list.values();
+    let adjacent = ordering(bounds, bounds)?;
+    let compare = ordering(bounds, points)?;
+    let shared = list.len() == 1 && rows > 1;
+    let mut shared_valid = None;
+    let mut result = Vec::with_capacity(rows);
+    for row in 0..rows {
+        let i = slot(list, row);
+        let p = slot(points, row);
+        if list.is_null(i) || points.is_null(p) || nan(points, p) {
+            result.push(None);
+            continue;
+        }
+        let items = range(list, i);
+        let mut count = 0;
+        let valid = if let Some(valid) = shared_valid {
+            valid
+        } else {
+            let mut valid = true;
+            for (at, j) in items.clone().enumerate() {
+                let problem = if bounds.is_null(j) {
+                    Some("is NULL")
+                } else if nan(bounds, j) {
+                    Some("is NaN")
+                } else if at > 0 && adjacent(j - 1, j).is_gt() {
+                    Some("is less than the previous boundary")
+                } else {
+                    None
+                };
+                if let Some(problem) = problem {
+                    if !safe {
+                        return exec_err!("RANGE_BUCKET boundary at position {} {problem}", at + 1);
+                    }
+                    valid = false;
+                    break;
+                }
+                if !shared && !compare(j, p).is_gt() {
+                    count += 1
+                }
+            }
+            if shared {
+                shared_valid = Some(valid);
+            }
+            valid
+        };
+        if !valid {
+            result.push(None);
+            continue;
+        }
+        if shared {
+            // Upper bound, including all duplicates. Reuse the validation
+            // above for every point in the batch.
+            let (mut lo, mut hi) = (items.start, items.end);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if compare(mid, p).is_gt() {
+                    hi = mid
+                } else {
+                    lo = mid + 1
+                }
+            }
+            count = (lo - items.start) as i64;
+        }
+        result.push(Some(count));
+    }
+    Ok(Arc::new(Int64Array::from(result)))
+}
+
 #[test]
 fn decoded_kernels_require_matching_inputs() {
     let list = Ty::Array(Box::new(Ty::Float64)).arrow();
+    assert!(Bucket
+        .udf(false)
+        .return_type(&[list.clone(), DataType::Int64])
+        .is_err());
     assert!(Slice
         .udf(false)
         .return_type(std::slice::from_ref(&list))

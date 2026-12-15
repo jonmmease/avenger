@@ -10,7 +10,7 @@ use super::{cast, lit_i64, Function};
 mod kernel;
 mod reduce;
 pub(super) use kernel::Kernel;
-pub(crate) use kernel::Op;
+pub(crate) use kernel::{element_field, Op};
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
