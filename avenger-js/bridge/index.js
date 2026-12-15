@@ -1,6 +1,9 @@
 import {decimalText, parseDecimal} from './decimal.js';
 import {encode,decode} from './state.js';
-import {batchType, binary, dateDay, timestamp, TimeUnit, decimal128, decimal256, bool, float64, int64, utf8} from '@uwdata/flechette';
+import {binary, dateDay, timestamp, TimeUnit, decimal128, decimal256, bool, float64, int64, utf8} from '@uwdata/flechette';
+import {
+    BinaryBatch, BoolBatch, DateDayBatch, DecimalBigIntBatch, DirectBatch, Utf8Batch
+} from '@uwdata/flechette/src/batch.js';
 
 const View = DataView, get32 = View.prototype.getUint32;
 const U8 = Uint8Array, U32 = Uint32Array, I32 = Int32Array;
@@ -34,8 +37,20 @@ function memory(input) {
 
 // Binding chooses the batch type once. Physical vectors stay private.
 const Wide = BigUint64Array;
-const types = {Bytes: binary(), Date: dateDay(), Timestamp: timestamp(TimeUnit.MICROSECOND,'UTC'), Numeric: decimal128(38,9), BigNumeric: decimal256(76,38), Boolean: bool(), Float64: float64(), Int64: int64(), String: utf8()};
-const options = {useBigInt: true, useBigIntTimestamp: true, useDecimalInt: true};
+// Select the same readers as Flechette's batchType with useBigInt,
+// useBigIntTimestamp and useDecimalInt, without importing every Arrow reader.
+const types = {
+    Bytes: {type: binary(), Batch: BinaryBatch},
+    Date: {type: dateDay(), Batch: DateDayBatch},
+    Timestamp: {type: timestamp(TimeUnit.MICROSECOND,'UTC'), Batch: DirectBatch},
+    Numeric: {type: decimal128(38,9), Batch: DecimalBigIntBatch},
+    BigNumeric: {type: decimal256(76,38), Batch: DecimalBigIntBatch},
+    Boolean: {type: bool(), Batch: BoolBatch},
+    Float64: {type: float64(), Batch: DirectBatch},
+    Int64: {type: int64(), Batch: DirectBatch},
+    String: {type: utf8(), Batch: Utf8Batch}
+};
+
 // Lists and structs use the child batch readers but materialize a fresh
 // logical value on every access. Constants follow the scalar path.
 function nestedReader(type, constant) {
@@ -83,8 +98,7 @@ function nodeCount(type) {
 
 function reader([name, constant]) {
     if (typeof name === 'object') return nestedReader(name,constant);
-    const type = types[name];
-    const Batch = batchType(type, options);
+    const {type, Batch} = types[name];
     const scale = name === 'Numeric' ? 9 : name === 'BigNumeric' ? 38 : 0;
     const words = scale === 9 ? 2 : scale === 38 ? 4 : 1;
     const ArrayType = name === 'Date' ? I32 : name === 'Timestamp' ? I64 : scale ? Wide : name === 'Float64' ? F64 : name === 'Int64' ? I64 : U8;
