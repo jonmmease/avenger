@@ -843,10 +843,10 @@ FROM (
         WHEN 'ready' THEN text_box('Click or press Space', font_size => 20, font_weight => 600)
         WHEN 'over' THEN overlay(
             layer(badge, width => 216, height => 62),
-            vstack(
+            flex_column(
                 text_box('Game over', font_size => 20, font_weight => 600),
                 text_box('Click or press Space to reset', font_size => 15),
-                align => 'center',
+                align_items => 'center',
                 gap => 3,
             ),
         )
