@@ -1,5 +1,7 @@
 [workspace]
 members = [
+    "avenger-js",
+    "avenger-js-analysis",
     "avenger-typst-label",
     "avenger-color",
     "avenger-fonts",

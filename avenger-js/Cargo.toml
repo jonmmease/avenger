@@ -1,0 +1,11 @@
+[package]
+name = "avenger-js"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+datafusion.workspace = true
+sha2 = "0.10"
+serde.workspace = true
+arrow-schema = { workspace = true, features = ["serde"] }
+serde_json.workspace = true

@@ -19,7 +19,7 @@ out="$quarto2/runtime"
 # The library, the crates that read the graphs that the CLI writes and run their events, and the
 # crates that evaluate and draw a chart, its widgets, its maps, and its images, whose trees
 # RUNTIME records.
-trees=(avenger-chart-web avenger-query-web avenger-query-graph avenger-streaming avenger-chart-datafusion avenger-selection avenger-selection-datafusion avenger-datafusion-shared avenger-datafusion-recursive avenger-datafusion-if avenger-datafusion-group-rows avenger-datafusion-transforms avenger-sql avenger-chart avenger-chart-eval avenger-chart-app avenger-style avenger-widgets avenger-geo avenger-guides-geo avenger-image avenger-wgpu)
+trees=(avenger-chart-web avenger-query-web avenger-query-graph avenger-js avenger-streaming avenger-chart-datafusion avenger-selection avenger-selection-datafusion avenger-datafusion-shared avenger-datafusion-recursive avenger-datafusion-if avenger-datafusion-group-rows avenger-datafusion-transforms avenger-sql avenger-chart avenger-chart-eval avenger-chart-app avenger-style avenger-widgets avenger-geo avenger-guides-geo avenger-image avenger-wgpu)
 dirty=$(git -C "$repo" status --porcelain -- "${trees[@]}" | head -n 1)
 if [[ -n "$dirty" ]]; then
   echo "build-runtime.sh: commit the changes of ${trees[*]} first" >&2

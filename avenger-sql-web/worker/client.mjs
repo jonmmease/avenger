@@ -18,7 +18,7 @@ export async function openProject(name, initial, { onSchemas = () => {}, onError
 
   function openLanguage() {
     const text = Object.fromEntries(Object.keys(files).map(path => [
-      path, /(?:^|\/)avenger\.toml$|\.av\.(sql|qmd)$|\.css$/.test(path) ? files[path] : "",
+      path, /(?:^|\/)avenger\.toml$|\.av\.(sql|qmd)$|\.(css|m?js)$/.test(path) ? files[path] : "",
     ]));
     const worker = session("language", assets, { name, files: text, schemas }, onError);
     language = worker;
@@ -135,6 +135,19 @@ export async function openProject(name, initial, { onSchemas = () => {}, onError
     modules: () => [...modules],
     async setText(path, text) {
       closed();
+      if (/\.m?js$/.test(path) && Object.hasOwn(files, path)) {
+        revision++;
+        files[path] = text;
+        language.close();
+        cancel(query);
+        query.worker.close();
+        schemas = undefined;
+        const ready = openLanguage();
+        const state = openQuery();
+        discover(state);
+        await Promise.all([ready, state.worker.opened]);
+        return;
+      }
       if (!modules.includes(path) && !scripts.includes(path)) throw Error("Unknown project script");
       revision++;
       files[path] = text;

@@ -1173,6 +1173,9 @@ impl Session {
             }
             match watched(&root, &self.target.files, path) {
                 Some(Watched::Project(relative)) => {
+                    if relative.ends_with(".mjs") || relative.ends_with(".js") {
+                        return self.reopen().await;
+                    }
                     match self.target.files.manifest().role(&relative) {
                         Some(Role::Module(_)) => {
                             let Ok(text) = std::fs::read_to_string(path) else {

@@ -142,6 +142,9 @@ pub fn watched(root: &Path, files: &ProjectFiles, path: &Path) -> Option<Watched
     if files.in_nested_project(&relative) {
         return None;
     }
+    if relative.ends_with(".mjs") || relative.ends_with(".js") {
+        return Some(Watched::Project(relative));
+    }
     match files.manifest().role(&relative) {
         None => Some(Watched::Data(relative)),
         Some(_) => Some(Watched::Project(relative)),

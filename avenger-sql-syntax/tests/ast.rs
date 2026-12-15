@@ -375,3 +375,25 @@ fn chains_keep_the_written_arguments_and_bind_the_receiver_first() {
     assert!(call.receiver().is_none());
     assert_eq!(call.path().unwrap().names().unwrap(), ["t", "x", "div"]);
 }
+
+#[test]
+fn javascript_literals_keep_their_sql_source_ranges() {
+    use avenger_sql_syntax::{format::format, parse, Role};
+    let text = r#"CREATE FUNCTION f() RETURNS STRING LANGUAGE js AS '''return "⚽\u0021";''';"#;
+    let tree = parse(text);
+    assert!(tree.diagnostics().is_empty());
+    let body = tree
+        .syntax()
+        .descendants()
+        .find_map(ast::JsInline::cast)
+        .unwrap();
+    let value = body.literal().unwrap().decoded_string().unwrap();
+    let i = value.text.find('!').unwrap();
+    assert_eq!(&text[value.spans[i]], r"\u0021");
+    let formatted = format(text, Role::Script);
+    assert!(
+        formatted.contains(r#"'''return "⚽\u0021";'''"#),
+        "{formatted}"
+    );
+    assert!(parse(&formatted).diagnostics().is_empty());
+}

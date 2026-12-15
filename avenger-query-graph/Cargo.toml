@@ -7,6 +7,7 @@ description = "A memoized graph of the subplans of DataFusion queries that filte
 readme = "README.md"
 
 [dependencies]
+avenger-js = { path = "../avenger-js" }
 async-trait = { workspace = true }
 # The rows of the events that the graph writes for the new values of its schedules.
 avenger-chart = { path = "../avenger-chart" }

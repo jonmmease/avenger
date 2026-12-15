@@ -132,7 +132,7 @@ CreateTableStmt =
 CreateFunctionStmt =
   'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
   ('aggregate' | 'table')? 'function' ('if' 'not' 'exists')? Path ParamList CallerWindow?
-  ReturnsClause? (Options FunctionBody | FunctionBody Options?)
+  ReturnsClause? JsLanguage? (Options FunctionBody | FunctionBody Options?)
 
 // A component or a tool has the header and the body of a GoogleSQL procedure, with `COMPONENT`
 // or `TOOL` in place of `PROCEDURE`. Its scope follows the rules of a function's, its parameters
@@ -270,7 +270,11 @@ ReturnsClause =
 
 /// `AS (expression)` of a function, or `AS query` of a table function.
 FunctionBody =
-  'as' ('(' Expr ')' | Query)
+  'as' ('(' Expr ')' | Query | JsInline | JsFile)
+
+JsLanguage = 'language' '#ident'
+JsInline = Literal
+JsFile = 'file' Literal
 
 // --- Names ---
 

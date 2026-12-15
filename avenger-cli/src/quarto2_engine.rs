@@ -354,7 +354,7 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                 .map(|images| (folder, images))
         }) {
             Ok((folder, images)) => {
-                let library = graph(&dir, &mut acting, &mut warnings).await;
+                let library = graph(&dir, &mut acting, &mut warnings).await?;
                 // A chart that acts in the page has its element in place of its images.
                 for element in acting {
                     responses[element.response]["outputs"] = json!([element.output]);
@@ -483,13 +483,13 @@ async fn graph(
     dir: &std::path::Path,
     acting: &mut [Element],
     warnings: &mut Vec<String>,
-) -> quarto2_runtime::Library {
+) -> Result<quarto2_runtime::Library, String> {
     use quarto2_runtime::Library;
     let queries: Vec<ChartQuery> = (acting.iter())
         .filter_map(|element| element.query.clone())
         .collect();
     if queries.is_empty() {
-        return Library::Chart;
+        return Ok(Library::Chart);
     }
     // The graph of the cells' charts, baked in the session of a page, as a file.
     let encoded = async {
@@ -504,9 +504,14 @@ async fn graph(
             }
             // A writer can restyle a constant chart without changing its rows.
             if encoded.plans == 0 && !encoded.has_writers {
-                return Library::Chart;
+                return Ok(Library::Chart);
             }
             quarto2_runtime::write_graph(dir, &encoded.bytes)
+        }
+        Err(datafusion::common::DataFusionError::External(error))
+            if error.is::<avenger_query_graph::chart_graph::UnapprovedJavaScript>() =>
+        {
+            return Err(error.to_string())
         }
         Err(error) => Err(error.to_string()),
     };
@@ -516,14 +521,14 @@ async fn graph(
             warnings.push(format!(
                 "the page keeps the first draw of SQL-written selections because their graph could not be published: {error}"
             ));
-            return Library::Chart;
+            return Ok(Library::Chart);
         }
         Err(error) => {
             warnings.push(format!(
                 "the charts restyle by their selections but do not filter or follow their \
                  widgets in the page: {error}"
             ));
-            return Library::Chart;
+            return Ok(Library::Chart);
         }
     };
     let graphed = acting.iter_mut().filter(|element| element.query.is_some());
@@ -538,7 +543,7 @@ async fn graph(
             "metadata": {},
         });
     }
-    Library::Query
+    Ok(Library::Query)
 }
 
 /// The color schemes `names` of a request, at least one, each once.
