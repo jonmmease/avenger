@@ -516,11 +516,11 @@ async fn stack_keys_and_grouped_text_survive_baking() {
     use avenger_chart::{charts_from_arrow, proto::node::Node, Decode};
     use avenger_query_graph::chart_graph::ChartGraph;
     let log = EventLog::new(events::schema()).unwrap();
-    let sql="FROM items |> AGGREGATE hstack(
+    let sql="FROM items |> AGGREGATE flex_row(
       layer(mark_canvas_rect(x=>1,y=>1,width=>12,height=>12,interactive=>FALSE),width=>14,height=>14),
-      track(text_box(label), share => id),padding=>4,id=>'choice',keys=>['id'],interactive=>TRUE
+      flex(text_box(label), grow => id),padding=>4,id=>'choice',keys=>['id'],interactive=>TRUE
     ) AS item GROUP BY id,label
-    |> AGGREGATE flow_agg(item ORDER BY id DESC) AS chart";
+    |> AGGREGATE flex_wrap_agg(item, wrap_mode => 'column', align_items => 'end' ORDER BY id DESC) AS chart";
     let live = charts(&context(), &store(), &log, vec![plan(sql, &log)]);
     let session = avenger_sql::bake::baked_session().unwrap().state();
     let encoded = live.bake(&session).await.unwrap().encode().await.unwrap();
@@ -537,6 +537,8 @@ async fn stack_keys_and_grouped_text_survive_baking() {
         let Some(Node::Flow(flow)) = &c.root().node else {
             panic!("flow")
         };
+        assert_eq!(flow.wrap_mode(), avenger_chart::proto::FlowWrap::Column);
+        assert_eq!(flow.align_items(), avenger_chart::proto::StackAlign::End);
         assert_eq!(flow.children.len(), 4);
         for (child, key) in flow.children.iter().zip((1..=4).rev()) {
             let Some(Node::Panel(p)) = &child.node else {

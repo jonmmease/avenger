@@ -131,7 +131,7 @@ const CONTENT: &[(&str, &[&str])] = &[
         "FlowPanel",
         &[
             "children",
-            "wrap",
+            "wrap_mode",
             "id",
             "role",
             "classes",

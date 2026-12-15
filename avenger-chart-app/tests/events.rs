@@ -1065,7 +1065,7 @@ async fn stack_hits_include_padding_and_gaps_but_skip_space_between_items() {
     };
     let chart = Chart::builder(
         Panel::new(Direction::Row)
-            .align(avenger_chart::proto::StackAlign::Start)
+            .align_items(avenger_chart::proto::StackAlign::Start)
             .children([item(9), item(3)]),
     )
     .padding_left(0.)
@@ -1098,7 +1098,7 @@ async fn stack_hits_include_padding_and_gaps_but_skip_space_between_items() {
         assert_eq!(click.mark_id.as_deref(), want.map(|_| "choice"), "{x}");
         if let Some(key) = want {
             assert_eq!(click.key_texts, texts(&[Some(key)]));
-            assert_eq!(click.mark_type.as_deref(), Some("hstack"));
+            assert_eq!(click.mark_type.as_deref(), Some("flex_row"));
             assert!(click.instance.is_none() && click.inverted_texts.is_empty());
         }
     }
@@ -1110,7 +1110,7 @@ async fn stack_capture_follows_the_pressed_key_and_only_clicks_the_same_item() {
     let chart = |keys: [i64; 2]| {
         Chart::builder(
             Panel::new(Direction::Row)
-                .align(StackAlign::Start)
+                .align_items(StackAlign::Start)
                 .children(keys.map(|key| {
                     Panel::new(Direction::Row)
                         .id("pick")

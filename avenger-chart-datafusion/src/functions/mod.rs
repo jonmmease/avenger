@@ -10,16 +10,16 @@
 mod bytes;
 mod combine;
 mod composition;
+mod flex;
 mod mark;
 mod rows;
-mod track;
 mod variable;
 mod widget;
 
 pub use combine::{combine, Combine};
 pub use composition::{aggregate_name, CompositionInstance};
+pub use flex::{flex, is_flex_item, FLEX_OPTIONS};
 pub use mark::MarkInstance;
-pub use track::{is_tracked, stack_track, TRACK_OPTIONS};
 pub use variable::variable_value;
 pub use widget::WidgetInstance;
 

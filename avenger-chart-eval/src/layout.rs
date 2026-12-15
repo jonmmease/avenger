@@ -776,7 +776,7 @@ impl Lowering<'_> {
                     Flow::new(children)
                         .id(ids.node(&path))
                         .padding(padding(style))
-                        .column(p.wrap == proto::FlowWrap::Column as i32)
+                        .column(p.wrap_mode == proto::FlowWrap::Column as i32)
                         .gap(Gap::new(style_number(style, Property::ColumnGap)))
                         .row_gap(Gap::new(style_number(style, Property::RowGap)))
                         .rows(Track::auto())

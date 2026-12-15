@@ -254,10 +254,11 @@ impl Composition {
                     .children(charts)
                     .into()
             }
-            CompositionKind::Flow => {
-                generated::apply_all_flow(proto::FlowPanel::builder().children(charts), &options)?
-                    .into()
-            }
+            CompositionKind::Flow => generated::apply_all_flex_wrap(
+                proto::FlowPanel::builder().children(charts),
+                &options,
+            )?
+            .into(),
             CompositionKind::HConcat | CompositionKind::VConcat => {
                 let direction = match kind {
                     CompositionKind::HConcat => Direction::Row,
@@ -278,10 +279,10 @@ impl Composition {
     fn panel(&self, options: &[Option<Arg>]) -> Result<Option<proto::PanelBuilder>, ArgError> {
         let panel = match self.kind {
             CompositionKind::HStack => {
-                generated::apply_all_hstack(proto::Panel::new(Direction::Row), options)?
+                generated::apply_all_flex_row(proto::Panel::new(Direction::Row), options)?
             }
             CompositionKind::VStack => {
-                generated::apply_all_vstack(proto::Panel::new(Direction::Column), options)?
+                generated::apply_all_flex_column(proto::Panel::new(Direction::Column), options)?
             }
             _ => return Ok(None),
         };
@@ -312,7 +313,7 @@ impl Composition {
                 self.panel(&options)?;
             }
             CompositionKind::Flow => {
-                generated::apply_all_flow(proto::FlowPanel::builder(), &options)?;
+                generated::apply_all_flex_wrap(proto::FlowPanel::builder(), &options)?;
             }
             CompositionKind::Layer => {
                 generated::apply_all_layer(proto::PlotBuilder::default(), &options)?;
@@ -685,7 +686,7 @@ fn partition_mut(node: &mut proto::Node) -> Option<&mut Vec<PartitionValue>> {
 impl proto::Track {
     /// Check a stack slot during planning when all its dimensions are known.
     pub fn check_stack_size(&self) -> Result<(), ArgError> {
-        crate::validate::track_size(self, "track", true).map_err(ArgError::invalid)
+        crate::validate::track_size(self, "flex", true).map_err(ArgError::invalid)
     }
 }
 

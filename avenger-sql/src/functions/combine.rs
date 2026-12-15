@@ -147,7 +147,7 @@ impl ScalarUDFImpl for CombineFunction {
         for (index, field) in charts.iter().enumerate() {
             if !is_chart(field)
                 && field.data_type() != &DataType::Null
-                && !avenger_chart_datafusion::functions::is_tracked(self.spec, field.data_type())
+                && !avenger_chart_datafusion::functions::is_flex_item(self.spec, field.data_type())
             {
                 return plan_err!(
                     "{name}() composes charts, and its argument {} is not a chart",

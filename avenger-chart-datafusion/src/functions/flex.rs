@@ -1,4 +1,4 @@
-//! A stack child and its sizing expressions travel in one column, including
+//! A flex item and its sizing expressions travel in one column, including
 //! through the ordering and partial states of an aggregate composition.
 use std::sync::{Arc, LazyLock};
 
@@ -22,55 +22,55 @@ use datafusion_expr::{
 };
 
 /// The named arguments after the chart, in the order of the struct fields.
-pub const TRACK_OPTIONS: [&str; 5] = ["length", "share", "min", "preferred", "max"];
+pub const FLEX_OPTIONS: [&str; 5] = ["length", "grow", "min", "basis", "max"];
 
-static TRACKED: LazyLock<DataType> = LazyLock::new(|| {
+static FLEX_ITEM: LazyLock<DataType> = LazyLock::new(|| {
     let fields = std::iter::once(chart_field("child", true))
-        .chain(TRACK_OPTIONS.map(|name| Field::new(name, DataType::Float64, true)));
+        .chain(FLEX_OPTIONS.map(|name| Field::new(name, DataType::Float64, true)));
     DataType::Struct(fields.collect())
 });
 
-pub fn is_tracked(spec: &Composition, ty: &DataType) -> bool {
-    spec.kind.is_stack() && ty == &*TRACKED
+pub fn is_flex_item(spec: &Composition, ty: &DataType) -> bool {
+    spec.kind.is_stack() && ty == &*FLEX_ITEM
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
-struct StackTrack(Signature);
+struct Flex(Signature);
 
-pub fn stack_track() -> ScalarUDF {
-    ScalarUDF::new_from_impl(StackTrack(Signature::user_defined(Volatility::Immutable)))
+pub fn flex() -> ScalarUDF {
+    ScalarUDF::new_from_impl(Flex(Signature::user_defined(Volatility::Immutable)))
 }
 
-impl ScalarUDFImpl for StackTrack {
+impl ScalarUDFImpl for Flex {
     fn name(&self) -> &str {
-        "avenger_stack_track"
+        "avenger_flex"
     }
     fn signature(&self) -> &Signature {
         &self.0
     }
     fn coerce_types(&self, types: &[DataType]) -> Result<Vec<DataType>> {
-        if types.len() != 1 + TRACK_OPTIONS.len() {
-            return plan_err!("track() requires a chart and its sizing options");
+        if types.len() != 1 + FLEX_OPTIONS.len() {
+            return plan_err!("flex() requires a chart and its sizing options");
         }
         let mut types = types.to_vec();
         types[1..].fill(DataType::Float64);
         Ok(types)
     }
     fn return_type(&self, _: &[DataType]) -> Result<DataType> {
-        Ok(TRACKED.clone())
+        Ok(FLEX_ITEM.clone())
     }
     fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
-        if args.arg_fields.len() != TRACK_OPTIONS.len() + 1 {
-            return plan_err!("track() requires a chart and its sizing options");
+        if args.arg_fields.len() != FLEX_OPTIONS.len() + 1 {
+            return plan_err!("flex() requires a chart and its sizing options");
         }
         let child = &args.arg_fields[0];
         if !is_chart_field(child) && child.data_type() != &DataType::Null {
-            return plan_err!("track() requires a chart as its first argument");
+            return plan_err!("flex() requires a chart as its first argument");
         }
         // Diagnose fixed sizing mistakes even if the input table has no rows.
         // Computed dimensions are validated on the finished panel instead.
         if args.scalar_arguments[1..].iter().all(Option::is_some) {
-            let mut values = [None; TRACK_OPTIONS.len()];
+            let mut values = [None; FLEX_OPTIONS.len()];
             for (value, arg) in values.iter_mut().zip(&args.scalar_arguments[1..]) {
                 if let ScalarValue::Float64(n) = arg.unwrap().cast_to(&DataType::Float64)? {
                     *value = n.map(|n| n as f32);
@@ -81,11 +81,11 @@ impl ScalarUDFImpl for StackTrack {
                 .check_stack_size()
                 .map_err(|e| plan_datafusion_err!("{e}"))?;
         }
-        Ok(Arc::new(Field::new(self.name(), TRACKED.clone(), false)))
+        Ok(Arc::new(Field::new(self.name(), FLEX_ITEM.clone(), false)))
     }
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         let DataType::Struct(fields) = args.return_type() else {
-            return exec_err!("expected a stack child");
+            return exec_err!("expected a flex item");
         };
         let mut columns = args
             .args
@@ -111,19 +111,17 @@ fn track_at(items: &StructArray, row: usize) -> Result<Track> {
     .map_err(|e| exec_datafusion_err!("{e}"))
 }
 
-fn make_track(
-    [length, share, min, preferred, max]: [Option<f32>; 5],
-) -> Result<Track, &'static str> {
-    let size = match (length, share) {
-        (Some(_), Some(_)) => return Err("track() takes either length or share"),
+fn make_track([length, grow, min, basis, max]: [Option<f32>; 5]) -> Result<Track, &'static str> {
+    let size = match (length, grow) {
+        (Some(_), Some(_)) => return Err("flex() takes either length or grow"),
         (Some(length), _) => Some(Size::Length(length)),
-        (_, Some(share)) => Some(Size::Share(share)),
+        (_, Some(grow)) => Some(Size::Share(grow)),
         _ => None,
     };
     Ok(Track {
         size,
         min,
-        preferred,
+        preferred: basis,
         max,
     })
 }
@@ -135,7 +133,7 @@ pub(super) fn children(
     keys: Option<&ArrayRef>,
 ) -> Result<Vec<Child>> {
     let items = match column.data_type() {
-        ty if is_tracked(spec, ty) => Some(column.as_struct()),
+        ty if is_flex_item(spec, ty) => Some(column.as_struct()),
         DataType::Struct(_) => return exec_err!("{}() received an invalid child", spec.name),
         _ => None,
     };

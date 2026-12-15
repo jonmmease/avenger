@@ -139,12 +139,12 @@ pub(crate) fn draw(
             Node::Panel(p) => (
                 p.interactive.then_some(p),
                 if p.direction == proto::Direction::Row as i32 {
-                    "hstack"
+                    "flex_row"
                 } else {
-                    "vstack"
+                    "flex_column"
                 },
             ),
-            Node::Flow(_) => (None, "flow"),
+            Node::Flow(_) => (None, "flex_wrap"),
             Node::Concat(_) => (None, "concat"),
             Node::Wrap(_) => (None, "wrap"),
             _ => continue,

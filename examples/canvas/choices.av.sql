@@ -11,7 +11,7 @@ SET checked = ARRAY(
 );
 
 FROM UNNEST(['Apples', 'Blood oranges', 'Cherries', 'Dragon fruit', 'Elderberries']) AS item_id
-|> AGGREGATE hstack(
+|> AGGREGATE flex_row(
      mark_canvas_rect(
        x => 1, y => 1, width => 12, height => 12, corner_radius => 2,
        stroke => '#196a68', interactive => FALSE,
@@ -21,4 +21,4 @@ FROM UNNEST(['Apples', 'Blood oranges', 'Cherries', 'Dragon fruit', 'Elderberrie
      text_box(item_id, font_size => 14),
      padding => 4, id => 'choice', keys => ['item_id'], interactive => TRUE
    ) AS item GROUP BY item_id
-|> AGGREGATE flow_agg(item, padding => 8 ORDER BY item_id) AS chart;
+|> AGGREGATE flex_wrap_agg(item, padding => 8 ORDER BY item_id) AS chart;

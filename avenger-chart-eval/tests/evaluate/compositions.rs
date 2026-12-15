@@ -583,13 +583,18 @@ fn stack_flow_reflows_at_the_padded_breakpoint() {
                 .interactive(true)
                 .children([TextBox::new(name).min_width(60.)])
         });
-        let chart = Chart::builder(FlowPanel::builder().children(items).wrap(wrap).padding(4.))
-            .padding_left(0.)
-            .padding_right(0.)
-            .padding_top(0.)
-            .padding_bottom(0.)
-            .build()
-            .unwrap();
+        let chart = Chart::builder(
+            FlowPanel::builder()
+                .children(items)
+                .wrap_mode(wrap)
+                .padding(4.),
+        )
+        .padding_left(0.)
+        .padding_right(0.)
+        .padding_top(0.)
+        .padding_bottom(0.)
+        .build()
+        .unwrap();
         let mut eval = evaluator(&chart);
         for width in [200., 199., 200.] {
             let evaluated = eval.evaluate(&host([width, 200.])).unwrap();
@@ -693,7 +698,7 @@ fn stack_stretch_grows_the_target_and_preserves_the_contents() {
     };
     let chart = Chart::builder(
         Panel::new(Direction::Column)
-            .align(StackAlign::Stretch)
+            .align_items(StackAlign::Stretch)
             .children([row("a", 25.), row("b", 80.)]),
     )
     .padding_left(0.)

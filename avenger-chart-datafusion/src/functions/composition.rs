@@ -26,9 +26,9 @@ use super::rows::{self, Rows};
 pub fn aggregate_name(spec: &Composition) -> &'static str {
     match spec.kind {
         CompositionKind::Layer => "layer_agg",
-        CompositionKind::HStack => "hstack_agg",
-        CompositionKind::VStack => "vstack_agg",
-        CompositionKind::Flow => "flow_agg",
+        CompositionKind::HStack => "flex_row_agg",
+        CompositionKind::VStack => "flex_column_agg",
+        CompositionKind::Flow => "flex_wrap_agg",
         CompositionKind::HConcat => "hconcat_agg",
         CompositionKind::VConcat => "vconcat_agg",
         _ => spec.name,
@@ -194,7 +194,7 @@ impl Accumulator for CompositionAccumulator {
         let instance = &self.instance;
         let name = instance.name;
         let columns = self.rows.sorted(instance.data(), &instance.order)?;
-        let children = super::track::children(instance.composition(), &columns[0], columns.get(1))?;
+        let children = super::flex::children(instance.composition(), &columns[0], columns.get(1))?;
         let order = match (instance.order.is_empty(), instance.column.is_some()) {
             (true, true) => ChildOrder::ByKey,
             _ => ChildOrder::AsGiven,

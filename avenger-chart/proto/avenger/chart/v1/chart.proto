@@ -546,7 +546,7 @@ message Panel {
   // Space inside all four edges, in CSS pixels.
   optional float padding = 4;
   // Cross-axis alignment. A row centers its children, a column aligns their starts.
-  StackAlign align = 5;
+  StackAlign align_items = 5;
   // One slot per child. Only tracks with a share grow beyond their preferred length.
   repeated Track tracks = 6 [(avenger.chart.v1.element) = "track"];
   // The name of this node, unique within its partition and item keys.
@@ -572,9 +572,9 @@ message FlowPanel {
   // Space inside each edge in CSS pixels. Defaults to 0.
   optional float padding = 3;
   // Cross-axis alignment of the items on each line. Defaults to start.
-  StackAlign align = 4;
+  StackAlign align_items = 4;
   // Greedy fills each line. Column uses one column if a single row cannot fit.
-  FlowWrap wrap = 5;
+  FlowWrap wrap_mode = 5;
   // The name of this node, unique within its partition and item keys.
   string id = 6;
   // The role of this node, for styling and events.

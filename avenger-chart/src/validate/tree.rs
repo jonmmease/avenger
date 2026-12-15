@@ -1144,7 +1144,11 @@ pub(crate) fn track_size(track: &proto::Track, path: &str, stack: bool) -> Resul
         if !stack || matches!(track.size, Some(track::Size::Length(_))) {
             return Err(fail(
                 path,
-                "track min and preferred apply only to non-fixed stack tracks",
+                if stack {
+                    "min and basis require a flexible item"
+                } else {
+                    "track min and preferred are unavailable in a concat"
+                },
             ));
         }
         non_negative(track.min.map(f64::from), path)?;
@@ -1152,10 +1156,7 @@ pub(crate) fn track_size(track: &proto::Track, path: &str, stack: bool) -> Resul
         let min = track.min.unwrap_or_default();
         let pref = track.preferred.unwrap_or(min);
         if pref < min || track.max.is_some_and(|max| max < pref) {
-            return Err(fail(
-                path,
-                "track sizes must satisfy min <= preferred <= max",
-            ));
+            return Err(fail(path, "flex sizes must satisfy min <= basis <= max"));
         }
     }
     match &track.size {
@@ -1163,14 +1164,19 @@ pub(crate) fn track_size(track: &proto::Track, path: &str, stack: bool) -> Resul
             non_negative(Some(f64::from(*length)), &format!("{path}.length"))?
         }
         Some(track::Size::Share(share)) => {
-            positive(Some(f64::from(*share)), &format!("{path}.share"))?
+            let name = if stack { "grow" } else { "share" };
+            positive(Some(f64::from(*share)), &format!("{path}.{name}"))?
         }
         None => {}
     }
     if track.max.is_some() && !matches!(track.size, Some(track::Size::Share(_))) {
         return Err(fail(
             format!("{path}.max"),
-            "a track has a maximum only with a share",
+            if stack {
+                "flex requires grow with max"
+            } else {
+                "a track has a maximum only with a share"
+            },
         ));
     }
     positive(track.max.map(f64::from), &format!("{path}.max"))

@@ -131,8 +131,8 @@ mark[role=crosshair_dot] { fill: env(background, white); }
 
 /* The playback control spans its host plot up to 480 pixels, centered, and adapts to light and
    dark color schemes. */
-plot[type=hstack], plot[type=vstack], plot[type=flow] { gap: 6; }
-plot[type=hstack] { align-items: center; }
+plot[type=flex_row], plot[type=flex_column], plot[type=flex_wrap] { gap: 6; }
+plot[type=flex_row] { align-items: center; }
 plot[role=playback] { max-width: 480; }
 mark[roles~=playback][role=track] { stroke: #999ea8; }
 mark[roles~=playback][role=fill] { stroke: #296bd9; }

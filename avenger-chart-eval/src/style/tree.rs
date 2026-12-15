@@ -438,20 +438,20 @@ fn composition(
                 plot_node,
                 "type",
                 if p.direction == proto::Direction::Row as i32 {
-                    "hstack"
+                    "flex_row"
                 } else {
-                    "vstack"
+                    "flex_column"
                 },
             );
             identify(tree, plot_node, &p.id, &p.classes);
             role(tree, plot_node, &p.role);
-            inline::stack(tree, plot_node, p.padding, p.gap, p.align);
+            inline::stack(tree, plot_node, p.padding, p.gap, p.align_items);
         }
         Node::Flow(p) => {
-            tree.set_attribute(plot_node, "type", "flow");
+            tree.set_attribute(plot_node, "type", "flex_wrap");
             identify(tree, plot_node, &p.id, &p.classes);
             role(tree, plot_node, &p.role);
-            inline::stack(tree, plot_node, p.padding, p.gap, p.align);
+            inline::stack(tree, plot_node, p.padding, p.gap, p.align_items);
         }
         Node::Text(p) => {
             tree.set_attribute(plot_node, "type", "text_box");

@@ -18,8 +18,16 @@ use crate::EvalWarning;
 /// `tests/naming.rs` checks the fields' names against the parts of these elements.
 #[doc(hidden)]
 pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
-    ("Panel", &[Element::Plot], &["padding", "gap", "align"]),
-    ("FlowPanel", &[Element::Plot], &["padding", "gap", "align"]),
+    (
+        "Panel",
+        &[Element::Plot],
+        &["padding", "gap", "align_items"],
+    ),
+    (
+        "FlowPanel",
+        &[Element::Plot],
+        &["padding", "gap", "align_items"],
+    ),
     (
         "TextBox",
         &[Element::Plot],

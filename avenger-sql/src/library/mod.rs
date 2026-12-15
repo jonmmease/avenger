@@ -1613,7 +1613,7 @@ impl Resolved {
 }
 
 /// Diagnostics know only the written name. Reference pages know the particular constructor,
-/// too, so they can distinguish e.g. a stack child from a concat size, both written `track`.
+/// too, so they can distinguish e.g. the different constructors written `title`.
 #[derive(Default)]
 struct ConstructorPlaces {
     examples: Vec<String>,

@@ -37,7 +37,7 @@ pub fn combine(
         .collect::<Result<Vec<_>>>()?;
     for value in values {
         let array: ArrayRef = value.into_array(rows)?;
-        charts.push(super::track::children(spec, &array, None)?);
+        charts.push(super::flex::children(spec, &array, None)?);
     }
     let mut builder = BinaryViewBuilder::with_capacity(rows);
     for row in 0..rows {

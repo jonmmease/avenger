@@ -643,10 +643,10 @@ async fn a_mark_call_that_is_not_interactive_sets_its_layers_flag() {
 #[tokio::test]
 async fn stack_slots_keep_empty_tracks_and_drop_null_children() {
     let c = chart(
-        "FROM UNNEST([1]) AS n |> SELECT hstack(
-        text_box('A'), track(NULL, length => 22),
-        track(text_box(2.5, measure_over => [0,100]), share => 1, min => 20, preferred => 60),
-        text_box('B'), track(layer(NULL, NULL), length => 14)) AS chart",
+        "FROM UNNEST([1]) AS n |> SELECT flex_row(
+        text_box('A'), flex(NULL, length => 22),
+        flex(text_box(2.5, measure_over => [0,100]), grow => 1, min => 20, basis => 60),
+        text_box('B'), flex(layer(NULL, NULL), length => 14)) AS chart",
     )
     .await;
     let Some(proto::node::Node::Panel(p)) = &c.root().node else {
@@ -659,26 +659,23 @@ async fn stack_slots_keep_empty_tracks_and_drop_null_children() {
     assert_eq!(p.tracks[1].preferred, Some(60.));
     assert_eq!(p.tracks[2], proto::Track::default());
     for (query, reason) in [
-        ("hstack(text_box('A'),interactive=>TRUE)", "id"),
+        ("flex_row(text_box('A'),interactive=>TRUE)", "id"),
         ("text_box(1,measure_over=>['hello'])", "measure_over"),
         ("text_box(1,measure_over=>[1.5])", "measure_over"),
         ("text_box(1,min_width=>n)", "constant"),
-        ("hstack(123,text_box('x'))", "chart"),
-        ("hstack(text_box('x'), tracks => [10])", "tracks"),
-        ("vstack(track(1, share => 1))", "chart"),
-        ("hstack(track(text_box(1), share => n - 1))", "share"),
+        ("flex_row(123,text_box('x'))", "chart"),
+        ("flex_row(text_box('x'), tracks => [10])", "tracks"),
+        ("flex_column(flex(1, grow => 1))", "chart"),
+        ("flex_row(flex(text_box(1), grow => n - 1))", "grow"),
         (
-            "hstack(track(text_box(1), length => 4, share => 2))",
-            "share",
+            "flex_row(flex(text_box(1), length => 4, grow => 2))",
+            "grow",
         ),
+        ("flex_row(flex(text_box(1), min => 8, basis => 4))", "basis"),
+        ("flex_wrap(flex(text_box(1), grow => 1))", "flex"),
+        ("hconcat(flex(text_box(1), grow => 1))", "flex"),
         (
-            "hstack(track(text_box(1), min => 8, preferred => 4))",
-            "preferred",
-        ),
-        ("flow(track(text_box(1), share => 1))", "track"),
-        ("hconcat(track(text_box(1), share => 1))", "track"),
-        (
-            "hstack(text_box('x'),keys=>['n','n'],id=>'box',interactive=>TRUE)",
+            "flex_row(text_box('x'),keys=>['n','n'],id=>'box',interactive=>TRUE)",
             "duplicate",
         ),
         (
@@ -696,7 +693,7 @@ async fn stack_aggregate_sorts_tracks_with_their_charts() {
     let c = chart(
         "FROM UNNEST([2, 1, 3]) AS n
         |> SELECT n, text_box(n) AS item
-        |> AGGREGATE vstack_agg(track(item, share => n, max => 100) ORDER BY n DESC) AS chart",
+        |> AGGREGATE flex_column_agg(flex(item, grow => n, max => 100) ORDER BY n DESC) AS chart",
     )
     .await;
     let Some(proto::node::Node::Panel(panel)) = &c.root().node else {
@@ -712,15 +709,15 @@ async fn stack_aggregate_sorts_tracks_with_their_charts() {
 #[tokio::test]
 async fn stack_keys_identify_each_item_in_a_group() {
     let query = "FROM UNNEST([1,2]) AS i |> SELECT 9 AS k, i
-       |> SELECT hstack(text_box(i),id=>'choice',keys=>['k'],interactive=>TRUE) AS item
-       |> AGGREGATE vstack_agg(item) AS chart";
+       |> SELECT flex_row(text_box(i),id=>'choice',keys=>['k'],interactive=>TRUE) AS item
+       |> AGGREGATE flex_column_agg(item) AS chart";
     let msg = error(query).await;
     assert!(msg.contains("conflict"), "{msg}");
     let msg = error(&query.replace("9 AS k", "CAST(NULL AS INT64) AS k")).await;
     assert!(msg.contains("non-null"), "{msg}");
     let msg = error(
         "FROM UNNEST([1]) AS i |> SELECT text_box(i) AS item,i
-        |> AGGREGATE hstack_agg(item,id=>'bad',interactive=>TRUE,keys=>['i']) AS chart",
+        |> AGGREGATE flex_row_agg(item,id=>'bad',interactive=>TRUE,keys=>['i']) AS chart",
     )
     .await;
     assert!(msg.contains("scalar stack"), "{msg}");
@@ -728,7 +725,7 @@ async fn stack_keys_identify_each_item_in_a_group() {
 
 #[tokio::test]
 async fn stack_keys_must_be_available_after_grouping() {
-    let msg=error("FROM penguins |> AGGREGATE hstack(
+    let msg=error("FROM penguins |> AGGREGATE flex_row(
         mark_canvas_symbol(x=>1,y=>2),text_box(species),id=>'choice',keys=>['island'],interactive=>TRUE
         ) AS chart GROUP BY species").await;
     assert!(msg.contains("island"), "{msg}");

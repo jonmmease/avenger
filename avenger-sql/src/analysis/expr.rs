@@ -3497,7 +3497,7 @@ impl Pass<'_> {
             self.owner_id(list.as_ref(), None, owner, range);
             if matches!(
                 function.name.as_str(),
-                "hstack" | "vstack" | "hstack_agg" | "vstack_agg"
+                "flex_row" | "flex_column" | "flex_row_agg" | "flex_column_agg"
             ) {
                 self.event_mark(fname, list.as_ref(), None, &[], arg_scope, range);
                 if let Some(keys) = super::selection::named(list.as_ref(), "keys") {

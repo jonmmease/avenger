@@ -233,7 +233,7 @@ pub(super) fn written_ids(
                     Some(Family::Composition)
                         if matches!(
                             name.to_ascii_lowercase().as_str(),
-                            "hstack" | "vstack" | "hstack_agg" | "vstack_agg"
+                            "flex_row" | "flex_column" | "flex_row_agg" | "flex_column_agg"
                         ) =>
                     {
                         Some(Part::Mark)

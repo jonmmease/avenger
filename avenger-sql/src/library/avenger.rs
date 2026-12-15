@@ -210,7 +210,7 @@ pub(super) fn constructors() -> Vec<Function> {
             Ok(udf.call(positional(call.values())))
         }));
     }
-    functions.push(stack_track());
+    functions.push(flex());
     functions.extend(channel_functions().iter().map(channel));
     functions
 }
@@ -1115,13 +1115,12 @@ fn runs(ty: &DataType) -> bool {
     }
 }
 
-/// The stack spelling of `track` wraps a chart. Concat tracks retain the
-/// option constructor, whose positional argument is a fixed length.
-fn stack_track() -> Function {
-    let udf = avenger_chart_datafusion::functions::stack_track();
+/// Size a direct child of a flex row or column, including its guides.
+fn flex() -> Function {
+    let udf = avenger_chart_datafusion::functions::flex();
     let mut function = Function::scalar(
-        "stack_track",
-        "Size one child along the direction of its stack.",
+        "flex",
+        "Size one child along the main axis of a flex row or column.",
     )
     .family(Family::Constructor)
     .param(
@@ -1129,12 +1128,12 @@ fn stack_track() -> Function {
         "The chart to place. A NULL chart omits the whole slot.",
     );
     let mut args = vec![any("child", true)];
-    for (name, doc) in avenger_chart_datafusion::functions::TRACK_OPTIONS.into_iter().zip([
+    for (name, doc) in avenger_chart_datafusion::functions::FLEX_OPTIONS.into_iter().zip([
         "A fixed size in CSS pixels. Use alone.",
         "A positive weight for dividing surplus space. Omit to keep the preferred size.",
         "Minimum size in CSS pixels, including guides.",
         "Preferred size in CSS pixels, including guides. Defaults to the child's measured size.",
-        "Maximum size in CSS pixels for a child with a share.",
+        "Maximum size in CSS pixels for a child with a positive grow weight.",
     ]) {
         function = function.param(name, doc);
         args.push(FormArg {
@@ -1166,7 +1165,7 @@ fn child_param(function: Function, spec: &Composition, doc: &str) -> Function {
             doc,
             Takes {
                 values: vec![Ty::Any],
-                constructors: vec![own_builds("track", "stack_track", false)],
+                constructors: vec![own_builds("flex", "flex", false)],
                 ..Takes::default()
             },
         )

@@ -431,29 +431,29 @@ vconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_
   title: Boolean -> display; Typst markup -> text; title(...)
   classes: array of string
   role: string
-hstack(chart, gap, padding, align, id, role, classes, interactive, keys)
+flex_row(chart, gap, padding, align_items, id, role, classes, interactive, keys)
   gap: number
   padding: number
-  align: one of start, center, end, stretch
+  align_items: one of start, center, end, stretch
   id: string
   role: string
   classes: array of string
   interactive: Boolean
   keys: array of string
-vstack(chart, gap, padding, align, id, role, classes, interactive, keys)
+flex_column(chart, gap, padding, align_items, id, role, classes, interactive, keys)
   gap: number
   padding: number
-  align: one of start, center, end, stretch
+  align_items: one of start, center, end, stretch
   id: string
   role: string
   classes: array of string
   interactive: Boolean
   keys: array of string
-flow(chart, gap, padding, align, wrap, id, role, classes)
+flex_wrap(chart, gap, padding, align_items, wrap_mode, id, role, classes)
   gap: number
   padding: number
-  align: one of start, center, end, stretch
-  wrap: one of greedy, column
+  align_items: one of start, center, end, stretch
+  wrap_mode: one of greedy, column
   id: string
   role: string
   classes: array of string

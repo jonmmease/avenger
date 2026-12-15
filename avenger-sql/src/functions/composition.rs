@@ -210,7 +210,7 @@ fn bind(
     };
     let (_, field) = chart.to_field(schema)?;
     if !is_chart(&field)
-        && !avenger_chart_datafusion::functions::is_tracked(spec, field.data_type())
+        && !avenger_chart_datafusion::functions::is_flex_item(spec, field.data_type())
     {
         return plan_err!(
             "{name}() takes a column of charts, and `{}` is not one",
