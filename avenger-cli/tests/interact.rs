@@ -7,6 +7,9 @@ use std::{
 };
 use tempfile::tempdir;
 
+#[path = "interact/falling_blocks.rs"]
+mod falling_blocks;
+
 fn project() -> tempfile::TempDir {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("avenger.toml"), "").unwrap();
