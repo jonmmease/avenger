@@ -205,7 +205,7 @@ async fn generate(graph: Arc<Resolved>, def: &Definition) -> Result<Definition> 
         avenger_js::SOURCE_LIMIT / 1024
     );
     let module = Definition {
-        source,
+        source: source.into(),
         origin: Source::Bundle,
         ..def.clone()
     };
@@ -225,7 +225,7 @@ pub async fn build(graph: Arc<Resolved>, functions: &Definitions) -> Result<Defi
             .await
             .with_context(|| format!("Bundling function {}", def.name))?;
         left = left
-            .checked_sub(module.source.len())
+            .checked_sub(module.source.byte_len())
             .context("Combined JavaScript size limit exceeded")?;
         out.insert(id.clone(), Arc::new(module));
     }
@@ -278,11 +278,15 @@ async fn verified_imports_and_notices() -> Result<()> {
     };
     let first = generate(graph.clone(), &def).await?;
     assert_eq!(first.id(), generate(graph.clone(), &def).await?.id());
+    let (source, _) = first.module_source().unwrap();
     for notice in ["/*! notice */", "//! notice2", "/*! entry */"] {
-        assert_eq!(first.source.matches(notice).count(), 1, "{}", first.source);
+        assert_eq!(source.matches(notice).count(), 1, "{source}");
     }
-    assert!(!first.source.contains("sourceMappingURL"));
-    def.source = def.source.replace(".bar", ".missing");
+    assert!(!source.contains("sourceMappingURL"));
+    let avenger_js::Body::Text(source) = &mut def.source else {
+        unreachable!()
+    };
+    *source = source.replace(".bar", ".missing");
     assert!(generate(graph, &def).await.is_err());
     Ok(())
 }
@@ -310,7 +314,11 @@ pub(super) async fn smoke(graph: Arc<Resolved>) -> Result<()> {
         .into(),
     };
     let first = generate(graph.clone(), &def).await?;
-    assert!(first.source.len() < 85000, "{} bytes", first.source.len());
+    assert!(
+        first.source.byte_len() < 85000,
+        "{} bytes",
+        first.source.byte_len()
+    );
     assert_eq!(first.id(), generate(graph.clone(), &def).await?.id());
     let mut other = def.clone();
     other.source = r#"

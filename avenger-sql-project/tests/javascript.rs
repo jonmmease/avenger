@@ -464,7 +464,8 @@ async fn library_preparation_precedes_variables_and_table_materialization() {
                 .into_iter()
                 .map(|(id, def)| {
                     let module = avenger_js::Definition {
-                        source: format!("export default function(x) {{return x + {step}n;}}"),
+                        source: format!("export default function(x) {{return x + {step}n;}}")
+                            .into(),
                         origin: avenger_js::Source::Bundle,
                         ..def.as_ref().clone()
                     };

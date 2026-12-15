@@ -1,5 +1,6 @@
 // Exercise a published graph with the real query worker and no package cache.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import { readFile, writeFile, readdir } from "node:fs/promises";
@@ -10,7 +11,7 @@ import { execFileSync } from "node:child_process";
 export const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const binary = process.env.AVENGER || join(repo, "target/release/avenger");
 
-export async function checkDocument(project, documentPath, { outputs, tamper, playback, change }) {
+export async function checkDocument(project, documentPath, { outputs, tamper, playback, change, chapter }) {
   const text = await readFile(documentPath, "utf8");
   let report;
   const server = createServer(async (req, res) => {
@@ -32,8 +33,8 @@ export async function checkDocument(project, documentPath, { outputs, tamper, pl
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   const origin = "http://127.0.0.1:" + server.address().port;
-  function render() {
-    const input = JSON.stringify({ protocol: 2, document: documentPath, text,
+  function render(document = documentPath, source = text) {
+    const input = JSON.stringify({ protocol: 2, document, text: source,
       projectDir: project, interactive: true, colorSchemes: ["light"], image: {format:"svg"} });
     const env = { ...process.env, AVENGER_ALLOW_JS: "1" };
     env.AVENGER_OFFLINE = "1";
@@ -54,8 +55,42 @@ export async function checkDocument(project, documentPath, { outputs, tamper, pl
     report = "<!doctype html><head>" + result.header + "</head><body style='max-width:760px'>" +
       result.cells.map(cell => cell.outputs[0].data["text/html"]).join("") + "</body>";
     assert(result.header,JSON.stringify(result).slice(0,1024));
-    const config = JSON.parse(result.header.match(/id="avenger-runtime">([^<]+)/)[1]);
+    const configuration = result => JSON.parse(result.header.match(/id="avenger-runtime">([^<]+)/)[1]);
+    const config = configuration(result);
+    const graph = result => result.cells.map(cell => cell.outputs[0].data["text/html"])
+      .join("").match(/ graph="([^"]+)"/)[1];
+    const name = graph(result);
     assert(config.javascript);
+    let otherGraph, otherFunctions;
+    if (chapter) {
+      const other = join(project, "second.av.qmd");
+      await writeFile(other, chapter);
+      const next = render(other, chapter);
+      const second = configuration(next);
+      otherGraph = graph(next);
+      otherFunctions = second.javascript;
+      assert.notEqual(name, otherGraph);
+      for (const key of ["wasm", "glue", "runtime", "element", "views", "worker", "fonts"]) {
+        assert.deepEqual(config[key], second[key]);
+      }
+      const a = config.javascript.functions, b = second.javascript.functions;
+      const changed = Object.keys(b).filter(id => !a[id]);
+      assert.equal(changed.length, 1);
+      for (const [id, entry] of Object.entries(b)) {
+        if (id !== changed[0]) assert.deepEqual(entry, a[id]);
+      }
+      const data = await readFile(join(project, b[changed[0]].url), "utf8");
+      assert.equal(data.split("chapter two").length, 2, "one copy of the function body");
+      assert(!next.header.includes("chapter two"));
+      const root = join(project, "_avenger", "published");
+      assert.deepEqual((await readdir(root)).sort(), ["assets", "functions", "graphs"]);
+      for (const folder of await readdir(root)) {
+        for (const file of await readdir(join(root, folder))) {
+          const bytes = await readFile(join(root, folder, file));
+          assert.equal(file.split(".")[0], createHash("sha256").update(bytes).digest("hex"));
+        }
+      }
+    }
     const engine = process.env.ENGINE || "chromium";
     browser = await createRequire(import.meta.url)("playwright")[engine].launch({
       channel: engine==="chromium" ? "chrome" : undefined, headless:true,
@@ -72,18 +107,29 @@ export async function checkDocument(project, documentPath, { outputs, tamper, pl
     await page.goto(origin);
     const workers = [];
     page.on("worker", worker => workers.push(worker.url()));
-    const sizes = await page.evaluate(async ({config, change}) => {
+    const sizes = await page.evaluate(async ({config, change, name, otherGraph, otherFunctions}) => {
+      const base = new URL(config.graphs, location.href);
       const { createRuntime } = await import(new URL(config.runtime, location.href));
       const { javascript, ...assets } = config;
       const runtime = await createRuntime(assets);
       try {
-        const url = new URL(config.graphs + "document.graph", location.href);
+        const url = new URL(name, base);
         // An unknown protobuf field changes the bytes but preserves the graph.
         const file = await (await fetch(url)).arrayBuffer();
         const bytes = new Uint8Array(file.byteLength + 2);
         bytes.set(new Uint8Array(file));
         bytes.set([120, 1], file.byteLength);
         const graphs = await Promise.all([runtime.openGraph(url, { javascript }), runtime.openGraph(bytes, { javascript })]);
+        if (otherGraph) {
+          const otherURL = new URL(otherGraph, base);
+          await runtime.openGraph(otherURL, { javascript }).then(
+            () => { throw Error("accepted a graph with different function IDs"); },
+            error => { if (error.message !== "graph open failed") throw error; },
+          );
+          // Close the second chapter before running the first chapter's functions again.
+          const peer = await runtime.openGraph(otherURL, { javascript: otherFunctions });
+          peer.close();
+        }
         if (change) {
           // Exercise the actual query worker even without a WebGPU adapter.
           for (const graph of graphs) {
@@ -109,7 +155,7 @@ export async function checkDocument(project, documentPath, { outputs, tamper, pl
           return sizes;
         });
       } finally {runtime.close()}
-    },{config, change});
+    },{config, change, name, otherGraph, otherFunctions});
     assert.equal(sizes[0].length,outputs);
     assert(sizes[0].every(n=>n>0));
     assert.deepEqual(sizes[0],sizes[1]);

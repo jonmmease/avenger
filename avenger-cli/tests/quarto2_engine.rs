@@ -473,39 +473,20 @@ fn a_chart_with_tools_draws_interactively_from_the_project_s_runtime() {
     // The chart without tools has its element too, and so does a chart of image marks, whose
     // images the page fetches.
     assert_eq!(live(&response), [true, true, true], "{response}");
-    // The runtime is in the project's `_avenger/runtime/`, with its hash and the fonts as gzip.
-    let folders: Vec<_> = std::fs::read_dir(root.join("_avenger"))
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    let folder = &root.join("_avenger/runtime");
-    let mut folders = folders;
-    folders.sort();
-    assert_eq!(folders, std::slice::from_ref(folder));
-    for file in [
-        "avenger_chart_web_bg.wasm.gz",
-        "avenger_chart_web.js",
-        "avenger_query_web_bg.wasm.gz",
-        "avenger_query_web.js",
-        "avenger-chart.js",
-        "avenger-query.js",
-        "avenger-query-worker.js",
-        "avenger-views.js",
-        "fonts/Lato-Regular.ttf.gz",
-        "HASH",
-    ] {
-        assert!(folder.join(file).is_file(), "{file}");
-    }
-    // The header gives the runtime's URL relative to the document, the smaller library, which
-    // draws the charts of a page without a graph, the fonts, the project's stylesheets, and the
-    // color schemes.
     let config = runtime_config(response["header"].as_str().unwrap());
-    assert_eq!(config["runtime"], "../_avenger/runtime/");
-    assert_eq!(config["library"], "avenger_chart_web");
-    let hash = std::fs::read_to_string(folder.join("HASH")).unwrap();
-    assert_eq!(config["version"], json!(hash));
-    assert_eq!(config["fonts"][0], "Lato-Bold.ttf");
+    assert!(config["worker"].is_null());
+    let asset = |value: &Value| {
+        let url = value.as_str().unwrap();
+        assert!(url.starts_with("../_avenger/published/assets/"), "{url}");
+        let path = document.parent().unwrap().join(url);
+        assert!(path.is_file(), "{url}");
+        path
+    };
+    for key in ["element", "views", "glue", "wasm"] {
+        asset(&config[key]);
+    }
+    let font = asset(&config["fonts"][0]);
+    assert_eq!(&std::fs::read(font).unwrap()[..2], &[0x1f, 0x8b]);
     assert_eq!(config["styles"]["entry"], "styles/main.css");
     assert_eq!(
         config["styles"]["files"]["styles/theme.css"],
@@ -519,24 +500,12 @@ fn a_chart_with_tools_draws_interactively_from_the_project_s_runtime() {
     let config = runtime_config(response["header"].as_str().unwrap());
     assert_eq!(config["colorSchemes"], json!(["light", "dark"]));
     // A second request leaves the runtime as it is, since a preview renders again on a change.
-    let modified = std::fs::metadata(folder.join("avenger-chart.js"))
-        .unwrap()
-        .modified()
-        .unwrap();
+    let path = asset(&config["element"]);
+    let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
+    let before = modified();
     let (status, _) = engine(&interactive);
     assert_eq!(status, 0);
-    let again = std::fs::metadata(folder.join("avenger-chart.js"))
-        .unwrap()
-        .modified()
-        .unwrap();
-    assert_eq!(modified, again);
-    // The runtime of another build, and a folder of an earlier layout, give way to this build's.
-    std::fs::write(folder.join("HASH"), "0000").unwrap();
-    std::fs::create_dir_all(root.join("_avenger/0123456789abcdef")).unwrap();
-    let (status, _) = engine(&interactive);
-    assert_eq!(status, 0);
-    assert_eq!(std::fs::read_to_string(folder.join("HASH")).unwrap(), hash);
-    assert!(!root.join("_avenger/0123456789abcdef").exists());
+    assert_eq!(modified(), before);
     // A runtime that cannot be written leaves the charts as images, with a warning.
     std::fs::remove_dir_all(root.join("_avenger")).unwrap();
     std::fs::write(root.join("_avenger"), "").unwrap();
@@ -686,7 +655,7 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
     assert!(graphs.iter().all(|graph| *graph == graphs[0]));
     // The page loads the library that runs graphs.
     let config = runtime_config(response["header"].as_str().unwrap());
-    assert_eq!(config["library"], "avenger_query_web");
+    assert!(config["worker"].is_string());
     let images = root.join(config["imageBaseUrl"].as_str().unwrap());
     assert_eq!(
         std::fs::read_to_string(images.join("later.svg")).unwrap(),
@@ -694,7 +663,7 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
     );
     // The graph runs without the project: a brush of the scatter's horsepower filters the bars,
     // and leaves the scatter's chart as it is.
-    let bytes = std::fs::read(root.join("_avenger/graphs").join(&graphs[0])).unwrap();
+    let bytes = std::fs::read(root.join("_avenger/published/graphs").join(&graphs[0])).unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
     let chart = |batches: &[arrow::array::RecordBatch]| {
@@ -749,9 +718,9 @@ fn the_charts_of_a_document_that_only_restyle_share_a_group_without_a_graph() {
     }
     // The bars read no selection, so they are of no group.
     assert!(!element(2).contains("group="), "{}", element(2));
-    assert!(!root.join("_avenger/graphs").exists());
+    assert!(!root.join("_avenger/published/graphs").exists());
     let config = runtime_config(response["header"].as_str().unwrap());
-    assert_eq!(config["library"], "avenger_chart_web");
+    assert!(config["worker"].is_null());
 }
 
 /// Each chart of a document declares every selection that the document declares before it, as
@@ -833,11 +802,11 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
     }
     assert!(graphs.iter().all(|graph| *graph == graphs[0]));
     let config = runtime_config(response["header"].as_str().unwrap());
-    assert_eq!(config["library"], "avenger_query_web");
+    assert!(config["worker"].is_string());
 
     // The graph runs without the project. A new value of `bins` gives the bars of both cells
     // that read it other rows, and leaves the scatter and the two widgets as they are.
-    let bytes = std::fs::read(root.join("_avenger/graphs").join(&graphs[0])).unwrap();
+    let bytes = std::fs::read(root.join("_avenger/published/graphs").join(&graphs[0])).unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
     let read: Vec<String> = graph.variable_reads().into_iter().collect();
@@ -897,7 +866,7 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
         .unwrap();
     let graph = html.split("graph=\"").nth(1).unwrap();
     let graph = graph.split('"').next().unwrap();
-    let bytes = std::fs::read(root.join("_avenger/graphs").join(graph)).unwrap();
+    let bytes = std::fs::read(root.join("_avenger/published/graphs").join(graph)).unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
     let ran = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
@@ -943,7 +912,7 @@ fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
         .nth(1)
         .expect("an element of a graph");
     let graph = graph.split('"').next().unwrap();
-    let bytes = std::fs::read(root.join("_avenger/graphs").join(graph)).unwrap();
+    let bytes = std::fs::read(root.join("_avenger/published/graphs").join(graph)).unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
     let chart = |batches: &[arrow::array::RecordBatch]| {
@@ -1080,7 +1049,7 @@ fn a_chart_takes_the_width_of_its_container_or_its_out_width() {
     );
     // The page loads the library that only draws charts.
     let config = runtime_config(response["header"].as_str().unwrap());
-    assert_eq!(config["library"], "avenger_chart_web");
+    assert!(config["worker"].is_null());
     assert!(root.join("_avenger").exists());
 }
 
@@ -1257,7 +1226,7 @@ fn graph_of(root: &Path, text: &str) -> avenger_query_graph::chart_graph::ChartG
         .nth(1)
         .expect("an element of a graph");
     let graph = graph.split('"').next().unwrap();
-    let bytes = std::fs::read(root.join("_avenger/graphs").join(graph)).unwrap();
+    let bytes = std::fs::read(root.join("_avenger/published/graphs").join(graph)).unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     avenger_query_graph::chart_graph::ChartGraph::decode(&bytes, &session.state()).unwrap()
 }

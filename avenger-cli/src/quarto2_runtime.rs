@@ -1,25 +1,15 @@
-//! The runtime of the interactive charts of Quarto 2 pages. The binary embeds two WebAssembly
-//! libraries as gzip, each with its glue: avenger-chart-web's, which draws charts, and
-//! avenger-query-web's, which holds avenger-chart-web's library too and runs the documents'
-//! graphs. A page loads one of them: avenger-query-web's when a chart of its document runs again
-//! in the page, and the smaller avenger-chart-web's otherwise. With them, the binary embeds
-//! avenger-chart-web's `<avenger-chart>` element and avenger-query-web's client and worker. The runtime
-//! script builds one snapshot. The engine writes it with the faces of `avenger-fonts` as gzip
-//! to a project's `_avenger/runtime/`, which q2 copies to the output with the project's resources.
-//! A page's header holds the loader and the page's configuration, and imports the runtime when its
-//! first chart nears the screen, with the runtime's hash in each URL, so a browser never reads a
-//! cached file of another build, and a page that an older avenger rendered reads the newest
-//! runtime.
-
-pub(crate) mod publication;
-use std::{
-    io::Write,
-    path::{Component, Path, PathBuf},
-};
-
+//! Each interactive page loads the drawing library or the query library that
+//! includes it. Pages share immutable assets under `_avenger/published/`.
+mod publication;
+use avenger_query_graph::javascript::Modules;
 use avenger_style::ColorScheme;
+use publication::store;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    path::{Component, Path},
+};
 
 /// The files of the runtime, by their names in its folder.
 const FILES: &[(&str, &[u8])] = &[
@@ -57,181 +47,114 @@ const FILES: &[(&str, &[u8])] = &[
     ),
 ];
 
-/// The library of the runtime that a page loads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Library {
-    /// avenger-chart-web's, which draws the charts of a page that runs no graph.
     Chart,
-    /// avenger-query-web's, which also runs the graph of a page.
-    Query,
+    Query(Modules),
 }
 
-impl Library {
-    /// The name of the library's files in the runtime's folder, before `.js` and `_bg.wasm.gz`.
-    fn name(self) -> &'static str {
-        match self {
-            Library::Chart => "avenger_chart_web",
-            Library::Query => "avenger_query_web",
-        }
-    }
-}
-
-/// The loader that a page's header holds.
 const LOADER: &str = include_str!("../quarto2/loader.js");
 
 /// The folder of the runtime in a project, which `quarto2-init` adds to the project's resources.
 pub(crate) const FOLDER: &str = "_avenger";
 
-/// The folder of `_avenger/` that holds the runtime, of the newest build that wrote it.
-const RUNTIME: &str = "runtime";
-
-/// The file of the runtime's folder that holds its hash, which the runtime's files write before.
-const HASH_FILE: &str = "HASH";
-
-/// The hash of the runtime: the first 16 hexadecimal digits of the SHA-256 of its files and its
-/// fonts.
-pub(crate) fn hash() -> &'static str {
-    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HASH.get_or_init(|| {
-        let mut hasher = Sha256::new();
-        for (name, bytes) in FILES.iter().chain(avenger_fonts::FACES) {
-            hasher.update(name.as_bytes());
-            hasher.update(bytes);
-        }
-        let digest = hasher.finalize();
-        digest[..8]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    })
-}
-
-/// Writes the runtime to `<project>/_avenger/runtime/`, unless the folder holds the runtime of this
-/// build already, and returns the folder. It never rewrites a current folder, since
-/// `q2 preview --static` renders again on every change of the project's files. The files go to a
-/// folder of a temporary name that takes the place of the folder of another build, so engines that
-/// q2 runs at once for several documents never leave or read a folder half written. It removes
-/// only the hash-named runtime folders of older builds.
-pub(crate) fn write(project: &Path) -> Result<PathBuf, String> {
-    let error = |error: std::io::Error| format!("the runtime of interactive charts: {error}");
-    let root = project.join(FOLDER);
-    let folder = root.join(RUNTIME);
-    if root.is_symlink() || folder.is_symlink() {
-        return Err("the runtime folder cannot be a symbolic link".into());
-    }
-    let hash = hash();
-    let current = |folder: &Path| {
-        std::fs::read_to_string(folder.join(HASH_FILE)).is_ok_and(|text| text.trim() == hash)
-    };
-    if !current(&folder) {
-        let id = std::process::id();
-        let temporary = root.join(format!(".{RUNTIME}-{id}"));
-        let _ = std::fs::remove_dir_all(&temporary);
-        std::fs::create_dir_all(temporary.join("fonts")).map_err(error)?;
-        for (name, bytes) in FILES {
-            std::fs::write(temporary.join(name), bytes).map_err(error)?;
-        }
-        for (name, face) in avenger_fonts::FACES {
-            let mut encoder =
-                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-            encoder
-                .write_all(&avenger_fonts::decompress(face))
-                .map_err(error)?;
-            let gzip = encoder.finish().map_err(error)?;
-            std::fs::write(temporary.join("fonts").join(format!("{name}.gz")), gzip)
-                .map_err(error)?;
-        }
-        std::fs::write(temporary.join(HASH_FILE), hash).map_err(error)?;
-        // The folder of another build moves aside, and this one takes its place.
-        let aside = root.join(format!(".old-{id}"));
-        let moved = std::fs::rename(&folder, &aside).is_ok();
-        let placed = std::fs::rename(&temporary, &folder);
-        if moved {
-            let _ = std::fs::remove_dir_all(&aside);
-        }
-        if placed.is_err() {
-            let _ = std::fs::remove_dir_all(&temporary);
-            // Another engine put the folder in place first.
-            if !current(&folder) {
-                return Err(format!(
-                    "the runtime of interactive charts: {} did not write",
-                    folder.display()
-                ));
-            }
-        }
-    }
-    for entry in std::fs::read_dir(&root).map_err(error)?.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.len() == 16
-            && name.bytes().all(|b| b.is_ascii_hexdigit())
-            && entry.file_type().is_ok_and(|kind| kind.is_dir())
-        {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
-    Ok(folder)
-}
-
-/// The folder of the documents' graphs in `_avenger/`, beside the runtime.
-const GRAPHS: &str = "graphs";
-
-/// Writes the file `bytes` of a document's baked graph to `<project>/_avenger/graphs/`, under a
-/// name of its content, unless the file is there, and returns the name. A file of the same name
-/// holds the same graph, so `q2 preview --static`, which renders again on every change of the
-/// project's files, finds the file in place.
 pub(crate) fn write_graph(project: &Path, bytes: &[u8]) -> Result<String, String> {
-    let error = |error: std::io::Error| format!("the graph of the page: {error}");
-    let folder = project.join(FOLDER).join(GRAPHS);
-    let digest = Sha256::digest(bytes);
-    let name: String = digest[..12]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let name = format!("{name}.graph");
-    let file = folder.join(&name);
-    if !file.exists() {
-        std::fs::create_dir_all(&folder).map_err(error)?;
-        let temporary = folder.join(format!(".{name}-{}", std::process::id()));
-        std::fs::write(&temporary, bytes).map_err(error)?;
-        std::fs::rename(&temporary, &file).map_err(error)?;
-    }
-    Ok(name)
+    store(project, "graphs", "graph", bytes).map_err(|e| e.to_string())
 }
 
-/// The header of the page of the document at `document`, whose runtime is at `folder`: the page's
-/// configuration, with the runtime's hash as its version, and the loader. `library` is the library
-/// that the page loads, `schemes` are the color schemes of the document's themes, and `styles` the
-/// project's stylesheets, `{ entry, files }`, or none.
+/// Publish only the assets this page needs. URLs resolve against the document,
+/// including when the document is in a subdirectory of a book.
 pub(crate) fn header(
     document: &Path,
-    folder: &Path,
+    project: &Path,
     images: &Path,
-    library: Library,
+    library: &Library,
     schemes: &[ColorScheme],
     styles: Option<Value>,
-) -> String {
+) -> Result<String, String> {
     let from = document.parent().unwrap_or(Path::new(""));
-    let config = json!({
-        "imageBaseUrl": format!("{}/", relative_url(from, images)),
-        "runtime": format!("{}/", relative_url(from, folder)),
-        "version": hash(),
-        "library": library.name(),
-        "fonts": (avenger_fonts::FACES.iter()).map(|(name, _)| *name).collect::<Vec<_>>(),
-        "styles": styles,
-        "colorSchemes": (schemes.iter())
-            .map(|scheme| match scheme {
-                ColorScheme::Light => "light",
-                ColorScheme::Dark => "dark",
-            })
-            .collect::<Vec<_>>(),
+    let base = relative_url(from, &project.join(FOLDER).join("published"));
+    let write = |folder, suffix, bytes: &[u8]| {
+        store(project, folder, suffix, bytes)
+            .map(|name| format!("{base}/{folder}/{name}"))
+            .map_err(|e| format!("the runtime of interactive charts: {e}"))
+    };
+    let asset = |name: &str| {
+        let (_, bytes) = FILES
+            .iter()
+            .find(|(file, _)| *file == name)
+            .expect("embedded runtime asset");
+        write(
+            "assets",
+            if name.ends_with(".js") {
+                "js"
+            } else {
+                "wasm.gz"
+            },
+            bytes,
+        )
+    };
+    let (glue, wasm) = match library {
+        Library::Chart => ("avenger_chart_web.js", "avenger_chart_web_bg.wasm.gz"),
+        Library::Query(_) => ("avenger_query_web.js", "avenger_query_web_bg.wasm.gz"),
+    };
+    let mut fonts = Vec::new();
+    for (_, face) in avenger_fonts::FACES {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder
+            .write_all(&avenger_fonts::decompress(face))
+            .map_err(|e| e.to_string())?;
+        fonts.push(write(
+            "assets",
+            "gz",
+            &encoder.finish().map_err(|e| e.to_string())?,
+        )?);
+    }
+    let mut config = json!({
+        "element":asset("avenger-chart.js")?,
+        "glue":asset(glue)?,
+        "wasm":asset(wasm)?,
+        "views":asset("avenger-views.js")?,
+        "fonts":fonts,
+        "imageBaseUrl":format!("{}/",relative_url(from, images)),
+        "styles":styles,
+        "colorSchemes": schemes.iter().map(|scheme| match scheme {
+            ColorScheme::Light=>"light", ColorScheme::Dark=>"dark",
+        }).collect::<Vec<_>>(),
     });
-    // A stylesheet's text could end the script, so `</` is escaped, which JSON reads the same.
-    let config = config.to_string().replace("</", "<\\/");
-    format!(
-        "<script type=\"application/json\" id=\"avenger-runtime\">{config}</script>\n\
-         <script type=\"module\">\n{LOADER}</script>\n"
-    )
+    if let Library::Query(modules) = library {
+        config["graphs"] = json!(format!("{base}/graphs/"));
+        config["runtime"] = json!(asset("avenger-query.js")?);
+        config["worker"] = json!(asset("avenger-query-worker.js")?);
+        if !modules.is_empty() {
+            if crate::ALLOW_JS.get() != Some(&true) {
+                return Err("Publishing trusted JavaScript requires AVENGER_ALLOW_JS=1".into());
+            }
+            let bridge = format!("export default {};\n", avenger_js::BRIDGE);
+            let mut functions = BTreeMap::new();
+            for (id, def) in modules {
+                avenger_js_analysis::check(def).map_err(|e| e.message)?;
+                let (source, _) = def.module_source().ok_or("Missing JavaScript source")?;
+                let url = write("functions", "js", source.as_bytes())?;
+                functions.insert(
+                    id,
+                    json!({"url":url,"definition":def.published(),"signature":def.descriptor()}),
+                );
+            }
+            let javascript =
+                json!({"bridge":write("assets","js",bridge.as_bytes())?,"functions":functions});
+            if javascript.to_string().len() > 1 << 20 {
+                return Err("JavaScript configuration exceeds 1 MiB".into());
+            }
+            config["javascript"] = javascript;
+        }
+    }
+    let loader = write("assets", "js", LOADER.as_bytes())?;
+    // Styles and function metadata may contain an HTML closing tag.
+    let safe = config.to_string().replace('<', "\\u003c");
+    Ok(format!(
+        r#"<script type="application/json" id="avenger-runtime">{safe}</script>
+<script type="module" src="{loader}"></script>"#
+    ))
 }
 
 /// The URL of the path `to` relative to the folder `from`, both absolute, with `/` between its
