@@ -398,7 +398,11 @@ async fn inline_libraries_are_checked_without_resolving_packages() {
         format!("{option} {body}"),
         format!("{defaults} {option}"),
     ] {
-        project.run_chart("test", &sql(&decl)).await.unwrap();
+        let err = project.run_chart("test", &sql(&decl)).await.unwrap_err();
+        assert!(
+            err.to_string().contains("JavaScript execution is disabled"),
+            "{err}"
+        );
     }
     for decl in [
         format!("AS FILE 'js/demo.mjs' {option}"),
@@ -418,4 +422,67 @@ async fn inline_libraries_are_checked_without_resolving_packages() {
             "{decl}"
         );
     }
+}
+
+#[tokio::test]
+async fn library_preparation_precedes_variables_and_table_materialization() {
+    use arrow::datatypes::Int64Type;
+    use datafusion::arrow::array::AsArray;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let next = count.clone();
+    let service = avenger_sql_project::JavaScriptPreparer(Arc::new(move |root, defs| {
+        assert!(root.is_none());
+        assert_eq!(defs.len(), 1);
+        let step = next.fetch_add(1, Ordering::Relaxed) + 1;
+        Box::pin(async move {
+            Ok(defs
+                .into_iter()
+                .map(|(id, def)| {
+                    let module = avenger_js::Definition {
+                        source: format!("export default function(x) {{return x + {step}n;}}"),
+                        origin: avenger_js::Source::Bundle,
+                        ..def.as_ref().clone()
+                    };
+                    (id, Arc::new(module))
+                })
+                .collect())
+        })
+    }));
+    let config = datafusion::prelude::SessionConfig::new()
+        .with_extension(Arc::new(avenger_js_quickjs::policy()))
+        .with_extension(Arc::new(service));
+    let p = project(SessionContext::new_with_config(config)).await;
+    let sql = r#"DECLARE delta INT64;
+      CREATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js OPTIONS(library=['a']) AS 'return libraries["a"].inc(x)';
+      CREATE TABLE totals AS FROM UNNEST([1]) AS x |> SELECT f(x) AS n;
+      CREATE VIEW copy_totals AS FROM totals;
+      SET delta = f(2);
+      FROM copy_totals |> SELECT n + delta AS result"#;
+    p.read_chart_files("test", sql).await.unwrap();
+    let other = format!("{sql}; FROM UNNEST([7]) AS independent");
+    p.run_chart("test", &other)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    for expected in [5, 7] {
+        let batches = p
+            .run_chart("test", sql)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        assert_eq!(
+            batches[0].column(0).as_primitive::<Int64Type>().value(0),
+            expected
+        );
+    }
+    assert_eq!(count.load(Ordering::Relaxed), 2);
 }

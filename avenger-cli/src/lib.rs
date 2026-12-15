@@ -14,6 +14,7 @@
 
 mod assist;
 mod at;
+mod cache;
 mod cells;
 mod charts;
 mod check;
@@ -25,6 +26,8 @@ mod fmt;
 mod images;
 mod interact;
 pub mod lsp;
+#[cfg(feature = "npm")]
+mod npm;
 mod project;
 mod quarto2_engine;
 mod quarto2_images;
@@ -50,7 +53,15 @@ use crate::report::Output;
     about = "Check, format, query, render, and look up avenger-sql projects"
 )]
 struct Cli {
-    /// Trust JavaScript in this project, including imported modules and reloads.
+    #[cfg(feature = "npm")]
+    /// Require pins in avenger.lock. Missing modules may still download.
+    #[arg(long, global = true)]
+    locked: bool,
+    #[cfg(feature = "npm")]
+    /// Require pins and local JavaScript modules. Disable dependency downloads.
+    #[arg(long, global = true)]
+    offline: bool,
+    /// Trust JavaScript including imports and reloads. Allow jsDelivr downloads and new pins in cache mode.
     #[arg(long, global = true)]
     allow_js: bool,
     /// Print the results as JSON, whose shape changes only with its `version` field.
@@ -357,6 +368,12 @@ pub fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let _ = ALLOW_JS.set(allow);
+    #[cfg(feature = "npm")]
+    npm::configure(
+        cli.locked,
+        cli.offline,
+        matches!(cli.command, Command::Quarto2Engine),
+    );
     if let Command::Lsp = cli.command {
         return match lsp::serve_stdio() {
             Ok(()) => ExitCode::SUCCESS,
@@ -597,6 +614,12 @@ fn execution_session(
 ) -> datafusion::prelude::SessionContext {
     if let Some(policy) = javascript_policy() {
         config.set_extension(std::sync::Arc::new(policy));
+        #[cfg(feature = "npm")]
+        {
+            let cache = std::sync::Arc::new(npm::SessionCache::default());
+            config.set_extension(cache.clone());
+            config.set_extension(std::sync::Arc::new(npm::service(cache)));
+        }
     }
     datafusion::prelude::SessionContext::new_with_config(config)
 }

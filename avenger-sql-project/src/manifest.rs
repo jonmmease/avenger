@@ -21,11 +21,24 @@ pub const FORMAT: i64 = 1;
 /// The manifest of a project, `avenger.toml`. All fields are optional, with the defaults of [`Manifest::new`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
+    pub npm: NpmSection,
     pub project: ProjectSection,
     pub data: DataSection,
     pub images: ImagesSection,
     pub style: StyleSection,
     pub modules: ModulesSection,
+}
+
+/// Local storage policy for managed JavaScript libraries.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct NpmSection {
+    pub vendor: bool,
+}
+
+pub(crate) const VENDOR: &str = "vendor/avenger/jsdelivr";
+pub(crate) fn managed(path: &str) -> bool {
+    path == VENDOR || crate::path::strip_root(VENDOR, path).is_some()
 }
 
 /// `[project]`.
@@ -145,6 +158,7 @@ impl Manifest {
     /// The manifest of a project named `name` with the default of every field.
     pub fn new(name: impl Into<String>) -> Manifest {
         Manifest {
+            npm: NpmSection::default(),
             project: ProjectSection {
                 name: name.into(),
                 format: FORMAT,
@@ -240,6 +254,8 @@ fn line_of(text: &str, offset: usize) -> usize {
 #[serde(deny_unknown_fields)]
 struct RawManifest {
     #[serde(default)]
+    npm: NpmSection,
+    #[serde(default)]
     project: RawProject,
     #[serde(default)]
     data: RawRoot,
@@ -287,6 +303,7 @@ impl RawManifest {
             Some(name) => name.into_inner(),
         };
         let mut manifest = Manifest::new(name);
+        manifest.npm = self.npm;
         if let Some(format) = self.project.format {
             if *format.get_ref() != FORMAT {
                 return Err(ManifestError {
@@ -346,8 +363,37 @@ impl RawManifest {
             }
             manifest.modules.root = path;
         }
+        for directory in [
+            &manifest.data.root,
+            &manifest.modules.root,
+            &manifest.images.root,
+            &manifest.style.root,
+        ] {
+            if managed(directory) {
+                return Err(ManifestError {
+                    message: format!("{VENDOR} is reserved for managed JavaScript modules"),
+                    range: None,
+                    line: None,
+                });
+            }
+        }
         Ok(manifest)
     }
+}
+
+#[test]
+fn npm_vendor_policy() {
+    assert!(!Manifest::parse("").unwrap().npm.vendor);
+    assert!(Manifest::parse("[npm]\nvendor=true").unwrap().npm.vendor);
+    for bad in [
+        "[npm]\nvendor='yes'",
+        "[npm]\nunknown=true",
+        "[data]\nroot='vendor/avenger/jsdelivr/sub'",
+    ] {
+        assert!(Manifest::parse(bad).is_err());
+    }
+    assert!(Manifest::parse("[data]\nroot='vendor'").is_ok());
+    assert!(!managed("vendor/avenger/jsdelivr2"));
 }
 
 /// The path `path` relative to its base, as [`crate::path::relative`] reads it, and
