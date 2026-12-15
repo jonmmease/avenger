@@ -62,7 +62,7 @@ impl Checker<'_> {
                 ) {
                     return Err(fail(
                         path,
-                        "a hosted component view must be a plot, text box, stack or flow",
+                        "a hosted component view must be a plot, text box or flex container",
                     ));
                 }
             }

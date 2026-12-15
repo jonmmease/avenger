@@ -242,7 +242,7 @@ impl Chart {
     }
 
     /// Place the entire view on one side, borrowing only the requested scales.
-    /// Apply `with_scope` before placing a stack, flow or text box.
+    /// Apply `with_scope` before placing a flex container or text box.
     pub fn as_control(
         mut self,
         orient: proto::Side,
@@ -270,7 +270,7 @@ impl Chart {
             _ => {
                 return Err(ChartError::invalid(
                     "root",
-                    "a hosted component must return a plot, stack, flow or text box",
+                    "a hosted component must return a plot, flex container or text box",
                 ))
             }
         }

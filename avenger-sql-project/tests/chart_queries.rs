@@ -7033,7 +7033,7 @@ async fn baked_controls_keep_their_order_and_borrow_only_requested_scales() {
         OPTIONS (inherit_scales = ['color','size'])
         BEGIN
           FROM UNNEST(['local']) AS k
-          |> AGGREGATE hstack(text_box('Key'), mark_symbol(color => k, size => size(datum(50)))) AS chart;
+          |> AGGREGATE flex_row(text_box('Key'), mark_symbol(color => k, size => size(datum(50)))) AS chart;
         END;
         FROM UNNEST([STRUCT(0.0 AS year, 'a' AS name), STRUCT(5.0, 'b')])
         |> AGGREGATE mark_symbol(x => year, color => name,
