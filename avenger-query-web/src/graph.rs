@@ -10,7 +10,15 @@ use js_sys::{Array, Promise, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
-use crate::session::GraphSession;
+use crate::session::{GraphSession, RunError};
+
+fn run_error(error: RunError) -> JsValue {
+    let message = js_sys::Error::new(&error.to_string());
+    if matches!(error, RunError::Guest(_)) {
+        message.set_name("AvengerJavaScriptError");
+    }
+    message.into()
+}
 
 /// A document's graph, as `avenger render` and the Quarto engine write its file, which runs the
 /// document's queries for the clauses of its selections and the values of the variables that
@@ -67,7 +75,7 @@ impl ChartGraph {
         let push = (self.session.borrow()).push(frames.iter().map(Vec::as_slice));
         future_to_promise(async move {
             let push = push.map_err(|error| JsError::new(&error))?;
-            let changed = push.run().await.map_err(|error| JsError::new(&error))?;
+            let changed = push.run().await.map_err(run_error)?;
             Ok(JsValue::from_bool(changed))
         })
     }
@@ -82,7 +90,7 @@ impl ChartGraph {
     pub fn advance(&self, at: Option<f64>) -> Promise {
         let tick = self.session.borrow().advance(at, true);
         future_to_promise(async move {
-            let changed = tick.run().await.map_err(|error| JsError::new(&error))?;
+            let changed = tick.run().await.map_err(run_error)?;
             Ok(JsValue::from_bool(changed))
         })
     }
@@ -120,7 +128,7 @@ impl ChartGraph {
     pub fn tick(&self, at: f64) -> Promise {
         let tick = self.session.borrow().tick(at);
         future_to_promise(async move {
-            let changed = tick.run().await.map_err(|error| JsError::new(&error))?;
+            let changed = tick.run().await.map_err(run_error)?;
             Ok(JsValue::from_bool(changed))
         })
     }
@@ -160,7 +168,7 @@ impl ChartGraph {
     pub fn warm(&self) -> Promise {
         let inputs = self.session.borrow().inputs();
         future_to_promise(async move {
-            inputs.warm().await.map_err(|error| JsError::new(&error))?;
+            inputs.warm().await.map_err(run_error)?;
             Ok(JsValue::UNDEFINED)
         })
     }
@@ -173,7 +181,7 @@ impl ChartGraph {
         let session = self.session.clone();
         let inputs = self.session.borrow().inputs();
         future_to_promise(async move {
-            let outputs = inputs.run().await.map_err(|error| JsError::new(&error))?;
+            let outputs = inputs.run().await.map_err(run_error)?;
             if !session.borrow_mut().accept(&outputs) {
                 return Ok(JsValue::NULL);
             }

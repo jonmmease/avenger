@@ -264,13 +264,56 @@ pub struct PageRun {
     candidate: Option<ChartRun>,
 }
 
+/// A guest failure invalidates the entire generation. An ordinary graph
+/// diagnostic can still be reported by the worker as a recoverable warning.
+#[derive(Debug)]
+pub enum RunError {
+    Guest(avenger_js::Failure),
+    Graph(String),
+}
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Guest(e) => std::fmt::Display::fmt(e, f),
+            Self::Graph(m) => f.write_str(m),
+        }
+    }
+}
+impl std::error::Error for RunError {}
+impl From<String> for RunError {
+    fn from(value: String) -> Self {
+        Self::Graph(value)
+    }
+}
+impl From<datafusion_common::DataFusionError> for RunError {
+    fn from(error: datafusion_common::DataFusionError) -> Self {
+        fn guest(mut cause: &(dyn std::error::Error + 'static)) -> Option<avenger_js::Failure> {
+            use datafusion_common::DataFusionError;
+            loop {
+                if let Some(failure) = cause.downcast_ref::<avenger_js::Failure>() {
+                    return Some(failure.clone());
+                }
+                if let Some(DataFusionError::Collection(errors)) =
+                    cause.downcast_ref::<DataFusionError>()
+                {
+                    return errors.iter().find_map(|e| guest(e));
+                }
+                cause = cause.source()?;
+            }
+        }
+        if let Some(failure) = guest(&error) {
+            return Self::Guest(failure);
+        }
+        Self::Graph(error.to_string())
+    }
+}
 impl Push {
     /// Appends the rows of the frames to the log of the graph, in their order, as one push,
     /// which applies them to the graph's queries once. Returns whether a table that the
     /// graph's queries read changed, so a page runs the graph. It fails for a graph that reads
     /// no event, and for rows without the columns of the events.
-    pub async fn run(self) -> Result<bool, String> {
-        (self.graph.push_frames(self.frames).await).map_err(|error| error.to_string())
+    pub async fn run(self) -> Result<bool, RunError> {
+        (self.graph.push_frames(self.frames).await).map_err(RunError::from)
     }
 }
 
@@ -279,26 +322,25 @@ impl Tick {
     /// document. Returns whether one gave its variable another value or its table other rows,
     /// so a page runs the graph. The first tick of a graph that has not run also runs each
     /// statement with `immediate`, and starts the periods.
-    pub async fn run(self) -> Result<bool, String> {
+    pub async fn run(self) -> Result<bool, RunError> {
         (self.graph)
             .advance(self.at, self.input, &self.clauses, &self.variables)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(RunError::from)
     }
 }
 
 impl RunInputs {
     /// Runs the graph, and gives the chart of each of its outputs, in order: the bytes of the
     /// first chart of the output's first row, or `None` for an output without a chart.
-    pub async fn run(self) -> Result<PageRun, String> {
+    pub async fn run(self) -> Result<PageRun, RunError> {
         let mut candidate = None;
         let mut state = None;
         let outputs = if self.graph.has_writers() {
             let mut run = self
                 .graph
                 .run_candidate(&self.clauses, &self.variables, self.focus.as_ref())
-                .await
-                .map_err(|e| e.to_string())?;
+                .await?;
             let change = ChartChange {
                 selections: run
                     .selections()
@@ -315,8 +357,7 @@ impl RunInputs {
         } else {
             self.graph
                 .run(&self.clauses, &self.variables, self.focus.as_ref())
-                .await
-                .map_err(|e| e.to_string())?
+                .await?
         };
         let charts = outputs
             .iter()
@@ -336,18 +377,17 @@ impl RunInputs {
     }
 
     /// A speculative run never consumes an undelivered writer result.
-    pub async fn warm(self) -> Result<(), String> {
+    pub async fn warm(self) -> Result<(), RunError> {
+        if self.graph.has_javascript() {
+            return Ok(());
+        }
         if let Some(focus) = &self.focus {
             if self.graph.has_writers() {
-                self.graph
-                    .warm_focus(focus)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                self.graph.warm_focus(focus).await?;
             } else {
                 self.graph
                     .run(&self.clauses, &self.variables, Some(focus))
-                    .await
-                    .map_err(|e| e.to_string())?;
+                    .await?;
             }
         }
         Ok(())
