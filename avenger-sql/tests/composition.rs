@@ -642,12 +642,19 @@ async fn a_mark_call_that_is_not_interactive_sets_its_layers_flag() {
 
 #[tokio::test]
 async fn stack_slots_keep_empty_tracks_and_drop_null_children() {
-    let c=chart("FROM UNNEST([1]) AS n |> SELECT hstack(text_box('A'), NULL, text_box(2.5, measure_over => [0,100]),text_box('B'),tracks=>[track(),track(22),track(share=>1,min=>20,preferred=>60),track()]) AS chart").await;
+    let c = chart(
+        "FROM UNNEST([1]) AS n |> SELECT hstack(
+        text_box('A'), track(NULL, length => 22),
+        track(text_box(2.5, measure_over => [0,100]), share => 1, min => 20, preferred => 60),
+        text_box('B'), track(layer(NULL, NULL), length => 14)) AS chart",
+    )
+    .await;
     let Some(proto::node::Node::Panel(p)) = &c.root().node else {
         panic!("expected a stack")
     };
-    assert_eq!(p.children.len(), 3);
-    assert_eq!(p.tracks.len(), 3);
+    assert_eq!(p.children.len(), 4);
+    assert_eq!(p.tracks.len(), 4);
+    assert_eq!(p.tracks[3].size, Some(proto::track::Size::Length(14.)));
     assert_eq!(p.tracks[0], proto::Track::default());
     assert_eq!(p.tracks[1].preferred, Some(60.));
     assert_eq!(p.tracks[2], proto::Track::default());
@@ -657,6 +664,19 @@ async fn stack_slots_keep_empty_tracks_and_drop_null_children() {
         ("text_box(1,measure_over=>[1.5])", "measure_over"),
         ("text_box(1,min_width=>n)", "constant"),
         ("hstack(123,text_box('x'))", "chart"),
+        ("hstack(text_box('x'), tracks => [10])", "tracks"),
+        ("vstack(track(1, share => 1))", "chart"),
+        ("hstack(track(text_box(1), share => n - 1))", "share"),
+        (
+            "hstack(track(text_box(1), length => 4, share => 2))",
+            "share",
+        ),
+        (
+            "hstack(track(text_box(1), min => 8, preferred => 4))",
+            "preferred",
+        ),
+        ("flow(track(text_box(1), share => 1))", "track"),
+        ("hconcat(track(text_box(1), share => 1))", "track"),
         (
             "hstack(text_box('x'),keys=>['n','n'],id=>'box',interactive=>TRUE)",
             "duplicate",
@@ -668,6 +688,24 @@ async fn stack_slots_keep_empty_tracks_and_drop_null_children() {
     ] {
         let msg = error(&format!("FROM UNNEST([1]) AS n |> SELECT {query} AS chart")).await;
         assert!(msg.contains(reason), "{msg}");
+    }
+}
+
+#[tokio::test]
+async fn stack_aggregate_sorts_tracks_with_their_charts() {
+    let c = chart(
+        "FROM UNNEST([2, 1, 3]) AS n
+        |> SELECT n, text_box(n) AS item
+        |> AGGREGATE vstack_agg(track(item, share => n, max => 100) ORDER BY n DESC) AS chart",
+    )
+    .await;
+    let Some(proto::node::Node::Panel(panel)) = &c.root().node else {
+        panic!("expected a stack")
+    };
+    assert_eq!(panel.tracks.len(), 3);
+    for (track, weight) in panel.tracks.iter().zip([3., 2., 1.]) {
+        assert_eq!(track.size, Some(proto::track::Size::Share(weight)));
+        assert_eq!(track.max, Some(100.));
     }
 }
 

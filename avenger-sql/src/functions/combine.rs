@@ -145,7 +145,10 @@ impl ScalarUDFImpl for CombineFunction {
             return plan_err!("{name}() takes at least one chart");
         }
         for (index, field) in charts.iter().enumerate() {
-            if !is_chart(field) && field.data_type() != &DataType::Null {
+            if !is_chart(field)
+                && field.data_type() != &DataType::Null
+                && !avenger_chart_datafusion::functions::is_tracked(self.spec, field.data_type())
+            {
                 return plan_err!(
                     "{name}() composes charts, and its argument {} is not a chart",
                     index + 1

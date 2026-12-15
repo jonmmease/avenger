@@ -37,6 +37,10 @@ pub enum CompositionKind {
 }
 
 impl CompositionKind {
+    pub fn is_stack(self) -> bool {
+        matches!(self, Self::HStack | Self::VStack)
+    }
+
     /// Whether the composition takes a key: the facets do.
     pub fn takes_key(self) -> bool {
         matches!(self, Self::FacetRow | Self::FacetColumn | Self::FacetWrap)
@@ -66,6 +70,8 @@ impl std::fmt::Debug for Composition {
 pub struct Child {
     pub chart: Option<Chart>,
     pub key: Option<ArrayRef>,
+    /// Sizing of this child in a horizontal or vertical stack.
+    pub track: Option<proto::Track>,
 }
 
 /// The order of the children of a composition: as the binding gives them, such as the order of an
@@ -158,25 +164,13 @@ impl Composition {
             return self.facet(column, children, order, &options, syntaxes);
         }
         let mut panel = self.panel(&options)?;
-        // Scalar slots correspond to arguments, including NULLs. Aggregate slots
-        // correspond to the non-NULL charts in ORDER BY order.
-        if let Some(panel) = panel.as_mut().filter(|p| !p.message.tracks.is_empty()) {
-            let tracks = &mut panel.message.tracks;
-            let expected = if keys.is_some() {
-                children.len()
-            } else {
-                children.iter().filter(|c| c.chart.is_some()).count()
-            };
-            if expected != tracks.len() {
-                return Err(ArgError::composition(format!(
-                    "{}() needs one track per child, got {} for {expected}",
-                    self.name,
-                    tracks.len()
-                )));
-            }
-            if keys.is_some() {
-                let mut args = children.iter();
-                tracks.retain(|_| args.next().unwrap().chart.is_some());
+        if let Some(panel) = &mut panel {
+            if children.iter().any(|c| c.track.is_some()) {
+                panel.message.tracks = children
+                    .iter()
+                    .filter(|c| c.chart.is_some())
+                    .map(|c| c.track.unwrap_or_default())
+                    .collect();
             }
         }
         let charts: Vec<Chart> = children
@@ -291,7 +285,6 @@ impl Composition {
             }
             _ => return Ok(None),
         };
-        check_tracks(&panel.message.tracks, true)?;
         if panel.message.interactive && panel.message.id.is_empty() {
             return Err(ArgError::composition("an interactive stack needs an id"));
         }
@@ -327,12 +320,12 @@ impl Composition {
             CompositionKind::HConcat => {
                 let concat =
                     generated::apply_all_hconcat(proto::Concat::new(Direction::Row), &options)?;
-                check_tracks(&concat.message.tracks, false)?;
+                check_concat_tracks(&concat.message.tracks)?;
             }
             CompositionKind::VConcat => {
                 let concat =
                     generated::apply_all_vconcat(proto::Concat::new(Direction::Column), &options)?;
-                check_tracks(&concat.message.tracks, false)?;
+                check_concat_tracks(&concat.message.tracks)?;
             }
             CompositionKind::FacetRow | CompositionKind::FacetColumn => {
                 let apply = match self.kind {
@@ -340,7 +333,7 @@ impl Composition {
                     _ => generated::apply_all_facet_column,
                 };
                 let mut concat = apply(proto::Concat::new(Direction::Row), &options)?;
-                check_tracks(&concat.message.tracks, false)?;
+                check_concat_tracks(&concat.message.tracks)?;
                 set_column(&mut concat.message.facet, column, self.name)?;
             }
             CompositionKind::FacetWrap => {
@@ -450,7 +443,7 @@ impl Composition {
                     _ => generated::apply_all_facet_column,
                 };
                 let mut concat = apply(concat, options)?;
-                check_tracks(&concat.message.tracks, false)?;
+                check_concat_tracks(&concat.message.tracks)?;
                 set_column(&mut concat.message.facet, column, self.name)?;
                 concat.into()
             }
@@ -689,9 +682,16 @@ fn partition_mut(node: &mut proto::Node) -> Option<&mut Vec<PartitionValue>> {
     })
 }
 
-fn check_tracks(tracks: &[proto::Track], stack: bool) -> Result<(), ArgError> {
+impl proto::Track {
+    /// Check a stack slot during planning when all its dimensions are known.
+    pub fn check_stack_size(&self) -> Result<(), ArgError> {
+        crate::validate::track_size(self, "track", true).map_err(ArgError::invalid)
+    }
+}
+
+fn check_concat_tracks(tracks: &[proto::Track]) -> Result<(), ArgError> {
     for t in tracks {
-        crate::validate::track_size(t, "tracks", stack).map_err(ArgError::invalid)?;
+        crate::validate::track_size(t, "tracks", false).map_err(ArgError::invalid)?;
     }
     Ok(())
 }

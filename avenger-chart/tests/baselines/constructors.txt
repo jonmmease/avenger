@@ -431,21 +431,19 @@ vconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_
   title: Boolean -> display; Typst markup -> text; title(...)
   classes: array of string
   role: string
-hstack(chart, gap, padding, align, tracks, id, role, classes, interactive, keys)
+hstack(chart, gap, padding, align, id, role, classes, interactive, keys)
   gap: number
   padding: number
   align: one of start, center, end, stretch
-  tracks: array of track(...); array of number -> length
   id: string
   role: string
   classes: array of string
   interactive: Boolean
   keys: array of string
-vstack(chart, gap, padding, align, tracks, id, role, classes, interactive, keys)
+vstack(chart, gap, padding, align, id, role, classes, interactive, keys)
   gap: number
   padding: number
   align: one of start, center, end, stretch
-  tracks: array of track(...); array of number -> length
   id: string
   role: string
   classes: array of string

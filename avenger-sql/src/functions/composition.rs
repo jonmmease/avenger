@@ -209,7 +209,9 @@ fn bind(
         return plan_err!("{name}() needs a column of charts");
     };
     let (_, field) = chart.to_field(schema)?;
-    if !is_chart(&field) {
+    if !is_chart(&field)
+        && !avenger_chart_datafusion::functions::is_tracked(spec, field.data_type())
+    {
         return plan_err!(
             "{name}() takes a column of charts, and `{}` is not one",
             column_name(&chart)

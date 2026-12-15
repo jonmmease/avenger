@@ -8,9 +8,8 @@ use arrow::{
     datatypes::{DataType, FieldRef},
 };
 use avenger_chart::{
-    chart_field, charts_from_arrow,
-    functions::{Arg, Child, ChildOrder, Composition, CompositionKind},
-    Decode,
+    chart_field,
+    functions::{Arg, ChildOrder, Composition, CompositionKind},
 };
 use datafusion_common::{exec_datafusion_err, Result, ScalarValue};
 use datafusion_expr::{
@@ -195,14 +194,7 @@ impl Accumulator for CompositionAccumulator {
         let instance = &self.instance;
         let name = instance.name;
         let columns = self.rows.sorted(instance.data(), &instance.order)?;
-        let charts = charts_from_arrow(columns[0].as_ref(), Decode::Auto)
-            .map_err(|error| exec_datafusion_err!("{name}(): {error}"))?;
-        let children: Vec<Child> = (charts.into_iter().enumerate())
-            .map(|(row, chart)| Child {
-                chart,
-                key: columns.get(1).map(|keys| keys.slice(row, 1)),
-            })
-            .collect();
+        let children = super::track::children(instance.composition(), &columns[0], columns.get(1))?;
         let order = match (instance.order.is_empty(), instance.column.is_some()) {
             (true, true) => ChildOrder::ByKey,
             _ => ChildOrder::AsGiven,

@@ -518,7 +518,7 @@ async fn stack_keys_and_grouped_text_survive_baking() {
     let log = EventLog::new(events::schema()).unwrap();
     let sql="FROM items |> AGGREGATE hstack(
       layer(mark_canvas_rect(x=>1,y=>1,width=>12,height=>12,interactive=>FALSE),width=>14,height=>14),
-      text_box(label),padding=>4,id=>'choice',keys=>['id'],interactive=>TRUE
+      track(text_box(label), share => id),padding=>4,id=>'choice',keys=>['id'],interactive=>TRUE
     ) AS item GROUP BY id,label
     |> AGGREGATE flow_agg(item ORDER BY id DESC) AS chart";
     let live = charts(&context(), &store(), &log, vec![plan(sql, &log)]);
@@ -549,6 +549,10 @@ async fn stack_keys_and_grouped_text_survive_baking() {
                     .unwrap()
                     .value(0),
                 key
+            );
+            assert_eq!(
+                p.tracks[1].size,
+                Some(avenger_chart::proto::track::Size::Share(key as f32))
             );
             assert!(matches!(p.children[1].node, Some(Node::Text(_))));
         }

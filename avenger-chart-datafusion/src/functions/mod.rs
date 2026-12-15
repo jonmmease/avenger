@@ -12,12 +12,14 @@ mod combine;
 mod composition;
 mod mark;
 mod rows;
+mod track;
 mod variable;
 mod widget;
 
 pub use combine::{combine, Combine};
 pub use composition::{aggregate_name, CompositionInstance};
 pub use mark::MarkInstance;
+pub use track::{is_tracked, stack_track, TRACK_OPTIONS};
 pub use variable::variable_value;
 pub use widget::WidgetInstance;
 

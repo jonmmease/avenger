@@ -10,9 +10,8 @@ use arrow::{
     datatypes::{DataType, FieldRef},
 };
 use avenger_chart::{
-    chart_field, charts_from_arrow,
+    chart_field,
     functions::{compositions, Arg, Child, Composition},
-    Decode,
 };
 use datafusion_common::{exec_datafusion_err, plan_err, Result};
 use datafusion_expr::{
@@ -38,22 +37,11 @@ pub fn combine(
         .collect::<Result<Vec<_>>>()?;
     for value in values {
         let array: ArrayRef = value.into_array(rows)?;
-        match array.data_type() {
-            DataType::Null => charts.push(vec![None; rows]),
-            _ => charts.push(
-                charts_from_arrow(array.as_ref(), Decode::Auto)
-                    .map_err(|error| exec_datafusion_err!("{name}(): {error}"))?,
-            ),
-        }
+        charts.push(super::track::children(spec, &array, None)?);
     }
     let mut builder = BinaryViewBuilder::with_capacity(rows);
     for row in 0..rows {
-        let children: Vec<Child> = (charts.iter())
-            .map(|column| Child {
-                chart: column[row].clone(),
-                key: None,
-            })
-            .collect();
+        let children: Vec<Child> = (charts.iter()).map(|column| column[row].clone()).collect();
         let chart = spec
             .compose_row(
                 children,

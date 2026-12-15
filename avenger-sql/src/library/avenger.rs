@@ -210,6 +210,7 @@ pub(super) fn constructors() -> Vec<Function> {
             Ok(udf.call(positional(call.values())))
         }));
     }
+    functions.push(stack_track());
     functions.extend(channel_functions().iter().map(channel));
     functions
 }
@@ -1114,6 +1115,66 @@ fn runs(ty: &DataType) -> bool {
     }
 }
 
+/// The stack spelling of `track` wraps a chart. Concat tracks retain the
+/// option constructor, whose positional argument is a fixed length.
+fn stack_track() -> Function {
+    let udf = avenger_chart_datafusion::functions::stack_track();
+    let mut function = Function::scalar(
+        "stack_track",
+        "Size one child along the direction of its stack.",
+    )
+    .family(Family::Constructor)
+    .param(
+        "child",
+        "The chart to place. A NULL chart omits the whole slot.",
+    );
+    let mut args = vec![any("child", true)];
+    for (name, doc) in avenger_chart_datafusion::functions::TRACK_OPTIONS.into_iter().zip([
+        "A fixed size in CSS pixels. Use alone.",
+        "A positive weight for dividing surplus space. Omit to keep the preferred size.",
+        "Minimum size in CSS pixels, including guides.",
+        "Preferred size in CSS pixels, including guides. Defaults to the child's measured size.",
+        "Maximum size in CSS pixels for a child with a share.",
+    ]) {
+        function = function.param(name, doc);
+        args.push(FormArg {
+            named_only: true,
+            ..arg(name, Accept::Value(Ty::Float64), false)
+        });
+    }
+    function.with_signature(
+        Signature {
+            args,
+            result: Ty::Any,
+            vars: vec![],
+        },
+        move |call| {
+            Ok(udf.call(
+                call.values()
+                    .into_iter()
+                    .map(|v| v.unwrap_or_else(null))
+                    .collect(),
+            ))
+        },
+    )
+}
+
+fn child_param(function: Function, spec: &Composition, doc: &str) -> Function {
+    if spec.kind.is_stack() {
+        function.chart_param(
+            "chart",
+            doc,
+            Takes {
+                values: vec![Ty::Any],
+                constructors: vec![own_builds("track", "stack_track", false)],
+                ..Takes::default()
+            },
+        )
+    } else {
+        function.param("chart", doc)
+    }
+}
+
 /// The aggregate of a composition, which composes the charts of the rows of a group: the charts,
 /// the key of a facet, then the options of its composition.
 fn aggregate_composition(spec: &'static Composition) -> Function {
@@ -1129,7 +1190,7 @@ fn aggregate_composition(spec: &'static Composition) -> Function {
     if !spec.kind.takes_key() {
         function = function.note(ORDER_NOTE);
     }
-    function = function.param("chart", CHART_DOC);
+    function = child_param(function, spec, CHART_DOC);
     let mut args = vec![any("chart", true)];
     if spec.kind.takes_key() {
         function = function.param("key", KEY_DOC);
@@ -1201,11 +1262,12 @@ fn scalar_composition(spec: &'static Composition) -> Function {
             "A scalar composes the charts of a row, in the order of its arguments, and the \
              aggregate of the same name with `_agg` composes the charts of a group.",
         )
-        .family(Family::Composition)
-        .param(
-            "chart",
-            "The charts to compose, in their order. A `NULL` chart is no child.",
-        );
+        .family(Family::Composition);
+    function = child_param(
+        function,
+        spec,
+        "The charts to compose, in their order. A `NULL` chart is no child.",
+    );
     let mut args = vec![FormArg {
         arity: Arity::Repeated,
         ..any("chart", true)

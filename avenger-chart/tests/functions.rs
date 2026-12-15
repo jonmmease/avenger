@@ -393,6 +393,7 @@ fn a_layer_composition_merges_the_options_of_its_charts() {
     let plain = symbols_with(vec![("tools", navigate_and_tooltip())]);
     let child = |chart: &Chart| Child {
         chart: Some(chart.clone()),
+        track: None,
         key: None,
     };
     let chart = layer
@@ -597,6 +598,7 @@ fn key(value: Option<&str>) -> Option<ArrayRef> {
 fn child(chart: Option<Chart>, value: Option<&str>) -> Child {
     Child {
         chart,
+        track: None,
         key: key(value),
     }
 }
@@ -607,14 +609,17 @@ fn layer_overlays_the_plots_of_its_charts() {
     let charts = vec![
         Child {
             chart: Some(plot("a")),
+            track: None,
             key: None,
         },
         Child {
             chart: None,
+            track: None,
             key: None,
         },
         Child {
             chart: Some(plot("a")),
+            track: None,
             key: None,
         },
     ];
@@ -631,6 +636,7 @@ fn layer_overlays_the_plots_of_its_charts() {
         .unwrap();
     let charts = vec![Child {
         chart: Some(concat),
+        track: None,
         key: None,
     }];
     let error = layer
@@ -658,10 +664,12 @@ fn a_concat_takes_the_options_of_its_node() {
         let charts = vec![
             Child {
                 chart: Some(plot("a")),
+                track: None,
                 key: None,
             },
             Child {
                 chart: Some(plot("b")),
+                track: None,
                 key: None,
             },
         ];
@@ -1430,6 +1438,7 @@ fn layer_moves_the_widgets_of_its_charts_into_its_plot() {
     };
     let child = |chart: Chart| Child {
         chart: Some(chart),
+        track: None,
         key: None,
     };
     for charts in [
@@ -1468,6 +1477,7 @@ fn layer_moves_the_widgets_of_its_charts_into_its_plot() {
     let facet = composition("facet_row").unwrap();
     let keyed = Child {
         chart: Some(slider("low")),
+        track: None,
         key: key(Some("x")),
     };
     let error = facet

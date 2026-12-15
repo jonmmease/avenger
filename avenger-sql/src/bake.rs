@@ -325,6 +325,7 @@ pub fn baked_session() -> Result<SessionContext> {
     let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
     crate::register(&ctx)?;
     ctx.register_udf(crate::functions::text_box::udf());
+    ctx.register_udf(avenger_chart_datafusion::functions::stack_track());
     for function in Combine::all() {
         ctx.register_udf(function.as_ref().clone());
     }
