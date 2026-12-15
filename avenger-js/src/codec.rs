@@ -24,6 +24,23 @@ pub(crate) fn encode(value: &ScalarValue, out: &mut Vec<u8>) -> Result<()> {
         ScalarValue::Decimal64(Some(v), _, s) => decimal::encode(v, *s, false, out)?,
         ScalarValue::Decimal128(Some(v), _, s) => decimal::encode(v, *s, false, out)?,
         ScalarValue::Decimal256(Some(v), _, s) => decimal::encode(v, *s, true, out)?,
+        ScalarValue::Binary(Some(v))
+        | ScalarValue::BinaryView(Some(v))
+        | ScalarValue::LargeBinary(Some(v))
+        | ScalarValue::FixedSizeBinary(_, Some(v)) => {
+            if v.len() > MAX_BYTES - 5 {
+                return exec_err!("JavaScript input exceeds 64 MiB");
+            }
+            out.push(8);
+            out.extend((v.len() as u32).to_le_bytes());
+            out.extend(v);
+        }
+        ScalarValue::Date32(_)
+        | ScalarValue::Date64(_)
+        | ScalarValue::TimestampSecond(..)
+        | ScalarValue::TimestampMillisecond(..)
+        | ScalarValue::TimestampMicrosecond(..)
+        | ScalarValue::TimestampNanosecond(..) => time::encode(value, out)?,
         ScalarValue::Utf8(Some(v))
         | ScalarValue::Utf8View(Some(v))
         | ScalarValue::LargeUtf8(Some(v)) => {
@@ -68,6 +85,19 @@ pub(crate) fn decode(input: &mut &[u8], ty: &ValueType) -> Result<ScalarValue> {
                 .map_err(|_| DataFusionError::Execution("Invalid decimal text".into()))?;
             decimal::parse(s, matches!(ty, ValueType::BigNumeric))?
         }
+        (8, DataType::Binary) => {
+            let n = u32::from_le_bytes(take(input, 4)?.try_into().unwrap()) as usize;
+            ScalarValue::Binary(Some(take(input, n)?.to_vec()))
+        }
+        (9, DataType::Date32) => ScalarValue::Date32(Some(time::day(i32::from_le_bytes(
+            take(input, 4)?.try_into().unwrap(),
+        ) as i64)?)),
+        (10, DataType::Timestamp(_, Some(zone))) => ScalarValue::TimestampMicrosecond(
+            Some(time::instant(i64::from_le_bytes(
+                take(input, 8)?.try_into().unwrap(),
+            ))?),
+            Some(zone.clone()),
+        ),
         (5, DataType::Utf8View | DataType::Utf8 | DataType::LargeUtf8) => {
             let n = u32::from_le_bytes(take(input, 4)?.try_into().unwrap()) as usize;
             let value = std::str::from_utf8(take(input, n)?)

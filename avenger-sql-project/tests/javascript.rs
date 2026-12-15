@@ -292,17 +292,18 @@ async fn aggregate_merges_partials_across_partitions() {
         .with_batch_size(128)
         .with_extension(std::sync::Arc::new(avenger_js_quickjs::policy()));
     let p = project(SessionContext::new_with_config(config)).await;
-    let sql = r#"CREATE AGGREGATE FUNCTION js_count(x INT64) RETURNS INT64 LANGUAGE js AS r"""
-        export function initialState(){return {n:0n, merged:false}}
-        export function update(s,x){s.n+=BigInt(x.length)}
-        export function merge(s,t){s.n+=t.n;s.merged=true}
-        export function finalize(s){return s.merged?s.n:-1n}
+    let sql = r#"CREATE AGGREGATE FUNCTION js_count(x INT64, opt BYTES NOT AGGREGATE) RETURNS INT64 LANGUAGE js AS r"""
+        function consume(opt){if(opt[0]!==97) throw Error("shared option");opt[0]=0}
+        export function initialState(opt){consume(opt);return {n:0n, merged:false}}
+        export function update(s,x,opt){consume(opt);s.n+=BigInt(x.length)}
+        export function merge(s,t,opt){consume(opt);s.n+=t.n;s.merged=true}
+        export function finalize(s,opt){consume(opt);return s.merged?s.n:-1n}
     """;
     FROM UNNEST(GENERATE_ARRAY(1,2048)) AS x
     |> UNION ALL (FROM UNNEST(GENERATE_ARRAY(1,2048)) AS x)
     |> UNION ALL (FROM UNNEST(GENERATE_ARRAY(1,2048)) AS x)
     |> UNION ALL (FROM UNNEST(GENERATE_ARRAY(1,2048)) AS x)
-    |> AGGREGATE js_count(x) AS n"#;
+    |> AGGREGATE js_count(x,b'a') AS n"#;
     let q = p.run_chart("merge", sql).await.unwrap();
     let physical = q.frame().clone().create_physical_plan().await.unwrap();
     let plan = datafusion::physical_plan::displayable(physical.as_ref())
@@ -582,4 +583,89 @@ async fn decimal_strings_preserve_fractional_digits_and_large_integers() {
         .collect()
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn temporal_and_binary_cells_round_trip_through_state() {
+    use arrow::{
+        array::AsArray,
+        datatypes::{Date32Type, TimestampMicrosecondType},
+    };
+    let p = project(authorized()).await;
+    let sql = r#"CREATE FUNCTION bytes_js(b BYTES) RETURNS BYTES LANGUAGE js AS 'if(!(b instanceof Uint8Array)||b[0]!==97||b.buffer.byteLength!==1) throw Error(); return b';
+      CREATE FUNCTION day_js(t TIMESTAMP) RETURNS DATE LANGUAGE js AS 'return Math.floor(Number(t)/86400000000)';
+      CREATE AGGREGATE FUNCTION keep_js(t TIMESTAMP,b BYTES) RETURNS TIMESTAMP LANGUAGE js AS r"""
+        export function initialState(){return {}}
+        export function update(s,ts,bs){ const t=ts.get(0), b=bs.get(0);
+          if (t!==-1n || !(b instanceof Uint8Array)) throw Error();
+          s.t=t; s.b=b;
+        }
+        export function merge(s,o){if (o.t) Object.assign(s,o)}
+        export function finalize(s){
+          if (!(s.b instanceof Uint8Array) || s.b[0]!==97 || s.t!==-1n) throw Error();
+          return s.t;
+        }
+      """;
+      FROM UNNEST([TIMESTAMP '1969-12-31 23:59:59.999999+00']) AS t
+      |> AGGREGATE keep_js(t,bytes_js(b'a')) AS v
+      |> SELECT v,day_js(v) AS d"#;
+    let rows = p
+        .run_chart("test", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(
+        rows[0]
+            .column(0)
+            .as_primitive::<TimestampMicrosecondType>()
+            .value(0),
+        -1
+    );
+    assert_eq!(rows[0].column(1).as_primitive::<Date32Type>().value(0), -1);
+    for body in ["return new Date(NaN)", "return 253402300800000000n"] {
+        let sql=format!("CREATE FUNCTION bad_time(t TIMESTAMP) RETURNS TIMESTAMP LANGUAGE js AS '{body}'; FROM UNNEST([TIMESTAMP '2000-01-01 00:00:00+00']) AS t |> SELECT bad_time(t) AS v");
+        assert!(p
+            .run_chart("test", &sql)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .is_err());
+    }
+}
+
+#[tokio::test]
+async fn byte_results_are_canonical_and_copy_only_the_view() {
+    use arrow::array::AsArray;
+    let p = project(authorized()).await;
+    let sql = r#"CREATE FUNCTION sub_bytes(xs BYTES) OVER w RETURNS BYTES LANGUAGE js AS
+      'return xs.toArray().map(x=>x.subarray(1,2))';
+      FROM UNNEST([b"abc",b""]) AS b |> SELECT sub_bytes(b) OVER (ORDER BY b) AS v |> ORDER BY v"#;
+    let rows = p
+        .run_chart("test", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let cells = rows
+        .iter()
+        .flat_map(|r| r.column(0).as_binary::<i32>().iter())
+        .collect::<Vec<_>>();
+    assert_eq!(cells, [Some(&b""[..]), Some(&b"b"[..])]);
+    for text in ["YQ==", ""] {
+        let sql = format!(
+            r#"CREATE FUNCTION bad_bytes() RETURNS BYTES LANGUAGE js AS 'return "{text}"';
+           FROM UNNEST([1]) AS x |> SELECT bad_bytes() AS v"#
+        );
+        assert!(p
+            .run_chart("test", &sql)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .is_err());
+    }
 }
