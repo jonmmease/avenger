@@ -12,13 +12,11 @@ SET checked = ARRAY(
 
 FROM UNNEST(['Apples', 'Blood oranges', 'Cherries', 'Dragon fruit', 'Elderberries']) AS item_id
 |> AGGREGATE hstack(
-     layer(
-       mark_canvas_rect(
-         x => 1, y => 1, width => 12, height => 12, corner_radius => 2,
-         stroke => '#196a68', interactive => FALSE,
-         fill => value(IF(item_id IN UNNEST(checked), '#196a68', 'transparent'))
-       ),
-       width => 14, height => 14
+     mark_canvas_rect(
+       x => 1, y => 1, width => 12, height => 12, corner_radius => 2,
+       stroke => '#196a68', interactive => FALSE,
+       fill => value(IF(item_id IN UNNEST(checked), '#196a68', 'transparent')),
+       coord => canvas(view_box => [14, 14])
      ),
      text_box(item_id, font_size => 14),
      padding => 4, id => 'choice', keys => ['item_id'], interactive => TRUE
