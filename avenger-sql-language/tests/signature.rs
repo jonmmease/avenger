@@ -327,3 +327,20 @@ fn by_functions_take_independent_value_and_key_types() {
         assert!(signature.label.contains("value: T"));
     }
 }
+
+#[test]
+fn lambda_signatures() {
+    for (call, index) in [
+        ("ARRAY_INCLUDES([1],$01)", 0),
+        ("ARRAY_INCLUDES([1], x -> $0)", 1),
+        ("ARRAY_TRANSFORM([2],(x,i) -> $0", 1),
+        ("ARRAY_TRANSFORM([1], (x,$0 i) -> x+i)", 1),
+        ("ARRAY_FILTER([1],(x,i) $0-> )", 1),
+        ("ARRAY_FILTER([1],x->$0x=1)", 0),
+    ] {
+        let help = help(&format!("FROM penguins |> SELECT {call}")).unwrap();
+        assert_eq!(help.signatures.len(), 2);
+        assert_eq!(help.active_signature, index, "{call}");
+        assert_eq!(help.signatures[index].active_parameter, Some(1));
+    }
+}

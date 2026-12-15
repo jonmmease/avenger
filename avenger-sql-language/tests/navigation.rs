@@ -441,3 +441,17 @@ fn a_local_rename_skips_the_shadowing_binding() {
     assert_eq!(edits.len(), 2);
     assert!(doc.definition(find(&doc, "dx", 0)).is_none());
 }
+
+#[test]
+fn lambda_names_are_lexical() {
+    let doc = document(
+        "FROM penguins |> SELECT ARRAY_TRANSFORM([1], dx -> ARRAY_INCLUDES([dx], dx -> dx=1))",
+    );
+    for (read, decl) in [(1, 0), (3, 2)] {
+        assert_eq!(
+            target(&doc, "dx", read),
+            Some(("dx", usize::from(find(&doc, "dx", decl))))
+        );
+        assert_eq!(doc.rename(find(&doc, "dx", decl), "v").unwrap().len(), 2);
+    }
+}

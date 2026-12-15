@@ -1272,3 +1272,22 @@ fn scalar_with_respects_aggregate_argument_scope() {
     let (items, _) = complete("FROM penguins |> AGGREGATE SUM(WITH(dx AS 1, $0dx)) AS v");
     assert!(item(&items, "dx").is_some());
 }
+
+#[test]
+fn lambda_parameters_hide_outer_names() {
+    let (items, _) =
+        complete("FROM penguins AS P |> SELECT ARRAY_TRANSFORM([STRUCT(1 AS score)], p -> p.$0)");
+    assert!(item(&items, "score").is_some(), "{items:?}");
+    assert!(item(&items, "species").is_none());
+    let (items, _) = complete("FROM penguins AS P |> SELECT ARRAY_TRANSFORM([1], p -> p.$0)");
+    assert!(item(&items, "species").is_none());
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_FILTER([1], (Species,idx) -> $0)");
+    assert_eq!(
+        item(&items, "Species").unwrap().detail.as_deref(),
+        Some("INT64")
+    );
+    assert!(item(&items, "species").is_none());
+    assert!(item(&items, "idx").is_some());
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_FILTER([1], i -> TRUE), $0");
+    assert!(item(&items, "i").is_none());
+}

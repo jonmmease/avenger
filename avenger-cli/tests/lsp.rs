@@ -1419,3 +1419,21 @@ fn interval_families_are_checked_before_execution() {
     assert_eq!(diagnostic.range.start.line, 1);
     assert!(diagnostic.range.end > diagnostic.range.start);
 }
+
+#[test]
+fn signature_help_in_an_unfinished_lambda() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let file = uri(&root, "charts/unfinished.av.sql");
+    let sql = "FROM one_row |> SELECT ARRAY_TRANSFORM([2],(x,i) -> ";
+    client.open(&file, sql);
+    client.until("an incomplete body", |c| c.diagnostics.contains_key(&file));
+    let help = client.request::<SignatureHelpRequest>(
+        json!({"textDocument":{"uri":file},"position":position(0,sql.len() as u32)}),
+    );
+    assert_eq!(help["activeSignature"], 1, "{help}");
+    assert!(help["signatures"][1]["label"]
+        .as_str()
+        .unwrap()
+        .contains("FUNCTION<(T, INT64)->U>"));
+}

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use avenger_sql::{
     data::options_description,
-    library::{Arity, FormArg, Function},
+    library::{Accept, Arity, FormArg, Function},
 };
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt},
@@ -56,6 +56,7 @@ struct At {
     named: Vec<String>,
     /// The number of the call's positional arguments, with the one at the cursor.
     positional: usize,
+    lambda: Option<(usize, usize)>,
 }
 
 impl Document {
@@ -109,7 +110,12 @@ impl Document {
 /// The argument list that holds `offset`, between its parentheses, and its call, table function,
 /// or pipe `CALL`.
 pub(crate) fn call_at(root: &SyntaxNode, offset: Offset) -> Option<(ast::ArgList, SyntaxNode)> {
-    let token = root.token_at_offset(offset).left_biased()?;
+    // Trailing spaces of an unfinished call can belong to the script
+    // instead of the argument list.
+    let mut token = root.token_at_offset(offset).left_biased()?;
+    if token.kind().is_trivia() {
+        token = crate::token_before(root, offset)?;
+    }
     let list = (token.parent_ancestors())
         .filter_map(ast::ArgList::cast)
         .find(|list| {
@@ -186,6 +192,7 @@ fn at(list: &ast::ArgList, offset: Offset) -> At {
         name: None,
         named: Vec::new(),
         positional: 0,
+        lambda: None,
     };
     // The argument at the cursor is the one after the commas before it.
     let index = (list.syntax().children_with_tokens())
@@ -197,6 +204,9 @@ fn at(list: &ast::ArgList, offset: Offset) -> At {
     for (i, argument) in list.arguments().enumerate() {
         let here = i == index;
         at_cursor |= here;
+        if let ast::Argument::LambdaArg(lambda) = &argument {
+            at.lambda = Some((at.positional, lambda.names().count()));
+        }
         match argument {
             ast::Argument::NamedArg(named) => {
                 let name = (named.name_ref().and_then(|name| name.text()))
@@ -249,6 +259,12 @@ fn active(args: &[FormArg], at: &At) -> Option<usize> {
 /// Whether a form with `args` takes the call's positional arguments and its named arguments.
 fn takes(args: &[FormArg], at: &At) -> bool {
     let positional: Vec<&FormArg> = args.iter().filter(|arg| !arg.named_only).collect();
+    if let Some((i, n)) = at.lambda {
+        if !matches!(positional.get(i).map(|a|&a.accept), Some(Accept::Lambda{indexed,..}) if n==1+usize::from(*indexed))
+        {
+            return false;
+        }
+    }
     let fits = positional.len() >= at.positional
         || positional
             .last()

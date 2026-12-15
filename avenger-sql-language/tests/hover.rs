@@ -694,3 +694,11 @@ fn by_functions_explain_which_row_supplies_the_value() {
         );
     }
 }
+
+#[test]
+fn lambda_element_and_index_types() {
+    let doc =
+        document("FROM penguins |> SELECT ARRAY_TRANSFORM(['a'],(value,idx)->IF(idx=0,value,''))");
+    assert!(hover(&doc, "value", 1).unwrap().1.contains("STRING"));
+    assert!(hover(&doc, "idx", 1).unwrap().1.contains("INT64"));
+}
