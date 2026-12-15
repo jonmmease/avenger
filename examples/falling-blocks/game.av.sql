@@ -401,7 +401,7 @@ BEGIN
             NULL,
             overlay(
                 layer(card, width => 152, height => 130),
-                vstack(
+                flex_column(
                     swatches,
                     text_box('Click or Tab to focus', classes => ['caption']),
                     text_box(
@@ -414,22 +414,22 @@ BEGIN
                         classes => ['keys'],
                     ),
                     gap => 8,
-                    align => 'center',
+                    align_items => 'center',
                 ),
             ),
         ),
         relative_to => 'plot',
         clip => FALSE,
        ) AS field
-    |> SELECT hstack(
-        track(layer(NULL, NULL), share => 1),
-        track(field, share => 3, preferred => 240, max => 300),
-        track(
+    |> SELECT flex_row(
+        flex(layer(NULL, NULL), grow => 1),
+        flex(field, grow => 3, basis => 240, max => 300),
+        flex(
             -- Center the sidebar vertically while the board stretches to fit.
-            hstack(
-                vstack(
+            flex_row(
+                flex_column(
                     text_box('K I L N', font_size => 23, font_weight => 900, color => '#ffbe77'),
-                    vstack(
+                    flex_column(
                         text_box('NEXT', classes => ['caption']),
                         overlay(
                             layer(tray, preview, width => 120, height => 68),
@@ -440,17 +440,17 @@ BEGIN
                             ),
                         ),
                     ),
-                    vstack(
+                    flex_column(
                         text_box('SCORE', classes => ['caption']),
                         text_box(points, font_size => 24, font_weight => 700),
                         gap => 1,
                     ),
-                    vstack(
+                    flex_column(
                         text_box('LINES', classes => ['caption']),
                         text_box(cleared, font_size => 20, font_weight => 700),
                         gap => 1,
                     ),
-                    vstack(
+                    flex_column(
                         text_box('CONTROLS', classes => ['caption']),
                         text_box('←  →   Move', classes => ['keys']),
                         text_box('↑   Turn', classes => ['keys']),
@@ -463,9 +463,9 @@ BEGIN
             ),
             length => 120,
         ),
-        track(layer(NULL, NULL), share => 1),
+        flex(layer(NULL, NULL), grow => 1),
         gap => 10,
-        align => 'stretch',
+        align_items => 'stretch',
        ) AS chart;
 END;
 FROM one_row
