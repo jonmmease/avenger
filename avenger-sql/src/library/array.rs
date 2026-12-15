@@ -7,6 +7,7 @@ use datafusion::{
 };
 
 use super::{cast, lit_i64, Function};
+mod distinct;
 mod kernel;
 pub(crate) mod lambda;
 mod reduce;
@@ -84,6 +85,18 @@ impl Function {
 pub(super) fn functions() -> Vec<Function> {
     vec![
         zip::function(),
+        Function::scalar("ARRAY_DISTINCT", "Keeps the first occurrence of each value in the original order.")
+            .description("Null elements form one group, as do NaNs and the two signs of zero. A null array gives null. Interval keys must belong to one interval family.")
+            .param("array", "The array to deduplicate.")
+            .form("(array: ARRAY<T>) -> ARRAY<T> where T: ANY", |call| Op::Distinct.plan(call))
+            .safe()
+            .example("ARRAY_DISTINCT([3, NULL, 1, 3, NULL])", "[3, NULL, 1]"),
+        Function::scalar("ARRAY_IS_DISTINCT", "Returns true if each value occurs at most once.")
+            .description("Uses the same groups as `ARRAY_DISTINCT`. An empty array gives true. A null array gives null.")
+            .param("array", "The array to check.")
+            .form("(array: ARRAY<T>) -> BOOL where T: ANY", |call| Op::IsDistinct.plan(call))
+            .safe()
+            .example("ARRAY_IS_DISTINCT([NULL, 1, NULL])", "FALSE"),
         Function::scalar("ARRAY_LENGTH", "Returns the number of elements of an array.")
             .description("Returns `NULL` for a `NULL` array.")
             .param("value", "The array.")

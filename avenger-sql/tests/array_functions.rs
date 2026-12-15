@@ -1104,3 +1104,60 @@ async fn zip() {
     assert_eq!(field.column_names(), ["id", "ID"]);
     assert!(field.fields().iter().all(|f| f.is_nullable()));
 }
+
+#[tokio::test]
+async fn grouping_array_elements() {
+    check(&[
+        ("ARRAY_DISTINCT([3,NULL,1,3,NULL])", "[3, NULL, 1]"),
+        ("ARRAY_DISTINCT([])", "[]"),
+        ("ARRAY_DISTINCT(NULL)", "NULL"),
+        ("ARRAY_IS_DISTINCT(NULL)", "NULL"),
+        ("ARRAY_IS_DISTINCT([])", "TRUE"),
+        ("ARRAY_IS_DISTINCT([NULL])", "TRUE"),
+        ("SAFE.ARRAY_IS_DISTINCT([NULL,NULL])", "FALSE"),
+        ("ARRAY_IS_DISTINCT(['a','A'])", "TRUE"),
+        (
+            "ARRAY_IS_DISTINCT([STRUCT(CAST('NaN' AS FLOAT64)),STRUCT(CAST('NaN' AS FLOAT64))])",
+            "FALSE",
+        ),
+        ("ARRAY_IS_DISTINCT([STRUCT(-0.0),STRUCT(0.0)])", "FALSE"),
+        (
+            "ARRAY_LENGTH(ARRAY_DISTINCT([STRUCT([1,NULL] AS x),STRUCT([1,NULL]),STRUCT([NULL,1])]))",
+            "2",
+        ),
+        ("ARRAY_IS_DISTINCT([NULL,STRUCT(NULL AS a)])", "TRUE"),
+        ("ARRAY_IS_DISTINCT([STRUCT(NULL AS a),STRUCT(NULL AS a)])", "FALSE"),
+        ("ARRAY_IS_DISTINCT([INTERVAL 1 YEAR,INTERVAL 12 MONTH])", "FALSE"),
+        ("ARRAY_IS_DISTINCT(GENERATE_ARRAY(1,20000))", "TRUE"),
+        (
+            "ARRAY_LENGTH(ARRAY_DISTINCT(ARRAY_TRANSFORM(GENERATE_ARRAY(1,20000), x -> 1)))",
+            "1",
+        ),
+    ])
+    .await;
+    for f in ["ARRAY_DISTINCT", "ARRAY_IS_DISTINCT"] {
+        for input in [
+            "1",
+            "[1],x->x",
+            "[INTERVAL 1 MONTH, INTERVAL 1 DAY]",
+            "[STRUCT(INTERVAL 0 MONTH),STRUCT(INTERVAL 0 DAY)]",
+            "[CAST('bad' AS INT64)]",
+        ] {
+            let sql = format!("SAFE.{f}({input})");
+            assert!(value(&sql).await.is_err(), "{sql}");
+        }
+    }
+    let rows = pass::run(
+        "FROM t
+         |> EXTEND [x,NULL,x,1,NULL] AS xs
+         |> EXTEND ARRAY_DISTINCT(xs) AS ys
+         |> SELECT ARRAY_IS_DISTINCT(ys)
+               AND ARRAY_LENGTH(ys)=IF(x=1,2,3)
+               AND ARRAY_LENGTH(ARRAY_DISTINCT(ys))=ARRAY_LENGTH(ys) AS ok",
+    )
+    .await
+    .unwrap();
+    for batch in rows {
+        assert!(batch.column(0).as_boolean().iter().all(|v| v == Some(true)));
+    }
+}

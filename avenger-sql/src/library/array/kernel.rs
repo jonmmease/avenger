@@ -43,6 +43,8 @@ pub(crate) enum Op {
     Sum,
     Avg,
     Bucket,
+    Distinct,
+    IsDistinct,
 }
 
 impl Op {
@@ -66,6 +68,8 @@ impl Op {
         (Sum, "ARRAY_SUM"),
         (Avg, "ARRAY_AVG"),
         (Bucket, "RANGE_BUCKET"),
+        (Distinct, "ARRAY_DISTINCT"),
+        (IsDistinct, "ARRAY_IS_DISTINCT"),
     ];
 
     pub(crate) fn named(name: &str) -> Option<Self> {
@@ -98,7 +102,7 @@ impl Op {
             signature: Signature::any(
                 match self {
                     Slice | Find | Offset => 3,
-                    First | Last | Min | Max | Sum | Avg => 1,
+                    First | Last | Min | Max | Sum | Avg | Distinct | IsDistinct => 1,
                     _ => 2,
                 },
                 Volatility::Immutable,
@@ -109,7 +113,18 @@ impl Op {
     pub(in crate::library) fn plan(self, call: &Call) -> Result<Expr, CallError> {
         if matches!(
             self,
-            Includes | Any | All | Find | Offset | FindAll | Offsets | Min | Max | Bucket
+            Includes
+                | Any
+                | All
+                | Find
+                | Offset
+                | FindAll
+                | Offsets
+                | Min
+                | Max
+                | Bucket
+                | Distinct
+                | IsDistinct
         ) {
             call.key("T")?;
         }
@@ -120,6 +135,9 @@ impl Op {
         }
         let ty = call.type_of(&args[0])?;
         let field = element_field(&ty).ok_or_else(|| call.error_at(0, "Expected an array"))?;
+        if matches!(self, Distinct | IsDistinct) && super::contains_chart(field) {
+            return Err(call.error_at(0, "Cannot group chart values"));
+        }
         if matches!(self, Min | Max | Bucket)
             && (crate::functions::composition::is_chart(field)
                 || matches!(
@@ -176,6 +194,8 @@ impl ScalarUDFImpl for Kernel {
         // Check the physical inputs of a decoded plan before any Arrow downcast.
         let item = field.data_type();
         Ok(match (self.op, &types[1..]) {
+            (Distinct, []) => types[0].clone(),
+            (IsDistinct, []) => DataType::Boolean,
             (First | Last | Min | Max | Sum, []) => item.clone(),
             (Avg, []) if item == &DataType::Int64 => DataType::Float64,
             (Avg, []) if Ty::of_arrow(item) == Some(Ty::Calendar) => Ty::Interval.arrow(),
@@ -210,6 +230,7 @@ impl ScalarUDFImpl for Kernel {
         let array = args.args[0].to_array(1)?;
         let list = array.as_list::<i32>();
         let out = match self.op {
+            Distinct | IsDistinct => super::distinct::apply(list, self.op == IsDistinct, ty)?,
             First | Last => self.endpoint(list)?,
             Slice | FirstN | LastN | RemoveFirstN | RemoveLastN => {
                 self.slice(list, &args.args[1..], rows, ty)?

@@ -693,6 +693,7 @@ async fn baked_array_lambdas_capture_the_current_row() {
            ARRAY_ZIP([threshold] AS b,[1] AS a)[OFFSET(0)].a=1 AS alias_b,
            ARRAY_ZIP(players,commands,transformation=>(p,c)->p.x+c.seq+threshold)[OFFSET(0)]=2+threshold AS zipped,
            (SAFE.ARRAY_ZIP([1],[2],(x,y)->IF(threshold=y,ERROR('bad'),x)) IS NULL)=(threshold=2) AS isolated_zip,
+           ARRAY_LENGTH(ARRAY_DISTINCT([threshold,threshold,NULL]))=2 AND ARRAY_IS_DISTINCT([threshold,NULL]) AS unique_items,
            ARRAY_INCLUDES(commands,c -> c.seq>threshold)=(threshold<3) AS present,
            ARRAY_FIND(commands,c -> c.seq>threshold).k IS NOT DISTINCT FROM SAFE.ARRAY_FIRST(ARRAY_FILTER(commands,c -> c.seq>threshold)).k AS found,
            SAFE.ARRAY_FIND([NULL,threshold], x->TRUE) IS NULL AS matched_null,

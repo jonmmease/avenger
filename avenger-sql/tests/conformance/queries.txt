@@ -687,3 +687,7 @@ FROM UNNEST([1,2,3]) AS n
 |> SELECT ARRAY_ZIP([n], [10,20], transformation => (x,y) -> COALESCE(x,0)+y, mode => 'PAD') AS totals,
     ARRAY_ZIP([n] AS id, [10] AS score)[OFFSET(0)].id AS id,
     FORMAT('%T', SAFE.ARRAY_ZIP(GENERATE_ARRAY(1,n), [1,2],(x,y)->x+y)) AS strict_result
+## distinct-elements
+FROM UNNEST([1,2]) AS n
+|> SELECT FORMAT('%T', ARRAY_DISTINCT([n,NULL,1,NULL])) AS items,
+  ARRAY_IS_DISTINCT([NULL,n,1]) AS unique_values
