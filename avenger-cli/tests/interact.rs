@@ -7,6 +7,8 @@ use std::{
 };
 use tempfile::tempdir;
 
+#[path = "interact/drift.rs"]
+mod drift;
 #[path = "interact/falling_blocks.rs"]
 mod falling_blocks;
 
