@@ -57,9 +57,10 @@ pub(crate) async fn open(path: Option<&Path>) -> Result<Opened, String> {
     })?;
     let files =
         (ProjectFiles::find(&root).await).map_err(|e| format!("{}: {e}", root.display()))?;
-    let (analysis, loader, state) = load_files(&files, SessionContext::new())
-        .await
-        .map_err(|e| format!("{}: {e}", root.display()))?;
+    let (analysis, loader, state) =
+        load_files(&files, crate::execution_session(Default::default()))
+            .await
+            .map_err(|e| format!("{}: {e}", root.display()))?;
     Ok(Opened {
         root,
         files,

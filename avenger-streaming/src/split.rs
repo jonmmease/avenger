@@ -302,6 +302,7 @@ impl fmt::Display for Reason {
 /// The kind of a [`Reason`], which a host matches in place of the reason's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
+    JavaScript,
     /// Only row-wise operators stand over the read, so the result has a row for each event.
     NoFront,
     /// An `ORDER BY` over the read without a `LIMIT`.
@@ -360,6 +361,7 @@ impl Kind {
     /// The name of the kind, which a diagnostic holds as its code.
     pub fn code(self) -> &'static str {
         match self {
+            Kind::JavaScript => "javascript",
             Kind::NoFront => "no-front",
             Kind::OrderWithoutLimit => "order-without-limit",
             Kind::OffsetWithoutLimit => "offset-without-limit",
@@ -386,6 +388,7 @@ impl Kind {
     /// The correction of a query with a reason of the kind.
     pub fn help(self) -> &'static str {
         match self {
+            Kind::JavaScript => "Evaluate JavaScript over the full event window on each update.",
             Kind::NoFront => {
                 "End the read with AGGREGATE, DISTINCT, ORDER BY ... LIMIT, or MATCH_RECOGNIZE."
             }
@@ -629,6 +632,13 @@ pub fn split(
             downstream: plan.clone(),
             rest: plan.clone(),
         });
+    }
+    if avenger_js::contains_js(plan).unwrap_or(true) {
+        return Err(vec![Reason::new(
+            Kind::JavaScript,
+            None,
+            "JavaScript functions require batch evaluation",
+        )]);
     }
     let mut reasons: Vec<Reason> = Vec::new();
     let mut paths = Vec::new();

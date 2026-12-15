@@ -55,3 +55,97 @@ async fn javascript_is_checked_but_never_runs_during_analysis() {
         assert!(project.run_chart("test", &sql).await.is_err(), "{sql}");
     }
 }
+
+fn authorized() -> SessionContext {
+    let config = datafusion::prelude::SessionConfig::new()
+        .with_extension(std::sync::Arc::new(avenger_js_quickjs::policy()));
+    SessionContext::new_with_config(config)
+}
+
+#[tokio::test]
+async fn authorized_scalar_queries_preserve_sql_types_and_fail_atomically() {
+    use arrow::datatypes::Int64Type;
+    use datafusion::arrow::array::AsArray;
+    let p = project(authorized()).await;
+    let sql = r#"IMPORT MODULE demo;
+        CREATE FUNCTION js_label(x INT64, y STRING DEFAULT '⚽') RETURNS STRING LANGUAGE js AS r"""
+            if (x === null) return null;
+            return y + String(x + 1n);
+        """;
+        FROM UNNEST([1, NULL, 9007199254740993]) AS x
+        |> SELECT demo.from_file(x) AS n, js_label(x) AS label"#;
+    let query = p.run_chart("test", sql).await.unwrap();
+    let batches = query.collect().await.unwrap();
+    assert_eq!(
+        batches[0].column(0).as_primitive::<Int64Type>().value(2),
+        9007199254740993
+    );
+    assert_eq!(
+        batches[0]
+            .column(1)
+            .as_string_view()
+            .iter()
+            .collect::<Vec<_>>(),
+        [Some("⚽2"), None, Some("⚽9007199254740994")]
+    );
+    for body in [
+        "return undefined",
+        "throw Error(42)",
+        "return Promise.resolve(x)",
+        "return 1n<<63n",
+        "return 0",
+    ] {
+        let sql=format!("CREATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js AS '{body}'; FROM UNNEST([1,2]) AS x |> SELECT f(x) AS y");
+        let q = p.run_chart("test", &sql).await.unwrap();
+        let error = q.collect().await.unwrap_err().to_string();
+        assert!(error.contains("row 1"), "{error}");
+    }
+    assert!(query.collect().await.is_ok());
+}
+
+#[tokio::test]
+async fn interrupts_a_loop_and_discards_the_engine() {
+    let policy = avenger_js_quickjs::policy_with_timeout(std::time::Duration::from_millis(100));
+    let config =
+        datafusion::prelude::SessionConfig::new().with_extension(std::sync::Arc::new(policy));
+    let p = project(SessionContext::new_with_config(config)).await;
+    for (body, ok) in [("while(true){}", false), ("return 2n", true)] {
+        let sql=format!("CREATE FUNCTION f() RETURNS INT64 LANGUAGE js AS '{body}'; FROM UNNEST([1,2]) AS x |> SELECT f() AS y");
+        let query = p.run_chart("test", &sql).await.unwrap();
+        let result = query.collect().await;
+        assert_eq!(result.is_ok(), ok, "{result:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dropping_a_running_query_interrupts_the_guest() {
+    let p = project(authorized()).await;
+    let q=p.run_chart("slow","CREATE FUNCTION spin(x INT64) RETURNS INT64 LANGUAGE js AS 'while(true){}'; FROM UNNEST([1]) AS x |> SELECT spin(x) AS v").await.unwrap();
+    let start = std::time::Instant::now();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), q.collect())
+            .await
+            .is_err()
+    );
+    let q=p.run_chart("fresh","CREATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js AS 'return x'; FROM UNNEST([1]) AS x |> SELECT f(x) AS v").await.unwrap();
+    q.collect().await.unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn scalar_receives_only_its_row_and_preserves_a_leading_bom() {
+    use datafusion::arrow::array::AsArray;
+    let p = project(authorized()).await;
+    let query = p
+        .run_chart(
+            "test",
+            r#"CREATE FUNCTION echo_js(x STRING) RETURNS STRING LANGUAGE js AS r'''
+        if (arguments.length !== 1 || this !== undefined || typeof x !== "string") throw Error();
+        return x;
+    '''; FROM UNNEST(['﻿hello', 'world']) AS x |> SELECT echo_js(x) AS y"#,
+        )
+        .await
+        .unwrap();
+    let out = query.collect().await.unwrap();
+    assert_eq!(out[0].column(0).as_string_view().value(0), "\u{feff}hello");
+}

@@ -31,7 +31,7 @@ prost-build = { workspace = true }
 protoc-bin-vendored = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt","sync"] }
 
 # A page runs the computations on its event loop.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

@@ -50,6 +50,9 @@ use crate::report::Output;
     about = "Check, format, query, render, and look up avenger-sql projects"
 )]
 struct Cli {
+    /// Trust JavaScript in this project, including imported modules and reloads.
+    #[arg(long, global = true)]
+    allow_js: bool,
     /// Print the results as JSON, whose shape changes only with its `version` field.
     #[arg(long, global = true)]
     json: bool,
@@ -336,6 +339,20 @@ enum Status {
 /// Runs the command of the program's arguments, and gives its exit status.
 pub fn main() -> ExitCode {
     let cli = Cli::parse();
+    let allow = if matches!(cli.command, Command::Quarto2Engine) {
+        std::env::var_os("AVENGER_ALLOW_JS").as_deref() == Some(std::ffi::OsStr::new("1"))
+    } else {
+        cli.allow_js
+            && matches!(
+                cli.command,
+                Command::Query { .. }
+                    | Command::Render { .. }
+                    | Command::View { .. }
+                    | Command::Interact(_)
+                    | Command::Check { run: true, .. }
+            )
+    };
+    let _ = ALLOW_JS.set(allow);
     if let Command::Lsp = cli.command {
         return match lsp::serve_stdio() {
             Ok(()) => ExitCode::SUCCESS,
@@ -561,4 +578,14 @@ fn quarto2_engine_main() -> ExitCode {
         true => ExitCode::SUCCESS,
         false => ExitCode::from(1),
     }
+}
+
+static ALLOW_JS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn execution_session(
+    mut config: datafusion::prelude::SessionConfig,
+) -> datafusion::prelude::SessionContext {
+    if ALLOW_JS.get() == Some(&true) {
+        config.set_extension(std::sync::Arc::new(avenger_js_quickjs::policy()));
+    }
+    datafusion::prelude::SessionContext::new_with_config(config)
 }

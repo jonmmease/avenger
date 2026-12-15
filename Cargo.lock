@@ -527,6 +527,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-lock"
+version = "3.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0876700b0d007ad25d5508865a4259c3af9af6d296bf663a0d586d0bc3369f6f"
+dependencies = [
+ "event-listener",
+ "event-listener-strategy",
+ "pin-project-lite",
+]
+
+[[package]]
 name = "async-trait"
 version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -778,6 +789,7 @@ dependencies = [
  "avenger-eventstream",
  "avenger-fonts",
  "avenger-image",
+ "avenger-js-quickjs",
  "avenger-pdf",
  "avenger-png",
  "avenger-query-graph",
@@ -1196,6 +1208,7 @@ name = "avenger-js"
 version = "0.1.0"
 dependencies = [
  "arrow-schema",
+ "avenger-datafusion-shared",
  "datafusion",
  "serde",
  "serde_json",
@@ -1213,6 +1226,17 @@ dependencies = [
  "oxc_parser",
  "oxc_semantic",
  "oxc_span",
+]
+
+[[package]]
+name = "avenger-js-quickjs"
+version = "0.1.0"
+dependencies = [
+ "avenger-js",
+ "avenger-js-analysis",
+ "llrt_util",
+ "llrt_utils",
+ "rquickjs",
 ]
 
 [[package]]
@@ -1527,6 +1551,7 @@ dependencies = [
  "avenger-format-datetime-googlesql",
  "avenger-format-number-googlesql",
  "avenger-js",
+ "avenger-js-quickjs",
  "avenger-query-graph",
  "avenger-selection",
  "avenger-sql",
@@ -1587,6 +1612,7 @@ dependencies = [
  "async-trait",
  "avenger-datafusion-shared",
  "avenger-datafusion-transforms",
+ "avenger-js",
  "avenger-sql",
  "avenger-sql-syntax",
  "datafusion",
@@ -1798,6 +1824,16 @@ name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+
+[[package]]
+name = "base64-simd"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "339abbe78e73178762e23bea9dfd08e697eb3f3301cd4be981c0f78ba5859195"
+dependencies = [
+ "outref",
+ "vsimd",
+]
 
 [[package]]
 name = "bigdecimal"
@@ -2233,7 +2269,7 @@ dependencies = [
  "pure-rust-locales",
  "serde",
  "wasm-bindgen",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2447,6 +2483,15 @@ dependencies = [
  "getrandom 0.2.15",
  "once_cell",
  "tiny-keccak",
+]
+
+[[package]]
+name = "convert_case"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1af709f1f33454bf52eadfc8c78b3b9ef9cb26fb54d16dc9cd9a7299f899fd1b"
+dependencies = [
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -4000,6 +4045,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "event-listener"
+version = "5.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
+dependencies = [
+ "pin-project-lite",
+]
+
+[[package]]
+name = "event-listener-strategy"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
+dependencies = [
+ "event-listener",
+ "pin-project-lite",
+]
+
+[[package]]
 name = "facet-wrap"
 version = "0.1.0"
 dependencies = [
@@ -4771,6 +4835,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "halfbrown"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c7ed2f2edad8a14c8186b847909a41fbb9c3eafa44f88bd891114ed5019da09"
+dependencies = [
+ "hashbrown 0.16.1",
+]
+
+[[package]]
 name = "hash32"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4823,6 +4896,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
 dependencies = [
  "allocator-api2",
+ "equivalent",
  "foldhash 0.2.0",
 ]
 
@@ -4898,6 +4972,16 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hex-simd"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f7685beb53fc20efc2605f32f5d51e9ba18b8ef237961d1760169d2290d3bee"
+dependencies = [
+ "outref",
+ "vsimd",
+]
 
 [[package]]
 name = "hexf-parse"
@@ -5824,7 +5908,7 @@ dependencies = [
  "simd_cesu8",
  "thiserror 2.0.21",
  "walkdir",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -6167,6 +6251,168 @@ name = "litrs"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4ce301924b7887e9d637144fdade93f9dfff9b60981d4ac161db09720d39aa5"
+
+[[package]]
+name = "llrt_abort"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "llrt_events",
+ "llrt_exceptions",
+ "llrt_timers",
+ "llrt_utils",
+ "rquickjs",
+]
+
+[[package]]
+name = "llrt_build"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
+name = "llrt_context"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "llrt_utils",
+ "rquickjs",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "llrt_encoding"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "base64-simd",
+ "hex-simd",
+ "llrt_build",
+ "memchr",
+ "phf 0.14.0",
+ "rquickjs",
+]
+
+[[package]]
+name = "llrt_events"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "llrt_utils",
+ "rquickjs",
+ "tracing",
+]
+
+[[package]]
+name = "llrt_exceptions"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "llrt_utils",
+ "rquickjs",
+]
+
+[[package]]
+name = "llrt_hooking"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "llrt_utils",
+ "once_cell",
+ "rquickjs",
+]
+
+[[package]]
+name = "llrt_json"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "itoa",
+ "llrt_build",
+ "llrt_utils",
+ "memchr",
+ "rquickjs",
+ "ryu",
+ "simd-json",
+]
+
+[[package]]
+name = "llrt_logging"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "itoa",
+ "llrt_json",
+ "llrt_numbers",
+ "llrt_utils",
+ "rquickjs",
+ "ryu",
+]
+
+[[package]]
+name = "llrt_numbers"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "itoa",
+ "llrt_utils",
+ "rquickjs",
+ "ryu",
+]
+
+[[package]]
+name = "llrt_stream_web"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "llrt_abort",
+ "llrt_exceptions",
+ "llrt_utils",
+ "rquickjs",
+]
+
+[[package]]
+name = "llrt_timers"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "llrt_context",
+ "llrt_hooking",
+ "llrt_utils",
+ "once_cell",
+ "rquickjs",
+ "tokio",
+]
+
+[[package]]
+name = "llrt_util"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "llrt_context",
+ "llrt_encoding",
+ "llrt_logging",
+ "llrt_stream_web",
+ "llrt_utils",
+ "rquickjs",
+]
+
+[[package]]
+name = "llrt_utils"
+version = "0.10.0-beta"
+source = "git+https://github.com/awslabs/llrt?rev=3d3a50131e861807c48037e7532de7d9f83e5999#3d3a50131e861807c48037e7532de7d9f83e5999"
+dependencies = [
+ "half",
+ "libc",
+ "memchr",
+ "rquickjs",
+ "simdutf8",
+ "tokio",
+ "windows-sys 0.101.0",
+]
 
 [[package]]
 name = "load_image"
@@ -7112,6 +7358,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "outref"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7391,7 +7643,7 @@ dependencies = [
  "libc",
  "redox_syscall 0.5.7",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -8355,6 +8607,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba39f3699c378cd8970968dcbff9c43159ea4cfbd88d43c00b22f2ef10a435d2"
 
 [[package]]
+name = "relative-path"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efd67dfe9799ae99114bb9b722150079d2b907a178d66492f4402df6b84f4d68"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8485,6 +8746,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "rquickjs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
+dependencies = [
+ "rquickjs-core",
+ "rquickjs-macro",
+]
+
+[[package]]
+name = "rquickjs-core"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5"
+dependencies = [
+ "async-lock",
+ "half",
+ "hashbrown 0.17.1",
+ "relative-path 2.1.0",
+ "rquickjs-sys",
+]
+
+[[package]]
+name = "rquickjs-macro"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81590547a29773caee283d5c11185a51d3f3e7b99a311276ec57ffdd15c18e14"
+dependencies = [
+ "convert_case",
+ "indexmap",
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "rquickjs-core",
+ "syn 3.0.6",
+]
+
+[[package]]
+name = "rquickjs-sys"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "rstar"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8581,7 +8889,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "regex",
- "relative-path",
+ "relative-path 1.9.3",
  "rustc_version",
  "syn 2.0.89",
  "unicode-ident",
@@ -8919,6 +9227,17 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "simd-json"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8f2e4d523646f7da6dde3983bd18ede0babc21c258ab708b3dd93ea0259719d"
+dependencies = [
+ "halfbrown",
+ "simdutf8",
+ "value-trait",
+]
 
 [[package]]
 name = "simd_cesu8"
@@ -10056,6 +10375,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "value-trait"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "545a3d7089f11f1741d12963c057adf9443fc24325110a6a6daf582e825fd51b"
+dependencies = [
+ "float-cmp 0.10.0",
+ "halfbrown",
+ "itoa",
+ "ryu",
+]
+
+[[package]]
 name = "vec1"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10075,6 +10406,12 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vsimd"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
 
 [[package]]
 name = "walkdir"
@@ -10684,6 +11021,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-result"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10735,7 +11078,16 @@ version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]

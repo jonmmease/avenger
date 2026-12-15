@@ -711,6 +711,9 @@ impl ChartGraph {
     /// Warm only the chart plans. A cold graph has no snapshot to warm.
     /// This never advances a schedule, runs a producer or consumes a pending delivery.
     pub async fn warm_focus(&self, focus: &Focus) -> Result<()> {
+        if self.has_javascript() {
+            return Ok(());
+        }
         let _pass = self.serial.lock().await;
         let snapshot = {
             let held = self.held();

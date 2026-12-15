@@ -13,6 +13,7 @@ name = "avenger"
 path = "src/main.rs"
 
 [dependencies]
+avenger-js-quickjs = { path = "../avenger-js-quickjs" }
 avenger-app = { path = "../avenger-app" }
 avenger-eventstream = { path = "../avenger-eventstream" }
 chrono = { workspace = true }

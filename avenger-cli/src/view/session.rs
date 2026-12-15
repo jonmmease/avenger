@@ -61,7 +61,6 @@ use avenger_sql_project::{
     watch::{watched, Watched},
     ChartQuery, PagedQuery, ProjectFiles, ProjectStylesheet, Role, MANIFEST,
 };
-use datafusion::prelude::SessionContext;
 
 use avenger_chart::results::is_chart_field;
 use avenger_chart_app::ChartChange;
@@ -432,12 +431,12 @@ impl Session {
             true => load(chart).await.map(|target| (target, false)),
             false => {
                 let ctx = match replay {
-                    Some(replay) => SessionContext::new_with_config(
+                    Some(replay) => crate::execution_session(
                         replay
                             .config()
                             .with_extension(Arc::new(avenger_sql_project::InspectVariables)),
                     ),
-                    None => SessionContext::new(),
+                    None => crate::execution_session(Default::default()),
                 };
                 load_for_window(chart, ctx).await
             }
@@ -498,7 +497,9 @@ impl Session {
             Some(shown) => shown.live.as_ref(),
             None => self.live.as_ref().map(|(live, _)| live),
         };
-        if let Some(live) = live.filter(|live| live.reads.contains(&focus.selection)) {
+        if let Some(live) = live
+            .filter(|live| live.reads.contains(&focus.selection) && !live.graph.has_javascript())
+        {
             // A run that fails here fails again at the next change, which reports it.
             if live.graph.has_writers() {
                 let _ = live.graph.warm_focus(focus).await;

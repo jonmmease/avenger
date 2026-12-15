@@ -1,0 +1,1 @@
+{"private":true,"type":"module","scripts":{"build":"node build.mjs"},"devDependencies":{"@uwdata/flechette":"2.8.1","esbuild":"0.28.2"}}
