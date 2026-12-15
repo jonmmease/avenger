@@ -11,6 +11,8 @@
 //! [`crate::catalog::references`] tells what to load.
 
 mod build;
+mod javascript;
+pub use javascript::JavaScriptInputs;
 mod component;
 mod data;
 #[cfg(test)]
