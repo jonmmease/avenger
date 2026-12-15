@@ -1,4 +1,5 @@
 //! JavaScript function definitions and their engine-independent DataFusion expressions.
+mod codec;
 mod columnar;
 mod execution;
 mod packet;
@@ -38,6 +39,7 @@ pub struct Parameter {
     pub name: String,
     pub ty: ValueType,
     pub constant: bool,
+    pub allowed: Option<Vec<Vec<u8>>>,
 }
 
 /// SQL types as seen by guest functions. Physical Arrow layouts are resolved at invocation.
@@ -109,6 +111,23 @@ impl Definition {
             {
                 return exec_err!("Invalid JavaScript parameter");
             }
+            if let Some(allowed) = &p.allowed {
+                let mut seen = std::collections::HashSet::new();
+                if allowed.is_empty() {
+                    return exec_err!("Empty JavaScript option list");
+                }
+                for bytes in allowed {
+                    let mut rest = bytes.as_slice();
+                    let value = codec::decode(&mut rest, &p.ty)?;
+                    if value.is_null()
+                        || !rest.is_empty()
+                        || !seen.insert(bytes)
+                        || option_bytes(&value)? != *bytes
+                    {
+                        return exec_err!("Invalid JavaScript option");
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -169,6 +188,7 @@ impl Definition {
     ) -> Expr {
         let call = Call {
             lease: Default::default(),
+            options: Vec::new(),
             definition: self.clone(),
             signature: if args.is_empty() {
                 Signature::nullary(Volatility::Volatile)
@@ -183,6 +203,7 @@ impl Definition {
                     WindowFunctionDefinition::WindowUDF(Arc::new(WindowUDF::from(call))),
                     args,
                 );
+                window.params.window_frame = datafusion::logical_expr::WindowFrame::new(None);
                 window.params.partition_by = partition;
                 window.params.order_by = order;
                 Expr::WindowFunction(Box::new(window))
@@ -202,6 +223,7 @@ impl Definition {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Call {
     lease: execution::Lease,
+    options: Vec<Vec<u8>>,
     pub definition: Arc<Definition>,
     signature: Signature,
 }
@@ -304,7 +326,10 @@ impl WindowUDFImpl for Call {
         &self,
         _: PartitionEvaluatorArgs,
     ) -> Result<Box<dyn PartitionEvaluator>> {
-        self.denied()
+        if self.lease.0.is_none() {
+            return self.denied();
+        }
+        Ok(Box::new(self.clone()))
     }
 }
 
@@ -315,4 +340,22 @@ pub fn binding_name(name: &str) -> bool {
         && name.chars().enumerate().all(|(i, c)| {
             matches!(c, '_' | '$') || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
         })
+}
+
+impl PartitionEvaluator for Call {
+    fn evaluate_all(
+        &mut self,
+        values: &[datafusion::arrow::array::ArrayRef],
+        n: usize,
+    ) -> Result<datafusion::arrow::array::ArrayRef> {
+        if n > 1_000_000 {
+            return exec_err!("JavaScript partition exceeds one million rows");
+        }
+        let columns = values
+            .iter()
+            .cloned()
+            .map(ColumnarValue::Array)
+            .collect::<Vec<_>>();
+        Call::evaluate(self, &columns, n)
+    }
 }

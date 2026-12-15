@@ -480,7 +480,9 @@ impl Windows {
             let mut order = window.params.order_by.clone();
             let marked = order.iter().any(is_mark_default_order);
             order.retain(|key| !is_mark_default_order(key));
-            if reads_rows || marked {
+            let unordered = avenger_js::Call::of(&expr)
+                .is_some_and(|c| c.definition.order_required == Some(false));
+            if (reads_rows || marked) && !unordered {
                 let default: Vec<SortExpr> = match name.as_str() {
                     "panel" => (staged.position.iter().map(ascending))
                         .chain(staged.series.iter().map(series))
@@ -503,6 +505,24 @@ impl Windows {
                         order.push(key);
                     }
                 }
+            }
+            if let Some(call) = avenger_js::Call::of(&expr) {
+                match call.definition.order_required {
+                    Some(true) if order.is_empty() => {
+                        return datafusion::common::plan_err!(
+                            "JavaScript window {} requires ORDER BY",
+                            call.definition.name
+                        )
+                    }
+                    Some(false) if !order.is_empty() => {
+                        return datafusion::common::plan_err!(
+                            "JavaScript window {} forbids ORDER BY",
+                            call.definition.name
+                        )
+                    }
+                    _ => {}
+                }
+                window.params.window_frame = datafusion::logical_expr::WindowFrame::new(None);
             }
             window.params.partition_by = partition;
             window.params.order_by = order;

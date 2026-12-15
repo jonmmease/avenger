@@ -133,6 +133,41 @@ async fn dropping_a_running_query_interrupts_the_guest() {
 }
 
 #[tokio::test]
+async fn ordered_windows_return_one_value_for_each_original_row() {
+    let p = project(authorized()).await;
+    let sql = r#"CREATE FUNCTION next_value(xs INT64, step INT64 NOT AGGREGATE) OVER w
+        RETURNS INT64 LANGUAGE js AS r"""
+          return xs.toArray().map((_, i) => i + Number(step) < xs.length ? xs.get(i + Number(step)) : null);
+        """;
+        FROM UNNEST([3,1,4,2,6,5]) AS x
+        |> SELECT x, next_value(x,1) OVER (PARTITION BY MOD(x,2) ORDER BY x DESC) AS v
+        |> ORDER BY x"#;
+    let batches = p
+        .run_chart("window", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    use arrow::datatypes::Int64Type;
+    use datafusion::arrow::array::AsArray;
+    let values = batches
+        .iter()
+        .flat_map(|b| b.column(1).as_primitive::<Int64Type>().iter())
+        .collect::<Vec<_>>();
+    assert_eq!(values, [None, None, Some(1), Some(2), Some(3), Some(4)]);
+    for body in [
+        "return []",
+        "return Array(xs.length)",
+        "return xs.toArray().map(Boolean)",
+        "return new Float64Array(xs.length)",
+    ] {
+        let text=format!("CREATE FUNCTION f(xs INT64) OVER w RETURNS INT64 LANGUAGE js AS '{body}'; FROM UNNEST([1,2]) AS x |> SELECT f(x) OVER (ORDER BY x) AS y");
+        let query = p.run_chart("window", &text).await.unwrap();
+        assert!(query.collect().await.is_err());
+    }
+}
+#[tokio::test]
 async fn scalar_receives_only_its_row_and_preserves_a_leading_bom() {
     use datafusion::arrow::array::AsArray;
     let p = project(authorized()).await;
@@ -148,4 +183,24 @@ async fn scalar_receives_only_its_row_and_preserves_a_leading_bom() {
         .unwrap();
     let out = query.collect().await.unwrap();
     assert_eq!(out[0].column(0).as_string_view().value(0), "\u{feff}hello");
+}
+
+#[tokio::test]
+async fn window_uses_isolated_buffers_and_copies_only_the_returned_view() {
+    let p = project(authorized()).await;
+    let q=p.run_chart("window",r#"CREATE FUNCTION masked(xs INT64) OVER w RETURNS INT64 LANGUAGE js AS r'''
+    if (xs.values.buffer.byteLength !== 24 || xs.nullCount !== 1 || xs.isValid(1) || xs.get(1) !== null) throw Error();
+    return {values:new BigInt64Array([9n,1n,2n,3n,4n]).subarray(1,4),validity:new Uint8Array([253])};
+ '''; FROM UNNEST([1,NULL,3]) AS x |> SELECT masked(x) OVER () AS y"#).await.unwrap();
+    let rows = q.collect().await.unwrap();
+    use arrow::datatypes::Int64Type;
+    use datafusion::arrow::array::AsArray;
+    assert_eq!(
+        rows[0]
+            .column(0)
+            .as_primitive::<Int64Type>()
+            .iter()
+            .collect::<Vec<_>>(),
+        [Some(1), None, Some(3)]
+    );
 }

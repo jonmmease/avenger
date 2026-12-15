@@ -1,0 +1,74 @@
+use super::*;
+use datafusion::common::{DataFusionError, ScalarValue};
+
+pub(crate) fn check(ty: &ValueType, physical: &DataType) -> Result<()> {
+    if !ty.accepts(physical) {
+        return exec_err!("JavaScript argument expected {:?}, found {physical}", ty);
+    }
+    Ok(())
+}
+
+pub(crate) fn encode(value: &ScalarValue, out: &mut Vec<u8>) -> Result<()> {
+    match value {
+        v if v.is_null() => out.push(0),
+        ScalarValue::Boolean(Some(v)) => out.push(1 + u8::from(*v)),
+        ScalarValue::Int64(Some(v)) => {
+            out.push(3);
+            out.extend(v.to_le_bytes())
+        }
+        ScalarValue::Float64(Some(v)) => {
+            out.push(4);
+            out.extend(v.to_le_bytes())
+        }
+        ScalarValue::Utf8(Some(v))
+        | ScalarValue::Utf8View(Some(v))
+        | ScalarValue::LargeUtf8(Some(v)) => {
+            if v.len() > MAX_BYTES - 5 {
+                return exec_err!("JavaScript input exceeds 64 MiB");
+            }
+            out.push(5);
+            out.extend((v.len() as u32).to_le_bytes());
+            out.extend(v.as_bytes())
+        }
+        _ => return exec_err!("Unsupported JavaScript argument type"),
+    }
+    Ok(())
+}
+pub(crate) fn decode(input: &mut &[u8], ty: &ValueType) -> Result<ScalarValue> {
+    fn take<'a>(input: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
+        let Some((head, rest)) = input.split_at_checked(n) else {
+            return exec_err!("Incomplete JavaScript result");
+        };
+        *input = rest;
+        Ok(head)
+    }
+    Ok(match (take(input, 1)?[0], &ty.arrow()) {
+        (0, _) => ScalarValue::try_new_null(&ty.arrow())?,
+        (t @ (1 | 2), DataType::Boolean) => ScalarValue::Boolean(Some(t == 2)),
+        (3, DataType::Int64) => ScalarValue::Int64(Some(i64::from_le_bytes(
+            take(input, 8)?.try_into().unwrap(),
+        ))),
+        (4, DataType::Float64) => ScalarValue::Float64(Some(f64::from_le_bytes(
+            take(input, 8)?.try_into().unwrap(),
+        ))),
+        (5, DataType::Utf8View | DataType::Utf8 | DataType::LargeUtf8) => {
+            let n = u32::from_le_bytes(take(input, 4)?.try_into().unwrap()) as usize;
+            let value = std::str::from_utf8(take(input, n)?)
+                .map_err(|_| DataFusionError::Execution("Invalid JavaScript string".into()))?
+                .to_owned();
+            ScalarValue::Utf8View(Some(value))
+        }
+        _ => return exec_err!("Invalid JavaScript result type"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_incomplete_or_mistyped_cells() {
+        for bytes in [&[][..], &[5, 4, 0, 0, 0, 65], &[5, 1, 0, 0, 0, 255], &[1]] {
+            assert!(decode(&mut &bytes[..], &ValueType::String).is_err());
+        }
+    }
+}
