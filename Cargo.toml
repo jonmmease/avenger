@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "avenger-lock",
     "avenger-js",
     "avenger-js-analysis",
     "avenger-js-quickjs",
