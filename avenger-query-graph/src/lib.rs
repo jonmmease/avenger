@@ -22,6 +22,7 @@ mod dot;
 mod graph;
 #[cfg(test)]
 mod instrumentation;
+pub mod javascript;
 mod key;
 mod prepared;
 pub mod proto {

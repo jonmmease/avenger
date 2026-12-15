@@ -1334,6 +1334,7 @@ dependencies = [
  "prost",
  "prost-build",
  "protoc-bin-vendored",
+ "sha2",
  "tokio",
  "wasm-bindgen-futures",
 ]
@@ -1354,10 +1355,12 @@ dependencies = [
  "datafusion",
  "datafusion-common",
  "js-sys",
+ "serde_json",
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "web-sys",
 ]
 
 [[package]]

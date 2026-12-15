@@ -310,3 +310,62 @@ async fn aggregate_null_treatments_are_distinct_columns() {
         );
     }
 }
+
+#[tokio::test]
+async fn baked_javascript_requires_the_exact_host_approved_package() {
+    use avenger_query_graph::{chart_graph::ChartGraph, javascript};
+    use std::collections::BTreeMap;
+    let p = project(authorized()).await;
+    let sql = format!(
+        r#"DECLARE factor INT64 DEFAULT 2; IMPORT MODULE avenger.controls.slider; {WEIGHTED}
+      CREATE FUNCTION bump(x INT64) RETURNS INT64 LANGUAGE js AS 'return x+17n';
+      CREATE FUNCTION echo_js(xs INT64) OVER w RETURNS INT64 LANGUAGE js AS 'return xs.toArray()';
+
+      FROM UNNEST([1,2,3]) AS x
+      |> EXTEND bump(x*factor) AS product
+      |> EXTEND echo_js(product) OVER (ORDER BY x) AS result
+      |> AGGREGATE weighted(result,1) AS y GROUP BY x
+      |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
+            controls=>[slider(&factor,domain=>[1,5],step=>1)]) AS chart"#
+    );
+    let live = p
+        .run_chart("publication", &sql)
+        .await
+        .unwrap()
+        .chart_graph()
+        .unwrap();
+    let ctx = avenger_sql::bake::baked_session().unwrap();
+    let mut baked = live.bake(&ctx.state()).await.unwrap();
+    assert!(baked.encode().await.is_err());
+    let modules = baked
+        .authorize_export(avenger_js_quickjs::policy())
+        .unwrap();
+    assert_eq!(modules.len(), 3);
+    let file = baked.encode().await.unwrap();
+    assert!(!String::from_utf8_lossy(&file.bytes).contains("return x+17n"));
+    assert!(ChartGraph::decode(&file.bytes, &ctx.state()).is_err());
+    let mut state = ctx.state();
+    javascript::install(
+        &mut state,
+        modules,
+        Some(javascript::digest(&file.bytes)),
+        avenger_js_quickjs::policy(),
+    )
+    .unwrap();
+    let decoded = ChartGraph::decode(&file.bytes, &state).unwrap();
+    let run = decoded
+        .run(
+            &BTreeMap::new(),
+            &BTreeMap::from([(
+                "factor".to_string(),
+                datafusion::common::ScalarValue::from(4_i64),
+            )]),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.len(), 1);
+    let mut stale = file.bytes;
+    stale.extend([120, 1]); // Valid unknown protobuf field, different digest.
+    assert!(ChartGraph::decode(&stale, &state).is_err());
+}

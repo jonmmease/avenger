@@ -181,6 +181,19 @@ impl Definition {
         let prefix = format!("export default function({args}){{\n");
         (format!("{prefix}{}\n}}", self.source), prefix.len())
     }
+    pub fn call(self: &Arc<Self>, respect_nulls: bool) -> Call {
+        Call {
+            lease: Default::default(),
+            options: Vec::new(),
+            definition: self.clone(),
+            respect_nulls,
+            signature: if self.params.is_empty() {
+                Signature::nullary(Volatility::Volatile)
+            } else {
+                Signature::any(self.params.len(), Volatility::Volatile)
+            },
+        }
+    }
     pub fn expression(
         self: &Arc<Self>,
         args: Vec<Expr>,
@@ -188,17 +201,7 @@ impl Definition {
         order: Vec<SortExpr>,
         respect_nulls: bool,
     ) -> Expr {
-        let call = Call {
-            lease: Default::default(),
-            options: Vec::new(),
-            definition: self.clone(),
-            respect_nulls,
-            signature: if args.is_empty() {
-                Signature::nullary(Volatility::Volatile)
-            } else {
-                Signature::any(args.len(), Volatility::Volatile)
-            },
-        };
+        let call = self.call(respect_nulls);
         match self.kind {
             Kind::Scalar => ScalarUDF::from(call).call(args),
             Kind::Window => {

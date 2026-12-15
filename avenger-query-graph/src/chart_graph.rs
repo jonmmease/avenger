@@ -71,6 +71,7 @@ use datafusion::{
 use datafusion_proto_common as protobuf;
 use prost::Message;
 
+use crate::javascript::{inventory, Modules, Registry};
 pub use crate::scheduled::{InputState, KeptStatement, NewEvents, Scheduled, TableRows};
 use crate::{
     cut::{cut_requests, cut_schema, kept_table, scan_under, CutSource, Kept},
@@ -697,6 +698,9 @@ impl Travel<'_> {
         // The reader's check: the plan decodes, optimizes, and plans in the graph's session, for
         // a state that tests the selections' columns and the first values of the variables.
         let decoded = codec.decode(&bytes, &self.context)?;
+        if inventory(std::iter::once(plan))? != inventory(std::iter::once(&decoded))? {
+            return plan_err!("JavaScript reference lost in plan round trip");
+        }
         // Physical planning can fold a failing scalar in an inactive branch.
         // The decoder checks the plan schema and slot types without executing it.
         if deferred {
@@ -2334,6 +2338,31 @@ impl ChartGraph {
         Ok(graph)
     }
 
+    /// Authorize exactly the calls that remain after baking. The publisher
+    /// must include these checked modules outside the graph in a trusted package.
+    pub fn authorize_export(&mut self, policy: avenger_js::Policy) -> Result<Modules> {
+        let Source::Baked {
+            state,
+            plans,
+            values,
+            scheduled,
+            ..
+        } = &mut self.source
+        else {
+            return plan_err!("JavaScript inventory requires a baked graph");
+        };
+        let modules = inventory(
+            plans
+                .iter()
+                .chain(values.iter().flatten())
+                .chain(scheduled.iter().flatten()),
+        )?;
+        if !modules.is_empty() {
+            crate::javascript::install(state, modules.clone(), None, policy)?;
+        }
+        Ok(modules)
+    }
+
     /// The file of the graph, which is baked. A chart that reads no selection and no variable
     /// travels as its rows. A chart that reads one travels as its rows and its plan, with the
     /// tables that the plan scans, and a value travels as its first value and its plan. A plan
@@ -2350,14 +2379,19 @@ impl ChartGraph {
         else {
             return plan_err!("a graph encodes after it bakes, since its file holds no source");
         };
-        for plan in plans
-            .iter()
-            .chain(value_plans.iter().flatten())
-            .chain(scheduled_plans.iter().flatten())
+        let modules = inventory(
+            plans
+                .iter()
+                .chain(value_plans.iter().flatten())
+                .chain(scheduled_plans.iter().flatten()),
+        )?;
+        if !modules.is_empty()
+            && !state
+                .config()
+                .get_extension::<Registry>()
+                .is_some_and(|r| r.exports(&modules))
         {
-            if avenger_js::contains_js(plan)? {
-                return Err(DataFusionError::External(Box::new(UnapprovedJavaScript)));
-            }
+            return Err(DataFusionError::External(Box::new(UnapprovedJavaScript)));
         }
         let fields = fields(&self.selections);
         // The tables of the file, by their positions among the graph's.
@@ -2526,8 +2560,12 @@ impl ChartGraph {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        if !modules.is_empty() && !warnings.is_empty() {
+            return plan_err!("Incomplete JavaScript graph: {}", warnings.join(", "));
+        }
         let file = ChartGraphFile {
             version: FILE_VERSION,
+            javascript: modules.into_keys().collect(),
             tables,
             charts,
             selections: (self.selections.iter())
@@ -2575,6 +2613,12 @@ impl ChartGraph {
     /// such as avenger-sql's `baked_session`.
     pub fn decode(bytes: &[u8], state: &SessionState) -> Result<Self> {
         let file = ChartGraphFile::from_bytes(bytes)?;
+        if !state.config().get_extension::<Registry>().map_or_else(
+            || file.javascript.is_empty(),
+            |r| r.matches(&file.javascript, bytes),
+        ) {
+            return Err(DataFusionError::External(Box::new(UnapprovedJavaScript)));
+        }
         let tables = (file.tables.iter())
             .map(|table| {
                 let result = table.result.as_ref().ok_or_else(|| invalid("no rows"))?;
@@ -2842,6 +2886,15 @@ impl ChartGraph {
             &scheduled,
             &selections,
         )?;
+        let modules = inventory(
+            plans
+                .iter()
+                .chain(value_plans.iter().flatten())
+                .chain(scheduled_plans.iter().flatten()),
+        )?;
+        if !modules.keys().eq(file.javascript.iter()) {
+            return plan_err!("JavaScript inventory mismatch");
+        }
         Self::baked(
             state,
             tables,
