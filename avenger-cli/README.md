@@ -54,6 +54,62 @@ Use `image => 'logos/acme.png'` for a file at `images/logos/acme.png`, including
 
 **Check what will be public.** Interactive documents publish all eligible PNG, JPG, JPEG and SVG files under the image root, even when a chart first selects them after an interaction. Keep private files outside that directory. See [page images](quarto2/README.md#page-images) for exclusions and fallback behavior.
 
+## JavaScript libraries
+
+Inline scalar, aggregate and window functions can use public npm packages. Avenger downloads ES modules from jsDelivr and bundles the selected exports into each function. An aggregate body contains four named exports.
+
+```sql
+CREATE FUNCTION distance_km(lon FLOAT64, lat FLOAT64)
+RETURNS FLOAT64 LANGUAGE js
+OPTIONS (library = ['@turf/distance@7.2.0'])
+AS r"""
+  const { distance } = libraries["@turf/distance"];
+  return distance([0, 0], [lon, lat]);
+""";
+
+FROM UNNEST([1.0]) AS lon |> SELECT distance_km(lon, 0.0) AS km;
+```
+
+Save the query as `distance.av.sql` beside `avenger.toml`. Run `avenger update` to resolve the dependencies without executing the functions. Review and commit `avenger.lock` with the SQL. Run `avenger query --allow-js --locked -f distance.av.sql` to calculate a distance of about 111.2 km.
+
+**Review the project and its dependencies before using `--allow-js`.** The grant covers imported modules, reloads and third-party JavaScript. In cache mode the first authorized run can resolve missing requests, download code, add pins and execute the functions. A plain `avenger check` and editor analysis require no library downloads. Avenger runs no package installation scripts.
+
+- List up to 16 distinct lowercase names per declaration. Omit the version for a stable release or use `*`, `3`, `3.1`, `3.1.2`, `^3.1.2` or `~3.1.2`. Each function can request its own versions.
+- Use the bare name for lookup. Avenger turns `libraries["d3-array"].sum`, `libraries["pkg"].default` and `const { sum: total } = libraries["d3-array"]` into static imports. An imported function receives no namespace as its receiver. Avenger rejects computed names, writes, rest patterns and passing a whole namespace.
+- Choose synchronous, browser-compatible modules. Avenger follows exact jsDelivr `+esm` imports. A CommonJS package can work if jsDelivr converts it completely. Node built-ins, dynamic imports and asynchronous functions are unavailable. Keep results independent of earlier calls. Each bundled function has a 256 KiB limit. The publication limit is 4 MiB.
+- For private packages, TypeScript, custom transforms or independent registry verification, build a self-contained module with your own tools and use `AS FILE 'js/example.mjs'`. Omit `library` and keep the build inputs and package lock separately.
+
+### Pinning and updating modules
+
+Avenger resolves ranges through `data.jsdelivr.com` and downloads exact modules from `cdn.jsdelivr.net`. The first download trusts the CDN transformation. The npm section of `avenger.lock` records requests, exact module IDs, byte counts, SHA-512 digests and static imports. A response can contain code from other packages. The graph shows only imports visible in the transformed files. A digest detects changes to the bytes that Avenger received. Reviewers must also trust the lockfile and the compiler.
+
+| Operation | Effect |
+| --- | --- |
+| `--locked` | Require pins. Allow downloads of missing, pinned modules in cache mode. |
+| `--offline` | Require pins and verified local modules. Disable dependency downloads and lock changes. |
+| `avenger update` | Resolve requests in project modules, scripts and Quarto cells again. Prune unused requests, including ad hoc pins. |
+| `avenger update npm:d3-array` | Refresh declarations for one package. Preserve the graph of other requests. |
+| `avenger vendor` | Copy all locked modules into `vendor/avenger/jsdelivr/` and report unused files for review. Use `--offline` to repair from local copies only. |
+
+Updates and vendor commands authorize dependency access without running SQL or JavaScript. An update rejects `--locked` and `--offline`. Use `--project DIR` to select a project. The flags govern managed JavaScript dependencies only.
+
+If a response changes under the same ID, restore the original from version control or a verified copy. An update reports the old and candidate digests and the available paths for comparison. After review, repeat the update with `--accept-rebuild ID=sha512-BASE64` for each changed module. Use a full update for changes shared by several requests. Review the lock diff before committing.
+
+If an earlier development build wrote `npm.packages`, save the old lock, remove only the npm section and run `avenger update`. Review the new pins. An archive digest cannot verify a jsDelivr response.
+
+### Including dependencies in the project
+
+Run `avenger vendor` with an existing lock, then add this section to `avenger.toml`. You can also set the option first and use `avenger update` to create the lock and the project copy together.
+
+```toml
+[npm]
+vendor = true
+```
+
+Commit the manifest, lock, module files, local `.gitattributes` and required licenses. Keep the files under `vendor/avenger/jsdelivr/` unchanged. Ordinary runs with this option read only the required project copies. If a copy is missing or corrupt, run `avenger vendor` explicitly. Removing the setting restores cache mode and leaves the project copies intact.
+
+For Quarto, set `AVENGER_ALLOW_JS=1` and optionally `AVENGER_LOCKED=1` or `AVENGER_OFFLINE=1`. Live pages also require `AVENGER_JS_PUBLISH_ORIGIN` with the approved origin. Readers receive the bundled functions and need no lock or CDN access. Avenger preserves notices in the code it receives. Check license terms and include any separate notices the CDN omitted before distributing the page.
+
 ## Commands
 
 `avenger check [PATH ...]` reports syntax, analysis, file schema and stylesheet diagnostics for the selected files and cells. Use `--run` to exercise the queries. A plain check can succeed even when execution would fail, for example on a cast of a value in a file.
