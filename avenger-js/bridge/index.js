@@ -35,9 +35,9 @@ function reader([name, constant]) {
     const type = types[name];
     const Batch = batchType(type, options);
     const ArrayType = name === 'Float64' ? F64 : name === 'Int64' ? I64 : U8;
-    return (src, n) => {
+    return (src, n, scalar) => {
         const {length, nullCount, validity, data, offsets} = src.node();
-        check(length === n || length === 1);
+        check(constant ? length === 1 : length === n || (scalar && length === 1));
         check(size(data) % ArrayType.BYTES_PER_ELEMENT === 0);
         const values = new ArrayType(apply(bufferOf,data,[]), apply(offsetOf,data,[]),
             size(data) / ArrayType.BYTES_PER_ELEMENT);
@@ -51,11 +51,13 @@ function reader([name, constant]) {
         }
         const batch = new Batch({type, length, nullCount, validity, values, offsets});
         const get = nullCount === 0 && ArrayType !== U8 ? i => values[i] : i => batch.at(i);
+        if (constant) return get(0);
+        if (!scalar) return column(name,length,nullCount,validity,values,offsets,get);
         return length === 1 && n !== 1 ? () => get(0) : get;
     };
 }
 
-function packet(input, roots, reserve) {
+function packet(input, roots, reserve, scalar) {
     const buffer = apply(bufferOf,input,[]), start = apply(offsetOf,input,[]);
     const total = size(input);
     check(total >= 32 && total <= MAX && !(total % 8) && !(start % 8));
@@ -70,7 +72,12 @@ function packet(input, roots, reserve) {
         check(at === cursor && at + n <= total);
         cursor = align(at + n);
         for (let j = at + n; j < cursor; j++) check(input[j] === 0);
-        return new U8(buffer,start+at,n);
+        const view = new U8(buffer,start+at,n);
+        if (scalar) return view;
+        reserve(n);
+        const isolated = new U8(n);
+        apply(set,isolated,[view]);
+        return isolated;
     }
     return {
         rows,
@@ -82,7 +89,7 @@ function packet(input, roots, reserve) {
             let offsets = null;
             if (size(off)) {
                 check(size(off) === 4 * (length+1));
-                offsets = new I32(buffer, apply(offsetOf,off,[]), length+1);
+                offsets = new I32(apply(bufferOf,off,[]), apply(offsetOf,off,[]), length+1);
                 check(!offsets[0]);
                 for (let i=0; i<length; i++) check(offsets[i] <= offsets[i+1]);
             }
@@ -176,6 +183,76 @@ function writer(type, n, reserve) {
     return {append, finish};
 }
 
+const {isInteger} = Number;
+const {hasOwn} = Object;
+const {ownKeys} = Reflect;
+const {isArray} = Array;
+const arrayPrototype = Array.prototype, objectPrototype = Object.prototype;
+const bufferSize = descriptor(ArrayBuffer.prototype, 'byteLength').get;
+const resizable = descriptor(ArrayBuffer.prototype, 'resizable')?.get;
+const tag = descriptor(typed, Symbol.toStringTag).get;
+
+function column(name, length, nullCount, validity, values, offsets, get) {
+    function bounds(i) {
+        if (!isInteger(i) || i < 0 || i >= length) throw new RangeError('column index');
+    }
+    const api = {
+        length, nullCount, validity,
+        isValid(i) { bounds(i); return !validity || !!bit(validity,i); },
+        get(i) { bounds(i); return get(i); },
+        *[Symbol.iterator]() { for (let i=0; i<length; i++) yield get(i); },
+        toArray() { return [...this]; }
+    };
+    if (name === 'Boolean') return {...api, bits: values};
+    if (offsets) return {...api, offsets, bytes: values};
+    return {...api, values};
+}
+
+function own(obj, key) {
+    const d = descriptor(obj, key);
+    check(d && hasOwn(d, 'value'));
+    return d.value;
+}
+
+// Accept only fixed, attached ArrayBuffer views of the exact physical type.
+// ArrayBuffer.prototype.byteLength rejects SharedArrayBuffer.
+function vector(v, type, n, reserve) {
+    check(apply(tag,v,[]) === type.name && getPrototypeOf(v) === type.prototype &&
+        size(v) === n * type.BYTES_PER_ELEMENT);
+    const buffer = apply(bufferOf,v,[]);
+    check(!resizable || !apply(resizable,buffer,[]));
+    reserve(apply(bufferSize,buffer,[]));
+    return new type(buffer,apply(offsetOf,v,[]),n);
+}
+
+function windowResult(v, type, n, reserve) {
+    const out = writer(type,n,reserve);
+    check(v && typeof v === 'object' && !('then' in v));
+    if (isArray(v)) {
+        check(getPrototypeOf(v) === arrayPrototype && v.length === n);
+        for (let i=0; i<n; i++) {
+            try { out.append(i,own(v,i)); }
+            catch { return [2,i,'']; }
+        }
+    } else {
+        const T = type === 'Float64' ? F64 : type === 'Int64' ? I64 : null;
+        check(T);
+        let validity;
+        if (getPrototypeOf(v) === objectPrototype || getPrototypeOf(v) === null) {
+            check(ownKeys(v).length === 2);
+            validity = vector(own(v,'validity'), U8, ceil(n/8), reserve);
+            v = own(v,'values');
+        }
+        const values = vector(v,T,n,reserve);
+        for (let i=0; i<n; i++) {
+            try { out.append(i,!validity || bit(validity,i) ? values[i] : null); }
+            catch { return [2,i,'']; }
+        }
+    }
+    return [0,out.finish()];
+}
+
+
 export function bind(signature) {
     const [kind, params, output] = JSON.parse(signature);
     const readers = params.map(reader);
@@ -183,13 +260,20 @@ export function bind(signature) {
         let row = null, status = 2;
         try {
             const reserve = memory(input);
-            const src = packet(input, readers.length, reserve);
+            const scalar = kind === 'Scalar';
+            const src = packet(input, readers.length, reserve, scalar);
             const n = src.rows;
             const args = [];
             for (let i=0; i<readers.length; i++) {
-                define(args, i, {__proto__:null, value:readers[i](src,n)});
+                define(args, i, {__proto__:null, value:readers[i](src,n,scalar)});
             }
             src.done();
+            if (!scalar) {
+                status = 1;
+                const result = apply(module.default,undefined,args);
+                status = 2;
+                return windowResult(result,output,n,reserve);
+            }
             const {append, finish} = writer(output,n,reserve);
             const f = module.default;
             const a = args.length > 0 && args[0], b = args.length > 1 && args[1];

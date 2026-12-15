@@ -2405,6 +2405,18 @@ impl Pass<'_> {
                 name: p.name.clone(),
                 ty,
                 constant: p.not_aggregate,
+                allowed: p
+                    .values
+                    .as_ref()
+                    .map(|allowed| {
+                        allowed
+                            .iter()
+                            .map(avenger_js::option_bytes)
+                            .collect::<datafusion::common::Result<Vec<_>>>()
+                    })
+                    .transpose()
+                    .map_err(|e| self.error(at, e.to_string()))
+                    .ok()?,
             });
         }
         if function.kind != Kind::Scalar && params.iter().all(|p| p.constant) {

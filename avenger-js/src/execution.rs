@@ -2,7 +2,7 @@
 use super::*;
 use datafusion::{
     arrow::array::{new_empty_array, ArrayRef},
-    common::{tree_node::Transformed, DataFusionError},
+    common::{tree_node::Transformed, DataFusionError, ScalarValue},
 };
 use std::{
     hash::{Hash, Hasher},
@@ -145,6 +145,7 @@ pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
                         return call.denied();
                     }
                     call.definition.validate()?;
+                    call.specialize(&expr)?;
                     call.lease = Lease(op.clone());
                     match &mut expr {
                         Expr::ScalarFunction(f) => f.func = Arc::new(ScalarUDF::from(call)),
@@ -201,6 +202,7 @@ impl Call {
         if columns.len() != def.params.len() {
             return exec_err!("Wrong number of JavaScript arguments");
         }
+        let mut opts = self.options.iter();
         let mut inputs = Vec::with_capacity(columns.len());
         for (col, p) in columns.iter().zip(&def.params) {
             let (array, broadcast) = match col {
@@ -208,8 +210,31 @@ impl Call {
                 ColumnarValue::Scalar(s) => (s.to_array()?, true),
                 _ => return exec_err!("Invalid JavaScript argument length"),
             };
-            if !p.ty.accepts(array.data_type()) {
-                return exec_err!("Invalid JavaScript argument type");
+            codec::check(&p.ty, array.data_type())?;
+            if let Some(allowed) = &p.allowed {
+                for i in 0..array.len() {
+                    let v = ScalarValue::try_from_array(&array, i)?;
+                    if v.is_null() || !allowed.contains(&option_bytes(&v)?) {
+                        return exec_err!("Invalid JavaScript option {}", p.name);
+                    }
+                }
+            }
+            if p.constant {
+                let bytes = opts.next().ok_or_else(columnar::invalid)?;
+                if n > 0 && option_bytes(&ScalarValue::try_from_array(&array, 0)?)? != *bytes {
+                    return exec_err!("JavaScript option mismatch");
+                }
+                let mut rest = bytes.as_slice();
+                let value = codec::decode(&mut rest, &p.ty)?;
+                if !rest.is_empty() {
+                    return Err(columnar::invalid());
+                }
+                inputs.push(Input {
+                    ty: &p.ty,
+                    array: value.to_array()?,
+                    broadcast: true,
+                });
+                continue;
             }
             inputs.push(Input {
                 ty: &p.ty,
@@ -217,13 +242,17 @@ impl Call {
                 broadcast,
             });
         }
+        if opts.next().is_some() {
+            return Err(columnar::invalid());
+        }
         if n == 0 {
             return Ok(new_empty_array(&ty.arrow()));
         }
         let mut chunks = Vec::new();
         let mut start = 0;
         while start < n {
-            let mut count = (n - start).min(8192);
+            let whole = def.kind == Kind::Window;
+            let mut count = if whole { n } else { (n - start).min(8192) };
             let input = loop {
                 let sel = Selection {
                     start,
@@ -233,14 +262,14 @@ impl Call {
                 match packet::request(
                     &inputs,
                     &sel,
-                    if count == 1 {
+                    if count == 1 || whole {
                         MAX_BYTES
                     } else {
                         packet::TARGET
                     },
                 ) {
                     Ok(bytes) => break bytes,
-                    Err(_) if count > 1 => count /= 2,
+                    Err(_) if !whole && count > 1 => count /= 2,
                     Err(e) => return Err(e),
                 }
             };
@@ -255,5 +284,63 @@ impl Call {
         Ok(datafusion::arrow::compute::concat(
             &chunks.iter().map(|a| a.as_ref()).collect::<Vec<_>>(),
         )?)
+    }
+}
+
+fn constant(expr: &Expr) -> Result<ScalarValue> {
+    match expr {
+        Expr::Literal(v, _) => Ok(v.clone()),
+        Expr::Cast(c) => constant(&c.expr)?.cast_to(c.field.data_type()),
+        Expr::TryCast(c) => constant(&c.expr)?
+            .cast_to(c.field.data_type())
+            .or_else(|_| ScalarValue::try_new_null(c.field.data_type())),
+        Expr::Negative(v) => constant(v)?.arithmetic_negate(),
+        _ => exec_err!("Unresolved NOT AGGREGATE value in JavaScript function"),
+    }
+}
+
+pub fn option_bytes(value: &ScalarValue) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if matches!(value,ScalarValue::Float64(Some(n)) if *n == 0.0) {
+        codec::encode(&ScalarValue::Float64(Some(0.0)), &mut bytes)?;
+    } else if matches!(value,ScalarValue::Float64(Some(n)) if n.is_nan()) {
+        codec::encode(&ScalarValue::Float64(Some(f64::NAN)), &mut bytes)?;
+    } else {
+        codec::encode(value, &mut bytes)?;
+    }
+    Ok(bytes)
+}
+
+impl Call {
+    fn specialize(&mut self, expr: &Expr) -> Result<()> {
+        let args = match expr {
+            Expr::WindowFunction(w) => &w.params.args,
+            Expr::AggregateFunction(a) => &a.params.args,
+            Expr::ScalarFunction(s) => &s.args,
+            _ => unreachable!(),
+        };
+        if args.len() != self.definition.params.len() {
+            return exec_err!("Wrong number of JavaScript arguments");
+        }
+        self.options.clear();
+        for (p, arg) in self.definition.params.iter().zip(args) {
+            if !p.constant {
+                continue;
+            }
+            let value = constant(arg)?.cast_to(&p.ty.arrow())?;
+            let bytes = option_bytes(&value)?;
+            if p.allowed
+                .as_ref()
+                .is_some_and(|allowed| value.is_null() || !allowed.contains(&bytes))
+            {
+                return exec_err!(
+                    "Invalid NOT AGGREGATE argument {} for {}",
+                    p.name,
+                    self.definition.name
+                );
+            }
+            self.options.push(bytes)
+        }
+        Ok(())
     }
 }
