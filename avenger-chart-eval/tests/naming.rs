@@ -92,6 +92,12 @@ fn follows_by_name(
     elements: &[Element],
     field: &str,
 ) -> bool {
+    // A plot exposes its preferred drawing size in SQL through the CSS intrinsic size.
+    match (message, field) {
+        ("Plot", "preferred_width") => return follows(elements, "contain_intrinsic_width"),
+        ("Plot", "preferred_height") => return follows(elements, "contain_intrinsic_height"),
+        _ => {}
+    }
     follows(elements, field)
         || oneof_of(oneofs, message, field).is_some_and(|oneof| follows(elements, oneof))
 }
