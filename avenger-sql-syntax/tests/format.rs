@@ -272,6 +272,7 @@ fn scalar_with_formats_like_a_call() {
 #[test]
 fn lambda_formatting() {
     for sql in [
+        "from t |> select ARRAY_ZIP(a,b,transformation=>(x,y)->x+y,mode=>'PAD')",
         "from t |> select ARRAY_FILTER(a,(x,i)->x>i)",
         "from t |> select ARRAY_TRANSFORM(players, (player, /*position*/ i) -> IF(i = selected_index, REPLACE_FIELDS(player, player.x + dx AS x), player))",
         "from t |> select ARRAY_FILTER(a, x -> -- keep\n x is not null)"

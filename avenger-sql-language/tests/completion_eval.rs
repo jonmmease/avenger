@@ -259,13 +259,17 @@ fn call_of(signature: &Signature, wrapped: bool) -> String {
         let mut value = match &arg.accept {
             Accept::Value(ty) | Accept::Const(ty) => literal(ty, &signature.vars),
             Accept::OneOf(values) => format!("'{}'", values[0]),
-            Accept::Lambda { indexed, .. } => {
-                if *indexed {
-                    "(x, i) -> TRUE".into()
-                } else {
-                    "x -> TRUE".into()
-                }
-            }
+            Accept::Lambda { params, .. } => match params.len() {
+                1 => "x -> TRUE".into(),
+                2 => "(x, i) -> TRUE".into(),
+                n => format!(
+                    "({}) -> TRUE",
+                    (0..n)
+                        .map(|i| format!("x{i}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            },
             Accept::Part(_) => "DAY".to_string(),
         };
         if wrap {

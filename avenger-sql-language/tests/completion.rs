@@ -1316,3 +1316,31 @@ fn lambda_completions_use_the_body_and_nested_field_types() {
         assert!(item(&items, "RANK").is_none(), "{sql}");
     }
 }
+
+#[test]
+fn zip_labels_and_modes() {
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_ZIP([1],[2],$0)");
+    assert!(item(&items, "transformation").is_some());
+    let (items, _) =
+        complete("FROM penguins |> SELECT ARRAY_ZIP([1],[2],transformation=>(x,y)->x,$0)");
+    assert!(item(&items, "transformation").is_none());
+    assert!(item(&items, "mode").is_some());
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_ZIP([1],[2],mode=>$0)");
+    for label in ["'PAD'", "'STRICT'", "'TRUNCATE'"] {
+        assert!(item(&items, label).is_some(), "{label}");
+    }
+}
+
+#[test]
+fn zip_arguments_follow_the_arrays() {
+    for args in ["", "[1],"] {
+        let (items, _) = complete(&format!("FROM penguins |> SELECT ARRAY_ZIP({args}$0)"));
+        for name in ["transformation", "mode"] {
+            assert!(item(&items, name).is_none(), "{args} {name}");
+        }
+    }
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_ZIP([1],[2],(x,y)->x,$0)");
+    assert!(item(&items, "mode").is_some());
+    assert!(item(&items, "transformation").is_none());
+    assert!(item(&items, "ABS").is_none());
+}

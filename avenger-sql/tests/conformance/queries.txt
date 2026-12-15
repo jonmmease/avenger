@@ -682,3 +682,8 @@ FROM UNNEST([1,2]) AS n
     ARRAY_OFFSET([n], x -> ERROR('skip'), NULL) AS skipped
 ## lambda-search-arity
 FROM UNNEST([1]) AS n |> SELECT ARRAY_FIND([n], (x,i) -> x=i) AS bad
+## zip
+FROM UNNEST([1,2,3]) AS n
+|> SELECT ARRAY_ZIP([n], [10,20], transformation => (x,y) -> COALESCE(x,0)+y, mode => 'PAD') AS totals,
+    ARRAY_ZIP([n] AS id, [10] AS score)[OFFSET(0)].id AS id,
+    FORMAT('%T', SAFE.ARRAY_ZIP(GENERATE_ARRAY(1,n), [1,2],(x,y)->x+y)) AS strict_result

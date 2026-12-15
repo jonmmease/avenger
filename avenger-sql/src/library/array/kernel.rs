@@ -258,7 +258,7 @@ pub(crate) fn element_field(ty: &DataType) -> Option<&FieldRef> {
 }
 
 // Scalar arguments have one slot. A column has one slot per row.
-fn slot(a: &dyn Array, i: usize) -> usize {
+pub(super) fn slot(a: &dyn Array, i: usize) -> usize {
     if a.len() == 1 {
         0
     } else {

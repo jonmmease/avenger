@@ -344,8 +344,8 @@ impl PartSet {
 /// What an argument of a form takes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Accept {
-    /// An array element, optionally its zero-based index, and the body type.
-    Lambda { indexed: bool, result: Ty },
+    /// The parameters and result of a lambda.
+    Lambda { params: Vec<Ty>, result: Ty },
     /// A value of the type.
     Value(Ty),
     /// A literal of the type.
@@ -423,9 +423,16 @@ impl Signature {
             .map(|(var, set)| (var.clone(), set[0].clone()))
             .collect();
         let accept = |accept: &Accept| match accept {
-            Accept::Lambda { indexed, result } => {
-                let params = if *indexed { "(T, INT64)" } else { "T" };
-                format!("FUNCTION<{params}->{result}>")
+            Accept::Lambda { params, result } => {
+                let mut names = params
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if params.len() != 1 {
+                    names = format!("({names})");
+                }
+                format!("FUNCTION<{names}->{result}>")
             }
             Accept::Value(ty) => ty.substitute(&single).to_string(),
             Accept::Const(ty) => format!("CONST {}", ty.substitute(&single)),

@@ -877,8 +877,16 @@ impl Parser<'_> {
     /// can be a reserved word, as `range => 1`, since no expression starts with a keyword that
     /// `=>` follows.
     fn argument(&mut self) {
+        self.record_name(NameRole::Parameter);
+        let marker = self.start();
+        let named = matches!(self.current(), WORD | QUOTED_IDENT) && self.nth(1) == FAT_ARROW;
+        if named {
+            let name = self.start();
+            self.bump();
+            name.complete(self, NAME_REF);
+            self.bump();
+        }
         if self.lambda_header() {
-            let lambda = self.start();
             if self.eat(L_PAREN) {
                 if self.current() != R_PAREN {
                     loop {
@@ -894,16 +902,10 @@ impl Parser<'_> {
             }
             self.bump();
             self.expr();
-            lambda.complete(self, LAMBDA_ARG);
+            marker.complete(self, LAMBDA_ARG);
             return;
         }
-        self.record_name(NameRole::Parameter);
-        let marker = self.start();
-        if matches!(self.current(), WORD | QUOTED_IDENT) && self.nth(1) == FAT_ARROW {
-            let name = self.start();
-            self.bump();
-            name.complete(self, NAME_REF);
-            self.bump();
+        if named {
             self.eat(AMP);
             self.expr();
             marker.complete(self, NAMED_ARG);

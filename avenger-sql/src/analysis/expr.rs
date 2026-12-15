@@ -3140,7 +3140,9 @@ impl Pass<'_> {
             })
         });
         if let Some(arg) = &lambda {
-            if !function.forms.iter().any(|form| form.lambda().is_some()) {
+            if function.name != "ARRAY_ZIP"
+                && !function.forms.iter().any(|form| form.lambda().is_some())
+            {
                 self.unexpected_lambda(arg);
                 return None;
             }
@@ -3317,7 +3319,8 @@ impl Pass<'_> {
             }
             _ => {}
         }
-        if lambda.is_some()
+        if function.name == "ARRAY_ZIP"
+            || lambda.is_some()
             || (!function.forms.is_empty() && function.forms.iter().all(|f| f.lambda().is_some()))
         {
             if star {
@@ -3326,6 +3329,9 @@ impl Pass<'_> {
             }
             if !ok {
                 return None;
+            }
+            if function.name == "ARRAY_ZIP" {
+                return self.array_zip(call, function, safe, scope);
             }
             return self.array_lambda(call, function, safe, scope);
         }
@@ -4457,10 +4463,7 @@ impl Pass<'_> {
         // `POW(10, 6)` in an explicit domain.
         let names: Vec<Option<String>> = (call.arg_list().iter())
             .flat_map(|list| list.arguments())
-            .map(|argument| match argument {
-                ast::Argument::NamedArg(named) => named.name_ref().and_then(|name| name.text()),
-                _ => None,
-            })
+            .map(|argument| argument.label()?.text())
             .collect();
         if library
             .get(name)
@@ -5327,7 +5330,7 @@ fn string_literals(expr: &ast::Expr) -> Vec<TextRange> {
 }
 
 // Unary plus preserves a numeric literal, just like parentheses.
-fn literal_operand(mut expr: ast::Expr) -> Option<ast::Expr> {
+pub(super) fn literal_operand(mut expr: ast::Expr) -> Option<ast::Expr> {
     loop {
         match unparen(expr)? {
             ast::Expr::PrefixExpr(p) if p.operator()? == PrefixOp::Plus => expr = p.expr()?,

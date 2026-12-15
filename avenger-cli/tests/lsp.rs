@@ -1454,3 +1454,23 @@ fn array_search_diagnostic_points_to_the_mode() {
     assert_eq!(diagnostic.range.start, lsp_types::Position::new(1, 0));
     assert_eq!(diagnostic.range.end, lsp_types::Position::new(1, 6));
 }
+
+#[test]
+fn zip_lambda_diagnostic_points_to_the_parameters() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let file = uri(&root, "charts/zip.av.sql");
+    client.open(
+        &file,
+        "FROM one_row |> SELECT ARRAY_ZIP([1],[2], transformation =>\n(x,y,z) -> x) AS pairs",
+    );
+    client.until("zip arity diagnostic", |c| {
+        c.messages(&file)
+            .iter()
+            .any(|m| m.contains("one parameter per array"))
+    });
+    assert_eq!(
+        client.diagnostics[&file][0].range.start,
+        lsp_types::Position::new(1, 0)
+    );
+}

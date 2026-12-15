@@ -1307,8 +1307,22 @@ impl Document {
             return;
         };
         let named = named_before(&list, end);
+        if function.name == "ARRAY_ZIP"
+            && list
+                .arguments()
+                .filter(|a| matches!(a, ast::Argument::Arg(_)) && a.range().end() <= end)
+                .count()
+                < 2
+        {
+            return;
+        }
         for param in &function.params {
             let nameable = function.family != Family::GoogleSql
+                || (function.name == "ARRAY_ZIP"
+                    && param.name == "transformation"
+                    && !list.arguments().any(|a| {
+                        matches!(a, ast::Argument::LambdaArg(_)) && a.range().end() <= end
+                    }))
                 || (function.forms.iter())
                     .flat_map(|form| &form.signature.args)
                     .any(|arg| arg.named_only && arg.param.eq_ignore_ascii_case(&param.name));
@@ -1351,7 +1365,10 @@ impl Document {
         let earlier: Vec<ast::Argument> = (list.arguments())
             .filter(|argument| argument.syntax().text_range().end() <= end)
             .collect();
-        if (earlier.iter()).any(|argument| matches!(argument, ast::Argument::NamedArg(_))) {
+        if earlier.iter().any(|arg| {
+            arg.label().is_some()
+                || (function.name == "ARRAY_ZIP" && matches!(arg, ast::Argument::LambdaArg(_)))
+        }) {
             return true;
         }
         let positional = earlier.len();
@@ -1434,17 +1451,12 @@ impl Document {
         };
         let param = match before.kind() {
             SyntaxKind::FAT_ARROW => (before.parent())
-                .and_then(ast::NamedArg::cast)
-                .and_then(|named| named.name_ref()?.text()),
+                .and_then(ast::Argument::cast)
+                .and_then(|named| named.label()?.text()),
             _ => {
                 let end = before.text_range().end();
                 let position = (list.arguments())
-                    .filter(|argument| {
-                        matches!(
-                            argument,
-                            ast::Argument::Arg(_) | ast::Argument::LambdaArg(_)
-                        )
-                    })
+                    .filter(|argument| argument.positional_value())
                     .filter(|argument| argument.syntax().text_range().end() <= end)
                     .count();
                 positional_param(function, position)
@@ -1608,12 +1620,7 @@ impl Document {
             Some(named) => named.name_ref().and_then(|name| name.text()),
             None => {
                 let position = (list.arguments())
-                    .filter(|argument| {
-                        matches!(
-                            argument,
-                            ast::Argument::Arg(_) | ast::Argument::LambdaArg(_)
-                        )
-                    })
+                    .filter(|argument| argument.positional_value())
                     .take_while(|other| other.syntax() != &argument)
                     .count();
                 positional_param(function, position)
@@ -1670,12 +1677,7 @@ impl Document {
             _ => {
                 let end = before.text_range().end();
                 let position = (list.arguments())
-                    .filter(|argument| {
-                        matches!(
-                            argument,
-                            ast::Argument::Arg(_) | ast::Argument::LambdaArg(_)
-                        )
-                    })
+                    .filter(|argument| argument.positional_value())
                     .filter(|argument| argument.syntax().text_range().end() <= end)
                     .count();
                 parameters.nth(position)
@@ -1712,11 +1714,7 @@ pub(crate) fn argument_list(before: &SyntaxToken) -> Option<ast::ArgList> {
 fn named_before(list: &ast::ArgList, end: Offset) -> HashSet<String> {
     (list.arguments())
         .filter(|argument| argument.syntax().text_range().start() < end)
-        .filter_map(|argument| match argument {
-            ast::Argument::NamedArg(named) => named.name_ref()?.text(),
-            ast::Argument::NamedTableArg(named) => named.name_ref()?.text(),
-            _ => None,
-        })
+        .filter_map(|argument| argument.label()?.text())
         .map(|name| name.to_ascii_lowercase())
         .collect()
 }

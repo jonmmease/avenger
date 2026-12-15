@@ -184,3 +184,5 @@ ARRAY_MAX([4, NULL, 8])	"8"
 ARRAY_SUM([4, NULL, 8])	"12"
 ARRAY_AVG([4, NULL, 9])	6.5
 RANGE_BUCKET(10, [0, 10, 10, 40])	"3"
+ARRAY_ZIP([1], [2] AS y)[OFFSET(0)].y	"2"
+ARRAY_ZIP([2, 4], [10], transformation => (x, y) -> x + COALESCE(y, 0), mode => 'PAD')	["12", "4"]

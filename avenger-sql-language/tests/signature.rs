@@ -361,3 +361,29 @@ fn find_mode_follows_a_value_or_a_predicate() {
             .starts_with("find_mode"));
     }
 }
+
+#[test]
+fn zip_with_named_transformation() {
+    for (args, active) in [
+        ("mode=>'PAD', $0", 2),
+        ("transformation=>(a,b)->a, $0", 3),
+        ("(a,b)->a, $0", 3),
+        ("transformation=>(a)->$0", 2),
+        ("mode=>'PAD', transformation=>(a,b)->$0b", 2),
+        ("transformation=>(a,b)->a+b, mode=>$0'PAD'", 3),
+    ] {
+        let h = help(&format!(
+            "FROM penguins |> SELECT ARRAY_ZIP([1],[2],{args})"
+        ))
+        .unwrap();
+        assert_eq!(h.active_signature, 3);
+        assert_eq!(h.signatures[3].active_parameter, Some(active));
+    }
+}
+
+#[test]
+fn zip_after_mode_uses_the_input_count() {
+    let h = help("FROM penguins |> SELECT ARRAY_ZIP([1],[2],[3],mode=>'PAD',$0)").unwrap();
+    assert_eq!(h.active_signature, 4);
+    assert_eq!(h.signatures[4].active_parameter, Some(3));
+}

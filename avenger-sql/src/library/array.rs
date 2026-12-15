@@ -10,8 +10,19 @@ use super::{cast, lit_i64, Function};
 mod kernel;
 pub(crate) mod lambda;
 mod reduce;
+pub(crate) mod zip;
 pub(super) use kernel::Kernel;
 pub(crate) use kernel::{decoded_field, element_field, Op};
+
+pub(crate) fn contains_chart(field: &datafusion::arrow::datatypes::Field) -> bool {
+    if crate::functions::composition::is_chart(field) {
+        return true;
+    }
+    match field.data_type() {
+        DataType::Struct(fields) => fields.iter().any(|child| contains_chart(child)),
+        ty => element_field(ty).is_some_and(|child| contains_chart(child)),
+    }
+}
 
 impl Function {
     fn predicate_search(self, op: lambda::Operation) -> Self {
@@ -49,7 +60,11 @@ impl Function {
             required(
                 name,
                 Accept::Lambda {
-                    indexed,
+                    params: if indexed {
+                        vec![Ty::Var("T".into()), Ty::Int64]
+                    } else {
+                        vec![Ty::Var("T".into())]
+                    },
                     result: body,
                 },
             ),
@@ -68,6 +83,7 @@ impl Function {
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
+        zip::function(),
         Function::scalar("ARRAY_LENGTH", "Returns the number of elements of an array.")
             .description("Returns `NULL` for a `NULL` array.")
             .param("value", "The array.")

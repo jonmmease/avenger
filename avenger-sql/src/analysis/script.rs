@@ -3462,7 +3462,7 @@ impl Pass<'_> {
                 ast::Argument::Arg(arg) if arg.replacement_path().is_some() => {
                     self.error(
                         at,
-                        "AS field.path requires the built-in REPLACE_FIELDS function",
+                        "Argument aliases require the built-in REPLACE_FIELDS or ARRAY_ZIP function",
                     );
                     return None;
                 }

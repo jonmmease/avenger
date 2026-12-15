@@ -631,6 +631,7 @@ type ValueMapping = Arc<dyn Fn(&Call) -> Result<Planned, CallError> + Send + Syn
 enum Mapping {
     Values(ValueMapping),
     Lambda(array::lambda::Operation),
+    Zip,
 }
 
 /// A form of a function: its signature and its mapping.
@@ -644,7 +645,7 @@ impl Form {
     pub(crate) fn lambda(&self) -> Option<array::lambda::Operation> {
         match self.mapping {
             Mapping::Lambda(op) => Some(op),
-            Mapping::Values(_) => None,
+            Mapping::Values(_) | Mapping::Zip => None,
         }
     }
 }
@@ -1098,7 +1099,7 @@ impl Function {
         let mut failures = Vec::new();
         let mut unresolved = 0;
         for (index, form) in self.forms.iter().enumerate() {
-            if form.lambda().is_some() {
+            if !matches!(form.mapping, Mapping::Values(_)) {
                 continue;
             }
             let binding = match bind(&self.name, &form.signature, &args, star) {

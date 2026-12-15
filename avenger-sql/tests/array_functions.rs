@@ -1051,3 +1051,56 @@ async fn missed_searches_keep_nullable_result_fields() {
     ));
     assert_eq!(row.column(2).data_type(), &DataType::Int64);
 }
+
+#[tokio::test]
+async fn zip() {
+    check(&[
+        ("ARRAY_ZIP([1], [2] AS y)[OFFSET(0)].y", "2"),
+        ("ARRAY_ZIP([1], [2], [3])[OFFSET(0)]._field_3", "3"),
+        ("ARRAY_ZIP([NULL],[NULL])[OFFSET(0)] IS NULL", "FALSE"),
+        ("ARRAY_ZIP([],[])", "[]"),
+        ("ARRAY_ZIP(NULL, [2])", "NULL"),
+        ("ARRAY_ZIP([1],[2],[3],[4],(w,x,y,z)->w+x+y+z)", "[10]"),
+        ("ARRAY_ZIP([1],[2],[3],(x,y,z)->z)", "[3]"),
+        (
+            "ARRAY_ZIP([1,2],[3],mode=>'PAD', transformation=>(a,b)->a+COALESCE(b,0))",
+            "[4, 2]",
+        ),
+        (
+            "ARRAY_ZIP([1],[3,4],(x,y)->IF(y=4,ERROR('unused'),x+y),mode=>2)",
+            "[4]",
+        ),
+        ("ARRAY_ZIP([NULL],[2],(x,y)->x)", "[NULL]"),
+        ("ARRAY_ZIP([1],[2],(x,y)->NULL)", "[NULL]"),
+        ("ARRAY_ZIP(ARRAY<INT64>[],[1],(x,y)->y,mode=>1)", "[1]"),
+        ("ARRAY_ZIP([1],[2,3],(x,y)->ERROR('no'),mode=>NULL)", "NULL"),
+        ("SAFE.ARRAY_ZIP([1],[2,3])", "NULL"),
+        (
+            "SAFE.ARRAY_ZIP([1],[2],(x,y)->CAST('bad' AS INT64))",
+            "NULL",
+        ),
+        ("ARRAY_ZIP([1],[2],(x,y)->ARRAY_FIND([x,y],v->v>x))", "[2]"),
+        (
+            "SAFE.ARRAY_FILTER([1],v->ARRAY_LENGTH(ARRAY_ZIP([v],[1,2]))>0)",
+            "NULL",
+        ),
+    ])
+    .await;
+    for sql in [
+        "ARRAY_ZIP([1],[2,3])",
+        "ARRAY_ZIP([1],[2],mode=>'pad')",
+        "ARRAY_ZIP([1],[2],(x,y,i)->i)",
+        "ARRAY_ZIP([1] AS x,[2],(x,y)->x)",
+        "ARRAY_ZIP([1],[2],(x,y)->[x])",
+        "ARRAY_ZIP([],[2],(x,y)->y)",
+        "ARRAY_TRANSFORM([1],transformation=>x->x)",
+        "SAFE.ARRAY_ZIP([CAST('bad' AS INT64)],[2])",
+        "ARRAY_ZIP([1],[2],mode=>'PAD',(x,y)->x)",
+    ] {
+        assert!(value(sql).await.is_err(), "{sql}");
+    }
+    let a = value("ARRAY_ZIP([1] AS id,['a'] AS ID)").await.unwrap();
+    let field = a.as_list::<i32>().values().as_struct();
+    assert_eq!(field.column_names(), ["id", "ID"]);
+    assert!(field.fields().iter().all(|f| f.is_nullable()));
+}

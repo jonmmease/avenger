@@ -713,3 +713,22 @@ fn lambda_element_and_index_types() {
     assert!(hover(&doc, "value", 1).unwrap().1.contains("STRING"));
     assert!(hover(&doc, "idx", 1).unwrap().1.contains("INT64"));
 }
+
+#[test]
+fn zip_label_and_body() {
+    let doc = document("FROM penguins |> SELECT ARRAY_ZIP([1],['a'],transformation=>(dx,dy)->dy)");
+    assert!(hover(&doc, "transformation", 0)
+        .unwrap()
+        .1
+        .contains("one parameter per array"));
+    assert!(hover(&doc, "dy", 1).unwrap().1.contains("STRING"));
+    let resolved = hover(&doc, "ARRAY_ZIP", 0).unwrap().1;
+    assert!(
+        resolved.contains("FUNCTION<(INT64, STRING)->STRING>) -> ARRAY<STRING>"),
+        "{resolved}"
+    );
+    let doc = document("FROM penguins |> SELECT ARRAY_ZIP([1],['a'],(dx,dy)->dy,mode=>)");
+    assert!(hover(&doc, "dy", 1).unwrap().1.contains("STRING"));
+    let doc = document("FROM penguins |> SELECT ARRAY_ZIP([1],['a'],(dx,dy)->dy,mode=>'P')");
+    assert!(hover(&doc, "dy", 1).unwrap().1.contains("STRING"));
+}

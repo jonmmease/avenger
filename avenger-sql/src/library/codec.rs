@@ -152,6 +152,9 @@ pub(crate) fn encode_udf(udf: &ScalarUDF) -> Option<Result<Vec<u8>>> {
     if let Some(update) = inner.downcast_ref::<super::replace::Replace>() {
         return Some(Ok(update.paths.encode_to_vec()));
     }
+    if let Some(zip) = inner.downcast_ref::<super::array::zip::Zip>() {
+        return Some(Ok(zip.options.encode_to_vec()));
+    }
     if inner.is::<super::array::Kernel>() {
         return Some(Ok(Vec::new()));
     }
@@ -199,6 +202,9 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
         Ok(Arc::new(udf))
     };
     let decoded = match name {
+        "$array_zip" => super::array::zip::Options::decode(bytes)
+            .map_err(invalid)
+            .and_then(|o| o.udf()),
         "$replace_fields" => super::replace::Paths::decode(bytes)
             .map(|paths| Arc::new(super::replace::udf(paths.paths)))
             .map_err(invalid),
@@ -278,6 +284,22 @@ mod tests {
         functions.push(Arc::new(crate::library::replace::udf(vec![
             crate::library::replace::Path { fields: vec![1, 0] },
         ])));
+        use crate::library::array::zip::{Mode, Options};
+        let zip = Options {
+            mode: Mode::Pad as i32,
+            names: vec!["id".into(), "value".into()],
+            safe: true,
+        };
+        functions.push(zip.clone().udf().unwrap());
+        for (count, mode) in [(1, 1), (5, 1), (2, 99)] {
+            let bytes = Options {
+                names: vec!["x".into(); count],
+                mode,
+                ..zip.clone()
+            }
+            .encode_to_vec();
+            assert!(decode_udf("$array_zip", &bytes).unwrap().is_err());
+        }
         functions.extend(stateless());
         functions.extend(crate::library::array::Op::test_functions());
         assert!(decode_udf("$ARRAY_MIN", &[1]).unwrap().is_err());

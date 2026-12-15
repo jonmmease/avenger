@@ -348,3 +348,13 @@ fn column_modifies_only_row_parameters_of_components_and_tools() {
         assert!(!parse(text).ok(), "{text}");
     }
 }
+
+#[test]
+fn zip_alias_is_a_single_field() {
+    assert!(parse("FROM t |> SELECT SAFE.ARRAY_ZIP(a AS id, b AS label)").ok());
+    let parse = parse("FROM t |> SELECT ARRAY_ZIP(a AS x.y, b)");
+    assert!(parse
+        .diagnostics()
+        .iter()
+        .any(|d| d.message.contains("single field name")));
+}

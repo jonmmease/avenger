@@ -455,3 +455,15 @@ fn lambda_names_are_lexical() {
         assert_eq!(doc.rename(find(&doc, "dx", decl), "v").unwrap().len(), 2);
     }
 }
+
+#[test]
+fn zip_parameters_have_separate_definitions() {
+    let doc = document("FROM penguins |> SELECT ARRAY_ZIP([1],[2],transformation=>(dx,dy)->dx+dy)");
+    for name in ["dx", "dy"] {
+        assert_eq!(
+            target(&doc, name, 1),
+            Some((name, usize::from(find(&doc, name, 0))))
+        );
+        assert_eq!(doc.rename(find(&doc, name, 0), "v").unwrap().len(), 2);
+    }
+}

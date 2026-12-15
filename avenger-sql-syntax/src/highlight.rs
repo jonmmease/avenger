@@ -252,7 +252,7 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
         },
         SET_STMT => NameRole::Variable,
         PIPE_DROP | ASSIGNMENT | RENAME_ITEM | ALTER_COLUMN => NameRole::Column,
-        NAMED_ARG | NAMED_TABLE_ARG => NameRole::Parameter,
+        NAMED_ARG | NAMED_TABLE_ARG | LAMBDA_ARG => NameRole::Parameter,
         OVER_CLAUSE | WINDOW_SPEC | NAMED_WINDOW => NameRole::Window,
         INTERVAL_EXPR => NameRole::DatePart,
         PATTERN_VARIABLE => NameRole::PatternVariable,

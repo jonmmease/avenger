@@ -430,6 +430,11 @@ fn the_forms_are_googlesqls() {
             );
             continue;
         }
+        // The zip forms have independent types and named arguments. Compare
+        // all six together in array_lambda_forms_match_google_sql.
+        if function.name == "ARRAY_ZIP" {
+            continue;
+        }
         let theirs = listing.remove(&function.name).unwrap_or_default();
         let mut mine = BTreeSet::new();
         for form in &function.forms {
@@ -567,14 +572,18 @@ fn array_lambda_forms_match_google_sql() {
             let [array, body, tail @ ..] = form.signature.args.as_slice() else {
                 panic!()
             };
-            let Accept::Lambda { indexed, result } = &body.accept else {
+            let Accept::Lambda { params, result } = &body.accept else {
                 continue;
             };
             assert_eq!(
                 array.accept,
                 Accept::Value(Ty::Array(Box::new(Ty::Var("T".into()))))
             );
-            let params = if *indexed { "(T1, INT64)" } else { "T1" };
+            let params = if params.len() == 2 {
+                "(T1, INT64)"
+            } else {
+                "T1"
+            };
             let mode = match tail {
                 [] => "",
                 [arg] => {
@@ -599,6 +608,48 @@ fn array_lambda_forms_match_google_sql() {
                     .replace(" -> T", " -> T1"),
             );
         }
+    }
+    for form in &library.get("ARRAY_ZIP").unwrap().forms {
+        let s = &form.signature;
+        let (mode, args) = s.args.split_last().unwrap();
+        assert!(mode.named_only && mode.arity == Arity::Optional);
+        assert_eq!(mode.param, "mode");
+        assert_eq!(
+            mode.accept,
+            Accept::OneOf(vec!["STRICT".into(), "TRUNCATE".into(), "PAD".into()])
+        );
+        let mut parts = Vec::new();
+        let mut elements = vec![];
+        for arg in args {
+            assert!(!arg.named_only && arg.arity == Arity::Required);
+            match &arg.accept {
+                Accept::Value(Ty::Array(t)) => {
+                    elements.push(t.to_string());
+                    parts.push(format!("ARRAY<{t}>"));
+                }
+                Accept::Lambda { params, result } => {
+                    assert_eq!(arg.param, "transformation");
+                    assert_eq!(
+                        params.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                        elements
+                    );
+                    parts.push(format!(
+                        "[transformation=>]FUNCTION<({})->{result}>",
+                        elements.join(", ")
+                    ));
+                }
+                _ => panic!("Unexpected zip argument"),
+            }
+        }
+        actual.push(
+            format!(
+                "ARRAY_ZIP({}, [mode => ARRAY_ZIP_MODE]) -> {}",
+                parts.join(", "),
+                s.result
+            )
+            .replace("->R>", &format!("->T{}>", elements.len() + 1))
+            .replace("<R>", &format!("<T{}>", elements.len() + 1)),
+        );
     }
     let expected = include_str!("data/googlesql_lambda_forms.txt")
         .lines()

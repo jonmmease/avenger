@@ -42,19 +42,14 @@ pub(super) fn bind(id: String, value: Expr, body: Expr) -> Expr {
 
 enum Binding {
     With(Expr),
-    Parameter(datafusion::arrow::datatypes::FieldRef),
+    Parameter(Expr),
 }
 
 impl Local {
     fn expr(&self) -> Option<Expr> {
         Some(match &self.kind {
             Binding::With(_) => variable(&self.id, self.column.ty.clone()?),
-            Binding::Parameter(field) => {
-                Expr::LambdaVariable(datafusion::logical_expr::expr::LambdaVariable::new(
-                    self.id.clone(),
-                    Some(field.clone()),
-                ))
-            }
+            Binding::Parameter(value) => value.clone(),
         })
     }
 }
@@ -288,13 +283,7 @@ impl Pass<'_> {
         scope: Scope,
     ) -> Option<Expr> {
         use datafusion::logical_expr::ExprSchemable;
-        use library::{
-            array::{
-                element_field,
-                lambda::{self, Operation},
-            },
-            Accept, Ty,
-        };
+        use library::{array::lambda::Operation, Accept};
         let range = call.syntax().text_range();
         let args: Vec<_> = call.arg_list()?.arguments().collect();
         let [ast::Argument::Arg(input), ast::Argument::LambdaArg(lambda), rest @ ..] =
@@ -314,6 +303,16 @@ impl Pass<'_> {
             );
             return None;
         };
+        if let Some(label) = lambda.name_ref() {
+            self.error(
+                label.range(),
+                format!(
+                    "{} takes a positional lambda. Omit the argument name",
+                    function.name
+                ),
+            );
+            return None;
+        }
         if input.amp().is_some() || input.replacement_path().is_some() {
             self.error(input.syntax().text_range(), "Expected an array expression");
             return None;
@@ -321,10 +320,10 @@ impl Pass<'_> {
         let names = lambda.names().collect::<Vec<_>>();
         let Some((index, op)) = function.forms.iter().enumerate().find_map(|(i, form)| {
             let op = form.lambda()?;
-            let Accept::Lambda { indexed, .. } = form.signature.args[1].accept else {
+            let Accept::Lambda { params, .. } = &form.signature.args[1].accept else {
                 return None;
             };
-            (names.len() == 1 + usize::from(indexed)).then_some((i, op))
+            (names.len() == params.len()).then_some((i, op))
         }) else {
             let count = if function
                 .forms
@@ -346,128 +345,16 @@ impl Pass<'_> {
             );
             return None;
         };
-        let at = input.syntax().text_range();
-        let mut array = self.child(input.expr(), scope)?;
-        let ty = self.type_of(&array, scope)?;
-        let observed = library::observed_type(&array, &ty);
-        if matches!(observed, Some(Ty::Array(t)) if *t == Ty::Null) || ty == DataType::Null {
-            self.error(
-                at,
-                "Cannot infer the element type. Use ARRAY<INT64>[] or CAST(NULL AS ARRAY<INT64>)",
-            );
-            return None;
-        }
-        let Some(field) = element_field(&ty) else {
-            self.error(at, "Expected an array");
-            return None;
-        };
-        if crate::functions::composition::is_chart(field)
-            || Ty::of_arrow(field.data_type()).is_none()
-        {
-            self.error(at, "Unsupported array element type");
-            return None;
-        }
-        let field = library::array::decoded_field(field);
+        let (array, field) = self.lambda_input(input, true, scope)?;
         let list = DataType::List(field.clone());
-        if ty != list {
-            array = library::cast(array, list.clone())
-        }
-        let frame = self.locals.len();
-        let body_scope = Scope {
-            aggregates: false,
-            windows: false,
-            marked: false,
-            clause: "an array lambda",
-            ..scope
-        };
-        let result = (|| {
-            let mut ids = vec![];
-            for (i, name) in names.iter().enumerate() {
-                let at = name.syntax().text_range();
-                let name = name.text()?;
-                if self.locals[frame..]
-                    .iter()
-                    .any(|l| l.column.name.eq_ignore_ascii_case(&name))
-                {
-                    self.error(at, format!("Duplicate lambda parameter {name}"));
-                    return None;
-                }
-                let id = format!("$lambda_{}_{}", usize::from(at.start()), self.locals.len());
-                let param = if i == 0 {
-                    field.clone()
-                } else {
-                    Field::new("index", DataType::Int64, false).into()
-                };
-                let column = model::Column {
-                    name,
-                    qualifiers: vec![],
-                    definition: Some(at),
-                    ty: Some(param.data_type().clone()),
-                    description: None,
-                };
-                self.use_name(at, Definition::Column(column.clone()));
-                ids.push(id.clone());
-                self.locals.push(Local {
-                    column,
-                    id,
-                    kind: Binding::Parameter(param),
-                    frame,
-                    bodies: self.bodies,
-                    depth: self.outers.len(),
-                });
-            }
-            let body_range = TextRange::new(
-                lambda.thin_arrow()?.text_range().start(),
-                lambda.syntax().text_range().end(),
-            );
-            self.place(body_range, model::PlaceKind::Argument, &body_scope, None);
-            let syntax = lambda.expr()?;
-            let at = syntax.syntax().text_range();
-            let mut body = self.expr(&syntax, body_scope)?;
-            let (_, out) = body
-                .to_field(scope.schema?)
-                .map_err(|e| self.datafusion_error(at, e))
-                .ok()?;
-            let mapped = op == Operation::Transform;
-            if out.data_type() == &DataType::Null {
-                body = library::cast(
-                    body,
-                    if mapped {
-                        DataType::Int64
-                    } else {
-                        DataType::Boolean
-                    },
-                );
-            } else if !mapped && Ty::of_arrow(out.data_type()) != Some(Ty::Bool) {
-                self.error(at, format!("{} requires a BOOL predicate", function.name));
-                return None;
-            } else if !mapped && out.data_type() != &DataType::Boolean {
-                body = library::cast(body, DataType::Boolean);
-            } else if element_field(out.data_type()).is_some() {
-                self.error(
-                    at,
-                    "ARRAY_TRANSFORM cannot produce an array of arrays. Wrap the array in a STRUCT",
-                );
-                return None;
-            } else if crate::functions::composition::is_chart(&out) {
-                self.error(at, "An array lambda cannot return a chart");
-                return None;
-            } else if Ty::of_arrow(out.data_type()).is_none() {
-                self.error(at, "Unsupported array lambda result type");
-                return None;
-            }
-            let body_ty = self.type_of(&body, body_scope)?;
-            if safe {
-                body = library::error::check_builtins(body)
-                    .map_err(|e| self.datafusion_error(at, e))
-                    .ok()?;
-            }
-            let body = lambda::defer_casts(body, &ids, self.locals[frame].expr()?)
-                .map_err(|e| self.datafusion_error(at, e))
-                .ok()?;
-            Some((ids, body, body_ty, at))
-        })();
-        self.locals.truncate(frame);
+        let result = self.lambda_body(
+            lambda,
+            &function.name,
+            field.clone(),
+            op == Operation::Transform,
+            safe,
+            scope,
+        );
 
         // Analyze the mode outside the lambda. Keep the body's bindings and
         // diagnostics available to editors even while the mode is incomplete.
@@ -532,6 +419,380 @@ impl Pass<'_> {
                 },
                 ty(&output)
             ),
+        });
+        Some(value)
+    }
+
+    fn lambda_input(
+        &mut self,
+        input: &ast::Arg,
+        infer: bool,
+        scope: Scope,
+    ) -> Option<(Expr, datafusion::arrow::datatypes::FieldRef)> {
+        use library::{array::element_field, Ty};
+        let at = input.syntax().text_range();
+        let mut array = self.child(input.expr(), scope)?;
+        let ty = self.type_of(&array, scope)?;
+        let observed = library::observed_type(&array, &ty);
+        if infer
+            && (matches!(observed, Some(Ty::Array(t)) if *t == Ty::Null) || ty == DataType::Null)
+        {
+            self.error(
+                at,
+                "Cannot infer the element type. Use ARRAY<INT64>[] or CAST(NULL AS ARRAY<INT64>)",
+            );
+            return None;
+        }
+        if ty == DataType::Null {
+            let ty = Ty::Array(Box::new(Ty::Int64)).arrow();
+            return Some((
+                library::cast(array, ty.clone()),
+                element_field(&ty)?.clone(),
+            ));
+        }
+        let Some(field) = element_field(&ty) else {
+            self.error(at, "Expected an array");
+            return None;
+        };
+        if library::array::contains_chart(field) || Ty::of_arrow(field.data_type()).is_none() {
+            self.error(at, "Unsupported array element type");
+            return None;
+        }
+        let field = library::array::decoded_field(field);
+        let list = DataType::List(field.clone());
+        if ty != list {
+            array = library::cast(array, list.clone())
+        }
+        Some((array, field))
+    }
+
+    fn lambda_body(
+        &mut self,
+        lambda: &ast::LambdaArg,
+        function: &str,
+        field: datafusion::arrow::datatypes::FieldRef,
+        mapped: bool,
+        safe: bool,
+        scope: Scope,
+    ) -> Option<(Vec<String>, Expr, DataType, TextRange)> {
+        use datafusion::logical_expr::ExprSchemable;
+        use library::{
+            array::{element_field, lambda},
+            Ty,
+        };
+        use std::sync::Arc;
+        let names = lambda.names().collect::<Vec<_>>();
+        let frame = self.locals.len();
+        let body_scope = Scope {
+            aggregates: false,
+            windows: false,
+            marked: false,
+            clause: "an array lambda",
+            ..scope
+        };
+        let result = (|| {
+            let mut ids = vec![];
+            let zipped = match field.data_type() {
+                DataType::Struct(fields) if function == "ARRAY_ZIP" => Some(fields),
+                _ => None,
+            };
+            let element_id = format!("$lambda_{}_{}", usize::from(lambda.range().start()), frame);
+            let element =
+                Expr::LambdaVariable(datafusion::logical_expr::expr::LambdaVariable::new(
+                    element_id.clone(),
+                    Some(field.clone()),
+                ));
+            ids.push(element_id.clone());
+            for (i, name) in names.iter().enumerate() {
+                let at = name.syntax().text_range();
+                let name = name.text()?;
+                if self.locals[frame..]
+                    .iter()
+                    .any(|l| l.column.name.eq_ignore_ascii_case(&name))
+                {
+                    self.error(at, format!("Duplicate lambda parameter {name}"));
+                    return None;
+                }
+                let (id, param, value) = if let Some(fields) = zipped {
+                    let f = fields[i].clone();
+                    let value = core::get_field(element.clone(), f.name().as_str());
+                    (element_id.clone(), f, value)
+                } else if i == 0 {
+                    (element_id.clone(), field.clone(), element.clone())
+                } else {
+                    let id = format!("$lambda_{}_{}", usize::from(at.start()), self.locals.len());
+                    let param = Arc::new(Field::new("index", DataType::Int64, false));
+                    ids.push(id.clone());
+                    let value =
+                        Expr::LambdaVariable(datafusion::logical_expr::expr::LambdaVariable::new(
+                            id.clone(),
+                            Some(param.clone()),
+                        ));
+                    (id, param, value)
+                };
+                let column = model::Column {
+                    name,
+                    qualifiers: vec![],
+                    definition: Some(at),
+                    ty: Some(param.data_type().clone()),
+                    description: None,
+                };
+                self.use_name(at, Definition::Column(column.clone()));
+                self.locals.push(Local {
+                    column,
+                    id,
+                    kind: Binding::Parameter(value),
+                    frame,
+                    bodies: self.bodies,
+                    depth: self.outers.len(),
+                });
+            }
+            let body_range = TextRange::new(
+                lambda.thin_arrow()?.text_range().start(),
+                lambda.syntax().text_range().end(),
+            );
+            self.place(body_range, model::PlaceKind::Argument, &body_scope, None);
+            let syntax = lambda.expr()?;
+            let at = syntax.syntax().text_range();
+            let mut body = self.expr(&syntax, body_scope)?;
+            let (_, out) = body
+                .to_field(scope.schema?)
+                .map_err(|e| self.datafusion_error(at, e))
+                .ok()?;
+            if out.data_type() == &DataType::Null {
+                body = library::cast(
+                    body,
+                    if mapped {
+                        DataType::Int64
+                    } else {
+                        DataType::Boolean
+                    },
+                );
+            } else if !mapped && Ty::of_arrow(out.data_type()) != Some(Ty::Bool) {
+                self.error(at, format!("{} requires a BOOL predicate", function));
+                return None;
+            } else if !mapped && out.data_type() != &DataType::Boolean {
+                body = library::cast(body, DataType::Boolean);
+            } else if element_field(out.data_type()).is_some() {
+                self.error(
+                    at,
+                    format!(
+                        "{function} cannot produce an array of arrays. Wrap the array in a STRUCT"
+                    ),
+                );
+                return None;
+            } else if library::array::contains_chart(&out) {
+                self.error(at, "An array lambda cannot return a chart");
+                return None;
+            } else if Ty::of_arrow(out.data_type()).is_none() {
+                self.error(at, "Unsupported array lambda result type");
+                return None;
+            }
+            let body_ty = self.type_of(&body, body_scope)?;
+            if safe {
+                body = library::error::check_builtins(body)
+                    .map_err(|e| self.datafusion_error(at, e))
+                    .ok()?;
+            }
+            let body = lambda::defer_casts(body, &ids, element)
+                .map_err(|e| self.datafusion_error(at, e))
+                .ok()?;
+            Some((ids, body, body_ty, at))
+        })();
+        self.locals.truncate(frame);
+
+        result
+    }
+
+    pub(super) fn array_zip(
+        &mut self,
+        call: &ast::CallExpr,
+        function: &library::Function,
+        safe: bool,
+        scope: Scope,
+    ) -> Option<Expr> {
+        use super::expr::{inferred_name, literal_operand, string_literal};
+        use crate::types::googlesql_name as ty;
+        use library::array::{
+            lambda::Operation,
+            zip::{Mode, Options},
+        };
+        let mut inputs = vec![];
+        let mut transform = None;
+        let mut mode = None;
+        let mut named = false;
+        for arg in call.arg_list()?.arguments() {
+            let label = arg
+                .label()
+                .and_then(|l| l.text())
+                .map(|n| n.to_ascii_lowercase());
+            if named && label.is_none() {
+                self.error(
+                    arg.range(),
+                    "Positional arguments must come before named arguments",
+                );
+                return None;
+            }
+            named |= label.is_some();
+            let at = arg.range();
+            match (arg, label.as_deref()) {
+                (ast::Argument::Arg(input), None)
+                    if input.amp().is_none() && transform.is_none() && inputs.len() < 4 =>
+                {
+                    inputs.push(input)
+                }
+                (ast::Argument::LambdaArg(body), None | Some("transformation"))
+                    if transform.is_none() =>
+                {
+                    transform = Some(body)
+                }
+                (ast::Argument::NamedArg(arg), Some("mode"))
+                    if mode.is_none() && arg.amp().is_none() =>
+                {
+                    mode = Some(arg)
+                }
+                (_, Some(label)) => {
+                    self.error(at, format!("Unexpected or repeated ARRAY_ZIP argument {label}. Use transformation => (x, y) -> ... or mode => 'PAD'"));
+                    return None;
+                }
+                _ => {
+                    self.error(
+                        at,
+                        "ARRAY_ZIP takes two to four arrays, an optional lambda and a named mode",
+                    );
+                    return None;
+                }
+            }
+        }
+        if inputs.len() < 2 {
+            self.error(call.range(), "ARRAY_ZIP needs two to four arrays");
+            return None;
+        }
+        let mut names = vec![];
+        let mut arrays = vec![];
+        let mut items = vec![];
+        for (i, arg) in inputs.iter().enumerate() {
+            let name = if let Some(alias) = arg.replacement_path() {
+                if transform.is_some() {
+                    self.error(
+                        alias.range(),
+                        "Omit AS aliases when ARRAY_ZIP has a transformation",
+                    );
+                    return None;
+                }
+                alias.path()?.names()?.first()?.clone()
+            } else if transform.is_some() {
+                format!("_zip{i}")
+            } else {
+                let inferred = inferred_name(&arg.expr()?);
+                if inferred.is_empty() {
+                    format!("_field_{}", i + 1)
+                } else {
+                    inferred
+                }
+            };
+            let (array, item) = self.lambda_input(arg, transform.is_some(), scope)?;
+            names.push(name);
+            arrays.push(array);
+            items.push(item);
+        }
+        let body = if let Some(lambda) = &transform {
+            if lambda.names().count() != inputs.len() {
+                let at = match (lambda.l_paren(), lambda.r_paren()) {
+                    (Some(left), Some(right)) => left.text_range().cover(right.text_range()),
+                    _ => lambda.names().next().map_or(lambda.range(), |n| n.range()),
+                };
+                self.error(
+                    at,
+                    format!(
+                        "ARRAY_ZIP needs one parameter per array. Expected {} parameters",
+                        inputs.len()
+                    ),
+                );
+                return None;
+            }
+            let field = library::array::zip::element(&names, &items);
+            Some(self.lambda_body(lambda, &function.name, field, true, safe, scope))
+        } else {
+            None
+        };
+        let mode_given = mode.is_some();
+        let mode = if let Some(arg) = mode {
+            let expr = arg.expr()?;
+            self.expr(&expr, scope)?;
+            let parsed = if let ast::Expr::Literal(lit) = literal_operand(expr.clone())? {
+                if lit.kind() == Some(ast::LiteralKind::Null) {
+                    Some(Mode::Null)
+                } else {
+                    match (lit.int_value(), lit.string_value().as_deref()) {
+                        (Some(1), _) | (_, Some("PAD")) => Some(Mode::Pad),
+                        (Some(2), _) | (_, Some("TRUNCATE")) => Some(Mode::Truncate),
+                        (Some(3), _) | (_, Some("STRICT")) => Some(Mode::Strict),
+                        _ => None,
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(range) = string_literal(&expr) {
+                self.model.enum_values.push(model::EnumValue {
+                    range,
+                    param: "mode".into(),
+                });
+            }
+            let Some(mode) = parsed else {
+                self.error(
+                    expr.range(),
+                    "ARRAY_ZIP mode must be a literal 'PAD', 'TRUNCATE' or 'STRICT' (1, 2 or 3)",
+                );
+                return None;
+            };
+            mode
+        } else {
+            Mode::Strict
+        };
+        let zip = Options {
+            names,
+            mode: mode as i32,
+            safe,
+        }
+        .udf()
+        .map_err(|e| self.datafusion_error(call.range(), e))
+        .ok()?
+        .call(arrays);
+        let index = function.forms.iter().position(|form| {
+            form.signature.args.len() == inputs.len() + 1 + usize::from(transform.is_some())
+                && form
+                    .signature
+                    .args
+                    .iter()
+                    .any(|a| matches!(a.accept, library::Accept::Lambda { .. }))
+                    == transform.is_some()
+        })?;
+        let mut args = items
+            .iter()
+            .map(|f| format!("ARRAY<{}>", ty(f.data_type())))
+            .collect::<Vec<_>>();
+        let value = if let Some(body) = body {
+            let (ids, body, result, _) = body?;
+            let params = items
+                .iter()
+                .map(|f| ty(f.data_type()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            args.push(format!("FUNCTION<({params})->{}>", ty(&result)));
+            Operation::Transform.call(safe, zip, ids, body, None)
+        } else {
+            zip
+        };
+        if mode_given {
+            args.push("mode => ARRAY_ZIP_MODE".into());
+        }
+        let output = self.type_of(&value, scope)?;
+        self.model.calls.push(model::CallForm {
+            range: call.range(),
+            index: Some(index),
+            form: format!("ARRAY_ZIP({}) -> {}", args.join(", "), ty(&output)),
         });
         Some(value)
     }
