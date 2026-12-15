@@ -1400,3 +1400,22 @@ fn selection_set_fix_in_an_indented_quarto_cell() {
     assert_eq!(edit["newText"], "x IN (1, 2)", "{actions}");
     assert_eq!(edit["range"], json!(range));
 }
+
+#[test]
+fn interval_families_are_checked_before_execution() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let file = uri(&root, ORIGINS);
+    client.open(
+        &file,
+        "FROM UNNEST([0]) AS n\n|> SELECT INTERVAL n MONTH = INTERVAL 0 DAY AS ok",
+    );
+    client.until("interval diagnostic", |c| {
+        c.messages(&file)
+            .iter()
+            .any(|m| m.contains("calendar months"))
+    });
+    let diagnostic = &client.diagnostics[&file][0];
+    assert_eq!(diagnostic.range.start.line, 1);
+    assert!(diagnostic.range.end > diagnostic.range.start);
+}

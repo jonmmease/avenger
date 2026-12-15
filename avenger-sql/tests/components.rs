@@ -2773,3 +2773,50 @@ async fn grouped_components_share_the_filtered_input_only_within_one_panel() {
         .await
     );
 }
+
+#[tokio::test]
+async fn grouped_interval_panels_match_sql_groups() {
+    let component = "DECLARE picked SELECTION;
+        CREATE COMPONENT dots(INOUT sel SELECTION, v INT64 COLUMN) BEGIN
+          SET sel = v > 0;
+          FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart;
+        END;";
+    for key in ["d", "STRUCT(d AS span)", "[d]"] {
+        let source = format!(
+            "FROM UNNEST([INTERVAL 1 DAY, INTERVAL 24 HOUR, INTERVAL 2 DAY, NULL, NULL])
+             AS d WITH OFFSET AS i |> SELECT i, {key} AS duration"
+        );
+        let grouped = format!(
+            "{component} {source}
+             |> AGGREGATE dots(&picked, i, id => 'plot') AS chart, COUNT(*) AS n, SUM(i) AS total
+                GROUP BY duration
+             |> SELECT n, total"
+        );
+        let reference = format!(
+            "{source} |> AGGREGATE COUNT(*) AS n, SUM(i) AS total GROUP BY duration
+             |> SELECT n, total"
+        );
+        assert_eq!(
+            pass::rows(&grouped).await,
+            pass::rows(&reference).await,
+            "{key}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn grouped_interval_exclusion_skips_the_writer_for_both_representations() {
+    let sql = "DECLARE picked SELECTION;
+        CREATE COMPONENT dots(INOUT sel SELECTION, v INT64 COLUMN) BEGIN
+          SET sel = v > 100;
+          FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart;
+        END;
+        FROM UNNEST([INTERVAL 1 DAY]) AS d WITH OFFSET AS i
+        |> AGGREGATE dots(&picked, i, id => 'plot') AS chart GROUP BY d;
+        FROM UNNEST([INTERVAL 1 DAY, INTERVAL 24 HOUR, INTERVAL 2 DAY]) AS d WITH OFFSET AS i
+        |> WHERE selected(picked, exclude_partition => 'plot') |> SELECT i";
+    assert_eq!(
+        pass::rows(sql).await,
+        pass::rows("FROM UNNEST([0,1]) AS i |> SELECT i").await
+    );
+}

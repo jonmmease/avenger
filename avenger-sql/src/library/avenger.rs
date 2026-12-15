@@ -917,6 +917,9 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                 ty
             }
         };
+        if let Some(domain) = Ty::of_arrow(&ty) {
+            domain.key(name).map_err(|message| call.error_at(0, message))?;
+        }
         // An explicit domain, a list, takes no fit option, which fits a domain to values.
         if listed.is_some() {
             let fit = ["zero", "nice", "pin", "domain_empty", "sort"]
@@ -980,6 +983,16 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                              dates, or timestamps, not {} values",
                             described(item)
                         ),
+                    ));
+                }
+            }
+        }
+        if interval {
+            if let Some(step) = given("step") {
+                if matches!(Ty::of_arrow(&call.type_of(step)?), Some(Ty::Calendar | Ty::Interval)) {
+                    return Err(call.error_at(
+                        at("step"),
+                        format!("{name}(): `step` takes an interval of days and smaller units, since a month has no fixed length"),
                     ));
                 }
             }

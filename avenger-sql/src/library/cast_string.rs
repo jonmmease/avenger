@@ -34,7 +34,9 @@ const MICROS_PER_SECOND: i64 = 1_000_000;
 pub(crate) fn cast_to_string(value: Expr, from: &Ty, zone: &str) -> Option<Expr> {
     let (value, zone) = match from {
         Ty::Float64 => (cast(value, DataType::Float64), Zone::UTC),
-        Ty::Numeric | Ty::BigNumeric | Ty::Interval => (value, Zone::UTC),
+        Ty::Numeric | Ty::BigNumeric | Ty::Calendar | Ty::Fixed | Ty::Interval => {
+            (value, Zone::UTC)
+        }
         Ty::Datetime => (cast(value, types::datetime()), Zone::UTC),
         Ty::Timestamp => (cast(value, types::timestamp()), Zone::parse(zone)?),
         _ => return None,
@@ -112,16 +114,20 @@ fn datetime_text(datetime: NaiveDateTime) -> String {
 /// `Y-M D H:M:S`, with the fraction of its seconds.
 fn interval_text(months: i32, days: i32, nanoseconds: i64) -> String {
     let sign = if months < 0 { "-" } else { "" };
-    let (years, months) = (months.abs() / 12, months.abs() % 12);
+    let (years, months) = (months.unsigned_abs() / 12, months.unsigned_abs() % 12);
     let micros = nanoseconds / 1_000;
-    let time_sign = if micros < 0 { "-" } else { "" };
+    let time_sign = if nanoseconds < 0 { "-" } else { "" };
     let micros = micros.abs();
     let (hours, minutes, seconds) = (
         micros / 3_600_000_000,
         micros / 60_000_000 % 60,
         micros / MICROS_PER_SECOND % 60,
     );
-    let fraction = fraction_text(micros % MICROS_PER_SECOND);
+    let fraction = if nanoseconds % 1000 == 0 {
+        fraction_text(micros % MICROS_PER_SECOND)
+    } else {
+        format!(".{:09}", nanoseconds.unsigned_abs() % 1_000_000_000)
+    };
     format!("{sign}{years}-{months} {days} {time_sign}{hours}:{minutes}:{seconds}{fraction}")
 }
 
@@ -166,6 +172,21 @@ pub(crate) fn text(array: &ArrayRef, row: usize, zone: Zone) -> Result<String> {
                 _ => format!("{}{sign}{hours:02}:{minutes:02}", datetime_text(local)),
             }
         }
+        DataType::Duration(TimeUnit::Microsecond) => {
+            let value = super::interval::fixed_parts(
+                array
+                    .as_primitive::<datafusion::arrow::datatypes::DurationMicrosecondType>()
+                    .value(row),
+            );
+            interval_text(0, value.days, value.nanoseconds)
+        }
+        DataType::Interval(datafusion::arrow::datatypes::IntervalUnit::YearMonth) => interval_text(
+            array
+                .as_primitive::<datafusion::arrow::datatypes::IntervalYearMonthType>()
+                .value(row),
+            0,
+            0,
+        ),
         DataType::Interval(_) => {
             let value = array.as_primitive::<IntervalMonthDayNanoType>().value(row);
             interval_text(value.months, value.days, value.nanoseconds)

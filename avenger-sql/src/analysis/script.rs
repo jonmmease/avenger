@@ -262,6 +262,7 @@ impl Kind {
 /// body adds the frames.
 #[derive(Clone, Debug)]
 pub(crate) struct CallerWindow {
+    pub interval_order: bool,
     pub name: String,
     pub partition: Vec<Expr>,
     pub order: Vec<datafusion::logical_expr::SortExpr>,
@@ -540,6 +541,34 @@ impl ScopeItem for standard::StandardBuiltin {
     }
 }
 
+/// Report the first incompatible leaf, including its position in a nested assignment.
+fn interval_mismatch(want: &Ty, found: &Ty, path: &str) -> Option<String> {
+    let expected = match (want, found) {
+        (Ty::Array(a), Ty::Array(b)) => return interval_mismatch(a, b, &format!("{path}[]")),
+        (Ty::Struct(a), Ty::Struct(b)) if a.len() == b.len() => {
+            return a.iter().zip(b).find_map(|((field, w), (_, f))| {
+                interval_mismatch(w, f, &format!("{path}.{field}"))
+            });
+        }
+        (Ty::Calendar, Ty::Fixed | Ty::Interval) => "calendar months",
+        (Ty::Fixed, Ty::Calendar | Ty::Interval) => "a fixed duration",
+        _ => return None,
+    };
+    let actual = match found {
+        Ty::Calendar => "calendar months",
+        Ty::Fixed => "a fixed duration",
+        _ => "mixed or unknown units",
+    };
+    let at = if path.is_empty() {
+        String::new()
+    } else {
+        format!(" at {path}")
+    };
+    Some(format!(
+        "Incompatible INTERVAL families{at}. Expected {expected}, found {actual}"
+    ))
+}
+
 impl Pass<'_> {
     /// The plan of the value `expr` in one row, as its column `$value`.
     pub(super) fn value_plan(
@@ -574,7 +603,9 @@ impl Pass<'_> {
             .and_then(|ty| crate::library::observed_type(&expr, &ty))?;
         let literal = matches!(expr, Expr::Literal(..));
         if coercion(&found, literal, &want).is_none() {
-            self.error(range, format!("Expected type {want}; found {found}"));
+            let message = interval_mismatch(&want, &found, "")
+                .unwrap_or_else(|| format!("Expected type {want}; found {found}"));
+            self.error(range, message);
             return None;
         }
         self.coerce_to(expr, &want, scope)
@@ -595,7 +626,7 @@ impl Pass<'_> {
             .names()
             .filter_map(|name| Some((name.text()?, name.syntax().text_range())))
             .collect();
-        let declared = match declare.ty() {
+        let mut declared = match declare.ty() {
             Some(ty) => match types::arrow_type(&ty) {
                 Ok(ty) => Some(ty),
                 Err(error) => {
@@ -613,6 +644,9 @@ impl Pass<'_> {
                 let Some(planned) = self.expr(&expr, scope) else {
                     return Vec::new();
                 };
+                if let (Some(ty), Some(found)) = (&declared, self.type_of(&planned, scope)) {
+                    declared = Some(Self::refine_interval(ty.clone(), &found));
+                }
                 match &declared {
                     Some(ty) => match self.value_of_type(planned, ty, at, scope) {
                         Some(value) => value,
@@ -774,6 +808,12 @@ impl Pass<'_> {
         for ((variable, local), value) in variables.into_iter().zip(locals).zip(values) {
             let errors = self.diagnostics.len();
             let Some(value) = self.value_of_type(value, &variable.ty, at, scope) else {
+                if let Some(d) = self.diagnostics.get_mut(errors) {
+                    if d.message.starts_with("Incompatible INTERVAL") {
+                        d.message = format!("Cannot SET `{local}`. {}", d.message);
+                        return Vec::new();
+                    }
+                }
                 // A target of a body writes the caller's variable, whose type the body may not
                 // know, as for a target of ANY TYPE.
                 if self.writes_caller(&local, &variable.name) {
@@ -1981,7 +2021,9 @@ impl Pass<'_> {
                     "a variable",
                     &mut Vec::new(),
                 );
-                let declared = (declare.ty()).and_then(|ty| types::arrow_type(&ty).ok());
+                let declared = (declare.ty())
+                    .and_then(|ty| types::arrow_type(&ty).ok())
+                    .filter(|ty| !Ty::of_arrow(ty).is_some_and(|t| t.has_general()));
                 for name in declare.names() {
                     let (Some(text), definition) = (name.text(), name.syntax().text_range()) else {
                         continue;
@@ -2063,10 +2105,15 @@ impl Pass<'_> {
         let items = (rows.columns.iter().zip(columns))
             .map(|(col, column)| super::rows::Item::Compute {
                 name: column.field.name().clone(),
-                expr: cast(
-                    Expr::Column(col.column.clone()),
-                    column.field.data_type().clone(),
-                ),
+                expr: {
+                    let expr = Expr::Column(col.column.clone());
+                    let target = column.field.data_type();
+                    if Ty::of_arrow(target).is_some_and(|ty| ty.has_general()) {
+                        crate::library::structure::positional(expr, target.clone())
+                    } else {
+                        cast(expr, target.clone())
+                    }
+                },
                 definition: Some(column.range),
             })
             .collect();
@@ -2474,6 +2521,7 @@ impl Pass<'_> {
                     // The window of a call with an order, so that the body's calls that need
                     // one plan here, and a call without one reports them.
                     let caller = CallerWindow {
+                        interval_order: false,
                         name: function.window.clone().unwrap_or_default(),
                         partition: Vec::new(),
                         order: vec![datafusion::logical_expr::SortExpr::new(
@@ -3545,6 +3593,7 @@ impl Pass<'_> {
                     window.order.push(lifting::mark_default_order());
                 }
                 Some(CallerWindow {
+                    interval_order: window.interval_order,
                     name: function.window.clone().unwrap_or_default(),
                     partition: window.partition,
                     order: window.order,
@@ -3552,6 +3601,7 @@ impl Pass<'_> {
                 })
             }
             (Kind::Window, None) => Some(CallerWindow {
+                interval_order: false,
                 name: function.window.clone().unwrap_or_default(),
                 partition: vec![lifting::mark_window(
                     mark_window.as_deref().unwrap_or_default(),

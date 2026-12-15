@@ -169,6 +169,11 @@ impl Pass<'_> {
             }
             match supertype(&observed) {
                 Some(ty) => {
+                    if !(kind == Kind::Union && all)
+                        && self.interval_key(&ty, range, &text).is_none()
+                    {
+                        return failed();
+                    }
                     let arrow = super::expr::common_arrow(&ty, &arrows);
                     types.push((ty, arrow));
                 }

@@ -583,6 +583,12 @@ impl<'a> Call<'a> {
     }
 
     /// The type that the form's type variable `var` takes for the call.
+    pub(crate) fn key(&self, var: &str) -> Result<(), CallError> {
+        self.var(var)
+            .key(operator::text(&self.name))
+            .map_err(CallError::call)
+    }
+
     pub(crate) fn var(&self, var: &str) -> &Ty {
         self.resolution
             .vars
@@ -1090,7 +1096,7 @@ impl Function {
             return Err(self.no_form(failures, unresolved, &observed));
         };
         let form = &self.forms[index];
-        let resolved = Resolved {
+        let mut resolved = Resolved {
             form: index,
             args: (binding.iter().zip(&observed))
                 .map(|(&slot, observed)| {
@@ -1114,7 +1120,13 @@ impl Function {
         let mut call = self.call(form, args, &binding, resolution, star, safe, context)?;
         call.nulls = nulls;
         let planned = (form.mapping)(&call)?;
-        Ok((self.typed(form, &call, planned)?, resolved))
+        let planned = self.typed(form, &call, planned)?;
+        if let Planned::Scalar(expr) = &planned {
+            if resolved.result == Ty::Interval {
+                resolved.result = Ty::of_arrow(&call.type_of(expr)?).unwrap_or(Ty::Interval);
+            }
+        }
+        Ok((planned, resolved))
     }
 
     /// The error of an argument named `name`, which names no parameter. The error of `order` on a
@@ -1276,7 +1288,16 @@ impl Function {
                         }
                         _ => {}
                     }
-                    let ty = signature.arg_type(index, &resolution);
+                    let mut ty = signature.arg_type(index, &resolution);
+                    // A concrete INTERVAL slot constrains the SQL type without
+                    // erasing units. A shared T has already joined its inputs.
+                    if let Accept::Value(want) = &signature.args[index].accept {
+                        if want.has_general() {
+                            if let Some(actual) = Ty::of_arrow(&expr.get_type(context.schema)?) {
+                                ty = Some(want.join_intervals(&[&actual]));
+                            }
+                        }
+                    }
                     Arg::Value(coerce(expr, ty, &context)?)
                 }
             };
@@ -1310,7 +1331,14 @@ impl Function {
         if want == Ty::Any {
             return Ok(planned);
         }
-        let differs = |ty: &DataType| !exact(ty, &want);
+        let differs = |ty: &DataType| {
+            if form.signature.result == Ty::Interval
+                && Ty::of_arrow(ty).is_some_and(|t| t.is_interval())
+            {
+                return false;
+            }
+            !exact(ty, &want)
+        };
         let fields = |args: &[Expr]| -> Result<Vec<FieldRef>, CallError> {
             args.iter()
                 .map(|arg| Ok(arg.to_field(call.context.schema)?.1))
@@ -1526,6 +1554,9 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
         return Ok(decimal::to_float(expr));
     }
     // A `NULL` of an array or a struct takes its type from the cast below.
+    if ty.has_general() && current != DataType::Null {
+        return Ok(structure::positional(expr, ty.arrow()));
+    }
     Ok(cast(expr, ty.arrow()))
 }
 
@@ -1565,7 +1596,11 @@ fn conform_layouts(
         for (value, current) in values.iter_mut().zip(arrows) {
             if current != arrow {
                 let taken = std::mem::replace(*value, Expr::Literal(ScalarValue::Null, None));
-                **value = cast(taken, arrow.clone());
+                **value = if ty.contains_struct() || ty.has_general() {
+                    structure::positional(taken, arrow.clone())
+                } else {
+                    cast(taken, arrow.clone())
+                };
             }
         }
     }

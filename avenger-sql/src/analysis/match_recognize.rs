@@ -688,7 +688,19 @@ impl Pass<'_> {
                 None,
             );
             match self.expr(expr, scope) {
-                Some(planned) if self.mr_local(&planned, expr) => partition.push(planned),
+                Some(planned)
+                    if self.mr_local(&planned, expr)
+                        && self
+                            .check_key(
+                                &planned,
+                                scope,
+                                expr.syntax().text_range(),
+                                PARTITION_CLAUSE,
+                            )
+                            .is_some() =>
+                {
+                    partition.push(planned)
+                }
                 _ => ok = false,
             }
         }
@@ -727,6 +739,9 @@ impl Pass<'_> {
                 continue;
             }
             let (asc, nulls_first) = direction(&key);
+            ok &= self
+                .check_key(&planned, scope, expr.syntax().text_range(), ORDER_CLAUSE)
+                .is_some();
             order.push(SortExpr::new(planned, asc, nulls_first));
         }
         (partition, order, ok)

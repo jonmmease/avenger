@@ -16,7 +16,7 @@
 //! | `TIME` | `Time64(Microsecond)` |
 //! | `DATETIME` | `Timestamp(Microsecond, None)` |
 //! | `TIMESTAMP` | `Timestamp(Microsecond, "UTC")` |
-//! | `INTERVAL` | `Interval(MonthDayNano)` |
+//! | `INTERVAL` | `Interval(YearMonth)`, `Duration(Microsecond)` or `Interval(MonthDayNano)` |
 //! | `ARRAY<T>` | `List(T)` |
 //! | `STRUCT<...>` | `Struct(...)` |
 //!
@@ -164,7 +164,7 @@ pub fn googlesql_name(ty: &DataType) -> String {
         DataType::Time64(TimeUnit::Microsecond) => "TIME".to_string(),
         DataType::Timestamp(_, None) => "DATETIME".to_string(),
         DataType::Timestamp(_, Some(_)) => "TIMESTAMP".to_string(),
-        DataType::Interval(IntervalUnit::MonthDayNano) => "INTERVAL".to_string(),
+        DataType::Interval(_) | DataType::Duration(_) => "INTERVAL".to_string(),
         DataType::List(field) | DataType::LargeList(field) | DataType::ListView(field) => {
             format!("ARRAY<{}>", googlesql_name(field.data_type()))
         }

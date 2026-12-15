@@ -82,6 +82,9 @@ impl Pass<'_> {
                 return None;
             }
             let ty = input.schema().data_type(c).ok()?.clone();
+            if let Some(t) = crate::library::Ty::of_arrow(&ty) {
+                self.interval_key(&t, at, "Panel grouping")?;
+            }
             let key = slot(format!("{prefix}{index}"), ty.clone());
             let eq = Expr::BinaryExpr(BinaryExpr::new(
                 Box::new(Expr::Column(c.clone())),

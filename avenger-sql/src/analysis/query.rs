@@ -1118,6 +1118,24 @@ impl Pass<'_> {
             .qualifiers
             .fresh(if name.contains('.') { "_" } else { &name });
         let plan = LogicalPlanBuilder::scan(qualifier.clone(), provider_as_source(provider), None)
+            .and_then(|builder| {
+                use crate::library::{interval, structure};
+                if !schema
+                    .fields()
+                    .iter()
+                    .any(|f| interval::canonical(f.data_type()).is_some())
+                {
+                    return Ok(builder);
+                }
+                builder.project(schema.fields().iter().map(|field| {
+                    let col = Expr::Column(Column::new(Some(qualifier.clone()), field.name()));
+                    match interval::canonical(field.data_type()) {
+                        Some(ty) => structure::positional(col, ty)
+                            .alias_qualified(Some(qualifier.clone()), field.name()),
+                        None => col,
+                    }
+                }))
+            })
             .and_then(|builder| builder.build());
         let plan = match plan {
             Ok(plan) => plan,
@@ -1458,6 +1476,9 @@ impl Pass<'_> {
                 );
                 return Rows::failed(columns, vars);
             };
+            if self.interval_key(&ty, *at, "JOIN USING").is_none() {
+                return Rows::failed(columns, vars);
+            }
             let arrow = ty.arrow();
             let side = |col: &Col| -> Expr {
                 let expr = Expr::Column(col.column.clone());
@@ -1943,6 +1964,13 @@ impl Pass<'_> {
         let Some(plan) = projected.plan.clone() else {
             return Rows::failed(projected.columns, vars);
         };
+        for field in plan.schema().fields() {
+            if Ty::of_arrow(field.data_type())
+                .is_some_and(|ty| self.interval_key(&ty, range, "DISTINCT").is_none())
+            {
+                return Rows::failed(projected.columns, vars);
+            }
+        }
         let plan = LogicalPlanBuilder::from(plan)
             .distinct()
             .and_then(|b| b.build());
@@ -1993,7 +2021,17 @@ impl Pass<'_> {
                 _ => self.expr(&expr, Scope::of(&rows, "pipe ORDER BY clause").windows()),
             };
             match planned {
-                Some(expr) => keys.push(SortExpr::new(expr, asc, nulls_first)),
+                Some(expr) => {
+                    ok &= self
+                        .check_key(
+                            &expr,
+                            Scope::of(&rows, "pipe ORDER BY clause"),
+                            at,
+                            "ORDER BY",
+                        )
+                        .is_some();
+                    keys.push(SortExpr::new(expr, asc, nulls_first));
+                }
                 None => ok = false,
             }
         }
@@ -2067,7 +2105,10 @@ impl Pass<'_> {
         range: TextRange,
     ) -> usize {
         let (name, definition) = output_name(alias, expr.as_ref());
-        let planned = expr.and_then(|expr| self.expr(&expr, Scope::of(rows, "GROUP BY")));
+        let scope = Scope::of(rows, "GROUP BY");
+        let planned = expr
+            .and_then(|expr| self.expr(&expr, scope))
+            .filter(|expr| self.check_key(expr, scope, range, "GROUP BY").is_some());
         if let Some(planned) = &planned {
             if let Some(index) = groups.iter().position(|g| g.expr.as_ref() == Some(planned)) {
                 return index;
@@ -2380,6 +2421,14 @@ impl Pass<'_> {
                 .grouped(item_keys);
             let record = (expr.as_ref()).and_then(|expr| self.record_of(expr, scope));
             let planned = expr.and_then(|expr| self.expr(&expr, scope));
+            if let (Some(expr), Some(order)) = (&planned, item.order_suffix()) {
+                self.check_key(
+                    expr,
+                    scope,
+                    order.syntax().text_range(),
+                    "AGGREGATE ordering",
+                );
+            }
             items.push(Output {
                 expr: planned,
                 name,

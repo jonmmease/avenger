@@ -158,6 +158,7 @@ pub(super) fn functions() -> Vec<Function> {
             .param("value", "The value of each row.")
             .param("percentile", PERCENTILE)
             .form("(value: T, percentile: FLOAT64) -> T where T: ANY", |call| {
+                call.key("T")?;
                 let percentile = percentile_arg(call, "PERCENTILE_DISC")?;
                 let udaf = percentile::udaf(Kind::Disc, respects_nulls(call));
                 Ok(aggregate(udaf, vec![call.arg(0), percentile]))
@@ -307,10 +308,12 @@ fn percentile_arg(call: &Call, function: &str) -> Result<Expr, CallError> {
     let value = one_value(call, 1, function)?;
     // A decimal percentile, which the form casts to a float.
     if let Expr::Cast(cast) = &value {
-        if matches!(
-            call.type_of(&cast.expr)?,
-            DataType::Decimal128(..) | DataType::Decimal256(..)
-        ) {
+        // decimal::to_float goes through text to avoid double rounding.
+        let source = match cast.expr.as_ref() {
+            Expr::Cast(inner) if inner.field.data_type() == &DataType::Utf8 => &inner.expr,
+            _ => &cast.expr,
+        };
+        if call.type_of(source)?.is_decimal() {
             return Err(call.error_at(
                 1,
                 format!("{function} takes a FLOAT64 percentile, not a NUMERIC or BIGNUMERIC percentile: write it as a FLOAT64"),
@@ -413,9 +416,13 @@ fn unary(
     declaration: &str,
     udaf: fn() -> Arc<AggregateUDF>,
 ) -> Function {
+    let extreme = matches!(name, "MIN" | "MAX");
     Function::aggregate(name, summary)
         .param("value", "The value of each row.")
         .form(declaration, move |call| {
+            if extreme {
+                call.key("T")?;
+            }
             Ok(aggregate(udaf(), vec![call.arg(0)]))
         })
 }

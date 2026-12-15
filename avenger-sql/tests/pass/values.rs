@@ -8,8 +8,8 @@ use avenger_sql::types;
 use datafusion::arrow::{
     array::{Array, ArrayRef, AsArray},
     datatypes::{
-        DataType, Date32Type, Float64Type, Int32Type, Int64Type, IntervalMonthDayNanoType,
-        Time64MicrosecondType, TimestampMicrosecondType, UInt64Type,
+        DataType, Date32Type, Float64Type, Int32Type, Int64Type, Time64MicrosecondType,
+        TimestampMicrosecondType, UInt64Type,
     },
 };
 
@@ -79,28 +79,8 @@ pub fn json(array: &ArrayRef, index: usize) -> String {
             let items: Vec<String> = (0..values.len()).map(|i| json(&values, i)).collect();
             format!("[{}]", items.join(", "))
         }
-        DataType::Interval(_) => {
-            let value = array
-                .as_primitive::<IntervalMonthDayNanoType>()
-                .value(index);
-            let (years, months) = (value.months / 12, value.months % 12);
-            let micros = value.nanoseconds / 1_000;
-            let sign = if micros < 0 { "-" } else { "" };
-            let micros = micros.abs();
-            let (hours, minutes, seconds, fraction) = (
-                micros / 3_600_000_000,
-                micros / 60_000_000 % 60,
-                micros / 1_000_000 % 60,
-                micros % 1_000_000,
-            );
-            let seconds = match fraction {
-                0 => seconds.to_string(),
-                f => format!("{seconds}.{}", format!("{f:06}").trim_end_matches('0')),
-            };
-            format!(
-                "\"{years}-{months} {} {sign}{hours}:{minutes}:{seconds}\"",
-                value.days
-            )
+        DataType::Interval(_) | DataType::Duration(_) => {
+            format!("\"{}\"", interval_string(array, index, true))
         }
         DataType::Decimal128(..) | DataType::Decimal256(..) => {
             let text = datafusion::arrow::util::display::array_value_to_string(array, index)
@@ -294,33 +274,7 @@ pub fn cell(array: &ArrayRef, index: usize) -> String {
                 .unwrap()
                 .replace('T', " ")
         }
-        DataType::Interval(_) => {
-            // GoogleSQL's text of an interval: `Y-M D H:M:S[.F]`, with milliseconds or
-            // microseconds.
-            let value = array
-                .as_primitive::<IntervalMonthDayNanoType>()
-                .value(index);
-            let sign = if value.months < 0 { "-" } else { "" };
-            let (years, months) = (value.months.abs() / 12, value.months.abs() % 12);
-            let micros = value.nanoseconds / 1_000;
-            let time_sign = if micros < 0 { "-" } else { "" };
-            let micros = micros.abs();
-            let (hours, minutes, seconds, fraction) = (
-                micros / 3_600_000_000,
-                micros / 60_000_000 % 60,
-                micros / 1_000_000 % 60,
-                micros % 1_000_000,
-            );
-            let seconds = match (fraction, fraction % 1_000) {
-                (0, _) => seconds.to_string(),
-                (f, 0) => format!("{seconds}.{:03}", f / 1_000),
-                (f, _) => format!("{seconds}.{f:06}"),
-            };
-            format!(
-                "{sign}{years}-{months} {} {time_sign}{hours}:{minutes}:{seconds}",
-                value.days
-            )
-        }
+        DataType::Interval(_) | DataType::Duration(_) => interval_string(array, index, false),
         DataType::List(_) | DataType::LargeList(_) => {
             let values = match array.data_type() {
                 DataType::List(_) => array.as_list::<i32>().value(index),
@@ -355,4 +309,51 @@ pub fn cell(array: &ArrayRef, index: usize) -> String {
         }
         _ => datafusion::arrow::util::display::array_value_to_string(array, index).unwrap(),
     }
+}
+
+fn interval_parts(
+    array: &dyn datafusion::arrow::array::Array,
+    index: usize,
+) -> datafusion::arrow::datatypes::IntervalMonthDayNano {
+    use datafusion::arrow::datatypes::*;
+    match array.data_type() {
+        DataType::Interval(IntervalUnit::YearMonth) => IntervalMonthDayNano::new(
+            array.as_primitive::<IntervalYearMonthType>().value(index),
+            0,
+            0,
+        ),
+        DataType::Duration(TimeUnit::Microsecond) => {
+            let v = array.as_primitive::<DurationMicrosecondType>().value(index);
+            IntervalMonthDayNano::new(0, (v / 86_400_000_000) as i32, v % 86_400_000_000 * 1000)
+        }
+        _ => array
+            .as_primitive::<IntervalMonthDayNanoType>()
+            .value(index),
+    }
+}
+
+fn interval_string(array: &ArrayRef, index: usize, compact: bool) -> String {
+    let value = interval_parts(array, index);
+    let sign = if value.months < 0 { "-" } else { "" };
+    let months = value.months.unsigned_abs();
+    let time_sign = if value.nanoseconds < 0 { "-" } else { "" };
+    let ns = value.nanoseconds.unsigned_abs();
+    let s = ns / 1_000_000_000;
+    let fraction = ns % 1_000_000_000;
+    let suffix = match fraction {
+        0 => String::new(),
+        f if compact => format!(".{f:09}").trim_end_matches('0').to_string(),
+        f if f % 1_000_000 == 0 => format!(".{:03}", f / 1_000_000),
+        f if f % 1_000 == 0 => format!(".{:06}", f / 1_000),
+        f => format!(".{f:09}"),
+    };
+    format!(
+        "{sign}{}-{} {} {time_sign}{}:{}:{}{suffix}",
+        months / 12,
+        months % 12,
+        value.days,
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
 }

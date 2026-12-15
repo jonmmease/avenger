@@ -1197,6 +1197,49 @@ async fn grouped_range_cost() {
 }
 
 #[tokio::test]
+async fn grouped_interval_counters_keep_one_state_per_key() {
+    let (_, p) = project().await;
+    for (initial, next) in [
+        (
+            "INTERVAL 1 DAY, INTERVAL 2 DAY",
+            "INTERVAL 2 DAY, INTERVAL 24 HOUR",
+        ),
+        (
+            "INTERVAL 1 YEAR, INTERVAL 3 MONTH",
+            "INTERVAL 3 MONTH, INTERVAL 12 MONTH",
+        ),
+    ] {
+        let source = counters(initial);
+        let reordered = counters(next);
+        for graph in graphs(&p, &source).await {
+            graph.run(&Map::new(), &Map::new(), None).await.unwrap();
+            graph
+                .tick(Duration::from_millis(1), &Map::new(), &Map::new())
+                .await
+                .unwrap();
+            let original = graph.scheduled().await;
+            assert_eq!(original.rows.len(), 2);
+            let next = outputs(&p, &reordered).await.unwrap();
+            let reloaded = ChartQuery::chart_graph_of(&next).unwrap();
+            reloaded.set_scheduled(&original).await;
+            reloaded
+                .tick(Duration::from_millis(2), &Map::new(), &Map::new())
+                .await
+                .unwrap();
+            let current = reloaded.scheduled().await;
+            assert_eq!(current.rows.len(), 2);
+            for (name, table) in current.rows {
+                let before = original
+                    .rows
+                    .get(&name)
+                    .expect("same duration after reload");
+                assert_eq!(result_ids(&table.held), [result_ids(&before.held)[0] + 1]);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn grouped_counters_restore_only_surviving_panels_on_reload() {
     let (_, p) = project().await;
     let [live, _, decoded] = graphs(&p, &counters("1,2")).await;

@@ -192,11 +192,25 @@ impl Pass<'_> {
         let for_ty = self
             .type_of(&for_expr, scope)
             .and_then(|ty| Ty::of_arrow(&ty));
+        if self
+            .check_key(&for_expr, scope, clause.syntax().text_range(), "PIVOT FOR")
+            .is_none()
+        {
+            return rows.fail();
+        }
         let mut typed_values = Vec::new();
         for (value, _, at) in &values {
             let value = value.clone().expect("a value");
             let ty = self.type_of(&value, scope).and_then(|ty| Ty::of_arrow(&ty));
             let literal = matches!(value, Expr::Literal(..));
+            if let (Some(want), Some(found)) = (&for_ty, &ty) {
+                if self
+                    .interval_key(&want.join_intervals(&[want, found]), *at, "PIVOT IN")
+                    .is_none()
+                {
+                    return rows.fail();
+                }
+            }
             match (&for_ty, ty) {
                 (Some(want), Some(ty)) if coercion(&ty, literal, want).is_some() => {
                     typed_values.push(self.coerce_to(value, want, scope).expect("a typed value"));
@@ -226,6 +240,19 @@ impl Pass<'_> {
             .filter(|col| !read.contains(&col.column))
             .cloned()
             .collect();
+        for group in &groups {
+            if self
+                .check_key(
+                    &Expr::Column(group.column.clone()),
+                    scope,
+                    clause.syntax().text_range(),
+                    "PIVOT grouping",
+                )
+                .is_none()
+            {
+                return rows.fail();
+            }
+        }
         // Each aggregate over the rows of each value.
         let mut outputs = Vec::new();
         for ((_, name, _), typed) in values.iter().zip(&typed_values) {
@@ -395,10 +422,14 @@ impl Pass<'_> {
         let type_of =
             |pass: &Self, expr: &Expr| pass.type_of(expr, scope).and_then(|ty| Ty::of_arrow(&ty));
         for position in 0..value_names.len() {
+            let observed = groups
+                .iter()
+                .filter_map(|(cols, _, _)| type_of(self, &cols[position]))
+                .collect::<Vec<_>>();
             let want = type_of(self, &groups[0].0[position]);
             for (columns, _, at) in &groups[1..] {
                 let found = type_of(self, &columns[position]);
-                if found != want {
+                if found.as_ref().map(Ty::generalize) != want.as_ref().map(Ty::generalize) {
                     let shown = |ty: &Option<Ty>| {
                         ty.as_ref()
                             .map_or("an unknown type".to_string(), Ty::to_string)
@@ -412,6 +443,18 @@ impl Pass<'_> {
                         ),
                     );
                     return failed(self);
+                }
+            }
+            if let Some(want) = want {
+                let result = want.join_intervals(&observed.iter().collect::<Vec<_>>());
+                if result.has_general() {
+                    for (columns, _, _) in &mut groups {
+                        let Some(value) = self.coerce_to(columns[position].clone(), &result, scope)
+                        else {
+                            return failed(self);
+                        };
+                        columns[position] = value;
+                    }
                 }
             }
         }
@@ -612,7 +655,17 @@ impl Pass<'_> {
                 }
                 let planned: Option<Vec<Expr>> = partition
                     .exprs()
-                    .map(|expr| self.expr(&expr, Scope::of(&rows, "TABLESAMPLE")))
+                    .map(|expr| {
+                        let scope = Scope::of(&rows, "TABLESAMPLE");
+                        let planned = self.expr(&expr, scope)?;
+                        self.check_key(
+                            &planned,
+                            scope,
+                            expr.syntax().text_range(),
+                            "TABLESAMPLE PARTITION BY",
+                        )?;
+                        Some(planned)
+                    })
                     .collect::<Vec<_>>()
                     .into_iter()
                     .collect();

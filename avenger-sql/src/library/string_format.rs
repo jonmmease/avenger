@@ -401,6 +401,7 @@ fn text(array: &ArrayRef, row: usize) -> Result<String> {
         DataType::Decimal128(..)
         | DataType::Decimal256(..)
         | DataType::Timestamp(..)
+        | DataType::Duration(_)
         | DataType::Interval(_) => cast_string::text(array, row, Zone::UTC)?,
         DataType::List(_) | DataType::LargeList(_) => {
             let elements = list(array, row);
@@ -447,6 +448,14 @@ fn literal(array: &ArrayRef, row: usize) -> Result<String> {
         DataType::Time64(_) => typed("TIME")?,
         DataType::Timestamp(_, None) => typed("DATETIME")?,
         DataType::Timestamp(_, Some(_)) => typed("TIMESTAMP")?,
+        DataType::Duration(_) => format!(
+            "INTERVAL \"{}\" DAY TO SECOND",
+            text(array, row)?.trim_start_matches("0-0 ")
+        ),
+        DataType::Interval(datafusion::arrow::datatypes::IntervalUnit::YearMonth) => format!(
+            "INTERVAL \"{}\" YEAR TO MONTH",
+            text(array, row)?.trim_end_matches(" 0 0:0:0")
+        ),
         DataType::Interval(_) => format!("{} YEAR TO SECOND", typed("INTERVAL")?),
         DataType::List(_) | DataType::LargeList(_) => {
             let elements = list(array, row);

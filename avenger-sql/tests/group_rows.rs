@@ -496,3 +496,14 @@ CREATE PUBLIC AGGREGATE FUNCTION total(v INT64) AS ((FROM GROUP ROWS |> SELECT 1
         .collect();
     assert_eq!(messages, ["Unrecognized name: v"]);
 }
+
+#[tokio::test]
+async fn group_rows_keeps_equivalent_calendar_values() {
+    check(
+        "FROM UNNEST([INTERVAL 1 YEAR,INTERVAL 12 MONTH]) AS d
+        |> AGGREGATE (FROM GROUP ROWS |> AGGREGATE COUNT(*) AS c) AS n GROUP BY d
+        |> SELECT n",
+        &["n", "2"],
+    )
+    .await;
+}

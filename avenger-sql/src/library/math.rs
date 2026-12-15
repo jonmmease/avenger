@@ -276,6 +276,7 @@ pub(super) fn functions() -> Vec<Function> {
             .description("Returns `NULL` when any value is `NULL`.")
             .param("values", "The values, of one type that orders.")
             .form("(values: T...) -> T where T: ANY", |call| {
+                call.key("T")?;
                 let values = call.rest();
                 Ok(null_if_any_null(&values, f::greatest(values.clone())))
             })
@@ -286,6 +287,7 @@ pub(super) fn functions() -> Vec<Function> {
             .description("Returns `NULL` when any value is `NULL`.")
             .param("values", "The values, of one type that orders.")
             .form("(values: T...) -> T where T: ANY", |call| {
+                call.key("T")?;
                 let values = call.rest();
                 Ok(null_if_any_null(&values, f::least(values.clone())))
             })

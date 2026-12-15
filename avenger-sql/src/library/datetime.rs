@@ -814,10 +814,17 @@ fn shift(name: &str, summary: &str, op: Operator, types: &[&str]) -> Function {
         function = function.form(
             &format!("(value: {ty}, interval_value: INTERVAL) -> {ty}"),
             move |call| {
+                // Date32 accepts an interval but cannot add a Duration directly.
+                let mut delta = call.arg(1);
+                if call.type_of(&call.arg(0))? == DataType::Date32
+                    && matches!(call.type_of(&delta)?, DataType::Duration(_))
+                {
+                    delta = super::structure::positional(delta, super::Ty::Interval.arrow());
+                }
                 Ok(datafusion::logical_expr::binary_expr(
                     call.arg(0),
                     op,
-                    call.arg(1),
+                    delta,
                 ))
             },
         );

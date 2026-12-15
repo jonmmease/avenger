@@ -333,6 +333,9 @@ impl Pass<'_> {
                     self.error(c.range, "IN UNNEST requires an array of scalar values");
                     return None;
                 }
+                if let Some(ty) = crate::library::Ty::of_arrow(ty) {
+                    self.interval_key(&ty, c.range, "Selection SET")?;
+                }
                 if ty.is_nested() {
                     self.error(c.range, "Selection predicates require scalar values");
                     return None;

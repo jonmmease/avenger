@@ -242,7 +242,9 @@ impl Pass<'_> {
         }
         let named = |name: &str| (args.named.iter()).find(|(n, ..)| n == name);
 
+        let at = category.syntax().text_range();
         let category = self.expr(category, scope.arguments())?;
+        self.check_key(&category, scope.arguments(), at, "lump")?;
         let partition = match &over {
             Some(over) => {
                 self.over(
@@ -526,23 +528,28 @@ impl Pass<'_> {
                 .map(|element| element.syntax().text_range())
                 .collect()
         };
-        let column_of = |pass: &mut Self, expr: &ast::Expr, what: &str| -> Option<Column> {
-            match pass.expr(expr, scope)? {
-                Expr::Column(column) => Some(column),
-                _ => {
-                    pass.error(
-                        expr.syntax().text_range(),
-                        format!("The {what} of impute is a column of its input"),
-                    );
-                    None
+        let column_of =
+            |pass: &mut Self, expr: &ast::Expr, what: &str, key: bool| -> Option<Column> {
+                let planned = pass.expr(expr, scope)?;
+                if key {
+                    pass.check_key(&planned, scope, expr.syntax().text_range(), "impute")?;
                 }
-            }
-        };
-        let key = column_of(self, &args.positional[0].0, "key");
+                match planned {
+                    Expr::Column(column) => Some(column),
+                    _ => {
+                        pass.error(
+                            expr.syntax().text_range(),
+                            format!("The {what} of impute is a column of its input"),
+                        );
+                        None
+                    }
+                }
+            };
+        let key = column_of(self, &args.positional[0].0, "key", true);
         let groups_expr = &args.positional[1].0;
         let groups = match elements(groups_expr) {
             Some(exprs) => (exprs.iter())
-                .map(|expr| column_of(self, expr, "group column"))
+                .map(|expr| column_of(self, expr, "group column", true))
                 .collect::<Option<Vec<_>>>(),
             None => {
                 self.error(
@@ -552,7 +559,7 @@ impl Pass<'_> {
                 None
             }
         };
-        let value = column_of(self, &args.positional[2].0, "column to impute");
+        let value = column_of(self, &args.positional[2].0, "column to impute", false);
         let mut named = Vec::new();
         let mut flag = None;
         let mut ok = true;
@@ -561,10 +568,10 @@ impl Pass<'_> {
                 "flag" => self.literal_text(expr, "impute", "flag").map(Named::Name),
                 "partition_by" => match elements(expr) {
                     Some(exprs) => (exprs.iter())
-                        .map(|expr| column_of(self, expr, "partition column"))
+                        .map(|expr| column_of(self, expr, "partition column", true))
                         .collect::<Option<Vec<_>>>()
                         .map(Named::Columns),
-                    None => column_of(self, expr, "partition column")
+                    None => column_of(self, expr, "partition column", true)
                         .map(|column| Named::Columns(vec![column])),
                 },
                 "frame" | "keys" | "extra_keys" if elements(expr).is_some() => {

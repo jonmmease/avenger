@@ -276,6 +276,16 @@ async fn an_equal_slider_without_a_step_steps_by_the_values_of_its_column() {
         86_400_000
     );
 
+    let supplied = self::chart(&format!("DECLARE f SELECTION;\n{ROWS}\n|> AGGREGATE slider(&f, day, step => INTERVAL 48 HOUR) AS chart")).await;
+    let step = supplied.value(slider_of(&supplied).step.as_ref().unwrap());
+    assert_eq!(
+        step.as_any()
+            .downcast_ref::<arrow::array::DurationMillisecondArray>()
+            .unwrap()
+            .value(0),
+        172_800_000
+    );
+
     // A given step and another comparison stay as the call gives them.
     let chart = self::chart(&format!(
         "DECLARE f SELECTION;\n{ROWS}\n|> AGGREGATE slider(&f, year, comparison => 'at_most') AS \
@@ -2100,4 +2110,22 @@ async fn text_input_rejects_a_null_seed_after_binding() {
         DECLARE seed STRING DEFAULT CAST(NULL AS STRING);
         FROM one_row |> AGGREGATE text_input(&q, update => 'submit', initial_text => seed) AS chart").await;
     assert!(error.contains("initial_text must be a non-null"), "{error}");
+}
+
+#[tokio::test]
+async fn interval_widget_domains_and_steps_must_be_exact() {
+    for widget in ["radio", "checkboxes"] {
+        let query=with_imports(&format!("DECLARE f SELECTION; FROM UNNEST([INTERVAL 1 MONTH,INTERVAL 1 DAY]) AS d |> AGGREGATE {widget}(&f,d) AS chart"));
+        let errors = pass::analysis(&query).diagnostics;
+        assert!(
+            errors.iter().any(|d| d.message.contains("INTERVAL family")),
+            "{errors:?}"
+        );
+    }
+    for us in [500, 1500] {
+        let error = planning_error(&format!(
+            "DECLARE f SELECTION; FROM UNNEST([DATE '2025-01-01', DATE '2025-01-02']) AS day |> AGGREGATE slider(&f,day,step => INTERVAL {us} MICROSECOND) AS chart"
+        )).await;
+        assert!(error.contains("whole number of milliseconds"), "{error}");
+    }
 }

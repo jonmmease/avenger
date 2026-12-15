@@ -54,6 +54,7 @@ pub(super) fn functions() -> Vec<Function> {
             "The value whose equality makes the result `NULL`.",
         )
         .form("(value: T, value_to_match: T) -> T where T: ANY", |call| {
+            call.key("T")?;
             Ok(f::nullif(call.arg(0), call.arg(1)))
         })
         .safe()

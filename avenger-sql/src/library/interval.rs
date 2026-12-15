@@ -1,17 +1,17 @@
-//! The arithmetic of `INTERVAL`s that DataFusion lacks: an interval of a count of a part, the
-//! product of an interval and an integer, and its quotient.
-//!
-//! An `INTERVAL` is an Arrow `Interval(MonthDayNano)`, whose months, days and nanoseconds are
-//! apart, as GoogleSQL's months, days and microseconds are. GoogleSQL keeps microseconds, so a
-//! quotient truncates its nanoseconds to microseconds.
+//! SQL intervals retain their units through evaluation. A pure interval
+//! is already a native sort and hash key. Only general values need three parts.
 
 use std::sync::{Arc, LazyLock};
 
 use datafusion::{
     arrow::{
-        array::{Array, ArrayRef, AsArray, Int64Array, IntervalMonthDayNanoArray},
+        array::{
+            Array, ArrayRef, AsArray, DurationMicrosecondArray, Int32Array, Int64Array,
+            IntervalMonthDayNanoArray, IntervalYearMonthArray,
+        },
         datatypes::{
-            DataType, Int64Type, IntervalMonthDayNano, IntervalMonthDayNanoType, IntervalUnit,
+            DataType, DurationMicrosecondType, Int64Type, IntervalMonthDayNano,
+            IntervalMonthDayNanoType, IntervalUnit, IntervalYearMonthType, TimeUnit,
         },
     },
     common::{exec_err, Result, ScalarValue},
@@ -25,10 +25,15 @@ use super::DatePart;
 const NANOS_PER_MICRO: i64 = 1_000;
 const NANOS_PER_DAY: i64 = 86_400_000_000_000;
 
-/// GoogleSQL compares intervals with 30 days per month and 24 hours per day.
-pub(super) fn comparison_nanos(value: IntervalMonthDayNano) -> i128 {
-    let days = i128::from(value.months) * 30 + i128::from(value.days);
-    days * i128::from(NANOS_PER_DAY) + i128::from(value.nanoseconds)
+pub(super) const MICROS_PER_DAY: i64 = NANOS_PER_DAY / NANOS_PER_MICRO;
+
+pub(super) fn fixed_parts(micros: i64) -> IntervalMonthDayNano {
+    // Even i64::MIN microseconds fits in i32 days.
+    IntervalMonthDayNano::new(
+        0,
+        (micros / MICROS_PER_DAY) as i32,
+        micros % MICROS_PER_DAY * NANOS_PER_MICRO,
+    )
 }
 
 /// Whether `INTERVAL count part` takes the part `part`.
@@ -37,37 +42,63 @@ pub(crate) fn takes(part: DatePart) -> bool {
 }
 
 /// The unit of an interval of the part `part`, and the count of the unit in one part.
-fn unit(part: DatePart) -> Option<(Unit, i64)> {
+fn unit(part: DatePart) -> Option<(super::Ty, i64)> {
+    use super::Ty::{Calendar, Fixed};
     Some(match part {
-        DatePart::Year => (Unit::Months, 12),
-        DatePart::Quarter => (Unit::Months, 3),
-        DatePart::Month => (Unit::Months, 1),
-        DatePart::Week(super::Weekday::Sunday) => (Unit::Days, 7),
-        DatePart::Day => (Unit::Days, 1),
-        other => (Unit::Nanos, other.micros()? * NANOS_PER_MICRO),
+        DatePart::Year => (Calendar, 12),
+        DatePart::Quarter => (Calendar, 3),
+        DatePart::Month => (Calendar, 1),
+        DatePart::Week(super::Weekday::Sunday) => (Fixed, 7 * MICROS_PER_DAY),
+        DatePart::Day => (Fixed, MICROS_PER_DAY),
+        other => (Fixed, other.micros()?),
     })
 }
 
-/// The interval of `count` of `part`, as `INTERVAL count part` writes it, or `None` for a part
-/// that an interval doesn't take.
 pub(crate) fn of_part(count: Expr, part: DatePart) -> Option<Expr> {
-    let (unit, months) = unit(part)?;
-    Some(MAKE.call(vec![count, lit(unit as i64), lit(months)]))
+    let (family, scale) = unit(part)?;
+    // Literal-only contexts such as LAG defaults see the same scalar as a
+    // range literal. Keep overflow in the kernel so an unused arm stays lazy.
+    let calendar = family == super::Ty::Calendar;
+    if let Expr::Literal(ScalarValue::Int64(Some(n)), _) = &count {
+        let value = n.checked_mul(scale).and_then(|v| {
+            Some(if calendar {
+                ScalarValue::IntervalYearMonth(Some(i32::try_from(v).ok()?))
+            } else {
+                ScalarValue::DurationMicrosecond(Some(v))
+            })
+        });
+        if let Some(value) = value {
+            return Some(Expr::Literal(value, None));
+        }
+    }
+    let make = if calendar { &MONTHS } else { &MICROS };
+    Some(make.call(vec![count, lit(scale)]))
 }
 
 /// The interval of `INTERVAL 'text' from TO to`, a literal, or the error of its text.
 pub(crate) fn of_text(text: &str, from: DatePart, to: DatePart) -> Result<Expr, String> {
     let (months, days, nanos) = parts_of_text(text, from, to)?;
-    Ok(Expr::Literal(
-        ScalarValue::IntervalMonthDayNano(Some(IntervalMonthDayNano::new(months, days, nanos))),
-        None,
-    ))
+    let value = if matches!(to, DatePart::Month) {
+        ScalarValue::IntervalYearMonth(Some(months))
+    } else if matches!(from, DatePart::Year | DatePart::Month) {
+        let nano = i64::try_from(nanos).map_err(|_| "INTERVAL is out of range")?;
+        ScalarValue::new_interval_mdn(months, days, nano)
+    } else {
+        if nanos % 1000 != 0 {
+            return Err("A fixed INTERVAL must be an exact number of microseconds".into());
+        }
+        let us = i128::from(days) * i128::from(MICROS_PER_DAY) + nanos / 1000;
+        ScalarValue::DurationMicrosecond(Some(
+            i64::try_from(us).map_err(|_| "INTERVAL is out of range")?,
+        ))
+    };
+    Ok(Expr::Literal(value, None))
 }
 
 /// The months, days and nanoseconds of the text of `INTERVAL 'text' from TO to`, as GoogleSQL reads
 /// it: `Y-M` for years and months, then days, then `H:M:S` for the parts of the time, each group
 /// with a sign of its own, for the parts from `from` to `to`.
-fn parts_of_text(text: &str, from: DatePart, to: DatePart) -> Result<(i32, i32, i64), String> {
+fn parts_of_text(text: &str, from: DatePart, to: DatePart) -> Result<(i32, i32, i128), String> {
     let invalid = || format!("Invalid INTERVAL value '{text}'");
     let rank = |part: DatePart| match part {
         DatePart::Year => Some(0),
@@ -106,7 +137,10 @@ fn parts_of_text(text: &str, from: DatePart, to: DatePart) -> Result<(i32, i32, 
         let value = match (start, end) {
             (0, _) => {
                 let (years, rest) = token.split_once('-').ok_or_else(invalid)?;
-                number(years)? * 12 + number(rest)?
+                number(years)?
+                    .checked_mul(12)
+                    .and_then(|n| n.checked_add(number(rest).ok()?))
+                    .ok_or_else(invalid)?
             }
             _ => number(&token)?,
         };
@@ -150,13 +184,34 @@ fn parts_of_text(text: &str, from: DatePart, to: DatePart) -> Result<(i32, i32, 
     }
     let months = i32::try_from(months).map_err(|_| invalid())?;
     let days = i32::try_from(days).map_err(|_| invalid())?;
-    let nanos = i64::try_from(nanos).map_err(|_| invalid())?;
+
     Ok((months, days, nanos))
 }
 
 /// The interval of `days`, an `INT64`, such as the difference of two dates.
 pub(crate) fn of_days(days: Expr) -> Expr {
-    MAKE.call(vec![days, lit(Unit::Days as i64), lit(1)])
+    MICROS.call(vec![days, lit(MICROS_PER_DAY)])
+}
+
+/// Preserve literal status for negative defaults. Defer overflow to evaluation.
+pub(crate) fn negate(interval: Expr) -> Expr {
+    use ScalarValue::*;
+    let folded = match &interval {
+        Expr::Literal(IntervalYearMonth(Some(n)), _) => {
+            n.checked_neg().map(|v| IntervalYearMonth(Some(v)))
+        }
+        Expr::Literal(DurationMicrosecond(Some(n)), _) => {
+            n.checked_neg().map(|v| DurationMicrosecond(Some(v)))
+        }
+        Expr::Literal(IntervalMonthDayNano(Some(v)), _) => multiply_parts(*v, -1)
+            .ok()
+            .map(|v| IntervalMonthDayNano(Some(v))),
+        _ => None,
+    };
+    match folded {
+        Some(scalar) => Expr::Literal(scalar, None),
+        None => multiply(interval, lit(-1)),
+    }
 }
 
 /// `interval * factor`, for an `INT64` factor: each part of the interval times the factor.
@@ -173,15 +228,9 @@ fn lit(value: i64) -> Expr {
     Expr::Literal(ScalarValue::Int64(Some(value)), None)
 }
 
-/// The part of an interval that [`MAKE`] fills.
-#[derive(Clone, Copy)]
-enum Unit {
-    Months = 0,
-    Days = 1,
-    Nanos = 2,
-}
-
-pub(super) static MAKE: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| udf(Op::Make, 3));
+pub(super) static MONTHS: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| udf(Op::Months, 2));
+pub(super) static MICROS: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| udf(Op::Micros, 2));
+pub(crate) static MONTH_COUNT: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| udf(Op::MonthCount, 1));
 pub(super) static MULTIPLY: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| udf(Op::Multiply, 2));
 pub(super) static DIVIDE: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| udf(Op::Divide, 2));
 
@@ -194,8 +243,9 @@ fn udf(op: Op, args: usize) -> Arc<ScalarUDF> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Op {
-    /// `(count, unit, scale)`: an interval of `count * scale` of the unit.
-    Make,
+    Months,
+    Micros,
+    MonthCount,
     Multiply,
     Divide,
 }
@@ -209,7 +259,9 @@ struct IntervalFunction {
 impl ScalarUDFImpl for IntervalFunction {
     fn name(&self) -> &str {
         match self.op {
-            Op::Make => "$interval",
+            Op::Months => "$interval_months",
+            Op::Micros => "$interval_micros",
+            Op::MonthCount => "$month_count",
             Op::Multiply => "$interval_multiply",
             Op::Divide => "$interval_divide",
         }
@@ -219,59 +271,83 @@ impl ScalarUDFImpl for IntervalFunction {
         &self.signature
     }
 
-    fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
-        Ok(DataType::Interval(IntervalUnit::MonthDayNano))
+    fn return_type(&self, types: &[DataType]) -> Result<DataType> {
+        Ok(match self.op {
+            Op::Months => DataType::Interval(IntervalUnit::YearMonth),
+            Op::Micros => DataType::Duration(TimeUnit::Microsecond),
+            Op::MonthCount => DataType::Int32,
+            Op::Divide if !matches!(types[0], DataType::Duration(_)) => {
+                DataType::Interval(IntervalUnit::MonthDayNano)
+            }
+            Op::Divide | Op::Multiply => types[0].clone(),
+        })
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        let rows = args.number_rows;
-        let scalar = args
-            .args
-            .iter()
-            .all(|arg| matches!(arg, ColumnarValue::Scalar(_)));
         let arrays = ColumnarValue::values_to_arrays(&args.args)?;
-        let result: IntervalMonthDayNanoArray = match self.op {
-            Op::Make => {
-                let count = ints(&arrays[0])?;
-                let unit = ints(&arrays[1])?;
-                let scale = ints(&arrays[2])?;
-                (0..count.len())
-                    .map(|row| {
-                        if count.is_null(row) {
-                            return Ok(None);
-                        }
-                        let Some(value) = count.value(row).checked_mul(scale.value(row)) else {
-                            return exec_err!("the interval is out of range");
-                        };
-                        make(unit.value(row), value).map(Some)
+        let input = &arrays[0];
+        if self.op == Op::MonthCount {
+            let months = input.as_primitive::<IntervalYearMonthType>();
+            return super::columnar(Arc::new(months.iter().collect::<Int32Array>()), &args.args);
+        }
+        let factor = ints(&arrays[1])?;
+        let overflow = || datafusion::common::exec_datafusion_err!("the interval is out of range");
+        let result: ArrayRef = match args.return_field.data_type() {
+            DataType::Interval(IntervalUnit::MonthDayNano) => {
+                let parts = super::structure::convert(input, args.return_field.data_type())?;
+                let iter = parts
+                    .as_primitive::<IntervalMonthDayNanoType>()
+                    .iter()
+                    .zip(&factor);
+                Arc::new(
+                    iter.map(|(v, n)| {
+                        v.zip(n)
+                            .map(|(v, n)| match self.op {
+                                Op::Multiply => multiply_parts(v, n),
+                                _ => divide_parts(v, n),
+                            })
+                            .transpose()
                     })
-                    .collect::<Result<_>>()?
+                    .collect::<Result<IntervalMonthDayNanoArray>>()?,
+                )
             }
-            Op::Multiply | Op::Divide => {
-                let interval = arrays[0].as_primitive::<IntervalMonthDayNanoType>();
-                let factor = ints(&arrays[1])?;
-                (0..interval.len())
-                    .map(|row| {
-                        if interval.is_null(row) || factor.is_null(row) {
-                            return Ok(None);
-                        }
-                        let (value, n) = (interval.value(row), factor.value(row));
-                        match self.op {
-                            Op::Multiply => multiply_parts(value, n),
-                            _ => divide_parts(value, n),
-                        }
-                        .map(Some)
-                    })
-                    .collect::<Result<_>>()?
+            ty => {
+                let counts = match input.data_type() {
+                    DataType::Interval(IntervalUnit::YearMonth) => input
+                        .as_primitive::<IntervalYearMonthType>()
+                        .iter()
+                        .map(|x| x.map(i64::from))
+                        .collect(),
+                    DataType::Duration(TimeUnit::Microsecond) => input
+                        .as_primitive::<DurationMicrosecondType>()
+                        .reinterpret_cast::<Int64Type>(),
+                    _ => ints(input)?,
+                };
+                let iter = counts.iter().zip(&factor).map(|(v, n)| {
+                    v.zip(n)
+                        .map(|(v, n)| match self.op {
+                            Op::Divide if n == 0 => {
+                                exec_err!("division by zero: an interval divided by 0")
+                            }
+                            Op::Divide => v.checked_div(n).ok_or_else(overflow),
+                            _ => v.checked_mul(n).ok_or_else(overflow),
+                        })
+                        .transpose()
+                });
+                if matches!(ty, DataType::Duration(_)) {
+                    Arc::new(iter.collect::<Result<DurationMicrosecondArray>>()?)
+                } else {
+                    Arc::new(
+                        iter.map(|v| {
+                            v?.map(|n| i32::try_from(n).map_err(|_| overflow()))
+                                .transpose()
+                        })
+                        .collect::<Result<IntervalYearMonthArray>>()?,
+                    )
+                }
             }
         };
-        let result: ArrayRef = Arc::new(result);
-        match scalar && rows == 1 {
-            true => Ok(ColumnarValue::Scalar(ScalarValue::try_from_array(
-                &result, 0,
-            )?)),
-            false => Ok(ColumnarValue::Array(result)),
-        }
+        super::columnar(result, &args.args)
     }
 }
 
@@ -279,20 +355,6 @@ impl ScalarUDFImpl for IntervalFunction {
 fn ints(array: &ArrayRef) -> Result<Int64Array> {
     let cast = datafusion::arrow::compute::cast(array, &DataType::Int64)?;
     Ok(cast.as_primitive::<Int64Type>().clone())
-}
-
-fn make(unit: i64, value: i64) -> Result<IntervalMonthDayNano> {
-    let narrow = |value: i64| -> Result<i32> {
-        match i32::try_from(value) {
-            Ok(value) => Ok(value),
-            Err(_) => exec_err!("the interval is out of range"),
-        }
-    };
-    Ok(match unit {
-        0 => IntervalMonthDayNano::new(narrow(value)?, 0, 0),
-        1 => IntervalMonthDayNano::new(0, narrow(value)?, 0),
-        _ => IntervalMonthDayNano::new(0, 0, value),
-    })
 }
 
 fn multiply_parts(value: IntervalMonthDayNano, n: i64) -> Result<IntervalMonthDayNano> {
@@ -321,9 +383,89 @@ fn divide_parts(value: IntervalMonthDayNano, n: i64) -> Result<IntervalMonthDayN
     let days = i64::from(value.days) + months % n * 30;
     let nanos = i128::from(value.nanoseconds) + i128::from(days % n) * i128::from(NANOS_PER_DAY);
     let micros = nanos / i128::from(n) / i128::from(NANOS_PER_MICRO);
-    Ok(IntervalMonthDayNano::new(
-        (months / n) as i32,
-        (days / n) as i32,
-        (micros * i128::from(NANOS_PER_MICRO)) as i64,
-    ))
+    match (
+        (months / n).try_into(),
+        (days / n).try_into(),
+        (micros * i128::from(NANOS_PER_MICRO)).try_into(),
+    ) {
+        (Ok(m), Ok(d), Ok(t)) => Ok(IntervalMonthDayNano::new(m, d, t)),
+        _ => exec_err!("the interval is out of range"),
+    }
+}
+
+/// Import only noncanonical interval leaves. Preserve other column layouts,
+/// including field metadata and extension types.
+pub(crate) fn canonical(ty: &DataType) -> Option<DataType> {
+    use datafusion::arrow::datatypes::FieldRef;
+    let field = |f: &FieldRef| {
+        canonical(f.data_type()).map(|t| Arc::new(f.as_ref().clone().with_data_type(t)))
+    };
+    match ty {
+        DataType::Interval(IntervalUnit::DayTime)
+        | DataType::Duration(TimeUnit::Second | TimeUnit::Millisecond | TimeUnit::Nanosecond) => {
+            Some(super::Ty::Fixed.arrow())
+        }
+        DataType::Dictionary(_, item)
+            if matches!(item.as_ref(), DataType::Interval(_) | DataType::Duration(_)) =>
+        {
+            Some(super::Ty::of_arrow(item)?.arrow())
+        }
+        DataType::Dictionary(_, item) => canonical(item),
+        DataType::List(f)
+        | DataType::LargeList(f)
+        | DataType::FixedSizeList(f, _)
+        | DataType::ListView(f) => field(f).map(DataType::List),
+        DataType::Struct(fields) => {
+            let mut changed = false;
+            let fields = fields
+                .iter()
+                .map(|f| match field(f) {
+                    Some(new) => {
+                        changed = true;
+                        new
+                    }
+                    None => f.clone(),
+                })
+                .collect();
+            changed.then_some(DataType::Struct(fields))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn to_fixed(input: &ArrayRef) -> Result<ArrayRef> {
+    use datafusion::arrow::datatypes::{
+        DurationMillisecondType, DurationNanosecondType, DurationSecondType, IntervalDayTimeType,
+    };
+    let mut values = DurationMicrosecondArray::builder(input.len());
+    for row in 0..input.len() {
+        if input.is_null(row) {
+            values.append_null();
+            continue;
+        }
+        let us = match input.data_type() {
+            DataType::Interval(IntervalUnit::DayTime) => {
+                let v = input.as_primitive::<IntervalDayTimeType>().value(row);
+                i128::from(v.days) * i128::from(MICROS_PER_DAY) + i128::from(v.milliseconds) * 1000
+            }
+            DataType::Duration(TimeUnit::Second) => {
+                i128::from(input.as_primitive::<DurationSecondType>().value(row)) * 1_000_000
+            }
+            DataType::Duration(TimeUnit::Millisecond) => {
+                i128::from(input.as_primitive::<DurationMillisecondType>().value(row)) * 1000
+            }
+            DataType::Duration(TimeUnit::Nanosecond) => {
+                let ns = input.as_primitive::<DurationNanosecondType>().value(row);
+                if ns % 1000 != 0 {
+                    return exec_err!("A fixed INTERVAL must be an exact number of microseconds");
+                }
+                i128::from(ns / 1000)
+            }
+            ty => return exec_err!("Cannot convert {ty} to a fixed INTERVAL"),
+        };
+        values.append_value(i64::try_from(us).map_err(|_| {
+            datafusion::common::exec_datafusion_err!("Fixed INTERVAL is out of range")
+        })?);
+    }
+    Ok(Arc::new(values.finish()))
 }

@@ -474,7 +474,7 @@ type Equality<'a> = Box<dyn Fn(usize, usize) -> Option<bool> + 'a>;
 
 /// Prepare one comparison per batch. Comparing positions avoids allocating a
 /// scalar for each candidate in each row, especially for strings and structs.
-/// Arrow sort equality differs for nulls, NaNs, signed zero and intervals.
+/// Arrow sort equality differs for nulls, NaNs, and signed zero.
 /// IS NOT DISTINCT FROM treats two nulls or two NaNs as equal at any depth.
 fn sql_equal<'a>(
     left: &'a dyn datafusion::arrow::array::Array,
@@ -483,9 +483,9 @@ fn sql_equal<'a>(
 ) -> Result<Equality<'a>> {
     use datafusion::arrow::{
         array::{make_comparator, AsArray},
-        datatypes::{Float32Type, Float64Type, IntervalMonthDayNanoType, IntervalUnit},
+        datatypes::{Float32Type, Float64Type},
     };
-    use DataType::{Float32, Float64, Interval, List, Null, Struct};
+    use DataType::{Float32, Float64, List, Null, Struct};
     let compare: Equality<'a> = match (left.data_type(), right.data_type()) {
         (Null, _) | (_, Null) => {
             return Ok(Box::new(move |i, j| {
@@ -510,12 +510,6 @@ fn sql_equal<'a>(
                 let (x, y) = (a.value(i), b.value(j));
                 Some(x == y || (null_safe && x.is_nan() && y.is_nan()))
             })
-        }
-        (Interval(IntervalUnit::MonthDayNano), Interval(IntervalUnit::MonthDayNano)) => {
-            use super::interval::comparison_nanos;
-            let a = left.as_primitive::<IntervalMonthDayNanoType>();
-            let b = right.as_primitive::<IntervalMonthDayNanoType>();
-            Box::new(move |i, j| Some(comparison_nanos(a.value(i)) == comparison_nanos(b.value(j))))
         }
         (List(_), List(_)) => {
             let a = left.as_list::<i32>();

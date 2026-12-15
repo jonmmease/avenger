@@ -6730,3 +6730,38 @@ async fn input_driven_reload_retains_events_after_a_failed_first_batch() {
     graph.set_scheduled(&kept).await;
     assert_eq!(first_rows(&graph).await, table("a,b", &["1,1"]));
 }
+
+#[tokio::test]
+async fn interval_families_survive_scheduling_and_encoding() {
+    let text = "IMPORT MODULE fixture.*;
+        DECLARE d INTERVAL DEFAULT INTERVAL 1 DAY;
+        DECLARE m INTERVAL DEFAULT INTERVAL 0 MONTH;
+        SET d = d + INTERVAL 24 HOUR OPTIONS (every = 1000);
+        SET m = m + INTERVAL 1 MONTH OPTIONS (every = 1000);
+        FROM UNNEST([STRUCT(d AS span,m AS age), NULL]) AS item
+        |> WHERE item.span >= INTERVAL 1 DAY AND item.age >= INTERVAL 0 YEAR
+        |> EXTEND DENSE_RANK() OVER(ORDER BY item.age) AS r
+        |> AGGREGATE mark_text(text => CAST(item.span + item.age AS STRING), x => r) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        first_chart(&graph).await;
+        assert!(!tick(&graph, 50).await);
+        for n in 1..=2 {
+            assert!(tick(&graph, 50 + 1000 * n).await);
+            assert_eq!(
+                scheduled(&graph, "d"),
+                ScalarValue::DurationMicrosecond(Some((n as i64 + 1) * 86_400_000_000))
+            );
+            assert_eq!(
+                scheduled(&graph, "m"),
+                ScalarValue::IntervalYearMonth(Some(n as i32))
+            );
+            first_chart(&graph).await;
+        }
+        assert!(graph.fallbacks().is_empty());
+    }
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-query-graph/tests/output");
+    std::fs::create_dir_all(&output).unwrap();
+    std::fs::write(output.join("intervals.graph"), encode(&queries).await.bytes).unwrap();
+}

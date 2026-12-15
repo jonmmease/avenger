@@ -125,11 +125,38 @@ impl ScalarUDFImpl for Positional {
 
 /// Reuse the validity bitmap of every parent. Rebuilding a struct from
 /// field accessors would turn a null struct into a row of null fields.
-fn convert(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
+pub(super) fn convert(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
     if array.data_type() == target {
         return Ok(Arc::clone(array));
     }
+    use datafusion::arrow::compute::{cast, is_null, nullif};
+    use datafusion::arrow::datatypes::{IntervalUnit, TimeUnit};
     match (array.data_type(), target) {
+        (DataType::Dictionary(_, item), _) => convert(&cast(array, item)?, target),
+        (
+            DataType::Duration(_) | DataType::Interval(IntervalUnit::DayTime),
+            DataType::Duration(TimeUnit::Microsecond),
+        ) => super::interval::to_fixed(array),
+        (
+            DataType::Interval(IntervalUnit::DayTime)
+            | DataType::Duration(TimeUnit::Nanosecond | TimeUnit::Millisecond | TimeUnit::Second),
+            DataType::Interval(IntervalUnit::MonthDayNano),
+        ) => convert(&super::interval::to_fixed(array)?, target),
+        (
+            DataType::Duration(_),
+            DataType::Interval(datafusion::arrow::datatypes::IntervalUnit::MonthDayNano),
+        ) => {
+            use datafusion::arrow::{
+                array::IntervalMonthDayNanoArray, datatypes::DurationMicrosecondType,
+            };
+            Ok(Arc::new(
+                array
+                    .as_primitive::<DurationMicrosecondType>()
+                    .iter()
+                    .map(|v| v.map(super::interval::fixed_parts))
+                    .collect::<IntervalMonthDayNanoArray>(),
+            ))
+        }
         (DataType::Struct(from), DataType::Struct(fields)) => {
             if from.len() != fields.len() {
                 return datafusion::common::exec_err!(
@@ -141,7 +168,14 @@ fn convert(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
                 .columns()
                 .iter()
                 .zip(fields)
-                .map(|(child, field)| convert(child, field.data_type()))
+                .map(|(child, field)| {
+                    if array.null_count() > 0
+                        && super::interval::canonical(child.data_type()).is_some()
+                    {
+                        return convert(&nullif(child, &is_null(array)?)?, field.data_type());
+                    }
+                    convert(child, field.data_type())
+                })
                 .collect::<Result<Vec<_>>>()?;
             Ok(Arc::new(StructArray::try_new_with_length(
                 fields.clone(),
@@ -161,6 +195,30 @@ fn convert(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
         }
         (DataType::List(_), DataType::List(field)) => {
             let list = array.as_list::<i32>();
+            // Ignore hidden slots of null lists and values outside a slice.
+            if super::interval::canonical(list.values().data_type()).is_some()
+                && (list.null_count() > 0
+                    || list.value_offsets()[0] != 0
+                    || *list.value_offsets().last().unwrap() as usize != list.values().len())
+            {
+                let data = array.to_data();
+                let mut compact =
+                    datafusion::arrow::array::MutableArrayData::new(vec![&data], true, list.len());
+                for i in 0..list.len() {
+                    if list.is_null(i) {
+                        compact.try_extend_nulls(1)?
+                    } else {
+                        compact.try_extend(0, i, i + 1)?
+                    }
+                }
+                let compact = ListArray::from(compact.freeze());
+                return Ok(Arc::new(ListArray::try_new(
+                    field.clone(),
+                    compact.offsets().clone(),
+                    convert(compact.values(), field.data_type())?,
+                    compact.nulls().cloned(),
+                )?));
+            }
             Ok(Arc::new(ListArray::try_new(
                 field.clone(),
                 list.offsets().clone(),

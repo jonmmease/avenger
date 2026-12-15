@@ -379,7 +379,7 @@ impl Pass<'_> {
         if current.is_decimal() && *ty == Ty::Float64 {
             return Some(library::decimal::to_float(expr));
         }
-        if ty.contains_struct() && current != DataType::Null {
+        if (ty.contains_struct() || ty.has_general()) && current != DataType::Null {
             return Some(library::structure::positional(expr, ty.arrow()));
         }
         Some(cast(expr, ty.arrow()))
@@ -398,6 +398,9 @@ impl Pass<'_> {
         let expr = self.coerce_to(expr, ty, scope)?;
         match self.type_of(&expr, scope) {
             Some(current) if current == *arrow => Some(expr),
+            _ if ty.contains_struct() || ty.has_general() => {
+                Some(library::structure::positional(expr, arrow.clone()))
+            }
             _ => Some(cast(expr, arrow.clone())),
         }
     }
@@ -526,7 +529,16 @@ impl Pass<'_> {
             ast::Expr::BetweenExpr(between) => {
                 let operands =
                     self.operands([between.value(), between.low(), between.high()], scope)?;
-                let value = self.operator("$between", operands, range, scope)?;
+                let mut value = self.operator("$between", operands, range, scope)?;
+                // BETWEEN expands into two comparisons. Evaluate a volatile input once.
+                if let Expr::Between(test) = &mut value {
+                    if test.expr.is_volatile() {
+                        let id = format!("$between_{}", usize::from(range.start()));
+                        let var = super::locals::variable(&id, self.type_of(&test.expr, scope)?);
+                        let key = std::mem::replace(test.expr.as_mut(), var);
+                        value = super::locals::bind(id, key, value);
+                    }
+                }
                 self.negated(value, between.not_kw().is_some(), range, scope)
             }
             ast::Expr::InExpr(in_expr) => self.in_expr(in_expr, scope),
@@ -1768,9 +1780,15 @@ impl Pass<'_> {
             }
             PrefixOp::Plus => {
                 match Ty::of_arrow(&self.type_of(&value, scope)?) {
-                    Some(Ty::Int64 | Ty::Float64 | Ty::Numeric | Ty::BigNumeric | Ty::Interval) => {
-                        Some(value)
-                    }
+                    Some(
+                        Ty::Int64
+                        | Ty::Float64
+                        | Ty::Numeric
+                        | Ty::BigNumeric
+                        | Ty::Calendar
+                        | Ty::Fixed
+                        | Ty::Interval,
+                    ) => Some(value),
                     _ => {
                         let name = self.type_name(&value, scope);
                         self.error(
@@ -2092,6 +2110,7 @@ impl Pass<'_> {
                     );
                     return None;
                 };
+                self.interval_key(&ty, value_range, "IN subquery")?;
                 if matches!(
                     scope.clause,
                     "pipe SELECT"
@@ -2128,7 +2147,11 @@ impl Pass<'_> {
                     && !plan.all_out_ref_exprs().is_empty()
                     && scope.clause != "Pipe IF condition expression";
                 let semi_join = direct && in_expr.not_kw().is_none() && native_key(&ty);
-                let collect = grouped || (ty.contains_struct() && !semi_join);
+                // A semi join suffices for a positive filter. Elsewhere the
+                // presence of a null candidate can change the result.
+                let collect = grouped
+                    || ((ty.contains_struct() || ty.is_interval() || matches!(ty, Ty::Array(_)))
+                        && !semi_join);
                 let value = if collect || ty.contains_struct() {
                     self.conform_to(value, &ty, &ty.arrow(), scope)?
                 } else {
@@ -2249,21 +2272,28 @@ impl Pass<'_> {
             Some((operand, at)) => Some((operand?, at)),
             None => None,
         };
+        let mut base = None;
         let conditions: Vec<Expr> = match operand {
             Some((operand, _)) => {
                 let mut values = vec![operand];
                 values.extend(conditions.iter().map(|(condition, _)| condition.clone()));
                 let (mut values, ty) = self.common(values, range, "The values of CASE", scope)?;
+                self.interval_key(&ty, range, "CASE")?;
                 let operand = values.remove(0);
-                (values.into_iter())
-                    .map(|value| {
-                        if ty.contains_struct() {
-                            library::subquery::struct_equal(operand.clone(), value)
-                        } else {
-                            operand.clone().eq(value)
-                        }
-                    })
-                    .collect()
+                if ty.is_interval() {
+                    base = Some(Box::new(operand));
+                    values
+                } else {
+                    (values.into_iter())
+                        .map(|value| {
+                            if ty.contains_struct() {
+                                library::subquery::struct_equal(operand.clone(), value)
+                            } else {
+                                operand.clone().eq(value)
+                            }
+                        })
+                        .collect()
+                }
             }
             None => (conditions.into_iter())
                 .map(|(condition, at)| self.boolean(condition, at, "A WHEN condition", scope))
@@ -2287,10 +2317,40 @@ impl Pass<'_> {
             .map(|(when, then)| (Box::new(when), Box::new(then)))
             .collect();
         Some(Expr::Case(Case::new(
-            None,
+            base,
             when_then,
             Some(Box::new(otherwise)),
         )))
+    }
+
+    pub(super) fn check_key(
+        &mut self,
+        expr: &Expr,
+        scope: Scope,
+        at: TextRange,
+        operation: &str,
+    ) -> Option<()> {
+        if let Some(ty) = self.type_of(expr, scope).and_then(|t| Ty::of_arrow(&t)) {
+            self.interval_key(&ty, at, operation)?;
+        }
+        Some(())
+    }
+
+    pub(super) fn interval_key(&mut self, ty: &Ty, at: TextRange, operation: &str) -> Option<()> {
+        if let Err(message) = ty.key(operation) {
+            self.error(at, message);
+            return None;
+        }
+        Some(())
+    }
+
+    pub(super) fn refine_interval(target: DataType, from: &DataType) -> DataType {
+        if let (Some(ty), Some(actual)) = (Ty::of_arrow(&target), Ty::of_arrow(from)) {
+            if ty.has_general() {
+                return ty.join_intervals(&[&actual]).arrow();
+            }
+        }
+        target
     }
 
     fn cast(&mut self, cast_expr: &ast::CastExpr, scope: Scope) -> Option<Expr> {
@@ -2315,6 +2375,7 @@ impl Pass<'_> {
         };
         let value = value?;
         let from = self.type_of(&value, scope)?;
+        let target = Self::refine_interval(target, &from);
         let castable = match (Ty::of_arrow(&from), Ty::of_arrow(&target)) {
             (Some(from), Some(to)) => castable(&from, &to),
             _ => false,
@@ -2428,6 +2489,15 @@ impl Pass<'_> {
         scope.schema?;
         let (elements, ty) = match declared {
             Some(ty) => {
+                let ty = if ty.has_general() {
+                    let actual = elements
+                        .iter()
+                        .map(|e| Ty::of_arrow(&self.type_of(e, scope)?))
+                        .collect::<Option<Vec<_>>>()?;
+                    ty.join_intervals(&actual.iter().collect::<Vec<_>>())
+                } else {
+                    ty
+                };
                 let elements = (elements.into_iter())
                     .map(|element| self.coerce_to(element, &ty, scope))
                     .collect::<Option<_>>()?;
@@ -2494,6 +2564,7 @@ impl Pass<'_> {
                         return None;
                     }
                 };
+                let ty = ty.join_intervals(&[&Ty::of_arrow(&self.type_of(&value, scope)?)?]);
                 value = self.coerce_to(value, &ty, scope)?;
             }
             if name.is_empty() {
@@ -2515,6 +2586,7 @@ impl Pass<'_> {
             .map(|key| {
                 let expr = self.child(key.expr(), scope)?;
                 let (asc, nulls_first) = direction(&key);
+                self.check_key(&expr, scope, key.syntax().text_range(), "ORDER BY")?;
                 Some(SortExpr::new(expr, asc, nulls_first))
             })
             .collect();
@@ -3750,6 +3822,13 @@ impl Pass<'_> {
             Some(ty) => cast(expr, ty),
             None => expr,
         };
+        if distinct {
+            if let Planned::Aggregate { args, .. } = &planned {
+                for arg in args {
+                    self.check_key(arg, scope, range, "DISTINCT")?;
+                }
+            }
+        }
         // A call that plans no aggregate takes no `WHERE` modifier.
         if condition.is_some() && !matches!(planned, Planned::Aggregate { .. }) {
             self.error(
@@ -3816,6 +3895,7 @@ impl Pass<'_> {
                     let mut filter = selected(filter);
                     if let Some((max, value)) = having {
                         let value = value?;
+                        self.check_key(&value, scope, range, "HAVING MIN/MAX")?;
                         let Some(groups) = scope.groups else {
                             self.error(
                                 range,
@@ -3832,6 +3912,7 @@ impl Pass<'_> {
                         let mut extreme = Window {
                             partition: groups.to_vec(),
                             order: Vec::new(),
+                            interval_order: false,
                             frame: WindowFrame::new(None),
                         }
                         .window(
@@ -3943,6 +4024,7 @@ impl Pass<'_> {
                         Some(DefaultWindow::Whole) | None => Vec::new(),
                     },
                     order: Vec::new(),
+                    interval_order: false,
                     frame: WindowFrame::new(None),
                 });
                 Some(typed(over.window(func, args, null_treatment), result))
@@ -4234,10 +4316,26 @@ impl Pass<'_> {
             None => None,
         };
         let mut partition: Vec<Expr> = partition.into_iter().collect::<Option<_>>()?;
+        for key in &partition {
+            self.check_key(key, scope, range, "PARTITION BY")?;
+        }
         if let Some(name) = &named {
             partition = vec![lifting::mark_window(name)];
         }
-        let order = order?;
+        let mut order = order?;
+        // DataFusion requires numeric keys for its ordered window frames.
+        // Keep the SQL constraint when a caller supplies a frame later.
+        let mut interval_order = false;
+        for key in &mut order {
+            key.expr = match self.type_of(&key.expr, scope) {
+                Some(DataType::Duration(_)) => cast(key.expr.clone(), DataType::Int64),
+                Some(DataType::Interval(datafusion::arrow::datatypes::IntervalUnit::YearMonth)) => {
+                    library::interval::MONTH_COUNT.call(vec![key.expr.clone()])
+                }
+                _ => continue,
+            };
+            interval_order = true;
+        }
         match order_need {
             // A window over a window of a mark call takes its default order.
             Need::Required if order.is_empty() && named.is_none() => {
@@ -4257,11 +4355,33 @@ impl Pass<'_> {
             _ => {}
         }
         let frame = frame.unwrap_or_else(|| WindowFrame::new((!order.is_empty()).then_some(false)));
+        self.check_frame(&frame, interval_order, range)?;
         Some(Window {
+            interval_order,
             partition,
             order,
             frame,
         })
+    }
+
+    fn check_frame(
+        &mut self,
+        frame: &WindowFrame,
+        interval_order: bool,
+        range: TextRange,
+    ) -> Option<()> {
+        let offset = |bound: &WindowFrameBound| matches!(bound, WindowFrameBound::Preceding(v) | WindowFrameBound::Following(v) if !v.is_null());
+        if interval_order
+            && frame.units == WindowFrameUnits::Range
+            && (offset(&frame.start_bound) || offset(&frame.end_bound))
+        {
+            self.error(
+                range,
+                "An offset RANGE frame requires a numeric ORDER BY key",
+            );
+            return None;
+        }
+        Some(())
     }
 
     /// The window of an `OVER` clause in the body of a window function, which reads the window of
@@ -4353,7 +4473,9 @@ impl Pass<'_> {
             }
             _ => {}
         }
+        self.check_frame(&frame, caller.interval_order, range)?;
         Some(Window {
+            interval_order: caller.interval_order,
             partition: caller.partition.clone(),
             order: caller.order.clone(),
             frame,
@@ -4616,11 +4738,10 @@ fn limited(name: &str, aggregate: AggregateFunction, n: Expr) -> Expr {
     array_to_string(array_slice(values, one, n, None), delimiter)
 }
 
-/// Arrow keys distinguish signed zeros and compare interval components.
-/// These need the SQL comparator, even inside a nested struct.
+/// Arrow keys distinguish signed zeros, even inside a nested struct.
 fn native_key(ty: &Ty) -> bool {
     match ty {
-        Ty::Float64 | Ty::Interval => false,
+        Ty::Float64 => false,
         Ty::Array(element) => native_key(element),
         Ty::Struct(fields) => fields.iter().all(|(_, field)| native_key(field)),
         _ => true,
@@ -4753,6 +4874,7 @@ fn outer_reference(expr: Expr, schema: Option<&DFSchema>) -> Option<Expr> {
 pub(crate) struct Window {
     pub partition: Vec<Expr>,
     pub order: Vec<SortExpr>,
+    pub interval_order: bool,
     frame: WindowFrame,
 }
 

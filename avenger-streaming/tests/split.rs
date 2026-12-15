@@ -780,9 +780,7 @@ fn the_stages_give_the_bounds_of_their_conditions() {
         ("seq > @a - 10", vec!["seq > CAST($a AS Int64) - Int64(10)"]),
         (
             "ts >= CAST(@t AS TIMESTAMP) - INTERVAL 1 SECOND",
-            vec![
-                "ts >= CAST($t AS Timestamp(µs, \"UTC\")) - $interval(Int64(1), Int64(2), Int64(1000000000))",
-            ],
+            vec!["ts >= CAST($t AS Timestamp(µs, \"UTC\")) - DurationMicrosecond(\"1000000\")"],
         ),
         (
             "ts >= TIMESTAMP '2026-01-01 00:00:00+00'",
