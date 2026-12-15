@@ -1,5 +1,5 @@
-//! A graph can refer to checked modules by digest. A session must separately
-//! approve those exact modules and the graph bytes before it can resolve them.
+//! Graphs reference the session's exact set of JavaScript definitions by ID.
+//! Native hosts also approve the graph bytes. Browser workers trust the publication.
 use avenger_chart_datafusion::codec::{HostCodec, Hosts};
 use avenger_js::{Call, Definition, Kind, Policy, PROJECT_LIMIT, SOURCE_LIMIT};
 use datafusion::{
@@ -56,15 +56,29 @@ fn validate(modules: &Modules) -> Result<()> {
 #[derive(Debug)]
 pub(crate) struct Registry {
     modules: Modules,
-    graph: Option<String>,
+    access: Access,
+}
+
+#[derive(Debug)]
+enum Access {
+    Export,
+    Graph(String),
+    #[cfg(target_arch = "wasm32")]
+    Published,
 }
 
 impl Registry {
     pub(crate) fn matches(&self, ids: &[String], bytes: &[u8]) -> bool {
-        self.graph.as_deref() == Some(&digest(bytes)) && self.modules.keys().eq(ids)
+        self.modules.keys().eq(ids)
+            && match &self.access {
+                Access::Export => false,
+                Access::Graph(expected) => expected == &digest(bytes),
+                #[cfg(target_arch = "wasm32")]
+                Access::Published => true,
+            }
     }
     pub(crate) fn exports(&self, modules: &Modules) -> bool {
-        self.graph.is_none() && &self.modules == modules
+        matches!(self.access, Access::Export) && &self.modules == modules
     }
     fn encode(&self, c: &Call) -> Result<Vec<u8>> {
         let id = c.definition.id();
@@ -127,8 +141,28 @@ pub fn install(
     graph: Option<String>,
     policy: Policy,
 ) -> Result<()> {
+    register(
+        state,
+        modules,
+        graph.map_or(Access::Export, Access::Graph),
+        policy,
+    )
+}
+
+/// Allow the trusted browser worker to read graphs using these published definitions.
+#[cfg(target_arch = "wasm32")]
+pub fn install_published(state: &mut SessionState, modules: Modules, policy: Policy) -> Result<()> {
+    register(state, modules, Access::Published, policy)
+}
+
+fn register(
+    state: &mut SessionState,
+    modules: Modules,
+    access: Access,
+    policy: Policy,
+) -> Result<()> {
     validate(&modules)?;
-    let registry = Arc::new(Registry { modules, graph });
+    let registry = Arc::new(Registry { modules, access });
 
     if state.config().get_extension::<Registry>().is_some() {
         return plan_err!("JavaScript registry already installed");

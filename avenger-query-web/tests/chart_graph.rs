@@ -681,34 +681,6 @@ async fn a_page_publishes_only_current_results_even_when_no_chart_bytes_change()
     assert!(!page.change_from(2, change(active)).unwrap());
 }
 
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen_test::wasm_bindgen_test]
-async fn the_page_bridge_discards_a_superseded_promise_and_attaches_state_to_the_retry() {
-    use avenger_chart_app::ChartChange;
-    use js_sys::{Array, Reflect, Uint8Array};
-    use wasm_bindgen_futures::JsFuture;
-    let graph = avenger_query_web::ChartGraph::new(include_bytes!(
-        "../../avenger-query-graph/tests/baselines/chart_graph/restyle.graph"
-    ))
-    .unwrap();
-    assert_eq!(graph.writes(), ["b"]);
-    let pending = graph.run();
-    let change = ChartChange {
-        variables: vec![("n".into(), Arc::new(Int64Array::from(vec![2])))],
-        ..Default::default()
-    };
-    let bytes = change.to_message().unwrap().to_bytes().unwrap().to_vec();
-    assert!(graph.change(bytes.clone(), Some(1)).unwrap());
-    assert!(JsFuture::from(pending).await.unwrap().is_null());
-    let charts = JsFuture::from(graph.run()).await.unwrap();
-    assert_eq!(Array::from(&charts).length(), 3);
-    let state = Uint8Array::new(&Reflect::get(&charts, &"state".into()).unwrap()).to_vec();
-    let message = avenger_chart::ChangeMessage::from_bytes(state).unwrap();
-    let delivery = ChartChange::from_message(&message).unwrap();
-    assert_eq!(delivery.selection("b").unwrap()[0].owner, "pick");
-    assert!(!graph.change(bytes, Some(1)).unwrap());
-}
-
 /// The reader has no marks of its own. Its graph still needs the bounds
 /// from the tool in the other cell. Regenerate with `bake_range_trace`.
 #[cfg(target_arch = "wasm32")]

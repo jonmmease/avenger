@@ -93,7 +93,7 @@ const CHART_TYPE = "application/vnd.avenger.chart+base64";
 let config;
 /** The library, once it loads. */
 let library;
-let client;
+let client, ViewGroup;
 /** Whether the page warned that its library runs no graphs. */
 let graphless = false;
 
@@ -105,6 +105,8 @@ let graphless = false;
  *   `avenger_query_web.js` for a page whose elements draw from graphs.
  * - `wasm`: the URL of the library's WebAssembly module, `.wasm`, or `.wasm.gz` as gzip.
  * - `runtime`: URL of avenger-query.js, by default beside this module.
+ * - `views`: URL of avenger-views.js, by default beside the runtime.
+ * - `javascript`: trusted functions to pass when opening the page's graph, as in openGraph.
  * - `worker`: the same-origin module worker URL for graphs. Defaults to avenger-query-worker.js
  *   beside the query runtime, with the same version query.
  * - `fonts`: the URLs of the font files, the faces that `avenger-fonts` bundles first, in their
@@ -145,14 +147,21 @@ async function fetchBody(url) {
   return body.pipeThrough(new DecompressionStream("gzip"));
 }
 
+function runtimeUrl(name) {
+  const base = config.runtime ? new URL(config.runtime, document.baseURI) : new URL(import.meta.url);
+  const url = new URL(name, base);
+  url.search = base.search;
+  return url;
+}
+
 async function load() {
   const glue = await import(new URL(config.glue, document.baseURI).href);
-  if (glue.ChartGraph) {
-    const runtime = new URL("./avenger-query.js", import.meta.url);
-    runtime.search = new URL(import.meta.url).search;
-    const { createClient } = await import(config.runtime ? new URL(config.runtime, document.baseURI).href : runtime.href);
+  if (glue.WorkerGraph) {
+    const runtime = config.runtime ? new URL(config.runtime, document.baseURI) : runtimeUrl("avenger-query.js");
+    const { createClient } = await import(runtime);
     client = await createClient(config);
     library = client.library;
+    ViewGroup = client.ViewGroup;
     return;
   }
   const wasm = new Response(await fetchBody(config.wasm), {
@@ -203,12 +212,14 @@ function frame() {
 
 // The element shares a session by resolved URL and retains it across remounts.
 const groups = new Map();
-let nextFocus = 1;
 
 function join(key, element) {
   let group = groups.get(key);
   if (!group) {
-    group = { elements: new Set(), selections: new Map(), variables: new Map() };
+    group = new ViewGroup(element => {
+      if (group.url) report(group, "view", true, [element]);
+      else console.warn("avenger-chart: the linked view did not update");
+    });
     groups.set(key, group);
   }
   group.elements.add(element);
@@ -228,12 +239,12 @@ function report(group, phase, recoverable, elements = group.elements) {
 }
 
 function graphOf(element) {
-  const url = new URL(element.getAttribute("graph"), config.graphs ?? document.baseURI).href;
+  const url = new URL(element.getAttribute("graph"), new URL(config.graphs ?? "", document.baseURI)).href;
   const group = join("graph " + url, element);
   if (!group.session) {
     group.url = url;
-    group.session = client.connect(url,
-      (...args) => update(group, ...args),
+    group.session = client.connect(url, config.javascript,
+      (...args) => group.update(...args),
       (phase, recoverable) => report(group, phase, recoverable));
   } else if (group.session.failed) {
     report(group, group.session.failed, false, [element]);
@@ -241,75 +252,6 @@ function graphOf(element) {
     group.session.setActive(true);
   }
   return group;
-}
-
-function update(group, slots, order, restyled, restore) {
-  for (const element of [...group.elements]) {
-    const index = element.output();
-    if (element.group !== group) continue;
-    const bytes = slots.has(index) && order > element.override && group.session.charts[index];
-    if (!element.view) {
-      if (!bytes) continue;
-      if (element.wanted && element.waitingForChart) element.approach();
-      if (element.creating) element.replacement = bytes;
-      continue;
-    }
-    if (bytes) applyChart(element, bytes);
-    if (bytes || restyled || restore?.has(element.focusKey)) {
-      try {
-        group.session.applyState(element.view);
-      } catch {
-        report(group, "view", true, [element]);
-      }
-    }
-  }
-}
-
-function applyChart(element, bytes) {
-  try {
-    element.view.setChart(bytes);
-  } catch {
-    report(element.group, "view", true, [element]);
-  }
-}
-
-function changed(group, from, change) {
-  const bytes = change.bytes.slice();
-  // SQL-written selections are shared only after the graph merges the
-  // originating view's gesture with the other views and the SQL clauses.
-  const local = change.selections.filter(name => !group.session?.writes.has(name));
-  for (const name of local) group.selections.set(name, bytes);
-  for (const name of change.variables) group.variables.set(name, bytes);
-  if (local.length || change.variables.length) {
-    for (const other of group.elements) {
-      if (other !== from) other.view?.setState(bytes, { selections: local, modes: false, views: false });
-    }
-  }
-  if (group.session && (change.selections.length || change.variables.length)) {
-    from.focusKey ??= nextFocus++;
-    group.session.change(bytes, from.focusKey, local.length !== change.selections.length);
-  }
-}
-
-function focused(group, from, bytes) {
-  if (!group.session || (bytes === undefined && !from.focused)) return;
-  from.focusKey ??= nextFocus++;
-  from.focused = bytes !== undefined;
-  group.session.focus(from.focusKey, bytes);
-}
-
-/**
- * Applies to `view` the last change of each selection and of each variable of `group`: of each
- * change, only the selection or the variable that it wrote last, since a change holds everything
- * that its gesture wrote.
- */
-function applyGroup(view, group) {
-  for (const [name, bytes] of group.selections) {
-    view.setState(bytes, { selections: [name], variables: false, modes: false, views: false });
-  }
-  for (const [name, bytes] of group.variables) {
-    view.setState(bytes, { selections: false, variables: [name], modes: false, views: false });
-  }
 }
 
 /**
@@ -457,7 +399,8 @@ class AvengerChart extends HTMLElement {
     this.group?.elements.delete(this);
     if (this.group?.url && !this.group.elements.size) this.group.session.setActive(false);
     // Clearing focus can dispatch immediately. Stop the last view's ticks first.
-    if (this.group) focused(this.group, this, undefined);
+    this.group?.focus(this);
+    this.focusKey = undefined;
     this.group = undefined;
     near.unobserve(this);
     far.unobserve(this);
@@ -507,15 +450,21 @@ class AvengerChart extends HTMLElement {
   /** The bytes of the element's chart: its own, or the chart of its output of its graph. */
   async chartBytes() {
     const script = this.querySelector(`script[type="${CHART_TYPE}"]`);
-    if (script && (script !== this.hostScript || !library.ChartGraph || !this.hasAttribute("graph"))) {
+    if (script && (script !== this.hostScript || !client || !this.hasAttribute("graph"))) {
       // An element with its own bytes shares its selections with the elements of its `group`.
       if (!this.hasAttribute("graph") && this.hasAttribute("group")) {
+        // Standalone charts with a named group need linked views but no query runtime.
+        if (!ViewGroup) {
+          const mount = this.mount;
+          ({ ViewGroup } = await import(config.views ? new URL(config.views, document.baseURI) : runtimeUrl("avenger-views.js")));
+          if (mount !== this.mount) return;
+        }
         this.group ??= join(`group ${this.getAttribute("group")}`, this);
       }
       return decodeBase64(script.textContent);
     }
     if (!this.hasAttribute("graph")) return undefined;
-    if (!library.ChartGraph) {
+    if (!client) {
       if (!graphless) {
         graphless = true;
         console.warn("avenger-chart: the library runs no graphs, so its graphs' charts do not draw; load avenger-query-web");
@@ -538,6 +487,11 @@ class AvengerChart extends HTMLElement {
       }
     }
     return group.charts[this.output()] ?? undefined;
+  }
+
+  pendingChart(bytes) {
+    if (this.wanted && this.waitingForChart) this.approach();
+    if (this.creating) this.replacement = bytes;
   }
 
   output() {
@@ -603,12 +557,12 @@ class AvengerChart extends HTMLElement {
         },
         onChange: (change) => {
           if (!current()) return;
-          if (this.group) changed(this.group, this, change);
+          group?.change(this, change);
           this.dispatchEvent(new CustomEvent("avenger-change", { detail: change, bubbles: true }));
         },
         onFocus: (focus) => {
           if (!current()) return;
-          if (this.group) focused(this.group, this, focus.bytes);
+          group?.focus(this, focus);
           this.dispatchEvent(new CustomEvent("avenger-focus", { detail: focus, bubbles: true }));
         },
         // A host chart can draw before open tells us whether to keep events.
@@ -634,12 +588,17 @@ class AvengerChart extends HTMLElement {
     // The state of the last view, and the calls since, apply before the first frame shows. A first
     // view starts from the selections and the variables of its group, which changed before the
     // element joined it.
-    if (this.replacement && this.replacement !== bytes) applyChart(this, this.replacement);
+    if (this.replacement && this.replacement !== bytes) {
+      try {
+        view.setChart(this.replacement);
+      } catch {
+        report(group, "view", true, [this]);
+      }
+    }
     if (!current()) return;
     try {
       if (this.saved) view.setState(this.saved);
-      if (group) applyGroup(view, group);
-      group?.session?.applyState(view);
+      group?.apply(view);
       for (const call of this.pending) apply(view, call);
     } catch (error) {
       console.warn("avenger-chart: the saved state did not apply", error);
@@ -677,7 +636,7 @@ class AvengerChart extends HTMLElement {
     this.view.free();
     this.view = undefined;
     // A view that went away holds no focus.
-    if (this.group) focused(this.group, this, undefined);
+    this.group?.focus(this);
     this.canvas?.remove();
     this.canvas = undefined;
     this.reserve();

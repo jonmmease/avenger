@@ -3,13 +3,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-test("the element passes the page's image base to each view unless overridden", async () => {
+test("linked inline charts share selections and can override the page's image base", async () => {
   let Chart;
   const views = [];
   Object.assign(globalThis, {
     HTMLElement: class {
       style = {};
-      getAttribute(name) { return name === "image-base-url" ? this.base : null; }
+      getAttribute(name) { return name === "group" ? "linked" : name === "image-base-url" ? this.base : null; }
+      hasAttribute(name) { return this.getAttribute(name) != null; }
+      querySelector() { return { textContent: "AQ==" }; }
+      dispatchEvent() {}
       append() {}
     },
     requestAnimationFrame(callback) { queueMicrotask(callback); },
@@ -21,7 +24,7 @@ test("the element passes the page's image base to each view unless overridden", 
       createElement() { return { style: {}, remove() {} }; },
     },
   });
-  const glue = "export default function init() {} export const ChartView = { create(_canvas, _bytes, options) { return { options, free() {} }; } };";
+  const glue = "export default function init() {} export const ChartView = { create(_canvas, _bytes, options) { return { options, setState(bytes) { this.value = bytes[0]; }, free() {} }; } };";
   const { start } = await import("../../../avenger-chart-web/element/avenger-chart.js");
   await start({
     glue: "data:text/javascript," + encodeURIComponent(glue),
@@ -31,11 +34,12 @@ test("the element passes the page's image base to each view unless overridden", 
   for (const base of [null, "other/photos", null]) {
     const element = new Chart();
     element.base = base;
-    element.chartBytes = () => new Uint8Array([1]);
     element.isConnected = true;
     element.wanted = true;
     await element.create();
-    views.push(element.view.options.imageBaseUrl);
+    views.push(element.view);
   }
-  assert.deepEqual(views, ["../images/site/", "other/photos", "../images/site/"]);
+  assert.deepEqual(views.map(v => v.options.imageBaseUrl), ["../images/site/", "other/photos", "../images/site/"]);
+  views[0].options.onChange({ selections: ["brush"], variables: [], bytes: Uint8Array.of(7) });
+  assert.deepEqual(views.map(v => v.value), [undefined, 7, 7]);
 });

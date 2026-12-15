@@ -25,7 +25,8 @@ async function fetchBody(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`cannot load ${url}: status ${response.status}`);
   const body = response.body ?? new Blob([await response.arrayBuffer()]).stream();
-  if (!new URL(url, document.baseURI).pathname.endsWith(".gz")) return body;
+  if (!new URL(url, document.baseURI).pathname.endsWith(".gz") ||
+      response.headers.get("Content-Encoding") === "gzip") return body;
   return body.pipeThrough(new DecompressionStream("gzip"));
 }
 
@@ -46,12 +47,29 @@ const faces = [
   "DejaVuSansMono.ttf", "LeteSansMath.otf", "LeteSansMath-Bold.otf",
 ];
 
+// Only the host supplies code URLs. Graphs identify functions by ID.
+function resolveFunctions({ bridge, functions }) {
+  function resolve(path) {
+    const url = new URL(path, document.baseURI);
+    if (url.origin !== location.origin || url.protocol !== location.protocol) throw Error("expected same-origin JavaScript");
+    return url.href;
+  }
+  return {
+    bridge: resolve(bridge),
+    entries: Object.entries(functions).map(([id, { url, signature, definition }]) =>
+      ({ id, url: resolve(url), signature, definition })),
+  };
+}
+
 /** Internal adapter shared by createRuntime and the lazy chart element. */
 export async function createClient(options = {}) {
-  const glue = new URL(options.glue ?? asset("avenger_query_web.js"), document.baseURI).href;
-  const workerUrl = new URL(options.worker ?? asset("avenger-query-worker.js"), document.baseURI);
-  const library = await import(glue);
-  if (!library.ChartGraph) throw TypeError("expected avenger-query-web glue");
+  const url = value => new URL(value, document.baseURI);
+  const glue = url(options.glue ?? asset("avenger_query_web.js")).href;
+  const workerUrl = url(options.worker ?? asset("avenger-query-worker.js"));
+  const [library, { ViewGroup }] = await Promise.all([
+    import(glue), import(url(options.views ?? asset("avenger-views.js"))),
+  ]);
+  if (!library.WorkerGraph) throw TypeError("expected avenger-query-web glue");
   let page = libraries.get(library);
   if (!page) {
     const module = initialize(library, options.wasm ?? asset("avenger_query_web_bg.wasm"));
@@ -99,7 +117,7 @@ export async function createClient(options = {}) {
     unschedule(group);
     group.inputs = [];
     group.frames = [];
-    group.bytes = undefined;
+    group.pendingOpen = undefined;
     ready.delete(group);
     if (group.open && !stopped) enqueue(group); // close after the active request
     if (phase !== "teardown") group.error(phase, false);
@@ -124,7 +142,13 @@ export async function createClient(options = {}) {
     active = { group, request, order };
     try {
       worker.postMessage(request, transfers);
-    } catch {
+    } catch (cause) {
+      // A host can supply a definition that cannot cross the worker boundary.
+      if (request.kind === "open" && cause.name === "DataCloneError") {
+        active = undefined;
+        fail(group, "open");
+        return dispatch();
+      }
       stop("post");
     }
   }
@@ -159,7 +183,8 @@ export async function createClient(options = {}) {
 
   // Connect synchronously so the element can queue interactions with a host
   // chart before the graph has finished loading. Each open owns a new session.
-  function connect(source, update, error) {
+  function connect(source, javascript, update, error) {
+    const bindings = javascript && resolveFunctions(javascript);
     const group = {
       id: nextId++, sequence: 0, revision: 0, charts: [], inputs: [], frames: [],
       updated: [], enabled: true, queuedBytes: 0, fetch: new AbortController(),
@@ -188,9 +213,9 @@ export async function createClient(options = {}) {
     if (stopped) fail(group, stopped);
     else readGraph(source, group.fetch.signal).then((bytes) => {
       if (group.failed) return;
-      group.bytes = bytes;
+      group.pendingOpen = { kind: "open", bytes, javascript: bindings };
       enqueue(group);
-    }, () => fail(group, "fetch"));
+    }).catch(() => fail(group, "fetch"));
     return group;
   }
 
@@ -255,7 +280,7 @@ export async function createClient(options = {}) {
 
   function eligible(group) {
     if (group.failed) return group.open;
-    if (!group.open) return !!group.bytes;
+    if (!group.open) return !!group.pendingOpen;
     if (group.retryOrder !== undefined || group.tick) return true;
     if (waitForFrame(group)) return !group.inputDriven && group.inputs.length > 0;
     return group.inputs.length > 0 || group.frames.length > 0;
@@ -274,9 +299,9 @@ export async function createClient(options = {}) {
       if (!eligible(group)) continue;
       if (group.failed) return send(group, { kind: "close" });
       if (!group.open) {
-        const bytes = group.bytes;
-        group.bytes = undefined;
-        return send(group, { kind: "open", bytes }, [bytes.buffer]);
+        const request = group.pendingOpen;
+        group.pendingOpen = undefined;
+        return send(group, request, [request.bytes.buffer]);
       }
       const now = performance.now();
       const retry = group.retryOrder !== undefined;
@@ -304,7 +329,7 @@ export async function createClient(options = {}) {
 
   function receive(reply) {
     if (stopped) return;
-    if (reply?.fatal) return stop(reply.fatal === "init" ? "init" : "worker");
+    if (reply?.fatal) return stop(["init","javascript"].includes(reply.fatal) ? reply.fatal : "worker");
     if (!active || reply?.version !== version) return stop("protocol");
     const { group, request, order } = active;
     if (reply.id !== request.id || reply.sequence !== request.sequence || reply.kind !== request.kind) {
@@ -405,7 +430,7 @@ export async function createClient(options = {}) {
   }
 
   return {
-    library, connect,
+    library, ViewGroup, connect,
     get order() { return inputOrder; },
     close() { stop("teardown"); },
   };
@@ -417,13 +442,13 @@ export async function createRuntime(options = {}) {
   const graphs = new Set();
   let closed = false;
   return {
-    async openGraph(source) {
+    async openGraph(source, { javascript } = {}) {
       if (closed) throw Error("runtime closed");
       if (typeof source !== "string" && !(source instanceof URL) &&
           !(source instanceof Uint8Array) && !(source instanceof ArrayBuffer)) {
         throw TypeError("expected a graph URL or bytes");
       }
-      const graph = open(client, source, options.onError, () => graphs.delete(graph));
+      const graph = open(client, source, javascript, options.onError, () => graphs.delete(graph));
       graphs.add(graph);
       try {
         await graph.loaded;
@@ -442,11 +467,10 @@ export async function createRuntime(options = {}) {
   };
 }
 
-function open(client, source, onError, remove) {
-  const views = new Set();
+function open(client, source, javascript, onError, remove) {
+  const group = new client.ViewGroup(() => error("view", true));
+  const views = group.elements;
   const listeners = new Set();
-  const selections = new Map(), variables = new Map();
-  let nextView = 0;
   let closed = false;
 
   // Until the caller owns the handle, failures reject openGraph instead.
@@ -477,17 +501,7 @@ function open(client, source, onError, remove) {
   }
 
   function update(slots, order, restyled, restore) {
-    for (const { output, view, id } of views) {
-      if (!view) continue;
-      const bytes = session.charts[output];
-      const replaced = slots.has(output) && bytes;
-      try {
-        if (replaced) view.setChart(bytes);
-        if (replaced || restyled || restore?.has(id)) session.applyState(view);
-      } catch {
-        error("view", true);
-      }
-    }
+    group.update(slots, order, restyled, restore);
     for (const listener of [...listeners]) {
       for (const output of restyled ? session.charts.keys() : slots) {
         if (!listeners.has(listener)) break;
@@ -496,20 +510,19 @@ function open(client, source, onError, remove) {
     }
   }
 
-  const session = client.connect(source, update, error);
+  const session = client.connect(source, javascript, update, error);
+  group.session = session;
 
   async function createView(canvas, { output = 0, onChange, onFocus, onEvents, ...options } = {}) {
     check();
     if (!Number.isInteger(output) || !session.charts[output]) throw RangeError("no chart at output " + output);
     const bytes = session.charts[output];
-    // Reserve the high half of the u32 focus keys for managed views.
-    const id = 0x80000000 + nextView++;
-    const entry = { output, id };
+    const entry = { output: () => output };
     views.add(entry);
     const live = () => views.has(entry) && !session.failed;
     function close() {
       if (!views.delete(entry)) return;
-      if (entry.focused && !session.failed) session.focus(id);
+      group.focus(entry);
       entry.view?.free();
     }
     let view;
@@ -519,29 +532,12 @@ function open(client, source, onError, remove) {
         ...options,
         onChange(change) {
           if (!live()) return;
-          if (change.selections.length || change.variables.length) {
-            const state = change.bytes.slice();
-            const local = change.selections.filter(name => !session.writes.has(name));
-            for (const name of local) selections.set(name, state);
-            for (const name of change.variables) variables.set(name, state);
-            if (local.length || change.variables.length) {
-              for (const other of views) {
-                if (other === entry || !other.view) continue;
-                try {
-                  other.view.setState(state, { selections: local, modes: false, views: false });
-                } catch {
-                  error("view", true);
-                }
-              }
-            }
-            session.change(state, id, local.length !== change.selections.length);
-          }
+          group.change(entry, change);
           onChange?.(change);
         },
         onFocus(focus) {
           if (!live()) return;
-          entry.focused = focus.selection != null;
-          session.focus(id, focus.bytes);
+          group.focus(entry, focus);
           onFocus?.(focus);
         },
         onEvents: session.readsEvents || onEvents ? frame => {
@@ -555,13 +551,7 @@ function open(client, source, onError, remove) {
       // this canvas waits for its GPU device.
       const latest = session.charts[output];
       if (latest && latest !== bytes) view.setChart(latest);
-      for (const [name, state] of selections) {
-        view.setState(state, { selections: [name], variables: false, modes: false, views: false });
-      }
-      for (const [name, state] of variables) {
-        view.setState(state, { selections: false, variables: [name], modes: false, views: false });
-      }
-      session.applyState(view);
+      group.apply(view);
       // Publish the view only after catch-up. Until then this call owns it,
       // even if close() removes the pending entry.
       check();
@@ -604,8 +594,8 @@ function open(client, source, onError, remove) {
       session.close();
       session.charts.length = 0;
       session.state = undefined;
-      selections.clear();
-      variables.clear();
+      group.selections.clear();
+      group.variables.clear();
       listeners.clear();
       for (const entry of views) entry.view?.free();
       views.clear();
