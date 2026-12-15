@@ -77,6 +77,7 @@ pub struct Policy(pub Arc<dyn Executor>);
 
 #[derive(Debug)]
 pub struct Operation {
+    pub(crate) state_bytes: Arc<std::sync::atomic::AtomicUsize>,
     pub cancelled: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     pub start: std::time::Instant,
@@ -112,6 +113,7 @@ impl Operation {
         let policy = config.get_extension::<Policy>()?;
         Some(Arc::new(Self {
             executor: policy.0.clone(),
+            state_bytes: Default::default(),
             cancelled: Arc::new(AtomicBool::new(false)),
             #[cfg(not(target_arch = "wasm32"))]
             start: std::time::Instant::now(),

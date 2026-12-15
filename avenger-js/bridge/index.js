@@ -1,5 +1,7 @@
+import {encode,decode} from './state.js';
 import {batchType, bool, float64, int64, utf8} from '@uwdata/flechette';
 
+const View = DataView, get32 = View.prototype.getUint32;
 const U8 = Uint8Array, U32 = Uint32Array, I32 = Int32Array;
 const F64 = Float64Array, I64 = BigInt64Array;
 const {apply} = Reflect;
@@ -57,15 +59,39 @@ function reader([name, constant]) {
     };
 }
 
-function packet(input, roots, reserve, scalar) {
+function packet(input, readers, reserve, kind, varying) {
     const buffer = apply(bufferOf,input,[]), start = apply(offsetOf,input,[]);
     const total = size(input);
     check(total >= 32 && total <= MAX && !(total % 8) && !(start % 8));
     const words = new U32(buffer,start,total/4);
     const rows = words[2];
-    check(!words[0] && !words[1] && rows <= 1000000 && words[3] === roots &&
-        words[4] === roots && !words[5] && words[6] === total && !words[7]);
+    const phase = words[0], scalar = kind === 'Scalar';
+    check(kind === 'Aggregate' ? phase >= 1 && phase <= 4 : phase === 0);
+    const first = phase === 0 || phase === 2 ? 0 : varying;
+    const roots = readers.length - first;
+    check(!words[1] && rows <= 1000000 && words[3] === roots &&
+        words[4] === roots && words[6] === total && !words[7]);
     let cursor = 32 * (1 + roots), index = 8;
+    const states = [];
+    const end = cursor + words[5];
+    check(end <= total && end % 8 === 0);
+    if (words[5]) {
+        check(phase > 1);
+        const state = new View(buffer,start+cursor,words[5]);
+        const count = apply(get32,state,[0,true]);
+        let pos = 4;
+        check(count && count <= rows+1);
+        for (let j=0; j<count; j++) {
+            const length = apply(get32,state,[pos,true]);
+            pos += 4;
+            check(length && pos+length <= words[5]);
+            define(states,j,{__proto__:null,value:new U8(buffer,start+cursor+pos,length)});
+            pos += length;
+        }
+        check(align(pos) === words[5]);
+        for (; pos<words[5]; pos++) check(!input[cursor+pos]);
+        cursor = end;
+    }
     function span() {
         const at = words[index++], n = words[index++];
         if (!n) { check(at === 0); return new U8(0); }
@@ -80,7 +106,7 @@ function packet(input, roots, reserve, scalar) {
         return isolated;
     }
     return {
-        rows,
+        rows, phase, states, first, varying,
         node() {
             const length = words[index++], nullCount = words[index++];
             const mask = span(), off = span(), data = span();
@@ -99,7 +125,7 @@ function packet(input, roots, reserve, scalar) {
     };
 }
 
-function writer(type, n, reserve) {
+function writer(type, n, reserve, phase = 0) {
     const variable = type === 'String', bits = type === 'Boolean';
     const width = bits ? ceil(n/8) : variable ? 0 : n*8;
     reserve(width + (variable ? (n+1)*4 : 0));
@@ -164,7 +190,7 @@ function writer(type, n, reserve) {
             (offsets ? align(size(offsets)) : 0) + align(size(bytes));
         reserve(total);
         const out = new U8(total), header = new U32(apply(bufferOf,out,[]),0,16);
-        header[0] = 0x80000000;
+        header[0] = 0x80000000 + phase;
         header[2] = header[8] = n;
         header[3] = header[4] = 1;
         header[6] = total;
@@ -253,21 +279,84 @@ function windowResult(v, type, n, reserve) {
 }
 
 
+function aggregate(module, src, args, output, reserve) {
+    const {initialState, update, merge, finalize} = module;
+    const {phase, states, rows} = src;
+    const fresh = states.length === (phase === 3 ? rows : 0);
+    let status = 3, row = null;
+    // Avoid slice/species and iterators on guest-modifiable prototypes.
+    function argumentsFor(tail, start, ...prefix) {
+        for (let i=start; i<tail.length; i++)
+            define(prefix, prefix.length, {__proto__:null, value:tail[i]});
+        return prefix;
+    }
+    const options = phase === 2 ? argumentsFor(args,src.varying) : args;
+    try {
+        check(fresh || states.length === (phase === 3 ? rows+1 : 1));
+        let state;
+        if (fresh) {
+            status = 1;
+            state = apply(initialState, undefined, options);
+            status = 3;
+            if (phase !== 1) encode(state,reserve);
+        } else state = decode(states[0]);
+        if (phase === 2) {
+            status = 1;
+            const result = apply(update,undefined,argumentsFor(args,0,state));
+            status = 3;
+            check(result === undefined);
+        } else if (phase === 3) {
+            for (row=0; row<rows; row++) {
+                const partial = decode(states[row + (fresh ? 0 : 1)]);
+                status = 1;
+                const result = apply(merge,undefined,argumentsFor(options,0,state,partial));
+                status = 3;
+                check(result === undefined);
+            }
+            row = null;
+        } else if (phase === 4) {
+            status = 1;
+            const result = apply(finalize,undefined,argumentsFor(options,0,state));
+            status = 2;
+            const out = writer(output,1,reserve,phase);
+            out.append(0,result);
+            return [0,out.finish()];
+        }
+        const saved = encode(state,reserve);
+        const total = 40 + align(size(saved));
+        reserve(total);
+        const reply = new U8(total);
+        const words = new U32(apply(bufferOf,reply,[]));
+        words[0] = 0x80000000 + phase;
+        words[5] = total-32;
+        words[6] = total;
+        words[8] = 1;
+        words[9] = size(saved);
+        apply(set,reply,[saved,40]);
+        return [0,reply];
+    } catch {
+        return [status,row,''];
+    }
+}
+
+
 export function bind(signature) {
     const [kind, params, output] = JSON.parse(signature);
     const readers = params.map(reader);
+    const varying = params.filter(p => !p[1]).length;
     return (module, input) => {
         let row = null, status = 2;
         try {
             const reserve = memory(input);
             const scalar = kind === 'Scalar';
-            const src = packet(input, readers.length, reserve, scalar);
+            const src = packet(input, readers, reserve, kind, varying);
             const n = src.rows;
             const args = [];
-            for (let i=0; i<readers.length; i++) {
-                define(args, i, {__proto__:null, value:readers[i](src,n,scalar)});
+            for (let i=src.first; i<readers.length; i++) {
+                define(args, i-src.first, {__proto__:null, value:readers[i](src,n,scalar)});
             }
             src.done();
+            if (kind === 'Aggregate') return aggregate(module,src,args,output,reserve);
             if (!scalar) {
                 status = 1;
                 const result = apply(module.default,undefined,args);

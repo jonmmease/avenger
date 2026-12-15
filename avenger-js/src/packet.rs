@@ -28,7 +28,35 @@ pub(super) struct Input<'a> {
 }
 
 pub(super) fn request(inputs: &[Input<'_>], sel: &Selection<'_>, limit: usize) -> Result<Vec<u8>> {
+    encode(inputs, sel, limit, 0, &[])
+}
+pub(super) fn encode(
+    inputs: &[Input<'_>],
+    sel: &Selection<'_>,
+    limit: usize,
+    phase: usize,
+    states: &[&[u8]],
+) -> Result<Vec<u8>> {
     let mut bytes = vec![0; 32 * (1 + inputs.len())];
+    put(&mut bytes, 0, phase);
+    if !states.is_empty() {
+        let base = bytes.len();
+        bytes.extend((states.len() as u32).to_le_bytes());
+        for state in states {
+            if bytes.len() + 4 + state.len() > limit {
+                return Err(invalid());
+            }
+            bytes.extend((state.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(state);
+        }
+        bytes.resize(bytes.len().next_multiple_of(8), 0);
+        let used = bytes.len() - base;
+        put(&mut bytes, 5, used);
+    }
+    if bytes.len() > limit {
+        return Err(invalid());
+    }
+
     put(&mut bytes, 2, sel.len);
     put(&mut bytes, 3, inputs.len());
     put(&mut bytes, 4, inputs.len());
@@ -92,7 +120,43 @@ impl<'a> Reader<'a> {
 }
 
 pub(super) fn result(bytes: &[u8], ty: &ValueType, n: usize) -> Result<ArrayRef> {
-    for (i, want) in [REPLY as usize, 0, n, 1, 1, 0, bytes.len(), 0, n]
+    decode(bytes, ty, n, 0)
+}
+
+pub(super) fn state(bytes: &[u8], phase: usize) -> Result<&[u8]> {
+    if bytes.len() < 40 || bytes.len() > MAX_BYTES {
+        return Err(invalid());
+    }
+    for (i, want) in [
+        REPLY as usize + phase,
+        0,
+        0,
+        0,
+        0,
+        bytes.len() - 32,
+        bytes.len(),
+        0,
+        1,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if word(bytes, i)? != want {
+            return Err(invalid());
+        }
+    }
+    let n = word(bytes, 9)?;
+    if n > bytes.len() - 40
+        || 40 + n.next_multiple_of(8) != bytes.len()
+        || bytes[40 + n..].iter().any(|x| *x != 0)
+    {
+        return Err(invalid());
+    }
+    Ok(&bytes[40..40 + n])
+}
+
+pub(super) fn decode(bytes: &[u8], ty: &ValueType, n: usize, phase: usize) -> Result<ArrayRef> {
+    for (i, want) in [REPLY as usize + phase, 0, n, 1, 1, 0, bytes.len(), 0, n]
         .into_iter()
         .enumerate()
     {
