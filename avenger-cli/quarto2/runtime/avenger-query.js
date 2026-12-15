@@ -50,24 +50,28 @@ const faces = [
 export async function createClient(options = {}) {
   const glue = new URL(options.glue ?? asset("avenger_query_web.js"), document.baseURI).href;
   const workerUrl = new URL(options.worker ?? asset("avenger-query-worker.js"), document.baseURI);
-  const library = await import(glue);
+  if (options.publication && [options.glue, options.worker, options.wasm, options.fonts, options.imageBaseUrl].some(x => x !== undefined)) {
+    throw TypeError("publication fixes runtime assets");
+  }
+  const assets = options.publication ? await publicationAssets(options.publication) : null;
+  const library = assets?.library ?? await import(glue);
   if (!library.ChartGraph) throw TypeError("expected avenger-query-web glue");
   let page = libraries.get(library);
   if (!page) {
-    const module = initialize(library, options.wasm ?? asset("avenger_query_web_bg.wasm"));
+    const module = assets ? Promise.resolve(null) : initialize(library, options.wasm ?? asset("avenger_query_web_bg.wasm"));
     page = { module, fonts: new Map() };
     libraries.set(library, page);
     module.catch(() => libraries.delete(library));
   }
   const compiled = await page.module;
-  const fonts = options.fonts ?? faces.map(name => asset("./fonts/" + name + ".gz"));
+  const fonts = assets ? assets.meta.fonts : options.fonts ?? faces.map(name => asset("./fonts/" + name + ".gz"));
   // Fetch faces in parallel, register them in order and share in-flight
   // registrations across runtimes. A failed face can be retried.
   const registrations = [];
   for (const font of fonts) {
     const url = new URL(font, document.baseURI).href;
     if (!page.fonts.has(url)) {
-      const file = fetchBody(url).then(body => new Response(body).arrayBuffer());
+      const file = assets ? assets.pinned(font) : fetchBody(url).then(body => new Response(body).arrayBuffer());
       const added = Promise.all([registrations.at(-1), file])
         .then(([, bytes]) => library.addFonts(new Uint8Array(bytes)));
       page.fonts.set(url, added);
@@ -132,7 +136,7 @@ export async function createClient(options = {}) {
   function startWorker() {
     if (worker || stopped) return;
     try {
-      worker = new Worker(workerUrl, { type: "module" });
+      worker = assets ? isolatedWorker(assets) : new Worker(workerUrl, { type: "module" });
       worker.onmessage = ({ data }) => receive(data);
       worker.onerror = () => stop("worker");
       worker.onmessageerror = () => stop("message");
@@ -151,6 +155,7 @@ export async function createClient(options = {}) {
     }, { signal: lifetime.signal });
     window.addEventListener("pageshow", (event) => {
       if (!event.persisted) return;
+      if (worker.expired?.()) return stop("timeout");
       suspended = false;
       for (const group of groups) schedule(group);
       dispatch();
@@ -186,11 +191,16 @@ export async function createClient(options = {}) {
     groups.add(group);
     startWorker();
     if (stopped) fail(group, stopped);
-    else readGraph(source, group.fetch.signal).then((bytes) => {
+    else readGraph(source, group.fetch.signal).then(async (bytes) => {
+      if (assets) {
+        const digest = await sha256(bytes);
+        group.approval = assets.meta.graphs.find(item => item.digest === digest);
+        if (!group.approval) throw Error("unapproved graph");
+      }
       if (group.failed) return;
       group.bytes = bytes;
       enqueue(group);
-    }, () => fail(group, "fetch"));
+    }).catch(() => fail(group, "fetch"));
     return group;
   }
 
@@ -276,7 +286,7 @@ export async function createClient(options = {}) {
       if (!group.open) {
         const bytes = group.bytes;
         group.bytes = undefined;
-        return send(group, { kind: "open", bytes }, [bytes.buffer]);
+        return send(group, { kind: "open", bytes, approval: group.approval }, [bytes.buffer]);
       }
       const now = performance.now();
       const retry = group.retryOrder !== undefined;
@@ -304,7 +314,7 @@ export async function createClient(options = {}) {
 
   function receive(reply) {
     if (stopped) return;
-    if (reply?.fatal) return stop(reply.fatal === "init" ? "init" : "worker");
+    if (reply?.fatal) return stop(["init","javascript"].includes(reply.fatal) ? reply.fatal : "worker");
     if (!active || reply?.version !== version) return stop("protocol");
     const { group, request, order } = active;
     if (reply.id !== request.id || reply.sequence !== request.sequence || reply.kind !== request.kind) {
@@ -312,6 +322,8 @@ export async function createClient(options = {}) {
     }
     active = undefined;
     if (!group) return dispatch();
+    if (assets && reply.failed !== undefined &&
+        !["open", "change", "step", "close"].includes(reply.failed)) return stop("protocol");
     if (reply.failed || reply.kind === "close") {
       group.open = false;
       if (reply.failed) fail(group, reply.failed);
@@ -329,15 +341,21 @@ export async function createClient(options = {}) {
         !Array.isArray(outputs) || reply.revision !== group.revision + Number(outputs.length > 0 || restyled) ||
         typeof reply.framed !== "boolean" || !(reply.next === undefined || Number.isFinite(reply.next)) ||
         !Array.isArray(reply.warnings)) {
-      return fail(group, "protocol");
+      return assets ? stop("protocol") : fail(group, "protocol");
     }
+    if (assets && ((restyled && !library.safeChange(reply.state)) || (opening && (outputs.length !== group.approval.slots ||
+        JSON.stringify(reply.writes) !== JSON.stringify(group.approval.writes))) ||
+        (reply.retry !== undefined && typeof reply.retry !== "boolean") ||
+        (reply.next !== undefined && reply.next < 0) ||
+        reply.warnings.some(x => !["push","tick","run","warm","focus","change"].includes(x)))) return stop("protocol");
     const slots = new Set();
     for (const item of outputs) {
-      if (!Array.isArray(item)) return fail(group, "protocol");
+      if (!Array.isArray(item)) return assets ? stop("protocol") : fail(group, "protocol");
       const [index, chart] = item;
       if (!Number.isInteger(index) || index < 0 || slots.has(index) ||
           (opening ? index !== slots.size : index >= group.charts.length) ||
-          !(chart === null || chart instanceof Uint8Array)) return fail(group, "protocol");
+          !(chart === null || chart instanceof Uint8Array)) return assets ? stop("protocol") : fail(group, "protocol");
+      if (assets && chart && !library.safeChart(chart)) return stop("chart");
       slots.add(index);
     }
     for (const [index, chart] of outputs) {
@@ -405,7 +423,7 @@ export async function createClient(options = {}) {
   }
 
   return {
-    library, connect,
+    library, connect, isolated: !!assets,
     get order() { return inputOrder; },
     close() { stop("teardown"); },
   };
@@ -500,6 +518,7 @@ function open(client, source, onError, remove) {
 
   async function createView(canvas, { output = 0, onChange, onFocus, onEvents, ...options } = {}) {
     check();
+    if (client.isolated && (options.fetchImages || options.imageBaseUrl !== undefined)) throw Error("publication image policy");
     if (!Number.isInteger(output) || !session.charts[output]) throw RangeError("no chart at output " + output);
     const bytes = session.charts[output];
     // Reserve the high half of the u32 focus keys for managed views.
@@ -517,6 +536,7 @@ function open(client, source, onError, remove) {
       view = await client.library.ChartView.create(canvas, bytes, {
         reports: "every",
         ...options,
+        ...(client.isolated ? { fetchImages: false } : {}),
         onChange(change) {
           if (!live()) return;
           if (change.selections.length || change.variables.length) {
@@ -620,4 +640,174 @@ function open(client, source, onError, remove) {
       return api;
     },
   };
+}
+
+// A publication pins both the query module and the closed set of graphs.
+// Only trusted host code supplies this object. Never read it from graph bytes.
+async function sha256(data) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  return Array.from(hash, v => v.toString(16).padStart(2, "0")).join("");
+}
+
+async function bounded(stream, max) {
+  const reader = stream.getReader();
+  const chunks = [];
+  let n = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if ((n += value.byteLength) > max) {
+      await reader.cancel();
+      throw Error("publication size limit");
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(n);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
+}
+
+async function publicationAssets({ origin, manifest, digest }) {
+  const url = new URL(manifest, document.baseURI);
+  if (!window.isSecureContext || origin === "null" || origin !== location.origin || url.origin !== origin ||
+      !/^[0-9a-f]{64}$/.test(digest)) throw Error("publication origin");
+  async function read(path, max) {
+    const target = new URL(path, url);
+    if (target.origin !== origin || target.protocol !== location.protocol) throw Error("publication asset origin");
+    const response = await fetch(target, { redirect: "error", credentials: "omit" });
+    if (!response.ok || !response.body) throw Error("publication fetch");
+    return bounded(response.body, max);
+  }
+  const data = await read(url, 1 << 20);
+  if (await sha256(data) !== digest) throw Error("publication digest");
+  const text = new TextDecoder("utf-8", { fatal: true });
+  const meta = JSON.parse(text.decode(data));
+  if (meta.abi !== 1 || meta.origin !== origin || !meta.graphs.length) throw Error("publication ABI");
+  async function pinned(path, alt) {
+    const file = meta.files[path];
+    const max = Math.max(file.length, alt?.length ?? 0);
+    if (!Number.isSafeInteger(max) || max > 256 << 20) throw Error("publication size");
+    const bytes = await read(path, max);
+    const hash = await sha256(bytes);
+    if (alt && hash === alt.digest && bytes.length === alt.length) return bytes;
+    if (bytes.length !== file.length || hash !== file.digest) throw Error("publication integrity");
+    return bytes;
+  }
+  const [worker, glue, compressed] = await Promise.all([
+    pinned("worker.js"), pinned("avenger_query_web.js"),
+    pinned("avenger_query_web_bg.wasm.gz", meta.raw),
+  ]);
+  let wasm = compressed;
+  if (compressed[0] === 31 && compressed[1] === 139) {
+    wasm = await bounded(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip")), meta.raw.length);
+  }
+  if (wasm.length !== meta.raw.length || await sha256(wasm) !== meta.raw.digest ||
+      new DataView(wasm.buffer).getUint32(0) !== 0x0061736d) throw Error("publication wasm");
+  const glueUrl = URL.createObjectURL(new Blob([glue], { type: "text/javascript" }));
+  let library;
+  try { library = await import(glueUrl); } finally { URL.revokeObjectURL(glueUrl); }
+  await library.default({ module_or_path: await WebAssembly.compile(wasm) });
+  return { library, wasm, worker, meta, digest, url, pinned };
+}
+
+// This function is serialized into a scripts-only opaque frame. It has no
+// application data until the parent accepts its one-shot control port.
+function supervise(origin, nonce, digest) {
+  const channel = new MessageChannel();
+  const control = channel.port1;
+  let worker, url, watchdog;
+  const stop = () => {
+    clearTimeout(watchdog);
+    worker?.terminate();
+    if (url) URL.revokeObjectURL(url);
+    control.postMessage("stopped");
+    control.close();
+  };
+  control.onmessage = ({ data, ports }) => {
+    if (data === "stop") return stop();
+    if (data === "arm" && worker) {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(stop, 5000);
+    } else if (data === "done" && worker) {
+      clearTimeout(watchdog);
+    } else if (!worker && ports.length === 1 && data instanceof Uint8Array) {
+      url = URL.createObjectURL(new Blob([data], { type: "text/javascript" }));
+      worker = new Worker(url);
+      worker.onerror = worker.onmessageerror = stop;
+      worker.postMessage(1, ports);
+    } else stop();
+  };
+  parent.postMessage({ nonce, digest, abi: 1 }, origin, [channel.port2]);
+}
+
+function isolatedWorker(assets) {
+  const frame = document.createElement("iframe");
+  frame.hidden = true;
+  frame.setAttribute("sandbox", "allow-scripts");
+  const nonce = crypto.randomUUID().replaceAll("-", "");
+  const { digest } = assets;
+  const channel = new MessageChannel();
+  const port = channel.port1;
+  let control, pending, loads = 0, deadline = 0, timer;
+  const abort = new AbortController();
+  const lost = () => api.onerror?.();
+  function dispatch() {
+    if (!pending || !control) return;
+    const [request, transfers] = pending;
+    pending = undefined;
+    control.postMessage("arm");
+    port.postMessage(request, transfers);
+  }
+  const api = {
+    postMessage(request, transfers) {
+      deadline = Date.now() + 5000;
+      timer = setTimeout(lost, 5000);
+      if (request.kind === "init") {
+        request = { version: request.version, kind: "init", wasm: assets.wasm, raw: assets.meta.raw };
+        transfers = [assets.wasm.buffer];
+      }
+      pending = [request, transfers];
+      dispatch();
+    },
+    terminate() {
+      clearTimeout(timer);
+      abort.abort();
+      control?.postMessage("stop");
+      control?.close();
+      port.close();
+      frame.remove();
+    },
+    expired() { return deadline && Date.now() >= deadline; },
+  };
+  port.onmessage = event => {
+    if (api.expired()) return lost();
+    clearTimeout(timer);
+    deadline = 0;
+    control.postMessage("done");
+    try { api.onmessage(event); } catch { lost(); }
+  };
+  port.onmessageerror = lost;
+  window.addEventListener("message", event => {
+    if (!frame.contentWindow || event.source !== frame.contentWindow) return;
+    const { data, ports } = event;
+    if (control || event.origin !== "null" || data?.nonce !== nonce ||
+        data.digest !== digest || data.abi !== 1 || ports.length !== 1) return lost();
+    control = ports[0];
+    control.onmessage = control.onmessageerror = lost;
+    control.postMessage(assets.worker, [channel.port2, assets.worker.buffer]);
+    dispatch();
+  }, { signal: abort.signal });
+  frame.onload = () => { if (++loads > 1) lost(); };
+  frame.onerror = lost;
+  const policy = "default-src 'none'; base-uri 'none'; form-action 'none'; worker-src blob:; " +
+    "connect-src 'none'; script-src 'nonce-" + nonce + "' 'wasm-unsafe-eval'";
+  const args = [location.origin, nonce, digest].map(x => JSON.stringify(x)).join(",");
+  frame.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="' + policy +
+    '"><script nonce="' + nonce + '">(' + supervise.toString() + ')(' + args + ')<\/script>';
+  document.body.append(frame);
+  return api;
 }
