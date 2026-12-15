@@ -32,7 +32,7 @@ BEGIN
   );
 
   FROM UNNEST(['Curve', 'Samples', 'Cursor']) AS item_id
-  |> AGGREGATE hstack(
+  |> AGGREGATE flex_row(
        layer(mark_canvas_rect(
          x => 1, y => 1, width => 12, height => 12, corner_radius => 2,
          stroke => '#176b63', interactive => FALSE,
@@ -41,7 +41,7 @@ BEGIN
        text_box(item_id), padding => 4, id => 'choice',
        keys => ['item_id'], interactive => TRUE
      ) AS item GROUP BY item_id
-  |> AGGREGATE flow_agg(item ORDER BY item_id) AS chart;
+  |> AGGREGATE flex_wrap_agg(item ORDER BY item_id) AS chart;
 END;
 
 FROM samples
@@ -86,7 +86,7 @@ FROM samples
 
 ## Read the values
 
-The two plots on the left use `hconcat`. The labels on the right use a `vstack`. The outer `hstack` gives the plots the space left after measuring the labels.
+The two plots on the left use `hconcat`. The labels on the right use a `flex_column`. The outer `flex_row` gives the plots the space left after measuring the labels.
 
 ```{avenger-sql}
 #| echo: false
@@ -97,9 +97,9 @@ FROM samples
      mark_bar(x => n, y => signal, fill => value(IF(n <= reference, '#326492', '#dde6f2')), height => 90) AS reference_plot,
      MAX(IF(n = frame, signal, NULL)) AS a,
      MAX(IF(n = reference, signal, NULL)) AS b
-|> SELECT hstack(
-     track(hconcat(current_plot, reference_plot), share => 1),
-     vstack(text_box(a, format => 'Now %.2f', measure_over => [3.0]),
+|> SELECT flex_row(
+     flex(hconcat(current_plot, reference_plot), grow => 1),
+     flex_column(text_box(a, format => 'Now %.2f', measure_over => [3.0]),
             text_box(b, format => 'Ref %.2f', measure_over => [3.0])),
      gap => 12
    ) AS chart

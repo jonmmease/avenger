@@ -3204,14 +3204,14 @@ async fn only_requested_host_scales_are_read_without_fitting_or_merging() {
         OPTIONS (inherit_scales = ['color', 'size'])
         BEGIN
           FROM UNNEST(['local']) AS k
-          |> AGGREGATE hstack(
+          |> AGGREGATE flex_row(
               mark_symbol(color => color(k, scale => scale(range => ['red']), legend => title('Local')), size => size(datum(80)), id => 'dot'),
               mark_symbol(color => value('green'), id => 'direct')
           ) AS chart;
         END;";
     let call = "sample(id => 'sample')";
     let standalone = chart(&format!(
-        "{head} FROM one_row |> SELECT {call} AS c |> SELECT vstack(c) AS chart"
+        "{head} FROM one_row |> SELECT {call} AS c |> SELECT flex_column(c) AS chart"
     ))
     .await;
     assert!(standalone
@@ -3290,7 +3290,7 @@ fn control_options_reject_invalid_channels_and_bare_stack_calls() {
             "{option}"
         );
     }
-    let bad = "FROM one_row |> AGGREGATE mark_symbol(x => 1,controls => [hstack(text_box('A'))]) AS chart";
+    let bad = "FROM one_row |> AGGREGATE mark_symbol(x => 1,controls => [flex_row(text_box('A'))]) AS chart";
     assert!(pass::analysis(bad)
         .diagnostics
         .iter()
