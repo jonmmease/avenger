@@ -1,4 +1,5 @@
 //! Check JavaScript function definitions without loading or evaluating modules.
 
 mod checker;
-pub use checker::{check, Problem};
+mod libraries;
+pub use checker::{check, entry, Problem};

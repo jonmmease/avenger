@@ -122,7 +122,7 @@ mod tests {
             name: "increment".into(),
             kind: Kind::Scalar,
             module: None,
-            file: None,
+            origin: avenger_js::Source::Inline,
             output: ValueType::Int64,
             params: vec![Parameter {
                 name: "x".into(),

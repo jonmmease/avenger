@@ -146,18 +146,16 @@ pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
                     if op.is_none() {
                         return call.denied();
                     }
+                    if matches!(call.definition.origin, Source::Pending(_)) {
+                        return exec_err!(
+                            "JavaScript function {} needs npm preparation",
+                            call.definition.name
+                        );
+                    }
                     call.definition.validate()?;
                     call.specialize(&expr)?;
                     call.lease = Lease(op.clone());
-                    match &mut expr {
-                        Expr::ScalarFunction(f) => f.func = Arc::new(ScalarUDF::from(call)),
-                        Expr::AggregateFunction(f) => f.func = Arc::new(AggregateUDF::from(call)),
-                        Expr::WindowFunction(w) => {
-                            w.fun =
-                                WindowFunctionDefinition::WindowUDF(Arc::new(WindowUDF::from(call)))
-                        }
-                        _ => unreachable!(),
-                    }
+                    call.install(&mut expr);
                     Ok(Transformed::yes(expr))
                 })
             })

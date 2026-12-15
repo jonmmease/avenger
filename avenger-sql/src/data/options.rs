@@ -65,6 +65,7 @@ pub enum OptionPlace {
     /// The options of a window function: the `OPTIONS (...)` of a `CREATE FUNCTION` whose
     /// parameters an `OVER` follows.
     WindowFunction,
+    JsInlineFunction,
     /// The options of a module: the `OPTIONS (...)` of its `MODULE` statement.
     Module,
     /// The options of a variable: the `OPTIONS (...)` of a `DECLARE` of a type other than
@@ -268,6 +269,15 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         formats: &[],
         meaning: "Whether the `OVER` of a call of a window function takes an `ORDER BY`: 'required', 'allowed', or 'forbidden'. Without it, 'allowed'. A call in a mark's channel without `OVER`, or over a window of the mark call, takes the default order of the mark call's window.",
         values: &["required", "allowed", "forbidden"],
+    },
+    FileOption {
+        name: "library",
+        ty: OptionType::StringArray,
+        required: false,
+        places: &[OptionPlace::JsInlineFunction],
+        formats: &[],
+        meaning: "Public npm packages for an inline JavaScript function. Use libraries[\"package\"].name to read a named export.",
+        values: &[],
     },
     FileOption {
         name: "mark_title",
@@ -537,11 +547,18 @@ pub fn option_places(list: &SyntaxNode) -> Option<&'static [OptionPlace]> {
         }
         (OPTIONS, COLUMN_DEF | ALTER_COLUMN) => &[OptionPlace::Column],
         (OPTIONS, CREATE_FUNCTION_STMT) => {
-            let window = ast::CreateFunctionStmt::cast(parent)
-                .is_some_and(|create| create.caller_window().is_some());
-            match window {
-                true => &[OptionPlace::Function, OptionPlace::WindowFunction],
-                false => &[OptionPlace::Function],
+            let create = ast::CreateFunctionStmt::cast(parent)?;
+            let inline = create.js_language().is_some()
+                && create.function_body().is_none_or(|b| b.js_file().is_none());
+            match (create.caller_window().is_some(), inline) {
+                (true, true) => &[
+                    OptionPlace::Function,
+                    OptionPlace::WindowFunction,
+                    OptionPlace::JsInlineFunction,
+                ],
+                (true, false) => &[OptionPlace::Function, OptionPlace::WindowFunction],
+                (false, true) => &[OptionPlace::Function, OptionPlace::JsInlineFunction],
+                (false, false) => &[OptionPlace::Function],
             }
         }
         (OPTIONS, MODULE_STMT) => &[OptionPlace::Module],
@@ -853,6 +870,7 @@ impl<'a> Reader<'a> {
                         "{} is an option of files, which {what} doesn't read",
                         option.name
                     ),
+                    OptionPlace::JsInlineFunction => "library requires an inline LANGUAGE js function".to_string(),
                     OptionPlace::WindowFunction => format!(
                         "{} is an option of a window function, whose parameters an OVER and the name of its window follow",
                         option.name
@@ -926,7 +944,7 @@ impl<'a> Reader<'a> {
                 }
             }
             if let Value::Null = value {
-                if option.required {
+                if option.required || option.name == "library" {
                     self.error(value_range, format!("Option {} takes a value", option.name));
                 }
                 self.nulls.push(option.name);
@@ -1143,6 +1161,7 @@ pub(crate) fn selection_options(
 
 /// The options of a function, with the errors of the options.
 pub(crate) struct FunctionOptions {
+    pub libraries: Vec<String>,
     pub description: Option<String>,
     /// The `mark_window` of a window function, in lower case.
     pub mark_window: Option<String>,
@@ -1155,6 +1174,15 @@ pub(crate) struct FunctionOptions {
 }
 
 /// The options of a function in `options`, with the errors of the options.
+pub fn javascript_libraries(create: &ast::CreateFunctionStmt) -> Result<Vec<String>, String> {
+    let mut diagnostics = Vec::new();
+    let opts = function_options(create.options().as_ref(), &mut diagnostics);
+    if let Some(error) = diagnostics.first() {
+        return Err(error.message.clone());
+    }
+    Ok(opts.libraries)
+}
+
 pub(crate) fn function_options(
     options: Option<&ast::Options>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -1177,7 +1205,31 @@ pub(crate) fn function_options(
         }) => examples.clone(),
         _ => Vec::new(),
     };
+    let mut libraries = std::collections::BTreeMap::new();
+    if let Some(entry) = reader.entry("library") {
+        let at = entry.value_range;
+        if let Value::Strings(items) = entry.value.clone() {
+            if !(1..=16).contains(&items.len()) {
+                reader.error(at, "library requires between 1 and 16 package names");
+            }
+            for (text, range) in items {
+                match avenger_lock::specifier(&text) {
+                    Ok((name, _)) => {
+                        let request = text.strip_suffix("@*").unwrap_or(&text);
+                        if libraries
+                            .insert(name.to_owned(), request.to_owned())
+                            .is_some()
+                        {
+                            reader.error(range, format!("Duplicate library {name}"));
+                        }
+                    }
+                    Err(e) => reader.error(range, e),
+                }
+            }
+        }
+    }
     FunctionOptions {
+        libraries: libraries.into_values().collect(),
         description,
         mark_window,
         order_by,

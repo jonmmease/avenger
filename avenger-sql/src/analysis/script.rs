@@ -319,6 +319,7 @@ pub(crate) struct TempFunction {
     pub mark_title: Option<String>,
     pub body: ast::FunctionBody,
     pub js: Option<Arc<avenger_js::Definition>>,
+    pub libraries: Vec<String>,
     /// Whether a call from outside its module sees it.
     pub public: bool,
     /// The key of the import of its module, whose scope its body reads, or `None` for a
@@ -2286,6 +2287,7 @@ impl Pass<'_> {
         };
         let body = create.function_body()?;
         let crate::data::FunctionOptions {
+            libraries,
             description,
             mark_window,
             order_by,
@@ -2377,6 +2379,7 @@ impl Pass<'_> {
             mark_title,
             body,
             js: None,
+            libraries,
             public,
             module: module.map(|m| m.path.clone()),
             definition: module.is_none().then(|| name_path.syntax().text_range()),
@@ -2504,7 +2507,11 @@ impl Pass<'_> {
             module: function.module.clone(),
             params,
             output,
-            file,
+            origin: match file {
+                Some(path) => avenger_js::Source::File(path),
+                None if function.libraries.is_empty() => avenger_js::Source::Inline,
+                None => avenger_js::Source::Pending(function.libraries.clone()),
+            },
             source,
             kind: match function.kind {
                 Kind::Window => avenger_js::Kind::Window,
@@ -2522,19 +2529,26 @@ impl Pass<'_> {
             .map_err(|e| self.error(at, e.to_string()))
             .ok()?;
         #[cfg(not(target_arch = "wasm32"))]
-        if let Err(e) = avenger_js_analysis::check(&def) {
-            if let Some(file) = &def.file {
-                self.error(
-                    at,
-                    format!("JavaScript in {file} at byte {}: {}", e.offset, e.message),
-                );
-            } else {
-                self.error(
-                    decoded.spans.get(e.offset).copied().unwrap_or(at),
-                    format!("JavaScript: {}", e.message),
-                );
+        match avenger_js_analysis::check(&def) {
+            Ok(unused) => {
+                for request in unused {
+                    self.warnings.push(super::Diagnostic::new(at,format!("Unused JavaScript library {request}. Remove it to avoid fetching the package.")));
+                }
             }
-            return None;
+            Err(e) => {
+                if let avenger_js::Source::File(file) = &def.origin {
+                    self.error(
+                        at,
+                        format!("JavaScript in {file} at byte {}: {}", e.offset, e.message),
+                    );
+                } else {
+                    self.error(
+                        decoded.spans.get(e.offset).copied().unwrap_or(at),
+                        format!("JavaScript: {}", e.message),
+                    );
+                }
+                return None;
+            }
         }
         #[cfg(target_arch = "wasm32")]
         self.warnings.push(super::Diagnostic::new(
