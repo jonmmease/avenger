@@ -1231,6 +1231,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "avenger-js-npm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "avenger-lock",
+ "base64 0.22.1",
+ "futures",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+ "reqwest",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "avenger-js-quickjs"
 version = "0.1.0"
 dependencies = [
