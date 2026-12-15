@@ -50,6 +50,34 @@ assert.deepEqual(restored,saved);
 for (const invalid of [{x:undefined},{x:1n<<64n},{get x(){return 1;}}])
     assert.throws(()=>encode(invalid,charge));
 
+// Reuse scalar output as the next call’s input for each physical layout.
+const run = (params,out,f,input,kind='Scalar') => bind(JSON.stringify([kind,params.map(t=>[t,false]),out]))({default:f},input);
+const packet = n => new Uint8Array(new Uint32Array([0,0,n,0,0,0,32,0]).buffer);
+for (const [type,cell] of [
+    ['Float64',1.5],
+    ['Int64',2n],
+    ['String','﻿🧩'],
+    ['Boolean',true],
+    ['Numeric','-123456789.111111111'],
+    ['BigNumeric','-99999999999999999999999999.00000000000000000000000000000000000001'],
+    ['Bytes',new Uint8Array([1,2])],
+    ['Timestamp',-1n],
+    ['Date',-1],
+    [{Array:{Struct:[['foo','String'],['b','Bytes']]}},[{foo:'x',b:new Uint8Array([1,2])},null]],
+    [{Struct:[['list',{Array:'Int64'}]]},{list:[1n,2n,null]}]
+]) {
+ const values = [null,cell,null,cell];
+ let i = 0;
+ const [status,data]=run([],type,()=>values[i++],packet(4));
+ assert.equal(status,0);
+ data[3]=0;
+ i=0;
+ const [s,b]=run([type],type,x=>{assert.deepEqual(x,values[i++]);return x},data);
+ assert.equal(s,0); b[3]=0; assert.deepEqual(b,data);
+ const [st,c]=run([type],type,x=>{assert.deepEqual(x.toArray(),values);return x.toArray()},data,'Window');
+ assert.equal(st,0); c[3]=0; assert.deepEqual(c,data);
+}
+
 const decimal = bind('["Scalar",[],"Numeric"]');
 const single = new Uint8Array(new Uint32Array([0,0,1,0,0,0,32,0]).buffer);
 assert.equal(decimal({default:()=>2**53},single)[0],2);

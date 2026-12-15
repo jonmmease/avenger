@@ -188,7 +188,7 @@ impl Acc {
                     let actual = columns.get(i).ok_or_else(invalid)?;
                     codec::check(&p.ty, actual.data_type())?;
                     if !actual.is_empty()
-                        && crate::option_bytes(&ScalarValue::try_from_array(actual, 0)?)?
+                        && crate::argument_bytes(&ScalarValue::try_from_array(actual, 0)?)?
                             != *expected
                     {
                         return Err(invalid());
@@ -210,7 +210,11 @@ impl Acc {
             inputs.push(packet::Input {
                 ty: &p.ty,
                 array,
-                broadcast: p.constant,
+                shape: if p.constant {
+                    packet::Shape::Constant
+                } else {
+                    packet::Shape::Column
+                },
             });
         }
         if opts.next().is_some() {
@@ -258,21 +262,20 @@ impl Acc {
         for chunk in rows.chunks(8192) {
             selected.clear();
             for &i in chunk {
-                if !merge
-                    && !self.call.respect_nulls
-                    && inputs.iter().any(|p| !p.broadcast && p.array.is_null(i))
-                {
-                    continue;
-                }
                 if !merge {
                     for (col, p) in columns.iter().zip(&self.call.definition.params) {
-                        if let Some(allowed) = &p.allowed {
-                            let v = ScalarValue::try_from_array(col, i)?;
-                            if v.is_null() || !allowed.contains(&crate::option_bytes(&v)?) {
-                                return exec_err!("Invalid JavaScript option {}", p.name);
-                            }
+                        if p.allowed.is_some() {
+                            check_allowed(p, &ScalarValue::try_from_array(col, i)?)?
                         }
                     }
+                }
+                if !merge
+                    && !self.call.respect_nulls
+                    && inputs
+                        .iter()
+                        .any(|p| p.shape == packet::Shape::Column && p.array.is_null(i))
+                {
+                    continue;
                 }
                 selected.push(i);
             }

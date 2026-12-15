@@ -28,7 +28,7 @@ pub(crate) fn encode(value: &ScalarValue, out: &mut Vec<u8>) -> Result<()> {
         | ScalarValue::BinaryView(Some(v))
         | ScalarValue::LargeBinary(Some(v))
         | ScalarValue::FixedSizeBinary(_, Some(v)) => {
-            if v.len() > MAX_BYTES - 5 {
+            if v.len() > MAX_BYTES.saturating_sub(out.len() + 5) {
                 return exec_err!("JavaScript input exceeds 64 MiB");
             }
             out.push(8);
@@ -44,7 +44,7 @@ pub(crate) fn encode(value: &ScalarValue, out: &mut Vec<u8>) -> Result<()> {
         ScalarValue::Utf8(Some(v))
         | ScalarValue::Utf8View(Some(v))
         | ScalarValue::LargeUtf8(Some(v)) => {
-            if v.len() > MAX_BYTES - 5 {
+            if v.len() > MAX_BYTES.saturating_sub(out.len() + 5) {
                 return exec_err!("JavaScript input exceeds 64 MiB");
             }
             out.push(5);
@@ -56,6 +56,12 @@ pub(crate) fn encode(value: &ScalarValue, out: &mut Vec<u8>) -> Result<()> {
     Ok(())
 }
 pub(crate) fn decode(input: &mut &[u8], ty: &ValueType) -> Result<ScalarValue> {
+    if matches!(ty, ValueType::Array(_) | ValueType::Struct(_)) {
+        let mut output = nested::Output::new(ty);
+        let mut left = nested::LIMIT;
+        output.append(input, &mut left)?;
+        return ScalarValue::try_from_array(&output.finish()?, 0);
+    }
     fn take<'a>(input: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
         let Some((head, rest)) = input.split_at_checked(n) else {
             return exec_err!("Incomplete JavaScript result");

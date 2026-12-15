@@ -2209,13 +2209,20 @@ impl Pass<'_> {
             let options =
                 crate::data::parameter_options(parameter.options().as_ref(), &mut self.diagnostics);
             let values = match options.values {
-                Some((exprs, at)) => Some(self.param_values(&exprs, at, &ty)?),
+                Some((exprs, at)) => {
+                    Some(self.param_values(&exprs, at, &ty, create.js_language().is_some())?)
+                }
                 None => None,
             };
             // A call that omits the argument takes the default, so the default is one of the
             // values, and the call needs no check.
             if let (Some(values), Some(default), Some(at)) = (&values, &default, parameter.expr()) {
-                if !literal_value(default).is_some_and(|default| values.contains(&default)) {
+                let accepted = if create.js_language().is_some() {
+                    avenger_js::constant(default).is_ok_and(|v| js_allowed(values, &v))
+                } else {
+                    literal_value(default).is_some_and(|default| values.contains(&default))
+                };
+                if !accepted {
                     self.error(at.syntax().text_range(), takes_one_of(&param_name, values));
                     return None;
                 }
@@ -2358,15 +2365,55 @@ impl Pass<'_> {
                 Ty::Bytes => ValueType::Bytes,
                 Ty::Date => ValueType::Date,
                 Ty::Timestamp => ValueType::Timestamp,
+                Ty::Array(t) => ValueType::Array(Box::new(js_type(t)?)),
+                Ty::Struct(fields) => ValueType::Struct(
+                    fields
+                        .iter()
+                        .map(|(name, t)| Some((name.clone(), js_type(t)?)))
+                        .collect::<Option<_>>()?,
+                ),
                 Ty::String => ValueType::String,
                 _ => return None,
             })
+        }
+        fn invalid_field(ty: ast::Type) -> Option<TextRange> {
+            match ty {
+                ast::Type::ArrayType(a) => invalid_field(a.ty()?),
+                ast::Type::StructType(s) => {
+                    let mut names = std::collections::HashSet::new();
+                    for field in s.struct_fields() {
+                        let name = field.name().and_then(|n| n.text()).unwrap_or_default();
+                        if name.is_empty() || !names.insert(name.to_ascii_lowercase()) {
+                            return Some(field.syntax().text_range());
+                        }
+                        if let Some(range) = invalid_field(field.ty()?) {
+                            return Some(range);
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+        let declared = create
+            .param_list()?
+            .parameters()
+            .filter_map(|p| match p.param_type()? {
+                ast::ParamType::Type(ty) => Some(ty),
+                _ => None,
+            })
+            .chain(create.returns_clause().and_then(|r| r.ty()));
+        for ty in declared {
+            if let Some(range) = invalid_field(ty) {
+                self.error(range, "JavaScript structs require unique named fields");
+                return None;
+            }
         }
         let at = create.js_language()?.syntax().text_range();
         let Some(output) = function.returns.as_ref().and_then(js_type) else {
             self.error(
                 at,
-                "LANGUAGE js requires RETURNS BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE or TIMESTAMP",
+                "LANGUAGE js requires RETURNS BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE, TIMESTAMP, ARRAY or named STRUCT",
             );
             return None;
         };
@@ -2384,7 +2431,7 @@ impl Pass<'_> {
             }) else {
                 self.error(
                     at,
-                    "JavaScript parameters require BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE or TIMESTAMP",
+                    "JavaScript parameters require BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE, TIMESTAMP, ARRAY or named STRUCT",
                 );
                 return None;
             };
@@ -3261,6 +3308,7 @@ impl Pass<'_> {
         exprs: &[ast::Expr],
         at: TextRange,
         ty: &ParamTy,
+        js: bool,
     ) -> Option<Vec<ScalarValue>> {
         let want = match ty {
             ParamTy::Value(want) => want,
@@ -3300,7 +3348,11 @@ impl Pass<'_> {
                 return None;
             }
             let coerced = self.coerce_to(planned, want, scope)?;
-            let Some(value) = literal_value(&coerced) else {
+            let Some(value) = (if js {
+                avenger_js::constant(&coerced).ok()
+            } else {
+                literal_value(&coerced)
+            }) else {
                 self.error(range, "A value of the option values is a literal");
                 return None;
             };
@@ -3308,7 +3360,7 @@ impl Pass<'_> {
                 self.error(range, "The option values takes no NULL");
                 return None;
             }
-            if values.contains(&value) {
+            if (js && js_allowed(&values, &value)) || (!js && values.contains(&value)) {
                 self.error(
                     range,
                     format!("The option values takes {} twice", value_text(&value)),
@@ -3700,7 +3752,13 @@ impl Pass<'_> {
                         && found == *want
                         && matches!(
                             want,
-                            Ty::Numeric | Ty::BigNumeric | Ty::Date | Ty::Timestamp | Ty::Bytes
+                            Ty::Numeric
+                                | Ty::BigNumeric
+                                | Ty::Date
+                                | Ty::Timestamp
+                                | Ty::Bytes
+                                | Ty::Array(_)
+                                | Ty::Struct(_)
                         )
                     {
                         value
@@ -3714,7 +3772,11 @@ impl Pass<'_> {
                     return None;
                 }
             };
-            if param.not_aggregate && given && !one_value(&value) {
+            if param.not_aggregate
+                && given
+                && !one_value(&value)
+                && !(function.js.is_some() && avenger_js::constant(&value).is_ok())
+            {
                 self.error(
                     at,
                     format!(
@@ -3729,6 +3791,21 @@ impl Pass<'_> {
             // body as it is, where a place that takes one value reads it, and the call's result
             // checks it.
             let value = match (&param.values, given) {
+                (Some(allowed), true) if function.js.is_some() => {
+                    if let Ok(v) = avenger_js::constant(&value) {
+                        if !js_allowed(allowed, &v) {
+                            self.error(at, takes_one_of(&param.name, allowed));
+                            return None;
+                        }
+                        if let Some((_, Some(range))) = strings.iter().find(|(arg, _)| *arg == at) {
+                            self.model.enum_values.push(EnumValue {
+                                range: *range,
+                                param: param.name.clone(),
+                            });
+                        }
+                    }
+                    value
+                }
                 (Some(allowed), true) => {
                     match self.literal_in(&value, allowed, param, at, &strings)? {
                         true => value,
@@ -5247,6 +5324,15 @@ fn name_range(stmt: &ast::Stmt) -> TextRange {
     path.map_or(stmt.syntax().text_range(), |path| {
         path.syntax().text_range()
     })
+}
+
+fn js_allowed(values: &[ScalarValue], value: &ScalarValue) -> bool {
+    let Ok(bytes) = avenger_js::option_bytes(value) else {
+        return false;
+    };
+    values
+        .iter()
+        .any(|v| avenger_js::option_bytes(v).is_ok_and(|b| b == bytes))
 }
 
 /// Whether `value`, an argument in its parameter's type, is one value for the call: a literal,
