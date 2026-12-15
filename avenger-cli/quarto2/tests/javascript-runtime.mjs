@@ -1,5 +1,6 @@
 // Exercise a published graph with the real query worker and no package cache.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import { readFile, writeFile, readdir } from "node:fs/promises";
@@ -10,7 +11,7 @@ import { execFileSync } from "node:child_process";
 export const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const binary = process.env.AVENGER || join(repo, "target/release/avenger");
 
-export async function checkDocument(project, documentPath, { outputs, tamper, playback, change }) {
+export async function checkDocument(project, documentPath, { outputs, tamper, playback, change, chapter }) {
   const text = await readFile(documentPath, "utf8");
   let report;
   const server = createServer(async (req, res) => {
@@ -30,8 +31,8 @@ export async function checkDocument(project, documentPath, { outputs, tamper, pl
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   const origin = "http://127.0.0.1:" + server.address().port;
-  function render(origin) {
-    const input = JSON.stringify({ protocol: 2, document: documentPath, text,
+  function render(origin, document = documentPath, source = text) {
+    const input = JSON.stringify({ protocol: 2, document, text: source,
       projectDir: project, interactive: true, colorSchemes: ["light"], image: {format:"svg"} });
     const env = { ...process.env, AVENGER_ALLOW_JS: "1", AVENGER_JS_PUBLISH_ORIGIN: origin };
     env.AVENGER_OFFLINE = "1";
@@ -53,8 +54,33 @@ export async function checkDocument(project, documentPath, { outputs, tamper, pl
     report = "<!doctype html><head>" + result.header + "</head><body style='max-width:760px'>" +
       result.cells.map(cell => cell.outputs[0].data["text/html"]).join("") + "</body>";
     assert(result.header,JSON.stringify(result).slice(0,1024));
-    const config = JSON.parse(result.header.match(/id="avenger-runtime">([^<]+)/)[1]);
+    const configuration = result => JSON.parse(result.header.match(/id="avenger-runtime">([^<]+)/)[1]);
+    const config = configuration(result);
     assert(config.publication);
+    if (chapter) {
+      const other = join(project, "second.av.qmd");
+      await writeFile(other, chapter);
+      const second = configuration(render(origin, other, chapter));
+      const manifest = async c => JSON.parse(await readFile(join(project, c.publication.manifest)));
+      const a = await manifest(config), b = await manifest(second);
+      assert.deepEqual(a.files, b.files);
+      assert.deepEqual(a.fonts, b.fonts);
+      assert.notEqual(a.graphs[0].path, b.graphs[0].path);
+      const changed = Object.keys(b.functions).filter(id => !a.functions[id]);
+      assert.equal(changed.length, 1);
+      for (const [id, file] of Object.entries(b.functions)) {
+        if (id !== changed[0]) assert.deepEqual(file, a.functions[id]);
+      }
+      const root = join(project, second.runtime);
+      const data = await readFile(join(root, b.functions[changed[0]].path), "utf8");
+      assert.equal(data.split("chapter two").length, 2, "one copy of the function body");
+      for (const folder of ["assets", "functions", "graphs", "manifests"]) {
+        for (const name of await readdir(join(root, folder))) {
+          const bytes = await readFile(join(root, folder, name));
+          assert.equal(name.split(".")[0], createHash("sha256").update(bytes).digest("hex"));
+        }
+      }
+    }
     const engine = process.env.ENGINE || "chromium";
     browser = await createRequire(import.meta.url)("playwright")[engine].launch({
       channel: engine==="chromium" ? "chrome" : undefined, headless:true,
@@ -69,6 +95,18 @@ export async function checkDocument(project, documentPath, { outputs, tamper, pl
     page.on("pageerror", e => errors.push(e.message));
     page.on("console", m => console.log(m.text()));
     await page.goto(origin);
+    if (tamper) {
+      await page.route("**/functions/*.js", async route => {
+        const bytes = Buffer.from(await (await route.fetch()).body());
+        bytes[0] ^= 1;
+        await route.fulfill({ body: bytes });
+      });
+      await assert.rejects(page.evaluate(async config => {
+        const { createRuntime } = await import(new URL(config.query, new URL(config.runtime, location.href)));
+        await createRuntime({ publication: config.publication });
+      }, config), /publication integrity/);
+      await page.unroute("**/functions/*.js");
+    }
     const sizes = await page.evaluate(async ({config, change}) => {
       const base = new URL(config.runtime, location.href);
       const { createRuntime } = await import(new URL(config.query, base));

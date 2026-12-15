@@ -211,20 +211,23 @@ pub fn factory(def: &Definition) -> Result<String, Problem> {
     })?;
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, &source, SourceType::mjs()).parse();
-    // Managed dependencies collect their license notices at the start of the module.
-    // Keep them with the factory when the original source is omitted from publication.
+    // Keep the notices collected before bundling and any top-level legal
+    // comments (esbuild can put them at the end). Statement slices below
+    // already include their own internal comments.
     let mut body = String::new();
+    let statements = &parsed.program.body;
     for comment in &parsed.program.comments {
-        if parsed
-            .program
-            .body
-            .first()
-            .is_some_and(|s| comment.span.end > s.span().start)
+        let i = statements.partition_point(|stmt| stmt.span().end <= comment.span.start);
+        if statements
+            .get(i)
+            .is_some_and(|stmt| stmt.span().start < comment.span.end)
         {
-            break;
+            continue;
         }
-        body.push_str(&source[comment.span.start as usize..comment.span.end as usize]);
-        body.push('\n');
+        if comment.is_legal() || (i == 0 && matches!(def.origin, avenger_js::Source::Bundle)) {
+            body.push_str(&source[comment.span.start as usize..comment.span.end as usize]);
+            body.push('\n');
+        }
     }
     let mut fields = Vec::new();
     for stmt in &parsed.program.body {

@@ -2,14 +2,14 @@
 //! Every resolve/load hook returns a module or an error. Falling through
 //! to the filesystem or the host's node_modules is never an option.
 use crate::Resolved;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use avenger_js::{Definition, Definitions, Source};
 use rolldown::{
+    Bundler, BundlerOptions, OutputFormat,
     plugin::{
         HookLoadArgs, HookLoadOutput, HookLoadReturn, HookResolveIdArgs, HookResolveIdOutput,
         HookResolveIdReturn, HookUsage, Plugin, PluginContext, SharedLoadPluginContext,
     },
-    Bundler, BundlerOptions, OutputFormat,
 };
 
 use std::{

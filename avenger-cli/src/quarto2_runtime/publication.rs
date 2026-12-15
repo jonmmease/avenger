@@ -159,8 +159,9 @@ pub(crate) fn publish(
         files.insert(name, write("assets", suffix, data)?);
     }
     let mut fonts = Vec::new();
-    for (_, face) in avenger_fonts::FACES {
-        fonts.push(write("assets", "ttf", &avenger_fonts::decompress(face))?);
+    for (name, face) in avenger_fonts::FACES {
+        let suffix = name.rsplit_once('.').expect("font extension").1;
+        fonts.push(write("assets", suffix, &avenger_fonts::decompress(face))?);
     }
     files.insert("loader.js", write("assets", "js", LOADER.as_bytes())?);
     files.insert("worker.js", write("assets", "js", worker()?.as_bytes())?);
@@ -214,7 +215,19 @@ impl Publication {
 }
 #[cfg(test)]
 mod tests {
-    use super::approved_origin;
+    use super::{approved_origin, store};
+    use std::fs;
+
+    #[test]
+    fn reuse_requires_matching_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = || store(dir.path(), "functions", "js", b"one");
+        let path = dir.path().join(write().unwrap().path);
+        fs::write(&path, b"two").unwrap();
+        assert!(write().is_err());
+        assert_eq!(fs::read(path).unwrap(), b"two");
+    }
+
     #[test]
     fn publication_requires_a_canonical_origin() {
         for good in [

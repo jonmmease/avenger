@@ -15,6 +15,10 @@ The engine extension runs the `{avenger-sql}` cells of a Quarto 2 document throu
 
 Review the functions and [their dependencies](../README.md#javascript-libraries) before setting `AVENGER_ALLOW_JS=1`. For a live document, set `AVENGER_JS_PUBLISH_ORIGIN` to the exact origin that will serve it. The page receives the bundled code. Its readers need no access to jsDelivr.
 
+Live JavaScript pages in a book share files under `_avenger/sandbox/`. The engine names each runtime file, font, function, graph and manifest by the SHA-256 hash of its contents. A page pins its manifest, and the browser verifies the individual functions before assembling the offline worker. Changing one function gives that function, its graph and the manifest new URLs. Other chapters can keep using the old URLs.
+
+Keep `"_avenger/**"` in Quarto's `project.resources`. A host can serve the hashed files with `Cache-Control: public, max-age=31536000, immutable` for a public book. The engine leaves earlier versions in place for other chapters. To discard unused files, remove `_avenger/sandbox/` before a full rebuild of the book.
+
 Use `AVENGER_OFFLINE=1` to require local copies at render time. The [soccer report](../../examples/quarto-soccer/) includes its dependencies in the project so it can render with an empty cache.
 
 ## Page images
