@@ -40,10 +40,10 @@ function runWorker(endpoint, isolated) {
           const { digest, ids } = request.approval;
           if (await isolated.hash(request.bytes) !== digest) throw Error("publication graph");
           const descriptors = Object.fromEntries(ids.map(id => [id, isolated.definitions[id]]));
-          graph = ids.length ? library.ChartGraph.openApproved(request.bytes, digest,
-            JSON.stringify(descriptors), isolated.functions) : new library.ChartGraph(request.bytes);
+          graph = ids.length ? library.WorkerGraph.openApproved(request.bytes, digest,
+            JSON.stringify(descriptors), isolated.functions) : new library.WorkerGraph(request.bytes);
         } else {
-          graph = new library.ChartGraph(request.bytes);
+          graph = new library.WorkerGraph(request.bytes);
         }
         const session = { graph, charts: [], revision: 0, dirty: false };
         sessions.set(id, session);

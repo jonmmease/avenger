@@ -54,8 +54,11 @@ export async function createClient(options = {}) {
     throw TypeError("publication fixes runtime assets");
   }
   const assets = options.publication ? await publicationAssets(options.publication) : null;
-  const library = assets?.library ?? await import(glue);
-  if (!library.ChartGraph) throw TypeError("expected avenger-query-web glue");
+  const [library, { ViewGroup }] = await Promise.all([
+    assets?.library ?? import(glue),
+    assets ?? import(asset("avenger-views.js")),
+  ]);
+  if (!library.WorkerGraph) throw TypeError("expected avenger-query-web glue");
   let page = libraries.get(library);
   if (!page) {
     const module = assets ? Promise.resolve(null) : initialize(library, options.wasm ?? asset("avenger_query_web_bg.wasm"));
@@ -423,7 +426,7 @@ export async function createClient(options = {}) {
   }
 
   return {
-    library, connect, isolated: !!assets,
+    library, ViewGroup, connect, isolated: !!assets,
     get order() { return inputOrder; },
     close() { stop("teardown"); },
   };
@@ -461,10 +464,9 @@ export async function createRuntime(options = {}) {
 }
 
 function open(client, source, onError, remove) {
-  const views = new Set();
+  const group = new client.ViewGroup(() => error("view", true));
+  const views = group.elements;
   const listeners = new Set();
-  const selections = new Map(), variables = new Map();
-  let nextView = 0;
   let closed = false;
 
   // Until the caller owns the handle, failures reject openGraph instead.
@@ -495,17 +497,7 @@ function open(client, source, onError, remove) {
   }
 
   function update(slots, order, restyled, restore) {
-    for (const { output, view, id } of views) {
-      if (!view) continue;
-      const bytes = session.charts[output];
-      const replaced = slots.has(output) && bytes;
-      try {
-        if (replaced) view.setChart(bytes);
-        if (replaced || restyled || restore?.has(id)) session.applyState(view);
-      } catch {
-        error("view", true);
-      }
-    }
+    group.update(slots, order, restyled, restore);
     for (const listener of [...listeners]) {
       for (const output of restyled ? session.charts.keys() : slots) {
         if (!listeners.has(listener)) break;
@@ -515,20 +507,19 @@ function open(client, source, onError, remove) {
   }
 
   const session = client.connect(source, update, error);
+  group.session = session;
 
   async function createView(canvas, { output = 0, onChange, onFocus, onEvents, ...options } = {}) {
     check();
     if (client.isolated && (options.fetchImages || options.imageBaseUrl !== undefined)) throw Error("publication image policy");
     if (!Number.isInteger(output) || !session.charts[output]) throw RangeError("no chart at output " + output);
     const bytes = session.charts[output];
-    // Reserve the high half of the u32 focus keys for managed views.
-    const id = 0x80000000 + nextView++;
-    const entry = { output, id };
+    const entry = { output: () => output };
     views.add(entry);
     const live = () => views.has(entry) && !session.failed;
     function close() {
       if (!views.delete(entry)) return;
-      if (entry.focused && !session.failed) session.focus(id);
+      group.focus(entry);
       entry.view?.free();
     }
     let view;
@@ -539,29 +530,12 @@ function open(client, source, onError, remove) {
         ...(client.isolated ? { fetchImages: false } : {}),
         onChange(change) {
           if (!live()) return;
-          if (change.selections.length || change.variables.length) {
-            const state = change.bytes.slice();
-            const local = change.selections.filter(name => !session.writes.has(name));
-            for (const name of local) selections.set(name, state);
-            for (const name of change.variables) variables.set(name, state);
-            if (local.length || change.variables.length) {
-              for (const other of views) {
-                if (other === entry || !other.view) continue;
-                try {
-                  other.view.setState(state, { selections: local, modes: false, views: false });
-                } catch {
-                  error("view", true);
-                }
-              }
-            }
-            session.change(state, id, local.length !== change.selections.length);
-          }
+          group.change(entry, change);
           onChange?.(change);
         },
         onFocus(focus) {
           if (!live()) return;
-          entry.focused = focus.selection != null;
-          session.focus(id, focus.bytes);
+          group.focus(entry, focus);
           onFocus?.(focus);
         },
         onEvents: session.readsEvents || onEvents ? frame => {
@@ -575,13 +549,7 @@ function open(client, source, onError, remove) {
       // this canvas waits for its GPU device.
       const latest = session.charts[output];
       if (latest && latest !== bytes) view.setChart(latest);
-      for (const [name, state] of selections) {
-        view.setState(state, { selections: [name], variables: false, modes: false, views: false });
-      }
-      for (const [name, state] of variables) {
-        view.setState(state, { selections: false, variables: [name], modes: false, views: false });
-      }
-      session.applyState(view);
+      group.apply(view);
       // Publish the view only after catch-up. Until then this call owns it,
       // even if close() removes the pending entry.
       check();
@@ -624,8 +592,8 @@ function open(client, source, onError, remove) {
       session.close();
       session.charts.length = 0;
       session.state = undefined;
-      selections.clear();
-      variables.clear();
+      group.selections.clear();
+      group.variables.clear();
       listeners.clear();
       for (const entry of views) entry.view?.free();
       views.clear();
@@ -709,12 +677,14 @@ async function publicationAssets({ origin, manifest, digest }) {
   if (entries.reduce((total, file) => total + size(file), 0) > 32 << 20) {
     throw Error("publication function size");
   }
-  const [bootstrap, glue, compressed, factories] = await Promise.all([
+  const [bootstrap, glue, views, compressed, factories] = await Promise.all([
     pinned(files["worker.js"]), pinned(files["avenger_query_web.js"]),
-    pinned(files["avenger_query_web_bg.wasm.gz"], meta.raw),
+    pinned(files["avenger-views.js"]), pinned(files["avenger_query_web_bg.wasm.gz"], meta.raw),
     Promise.all(entries.map(file => pinned(file))),
   ]);
-  const parts = [bootstrap, "([\n"];
+  // Instantiate the same verified factory separately in each realm. Only
+  // the trusted worker closure receives the worker's bindings.
+  const parts = [bootstrap, "(", glue, "(),[\n"];
   for (const factory of factories) parts.push(factory, ",\n");
   parts.push("]);\n");
   const worker = new Uint8Array(await new Blob(parts).arrayBuffer());
@@ -724,11 +694,12 @@ async function publicationAssets({ origin, manifest, digest }) {
   }
   if (wasm.length !== meta.raw.length || await sha256(wasm) !== meta.raw.digest ||
       new DataView(wasm.buffer).getUint32(0) !== 0x0061736d) throw Error("publication wasm");
-  const glueUrl = URL.createObjectURL(new Blob([glue], { type: "text/javascript" }));
-  let library;
-  try { library = await import(glueUrl); } finally { URL.revokeObjectURL(glueUrl); }
+  const glueUrl = URL.createObjectURL(new Blob(
+    [glue, "\nexport default createBindings(import.meta.url);\n", views], { type: "text/javascript" }));
+  let library, ViewGroup;
+  try { ({ default: library, ViewGroup } = await import(glueUrl)); } finally { URL.revokeObjectURL(glueUrl); }
   await library.default({ module_or_path: await WebAssembly.compile(wasm) });
-  return { library, wasm, worker, meta, digest, pinned };
+  return { library, wasm, worker, meta, digest, pinned, ViewGroup };
 }
 
 // This function is serialized into a scripts-only opaque frame. It has no
