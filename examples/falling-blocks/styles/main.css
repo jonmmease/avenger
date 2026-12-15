@@ -1,0 +1,8 @@
+@import 'std:base.css';
+
+chart { background: #242128; color: #fff2d8; padding: 12; }
+mark.tray { fill: #16151b; }
+mark.glaze { fill: #ffffff66; }
+mark.card { fill: #36323c; stroke: #6a6065; stroke-width: 1; }
+plot.caption { color: #c5b7b2; font-size: 11; font-weight: bold; }
+plot.keys { color: #ffbe77; font-size: 13; font-weight: bold; }
