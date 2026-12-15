@@ -1291,3 +1291,20 @@ fn lambda_parameters_hide_outer_names() {
     let (items, _) = complete("FROM penguins |> SELECT ARRAY_FILTER([1], i -> TRUE), $0");
     assert!(item(&items, "i").is_none());
 }
+
+#[test]
+fn lambda_completions_use_the_body_and_nested_field_types() {
+    let (items, _) = complete("FROM penguins AS P |> SELECT ARRAY_TRANSFORM([STRUCT(STRUCT(1 AS score) AS p)], p -> p.p.$0)");
+    assert!(item(&items, "score").is_some(), "{items:?}");
+    assert!(item(&items, "p").is_none());
+    assert!(item(&items, "species").is_none());
+    for sql in [
+        "FROM penguins |> SELECT ARRAY_TRANSFORM([1], x -> $0)",
+        "FROM penguins |> SELECT ARRAY_TRANSFORM([1], x -> r$0)",
+        "FROM penguins |> AGGREGATE ARRAY_TRANSFORM([1], x -> $0)",
+    ] {
+        let (items, _) = complete(sql);
+        assert!(item(&items, "SUM").is_none(), "{sql}");
+        assert!(item(&items, "RANK").is_none(), "{sql}");
+    }
+}

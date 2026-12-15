@@ -777,12 +777,18 @@ impl Document {
     /// After `name.`, the columns of the range variable `name`, or the fields of the struct
     /// column `name`.
     fn fields(&self, dot: &SyntaxToken, scope: Option<&OperatorScope>, items: &mut Items) {
-        if let Some(name) = dot.prev_token().filter(|t| !t.kind().is_trivia()) {
-            let name = unquote(name.text());
+        let name = dot.prev_token().filter(|t| !t.kind().is_trivia());
+        // In p.p. the second p is a field, never a new lexical lookup.
+        let nested = name
+            .as_ref()
+            .and_then(SyntaxToken::prev_token)
+            .is_some_and(|t| t.kind() == SyntaxKind::DOT);
+        let qualifier = name.as_ref().map(|token| unquote(token.text()));
+        if let Some(name) = qualifier.as_deref().filter(|_| !nested) {
             if let Some(column) = self
                 .lexical_columns(dot, dot.text_range().start())
                 .into_iter()
-                .find(|col| col.name.eq_ignore_ascii_case(&name))
+                .find(|col| col.name.eq_ignore_ascii_case(name))
             {
                 if let Some(fields) = column.ty.as_ref().and_then(struct_fields) {
                     push_fields(fields, items);
@@ -794,7 +800,7 @@ impl Document {
             push_fields(marks, items);
             return;
         }
-        let Some(scope) = scope else {
+        let Some(scope) = scope.filter(|_| !nested) else {
             if let Some(fields) =
                 (self.model().field_base_at(dot.text_range().start())).and_then(struct_fields)
             {
@@ -802,10 +808,9 @@ impl Document {
             }
             return;
         };
-        let Some(qualifier) = dot.prev_token().filter(|token| !token.kind().is_trivia()) else {
+        let Some(qualifier) = qualifier else {
             return;
         };
-        let qualifier = unquote(qualifier.text());
         // The range variable of the operator, or else of an enclosing query.
         if let Some(range_variable) = (scope.range_variables.iter())
             .chain(&scope.outer_range_variables)

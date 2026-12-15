@@ -309,3 +309,20 @@ async fn by_checks_the_key_and_keeps_a_general_value() {
         .unwrap();
     assert_eq!(pass::values::cell(bs[0].column(0), 0), "0-1 0 0:0:0");
 }
+
+#[tokio::test]
+async fn lambdas_can_carry_general_intervals_but_cannot_compare_them() {
+    let mixed = "ARRAY_TRANSFORM([TRUE, FALSE], f -> IF(f, INTERVAL 1 MONTH, INTERVAL 1 DAY))";
+    pass::value(mixed).await.unwrap();
+    rejects(&format!("FROM one |> SELECT ARRAY_MIN({mixed}) AS v"));
+    rejects(&format!(
+        "FROM one |> SELECT RANGE_BUCKET(INTERVAL 1 DAY,{mixed}) AS v"
+    ));
+    rejects("FROM one |> SELECT SAFE.ARRAY_FILTER([INTERVAL 1 MONTH,INTERVAL 1 DAY],x -> x = INTERVAL 1 DAY) AS a");
+    let v = pass::value(
+        "ARRAY_LENGTH(ARRAY_FILTER([INTERVAL 1 MONTH,INTERVAL 1 DAY], x -> x IS NOT NULL))",
+    )
+    .await
+    .unwrap();
+    assert_eq!(pass::values::cell(&v, 0), "2");
+}
