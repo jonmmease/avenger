@@ -64,6 +64,45 @@ The CLI stores remote images and map tiles under `images/` and JavaScript depend
 | Windows | `%LOCALAPPDATA%\avenger` |
 | Other platforms | `$XDG_CACHE_HOME/avenger` or `~/.cache/avenger` |
 
+## JavaScript function values
+
+Scalar functions receive one logical value per SQL argument for each row. A window receives each ordered partition as one column per varying argument and returns one result per row. An aggregate exports `initialState`, `update`, `merge` and `finalize`. Its `update(state, ...columns)` mutates state once per batch. A `NOT AGGREGATE` parameter stays a single value. Write functions that do not depend on batch boundaries, call order or retained module state.
+
+Read a column with `column.get(i)`, iterate it with `for ... of`, or materialize an ordinary array with `column.toArray()`. Each column has `length`, `nullCount`, `isValid(i)` and a packed `validity` bitmap (null when all rows are valid). Bit zero of the first byte describes row zero. SQL nulls read as `null`. Treat the input buffers as read-only. A dense FLOAT64 or INT64 column has a fast path through `.values` after checking `nullCount === 0`. Booleans expose packed `.bits` and strings expose `.offsets` and UTF-8 `.bytes`.
+
+Return a dense ordinary array from a window. FLOAT64 and INT64 also accept a matching `Float64Array` or `BigInt64Array`, optionally wrapped in `{values, validity}` with a packed `Uint8Array` mask. Logical INT64 inputs are bigints. Ordinary INT64 results can also be safe integers or signed decimal integer strings. JavaScript has already converted values assigned to typed arrays before Avenger can validate them.
+
+BYTES columns expose offsets and bytes. DATE and TIMESTAMP columns have Int32Array and BigInt64Array values and accept the same typed window results as numeric columns. List columns expose offsets and a child column. Struct columns expose named child columns through `.fields`. When a struct is null, each of its fields reads as null at that row. Aggregates skip rows with null inputs by default. Use `RESPECT NULLS` to include them.
+
+| SQL type | JavaScript value |
+| --- | --- |
+| `BOOL`, `STRING`, `FLOAT64` | Boolean, string, number |
+| `INT64` | A `bigint` such as `42n`. Results can also be safe integers or base-10 integer strings. |
+| `NUMERIC`, `BIGNUMERIC` | Canonical decimal string, including for integers. Return a string to preserve exact digits. Avenger rejects results that exceed the precision or require rounding. |
+| `BYTES` | An independent `Uint8Array`. |
+| `DATE` | Integer days since 1970-01-01. |
+| `TIMESTAMP` | A bigint count of microseconds since the Unix epoch in UTC. |
+| `ARRAY<T>` | A dense array of converted elements. Each list cell is a separate array. |
+| `STRUCT<…>` | An object with exactly the declared field names and spelling. Fields and array elements can be null. |
+
+For example, the following window returns a displacement for each position. The first position in each partition has no predecessor.
+
+```sql
+CREATE FUNCTION movement(points STRUCT<x FLOAT64, y FLOAT64>) OVER w
+RETURNS STRUCT<dx FLOAT64, dy FLOAT64> LANGUAGE js AS r"""
+  return points.toArray().map((p, i) => {
+    const q = i ? points.get(i - 1) : null;
+    if (p?.x == null || p.y == null || q?.x == null || q.y == null) return null;
+    return {dx: p.x - q.x, dy: p.y - q.y};
+  });
+""";
+
+FROM tracking
+|> EXTEND movement(STRUCT(x_m AS x, y_m AS y))
+          OVER (PARTITION BY player_id ORDER BY frame_id) AS delta
+|> SELECT player_id, frame_id, delta.dx, delta.dy;
+```
+
 ## JavaScript libraries
 
 Inline scalar, aggregate and window functions can use public npm packages. Avenger downloads ES modules from jsDelivr and bundles the selected exports into each function. An aggregate body contains four named exports.
@@ -343,11 +382,3 @@ Remove `TEMP` or `TEMPORARY` from script definitions. In a load, replace `LOAD D
 ## Styles for a script
 
 Write `IMPORT STYLESHEET 'brand.css';` in a script or cell. Paths start at the styles root. CSS files resolve their own `@import` paths relative to the importing file. The project default comes first, then the script imports in order, then command-line overrides. Explicit mark options have priority. All cells in a document share the imports.
-
-### JavaScript columns and results
-
-Scalar functions receive one logical value per SQL argument for each row. A window receives each ordered partition as one column per varying argument and returns one result per row. An aggregate exports `initialState`, `update`, `merge` and `finalize`. Its `update(state, ...columns)` mutates state once per batch. A `NOT AGGREGATE` parameter stays a single value. Write functions that do not depend on batch boundaries, call order or retained module state.
-
-Read a column with `column.get(i)`, iterate it with `for ... of`, or materialize an ordinary array with `column.toArray()`. Each column has `length`, `nullCount`, `isValid(i)` and a packed `validity` bitmap (null when all rows are valid). Bit zero of the first byte describes row zero. SQL nulls read as `null`. Treat the input buffers as read-only. A dense FLOAT64 or INT64 column has a fast path through `.values` after checking `nullCount === 0`. Booleans expose packed `.bits` and strings expose `.offsets` and UTF-8 `.bytes`.
-
-Return a dense ordinary array from a window. FLOAT64 and INT64 also accept a matching `Float64Array` or `BigInt64Array`, optionally wrapped in `{values, validity}` with a packed `Uint8Array` mask. Logical INT64 inputs are bigints. Ordinary INT64 results can also be safe integers or signed decimal integer strings. JavaScript has already converted values assigned to typed arrays before Avenger can validate them.

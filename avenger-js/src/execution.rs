@@ -59,7 +59,30 @@ impl Definition {
         );
         error.row = row.filter(|i| *i < 1_000_000);
         if status == 2 && path.len() <= 256 {
-            error.path = Some("result".into());
+            let mut label = String::from("result");
+            let mut t = &self.output;
+            for i in path
+                .split('/')
+                .map_while(|s| s.parse::<usize>().ok())
+                .take(32)
+            {
+                match t {
+                    ValueType::Struct(fields) if i < fields.len() => {
+                        label.push('.');
+                        label.extend(fields[i].0.chars().take(48));
+                        t = &fields[i].1;
+                    }
+                    ValueType::Array(child) => {
+                        label.push_str(&format!("[{i}]"));
+                        t = child;
+                    }
+                    _ => break,
+                }
+                if label.len() > 256 {
+                    break;
+                }
+            }
+            error.path = Some(label);
         }
         error
     }
@@ -177,6 +200,7 @@ impl Call {
         if input.len() > MAX_BYTES {
             return exec_err!("JavaScript input exceeds 64 MiB");
         }
+        crate::packet::preflight(&input, &self.definition, count)?;
         let out = op
             .executor
             .execute(self.definition.clone(), input, op)
@@ -195,7 +219,7 @@ impl Call {
     pub(crate) fn evaluate(&self, columns: &[ColumnarValue], n: usize) -> Result<ArrayRef> {
         use crate::{
             columnar::Selection,
-            packet::{self, Input},
+            packet::{self, Input, Shape},
         };
         let def = &self.definition;
         let ty = &def.output;
@@ -205,23 +229,21 @@ impl Call {
         let mut opts = self.options.iter();
         let mut inputs = Vec::with_capacity(columns.len());
         for (col, p) in columns.iter().zip(&def.params) {
-            let (array, broadcast) = match col {
-                ColumnarValue::Array(a) if a.len() == n => (a.clone(), false),
-                ColumnarValue::Scalar(s) => (s.to_array()?, true),
+            let (array, shape) = match col {
+                ColumnarValue::Array(a) if a.len() == n => (a.clone(), Shape::Column),
+                ColumnarValue::Scalar(s) => (s.to_array()?, Shape::Broadcast),
                 _ => return exec_err!("Invalid JavaScript argument length"),
             };
             codec::check(&p.ty, array.data_type())?;
-            if let Some(allowed) = &p.allowed {
+            // Constant expressions were checked once at specialization.
+            if !p.constant && p.allowed.is_some() {
                 for i in 0..array.len() {
-                    let v = ScalarValue::try_from_array(&array, i)?;
-                    if v.is_null() || !allowed.contains(&option_bytes(&v)?) {
-                        return exec_err!("Invalid JavaScript option {}", p.name);
-                    }
+                    check_allowed(p, &ScalarValue::try_from_array(&array, i)?)?;
                 }
             }
             if p.constant {
                 let bytes = opts.next().ok_or_else(columnar::invalid)?;
-                if n > 0 && option_bytes(&ScalarValue::try_from_array(&array, 0)?)? != *bytes {
+                if n > 0 && argument_bytes(&ScalarValue::try_from_array(&array, 0)?)? != *bytes {
                     return exec_err!("JavaScript option mismatch");
                 }
                 let mut rest = bytes.as_slice();
@@ -232,14 +254,14 @@ impl Call {
                 inputs.push(Input {
                     ty: &p.ty,
                     array: value.to_array()?,
-                    broadcast: true,
+                    shape: Shape::Constant,
                 });
                 continue;
             }
             inputs.push(Input {
                 ty: &p.ty,
                 array,
-                broadcast,
+                shape,
             });
         }
         if opts.next().is_some() {
@@ -287,7 +309,7 @@ impl Call {
     }
 }
 
-fn constant(expr: &Expr) -> Result<ScalarValue> {
+pub fn constant(expr: &Expr) -> Result<ScalarValue> {
     match expr {
         Expr::Literal(v, _) => Ok(v.clone()),
         Expr::Cast(c) => constant(&c.expr)?.cast_to(c.field.data_type()),
@@ -295,18 +317,96 @@ fn constant(expr: &Expr) -> Result<ScalarValue> {
             .cast_to(c.field.data_type())
             .or_else(|_| ScalarValue::try_new_null(c.field.data_type())),
         Expr::Negative(v) => constant(v)?.arithmetic_negate(),
+        Expr::ScalarFunction(call) if call.name() == "make_array" => {
+            use datafusion::common::utils::SingleRowListArrayBuilder;
+            let items = call.args.iter().map(constant).collect::<Result<Vec<_>>>()?;
+            let a = if items.is_empty() {
+                new_empty_array(&DataType::Null)
+            } else {
+                ScalarValue::iter_to_array(items)?
+            };
+            Ok(SingleRowListArrayBuilder::new(a)
+                .with_nullable(true)
+                .build_list_scalar())
+        }
+        Expr::ScalarFunction(call) if matches!(call.name(), "struct" | "named_struct") => {
+            use datafusion::common::scalar::ScalarStructBuilder;
+            let named = call.name() == "named_struct";
+            let mut builder = ScalarStructBuilder::new();
+            for (i, args) in call.args.chunks(if named { 2 } else { 1 }).enumerate() {
+                let (name, v) = match args {
+                    [key, value] => {
+                        let key = constant(key)?;
+                        let Some(name) = key.try_as_str().flatten() else {
+                            return exec_err!("Invalid constant struct field");
+                        };
+                        (name.to_owned(), constant(value)?)
+                    }
+                    [value] if !named => (format!("_field_{}", i + 1), constant(value)?),
+                    _ => return exec_err!("Invalid constant struct"),
+                };
+                builder = builder.with_array(Field::new(name, v.data_type(), true), v.to_array()?);
+            }
+            builder.build()
+        }
+        Expr::ScalarFunction(call)
+            if call.name() == "$positional_struct" && call.args.len() == 2 =>
+        {
+            let input = constant(&call.args[0])?;
+            let target = constant(&call.args[1])?;
+            let DataType::Struct(fields) = target.data_type() else {
+                return exec_err!("Expected a constant struct");
+            };
+            if input.is_null() {
+                return Ok(target);
+            }
+            let ScalarValue::Struct(v) = input else {
+                return exec_err!("Expected a constant struct");
+            };
+            if fields.len() != v.num_columns() {
+                return exec_err!("Invalid constant struct width");
+            }
+            let mut builder = datafusion::common::scalar::ScalarStructBuilder::new();
+            for (field, col) in fields.iter().zip(v.columns()) {
+                let value = ScalarValue::try_from_array(col, 0)?.cast_to(field.data_type())?;
+                builder = builder.with_array(field.clone(), value.to_array()?);
+            }
+            builder.build()
+        }
         _ => exec_err!("Unresolved NOT AGGREGATE value in JavaScript function"),
     }
 }
 
+pub(crate) fn check_allowed(p: &Parameter, v: &ScalarValue) -> Result<()> {
+    if let Some(allowed) = &p.allowed {
+        if v.is_null() || !allowed.contains(&option_bytes(v)?) {
+            return exec_err!("Invalid value for JavaScript parameter {}", p.name);
+        }
+    }
+    Ok(())
+}
+
+/// SQL membership tests equate signed zeroes and normalize NaN payloads.
 pub fn option_bytes(value: &ScalarValue) -> Result<Vec<u8>> {
+    encode_option(value, true)
+}
+
+// JavaScript observes the sign of zero, including inside lists and structs.
+// Preserve it in callback arguments and in the aggregate state fingerprint.
+pub(crate) fn argument_bytes(value: &ScalarValue) -> Result<Vec<u8>> {
+    encode_option(value, false)
+}
+
+fn encode_option(value: &ScalarValue, normalize_floats: bool) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    if matches!(value,ScalarValue::Float64(Some(n)) if *n == 0.0) {
-        codec::encode(&ScalarValue::Float64(Some(0.0)), &mut bytes)?;
-    } else if matches!(value,ScalarValue::Float64(Some(n)) if n.is_nan()) {
-        codec::encode(&ScalarValue::Float64(Some(f64::NAN)), &mut bytes)?;
-    } else {
-        codec::encode(value, &mut bytes)?;
+    nested::Writer {
+        bytes: &mut bytes,
+        left: nested::LIMIT,
+        normalize_floats,
+    }
+    .scalar(value)?;
+    if bytes.len() > MAX_BYTES {
+        return exec_err!("JavaScript option exceeds 64 MiB");
     }
     Ok(bytes)
 }
@@ -314,7 +414,19 @@ pub fn option_bytes(value: &ScalarValue) -> Result<Vec<u8>> {
 impl Call {
     fn specialize(&mut self, expr: &Expr) -> Result<()> {
         let args = match expr {
-            Expr::WindowFunction(w) => &w.params.args,
+            Expr::WindowFunction(w) => {
+                if self
+                    .definition
+                    .order_required
+                    .is_some_and(|required| required == w.params.order_by.is_empty())
+                {
+                    return exec_err!(
+                        "Invalid ORDER BY for JavaScript window {}",
+                        self.definition.name
+                    );
+                }
+                &w.params.args
+            }
             Expr::AggregateFunction(a) => &a.params.args,
             Expr::ScalarFunction(s) => &s.args,
             _ => unreachable!(),
@@ -329,18 +441,8 @@ impl Call {
             }
             let value = constant(arg)?;
             codec::check(&p.ty, &value.data_type())?;
-            let bytes = option_bytes(&value)?;
-            if p.allowed
-                .as_ref()
-                .is_some_and(|allowed| value.is_null() || !allowed.contains(&bytes))
-            {
-                return exec_err!(
-                    "Invalid NOT AGGREGATE argument {} for {}",
-                    p.name,
-                    self.definition.name
-                );
-            }
-            self.options.push(bytes)
+            check_allowed(p, &value)?;
+            self.options.push(argument_bytes(&value)?)
         }
         Ok(())
     }

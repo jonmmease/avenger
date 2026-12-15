@@ -4,6 +4,7 @@ mod codec;
 mod columnar;
 mod decimal;
 mod execution;
+mod nested;
 mod packet;
 mod time;
 use datafusion::{
@@ -57,6 +58,36 @@ pub enum ValueType {
     Bytes,
     Date,
     Timestamp,
+    Array(Box<ValueType>),
+    Struct(#[serde(deserialize_with = "read_fields")] Vec<(String, ValueType)>),
+}
+
+// Limit wide signatures while serde_json is decoding the publication. Its
+// recursion limit also applies before the complete definition is validated.
+fn read_fields<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<(String, ValueType)>, D::Error> {
+    struct Fields;
+    impl<'de> serde::de::Visitor<'de> for Fields {
+        type Value = Vec<(String, ValueType)>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("named JavaScript struct fields")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut fields = Vec::new();
+            let mut left = 1023;
+            while let Some((name, ty)) = seq.next_element::<(String, ValueType)>()? {
+                ty.validate(2, &mut left)
+                    .map_err(serde::de::Error::custom)?;
+                fields.push((name, ty));
+            }
+            Ok(fields)
+        }
+    }
+    d.deserialize_seq(Fields)
 }
 
 impl ValueType {
@@ -73,12 +104,63 @@ impl ValueType {
                 datafusion::arrow::datatypes::TimeUnit::Microsecond,
                 Some("UTC".into()),
             ),
+            Self::Array(t) => DataType::List(Arc::new(Field::new("item", t.arrow(), true))),
+            Self::Struct(fields) => DataType::Struct(
+                fields
+                    .iter()
+                    .map(|(name, t)| Field::new(name, t.arrow(), true))
+                    .collect(),
+            ),
             Self::String => DataType::Utf8View,
         }
     }
 
-    pub(crate) fn accepts(&self, physical: &DataType) -> bool {
+    fn validate(&self, depth: usize, left: &mut usize) -> Result<()> {
+        if depth > 32 || *left == 0 {
+            return exec_err!("JavaScript signature exceeds nesting or field limit");
+        }
+        *left -= 1;
         match self {
+            Self::Array(t) => {
+                if matches!(**t, Self::Array(_)) {
+                    return exec_err!("JavaScript SQL arrays cannot directly contain arrays");
+                }
+                t.validate(depth + 1, left)?;
+            }
+            Self::Struct(fields) => {
+                let mut seen = std::collections::HashSet::new();
+                if fields.is_empty() {
+                    return exec_err!("Empty JavaScript struct");
+                }
+                for (name, t) in fields {
+                    if name.is_empty() || !seen.insert(name.to_ascii_lowercase()) {
+                        return exec_err!("JavaScript structs require unique named fields");
+                    }
+                    t.validate(depth + 1, left)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    pub(crate) fn accepts(&self, physical: &DataType) -> bool {
+        if let DataType::Dictionary(_, value) = physical {
+            return self.accepts(value);
+        }
+        match self {
+            Self::Array(element) => match physical {
+                DataType::List(f)
+                | DataType::LargeList(f)
+                | DataType::ListView(f)
+                | DataType::LargeListView(f)
+                | DataType::FixedSizeList(f, _) => element.accepts(f.data_type()),
+                _ => false,
+            },
+            Self::Struct(fields) => {
+                matches!(physical,DataType::Struct(cols) if cols.len()==fields.len() && fields.iter().zip(cols).all(|((_,t),c)| t.accepts(c.data_type())))
+            }
+            Self::Int64 => physical.is_integer(),
+            Self::Float64 => physical.is_floating(),
             Self::Numeric => matches!(
                 physical,
                 DataType::Decimal32(..) | DataType::Decimal64(..) | DataType::Decimal128(..)
@@ -135,6 +217,11 @@ impl fmt::Debug for Definition {
 
 impl Definition {
     pub fn validate(&self) -> Result<()> {
+        let mut left = 1024;
+        self.output.validate(1, &mut left)?;
+        for p in &self.params {
+            p.ty.validate(1, &mut left)?;
+        }
         let mut names = std::collections::HashSet::new();
         if self.params.len() >= 1024
             || (self.kind != Kind::Scalar && self.params.iter().all(|p| p.constant))
@@ -412,5 +499,44 @@ impl PartitionEvaluator for Call {
             .map(ColumnarValue::Array)
             .collect::<Vec<_>>();
         Call::evaluate(self, &columns, n)
+    }
+}
+
+#[cfg(test)]
+mod signature_tests {
+    use super::*;
+    #[test]
+    fn nested_signature_controls_identity_and_validation() {
+        let mut def = Definition {
+            name: "name".into(),
+            module: None,
+            kind: Kind::Scalar,
+            params: vec![],
+            output: ValueType::Struct(vec![
+                ("a".into(), ValueType::Int64),
+                ("b".into(), ValueType::String),
+            ]),
+            origin: Source::Inline,
+            source: "return null".into(),
+            order_required: None,
+        };
+        let before = def.id();
+        let json = serde_json::to_string(&def).unwrap();
+        let parsed: Definition = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.id(), before);
+        if let ValueType::Struct(fields) = &mut def.output {
+            fields.reverse();
+        }
+        assert_ne!(before, def.id());
+        if let ValueType::Struct(fields) = &mut def.output {
+            fields[0].0 = "A".into();
+        }
+        assert!(def.validate().is_err());
+        def.output = ValueType::Int64;
+        for _ in 0..32 {
+            def.output = ValueType::Struct(vec![("v".into(), def.output)]);
+        }
+        assert!(def.validate().is_err());
+        assert!(serde_json::from_str::<Definition>(&serde_json::to_string(&def).unwrap()).is_err());
     }
 }

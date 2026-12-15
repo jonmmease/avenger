@@ -669,3 +669,150 @@ async fn byte_results_are_canonical_and_copy_only_the_view() {
             .is_err());
     }
 }
+
+#[tokio::test]
+async fn nested_javascript_cells_preserve_nulls_names_and_order() {
+    use arrow::{
+        array::{Array, AsArray},
+        datatypes::{Float64Type, Int64Type},
+    };
+    let p = project(authorized()).await;
+    let sql = r#"CREATE FUNCTION movement(points STRUCT<x FLOAT64, y FLOAT64>) OVER w
+       RETURNS STRUCT<dx FLOAT64, dy FLOAT64> LANGUAGE js AS r"""
+         return points.toArray().map((p,i)=> i ? {dy:p.y-points.get(i-1).y,dx:p.x-points.get(i-1).x} : null);
+       """;
+       CREATE FUNCTION copies(x INT64) RETURNS ARRAY<STRUCT<xs ARRAY<INT64>>> LANGUAGE js AS r"""
+         const item = {xs:[x,null]};
+         return [item,null,{xs:[]},item];
+       """;
+       CREATE FUNCTION read_back(a ARRAY<STRUCT<xs ARRAY<INT64>>>) RETURNS INT64 LANGUAGE js AS r"""
+         if (a[1]!==null || a[0].xs[1]!==null || a[2].xs.length || a[0]===a[3]) throw Error();
+         return a[3].xs[0];
+       """;
+       FROM UNNEST([3,2,1,4]) AS x
+       |> EXTEND movement(STRUCT(CAST(x AS FLOAT64) AS x, 0.0 AS y))
+            OVER (PARTITION BY MOD(x,2) ORDER BY x) AS delta
+       |> SELECT x,delta.dx AS dx,read_back(copies(x)) AS y
+       |> ORDER BY x"#;
+    let rows = p
+        .run_chart("test", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let mut count = 0;
+    for batch in rows {
+        let dx = batch.column(1).as_primitive::<Float64Type>();
+        let ys = batch.column(2).as_primitive::<Int64Type>();
+        for i in 0..batch.num_rows() {
+            count += 1;
+            assert_eq!(ys.value(i), count);
+            if count <= 2 {
+                assert!(dx.is_null(i));
+            } else {
+                assert_eq!(dx.value(i), 2.0);
+            }
+        }
+    }
+    assert_eq!(count, 4);
+}
+
+#[tokio::test]
+async fn nested_options_and_grouped_results() {
+    use arrow::{array::AsArray, datatypes::Int64Type};
+    let p = project(authorized()).await;
+    let sql = r#"CREATE AGGREGATE FUNCTION totals(x INT64, offsets ARRAY<INT64> NOT AGGREGATE)
+        RETURNS STRUCT<sum_x INT64, offsets ARRAY<INT64>> LANGUAGE js AS r"""
+        export function initialState(){return {n:0n}}
+        export function update(s,x){for (const v of x) s.n+=v}
+        export function merge(s,o){s.n+=o.n}
+        export function finalize(s,offsets){return {sum_x:s.n+offsets[0],offsets}}
+      """;
+      FROM UNNEST([1,2,3]) AS x
+      |> AGGREGATE totals(x,[10,20]) AS t GROUP BY MOD(x,2) AS k
+      |> SELECT t.sum_x AS s |> ORDER BY s"#;
+    let rows = p
+        .run_chart("test", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let sums = rows
+        .iter()
+        .flat_map(|r| {
+            r.column(0)
+                .as_primitive::<Int64Type>()
+                .values()
+                .iter()
+                .copied()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sums, [12, 14]);
+}
+
+#[tokio::test]
+async fn invalid_nested_results_report_the_field() {
+    let p = project(authorized()).await;
+    let sql = r#"CREATE FUNCTION bad(x INT64) RETURNS STRUCT<items ARRAY<INT64>> LANGUAGE js AS
+      'return {items:[x,undefined]}';
+      FROM UNNEST([1]) AS x |> SELECT bad(x) AS v"#;
+    let err = p
+        .run_chart("test", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("result.items[1]"), "{err}");
+}
+
+#[tokio::test]
+async fn window_option_preserves_negative_zero() {
+    let p = project(authorized()).await;
+    let sql = r#"CREATE FUNCTION signed(xs INT64, opt FLOAT64 NOT AGGREGATE OPTIONS (values = [0.0])) OVER w
+        RETURNS INT64 LANGUAGE js AS 'if (!Object.is(opt, -0)) throw Error(); return xs.values;';
+        FROM UNNEST([1]) AS x |> SELECT signed(x,-0.0) OVER (ORDER BY x) AS v"#;
+    p.run_chart("test", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn window_constants_keep_lists_separate_from_rows() {
+    use arrow::{array::AsArray, datatypes::Int64Type};
+    let p = project(authorized()).await;
+    let sql = r#"CREATE FUNCTION add_js(xs ARRAY<INT64>, offsets ARRAY<INT64> DEFAULT [2,3]
+      NOT AGGREGATE OPTIONS (values = [[2,3], [5,6]])) OVER w
+      RETURNS ARRAY<INT64> LANGUAGE js AS r"""
+        return xs.toArray().map(a => a.map((v,i)=>v+offsets[i]));
+      """;
+      FROM UNNEST([1,2]) AS x
+      |> EXTEND add_js([x,x]) OVER (ORDER BY x) AS a
+      |> SELECT a[1] AS v |> ORDER BY v"#;
+    let rows = p
+        .run_chart("test", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let vs = rows
+        .iter()
+        .flat_map(|r| {
+            r.column(0)
+                .as_primitive::<Int64Type>()
+                .values()
+                .iter()
+                .copied()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(vs, [4, 5]);
+    let invalid = sql.replace("add_js([x,x])", "add_js([x,x], [2,4])");
+    assert!(p.run_chart("test", &invalid).await.is_err());
+}
