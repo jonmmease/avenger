@@ -1,6 +1,10 @@
 //! Normalized Arrow buffers. Offsets and bitmaps always start at row zero.
 //! No guest addresses, packet offsets or engine-specific types live here.
 use super::ValueType;
+use datafusion::arrow::{
+    array::{Decimal128Array, Decimal256Array},
+    datatypes::{i256, Decimal128Type, Decimal256Type},
+};
 use datafusion::{
     arrow::{
         array::{
@@ -110,6 +114,40 @@ impl Buffers {
             }};
         }
         match ty {
+            ValueType::Numeric | ValueType::BigNumeric => {
+                let wide = ty == &ValueType::BigNumeric;
+                let width = if wide { 32 } else { 16 };
+                if n > limit / width {
+                    return Err(invalid());
+                }
+                b.values.reserve_exact(n * width);
+                for i in 0..n {
+                    if !valid(i) {
+                        b.values.resize(b.values.len() + width, 0);
+                        continue;
+                    }
+                    let row = sel.index(i);
+                    match a.data_type() {
+                        DataType::Decimal128(_, 9) if !wide => {
+                            let x = a.as_primitive::<Decimal128Type>().value(row);
+                            if x.unsigned_abs() >= 10u128.pow(38) {
+                                return Err(invalid());
+                            }
+                            b.values.extend(x.to_le_bytes());
+                        }
+                        DataType::Decimal256(_, 38) if wide => {
+                            let x = a.as_primitive::<Decimal256Type>().value(row);
+                            if x.wrapping_abs() >= i256::from_i128(10).wrapping_pow(76)
+                                || x == i256::MIN
+                            {
+                                return Err(invalid());
+                            }
+                            b.values.extend(x.to_le_bytes());
+                        }
+                        _ => crate::decimal::normalize(a, row, wide, &mut b.values)?,
+                    }
+                }
+            }
             ValueType::Float64 => fixed!(Float64Type),
             ValueType::Int64 => fixed!(Int64Type),
             ValueType::Boolean => {
@@ -163,12 +201,13 @@ pub(super) fn array(
     }
     macro_rules! numbers {
         ($t:ty,$a:ty) => {{
-            if values.len() != 8 * n {
+            let width = std::mem::size_of::<$t>();
+            if values.len() != width * n {
                 return Err(invalid());
             }
             let mut data = Vec::with_capacity(n);
-            for (i, bytes) in values.chunks_exact(8).enumerate() {
-                if !valid(i) && bytes != [0; 8] {
+            for (i, bytes) in values.chunks_exact(width).enumerate() {
+                if !valid(i) && bytes.iter().any(|x| *x != 0) {
                     return Err(invalid());
                 }
                 data.push(<$t>::from_le_bytes(bytes.try_into().unwrap()));
@@ -177,6 +216,16 @@ pub(super) fn array(
         }};
     }
     Ok(match ty {
+        ValueType::Numeric => {
+            let data = numbers!(i128, Decimal128Array);
+            data.validate_decimal_precision(38)?;
+            Arc::new(Arc::unwrap_or_clone(data).with_precision_and_scale(38, 9)?)
+        }
+        ValueType::BigNumeric => {
+            let data = numbers!(i256, Decimal256Array);
+            data.validate_decimal_precision(76)?;
+            Arc::new(Arc::unwrap_or_clone(data).with_precision_and_scale(76, 38)?)
+        }
         ValueType::Int64 => numbers!(i64, Int64Array),
         ValueType::Float64 => numbers!(f64, Float64Array),
         ValueType::Boolean => {

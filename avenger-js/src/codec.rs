@@ -20,6 +20,10 @@ pub(crate) fn encode(value: &ScalarValue, out: &mut Vec<u8>) -> Result<()> {
             out.push(4);
             out.extend(v.to_le_bytes())
         }
+        ScalarValue::Decimal32(Some(v), _, s) => decimal::encode(v, *s, false, out)?,
+        ScalarValue::Decimal64(Some(v), _, s) => decimal::encode(v, *s, false, out)?,
+        ScalarValue::Decimal128(Some(v), _, s) => decimal::encode(v, *s, false, out)?,
+        ScalarValue::Decimal256(Some(v), _, s) => decimal::encode(v, *s, true, out)?,
         ScalarValue::Utf8(Some(v))
         | ScalarValue::Utf8View(Some(v))
         | ScalarValue::LargeUtf8(Some(v)) => {
@@ -51,6 +55,19 @@ pub(crate) fn decode(input: &mut &[u8], ty: &ValueType) -> Result<ScalarValue> {
         (4, DataType::Float64) => ScalarValue::Float64(Some(f64::from_le_bytes(
             take(input, 8)?.try_into().unwrap(),
         ))),
+        (4, DataType::Decimal128(..) | DataType::Decimal256(..)) => {
+            let n = f64::from_le_bytes(take(input, 8)?.try_into().unwrap());
+            if !n.is_finite() || n.abs() > 9007199254740991.0 {
+                return exec_err!("Unsafe JavaScript decimal result");
+            }
+            decimal::parse(&n.to_string(), matches!(ty, ValueType::BigNumeric))?
+        }
+        (5, DataType::Decimal128(..) | DataType::Decimal256(..)) => {
+            let n = u32::from_le_bytes(take(input, 4)?.try_into().unwrap()) as usize;
+            let s = std::str::from_utf8(take(input, n)?)
+                .map_err(|_| DataFusionError::Execution("Invalid decimal text".into()))?;
+            decimal::parse(s, matches!(ty, ValueType::BigNumeric))?
+        }
         (5, DataType::Utf8View | DataType::Utf8 | DataType::LargeUtf8) => {
             let n = u32::from_le_bytes(take(input, 4)?.try_into().unwrap()) as usize;
             let value = std::str::from_utf8(take(input, n)?)

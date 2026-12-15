@@ -1,5 +1,6 @@
+import {decimalText, parseDecimal} from './decimal.js';
 import {encode,decode} from './state.js';
-import {batchType, bool, float64, int64, utf8} from '@uwdata/flechette';
+import {batchType, decimal128, decimal256, bool, float64, int64, utf8} from '@uwdata/flechette';
 
 const View = DataView, get32 = View.prototype.getUint32;
 const U8 = Uint8Array, U32 = Uint32Array, I32 = Int32Array;
@@ -32,12 +33,15 @@ function memory(input) {
 }
 
 // Binding chooses the batch type once. Physical vectors stay private.
-const types = {Boolean: bool(), Float64: float64(), Int64: int64(), String: utf8()};
+const Wide = BigUint64Array;
+const types = {Numeric: decimal128(38,9), BigNumeric: decimal256(76,38), Boolean: bool(), Float64: float64(), Int64: int64(), String: utf8()};
 const options = {useBigInt: true, useBigIntTimestamp: true, useDecimalInt: true};
 function reader([name, constant]) {
     const type = types[name];
     const Batch = batchType(type, options);
-    const ArrayType = name === 'Float64' ? F64 : name === 'Int64' ? I64 : U8;
+    const scale = name === 'Numeric' ? 9 : name === 'BigNumeric' ? 38 : 0;
+    const words = scale === 9 ? 2 : scale === 38 ? 4 : 1;
+    const ArrayType = scale ? Wide : name === 'Float64' ? F64 : name === 'Int64' ? I64 : U8;
     return (src, n, scalar) => {
         const {length, nullCount, validity, data, offsets} = src.node();
         check(constant ? length === 1 : length === n || (scalar && length === 1));
@@ -50,9 +54,17 @@ function reader([name, constant]) {
             define(values, 'subarray', {__proto__: null, value: (a,b) =>
                 new U8(apply(bufferOf,data,[]), apply(offsetOf,data,[]) + a, b-a)});
         } else {
-            check(!offsets && (name === 'Boolean' ? size(data) === ceil(length/8) : values.length === length));
+            check(!offsets && (name === 'Boolean' ? size(data) === ceil(length/8) : values.length === length*words));
         }
         const batch = new Batch({type, length, nullCount, validity, values, offsets});
+        if (scale) {
+            const get = i => decimalText(batch.at(i),scale);
+            if (constant) return get(0);
+            if (scalar) return length === 1 ? () => get(0) : get;
+            const base = column(name,length,nullCount,validity,null,null,get);
+            return {...base, scale, precision: scale === 9 ? 38 : 76,
+                coefficient(i) { return base.isValid(i) ? batch.at(i) : null; }};
+        }
         const get = nullCount === 0 && ArrayType !== U8 ? i => values[i] : i => batch.at(i);
         if (constant) return get(0);
         if (!scalar) return column(name,length,nullCount,validity,values,offsets,get);
@@ -128,9 +140,11 @@ function packet(input, readers, reserve, kind, varying) {
 
 function writer(type, n, reserve, phase = 0) {
     const variable = type === 'String', bits = type === 'Boolean';
-    const width = bits ? ceil(n/8) : variable ? 0 : n*8;
+    const scale = type === 'Numeric' ? 9 : type === 'BigNumeric' ? 38 : 0;
+    const words = scale === 9 ? 2 : scale === 38 ? 4 : 1;
+    const width = bits ? ceil(n/8) : variable ? 0 : n*8*words;
     reserve(width + (variable ? (n+1)*4 : 0));
-    let values = bits || variable ? new U8(width) : type === 'Float64' ? new F64(n) : new I64(n);
+    let values = scale ? new Wide(n*words) : bits || variable ? new U8(width) : type === 'Float64' ? new F64(n) : new I64(n);
     const offsets = variable ? new I32(n+1) : null;
     let mask = null, nulls = 0, used = 0;
     function byte(c) {
@@ -171,6 +185,15 @@ function writer(type, n, reserve, phase = 0) {
         } else {
             if (mask) mask[i>>3] |= 1 << (i&7);
             switch (type) {
+                case 'Numeric':
+                case 'BigNumeric': {
+                    let vScaled = parseDecimal(v,scale);
+                    for (let j=0; j<words; j++) {
+                        values[i*words+j] = vScaled;
+                        vScaled >>= 64n;
+                    }
+                    break;
+                }
                 case 'String': string(v); break;
                 case 'Boolean':
                     check(typeof v === 'boolean');
@@ -233,6 +256,7 @@ function column(name, length, nullCount, validity, values, offsets, get) {
         *[Symbol.iterator]() { for (let i=0; i<length; i++) yield get(i); },
         toArray() { return [...this]; }
     };
+    if (!values) return api;
     if (name === 'Boolean') return {...api, bits: values};
     if (offsets) return {...api, offsets, bytes: values};
     return {...api, values};

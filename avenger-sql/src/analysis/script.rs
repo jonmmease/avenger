@@ -2400,6 +2400,8 @@ impl Pass<'_> {
                 Ty::Bool => ValueType::Boolean,
                 Ty::Int64 => ValueType::Int64,
                 Ty::Float64 => ValueType::Float64,
+                Ty::Numeric => ValueType::Numeric,
+                Ty::BigNumeric => ValueType::BigNumeric,
                 Ty::String => ValueType::String,
                 _ => return None,
             })
@@ -2408,7 +2410,7 @@ impl Pass<'_> {
         let Some(output) = function.returns.as_ref().and_then(js_type) else {
             self.error(
                 at,
-                "LANGUAGE js requires RETURNS BOOL, FLOAT64, INT64 or STRING",
+                "LANGUAGE js requires RETURNS BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC or STRING",
             );
             return None;
         };
@@ -2426,7 +2428,7 @@ impl Pass<'_> {
             }) else {
                 self.error(
                     at,
-                    "JavaScript parameters require BOOL, FLOAT64, INT64 or STRING",
+                    "JavaScript parameters require BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC or STRING",
                 );
                 return None;
             };
@@ -3745,7 +3747,15 @@ impl Pass<'_> {
                         );
                         return None;
                     }
-                    self.coerce_to(value, want, scope)?
+                    // Keep the source scale until the JS codec can check for lost digits.
+                    if function.js.is_some()
+                        && found == *want
+                        && matches!(want, Ty::Numeric | Ty::BigNumeric)
+                    {
+                        value
+                    } else {
+                        self.coerce_to(value, want, scope)?
+                    }
                 }
                 ParamTy::Any => value,
                 ParamTy::Table(_) => {
