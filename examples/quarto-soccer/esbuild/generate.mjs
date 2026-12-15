@@ -42,7 +42,7 @@ for (let frame = 0; frame <= 50; frame++) {
 }
 assert.deepEqual(snapshots.map(s=>s[0]),[2,5,5]);
 assert(snapshots[1][1]>snapshots[0][1] && snapshots[2][1]<snapshots[1][1]);
-mkdirSync("data",{recursive:true});
+mkdirSync("../data",{recursive:true});
 for (const [name, rows] of Object.entries({frames,players,zone:["vertex,x_m,y_m",...zone().map(([x,y],i)=>[i,x,y].join(","))]})) {
-  writeFileSync("data/"+name+".csv",rows.join("\n")+"\n");
+  writeFileSync("../data/"+name+".csv",rows.join("\n")+"\n");
 }

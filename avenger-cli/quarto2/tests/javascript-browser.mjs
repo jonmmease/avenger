@@ -1,9 +1,8 @@
-// Run with a release CLI and Playwright. ENGINE=firefox or webkit runs
-// the same graph without requiring a WebGPU adapter.
+// Set ESBUILD_JS=1 to use the file example. ENGINE selects the browser.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
-import { readFile, cp, mkdtemp, rm } from "node:fs/promises";
+import { readFile, cp, mkdtemp, rm, writeFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,10 +11,15 @@ import { execFileSync } from "node:child_process";
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const binary = process.env.AVENGER || join(repo, "target/release/avenger");
 const project = await mkdtemp(join(tmpdir(), "avenger-js-"));
-const documentPath = join(project,"shape.av.qmd");
+const esbuild = process.env.ESBUILD_JS === "1";
+const documentPath = join(project, esbuild ? "esbuild.av.qmd" : "shape.av.qmd");
 await cp(join(repo,"examples/quarto-soccer"), project, {
   recursive: true, filter: path => !path.endsWith("node_modules") && !path.endsWith("_avenger"),
 });
+if (esbuild) {
+  await rm(join(project, "avenger.lock"));
+  await rm(join(project, "vendor"), { recursive: true });
+}
 const text = await readFile(documentPath, "utf8");
 let report;
 const server = createServer(async (req, res) => {
@@ -39,11 +43,21 @@ function render(origin) {
   const input = JSON.stringify({ protocol: 2, document: documentPath, text,
     projectDir: project, interactive: true, colorSchemes: ["light"], image: {format:"svg"} });
   const env = { ...process.env, AVENGER_ALLOW_JS: "1", AVENGER_JS_PUBLISH_ORIGIN: origin };
+  env.AVENGER_OFFLINE = "1";
+  env.AVENGER_CACHE_DIR = join(project, ".empty-cache");
   return JSON.parse(execFileSync(binary, ["quarto2-engine"], {input,env,maxBuffer:16<<20,encoding:"utf8"}));
 }
 let browser;
 try {
   assert.throws(() => render(""), e => e.stdout?.includes("AVENGER_JS_PUBLISH_ORIGIN"));
+  if (!esbuild) {
+    const dir = join(project, "vendor/avenger/jsdelivr");
+    const module = join(dir, (await readdir(dir)).find(name => name.endsWith(".esm")));
+    const bytes = await readFile(module);
+    await writeFile(module, Buffer.concat([bytes, Buffer.from(" ")]));
+    assert.throws(() => render(origin), e => /vendor|integrity/i.test(String(e.stdout)));
+    await writeFile(module, bytes);
+  }
   const result = render(origin);
   report = "<!doctype html><head>" + result.header + "</head><body style='max-width:760px'>" +
     result.cells.map(cell => cell.outputs[0].data["text/html"]).join("") + "</body>";
@@ -55,7 +69,13 @@ try {
     channel: engine==="chromium" ? "chrome" : undefined, headless:true,
   });
   const page = await browser.newPage();
-  page.on("pageerror", e => console.error(e.message));
+  const external = [];
+  page.context().on("request", r => {
+    const url = new URL(r.url());
+    if (url.protocol.startsWith("http") && url.origin !== origin) external.push(r.url());
+  });
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
   page.on("console", m => console.log(m.text()));
   await page.goto(origin);
   const sizes = await page.evaluate(async config => {
@@ -83,28 +103,42 @@ try {
   assert.equal(sizes[0].length,3);
   assert(sizes[0].every(n=>n>0));
   assert.deepEqual(sizes[0],sizes[1]);
-  if (engine === "chromium" && !process.env.PROBE_ONLY) {
+  // Chrome must exercise the page. Other engines can still check graph
+  // decoding when the test host has no WebGPU adapter.
+  if (!process.env.PROBE_ONLY && (engine === "chromium" ||
+      await page.evaluate(async () => !!(await navigator.gpu?.requestAdapter())))) {
     await page.setViewportSize({width:840,height:1050});
     await page.goto(origin + "/report");
     await page.waitForFunction(() => {
       const charts = [...document.querySelectorAll("avenger-chart")];
       return charts.length === 3 && charts.every(chart => chart.view);
     });
-    const pitch = page.locator("avenger-chart").nth(1);
-    const before = await pitch.screenshot();
-    // Seek into the switch of play on the first control.
-    await page.mouse.click(114,37);
-    await assert.doesNotReject(async () => {
-      for (let i=0; i<40; i++) {
-        const after = await pitch.screenshot();
-        if (!before.equals(after)) return;
+    const charts = page.locator("avenger-chart");
+    const controls = charts.nth(0);
+    const outputs = async () => Promise.all([1, 2].map(i => charts.nth(i).screenshot()));
+    async function expectMotion(before) {
+      for (let i = 0; i < 40; i++) {
+        const after = await outputs();
+        if (after.every((image, j) => !image.equals(before[j]))) return after;
         await page.waitForTimeout(100);
       }
-      throw Error("the pitch did not follow the slider");
-    });
+      assert.fail("the pitch and history should both follow playback");
+    }
+    // Seek to six seconds on the 460 px rail, then start the clock.
+    await page.evaluate(() => new Promise(done =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    const initial = await outputs();
+    await controls.click({ position: { x: 280, y: 34 } });
+    const sought = await expectMotion(initial);
+    await controls.click({ position: { x: 236, y: 57 } });
+    await expectMotion(sought);
+    await controls.click({ position: { x: 236, y: 57 } });
     assert.equal(await page.locator("iframe").count(),1);
+    console.log(engine, "seek and play updated the pitch and history");
   }
   console.log(engine, sizes[0]);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
 } finally {
   await browser?.close();
   server.close();

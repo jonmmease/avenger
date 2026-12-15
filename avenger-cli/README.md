@@ -54,6 +54,16 @@ Use `image => 'logos/acme.png'` for a file at `images/logos/acme.png`, including
 
 **Check what will be public.** Interactive documents publish all eligible PNG, JPG, JPEG and SVG files under the image root, even when a chart first selects them after an interaction. Keep private files outside that directory. See [page images](quarto2/README.md#page-images) for exclusions and fallback behavior.
 
+## Disk cache
+
+The CLI stores remote images and map tiles under `images/` and JavaScript dependencies under `npm/jsdelivr/` in the same cache directory. Set `AVENGER_CACHE_DIR` to an absolute path to override the directory for both.
+
+| Platform | Default cache directory |
+| --- | --- |
+| macOS | `~/Library/Caches/avenger` |
+| Windows | `%LOCALAPPDATA%\avenger` |
+| Other platforms | `$XDG_CACHE_HOME/avenger` or `~/.cache/avenger` |
+
 ## JavaScript libraries
 
 Inline scalar, aggregate and window functions can use public npm packages. Avenger downloads ES modules from jsDelivr and bundles the selected exports into each function. An aggregate body contains four named exports.
