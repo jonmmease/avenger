@@ -1,5 +1,6 @@
 //! Normalized Arrow buffers. Offsets and bitmaps always start at row zero.
 //! No guest addresses, packet offsets or engine-specific types live here.
+mod tree;
 use super::ValueType;
 use datafusion::arrow::array::{BinaryBuilder, Date32Array, TimestampMicrosecondArray};
 use datafusion::arrow::{
@@ -17,6 +18,8 @@ use datafusion::{
     common::{DataFusionError, Result},
 };
 use std::sync::Arc;
+use tree::HIDDEN;
+pub(crate) use tree::{nodes, Tree};
 
 pub(super) fn invalid() -> DataFusionError {
     DataFusionError::Execution("Invalid JavaScript column or buffer limit exceeded".into())
@@ -67,7 +70,9 @@ impl Selection<'_> {
 impl Buffers {
     pub fn gather(ty: &ValueType, a: &ArrayRef, sel: &Selection<'_>, limit: usize) -> Result<Self> {
         let n = sel.len;
-        if !ty.accepts(a.data_type()) || (0..n).any(|i| sel.index(i) >= a.len()) {
+        if !ty.accepts(a.data_type())
+            || (0..n).any(|i| sel.index(i) != HIDDEN && sel.index(i) >= a.len())
+        {
             return Err(invalid());
         }
         let mut b = Self {
@@ -77,10 +82,10 @@ impl Buffers {
             offsets: vec![],
             values: vec![],
         };
-        if a.null_count() != 0 {
+        if a.null_count() != 0 || sel.rows.is_some() {
             b.validity.resize(n.div_ceil(8), 0);
             for i in 0..n {
-                if a.is_valid(sel.index(i)) {
+                if sel.index(i) != HIDDEN && a.is_valid(sel.index(i)) {
                     b.validity[i / 8] |= 1 << (i % 8)
                 } else {
                     b.nulls += 1
@@ -146,6 +151,28 @@ impl Buffers {
                             b.values.extend(x.to_le_bytes());
                         }
                         _ => crate::decimal::normalize(a, row, wide, &mut b.values)?,
+                    }
+                }
+            }
+            ValueType::Struct(_) | ValueType::Array(_) => {}
+            ValueType::Int64 | ValueType::Float64 if ty.arrow() != *a.data_type() => {
+                if n > limit / 8 {
+                    return Err(invalid());
+                }
+                b.values.reserve_exact(n * 8);
+                // Cast only selected, visible values. Reject overflows even if a
+                // nullable cast would normally turn them into null.
+                use datafusion::common::ScalarValue;
+                for i in 0..n {
+                    if !valid(i) {
+                        b.values.extend([0u8; 8]);
+                        continue;
+                    }
+                    let x = ScalarValue::try_from_array(a, sel.index(i))?.cast_to(&ty.arrow())?;
+                    match x {
+                        ScalarValue::Int64(Some(x)) => b.values.extend(x.to_le_bytes()),
+                        ScalarValue::Float64(Some(x)) => b.values.extend(x.to_le_bytes()),
+                        _ => return Err(invalid()),
                     }
                 }
             }
@@ -282,6 +309,7 @@ pub(super) fn array(
             data.validate_decimal_precision(76)?;
             Arc::new(Arc::unwrap_or_clone(data).with_precision_and_scale(76, 38)?)
         }
+        ValueType::Array(_) | ValueType::Struct(_) => return Err(invalid()),
         ValueType::Int64 => numbers!(i64, Int64Array),
         ValueType::Float64 => numbers!(f64, Float64Array),
         ValueType::Boolean => {

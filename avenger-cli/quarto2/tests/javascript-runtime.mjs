@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 export const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const binary = process.env.AVENGER || join(repo, "target/release/avenger");
 
-export async function checkDocument(project, documentPath, { outputs, tamper, playback }) {
+export async function checkDocument(project, documentPath, { outputs, tamper, playback, change }) {
   const text = await readFile(documentPath, "utf8");
   let report;
   const server = createServer(async (req, res) => {
@@ -72,7 +72,7 @@ export async function checkDocument(project, documentPath, { outputs, tamper, pl
     await page.goto(origin);
     const workers = [];
     page.on("worker", worker => workers.push(worker.url()));
-    const sizes = await page.evaluate(async config => {
+    const sizes = await page.evaluate(async ({config, change}) => {
       const { createRuntime } = await import(new URL(config.runtime, location.href));
       const { javascript, ...assets } = config;
       const runtime = await createRuntime(assets);
@@ -84,6 +84,24 @@ export async function checkDocument(project, documentPath, { outputs, tamper, pl
         bytes.set(new Uint8Array(file));
         bytes.set([120, 1], file.byteLength);
         const graphs = await Promise.all([runtime.openGraph(url, { javascript }), runtime.openGraph(bytes, { javascript })]);
+        if (change) {
+          // Exercise the actual query worker even without a WebGPU adapter.
+          for (const graph of graphs) {
+            await new Promise((resolve, reject) => {
+              const timer = setTimeout(() => reject(Error("unchanged JavaScript output")), 10000);
+              let initial;
+              const unsubscribe = graph.onUpdate(({bytes}) => {
+                if (!bytes) return;
+                if (!initial) { initial = bytes; return; }
+                if (bytes.length === initial.length && bytes.every((b, i) => initial[i] === b)) return;
+                clearTimeout(timer);
+                unsubscribe();
+                resolve();
+              });
+              graph.change(Uint8Array.from(change));
+            });
+          }
+        }
         return graphs.map(graph => {
           const sizes = [];
           graph.onUpdate(({output,bytes}) => {sizes[output]=bytes?.length})();
@@ -91,7 +109,7 @@ export async function checkDocument(project, documentPath, { outputs, tamper, pl
           return sizes;
         });
       } finally {runtime.close()}
-    },config);
+    },{config, change});
     assert.equal(sizes[0].length,outputs);
     assert(sizes[0].every(n=>n>0));
     assert.deepEqual(sizes[0],sizes[1]);
