@@ -1,0 +1,60 @@
+// Run the same three function forms in QuickJS and the published query worker.
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkDocument } from "./javascript-runtime.mjs";
+
+const project = await mkdtemp(join(tmpdir(), "avenger-js-apis-"));
+try {
+  const dir = join(project, "vendor/avenger/jsdelivr");
+  await mkdir(dir, { recursive: true });
+  // A local fixture makes the test independent of the CDN.
+  const src = 'const params = new URL("https://example.org/?n=3").searchParams; export const add = x => x + Number(params.get("n"));';
+  const digest = createHash("sha512").update(src).digest();
+  await writeFile(join(dir, digest.toString("hex") + ".esm"), src);
+  await writeFile(join(project, "avenger.toml"), "[npm]\nvendor = true\n");
+  await writeFile(join(project, "avenger.lock"), `version = 0
+[npm.specifiers]
+sample = "sample@1.0.0"
+[npm.modules."sample@1.0.0"]
+size = ${Buffer.byteLength(src)}
+integrity = "sha512-${digest.toString("base64")}"
+`);
+  await writeFile(join(project, "copy.mjs"), "export default x => structuredClone({x}).x;");
+  const documentPath = join(project, "apis.av.qmd");
+  await writeFile(documentPath, [
+    "```{avenger-sql}",
+    "DECLARE enabled BOOL DEFAULT TRUE;",
+    "IMPORT MODULE avenger.controls.*;",
+    "CREATE FUNCTION copied(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS FILE 'copy.mjs';",
+    "CREATE FUNCTION checked(x FLOAT64) RETURNS FLOAT64 LANGUAGE js OPTIONS(library=['sample'])",
+    'AS r"""',
+    '  const y = libraries["sample"].add(x);',
+    '  if (y !== x + 3) throw Error("URL");',
+    '  return y;',
+    '""";',
+    "CREATE FUNCTION encoded(x FLOAT64) RETURNS FLOAT64 LANGUAGE js",
+    'AS r"""',
+    '  const bytes = new TextEncoder().encode("⚽");',
+    '  const clone = structuredClone(bytes, {transfer: [bytes.buffer]});',
+    '  if (bytes.byteLength !== 0) throw Error("transfer");',
+    '  const decoder = new TextDecoder();',
+    '  const text = decoder.decode(clone.slice(0, 1), {stream:true}) + decoder.decode(clone.slice(1));',
+    '  if (text !== "⚽") throw Error("encoding");',
+    '  const ny = new Intl.DateTimeFormat("en-US", {hour:"numeric", hour12:false, timeZone:"America/New_York"});',
+    '  const hour = ny.formatToParts(new Date(0)).find(p => p.type === "hour").value;',
+    '  if (hour !== "19") throw Error("time zone");',
+    '  if (x !== 7) throw Error("clone");',
+    '  return x;',
+    '""";',
+    "FROM UNNEST([4.0]) AS x",
+    "|> WHERE enabled",
+    "|> EXTEND encoded(copied(checked(x))) AS v",
+    "|> AGGREGATE hconcat(checkbox(&enabled), mark_symbol(x => x, y => v)) AS chart",
+    "```", "",
+  ].join("\n"));
+  await checkDocument(project, documentPath, { outputs: 1 });
+} finally {
+  await rm(project, { recursive: true, force: true });
+}
