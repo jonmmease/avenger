@@ -11,6 +11,7 @@
 //! cached file of another build, and a page that an older avenger rendered reads the newest
 //! runtime.
 
+pub(crate) mod publication;
 use std::{
     io::Write,
     path::{Component, Path, PathBuf},

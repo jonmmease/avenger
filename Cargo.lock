@@ -789,6 +789,8 @@ dependencies = [
  "avenger-eventstream",
  "avenger-fonts",
  "avenger-image",
+ "avenger-js",
+ "avenger-js-analysis",
  "avenger-js-quickjs",
  "avenger-pdf",
  "avenger-png",
