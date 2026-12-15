@@ -171,9 +171,13 @@ ARRAY_INCLUDES([4, NULL], x -> x IS NULL)	true
 ARRAY_INCLUDES([4, NULL], 3)	false
 ARRAY_INCLUDES_ANY([4, 8], [8, 3])	true
 ARRAY_INCLUDES_ALL([4, 8], [8, 8])	true
+ARRAY_FIND([STRUCT(1 AS k), STRUCT(2 AS k)], s -> s.k > 1).k	"2"
 ARRAY_FIND([4, 8, 4], 4)	"4"
+ARRAY_OFFSET([4, NULL, 8], x -> x IS NULL)	"1"
 ARRAY_OFFSET([4, 8, 4], 4, 'LAST')	"2"
+ARRAY_FIND_ALL([4, NULL, 8, 4], x -> x > 3)	["4", "8", "4"]
 ARRAY_FIND_ALL([4, 8, 4], 4)	["4", "4"]
+ARRAY_OFFSETS([4, NULL, 8, 4], x -> x > 3)	["0", "2", "3"]
 ARRAY_OFFSETS([4, 8, 4], 4)	["0", "2"]
 ARRAY_MIN([4, NULL, 8])	"4"
 ARRAY_MAX([4, NULL, 8])	"8"

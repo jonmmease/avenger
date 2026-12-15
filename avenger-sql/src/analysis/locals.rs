@@ -73,7 +73,7 @@ impl Pass<'_> {
         let at = arg
             .thin_arrow()
             .map_or_else(|| arg.syntax().text_range(), |token| token.text_range());
-        self.error(at, "Only ARRAY_FILTER, ARRAY_TRANSFORM and ARRAY_INCLUDES take a lambda as their second argument");
+        self.error(at, "This argument does not accept a lambda. Use a lambda in a call such as ARRAY_FILTER(items, x -> x IS NOT NULL)");
     }
 
     pub(super) fn reads_local(&self, e: &Expr) -> bool {
@@ -297,7 +297,9 @@ impl Pass<'_> {
         };
         let range = call.syntax().text_range();
         let args: Vec<_> = call.arg_list()?.arguments().collect();
-        let [ast::Argument::Arg(input), ast::Argument::LambdaArg(lambda)] = args.as_slice() else {
+        let [ast::Argument::Arg(input), ast::Argument::LambdaArg(lambda), rest @ ..] =
+            args.as_slice()
+        else {
             let at = args.get(1).map_or(range, |a| a.syntax().text_range());
             self.error(
                 at,
@@ -339,6 +341,32 @@ impl Pass<'_> {
                 ),
             );
             return None;
+        };
+        if let Some(extra) = rest.get(usize::from(op.has_mode())) {
+            self.error(
+                extra.syntax().text_range(),
+                format!("Too many arguments for {}", function.name),
+            );
+            return None;
+        }
+        let last = match rest.first() {
+            None => Some(false),
+            Some(ast::Argument::Arg(arg))
+                if arg.amp().is_none() && arg.replacement_path().is_none() =>
+            {
+                // Check operators and names in the caller's scope, as for a
+                // value search, before normalizing the literal.
+                let mode = arg.expr()?;
+                self.expr(&mode, scope)?;
+                self.find_mode(&mode)?
+            }
+            Some(arg) => {
+                self.error(
+                    arg.syntax().text_range(),
+                    "Expected a positional find mode, 'FIRST' or 'LAST'",
+                );
+                return None;
+            }
         };
         let at = input.syntax().text_range();
         let mut array = self.child(input.expr(), scope)?;
@@ -459,7 +487,7 @@ impl Pass<'_> {
             let body = lambda::defer_casts(body, &ids, self.locals[frame].expr()?)
                 .map_err(|e| self.datafusion_error(at, e))
                 .ok()?;
-            let value = op.call(safe, array, ids, body);
+            let value = op.call(safe, array, ids, body, last);
             let output = value
                 .get_type(scope.schema?)
                 .map_err(|e| self.datafusion_error(at, e))
@@ -474,11 +502,16 @@ impl Pass<'_> {
                 range,
                 index: Some(index),
                 form: format!(
-                    "{}({}, FUNCTION<{}->{}>) -> {}",
+                    "{}({}, FUNCTION<{}->{}>{}) -> {}",
                     function.name,
                     ty(&list),
                     args,
                     ty(&body_ty),
+                    if rest.is_empty() {
+                        ""
+                    } else {
+                        ", ARRAY_FIND_MODE"
+                    },
                     ty(&output)
                 ),
             });

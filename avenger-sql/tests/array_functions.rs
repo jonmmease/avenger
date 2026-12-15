@@ -439,12 +439,18 @@ async fn host_inputs() {
         ARRAY_INCLUDES(encoded_floats,x -> x=1) AS floats_hit,
         SAFE.ARRAY_FILTER(prices,x->x>2) AS money, ARRAY_FILTER(words, x->x='x') AS strings,
         SAFE.ARRAY_TRANSFORM(times,x->x) AS stamps,
-        ARRAY_FILTER(view_list,x->flag) AS flagged",
+        ARRAY_FILTER(view_list,x->flag) AS flagged,
+        ARRAY_FIND(big,x -> x=4) AS found,
+        ARRAY_OFFSET(view_list,x -> flag,'LAST') AS pos",
     )
     .await
     .unwrap();
     let row = &lambdas[0];
     assert_eq!(literal(row.column(7), 0), "[6, 7]");
+    assert_eq!(row.column(8).data_type(), &DataType::Int32);
+    assert_eq!(literal(row.column(8), 0), "4");
+    assert_eq!(row.column(9).data_type(), &DataType::Int64);
+    assert_eq!(literal(row.column(9), 0), "1");
     assert_eq!(literal(row.column(0), 0), "[3, 5]");
     assert_eq!(row.column(1).as_list::<i32>().value_type(), DataType::Int32);
     assert_eq!(literal(row.column(1), 0), "[4]");
@@ -701,6 +707,23 @@ fn lambda_diagnostics() {
         ("ARRAY_FILTER([1],x->CAST(NULL AS INT64))", "BOOL"),
         ("ARRAY_INCLUDES([1],x->1)", "BOOL"),
         ("ABS(x->x)", "lambda"),
+        ("ARRAY_OFFSETS([1],(x,i)->i=0)", "one parameter"),
+        ("ARRAY_FIND([1],x->x,NULL)", "BOOL"),
+        ("ARRAY_FIND([],x->TRUE)", "element type"),
+        ("ARRAY_OFFSET([1], x->TRUE, 'last')", "find mode"),
+        ("ARRAY_OFFSET([1], x->TRUE, 3)", "find mode"),
+        ("ARRAY_FIND([1], v->TRUE, +'FIRST')", "unary +"),
+        ("ARRAY_FIND([1], v->TRUE, +NULL)", "unary +"),
+        ("ARRAY_FIND([1], scoped->TRUE, scoped)", "scoped"),
+        (
+            "ARRAY_FIND([1], x->TRUE, CAST(NULL AS STRING))",
+            "find mode",
+        ),
+        ("ARRAY_FIND([1], x->TRUE, x)", "find mode"),
+        ("ARRAY_FIND([1], x->TRUE, find_mode=>'LAST')", "positional"),
+        ("ARRAY_FIND([1], x->TRUE, z->TRUE)", "positional"),
+        ("ARRAY_FIND_ALL([1],x->TRUE,'LAST')", "Too many"),
+        ("ARRAY_OFFSETS([1],x->TRUE,1)", "Too many"),
         ("SAFE.ARRAY_FILTER([1],x -> missing_name)", "missing_name"),
         ("ARRAY_TRANSFORM([1],v->(FROM t |> SELECT v))", "Subqueries"),
         (
@@ -868,7 +891,10 @@ async fn sliced_arrays_ignore_hidden_children() {
         ARRAY_TRANSFORM(a,(x,i)->IF(x=99,ERROR('hidden'),x+i+n)) AS val,
         ARRAY_FILTER(a,x->x IS NULL OR x=n) AS kept,
         ARRAY_INCLUDES(a,x -> x=n) AS hit,
-        SAFE.ARRAY_FILTER(a,x->x IS NULL OR x=n) AS safe_kept",
+        SAFE.ARRAY_FILTER(a,x->x IS NULL OR x=n) AS safe_kept,
+        ARRAY_FIND(a,x->IF(x=99,ERROR('hidden'),TRUE),'LAST') AS found,
+        SAFE.ARRAY_OFFSET(a,x->TRUE,2) AS pos,
+        ARRAY_OFFSETS(a,x->x IS NULL OR x=n) AS positions",
     )
     .await
     .unwrap();
@@ -887,10 +913,10 @@ async fn sliced_arrays_ignore_hidden_children() {
     assert_eq!(
         found,
         [
-            "[2, 4]/[1]/TRUE/[1]",
-            "NULL/NULL/NULL/NULL",
-            "[]/[]/FALSE/[]",
-            "[NULL, 9]/[NULL, 4]/TRUE/[NULL, 4]"
+            "[2, 4]/[1]/TRUE/[1]/2/1/[0]",
+            "NULL/NULL/NULL/NULL/NULL/NULL/NULL",
+            "[]/[]/FALSE/[]/NULL/NULL/[]",
+            "[NULL, 9]/[NULL, 4]/TRUE/[NULL, 4]/4/1/[0, 1]"
         ]
         .repeat(2)
     );
@@ -902,4 +928,101 @@ async fn bucket_requires_compatible_units_even_for_nulls() {
         .await
         .unwrap_err();
     assert!(e[0].contains("calendar months"), "{e:?}");
+}
+
+#[tokio::test]
+async fn predicate_search() {
+    check(&[
+        ("ARRAY_FIND([NULL,1], x -> TRUE)", "NULL"),
+        ("ARRAY_OFFSET([NULL,1], x -> TRUE, +1)", "0"),
+        ("ARRAY_FIND([NULL,1], x -> TRUE, 2)", "1"),
+        ("ARRAY_FIND([1,2], x -> x>2)", "NULL"),
+        ("ARRAY_FIND([1,2], x -> NULL)", "NULL"),
+        (
+            "ARRAY_FIND_ALL([1,NULL,1,NULL], x -> x IS NULL)",
+            "[NULL, NULL]",
+        ),
+        ("ARRAY_OFFSETS([1,NULL], NULL)", "NULL"),
+        ("ARRAY_OFFSETS([1,NULL], x -> x IS NULL)", "[1]"),
+        ("ARRAY_OFFSETS([NULL], x -> TRUE)", "[0]"),
+        ("ARRAY_OFFSETS([1,2], x -> NULL)", "[]"),
+        (
+            "ARRAY_OFFSETS(ARRAY<INT64>[], x -> CAST('bad' AS INT64)=0)",
+            "[]",
+        ),
+        (
+            "ARRAY_FIND_ALL(CAST(NULL AS ARRAY<INT64>), x -> ERROR('skip'))",
+            "NULL",
+        ),
+        ("ARRAY_FIND([1], x -> CAST('bad' AS INT64)=0, NULL)", "NULL"),
+        ("ARRAY_OFFSET([1], x -> ERROR('skip'), NULL)", "NULL"),
+        ("ARRAY_FIND([STRUCT(1 AS a,[2] AS b)],s->s.a=1).b", "[2]"),
+        (
+            "ARRAY_OFFSETS([INTERVAL 1 MONTH,INTERVAL 30 DAY],x->x IS NOT NULL)",
+            "[0, 1]",
+        ),
+        (
+            "ARRAY_TRANSFORM([1,3], n->ARRAY_FIND([1,2], x->x>=n,'LAST'))",
+            "[2, NULL]",
+        ),
+        (
+            "SAFE.ARRAY_FIND(['1','bad'], x->CAST(x AS INT64)=1)",
+            "NULL",
+        ),
+        (
+            "SAFE.ARRAY_OFFSET([1,2],x->IF(x=2,TRUE,ERROR('early')),'LAST')",
+            "NULL",
+        ),
+        (
+            "ARRAY_FILTER([1,2], x->SAFE.ARRAY_FIND([x],y->IF(y=2,ERROR('bad'),TRUE)) IS NULL)",
+            "[2]",
+        ),
+    ])
+    .await;
+    for (expr, error) in [
+        ("ARRAY_FIND([1,2], x->IF(x=1,TRUE,ERROR('late')))", "late"),
+        (
+            "ARRAY_OFFSET([1,2], x->IF(x=2,TRUE,ERROR('early')),'LAST')",
+            "early",
+        ),
+        (
+            "SAFE.ARRAY_FIND(CAST(ERROR('input') AS ARRAY<INT64>), x->TRUE,NULL)",
+            "input",
+        ),
+        (
+            "ARRAY_FIND([INTERVAL 1 MONTH], x->x=INTERVAL 30 DAY)",
+            "calendar months",
+        ),
+    ] {
+        let errors = value(expr).await.unwrap_err();
+        assert!(
+            errors.iter().any(|m| m.contains(error)),
+            "{expr}: {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn predicate_search_isolates_failed_rows() {
+    let rows = pass::run(
+        "FROM t |> ORDER BY x |> SELECT
+        ARRAY_OFFSET([1,2], v -> v>=x) AS pos,
+        SAFE.ARRAY_FIND([1,2],v -> IF(x=v,ERROR('bad'),TRUE)) AS hit,
+        SAFE.ARRAY_OFFSETS([1,2],v -> IF(x=v,ERROR('bad'),TRUE)) AS positions",
+    )
+    .await
+    .unwrap();
+    let found: Vec<_> = rows
+        .iter()
+        .flat_map(|b| {
+            (0..b.num_rows()).map(|i| {
+                b.columns()
+                    .iter()
+                    .map(|a| literal(a, i))
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+        })
+        .collect();
+    assert_eq!(found, ["0/NULL/NULL", "1/NULL/NULL", "NULL/1/[0, 1]"]);
 }

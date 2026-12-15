@@ -690,6 +690,12 @@ async fn baked_array_lambdas_capture_the_current_row() {
             [STRUCT(1 AS x),STRUCT(2 AS x)] AS players
         |> SELECT
            ARRAY_INCLUDES(commands,c -> c.seq>threshold)=(threshold<3) AS present,
+           ARRAY_FIND(commands,c -> c.seq>threshold).k IS NOT DISTINCT FROM SAFE.ARRAY_FIRST(ARRAY_FILTER(commands,c -> c.seq>threshold)).k AS found,
+           SAFE.ARRAY_FIND([NULL,threshold], x->TRUE) IS NULL AS matched_null,
+           ARRAY_OFFSET(commands,c->c.seq>threshold,'LAST') IS NOT DISTINCT FROM IF(threshold<3,1,NULL) AS last_pos,
+           SAFE.ARRAY_OFFSET(commands,c->ERROR('skip'),NULL) IS NULL AS skipped,
+           ARRAY_LENGTH(ARRAY_OFFSETS(commands,c->c.seq>threshold)) = ARRAY_LENGTH(ARRAY_FIND_ALL(commands,c->c.seq>threshold)) AS positions,
+           (SAFE.ARRAY_OFFSETS([1,2],x->IF(x=threshold,ERROR('bad'),TRUE)) IS NULL)=(threshold=2) AS isolated,
            COALESCE(SAFE.ARRAY_FIRST(ARRAY_FILTER(commands,c -> c.seq>threshold)).k,'-')=CASE threshold WHEN 0 THEN 'a' WHEN 2 THEN 'b' ELSE '-' END AS oldest,
            ARRAY_TRANSFORM(players,(p,i)->IF(i=1, REPLACE_FIELDS(p,p.x+threshold AS x),p))[OFFSET(1)].x=2+threshold AS updated,
            ARRAY_INCLUDES([0,2,3,4], x -> IF(x>threshold,ERROR('late'), x=threshold)) AS before_error,

@@ -331,6 +331,9 @@ fn by_functions_take_independent_value_and_key_types() {
 #[test]
 fn lambda_signatures() {
     for (call, index) in [
+        ("ARRAY_FIND([1],$01)", 0),
+        ("ARRAY_OFFSETS([1], x -> $0)", 1),
+        ("ARRAY_FIND_ALL([1], x -> x=$01)", 1),
         ("ARRAY_INCLUDES([1],$01)", 0),
         ("ARRAY_INCLUDES([1], x -> $0)", 1),
         ("ARRAY_TRANSFORM([2],(x,i) -> $0", 1),
@@ -342,5 +345,19 @@ fn lambda_signatures() {
         assert_eq!(help.signatures.len(), 2);
         assert_eq!(help.active_signature, index, "{call}");
         assert_eq!(help.signatures[index].active_parameter, Some(1));
+    }
+}
+
+#[test]
+fn find_mode_follows_a_value_or_a_predicate() {
+    for (arg, expected) in [("1", 0), ("x -> x=1", 1)] {
+        let help = help(&format!(
+            "FROM penguins |> SELECT ARRAY_OFFSET([1], {arg}, $0'LAST')"
+        ))
+        .unwrap();
+        assert_eq!(help.active_signature, expected);
+        assert!(active(&help.signatures[expected])
+            .unwrap()
+            .starts_with("find_mode"));
     }
 }

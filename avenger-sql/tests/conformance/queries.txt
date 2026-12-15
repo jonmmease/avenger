@@ -669,3 +669,16 @@ FROM UNNEST([1,2,3]) AS n
     SAFE.ARRAY_FILTER([n], x -> IF(x=2,ERROR('boom'),TRUE)) AS kept
 ## lambda-arity
 FROM UNNEST([1]) AS n |> SELECT ARRAY_INCLUDES([n], (x,i) -> x=i) AS bad
+
+## lambda-search
+FROM UNNEST([1,2,3]) AS n
+|> SELECT ARRAY_FIND([1,2], x -> x>=n) AS found,
+    ARRAY_OFFSET([NULL,1,2], x -> x>=n, 'LAST') AS pos,
+    FORMAT('%T', ARRAY_FIND_ALL([1,NULL,1], x -> x IS NULL OR x>=n)) AS kept,
+    ARRAY_OFFSETS([1,NULL,1], x -> x IS NULL OR x>=n) AS positions
+## lambda-search-errors
+FROM UNNEST([1,2]) AS n
+|> SELECT SAFE.ARRAY_FIND([1,2], x -> IF(x=1, TRUE, ERROR('late'))) AS failed,
+    ARRAY_OFFSET([n], x -> ERROR('skip'), NULL) AS skipped
+## lambda-search-arity
+FROM UNNEST([1]) AS n |> SELECT ARRAY_FIND([n], (x,i) -> x=i) AS bad

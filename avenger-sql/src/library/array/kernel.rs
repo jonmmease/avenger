@@ -420,13 +420,13 @@ impl Kernel {
 }
 
 // A null list and an empty list have the same offsets but different validity.
-struct Lists {
+pub(super) struct Lists {
     indices: Vec<u32>,
     offsets: Vec<i32>,
     valid: Vec<bool>,
 }
 impl Lists {
-    fn new(rows: usize) -> Self {
+    pub(super) fn new(rows: usize) -> Self {
         let mut offsets = Vec::with_capacity(rows + 1);
         offsets.push(0);
         Self {
@@ -435,11 +435,11 @@ impl Lists {
             valid: Vec::with_capacity(rows),
         }
     }
-    fn null(&mut self) {
+    pub(super) fn null(&mut self) {
         self.valid.push(false);
         self.offsets.push(self.indices.len() as i32);
     }
-    fn extend(&mut self, items: impl Iterator<Item = u32>) -> Result<()> {
+    pub(super) fn extend(&mut self, items: impl Iterator<Item = u32>) -> Result<()> {
         let minimum = items.size_hint().0;
         if minimum > i32::MAX as usize - self.indices.len() {
             return exec_err!("Too many elements in array result");
@@ -457,7 +457,7 @@ impl Lists {
         self.offsets.push(self.indices.len() as i32);
         Ok(())
     }
-    fn finish(self, ty: &DataType, source: Option<&ArrayRef>) -> Result<ArrayRef> {
+    pub(super) fn finish(self, ty: &DataType, source: Option<&ArrayRef>) -> Result<ArrayRef> {
         let DataType::List(field) = ty else {
             return exec_err!("Expected a list result");
         };

@@ -553,10 +553,18 @@ fn the_reference_renders_each_part_of_an_entry() {
 fn array_lambda_forms_match_google_sql() {
     let library = Library::new();
     let mut actual = vec![];
-    for name in ["ARRAY_FILTER", "ARRAY_TRANSFORM", "ARRAY_INCLUDES"] {
+    for name in [
+        "ARRAY_FILTER",
+        "ARRAY_TRANSFORM",
+        "ARRAY_INCLUDES",
+        "ARRAY_FIND",
+        "ARRAY_OFFSET",
+        "ARRAY_FIND_ALL",
+        "ARRAY_OFFSETS",
+    ] {
         let f = library.get(name).unwrap();
         for form in &f.forms {
-            let [array, body] = form.signature.args.as_slice() else {
+            let [array, body, tail @ ..] = form.signature.args.as_slice() else {
                 panic!()
             };
             let Accept::Lambda { indexed, result } = &body.accept else {
@@ -567,15 +575,28 @@ fn array_lambda_forms_match_google_sql() {
                 Accept::Value(Ty::Array(Box::new(Ty::Var("T".into()))))
             );
             let params = if *indexed { "(T1, INT64)" } else { "T1" };
+            let mode = match tail {
+                [] => "",
+                [arg] => {
+                    assert_eq!(arg.arity, Arity::Optional);
+                    assert_eq!(
+                        arg.accept,
+                        Accept::OneOf(vec!["FIRST".into(), "LAST".into()])
+                    );
+                    ", [ARRAY_FIND_MODE]"
+                }
+                _ => panic!("Unexpected arguments to {name}"),
+            };
             let signature = format!(
-                "{name}(ARRAY<T1>, FUNCTION<{params}->{}>) -> {}",
-                result, form.signature.result
+                "{name}(ARRAY<T1>, FUNCTION<{params}->{result}>{mode}) -> {}",
+                form.signature.result
             );
             actual.push(
                 signature
                     .replace("<T>", "<T1>")
                     .replace("<U>", "<T2>")
-                    .replace("->U>", "->T2>"),
+                    .replace("->U>", "->T2>")
+                    .replace(" -> T", " -> T1"),
             );
         }
     }

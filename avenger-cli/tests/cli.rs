@@ -751,3 +751,23 @@ fn check_reports_interval_families() {
         }
     }
 }
+
+#[test]
+fn check_locates_array_search_errors() {
+    let (_dir, root) = project();
+    let path = "charts/search.av.sql";
+    for (args, token, message) in [
+        ("(v,i)->i=0", "(v,i)", "one parameter"),
+        ("v->v+1", "v+1", "BOOL"),
+        ("v->TRUE,'last'", "'last'", "find mode"),
+    ] {
+        let sql = format!("FROM one_row |> SELECT ARRAY_FIND([1],{args}) AS hit");
+        std::fs::write(root.join(path), &sql).unwrap();
+        let (code, out, err) = avenger(&root, &["check", path, "--json"]);
+        assert_eq!(code, 1, "{out} {err}");
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let d = &value["diagnostics"][0];
+        assert!(d["message"].as_str().unwrap().contains(message), "{d}");
+        assert_eq!(d["range"]["bytes"][0], sql.find(token).unwrap());
+    }
+}

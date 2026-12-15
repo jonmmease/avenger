@@ -2106,6 +2106,26 @@ impl Pass<'_> {
         Some(())
     }
 
+    // The mode is a literal even when the second argument is a lambda.
+    // The inner None represents an explicit NULL, distinct from omission.
+    pub(super) fn find_mode(&mut self, mode: &ast::Expr) -> Option<Option<bool>> {
+        if let ast::Expr::Literal(l) = literal_operand(mode.clone())? {
+            if l.kind() == Some(LiteralKind::Null) {
+                return Some(None);
+            }
+            match (l.int_value(), l.string_value().as_deref()) {
+                (Some(1), _) | (_, Some("FIRST")) => return Some(Some(false)),
+                (Some(2), _) | (_, Some("LAST")) => return Some(Some(true)),
+                _ => {}
+            }
+        }
+        self.error(
+            mode.syntax().text_range(),
+            "The find mode must be a literal 'FIRST' or 'LAST' (1 or 2)",
+        );
+        None
+    }
+
     /// Array arguments that share an element type have stricter rules than
     /// generic T arguments. Only an inferred list of literals can widen.
     fn array_arguments(
@@ -2117,29 +2137,11 @@ impl Pass<'_> {
     ) -> Option<()> {
         use library::array::Op::*;
         if matches!(op, Find | Offset) && args.len() == 3 {
-            let mode = &syntax[2];
-            let value = match literal_operand(mode.clone())? {
-                ast::Expr::Literal(l) if l.kind() == Some(LiteralKind::Null) => {
-                    Some(library::null())
-                }
-                ast::Expr::Literal(l) => match l.int_value() {
-                    Some(1) => Some(self.string_literal("FIRST")),
-                    Some(2) => Some(self.string_literal("LAST")),
-                    _ => l
-                        .string_value()
-                        .filter(|s| matches!(s.as_str(), "FIRST" | "LAST"))
-                        .map(|s| self.string_literal(&s)),
-                },
-                _ => None,
-            };
-            let Some(value) = value else {
-                self.error(
-                    mode.syntax().text_range(),
-                    "The find mode must be a literal 'FIRST' or 'LAST' (1 or 2)".to_string(),
-                );
-                return None;
-            };
-            args[2].1 = Arg::Value(value);
+            args[2].1 = Arg::Value(match self.find_mode(&syntax[2])? {
+                Some(true) => self.string_literal("LAST"),
+                Some(false) => self.string_literal("FIRST"),
+                None => library::null(),
+            });
         }
         let lists = match op {
             Bucket => [false, true],

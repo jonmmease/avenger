@@ -1437,3 +1437,20 @@ fn signature_help_in_an_unfinished_lambda() {
         .unwrap()
         .contains("FUNCTION<(T, INT64)->U>"));
 }
+
+#[test]
+fn array_search_diagnostic_points_to_the_mode() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let file = uri(&root, "charts/search.av.sql");
+    client.open(
+        &file,
+        "FROM one_row |> SELECT ARRAY_OFFSET([1], v -> v>0,\n'last') AS pos",
+    );
+    client.until("find mode diagnostic", |c| {
+        c.messages(&file).iter().any(|m| m.contains("find mode"))
+    });
+    let diagnostic = &client.diagnostics[&file][0];
+    assert_eq!(diagnostic.range.start, lsp_types::Position::new(1, 0));
+    assert_eq!(diagnostic.range.end, lsp_types::Position::new(1, 6));
+}

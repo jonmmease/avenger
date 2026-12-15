@@ -1,6 +1,6 @@
 //! Array functions with an expression evaluated in the scope of each element.
 //! DataFusion supplies only the captured columns and asks for the parameters it uses.
-use super::kernel::range;
+use super::kernel::{range, Lists};
 use crate::library::error::is_value_error;
 use datafusion::{
     arrow::{
@@ -37,6 +37,9 @@ pub(crate) enum Operation {
     Transform,
     Filter,
     Includes,
+    Find,
+    Offset,
+    Offsets,
 }
 use Operation::*;
 
@@ -48,20 +51,35 @@ struct ArrayLambda {
 }
 
 impl Operation {
+    pub(crate) fn has_mode(self) -> bool {
+        matches!(self, Find | Offset)
+    }
     fn udf(self, safe: bool) -> Arc<HigherOrderUDF> {
+        let mut args = vec![Value(()), Body(())];
+        if self.has_mode() {
+            args.push(Value(()));
+        }
         Arc::new(HigherOrderUDF::new_from_impl(ArrayLambda {
             op: self,
             safe,
-            signature: HigherOrderSignature::exact(
-                vec![Value(()), Body(())],
-                Volatility::Immutable,
-            ),
+            signature: HigherOrderSignature::exact(args, Volatility::Immutable),
         }))
     }
-    pub(crate) fn call(self, safe: bool, input: Expr, params: Vec<String>, body: Expr) -> Expr {
+    pub(crate) fn call(
+        self,
+        safe: bool,
+        input: Expr,
+        params: Vec<String>,
+        body: Expr,
+        last: Option<bool>,
+    ) -> Expr {
+        let mut args = vec![input, Expr::Lambda(Lambda::new(params, body))];
+        if self.has_mode() {
+            args.push(Expr::Literal(ScalarValue::Boolean(last), None));
+        }
         Expr::HigherOrderFunction(HigherOrderFunction {
             func: self.udf(safe),
-            args: vec![input, Expr::Lambda(Lambda::new(params, body))],
+            args,
         })
     }
 }
@@ -69,7 +87,7 @@ impl Operation {
 // Logical plans encode higher-order functions by name. Install them in the
 // planning session and every fresh SQL session that reads a baked graph.
 pub(crate) fn register(state: &mut impl FunctionRegistry) -> Result<()> {
-    for op in [Transform, Filter, Includes] {
+    for op in [Transform, Filter, Includes, Find, Offset, Offsets] {
         for safe in [false, true] {
             let udf = op.udf(safe);
             if let Ok(found) = state.higher_order_function(udf.name()) {
@@ -84,6 +102,23 @@ pub(crate) fn register(state: &mut impl FunctionRegistry) -> Result<()> {
     Ok(())
 }
 
+impl ArrayLambda {
+    fn fields<'a, T>(
+        &self,
+        fields: &'a [ValueOrLambda<FieldRef, T>],
+    ) -> Result<(&'a FieldRef, &'a T)> {
+        match fields {
+            [Value(input), Body(body)] if !self.op.has_mode() => Ok((input, body)),
+            [Value(input), Body(body), Value(mode)]
+                if self.op.has_mode() && mode.data_type() == &DataType::Boolean =>
+            {
+                Ok((input, body))
+            }
+            _ => plan_err!("Invalid arguments for {}", self.name()),
+        }
+    }
+}
+
 impl HigherOrderUDFImpl for ArrayLambda {
     fn name(&self) -> &str {
         match (self.op, self.safe) {
@@ -93,6 +128,12 @@ impl HigherOrderUDFImpl for ArrayLambda {
             (Filter, true) => "$safe_array_filter",
             (Includes, false) => "$array_includes_if",
             (Includes, true) => "$safe_array_includes_if",
+            (Find, false) => "$array_find_if",
+            (Find, true) => "$safe_array_find_if",
+            (Offset, false) => "$array_offset_if",
+            (Offset, true) => "$safe_array_offset_if",
+            (Offsets, false) => "$array_offsets_if",
+            (Offsets, true) => "$safe_array_offsets_if",
         }
     }
     fn signature(&self) -> &HigherOrderSignature {
@@ -111,8 +152,12 @@ impl HigherOrderUDFImpl for ArrayLambda {
         &self,
         args: &'a [Expr],
     ) -> Option<(Vec<&'a Expr>, Vec<&'a Expr>)> {
-        let [array, body] = args else { return None };
-        Some((vec![array], vec![body]))
+        let [array, body, mode @ ..] = args else {
+            return None;
+        };
+        let mut inputs = vec![array];
+        inputs.extend(mode);
+        Some((inputs, vec![body]))
     }
     fn coerce_value_types(&self, types: &[DataType]) -> Result<Vec<DataType>> {
         Ok(types.to_vec())
@@ -122,23 +167,19 @@ impl HigherOrderUDFImpl for ArrayLambda {
         _: usize,
         fields: &[ValueOrLambda<FieldRef, Option<FieldRef>>],
     ) -> Result<LambdaParametersProgress> {
-        let [Value(input), Body(_)] = fields else {
-            return plan_err!("Expected an array and a lambda");
-        };
+        let (input, _) = self.fields(fields)?;
         let DataType::List(child) = input.data_type() else {
             return plan_err!("Expected a list");
         };
         let mut params = vec![child.clone()];
-        if self.op != Includes {
+        if matches!(self.op, Transform | Filter) {
             params.push(Arc::new(Field::new("index", DataType::Int64, false)));
         }
         Ok(LambdaParametersProgress::Complete(vec![params]))
     }
     fn return_field_from_args(&self, args: HigherOrderReturnFieldArgs) -> Result<FieldRef> {
-        let [Value(input), Body(body)] = args.arg_fields else {
-            return plan_err!("Expected an array and a lambda");
-        };
-        let DataType::List(_) = input.data_type() else {
+        let (input, body) = self.fields(args.arg_fields)?;
+        let DataType::List(child) = input.data_type() else {
             return plan_err!("Expected a list");
         };
         if self.op != Transform && body.data_type() != &DataType::Boolean {
@@ -158,16 +199,29 @@ impl HigherOrderUDFImpl for ArrayLambda {
             }
             Filter => input.data_type().clone(),
             Includes => DataType::Boolean,
+            Find => {
+                return Ok(Arc::new(
+                    child.as_ref().clone().with_name("").with_nullable(true),
+                ))
+            }
+            Offset => DataType::Int64,
+            Offsets => crate::library::Ty::Array(Box::new(crate::library::Ty::Int64)).arrow(),
         };
         Ok(Arc::new(Field::new(
             "",
             ty,
-            self.safe || input.is_nullable(),
+            self.op.has_mode() || self.safe || input.is_nullable(),
         )))
     }
     fn invoke_with_args(&self, args: HigherOrderFunctionArgs) -> Result<ColumnarValue> {
-        let [Value(input), Body(body)] = args.args.as_slice() else {
-            return internal_err!("Expected an array and a lambda");
+        let (input, body, last) = match args.args.as_slice() {
+            [Value(input), Body(body)] if !self.op.has_mode() => (input, body, Some(false)),
+            [Value(input), Body(body), Value(ColumnarValue::Scalar(ScalarValue::Boolean(last)))]
+                if self.op.has_mode() =>
+            {
+                (input, body, *last)
+            }
+            _ => return internal_err!("Invalid arguments for {}", self.name()),
         };
         let n = args.number_rows;
         if n == 0 {
@@ -186,23 +240,21 @@ impl HigherOrderUDFImpl for ArrayLambda {
         if a.len() != if scalar { 1 } else { n } {
             return internal_err!("Wrong number of array rows");
         }
-        if scalar && a.is_null(0) {
+        if last.is_none() || (scalar && a.is_null(0)) {
             return Ok(ColumnarValue::Array(new_null_array(args.return_type(), n)));
         }
         let batch = Batch { a, body, n, scalar };
         let out: ArrayRef = match (self.op, args.return_type()) {
             (Includes, DataType::Boolean) => Arc::new(batch.includes(self.safe)?),
             (Transform | Filter, DataType::List(field)) => {
-                batch.check_size()?;
-                let keep = self.op == Filter;
-                if self.safe {
-                    Arc::new(batch.isolated(field, keep)?)
-                } else if scalar && n > 1 {
-                    let expanded = take(a, &UInt32Array::from(vec![0; n]), None)?;
-                    Arc::new(flat(expanded.as_list::<i32>(), body, field, keep)?)
-                } else {
-                    Arc::new(flat(a, body, field, keep)?)
-                }
+                Arc::new(batch.map(field, self.op == Filter, self.safe)?)
+            }
+            (Find | Offset | Offsets, ty) => {
+                // A search observes errors even after a hit. Evaluate the full
+                // predicate as a transform before selecting any positions.
+                let field = Arc::new(Field::new("item", DataType::Boolean, true));
+                let masks = batch.map(&field, false, self.safe)?;
+                batch.search(&masks, self.op, last == Some(true), ty)?
             }
             _ => return internal_err!("Invalid array lambda return type"),
         };
@@ -286,6 +338,65 @@ impl Batch<'_> {
         }
         Ok(())
     }
+    fn map(&self, field: &FieldRef, keep: bool, safe: bool) -> Result<ListArray> {
+        self.check_size()?;
+        if safe {
+            self.isolated(field, keep)
+        } else if self.scalar && self.n > 1 {
+            let expanded = take(self.a, &UInt32Array::from(vec![0; self.n]), None)?;
+            flat(expanded.as_list::<i32>(), self.body, field, keep)
+        } else {
+            flat(self.a, self.body, field, keep)
+        }
+    }
+
+    fn search(
+        &self,
+        masks: &ListArray,
+        op: Operation,
+        last: bool,
+        ty: &DataType,
+    ) -> Result<ArrayRef> {
+        let mask = predicate(masks.values())?;
+        let hits = |row: usize| {
+            range(masks, row)
+                .enumerate()
+                .filter_map(|(i, j)| (mask.is_valid(j) && mask.value(j)).then_some(i as u32))
+        };
+        if op == Offsets {
+            let mut lists = Lists::new(self.n);
+            for row in 0..self.n {
+                if masks.is_null(row) {
+                    lists.null();
+                } else {
+                    lists.extend(hits(row))?;
+                }
+            }
+            return lists.finish(ty, None);
+        }
+
+        // Null parents and failed SAFE rows have empty mask ranges.
+        let positions = (0..self.n).map(|row| {
+            let mut matches = hits(row);
+            if last {
+                matches.next_back()
+            } else {
+                matches.next()
+            }
+        });
+        if op == Offset {
+            return Ok(Arc::new(Int64Array::from_iter(
+                positions.map(|p| p.map(i64::from)),
+            )));
+        }
+        let indices = UInt32Array::from_iter(
+            positions
+                .enumerate()
+                .map(|(row, pos)| pos.map(|p| self.a.value_offsets()[self.slot(row)] as u32 + p)),
+        );
+        Ok(take(self.a.values(), &indices, None)?)
+    }
+
     // A safe call evaluates each parent only once. Catch errors at the body
     // boundary, never while building its arguments or assembling its output.
     fn one(&self, row: usize, start: usize, len: usize, safe: bool) -> Result<Option<ArrayRef>> {
@@ -557,20 +668,31 @@ mod tests {
         let schema = DFSchema::try_from(batch.schema())?;
         let counter = ScalarUDF::new_from_impl(Counter(Signature::nullary(Volatility::Volatile)));
         for safe in [false, true] {
-            for (op, count) in [(Transform, 5), (Filter, 5), (Includes, 3)] {
+            for (op, last, count) in [
+                (Transform, Some(false), 5),
+                (Filter, Some(false), 5),
+                (Includes, Some(false), 3),
+                (Find, Some(false), 5),
+                (Find, Some(true), 5),
+                (Offset, Some(false), 5),
+                (Offset, Some(true), 5),
+                (Offsets, Some(false), 5),
+                (Find, None, 0),
+                (Offset, None, 0),
+            ] {
                 let tick = counter.call(vec![]);
                 let body = if op == Transform {
                     tick
                 } else {
                     (variable("x") + tick).eq(lit(1i64))
                 };
-                let expr = op.call(safe, col("a"), vec!["x".into()], body);
+                let expr = op.call(safe, col("a"), vec!["x".into()], body, last);
                 let physical = ctx.create_physical_expr(expr, &schema)?;
                 COUNT.store(0, Ordering::SeqCst);
                 let result = physical.evaluate(&batch)?.into_array(4)?;
                 assert_eq!(COUNT.load(Ordering::SeqCst), count);
                 assert!(result.is_null(1));
-                if op != Includes {
+                if matches!(op, Filter | Transform | Offsets) {
                     let expected = if op == Transform {
                         [0, 3, 3, 3, 5]
                     } else {
@@ -604,6 +726,7 @@ mod tests {
             input.clone(),
             vec!["x".into()],
             variable("x") + col("n"),
+            Some(false),
         );
         let physical = ctx.create_physical_expr(expr, &schema)?;
         assert!(matches!(
@@ -613,7 +736,13 @@ mod tests {
         // Includes only needs the first element even though the repeated list
         // would exceed Arrow's offset limit.
         assert!(!Includes.udf(false).clear_null_values());
-        let expr = Includes.call(false, input, vec!["x".into()], variable("x").gt(col("n")));
+        let expr = Includes.call(
+            false,
+            input,
+            vec!["x".into()],
+            variable("x").gt(col("n")),
+            Some(false),
+        );
         let result = ctx
             .create_physical_expr(expr, &schema)?
             .evaluate(&batch)?
@@ -628,6 +757,13 @@ mod tests {
         assert!(f.lambda_parameters(0, &[]).is_err());
         let int = Arc::new(Field::new("x", DataType::Int64, true));
         let list = Arc::new(Field::new("items", DataType::List(int.clone()), true));
+        let find = Find.udf(false);
+        assert!(find
+            .lambda_parameters(0, &[Value(list.clone()), Body(None)])
+            .is_err());
+        assert!(find
+            .lambda_parameters(0, &[Value(list.clone()), Body(None), Value(int.clone())])
+            .is_err());
         assert!(f
             .return_field_from_args(HigherOrderReturnFieldArgs {
                 arg_fields: &[Value(list), Body(int)],
