@@ -3,6 +3,24 @@
 const version = 2;
 const sessions = new Map();
 let library;
+
+// Each graph owns its bindings. The worker reuses imported modules by URL.
+async function openGraph({ bytes, javascript }) {
+  if (!javascript) return new library.WorkerGraph(bytes);
+  const { bridge, entries } = javascript;
+  const [{ default: bind }, modules] = await Promise.all([
+    import(bridge), Promise.all(entries.map(entry => import(entry.url))),
+  ]);
+  const functions = new Map();
+  const definitions = Object.create(null);
+  for (const [i, { id, signature, definition }] of entries.entries()) {
+    const invoke = bind(signature);
+    functions.set(id, input => invoke(modules[i], input));
+    definitions[id] = definition;
+  }
+  return library.WorkerGraph.openPublished(bytes, JSON.stringify(definitions), functions);
+}
+
 let dead = false;
 let tail = Promise.resolve();
 
@@ -27,7 +45,7 @@ async function respond(request) {
       library = await import(request.glue);
       await library.default({ module_or_path: request.module });
     } else if (kind === "open") {
-      const graph = new library.ChartGraph(request.bytes);
+      const graph = await openGraph(request);
       const session = { graph, charts: [], revision: 0, dirty: false };
       sessions.set(id, session);
       reply.readsEvents = graph.readsEvents;

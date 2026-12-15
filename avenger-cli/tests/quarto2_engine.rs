@@ -491,6 +491,7 @@ fn a_chart_with_tools_draws_interactively_from_the_project_s_runtime() {
         "avenger-chart.js",
         "avenger-query.js",
         "avenger-query-worker.js",
+        "avenger-views.js",
         "fonts/Lato-Regular.ttf.gz",
         "HASH",
     ] {

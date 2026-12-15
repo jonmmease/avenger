@@ -43,6 +43,10 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../quarto2/runtime/avenger-chart.js"),
     ),
     (
+        "avenger-views.js",
+        include_bytes!("../quarto2/runtime/avenger-views.js"),
+    ),
+    (
         "avenger-query.js",
         include_bytes!("../quarto2/runtime/avenger-query.js"),
     ),
@@ -314,6 +318,7 @@ mod tests {
     fn the_runtime_is_a_build_of_the_libraries_of_this_checkout() {
         for (directory, name) in [
             ("avenger-chart-web/element", "avenger-chart.js"),
+            ("avenger-chart-web/element", "avenger-views.js"),
             ("avenger-query-web/runtime", "avenger-query.js"),
             ("avenger-query-web/runtime", "avenger-query-worker.js"),
         ] {

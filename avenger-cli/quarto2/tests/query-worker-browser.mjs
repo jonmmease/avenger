@@ -27,8 +27,8 @@ const server = createServer(async (req, res) => {
     if (!file.startsWith(project + sep)) throw Error();
     if (path === "/fixtures/" + name) {
       file = resolve(repo, "avenger-query-graph/tests/baselines/chart_graph", name);
-    } else if (mode === "source" && path === runtime + name && ["avenger-chart.js", "avenger-query.js", workerName].includes(name)) {
-      file = resolve(repo, name === "avenger-chart.js" ? "avenger-chart-web/element" : "avenger-query-web/runtime", name);
+    } else if (mode === "source" && path === runtime + name && ["avenger-chart.js", "avenger-views.js", "avenger-query.js", workerName].includes(name)) {
+      file = resolve(repo, ["avenger-chart.js", "avenger-views.js"].includes(name) ? "avenger-chart-web/element" : "avenger-query-web/runtime", name);
     }
     const type = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
     const body = path === "/probe.html" ? "<!doctype html>" :
@@ -88,6 +88,13 @@ async function probe({ runtime, workerName, gzip }) {
     : await WebAssembly.compile(await get(wasm));
   const lib = await import(glue);
   await lib.default({ module_or_path: module });
+  if ("ChartGraph" in lib) throw Error("unexpected public graph");
+  try {
+    new lib.WorkerGraph(await get("/fixtures/bars.graph"));
+    throw Error("graph ran on the page");
+  } catch (e) {
+    if (!e.message.includes("dedicated worker")) throw e;
+  }
   const worker = new Worker(runtime + workerName, { type: "module" });
   let sequence = 0;
   function send(kind, id, data = {}) {
@@ -106,16 +113,14 @@ async function probe({ runtime, workerName, gzip }) {
   await send("init", undefined, { module, glue });
   const equal = (a, b) => a === b || (a?.length === b?.length && a.every((v, i) => b[i] === v));
   const results = [];
-  for (const id of ["bars", "bins", "events", "steps", "counter", "restyle"]) {
+  const outputs = { bars: 1, bins: 5, events: 3, steps: 1, counter: 1, restyle: 3 };
+  for (const [id, count] of Object.entries(outputs)) {
     const bytes = await get("/fixtures/" + id + ".graph");
-    // The direct API is the reference for this standalone probe only.
-    const graph = new lib.ChartGraph(bytes);
-    const expected = await graph.run();
     const open = await send("open", id, { bytes });
-    results.push(!bytes.byteLength && open.readsEvents === graph.readsEvents &&
-      equal(open.writes, graph.writes) && equal(open.state, expected.state) &&
-      open.outputs?.length === expected.length && expected.every((b, i) => equal(b, open.outputs[i][1])));
-    graph.free();
+    results.push(!bytes.byteLength && !open.failed && open.outputs?.length === count &&
+      open.outputs.every(([index, chart], i) => index === i && (id === "steps" ? chart === null : chart?.length > 0)) &&
+      open.readsEvents === (id === "events") &&
+      (id !== "restyle" || (open.writes.includes("b") && open.state?.length > 0)));
   }
   const invalid = await send("open", "bad", { bytes: new Uint8Array([0]) });
   let step;

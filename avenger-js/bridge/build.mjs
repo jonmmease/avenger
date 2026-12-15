@@ -6,7 +6,7 @@ const result = await build({
     format: 'iife', globalName: 'api', platform: 'browser', target: 'es2022',
     legalComments: 'none'
 });
-// Both QuickJS and the classic worker embed one expression. Capture the
+// Both QuickJS and the query worker embed one expression. Capture the
 // decoder here, before a guest has had a chance to replace its prototype.
 const body = result.outputFiles[0].text;
 writeFileSync('bridge.js', `((Base, decode, apply) => {

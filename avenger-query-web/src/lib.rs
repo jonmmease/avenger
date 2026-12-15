@@ -10,6 +10,3 @@ mod graph;
 mod session;
 
 pub use session::{GraphSession, PageRun, RunError, RunInputs};
-
-#[cfg(target_arch = "wasm32")]
-pub use graph::ChartGraph;
