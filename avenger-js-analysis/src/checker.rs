@@ -24,59 +24,51 @@ pub fn check(def: &Definition) -> Result<(), Problem> {
     };
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, &source, SourceType::mjs()).parse();
-    if let Some(e) = parsed.errors.first() {
+    if let Some(e) = parsed.diagnostics.first() {
         return Err(problem(
-            e.labels
-                .as_ref()
-                .and_then(|l| l.first())
-                .map_or(0, |l| l.offset()),
+            e.labels.first().map_or(0, |l| l.offset() as usize),
             &e.message,
         ));
     }
     let program = &parsed.program;
-    let checked = SemanticBuilder::new()
-        .with_check_syntax_error(true)
+    let checked = SemanticBuilder::new_compiler()
+        .with_build_nodes(true)
         .build(program);
-    if let Some(e) = checked.errors.first() {
+    if let Some(e) = checked.diagnostics.first() {
         return Err(problem(
-            e.labels
-                .as_ref()
-                .and_then(|l| l.first())
-                .map_or(0, |l| l.offset()),
+            e.labels.first().map_or(0, |l| l.offset() as usize),
             &e.message,
         ));
     }
-    let semantic = checked.semantic;
-    for node in semantic.nodes().iter() {
-        if matches!(
-            node.kind(),
-            AstKind::ImportExpression(_) | AstKind::AwaitExpression(_)
-        ) || matches!(node.kind(),AstKind::Function(f) if f.r#async)
-            || matches!(node.kind(),AstKind::ArrowFunctionExpression(f) if f.r#async)
-        {
+    for node in checked.semantic.nodes().iter() {
+        let unsupported = match node.kind() {
+            AstKind::ImportMeta(_) => {
+                return Err(problem(
+                    node.span().start as usize,
+                    "import.meta is unavailable in published functions",
+                ))
+            }
+            AstKind::ImportDeclaration(_)
+            | AstKind::ImportExpression(_)
+            | AstKind::AwaitExpression(_) => true,
+            AstKind::ForOfStatement(stmt) => stmt.r#await,
+            AstKind::VariableDeclaration(decl) => decl.kind == VariableDeclarationKind::AwaitUsing,
+            AstKind::Function(f) => f.r#async,
+            AstKind::ArrowFunctionExpression(f) => f.r#async,
+            _ => false,
+        };
+        if unsupported {
             return Err(problem(
                 node.span().start as usize,
                 "JavaScript functions cannot import modules or use async functions or await",
             ));
         }
     }
-    let scopes = semantic.scoping();
-    for id in scopes.symbol_ids() {
-        if scopes.symbol_scope_id(id) == scopes.root_scope_id() && scopes.symbol_is_mutated(id) {
-            return Err(problem(
-                scopes.symbol_span(id).start as usize,
-                "Module bindings must be immutable",
-            ));
-        }
-    }
+    // A library may initialize lookup tables or caches at module scope.
+    // Check the function interface without evaluating those initializers.
     let mut functions = HashSet::<String>::new();
     let mut exports = Vec::<(String, String)>::new();
-    let invalid = |at| {
-        problem(
-            at,
-            "Expected synchronous functions, primitive constants and local exports only",
-        )
-    };
+    let invalid = |at| problem(at, "Expected local synchronous function exports");
     if prefix != 0
         && (program.body.len() != 1 || program.body[0].span().end as usize != source.len())
     {
@@ -99,31 +91,16 @@ pub fn check(def: &Definition) -> Result<(), Problem> {
             Ok(())
         };
         match stmt {
-            Statement::EmptyStatement(_) => {}
-            Statement::FunctionDeclaration(f) => register(f, None)?,
+            Statement::FunctionDeclaration(f) if !f.generator => register(f, None)?,
             Statement::VariableDeclaration(v) => {
-                if v.kind != VariableDeclarationKind::Const {
-                    return Err(invalid(at));
-                }
                 for d in &v.declarations {
                     let Some(id) = d.id.get_binding_identifier() else {
-                        return Err(invalid(at));
+                        continue;
                     };
-                    match &d.init {
-                        Some(
-                            Expression::BooleanLiteral(_)
-                            | Expression::NullLiteral(_)
-                            | Expression::StringLiteral(_)
-                            | Expression::NumericLiteral(_)
-                            | Expression::BigIntLiteral(_),
-                        ) => {}
-                        Some(Expression::ArrowFunctionExpression(f)) if !f.r#async => {
-                            functions.insert(id.name.to_string());
-                        }
-                        Some(Expression::FunctionExpression(f)) if !f.r#async && !f.generator => {
-                            functions.insert(id.name.to_string());
-                        }
-                        _ => return Err(invalid(at)),
+                    if matches!(&d.init, Some(Expression::ArrowFunctionExpression(_)))
+                        || matches!(&d.init, Some(Expression::FunctionExpression(f)) if !f.generator)
+                    {
+                        functions.insert(id.name.to_string());
                     }
                 }
             }
@@ -140,13 +117,13 @@ pub fn check(def: &Definition) -> Result<(), Problem> {
                 }
                 _ => return Err(invalid(at)),
             },
-            Statement::ExportNamedDeclaration(d) if d.source.is_none() => {
-                if let Some(decl) = &d.declaration {
-                    let Declaration::FunctionDeclaration(f) = decl else {
-                        return Err(invalid(at));
-                    };
-                    register(f, Some(""))?
-                }
+            Statement::ExportDeclaration(d) => {
+                let Declaration::FunctionDeclaration(f) = &d.declaration else {
+                    return Err(invalid(at));
+                };
+                register(f, Some(""))?
+            }
+            Statement::ExportNamedDeclaration(d) => {
                 for spec in &d.specifiers {
                     exports.push((
                         spec.exported.name().to_string(),
@@ -154,7 +131,22 @@ pub fn check(def: &Definition) -> Result<(), Problem> {
                     ))
                 }
             }
-            _ => return Err(invalid(at)),
+            Statement::ExportFromDeclaration(_) | Statement::ExportAllDeclaration(_) => {
+                return Err(invalid(at));
+            }
+            _ => {}
+        }
+    }
+    // Modules may initialize caches, but the declared exports must stay fixed.
+    let scopes = checked.semantic.scoping();
+    for id in scopes.symbol_ids() {
+        if scopes.symbol_scope_id(id) == scopes.root_scope_id()
+            && exports
+                .iter()
+                .any(|(_, local)| local == scopes.symbol_name(id))
+            && (scopes.symbol_is_mutated(id) || !scopes.symbol_redeclarations(id).is_empty())
+        {
+            return Err(invalid(scopes.symbol_span(id).start as usize));
         }
     }
     let expected: &[&str] = if def.kind == Kind::Aggregate {

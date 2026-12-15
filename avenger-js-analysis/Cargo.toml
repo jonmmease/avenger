@@ -5,11 +5,11 @@ edition = "2021"
 
 [dependencies]
 avenger-js = { path = "../avenger-js" }
-oxc_allocator = "0.100"
-oxc_ast = "0.100"
-oxc_parser = "0.100"
-oxc_semantic = "0.100"
-oxc_span = "0.100"
+oxc_allocator = "0.152"
+oxc_ast = "0.152"
+oxc_parser = "0.152"
+oxc_semantic = "0.152"
+oxc_span = "0.152"
 
 # DataFusion uses the browser as its source of randomness.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
