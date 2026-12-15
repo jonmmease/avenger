@@ -9,6 +9,9 @@ oxc_parser = "0.152"
 oxc_semantic = "0.152"
 oxc_ast = "0.152"
 oxc_span = "0.152"
+avenger-js = { path = "../avenger-js" }
+avenger-js-analysis = { path = "../avenger-js-analysis" }
+rolldown = "=1.2.12"
 avenger-lock = { path = "../avenger-lock" }
 anyhow = "1"
 base64 = "0.22"
@@ -22,3 +25,6 @@ reqwest = {version="0.12",default-features=false,features=["rustls-tls"]}
 
 [target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
 rustix = { version="1",features=["fs"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+datafusion.workspace=true
