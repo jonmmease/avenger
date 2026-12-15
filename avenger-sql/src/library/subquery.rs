@@ -476,7 +476,7 @@ type Equality<'a> = Box<dyn Fn(usize, usize) -> Option<bool> + 'a>;
 /// scalar for each candidate in each row, especially for strings and structs.
 /// Arrow sort equality differs for nulls, NaNs, and signed zero.
 /// IS NOT DISTINCT FROM treats two nulls or two NaNs as equal at any depth.
-fn sql_equal<'a>(
+pub(super) fn sql_equal<'a>(
     left: &'a dyn datafusion::arrow::array::Array,
     right: &'a dyn datafusion::arrow::array::Array,
     null_safe: bool,

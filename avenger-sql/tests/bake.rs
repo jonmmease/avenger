@@ -567,6 +567,9 @@ async fn optimization_keeps_one_volatile_call_per_interval_operand() {
         "v BETWEEN INTERVAL 0 DAY AND INTERVAL 1 DAY",
         "NULLIF(v, INTERVAL 1 DAY)",
         "MIN(v) OVER ()",
+        "ARRAY_LAST([v])",
+        "ARRAY_FIND([v],INTERVAL 1 DAY)",
+        "ARRAY_MAX([v,INTERVAL 1 DAY])",
         "WITH(x AS v, x = INTERVAL 1 DAY OR x = INTERVAL 2 DAY)",
     ] {
         let source = expr.replace('v', "(INTERVAL CAST(RAND()*3 AS INT64) DAY)");
@@ -590,5 +593,29 @@ async fn optimization_keeps_one_volatile_call_per_interval_operand() {
         })
         .unwrap();
         assert_eq!(calls, 1, "{text}: {plan:?}");
+    }
+}
+
+#[tokio::test]
+async fn baked_arrays_keep_offsets_values_and_safe_errors() {
+    let batches = baked_rows(
+        "FROM UNNEST([1,2]) AS x
+         |> EXTEND [x,x+1,x] AS a
+         |> SELECT ARRAY_FIRST(ARRAY_LAST_N(a,2))=x+1 AS head,
+            ARRAY_LAST(ARRAY_FIRST_N(a,2))=x+1 AS tail,
+            ARRAY_LENGTH(ARRAY_SLICE(a,1,-1))=2 AS size,
+            ARRAY_MIN(ARRAY_REMOVE_FIRST_N(a,1))=x AS lo,
+            ARRAY_MAX(ARRAY_REMOVE_LAST_N(a,1))=x+1 AS hi,
+            ARRAY_FIND(a,x)=x AS found, ARRAY_OFFSET(a,x,'LAST')=2 AS pos,
+            ARRAY_SUM(ARRAY_FIND_ALL(a,x))=2*x AS total,
+            ARRAY_AVG(ARRAY_OFFSETS(a,x))=1 AS mean,
+            ARRAY_INCLUDES(a,x) AND ARRAY_INCLUDES_ANY(a,[1,2]) AND ARRAY_INCLUDES_ALL(a,[x,x+1]) AS hits,
+            SAFE.ARRAY_FIRST(SAFE.ARRAY_FIRST_N(a,x-2)) IS NULL AS safe_head",
+    ).await;
+    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+    for b in batches {
+        for c in b.columns() {
+            assert!(c.as_boolean().iter().all(|v| v == Some(true)), "{c:?}");
+        }
     }
 }

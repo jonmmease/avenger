@@ -149,6 +149,9 @@ pub(crate) fn encode_udf(udf: &ScalarUDF) -> Option<Result<Vec<u8>>> {
     if let Some(update) = inner.downcast_ref::<super::replace::Replace>() {
         return Some(Ok(update.paths.encode_to_vec()));
     }
+    if inner.is::<super::array::Kernel>() {
+        return Some(Ok(Vec::new()));
+    }
     if let Some(format) = inner.downcast_ref::<datetime_format::FormatDatetime>() {
         return Some(Ok(State::bytes(
             format.zone,
@@ -179,6 +182,13 @@ pub(crate) fn encode_udf(udf: &ScalarUDF) -> Option<Result<Vec<u8>>> {
 
 /// The library's function named `name` with the state `bytes`, when the library has one.
 pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUDF>>> {
+    if let Some(array) = super::array::Op::decode(name) {
+        return Some(if bytes.is_empty() {
+            Ok(array)
+        } else {
+            Err(invalid(format!("the state of {name}")))
+        });
+    }
     let state = || State::decode(bytes).map_err(invalid);
     let parse = |kind: Kind| {
         let state = state()?;
@@ -266,6 +276,8 @@ mod tests {
             crate::library::replace::Path { fields: vec![1, 0] },
         ])));
         functions.extend(stateless());
+        functions.extend(crate::library::array::Op::test_functions());
+        assert!(decode_udf("$ARRAY_MIN", &[1]).unwrap().is_err());
         for function in functions {
             let bytes = encode_udf(&function).unwrap().unwrap();
             let decoded = decode_udf(function.name(), &bytes).unwrap().unwrap();

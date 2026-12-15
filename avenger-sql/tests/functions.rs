@@ -194,6 +194,11 @@ async fn chart_examples_build_their_charts() {
 /// optional argument present and absent, a repeated argument as `X...`, and `DOUBLE` as
 /// `FLOAT64`, or none for a form of a type or an argument that avenger-sql doesn't have.
 fn listed(form: &str) -> Option<Vec<Vec<String>>> {
+    // Lambda arguments are outside the value overloads. The arrow in
+    // FUNCTION<T1->BOOL> is not the end of the generic argument list.
+    if form.contains("FUNCTION<") {
+        return None;
+    }
     let open = form.find('(')?;
     let inner = &form[open + 1..form.rfind(')')?];
     let mut parts = Vec::new();
@@ -217,7 +222,7 @@ fn listed(form: &str) -> Option<Vec<Vec<String>>> {
     let mut optional = Vec::new();
     for part in parts {
         let tokens: Vec<&str> = part
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '=' && c != '>')
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '=')
             .collect();
         if tokens.iter().any(|token| unsupported.contains(token)) || part.contains("=>") {
             return None;
@@ -298,6 +303,12 @@ fn ours(name: &str, form: &Form) -> Vec<Vec<String>> {
             }
             let text = match &arg.accept {
                 Accept::Value(ty) | Accept::Const(ty) => show(ty),
+                Accept::OneOf(_)
+                    if matches!(name, "ARRAY_FIND" | "ARRAY_OFFSET")
+                        && arg.param == "find_mode" =>
+                {
+                    "ARRAY_FIND_MODE".to_string()
+                }
                 Accept::OneOf(_) => "STRING".to_string(),
                 Accept::Part(_) => "DATE_TIME_PART".to_string(),
             };
@@ -422,6 +433,10 @@ fn the_forms_are_googlesqls() {
                 mine.insert(list);
             }
         }
+        // The generic form also covers Google's DOUBLE specialization.
+        if function.name == "ARRAY_MAX" && mine.contains(&vec!["ARRAY<T1>".to_string()]) {
+            mine.insert(vec!["ARRAY<FLOAT64>".to_string()]);
+        }
         for list in theirs.difference(&mine) {
             let omitted = OMITTED.iter().position(|(name, ty, _)| {
                 *name == function.name && list.iter().any(|arg| arg.contains(ty))
@@ -461,6 +476,7 @@ fn the_forms_are_googlesqls() {
 async fn resolution_picks_googlesqls_form() {
     // GoogleSQL's types of these calls, from `execute_query --mode=analyze`.
     let cases = [
+        ("ARRAY_MAX([1.0])", "FLOAT64"),
         ("SQRT(4)", "FLOAT64"),
         ("ROUND(4)", "FLOAT64"),
         ("ROUND(NUMERIC '4.5', 1)", "NUMERIC"),

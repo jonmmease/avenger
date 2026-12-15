@@ -1468,6 +1468,8 @@ dependencies = [
  "farmhash2",
  "futures",
  "glob",
+ "num-bigint 0.4.6",
+ "num-traits",
  "prost",
  "regex",
  "regex-syntax",

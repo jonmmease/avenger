@@ -626,3 +626,15 @@ FROM UNNEST([INTERVAL 720 HOUR]) AS d |> SELECT d
 FROM UNNEST([INTERVAL 720 HOUR]) AS d |> SELECT d
 |> RECURSIVE UNION ALL WITH DEPTH AS step MAX 1 (|> SELECT INTERVAL 30 DAY AS d)
 |> SELECT step, CAST(DATE '2024-02-01' + d AS DATE) AS shifted
+
+## array-access
+FROM UNNEST([1, 2, 3]) AS x |> EXTEND [x,x+1,x+2] AS a
+|> SELECT ARRAY_FIRST(a) AS f, ARRAY_LAST(a) AS l, ARRAY_SLICE(a,-2,-1) AS tail,
+    ARRAY_FIRST_N(a,x) AS prefix, ARRAY_LAST_N(a,x) AS suffix, ARRAY_REMOVE_FIRST_N(a,x) AS rest, ARRAY_REMOVE_LAST_N(a,x) AS trimmed
+## array-search
+FROM UNNEST([1,2]) AS x |> EXTEND [x,x+1,x] AS a
+|> SELECT ARRAY_OFFSET(a,x,'LAST') AS pos, ARRAY_OFFSETS(a,x) AS positions, ARRAY_FIND(a,x) AS v, ARRAY_FIND_ALL(a,x) AS matches,
+    ARRAY_INCLUDES([x,NULL],9) AS miss, ARRAY_INCLUDES_ANY(a,[1,2]) AS any_hit, ARRAY_INCLUDES_ALL(a,[2,2]) AS all_hit
+## array-reductions
+FROM UNNEST([1,2]) AS x |> EXTEND [x,NULL,x+1] AS a
+|> SELECT ARRAY_MIN(a) AS lo, ARRAY_MAX(a) AS hi, ARRAY_AVG(a) AS mean, ARRAY_SUM(a) AS total

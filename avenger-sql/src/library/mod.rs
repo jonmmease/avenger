@@ -24,7 +24,7 @@
 //! GoogleSQL, as `SQRT(-1)` does, which returns `NaN` where GoogleSQL fails.
 
 mod aggregate;
-mod array;
+pub(crate) mod array;
 pub(crate) mod avenger;
 mod bytes;
 mod cast_string;
@@ -1265,6 +1265,12 @@ impl Function {
                                 format!("`{}` takes a literal", form_arg.param),
                             ))
                         }
+                        // The omitted find mode defaults to FIRST. An explicit NULL
+                        // must reach the array function along with the other arguments.
+                        Accept::OneOf(_)
+                            if matches!(self.name.as_str(), "ARRAY_FIND" | "ARRAY_OFFSET")
+                                && index == 2
+                                && matches!(expr, Expr::Literal(ScalarValue::Null, _)) => {}
                         // A parameter's value is checked by the function that reads it, when
                         // the query runs.
                         Accept::OneOf(_) if is_parameter(&expr) => {}

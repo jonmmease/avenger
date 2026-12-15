@@ -7,6 +7,10 @@ use datafusion::{
 };
 
 use super::{cast, lit_i64, Function};
+mod kernel;
+mod reduce;
+pub(super) use kernel::Kernel;
+pub(crate) use kernel::Op;
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
@@ -32,6 +36,128 @@ pub(super) fn functions() -> Vec<Function> {
             })
             .safe()
             .example("ARRAY_REVERSE([1, 2, 3])", "[3, 2, 1]"),
+        Function::scalar("ARRAY_FIRST", "Returns the first element.")
+            .description("An empty array raises an error. Use `SAFE.` to get `NULL` for an empty array. A null array or endpoint gives `NULL`.")
+            .param("array", "The input array.")
+            .form("(array: ARRAY<T>) -> T where T: ANY", |call| Op::First.plan(call))
+            .safe()
+            .example("ARRAY_FIRST([4, 8])", "4"),
+        Function::scalar("ARRAY_LAST", "Returns the last element.")
+            .description("An empty array raises an error. Use `SAFE.` to get `NULL` for an empty array. A null array or endpoint gives `NULL`.")
+            .param("array", "The input array.")
+            .form("(array: ARRAY<T>) -> T where T: ANY", |call| Op::Last.plan(call))
+            .safe()
+            .example("ARRAY_LAST([4, 8])", "8"),
+        Function::scalar("ARRAY_SLICE", "Returns the elements between two zero-based offsets, including both ends.")
+            .description("Negative offsets count from the end. Only elements inside the array are returned. A null argument gives `NULL`.")
+            .param("array", "The input array.")
+            .param("start_offset", "The first offset to include.").param("end_offset", "The last offset to include.")
+            .form("(array: ARRAY<T>, start_offset: INT64, end_offset: INT64) -> ARRAY<T> where T: ANY", |call| Op::Slice.plan(call))
+            .safe()
+            .example("ARRAY_SLICE([4, 8, 3], 1, -1)", "[8, 3]"),
+        Function::scalar("ARRAY_FIRST_N", "Keeps the first `n` elements.")
+            .description("A count above the length uses the whole array. A negative count raises an error. A null argument gives `NULL`.")
+            .param("array", "The input array.")
+            .param("n", "The number of elements.")
+            .form("(array: ARRAY<T>, n: INT64) -> ARRAY<T> where T: ANY", |call| Op::FirstN.plan(call))
+            .safe()
+            .example("ARRAY_FIRST_N([4, 8, 3], 2)", "[4, 8]"),
+        Function::scalar("ARRAY_LAST_N", "Keeps the last `n` elements.")
+            .description("A count above the length uses the whole array. A negative count raises an error. A null argument gives `NULL`.")
+            .param("array", "The input array.")
+            .param("n", "The number of elements.")
+            .form("(array: ARRAY<T>, n: INT64) -> ARRAY<T> where T: ANY", |call| Op::LastN.plan(call))
+            .safe()
+            .example("ARRAY_LAST_N([4, 8, 3], 2)", "[8, 3]"),
+        Function::scalar("ARRAY_REMOVE_FIRST_N", "Removes the first `n` elements.")
+            .description("A count above the length uses the whole array. A negative count raises an error. A null argument gives `NULL`.")
+            .param("array", "The input array.")
+            .param("n", "The number of elements.")
+            .form("(array: ARRAY<T>, n: INT64) -> ARRAY<T> where T: ANY", |call| Op::RemoveFirstN.plan(call))
+            .safe()
+            .example("ARRAY_REMOVE_FIRST_N([4, 8, 3], 2)", "[3]"),
+        Function::scalar("ARRAY_REMOVE_LAST_N", "Removes the last `n` elements.")
+            .description("A count above the length uses the whole array. A negative count raises an error. A null argument gives `NULL`.")
+            .param("array", "The input array.")
+            .param("n", "The number of elements.")
+            .form("(array: ARRAY<T>, n: INT64) -> ARRAY<T> where T: ANY", |call| Op::RemoveLastN.plan(call))
+            .safe()
+            .example("ARRAY_REMOVE_LAST_N([4, 8, 3], 2)", "[4]"),
+        Function::scalar("ARRAY_INCLUDES", "Tests whether an element equals the search value.")
+            .description("A null argument gives `NULL`. Null elements never match. An empty array gives `FALSE`.")
+            .param("array", "The input array.")
+            .param("value","The value to find.")
+            .form("(array: ARRAY<T>, value: T) -> BOOL where T: ANY", |call| Op::Includes.plan(call))
+            .safe()
+            .example("ARRAY_INCLUDES([4, NULL], 3)", "FALSE"),
+        Function::scalar("ARRAY_INCLUDES_ANY", "Tests whether the arrays have a matching pair of elements.")
+            .description("A null argument gives `NULL`. Null elements never match. An empty array gives `FALSE`.")
+            .param("array", "The input array.")
+            .param("search_values","The values to look for.")
+            .form("(array: ARRAY<T>, search_values: ARRAY<T>) -> BOOL where T: ANY", |call| Op::Any.plan(call))
+            .safe()
+            .example("ARRAY_INCLUDES_ANY([4, 8], [8, 3])", "TRUE"),
+        Function::scalar("ARRAY_INCLUDES_ALL", "Tests whether each search value equals an element of the first array.")
+            .description("A null argument gives `NULL`. Null elements never match. An empty search array gives `TRUE`. Repeated values can use the same match.")
+            .param("array", "The input array.")
+            .param("search_values","The values to look for.")
+            .form("(array: ARRAY<T>, search_values: ARRAY<T>) -> BOOL where T: ANY", |call| Op::All.plan(call))
+            .safe()
+            .example("ARRAY_INCLUDES_ALL([4, 8], [8, 8])", "TRUE"),
+        Function::scalar("ARRAY_FIND", "Returns the first or last matching element.")
+            .description("A null argument gives `NULL`. Null elements never match. A missing match gives `NULL`.")
+            .param("array", "The input array.")
+            .param("value","The value to find.").param("find_mode", "Use `'FIRST'` (the default) or `'LAST'`. The corresponding integer literals are 1 and 2.")
+            .form("(array: ARRAY<T>, value: T[, find_mode: ONEOF('FIRST', 'LAST')]) -> T where T: ANY", |call| Op::Find.plan(call))
+            .safe()
+            .example("ARRAY_FIND([4, 8, 4], 4)", "4"),
+        Function::scalar("ARRAY_OFFSET", "Returns the zero-based offset of the first or last match.")
+            .description("A null argument gives `NULL`. Null elements never match. A missing match gives `NULL`.")
+            .param("array", "The input array.")
+            .param("value","The value to find.").param("find_mode", "Use `'FIRST'` (the default) or `'LAST'`. The corresponding integer literals are 1 and 2.")
+            .form("(array: ARRAY<T>, value: T[, find_mode: ONEOF('FIRST', 'LAST')]) -> INT64 where T: ANY", |call| Op::Offset.plan(call))
+            .safe()
+            .example("ARRAY_OFFSET([4, 8, 4], 4, 'LAST')", "2"),
+        Function::scalar("ARRAY_FIND_ALL", "Returns every matching element in input order.")
+            .description("A null argument gives `NULL`. Null elements never match. A missing match gives an empty array.")
+            .param("array", "The input array.")
+            .param("value","The value to find.")
+            .form("(array: ARRAY<T>, value: T) -> ARRAY<T> where T: ANY", |call| Op::FindAll.plan(call))
+            .safe()
+            .example("ARRAY_FIND_ALL([4, 8, 4], 4)", "[4, 4]"),
+        Function::scalar("ARRAY_OFFSETS", "Returns the zero-based offsets of all matches in input order.")
+            .description("A null argument gives `NULL`. Null elements never match. A missing match gives an empty array.")
+            .param("array", "The input array.")
+            .param("value","The value to find.")
+            .form("(array: ARRAY<T>, value: T) -> ARRAY<INT64> where T: ANY", |call| Op::Offsets.plan(call))
+            .safe()
+            .example("ARRAY_OFFSETS([4, 8, 4], 4)", "[0, 2]"),
+        Function::scalar("ARRAY_MIN", "Returns the least element.")
+            .description("Ignores nulls. A null, empty or all-null array gives `NULL`. A NaN gives NaN. Ties keep the first value.")
+            .param("array", "The input array.")
+            .form("(array: ARRAY<T>) -> T where T: ANY", |call| Op::Min.plan(call))
+            .safe()
+            .example("ARRAY_MIN([4, NULL, 8])", "4"),
+        Function::scalar("ARRAY_MAX", "Returns the greatest element.")
+            .description("Ignores nulls. A null, empty or all-null array gives `NULL`. A NaN gives NaN. Ties keep the first value.")
+            .param("array", "The input array.")
+            .form("(array: ARRAY<T>) -> T where T: ANY", |call| Op::Max.plan(call))
+            .safe()
+            .example("ARRAY_MAX([4, NULL, 8])", "8"),
+        Function::scalar("ARRAY_SUM", "Returns the sum of the elements.")
+            .description("Ignores nulls. A null, empty or all-null array gives `NULL`. Overflow raises an error. Use `SAFE.` to get `NULL` on overflow.")
+            .param("array", "The input array.")
+            .form("(array: ARRAY<T>) -> T where T: INT64 | FLOAT64 | NUMERIC | BIGNUMERIC | INTERVAL", |call| Op::Sum.plan(call))
+            .safe()
+            .example("ARRAY_SUM([4, NULL, 8])", "12"),
+        Function::scalar("ARRAY_AVG", "Returns the arithmetic mean of the elements.")
+            .description("Ignores nulls. A null, empty or all-null array gives `NULL`. Overflow raises an error. Use `SAFE.` to get `NULL` on overflow.")
+            .param("array", "The input array.")
+            .form("(array: ARRAY<INT64>) -> FLOAT64", |call| Op::Avg.plan(call))
+            .form("(array: ARRAY<T>) -> T where T: FLOAT64 | NUMERIC | BIGNUMERIC", |call| Op::Avg.plan(call))
+            .form("(array: ARRAY<INTERVAL>) -> INTERVAL", |call| Op::Avg.plan(call))
+            .safe()
+            .example("ARRAY_AVG([4, NULL, 9])", "6.5"),
         Function::scalar("ARRAY_TO_STRING", "Joins the strings of an array into one, with a delimiter between them.")
             .param("array_expression", "The array of strings.")
             .param("delimiter", "The string between two elements.")

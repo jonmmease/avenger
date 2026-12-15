@@ -1993,7 +1993,18 @@ impl Pass<'_> {
                 )?;
             }
         }
-        let floats = decimal(&left_type) && *element == Ty::Float64;
+        self.array_literals(array, left_type, &element, right)
+    }
+
+    fn array_literals(
+        &mut self,
+        array: ast::Expr,
+        left_type: Ty,
+        element: &Ty,
+        right: &mut (Expr, TextRange),
+    ) -> Option<()> {
+        let temporal = |t: &Ty| matches!(t, Ty::Date | Ty::Time | Ty::Datetime | Ty::Timestamp);
+        let floats = matches!(left_type, Ty::Numeric | Ty::BigNumeric) && *element == Ty::Float64;
         if !(floats || temporal(&left_type) && *element == Ty::String) {
             return Some(());
         }
@@ -2074,6 +2085,126 @@ impl Pass<'_> {
             })
             .collect::<Option<Vec<_>>>()?;
         right.0 = cast(make_array(values), Ty::Array(Box::new(left_type)).arrow());
+        Some(())
+    }
+
+    /// Array arguments that share an element type have stricter rules than
+    /// generic T arguments. Only an inferred list of literals can widen.
+    fn array_arguments(
+        &mut self,
+        op: library::array::Op,
+        syntax: &[ast::Expr],
+        args: &mut [(Option<String>, Arg)],
+        scope: Scope,
+    ) -> Option<()> {
+        use library::array::Op::*;
+        if matches!(op, Find | Offset) && args.len() == 3 {
+            let mode = &syntax[2];
+            let value = match literal_operand(mode.clone())? {
+                ast::Expr::Literal(l) if l.kind() == Some(LiteralKind::Null) => {
+                    Some(library::null())
+                }
+                ast::Expr::Literal(l) => match l.int_value() {
+                    Some(1) => Some(self.string_literal("FIRST")),
+                    Some(2) => Some(self.string_literal("LAST")),
+                    _ => l
+                        .string_value()
+                        .filter(|s| matches!(s.as_str(), "FIRST" | "LAST"))
+                        .map(|s| self.string_literal(&s)),
+                },
+                _ => None,
+            };
+            let Some(value) = value else {
+                self.error(
+                    mode.syntax().text_range(),
+                    "The find mode must be a literal 'FIRST' or 'LAST' (1 or 2)".to_string(),
+                );
+                return None;
+            };
+            args[2].1 = Arg::Value(value);
+        }
+        let lists = match op {
+            Any | All => [true, true],
+            Find | Offset | FindAll | Offsets | Includes => [true, false],
+            _ => return Some(()),
+        };
+        let [(_, Arg::Value(a)), (_, Arg::Value(b)), ..] = args else {
+            return Some(());
+        };
+        let at = |i: usize| syntax[i].syntax().text_range();
+        let mut operands = [(a.clone(), at(0)), (b.clone(), at(1))];
+        if lists == [true, true] {
+            for (i, j) in [(0, 1), (1, 0)] {
+                let (Some(Ty::Array(target)), Some(Ty::Array(element))) = (
+                    Ty::of_arrow(&self.type_of(&operands[j].0, scope)?),
+                    Ty::of_arrow(&self.type_of(&operands[i].0, scope)?),
+                ) else {
+                    continue;
+                };
+                self.array_literals(syntax[i].clone(), *target, &element, &mut operands[i])?;
+            }
+        } else {
+            operands.swap(0, 1);
+            self.membership_literals(syntax[1].clone(), syntax[0].clone(), &mut operands, scope)?;
+            operands.swap(0, 1);
+        }
+        let mut types = Vec::new();
+        for (i, (expr, _)) in operands.iter().enumerate() {
+            let (ty, value) = self.observed(expr, scope)?;
+            match (lists[i], ty) {
+                (true, Ty::Array(t)) => types.push((*t, None)),
+                (true, Ty::Null) => types.push((Ty::Null, None)),
+                (true, _) => {
+                    self.error(at(i), "Expected an array".to_string());
+                    return None;
+                }
+                (false, Ty::Array(_)) => {
+                    self.error(at(i), "Expected a single value, found an array".to_string());
+                    return None;
+                }
+                (false, t) => types.push((t, value)),
+            }
+        }
+        let Some(common) = positional_supertype(&types) else {
+            self.error(
+                at(1),
+                format!("Cannot compare {} with {}", types[0].0, types[1].0),
+            );
+            return None;
+        };
+        self.interval_key(&common, at(1), op.name())?;
+        for (i, (ty, _)) in types.iter().enumerate() {
+            if lists[i]
+                && *ty != Ty::Null
+                && !same_fields(ty, &common)
+                && !inferred_list(&syntax[i])
+            {
+                self.error(
+                    at(i),
+                    format!(
+                        "Cannot coerce ARRAY<{ty}> to ARRAY<{common}>. Cast the array explicitly."
+                    ),
+                );
+                return None;
+            }
+        }
+        // Align physical layouts too (e.g. a host List<Utf8> and a Utf8View
+        // target). Positional conversion keeps renamed struct fields in order.
+        for (i, slot) in [a, b].into_iter().enumerate() {
+            let ty = if lists[i] {
+                Ty::Array(Box::new(common.clone()))
+            } else {
+                common.clone()
+            };
+            let expr = self.coerce_to(operands[i].0.clone(), &ty, scope)?;
+            *slot = if self.type_of(&expr, scope)? == ty.arrow() {
+                expr
+            } else if ty.contains_struct() {
+                library::structure::positional(expr, ty.arrow())
+            } else {
+                cast(expr, ty.arrow())
+            };
+        }
         Some(())
     }
 
@@ -3838,6 +3969,26 @@ impl Pass<'_> {
             self.mr_modifier(condition);
         }
         let schema = scope.schema?;
+        if let Some(op) = library::array::Op::named(fname) {
+            if let Some(i) = args.iter().position(|(name, _)| name.is_some()) {
+                self.error(
+                    ranges[i],
+                    format!("{fname} takes positional arguments only"),
+                );
+                return None;
+            }
+            let syntax: Vec<_> = list
+                .iter()
+                .flat_map(|l| l.arguments())
+                .filter_map(|a| match a {
+                    ast::Argument::Arg(a) => a.expr(),
+                    _ => None,
+                })
+                .collect();
+            if syntax.len() == args.len() {
+                self.array_arguments(op, &syntax, &mut args, arg_scope)?;
+            }
+        }
         let (planned, resolved) =
             match function.plan_resolved(args, star, safe, null_treatment, self.context(schema)) {
                 Ok(planned) => planned,
@@ -5058,18 +5209,54 @@ fn string_literals(expr: &ast::Expr) -> Vec<TextRange> {
     }
 }
 
+// Unary plus preserves a numeric literal, just like parentheses.
+fn literal_operand(mut expr: ast::Expr) -> Option<ast::Expr> {
+    loop {
+        match unparen(expr)? {
+            ast::Expr::PrefixExpr(p) if p.operator()? == PrefixOp::Plus => expr = p.expr()?,
+            other => return Some(other),
+        }
+    }
+}
+
 fn number_token(expr: ast::Expr) -> Option<(ast::Literal, bool)> {
-    let (expr, negative) = match unparen(expr)? {
-        ast::Expr::PrefixExpr(p) => match p.operator()? {
-            PrefixOp::Plus | PrefixOp::Neg => (unparen(p.expr()?)?, p.operator()? == PrefixOp::Neg),
-            _ => return None,
-        },
+    let (expr, negative) = match literal_operand(expr)? {
+        // A minus belongs to the token only when applied directly to a number.
+        ast::Expr::PrefixExpr(p) if p.operator()? == PrefixOp::Neg => (p.expr()?, true),
         e => (e, false),
     };
     let ast::Expr::Literal(lit) = expr else {
         return None;
     };
     matches!(lit.kind()?, LiteralKind::Float | LiteralKind::Int).then_some((lit, negative))
+}
+
+fn inferred_list(expr: &ast::Expr) -> bool {
+    fn literal(expr: ast::Expr) -> bool {
+        match unparen(expr) {
+            // Typed literals fix the element type even without ARRAY<T>.
+            Some(ast::Expr::Literal(_)) => true,
+            Some(ast::Expr::TupleExpr(t)) => t.exprs().all(literal),
+            Some(ast::Expr::ArrayExpr(a)) => a.ty().is_none() && a.exprs().all(literal),
+            Some(ast::Expr::StructExpr(s)) => {
+                s.struct_fields().next().is_none()
+                    && s.aliased_exprs().all(|e| e.expr().is_some_and(literal))
+            }
+            Some(expr) => number_token(expr).is_some(),
+            None => false,
+        }
+    }
+    matches!(unparen(expr.clone()),Some(ast::Expr::ArrayExpr(a)) if a.ty().is_none() && a.exprs().all(literal))
+}
+
+fn same_fields(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Struct(a), Ty::Struct(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|((_, x), (_, y))| same_fields(x, y))
+        }
+        (Ty::Array(a), Ty::Array(b)) => same_fields(a, b),
+        _ => a == b,
+    }
 }
 
 fn unparen(mut expr: ast::Expr) -> Option<ast::Expr> {
