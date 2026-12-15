@@ -604,7 +604,7 @@ BEGIN
         clip => FALSE,
        ) AS field
     |> SELECT vstack(
-        field,
+        track(field, share => 1),
         hstack(
             text_box(
                 if(focused, '◆  D R I F T', '◇  D R I F T'),
@@ -612,26 +612,27 @@ BEGIN
                 font_size => 16,
                 color => '#abffe6',
             ),
-            overlay(
-                layer(spacer, height => 16, min_width => 0, preferred_width => 200),
-                flow(
-                    text_box('↑ Thrust', classes => ['sub']),
-                    text_box('← → Turn', classes => ['sub']),
-                    text_box('Space Fire', classes => ['sub']),
-                    gap => 12,
+            track(
+                overlay(
+                    layer(spacer, height => 16, min_width => 0, preferred_width => 200),
+                    flow(
+                        text_box('↑ Thrust', classes => ['sub']),
+                        text_box('← → Turn', classes => ['sub']),
+                        text_box('Space Fire', classes => ['sub']),
+                        gap => 12,
+                    ),
+                    anchor => 'top_left',
+                    stretch => 'x',
+                    clip => TRUE,
                 ),
-                anchor => 'top_left',
-                stretch => 'x',
-                clip => TRUE,
+                share => 1,
             ),
             text_box(score, format => 'Score  %d', classes => ['readout']),
             text_box(wave, format => 'Wave  %d', classes => ['sub']),
             hstack(button, role => 'fire', id => 'fire', interactive => TRUE, padding => 0),
             gap => 12,
-            tracks => [track(), track(min => 0, share => 1), track(), track(), track()],
             align => 'center',
         ),
-        tracks => [track(share => 1), track()],
         align => 'stretch',
         gap => 8,
        ) AS chart;
