@@ -89,6 +89,7 @@ node_kinds! { syntax_kinds! {
         SHL,
         /// `=>`
         FAT_ARROW,
+        THIN_ARROW,
         /// `:`, of GoogleSQL's labels and braced constructors.
         COLON,
         /// `{`

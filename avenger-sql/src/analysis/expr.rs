@@ -3398,6 +3398,11 @@ impl Pass<'_> {
                     arg.expr(),
                     arg.amp(),
                 ),
+                ast::Argument::LambdaArg(arg) => {
+                    self.unexpected_lambda(&arg);
+                    ok = false;
+                    continue;
+                }
                 ast::Argument::TableArg(_) | ast::Argument::NamedTableArg(_) => {
                     self.error(
                         argument.syntax().text_range(),

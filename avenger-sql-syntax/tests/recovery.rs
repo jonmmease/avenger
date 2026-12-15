@@ -328,3 +328,35 @@ fn a_statement_that_a_component_body_does_not_hold_leaves_the_rest_of_the_script
         assert_eq!(last.text(), "FROM u", "{text}");
     }
 }
+
+#[test]
+fn a_broken_lambda_leaves_the_next_statement() {
+    for arg in [
+        "x ->",
+        "(x,i) ->",
+        "(x,) -> x",
+        "(x i) -> x",
+        "x - > x",
+        "(x,i) x",
+    ] {
+        let sql = format!("FROM t |> SELECT f(a, {arg}); FROM u |> SELECT n");
+        let parsed = parse(&sql);
+        assert!(!parsed.ok(), "{sql}");
+        assert!(
+            parsed
+                .diagnostics()
+                .iter()
+                .all(|d| usize::from(d.range.start()) < sql.find(';').unwrap()),
+            "{:?}",
+            parsed.diagnostics()
+        );
+        assert_eq!(
+            parsed
+                .syntax()
+                .descendants()
+                .filter(|n| n.kind() == QUERY)
+                .count(),
+            2
+        );
+    }
+}

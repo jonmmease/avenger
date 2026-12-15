@@ -104,6 +104,11 @@ impl Pass<'_> {
                         _ => ok = false,
                     }
                 }
+                ast::Argument::LambdaArg(arg) => {
+                    self.unexpected_lambda(&arg);
+                    ok = false;
+                    continue;
+                }
                 ast::Argument::TableArg(_) | ast::Argument::NamedTableArg(_) => {
                     self.error(at, format!("{function} takes no TABLE argument here"));
                     ok = false;

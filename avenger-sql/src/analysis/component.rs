@@ -1527,6 +1527,10 @@ impl super::Pass<'_> {
         let mut ok = true;
         for argument in call.arg_list().iter().flat_map(|list| list.arguments()) {
             match argument {
+                ast::Argument::LambdaArg(arg) => {
+                    self.unexpected_lambda(&arg);
+                    return None;
+                }
                 ast::Argument::Arg(arg) => {
                     let expr = arg.expr()?;
                     if position >= component.params.len() {

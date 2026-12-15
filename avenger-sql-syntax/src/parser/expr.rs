@@ -852,10 +852,51 @@ impl Parser<'_> {
         }
     }
 
+    // The arrow distinguishes a parameter list from a tuple or grouped expression.
+    fn lambda_header(&self) -> bool {
+        if self.current() != L_PAREN {
+            return self.ident_at(0) && self.nth(1) == THIN_ARROW;
+        }
+        let mut i = 1;
+        if self.nth(i) != R_PAREN {
+            loop {
+                if !self.ident_at(i) {
+                    return false;
+                }
+                i += 1;
+                if self.nth(i) != COMMA {
+                    break;
+                }
+                i += 1;
+            }
+        }
+        self.nth(i) == R_PAREN && self.nth(i + 1) == THIN_ARROW
+    }
+
     /// An argument of a function call: a value, or `name => value`. Beyond GoogleSQL, the name
     /// can be a reserved word, as `range => 1`, since no expression starts with a keyword that
     /// `=>` follows.
     fn argument(&mut self) {
+        if self.lambda_header() {
+            let lambda = self.start();
+            if self.eat(L_PAREN) {
+                if self.current() != R_PAREN {
+                    loop {
+                        self.name(NameRole::Parameter);
+                        if !self.eat(COMMA) {
+                            break;
+                        }
+                    }
+                }
+                self.bump();
+            } else {
+                self.name(NameRole::Parameter);
+            }
+            self.bump();
+            self.expr();
+            lambda.complete(self, LAMBDA_ARG);
+            return;
+        }
         self.record_name(NameRole::Parameter);
         let marker = self.start();
         if matches!(self.current(), WORD | QUOTED_IDENT) && self.nth(1) == FAT_ARROW {

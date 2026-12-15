@@ -1387,7 +1387,12 @@ impl Document {
             _ => {
                 let end = before.text_range().end();
                 let position = (list.arguments())
-                    .filter(|argument| matches!(argument, ast::Argument::Arg(_)))
+                    .filter(|argument| {
+                        matches!(
+                            argument,
+                            ast::Argument::Arg(_) | ast::Argument::LambdaArg(_)
+                        )
+                    })
                     .filter(|argument| argument.syntax().text_range().end() <= end)
                     .count();
                 positional_param(function, position)
@@ -1551,7 +1556,12 @@ impl Document {
             Some(named) => named.name_ref().and_then(|name| name.text()),
             None => {
                 let position = (list.arguments())
-                    .filter(|argument| matches!(argument, ast::Argument::Arg(_)))
+                    .filter(|argument| {
+                        matches!(
+                            argument,
+                            ast::Argument::Arg(_) | ast::Argument::LambdaArg(_)
+                        )
+                    })
                     .take_while(|other| other.syntax() != &argument)
                     .count();
                 positional_param(function, position)
@@ -1608,7 +1618,12 @@ impl Document {
             _ => {
                 let end = before.text_range().end();
                 let position = (list.arguments())
-                    .filter(|argument| matches!(argument, ast::Argument::Arg(_)))
+                    .filter(|argument| {
+                        matches!(
+                            argument,
+                            ast::Argument::Arg(_) | ast::Argument::LambdaArg(_)
+                        )
+                    })
                     .filter(|argument| argument.syntax().text_range().end() <= end)
                     .count();
                 parameters.nth(position)

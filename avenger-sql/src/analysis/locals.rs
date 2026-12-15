@@ -50,6 +50,10 @@ pub(super) struct Local {
 }
 
 impl Pass<'_> {
+    pub(super) fn unexpected_lambda(&mut self, arg: &ast::LambdaArg) {
+        self.error(arg.thin_arrow().map_or_else(||arg.syntax().text_range(),|t| t.text_range()), "A lambda is only valid as the second argument of ARRAY_FILTER, ARRAY_TRANSFORM or ARRAY_INCLUDES");
+    }
+
     pub(super) fn reads_local(&self, e: &Expr) -> bool {
         use datafusion::common::tree_node::TreeNode;
         e.exists(|e| {

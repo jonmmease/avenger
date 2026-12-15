@@ -336,3 +336,21 @@ fn an_import_reads_its_public_keyword_and_its_star() {
     assert!(math.public_kw().is_none() && math.star().is_none());
     assert_eq!(path(math).expect("a path"), ["charts", "math"]);
 }
+
+#[test]
+fn lambda_arguments() {
+    let ast::Expr::CallExpr(call) =
+        expr("f((x,y), date->date, (x, /*i*/ `order`) -> x+`order`, n=>1)")
+    else {
+        panic!()
+    };
+    let args = call.arg_list().unwrap().arguments().collect::<Vec<_>>();
+    let [ast::Argument::Arg(_), ast::Argument::LambdaArg(a), ast::Argument::LambdaArg(b), ast::Argument::NamedArg(_)] =
+        args.as_slice()
+    else {
+        panic!("{args:?}")
+    };
+    assert_eq!(a.names().count(), 1);
+    assert_eq!(b.names().count(), 2);
+    assert!(b.expr().is_some());
+}

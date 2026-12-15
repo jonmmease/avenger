@@ -543,6 +543,7 @@ fn punctuation(text: &str) -> Option<&'static str> {
         "~" => "TILDE",
         "<<" => "SHL",
         "=>" => "FAT_ARROW",
+        "->" => "THIN_ARROW",
         "?" => "POSITIONAL",
         "$" => "DOLLAR",
         "{" => "L_BRACE",

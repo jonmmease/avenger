@@ -144,7 +144,9 @@ pub fn argument_with<'l>(
         Some(named) => named.name_ref()?.text()?,
         None => {
             let position = (list.arguments())
-                .filter(|other| matches!(other, ast::Argument::Arg(_)))
+                .filter(|other| {
+                    matches!(other, ast::Argument::Arg(_) | ast::Argument::LambdaArg(_))
+                })
                 .take_while(|other| other.syntax() != &argument)
                 .count();
             owner.function.positional_param(position)?

@@ -1019,9 +1019,14 @@ ArgList =
 
 Argument =
   Arg
+| LambdaArg
 | NamedArg
 | TableArg
 | NamedTableArg
+
+/// A function argument whose names are in scope only in its body.
+LambdaArg =
+  (Name | '(' (Name (',' Name)*)? ')') '->' Expr
 
 /// A value argument. `&` marks the variable or the selection that the call writes, as the
 /// target of a widget.

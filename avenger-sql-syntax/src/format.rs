@@ -586,6 +586,18 @@ impl Formatter {
             K::PAREN_QUERY => self.parenthesized(node),
             K::SUBPIPELINE => self.subpipeline(node),
             K::ARG_LIST => self.arguments(node),
+            K::LAMBDA_ARG => {
+                let children = solid_children(node);
+                let Some(arrow) = children.iter().position(|c| c.kind() == K::THIN_ARROW) else {
+                    return self.row(&children);
+                };
+                let header = self.row(&children[..=arrow]);
+                let body = self.nested(|| self.row(&children[arrow + 1..]));
+                Doc::group(Doc::concat([
+                    header,
+                    Doc::nest(self.step(), Doc::concat([Doc::Line, body])),
+                ]))
+            }
             K::ARRAY_EXPR
             | K::STRUCT_EXPR
             | K::TUPLE_EXPR

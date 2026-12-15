@@ -214,7 +214,7 @@ fn at(list: &ast::ArgList, offset: Offset) -> At {
                 }
                 at.named.extend(name);
             }
-            ast::Argument::Arg(_) | ast::Argument::TableArg(_) => {
+            ast::Argument::LambdaArg(_) | ast::Argument::Arg(_) | ast::Argument::TableArg(_) => {
                 if here {
                     at.position = Some(at.positional);
                 }

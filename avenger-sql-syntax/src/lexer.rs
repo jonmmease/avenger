@@ -438,6 +438,7 @@ impl Lexer<'_> {
             (b'>', Some(b'=')) => (GT_EQ, 2),
             (b'>', _) => (GT, 1),
             (b'!', Some(b'=')) => (NEQ, 2),
+            (b'-', Some(b'>')) => (THIN_ARROW, 2),
             (b'=', Some(b'>')) => (FAT_ARROW, 2),
             (b'=', _) => (EQ, 1),
             (b'(', _) => (L_PAREN, 1),

@@ -3455,6 +3455,10 @@ impl Pass<'_> {
         for argument in call.arg_list().iter().flat_map(|list| list.arguments()) {
             let at = argument.syntax().text_range();
             let (name, expr) = match &argument {
+                ast::Argument::LambdaArg(arg) => {
+                    self.unexpected_lambda(arg);
+                    return None;
+                }
                 ast::Argument::Arg(arg) if arg.replacement_path().is_some() => {
                     self.error(
                         at,
@@ -3840,6 +3844,10 @@ impl Pass<'_> {
         for argument in arguments {
             let at = argument.syntax().text_range();
             let (name, value) = match &argument {
+                ast::Argument::LambdaArg(arg) => {
+                    self.unexpected_lambda(arg);
+                    return failed;
+                }
                 ast::Argument::Arg(arg) => (None, arg.expr().map(Ok)),
                 ast::Argument::NamedArg(arg) => {
                     (arg.name_ref().and_then(|n| n.text()), arg.expr().map(Ok))
