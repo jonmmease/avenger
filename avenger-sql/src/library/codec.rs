@@ -145,6 +145,7 @@ fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
         subquery::COMPONENT.clone(),
     ]
     .into_iter()
+    .chain(super::generate::functions())
     .chain(error::checked_functions())
     .chain(super::array::fold::checked_functions())
 }

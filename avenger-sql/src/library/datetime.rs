@@ -179,6 +179,20 @@ const PARSE: &str = "The string matches the whole format. A field that the forma
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
+        Function::scalar("GENERATE_DATE_ARRAY","Generates dates from the start through the end, inclusive.")
+            .param("start_date","The first date.")
+            .param("end_date","The inclusive bound.")
+            .param("step","INTERVAL count unit. Use DAY, WEEK, MONTH, QUARTER or YEAR. Defaults to one day.")
+            .description("A negative step counts down. Month steps use the previous date and clamp to the last day of shorter months. A zero step or more than 16,000 dates raises an error.")
+            .syntax_form("(start_date: DATE, end_date: DATE[, step: INTERVAL]) -> ARRAY<DATE>").safe()
+            .example("GENERATE_DATE_ARRAY(DATE '2024-01-31', DATE '2024-03-31', INTERVAL 1 MONTH)", "[DATE '2024-01-31', DATE '2024-02-29', DATE '2024-03-29']"),
+        Function::scalar("GENERATE_TIMESTAMP_ARRAY","Generates instants from the start through the end, inclusive.")
+            .param("start_timestamp","The first instant.")
+            .param("end_timestamp","The inclusive bound.")
+            .param("step","INTERVAL count unit. Use MICROSECOND, MILLISECOND, SECOND, MINUTE, HOUR or DAY.")
+            .description("A negative step counts down. One day advances 24 hours. A zero step or more than 16,000 instants raises an error.")
+            .syntax_form("(start_timestamp: TIMESTAMP, end_timestamp: TIMESTAMP, step: INTERVAL) -> ARRAY<TIMESTAMP>").safe()
+            .example("GENERATE_TIMESTAMP_ARRAY(TIMESTAMP '2024-01-01 01:00:00+00', TIMESTAMP '2024-01-01 00:00:00+00', INTERVAL -1 HOUR)", "[TIMESTAMP '2024-01-01 01:00:00+00', TIMESTAMP '2024-01-01 00:00:00+00']"),
         Function::scalar("CURRENT_DATE", "Returns the current date.")
             .param("time_zone", ZONE)
             .form("([time_zone: CONST STRING]) -> DATE", |call| {

@@ -249,6 +249,12 @@ The lambda takes one parameter. Both arguments are positional. The body can read
 
 A typed null reaches the body, so `APPLY(CAST(NULL AS INT64), x -> IFNULL(x, 7))` returns 7. Give a bare NULL or empty array an explicit input type. `SAFE.APPLY(0, x -> DIV(1, x))` returns NULL. `SAFE.APPLY(DIV(1, 0), x -> 7)` raises an input error even though the lambda ignores its argument.
 
+## Temporal arrays
+
+`GENERATE_DATE_ARRAY(start_date, end_date[, INTERVAL count unit])` includes the endpoint when a step lands on it. The default step is one day. Use `DAY`, `WEEK`, `MONTH`, `QUARTER` or `YEAR`. Each calendar step starts at the last date emitted. From January 31, 2024, monthly steps reach February 29 and then March 29.
+
+`GENERATE_TIMESTAMP_ARRAY(start_timestamp, end_timestamp, INTERVAL count unit)` requires a step from `MICROSECOND` through `DAY`. One day advances exactly 24 hours. In both functions the count can vary by row. A negative step counts down. A null argument produces a null array. Zero steps and results longer than 16,000 elements raise errors. With `SAFE.` the corresponding rows receive null.
+
 ## Window functions
 
 A function whose parameters an `OVER` clause follows is a window function, beyond GoogleSQL. The clause names the window of each call, and the body's window calls read that window.

@@ -38,6 +38,7 @@ pub(crate) mod decimal;
 mod encoding;
 pub(crate) mod error;
 pub mod form;
+pub(crate) mod generate;
 pub(crate) mod interval;
 mod like;
 pub(crate) mod match_recognize;
@@ -632,6 +633,7 @@ type ValueMapping = Arc<dyn Fn(&Call) -> Result<Planned, CallError> + Send + Syn
 enum Mapping {
     Values(ValueMapping),
     Lambda(array::lambda::Operation),
+    Syntax,
     Zip,
     Fold,
     Apply,
@@ -648,7 +650,11 @@ impl Form {
     pub(crate) fn lambda(&self) -> Option<array::lambda::Operation> {
         match self.mapping {
             Mapping::Lambda(op) => Some(op),
-            Mapping::Values(_) | Mapping::Zip | Mapping::Fold | Mapping::Apply => None,
+            Mapping::Syntax
+            | Mapping::Values(_)
+            | Mapping::Zip
+            | Mapping::Fold
+            | Mapping::Apply => None,
         }
     }
 }
@@ -999,6 +1005,17 @@ impl Function {
         let signature =
             Signature::parse(declaration).unwrap_or_else(|error| panic!("{}: {error}", self.name));
         self.with_signature(signature, mapping)
+    }
+
+    /// A signature whose binder needs the original argument syntax.
+    pub(crate) fn syntax_form(mut self, declaration: &str) -> Self {
+        let signature =
+            Signature::parse(declaration).unwrap_or_else(|error| panic!("{}: {error}", self.name));
+        self.forms.push(Form {
+            signature,
+            mapping: Mapping::Syntax,
+        });
+        self
     }
 
     /// Adds the form of `signature`, with its mapping.
@@ -2078,4 +2095,34 @@ pub(crate) fn is_parameter(expr: &Expr) -> bool {
         Expr::Cast(cast) => is_parameter(&cast.expr),
         _ => false,
     }
+}
+
+#[cfg(test)]
+fn check_empty_batch(
+    udf: &datafusion::logical_expr::ScalarUDF,
+    values: Vec<datafusion::common::ScalarValue>,
+) {
+    use datafusion::{
+        arrow::datatypes::Field,
+        logical_expr::{ColumnarValue, ScalarFunctionArgs},
+    };
+    let types = values.iter().map(|v| v.data_type()).collect::<Vec<_>>();
+    let expected = udf.return_type(&types).unwrap();
+    let result = udf
+        .invoke_with_args(ScalarFunctionArgs {
+            args: values.into_iter().map(ColumnarValue::Scalar).collect(),
+            arg_fields: types
+                .into_iter()
+                .map(|ty| Arc::new(Field::new("", ty, true)))
+                .collect(),
+            number_rows: 0,
+            return_field: Arc::new(Field::new("", expected.clone(), true)),
+            config_options: Default::default(),
+        })
+        .unwrap();
+    let ColumnarValue::Array(output) = result else {
+        panic!("expected an empty array")
+    };
+    assert_eq!(output.data_type(), &expected);
+    assert!(output.is_empty());
 }

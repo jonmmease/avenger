@@ -968,3 +968,19 @@ async fn apply_keeps_captures_and_isolates_errors_in_a_baked_session() {
         }
     }
 }
+
+#[tokio::test]
+async fn temporal_generators_keep_dynamic_steps() {
+    let sql = "FROM UNNEST([1,2]) AS n |> SELECT
+        ARRAY_LENGTH(GENERATE_DATE_ARRAY('2024-01-01','2024-03-01', INTERVAL n MONTH))=4-n AS months,
+        ARRAY_LENGTH(GENERATE_TIMESTAMP_ARRAY(TIMESTAMP_MICROS(0), TIMESTAMP_MICROS(4), INTERVAL (n+1) MICROSECOND))=4-n AS instants,
+        (SAFE.GENERATE_DATE_ARRAY('2024-01-01','2024-01-01',INTERVAL (n-1) DAY) IS NULL)=(n=1) AS skipped";
+    for batch in baked_rows(sql).await {
+        for col in batch.columns() {
+            assert!(
+                col.as_boolean().iter().all(|v| v == Some(true)),
+                "{batch:?}"
+            );
+        }
+    }
+}

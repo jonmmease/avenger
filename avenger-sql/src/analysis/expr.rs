@@ -911,6 +911,144 @@ impl Pass<'_> {
         }
     }
 
+    fn positional_values(&mut self, call: &ast::CallExpr, name: &str) -> Option<Vec<ast::Expr>> {
+        let list = call.arg_list()?;
+        if let Some(star) = list.star_arg() {
+            self.error(star.range(), format!("{name} takes no `*`"));
+            return None;
+        }
+        list.arguments()
+            .map(|arg| {
+                if let ast::Argument::Arg(a) = &arg {
+                    if a.amp().is_none() && a.replacement_path().is_none() {
+                        return a.expr();
+                    }
+                }
+                self.error(
+                    arg.range(),
+                    format!("{name} takes positional arguments only"),
+                );
+                None
+            })
+            .collect()
+    }
+
+    fn temporal_argument(
+        &mut self,
+        syntax: ast::Expr,
+        mut value: Expr,
+        target: &Ty,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let at = syntax.syntax().text_range();
+        let actual = Ty::of_arrow(&self.type_of(&value, scope)?);
+        if actual == Some(Ty::String) {
+            self.contextual_literal(syntax, &Ty::String, target, &mut value, at)?;
+        }
+        let actual = Ty::of_arrow(&self.type_of(&value, scope)?);
+        if !(actual == Some(Ty::Null)
+            || actual.as_ref() == Some(target)
+            || (*target == Ty::Datetime && actual == Some(Ty::Date)))
+        {
+            self.error(
+                at,
+                format!("Expected {target}, found {}", self.type_name(&value, scope)),
+            );
+            return None;
+        }
+        self.coerce_to(value, target, scope)
+    }
+
+    fn generate_temporal(
+        &mut self,
+        call: &ast::CallExpr,
+        function: &Function,
+        safe: bool,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let name = &function.name;
+        let date = name == "GENERATE_DATE_ARRAY";
+        let args = self.positional_values(call, name)?;
+        if !(args.len() == 3 || (date && args.len() == 2)) {
+            let form = &function.signatures()[0].text;
+            self.error(call.range(), format!("Expected {form}"));
+            return None;
+        }
+        let ty = if date { Ty::Date } else { Ty::Timestamp };
+        let mut bound = |syntax: &ast::Expr| {
+            let value = self.expr(syntax, scope)?;
+            self.temporal_argument(syntax.clone(), value, &ty, scope)
+        };
+        let start = bound(&args[0])?;
+        let end = bound(&args[1])?;
+        let (step, count, scale) = if let Some(step) = args.get(2) {
+            let at = step.syntax().text_range();
+            let Some(ast::Expr::IntervalExpr(interval)) = unparen(step.clone()) else {
+                self.error(
+                    at,
+                    format!("{name} expects INTERVAL count unit, as in INTERVAL 1 DAY"),
+                );
+                return None;
+            };
+            if interval.to().is_some() {
+                self.error(at, format!("{name} requires a single interval unit"));
+                return None;
+            }
+            let unit = interval.from()?;
+            let Some((step, scale)) = DatePart::parse(&unit.text()?, None)
+                .and_then(|p| library::generate::Step::of(p, date))
+            else {
+                let help = if date {
+                    "Use DAY, WEEK, MONTH, QUARTER or YEAR"
+                } else {
+                    "Use MICROSECOND, MILLISECOND, SECOND, MINUTE, HOUR or DAY. For one week use INTERVAL 7 DAY"
+                };
+                self.report(
+                    unit.syntax().text_range(),
+                    format!("Unsupported unit for {name}"),
+                )
+                .help(help);
+                return None;
+            };
+            let syntax = interval.expr()?;
+            let count = self.expr(&syntax, scope)?;
+            // GoogleSQL folds a literal cast to STRING before interpreting a
+            // step. An arbitrary string expression is still not a count.
+            let count = match count {
+                Expr::Cast(c)
+                    if Ty::of_arrow(c.field.data_type()) == Some(Ty::String)
+                        && matches!(
+                            c.expr.as_ref(),
+                            Expr::Literal(
+                                ScalarValue::Int64(_)
+                                    | ScalarValue::Utf8(_)
+                                    | ScalarValue::Utf8View(_)
+                                    | ScalarValue::Null,
+                                _
+                            )
+                        ) =>
+                {
+                    *c.expr
+                }
+                other => other,
+            };
+            let count = if self.type_of(&count, scope)? == DataType::Null {
+                cast(count, DataType::Int64)
+            } else {
+                self.interval_count(count, syntax.syntax().text_range(), scope)?
+            };
+            (step, count, scale)
+        } else {
+            (library::generate::Step::Days, int(1), 1)
+        };
+        self.model.calls.push(CallForm {
+            range: call.range(),
+            index: Some(0),
+            form: function.signatures()[0].text.clone(),
+        });
+        Some(step.call(safe, start, end, count, scale))
+    }
+
     /// `INTERVAL count part`, whose count is an `INT64`.
     fn interval(&mut self, interval: &ast::IntervalExpr, scope: Scope) -> Option<Expr> {
         let range = interval.syntax().text_range();
@@ -958,7 +1096,16 @@ impl Pass<'_> {
             );
             return None;
         };
-        let mut count = planned?;
+        let count = self.interval_count(planned?, count_range, scope)?;
+        Some(library::interval::of_part(count, part).expect("a part of an interval"))
+    }
+
+    fn interval_count(
+        &mut self,
+        mut count: Expr,
+        count_range: TextRange,
+        scope: Scope,
+    ) -> Option<Expr> {
         // A string literal of an integer is a count, as in `INTERVAL '5' DAY`.
         if let Expr::Literal(value, _) = &count {
             if let Some(Some(text)) = value.try_as_str() {
@@ -982,8 +1129,7 @@ impl Pass<'_> {
                 return None;
             }
         }
-        let count = self.coerce_to(count, &Ty::Int64, scope)?;
-        Some(library::interval::of_part(count, part).expect("a part of an interval"))
+        self.coerce_to(count, &Ty::Int64, scope)
     }
 
     fn param(&mut self, param: &ast::ParamExpr) -> Option<Expr> {
@@ -3427,6 +3573,15 @@ impl Pass<'_> {
                 ok = false;
             }
             _ => {}
+        }
+        if matches!(
+            fname.as_str(),
+            "GENERATE_DATE_ARRAY" | "GENERATE_TIMESTAMP_ARRAY"
+        ) {
+            if !ok {
+                return None;
+            }
+            return self.generate_temporal(call, function, safe, arg_scope);
         }
         if custom_lambda
             || lambda.is_some()

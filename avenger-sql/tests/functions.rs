@@ -276,7 +276,9 @@ fn ours(name: &str, form: &Form) -> Vec<Vec<String>> {
             })
             .collect();
     }
-    let shift = name.ends_with("_ADD") || name.ends_with("_SUB");
+    let shift = name.ends_with("_ADD")
+        || name.ends_with("_SUB")
+        || matches!(name, "GENERATE_DATE_ARRAY" | "GENERATE_TIMESTAMP_ARRAY");
     let mut lists = Vec::new();
     for vars in assignments {
         let show = |ty: &Ty| {
