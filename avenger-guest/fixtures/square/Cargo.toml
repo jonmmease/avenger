@@ -1,0 +1,11 @@
+[package]
+name = "square"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+avenger-guest = { path = "../.." }

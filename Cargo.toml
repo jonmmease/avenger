@@ -1,5 +1,7 @@
 [workspace]
 members = [
+    "avenger-guest",
+    "avenger-guest-macros",
     "avenger-sql-external-functions",
     "avenger-wasm-abi",
     "avenger-wasm",

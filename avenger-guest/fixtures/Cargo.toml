@@ -1,0 +1,9 @@
+[workspace]
+members = ["square", "squares", "partition", "borrow"]
+resolver = "2"
+
+[profile.release]
+panic = "abort"
+strip = "symbols"
+lto = true
+codegen-units = 1

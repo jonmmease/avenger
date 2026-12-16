@@ -1154,6 +1154,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "avenger-guest"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-schema",
+ "avenger-guest-macros",
+ "avenger-wasm-abi",
+]
+
+[[package]]
+name = "avenger-guest-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.89",
+]
+
+[[package]]
 name = "avenger-guides"
 version = "0.1.0"
 dependencies = [
