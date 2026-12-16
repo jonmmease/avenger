@@ -506,7 +506,7 @@ impl Session {
             None => self.live.as_ref().map(|(live, _)| live),
         };
         if let Some(live) = live
-            .filter(|live| live.reads.contains(&focus.selection) && !live.graph.has_javascript())
+            .filter(|live| live.reads.contains(&focus.selection) && !live.graph.has_guests())
         {
             // A run that fails here fails again at the next change, which reports it.
             if live.graph.has_writers() {

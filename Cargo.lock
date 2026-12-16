@@ -1434,6 +1434,7 @@ dependencies = [
  "avenger-sql",
  "avenger-sql-syntax",
  "avenger-streaming",
+ "avenger-wasm",
  "chrono",
  "datafusion",
  "datafusion-proto-common",
@@ -1622,11 +1623,14 @@ dependencies = [
  "avenger-scenegraph",
  "avenger-selection",
  "avenger-selection-datafusion",
+ "avenger-sql-external-functions",
  "avenger-sql-syntax",
  "avenger-streaming",
  "avenger-style",
  "avenger-svg",
  "avenger-typst-label",
+ "avenger-wasm",
+ "avenger-wasmtime",
  "chrono",
  "datafusion",
  "farmhash2",
@@ -1647,6 +1651,7 @@ dependencies = [
 name = "avenger-sql-external-functions"
 version = "0.1.0"
 dependencies = [
+ "avenger-datafusion-shared",
  "datafusion",
  "serde",
 ]
@@ -1736,6 +1741,7 @@ dependencies = [
  "avenger-js",
  "avenger-sql",
  "avenger-sql-syntax",
+ "avenger-wasm",
  "datafusion",
  "futures",
  "tokio",

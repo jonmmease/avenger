@@ -25,10 +25,10 @@ pub enum Output {
 
 pub struct Frame {
     bytes: Vec<u8>,
-    pointers: Vec<usize>,
+    pointers: Option<Vec<usize>>,
     op: Op,
     count: usize,
-    output: ValueType,
+    pub(crate) output: ValueType,
 }
 
 fn word(bytes: &[u8], index: usize) -> usize {
@@ -49,7 +49,9 @@ impl Frame {
         };
         let aggregate = kind == Kind::Aggregate;
         let ranged = matches!(r.op, Op::Update | Op::Merge);
-        if m.kind != kind
+        if m.abi != abi::ABI
+            || (kind == Kind::Scalar && m.inputs.iter().any(|a| a.constant))
+            || m.kind != kind
             || r.rows > 1_000_000
             || r.groups > 1_000_000
             || aggregate != (r.groups > 0)
@@ -82,7 +84,7 @@ impl Frame {
         }
         let mut f = Self {
             bytes: vec![0; abi::REQUEST],
-            pointers: vec![],
+            pointers: Some(vec![]),
             op: r.op,
             count: if aggregate { r.groups } else { r.rows },
             output: m.output.clone(),
@@ -157,7 +159,7 @@ impl Frame {
         {
             return Err(invalid());
         }
-        for i in std::mem::take(&mut self.pointers) {
+        for i in self.pointers.take().ok_or_else(invalid)? {
             self.set(i, word(&self.bytes, i / 4) + address as usize)
         }
         Ok(&self.bytes)
@@ -179,7 +181,7 @@ impl Frame {
     fn link(&mut self, at: usize, value: usize) {
         if value != 0 {
             self.set(at, value);
-            self.pointers.push(at)
+            self.pointers.as_mut().unwrap().push(at)
         }
     }
     fn column(
@@ -382,7 +384,8 @@ impl<M: Memory> Reader<'_, M> {
                 return Err(invalid());
             }
             if let Array(child) = ty {
-                let mut indices = vec![0i32];
+                let mut indices = Vec::with_capacity(n + 1);
+                indices.push(0i32);
                 for i in 0..n {
                     let end = word(&offsets, i + 1);
                     if end > len
@@ -404,6 +407,10 @@ impl<M: Memory> Reader<'_, M> {
                     values,
                     nulls,
                 )?));
+            }
+            // Utf8View uses 16 bytes per row even for empty strings.
+            if ty == &String {
+                self.left = self.left.checked_sub(n * 12).ok_or_else(invalid)?;
             }
             let data = self.read(buf(2), len, 1)?;
             return columnar::array(ty, n, nulls, &offsets, &data);

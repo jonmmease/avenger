@@ -7,38 +7,11 @@ use datafusion::{
     logical_expr::{EmitTo, GroupsAccumulator},
 };
 use std::collections::{BTreeMap, HashSet};
+
+use avenger_sql_external_functions::Saved;
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// All accumulators of an operation share this budget. Keep the charge
-/// with the bytes through staging, rollback, partial emission and drop.
-#[derive(Debug)]
-struct Saved {
-    bytes: Vec<u8>,
-    total: Arc<AtomicUsize>,
-}
-impl Saved {
-    fn new(bytes: Vec<u8>, total: &Arc<AtomicUsize>) -> Result<Arc<Self>> {
-        if total
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                n.checked_add(bytes.capacity())
-                    .filter(|&sum| sum <= MAX_BYTES)
-            })
-            .is_err()
-        {
-            return exec_err!("JavaScript aggregate states exceed 64 MiB per operation");
-        }
-        Ok(Arc::new(Self {
-            bytes,
-            total: total.clone(),
-        }))
-    }
-}
-impl Drop for Saved {
-    fn drop(&mut self) {
-        self.total
-            .fetch_sub(self.bytes.capacity(), Ordering::Relaxed);
-    }
-}
 type Slot = Option<Arc<Saved>>;
 fn capacity(slot: &Slot) -> usize {
     slot.as_ref().map_or(0, |s| s.bytes.capacity())
