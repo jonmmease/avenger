@@ -131,6 +131,9 @@ impl ScalarUDFImpl for Item {
             if *ty == DataType::Null {
                 continue;
             }
+            if matches!(name, "row" | "column" | "row_span" | "column_span") && !ty.is_integer() {
+                return plan_err!("item(): {name} requires a positive integer");
+            }
             if name == "flex_basis"
                 && !ty.is_numeric()
                 && !matches!(
@@ -211,10 +214,13 @@ fn set(item: &mut LayoutItem, name: &str, v: &ScalarValue) -> Result<()> {
         "min_height" => item.min_height = Some(number()?),
         "max_height" => item.max_height = Some(number()?),
         "row" | "column" | "row_span" | "column_span" => {
-            let ScalarValue::Int64(Some(n)) = v else {
+            if !v.data_type().is_integer() {
+                return exec_err!("item(): {name} requires a positive integer");
+            }
+            let ScalarValue::Int64(Some(n)) = v.cast_to(&DataType::Int64)? else {
                 return exec_err!("item(): {name} requires a positive integer");
             };
-            let index = u32::try_from(*n)
+            let index = u32::try_from(n)
                 .map_err(|_| exec_datafusion_err!("item(): {name} requires a positive integer"))?;
             match name {
                 "row" => item.row = Some(index),
@@ -326,6 +332,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grid_lines_accept_integer_columns_without_truncating_values() {
+        let mut item = LayoutItem::default();
+        set(&mut item, "row", &ScalarValue::UInt32(Some(2))).unwrap();
+        set(&mut item, "column", &ScalarValue::Int16(Some(1))).unwrap();
+        assert_eq!((item.row, item.column), (Some(2), Some(1)));
+        for bad in [
+            ScalarValue::UInt64(Some(u64::MAX)),
+            ScalarValue::Int32(Some(-1)),
+            ScalarValue::Float64(Some(1.2)),
+        ] {
+            assert!(set(&mut item, "row", &bad).is_err());
+        }
+    }
+
+    #[test]
     fn a_null_struct_masks_even_non_null_child_buffers() {
         use arrow::array::{BinaryViewArray, BooleanArray, NullArray};
         let mut fields: Vec<ArrayRef> = vec![Arc::new(BinaryViewArray::from(vec![Some(
@@ -336,7 +357,11 @@ mod tests {
                 .iter()
                 .map(|_| Arc::new(NullArray::new(1)) as ArrayRef),
         );
-        *fields.last_mut().unwrap() = Arc::new(BooleanArray::from(vec![true]));
+        let reserve = ITEM_OPTIONS
+            .iter()
+            .position(|&name| name == "reserve")
+            .unwrap();
+        fields[1 + reserve] = Arc::new(BooleanArray::from(vec![true]));
         let types = fields
             .iter()
             .map(|f| f.data_type().clone())

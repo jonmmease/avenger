@@ -683,6 +683,16 @@ async fn layout_slots_keep_empty_charts_and_drop_null_children() {
             "layout(text_box(1), grid_template_columns=>[track(fr=>1,max=>2)])",
             "max",
         ),
+        (
+            "layout(text_box(1), grid_template_columns=>'240px 1fr')",
+            "grid_template_columns",
+        ),
+        (
+            "layout(text_box(1), grid_template_columns=>[NULL])",
+            "grid_template_columns",
+        ),
+        ("layout(item(text_box(1),row=>-1,column=>1))", "positive"),
+        ("layout(item(text_box(1),column_span=>-2))", "positive"),
         ("layout(item(text_box(1),row=>1))", "column"),
         ("layout(item(text_box(1),column_span=>0))", "positive"),
         ("layout(123,text_box('x'))", "chart"),
@@ -843,6 +853,9 @@ async fn grid_templates_and_item_placement() {
     use proto::track::Size;
     assert_eq!(
         p.grid_template_columns
+            .as_ref()
+            .unwrap()
+            .tracks
             .iter()
             .map(|t| t.size)
             .collect::<Vec<_>>(),
