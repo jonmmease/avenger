@@ -1104,3 +1104,19 @@ async fn statistics_rebind_the_position() {
         }
     }
 }
+
+#[tokio::test]
+async fn baked_safe_arithmetic_and_cube_roots() {
+    let sql = "FROM UNNEST([1,2]) AS n |> SELECT
+      IS_INF(IEEE_DIVIDE(n,n-1))=(n=1) AS singular,
+      (SAFE_ADD(9223372036854775806,n) IS NULL)=(n=2) AS overflow,
+      SAFE_NEGATE(n)=-n AS neg,
+      SAFE_SUBTRACT(n,n)=0 AS zero,
+      CBRT(SAFE_MULTIPLY(NUMERIC '1',n*n*n))=n AS root";
+    let rows = baked_rows(sql).await;
+    for b in rows {
+        for col in b.columns() {
+            assert!(col.as_boolean().iter().all(|v| v == Some(true)), "{b:?}");
+        }
+    }
+}

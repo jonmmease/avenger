@@ -45,6 +45,7 @@ mod like;
 pub(crate) mod match_recognize;
 mod math;
 pub(crate) mod nth;
+mod numeric;
 pub(crate) mod operator;
 pub(crate) mod percentile;
 pub(crate) mod random;
@@ -1287,7 +1288,17 @@ impl Function {
                     if is_by(&self.name)
                         || matches!(
                             self.name.as_str(),
-                            "CORR" | "COVAR_POP" | "COVAR_SAMP" | "NTH_VALUE"
+                            "CORR"
+                                | "COVAR_POP"
+                                | "COVAR_SAMP"
+                                | "NTH_VALUE"
+                                | "IEEE_DIVIDE"
+                                | "IS_INF"
+                                | "CBRT"
+                                | "SAFE_ADD"
+                                | "SAFE_SUBTRACT"
+                                | "SAFE_MULTIPLY"
+                                | "SAFE_NEGATE"
                         )
                     {
                         return Err(CallError::arg(

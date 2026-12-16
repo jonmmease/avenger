@@ -4594,7 +4594,10 @@ impl Pass<'_> {
             }
         }
         // ArgList::arguments includes the receiver of a chained call.
-        if matches!(fname.as_str(), "CORR" | "COVAR_POP" | "COVAR_SAMP") {
+        if matches!(
+            fname.as_str(),
+            "CORR" | "COVAR_POP" | "COVAR_SAMP" | "SAFE_ADD" | "SAFE_SUBTRACT" | "SAFE_MULTIPLY"
+        ) {
             if let [(None, Arg::Value(x)), (None, Arg::Value(y))] = args.as_mut_slice() {
                 let (tx, _) = self.observed(x, arg_scope)?;
                 let (ty, _) = self.observed(y, arg_scope)?;

@@ -1,5 +1,6 @@
 //! The math functions.
 
+use super::numeric::Op;
 use crate::library::error::value_err;
 use std::sync::{Arc, LazyLock};
 
@@ -15,6 +16,16 @@ use super::{error::guard, lit_f64, null_if_any_null, null_when, Call, Function, 
 /// `INT64`, which becomes a `FLOAT64`.
 const FLOATS: &str = "FLOAT64 | NUMERIC | BIGNUMERIC";
 const NUMBERS: &str = "INT64 | NUMERIC | BIGNUMERIC | FLOAT64";
+
+fn safe_binary(name: &str, summary: &str, op: Op) -> Function {
+    Function::scalar(name,summary)
+        .description("A finite floating point calculation that overflows gives `NULL`. An infinite operand keeps its IEEE behavior. Errors while evaluating the arguments still propagate.")
+        .note("Avenger stores up to 76 digits in a `BIGNUMERIC`. An out-of-range result gives `NULL` even when GoogleSQL can store a partial 77th digit.")
+        .param("x","The first number.")
+        .param("y","The second number.")
+        .form(&format!("(x: T, y: T) -> T where T: {NUMBERS}"),move |call|Ok(op.udf().call(vec![call.arg(0),call.arg(1)])))
+        .safe()
+}
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
@@ -152,6 +163,39 @@ pub(super) fn functions() -> Vec<Function> {
             .safe()
             .example("SQRT(16)", "4.0")
             .example("SAFE.SQRT(-1)", "NULL"),
+        Function::scalar("IS_INF","Returns whether a number is positive or negative infinity.")
+            .description("Returns false for a finite number or NaN and `NULL` for a null input.")
+            .param("x","The number to test.")
+            .form("(x: FLOAT64) -> BOOL",|call| Ok(f::abs(call.arg(0)).eq(lit_f64(f64::INFINITY))))
+            .safe()
+            .example("IS_INF(IEEE_DIVIDE(1, 0))","TRUE"),
+        Function::scalar("IEEE_DIVIDE","Divides two numbers as floating point values, including division by zero.")
+            .description("The sign of zero determines the sign of an infinite quotient. Zero divided by zero and infinity divided by infinity give NaN.")
+            .param("x","The dividend.")
+            .param("y","The divisor.")
+            .form("(x: FLOAT64, y: FLOAT64) -> FLOAT64",|call|Ok(call.arg(0)/call.arg(1)))
+            .safe()
+            .example("IEEE_DIVIDE(5, 2)","2.5"),
+        Function::scalar("CBRT","Returns the real cube root of a number.")
+            .description("Returns a `FLOAT64` for an integer or a float. A decimal keeps its type and rounds to the nearest unit at its scale.")
+            .param("x","A number of either sign.")
+            .form(&format!("(x: T) -> T where T: {FLOATS}"),|call|{
+                let x=call.arg(0);
+                Ok(if call.type_of(&x)?.is_decimal(){ Op::Cbrt.udf().call(vec![x]) } else { f::cbrt(x) })
+            })
+            .safe()
+            .example("CBRT(-8)","-2.0"),
+        safe_binary("SAFE_ADD","Adds two numbers, returning `NULL` on overflow.",Op::Add)
+            .example("SAFE_ADD(9223372036854775807, 1)","NULL"),
+        safe_binary("SAFE_SUBTRACT","Subtracts the second number from the first, returning `NULL` on overflow.",Op::Subtract)
+            .example("SAFE_SUBTRACT(3, 7)","-4"),
+        safe_binary("SAFE_MULTIPLY","Multiplies two numbers, returning `NULL` on overflow.",Op::Multiply)
+            .example("SAFE_MULTIPLY(3, 4)","12"),
+        Function::scalar("SAFE_NEGATE","Changes the sign of a number, returning `NULL` on overflow.")
+            .param("x","The number to negate.")
+            .form(&format!("(x: T) -> T where T: {NUMBERS}"),|call|Ok(Op::Negate.udf().call(vec![call.arg(0)])))
+            .safe()
+            .example("SAFE_NEGATE(-9223372036854775808)","NULL"),
         Function::scalar(
             "IS_NAN",
             "Returns whether a number is NaN, the float that is not a number.",

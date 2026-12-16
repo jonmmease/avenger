@@ -146,6 +146,7 @@ fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
     ]
     .into_iter()
     .chain(super::generate::functions())
+    .chain(super::numeric::functions())
     .chain([true, false].map(super::bucket::udf))
     .chain(error::checked_functions())
     .chain(super::array::fold::checked_functions())
@@ -239,7 +240,13 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
             let udf = encoding::decode_udf(encoding::Encoding::Base64, state()?.safe);
             Ok(Arc::new(udf))
         })(),
-        _ => return stateless().find(|f| f.name() == name).map(Ok),
+        _ => {
+            let fun = stateless().find(|f| f.name() == name)?;
+            if !bytes.is_empty() {
+                return Some(Err(invalid(format!("the state of {name}"))));
+            }
+            return Some(Ok(fun));
+        }
     };
     Some(decoded)
 }
@@ -281,6 +288,11 @@ mod tests {
             assert_eq!(encode_udaf(&udf).unwrap().unwrap(), Vec::<u8>::new());
             assert!(decode_udaf(name, &[2]).unwrap().is_err());
         }
+    }
+
+    #[test]
+    fn stateless_functions_reject_unexpected_state() {
+        assert!(decode_udf("$safe_add", &[1]).unwrap().is_err());
     }
 
     /// Each function of the library decodes from its name and bytes into the function that
