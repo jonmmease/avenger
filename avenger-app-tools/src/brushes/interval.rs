@@ -543,7 +543,7 @@ where
             cursor,
             pointer,
         } = target;
-        let position = coords.projection().position(pointer)?;
+        let position = coords.projection().pointer_position(pointer)?;
         let change = self.binding.change(app, key);
         let (op, anchor) = if self.ratio(&coords).is_some() && part[0] != 0 && part[1] != 0 {
             // The corner moves from the opposite corner, as a new box grows from its press.
