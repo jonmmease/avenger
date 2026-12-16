@@ -31,6 +31,7 @@ async fn project(wasm: bool, js: bool) -> LoadedProject {
         ("modules/demo.av.sql",b"MODULE demo; CREATE PUBLIC FUNCTION sq(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm AS FILE 'square.wasm';".to_vec()),
         ("square.wasm",include_bytes!("../../avenger-wasm-guest/fixtures/square/square.wasm").to_vec()),
         ("squares.wasm",include_bytes!("../../avenger-wasm-guest/fixtures/squares/squares.wasm").to_vec()),
+        ("sdk.wasm",include_bytes!("../../avenger-wasm-guest/fixtures/c/sdk.wasm").to_vec()),
         ("partition.wasm",include_bytes!("../../avenger-wasm-guest/fixtures/partition/partition.wasm").to_vec()),
     ]).await.unwrap();
     LoadedProject::load(
@@ -209,4 +210,41 @@ async fn a_baked_result_needs_no_module() {
     assert!(!baked.has_wasm());
     let file = baked.encode().await.unwrap();
     avenger_query_graph::chart_graph::ChartGraph::decode(&file.bytes, &ctx.state()).unwrap();
+}
+
+#[tokio::test]
+async fn c_sdk_dispatches_by_entry() {
+    use arrow::{array::AsArray, datatypes::Float64Type};
+    let sql = "
+        CREATE FUNCTION pos(x FLOAT64) RETURNS BOOL LANGUAGE wasm
+          OPTIONS(entry_point='positive') AS FILE 'sdk.wasm';
+        CREATE FUNCTION zero() RETURNS FLOAT64 LANGUAGE wasm
+          OPTIONS(entry_point='zeros') AS FILE 'sdk.wasm';
+        CREATE FUNCTION widths(items ARRAY<STRING>, scale FLOAT64 NOT AGGREGATE) OVER w
+          RETURNS STRUCT<size FLOAT64> LANGUAGE wasm OPTIONS(entry_point='lengths') AS FILE 'sdk.wasm';
+        CREATE AGGREGATE FUNCTION total(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm
+          OPTIONS(entry_point='total') AS FILE 'sdk.wasm';
+        FROM UNNEST([1.0, -1.0, NULL, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]) AS x
+        |> EXTEND widths(IF(x IS NULL, NULL, ['a', 'b']), 2.0) OVER (ORDER BY x) AS s
+        |> AGGREGATE total(IF(pos(x), s.size, zero())) AS result, total(x) AS sum_x,
+                     total(IF(pos(x) IS NULL AND s.size IS NULL, 1.0, 0.0)) AS missing
+           GROUP BY x IS NULL AS null_group
+        |> ORDER BY null_group
+        |> SELECT result, sum_x, missing";
+    let rows = project(true, false)
+        .await
+        .run_chart("sdk", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let values: Vec<_> = rows
+        .iter()
+        .flat_map(|batch| {
+            (0..batch.num_rows())
+                .map(|i| [0, 1, 2].map(|j| batch.column(j).as_primitive::<Float64Type>().value(i)))
+        })
+        .collect();
+    assert_eq!(values, [[28., 27., 0.], [0., 0., 1.]]);
 }

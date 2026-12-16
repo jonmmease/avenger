@@ -1,5 +1,7 @@
 # Write an Avenger function in Rust
 
+For C, see the [header and examples](C.md).
+
 Build a `cdylib` for `wasm32-unknown-unknown`. Start with
 [nullable squares](fixtures/square/src/lib.rs), [sum of squares](fixtures/squares/src/lib.rs)
 or [a partition of lists](fixtures/partition/src/lib.rs). The macro supplies
