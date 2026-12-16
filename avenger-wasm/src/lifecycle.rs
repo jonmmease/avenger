@@ -1,28 +1,10 @@
 //! A registration belongs to a live graph or a standalone query. Leases
 //! can outlive the owner, but cannot resurrect a closed generation.
 use super::*;
+pub use avenger_functions::Budget;
 use frame::{Frame, Output, Request};
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-/// One operation spans all guest calls, partitions and aggregation stages.
-#[derive(Clone, Debug)]
-pub struct Budget {
-    pub state_bytes: Arc<std::sync::atomic::AtomicUsize>,
-    pub cancelled: Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub start: std::time::Instant,
-}
-impl Default for Budget {
-    fn default() -> Self {
-        Self {
-            state_bytes: Default::default(),
-            cancelled: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            start: std::time::Instant::now(),
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Owner(Arc<Registration>);
 #[derive(Debug)]
@@ -91,9 +73,20 @@ impl Lease {
         request: Request<'_>,
     ) -> Result<Output> {
         self.check(budget)?;
-        let frame = Frame::build(module.metadata(), request)?;
+        self.execute(id, module, budget, || {
+            Frame::build(module.metadata(), request)
+        })
+    }
+    pub(crate) fn execute(
+        &self,
+        id: &str,
+        module: &Module,
+        budget: &Budget,
+        build: impl FnOnce() -> Result<Frame>,
+    ) -> Result<Output> {
         self.check(budget)?;
-        self.executor.execute(self, id, module, budget, frame)
+        self.executor
+            .execute(self, id, module, budget, Box::new(build))
     }
 }
 pub trait Executor: Send + Sync + Debug {
@@ -103,7 +96,7 @@ pub trait Executor: Send + Sync + Debug {
         id: &str,
         module: &Module,
         budget: &Budget,
-        frame: Frame,
+        build: Box<dyn FnOnce() -> Result<Frame> + '_>,
     ) -> Result<Output>;
     fn revoke(&self, generation: u64);
 }

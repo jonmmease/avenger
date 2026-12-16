@@ -167,3 +167,54 @@ impl ValueType {
 }
 mod options;
 pub use options::*;
+pub mod visit;
+use std::sync::atomic::{AtomicUsize, Ordering};
+/// One operation spans all guest calls, partitions and aggregation stages.
+#[derive(Clone, Debug)]
+pub struct Budget {
+    pub state_bytes: Arc<std::sync::atomic::AtomicUsize>,
+    pub cancelled: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub start: std::time::Instant,
+}
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            state_bytes: Default::default(),
+            cancelled: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            start: std::time::Instant::now(),
+        }
+    }
+}
+
+/// All accumulators of an operation share this budget. Keep the charge
+/// with the bytes through staging, rollback, partial emission and drop.
+#[derive(Debug)]
+pub struct Saved {
+    pub bytes: Vec<u8>,
+    total: Arc<AtomicUsize>,
+}
+impl Saved {
+    pub fn new(bytes: Vec<u8>, total: &Arc<AtomicUsize>) -> Result<Arc<Self>> {
+        if total
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                n.checked_add(bytes.capacity())
+                    .filter(|&sum| sum <= MAX_BYTES)
+            })
+            .is_err()
+        {
+            return exec_err!("External aggregate states exceed 64 MiB per operation");
+        }
+        Ok(Arc::new(Self {
+            bytes,
+            total: total.clone(),
+        }))
+    }
+}
+impl Drop for Saved {
+    fn drop(&mut self) {
+        self.total
+            .fetch_sub(self.bytes.capacity(), Ordering::Relaxed);
+    }
+}

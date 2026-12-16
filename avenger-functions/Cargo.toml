@@ -4,5 +4,6 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 serde.workspace = true
 datafusion.workspace = true

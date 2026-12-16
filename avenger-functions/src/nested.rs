@@ -77,7 +77,7 @@ impl Writer<'_> {
                 for col in a.as_struct().columns() {
                     self.cell(col, i)?;
                     if self.bytes.len() > MAX_BYTES {
-                        break;
+                        return Err(invalid());
                     }
                 }
                 return Ok(());
@@ -108,7 +108,7 @@ impl Writer<'_> {
         for j in 0..children.len() {
             self.cell(&children, j)?;
             if self.bytes.len() > MAX_BYTES {
-                break;
+                return Err(invalid());
             }
         }
         Ok(())

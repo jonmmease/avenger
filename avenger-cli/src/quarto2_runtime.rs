@@ -218,6 +218,8 @@ mod tests {
         "avenger-query-graph",
         "avenger-js",
         "avenger-functions",
+        "avenger-wasm-abi",
+        "avenger-wasm",
         "avenger-lock",
         "avenger-streaming",
         "avenger-chart-datafusion",

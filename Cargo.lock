@@ -1131,6 +1131,7 @@ dependencies = [
 name = "avenger-functions"
 version = "0.1.0"
 dependencies = [
+ "avenger-datafusion-shared",
  "datafusion",
  "serde",
 ]
@@ -1442,6 +1443,7 @@ dependencies = [
  "avenger-sql",
  "avenger-sql-syntax",
  "avenger-streaming",
+ "avenger-wasm",
  "chrono",
  "datafusion",
  "datafusion-proto-common",
@@ -1622,6 +1624,7 @@ dependencies = [
  "avenger-format-datetime-googlesql",
  "avenger-format-locales-d3",
  "avenger-format-number-googlesql",
+ "avenger-functions",
  "avenger-js",
  "avenger-js-analysis",
  "avenger-lock",
@@ -1635,6 +1638,8 @@ dependencies = [
  "avenger-style",
  "avenger-svg",
  "avenger-typst-label",
+ "avenger-wasm",
+ "avenger-wasmtime",
  "chrono",
  "datafusion",
  "farmhash2",
@@ -1734,6 +1739,7 @@ dependencies = [
  "avenger-js",
  "avenger-sql",
  "avenger-sql-syntax",
+ "avenger-wasm",
  "datafusion",
  "futures",
  "tokio",

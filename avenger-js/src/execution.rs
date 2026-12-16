@@ -6,7 +6,7 @@ use datafusion::{
 };
 use std::{
     hash::{Hash, Hasher},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::Ordering,
 };
 
 pub use avenger_functions::MAX_BYTES;
@@ -100,15 +100,20 @@ pub struct Policy(pub Arc<dyn Executor>);
 
 #[derive(Debug)]
 pub struct Operation {
-    pub(crate) state_bytes: Arc<std::sync::atomic::AtomicUsize>,
-    pub cancelled: Arc<AtomicBool>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub start: std::time::Instant,
+    budget: Arc<avenger_functions::Budget>,
     executor: Arc<dyn Executor>,
+}
+impl std::ops::Deref for Operation {
+    type Target = avenger_functions::Budget;
+    fn deref(&self) -> &Self::Target {
+        &self.budget
+    }
 }
 impl Drop for Operation {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Release)
+        if Arc::strong_count(&self.budget) == 1 {
+            self.cancelled.store(true, Ordering::Release)
+        }
     }
 }
 
@@ -136,10 +141,9 @@ impl Operation {
         let policy = config.get_extension::<Policy>()?;
         Some(Arc::new(Self {
             executor: policy.0.clone(),
-            state_bytes: Default::default(),
-            cancelled: Arc::new(AtomicBool::new(false)),
-            #[cfg(not(target_arch = "wasm32"))]
-            start: std::time::Instant::now(),
+            budget: config
+                .get_extension::<avenger_functions::Budget>()
+                .unwrap_or_default(),
         }))
     }
 }

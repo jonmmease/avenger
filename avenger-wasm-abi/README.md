@@ -86,3 +86,8 @@ lists and strings empty spans and mask every child of a null struct.
 [Golden tests](../avenger-wasm/tests/abi.rs) include the full core module
 prefix, metadata and a scalar request at address 64. Its first eight
 bytes are `01 00 00 00 02 00 00 00` for two input rows.
+
+Scalar parameters are always columns. Limit a frame to one million
+rows, groups and partials each. Empty merge ranges produce the identity
+state. The host accounts for the expanded size of Arrow string views
+when checking its output budget.

@@ -213,6 +213,7 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
 /// The `IF`s of one name are copies of one `IF`, and its selector runs once.
 #[derive(Debug)]
 pub struct QueryPlanner;
+mod guest_exec;
 
 #[async_trait::async_trait]
 impl datafusion::execution::context::QueryPlanner for QueryPlanner {
@@ -228,6 +229,14 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
         use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
         use std::sync::Arc;
 
+        if session
+            .config()
+            .get_extension::<avenger_functions::Budget>()
+            .is_none()
+            && avenger_wasm::contains_wasm(plan)?
+        {
+            return guest_exec::plan(self, plan, session).await;
+        }
         let mut plan = plan.clone();
         loop {
             let ifs = avenger_datafusion_if::outermost(&plan)?;
@@ -248,6 +257,7 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
             plan = avenger_datafusion_if::choose(plan, &chosen)?;
         }
         let plan = avenger_js::bind(plan, session.config())?;
+        let plan = avenger_wasm::bind(plan, session.config())?;
         DefaultPhysicalPlanner::with_extension_planners(vec![
             Arc::new(TableFunctionExtensionPlanner),
             Arc::new(SharedExtensionPlanner::default()),
