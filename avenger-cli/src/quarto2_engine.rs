@@ -309,17 +309,37 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                     })
                     .collect();
                 // The browser's library draws the chart of an interactive request.
-                if live
-                    && project_dir.is_none()
-                    && query.as_ref().is_some_and(|q| {
-                        avenger_js::contains_js(q.frame().logical_plan()).unwrap_or(true)
-                            || avenger_wasm::contains_wasm(q.frame().logical_plan()).unwrap_or(true)
-                            || q.chart_graph().is_ok_and(|g| g.has_guests())
-                    })
-                {
-                    return Err(
-                        "A live JavaScript or Wasm report needs a publication directory".into(),
-                    );
+                if live && project_dir.is_none() {
+                    if let Some(q) = &query {
+                        let plan = q.frame().logical_plan();
+                        let graph = q.chart_graph();
+                        if avenger_js::contains_js(plan).unwrap_or(true)
+                            || graph.as_ref().is_ok_and(|g| g.has_javascript())
+                        {
+                            return Err(
+                                "A live JavaScript report needs a publication directory".into()
+                            );
+                        }
+                        if avenger_wasm::contains_wasm(plan).unwrap_or(true)
+                            || graph.as_ref().is_ok_and(|g| g.has_wasm())
+                        {
+                            crate::WASM
+                                .get()
+                                .ok_or("Wasm publication requires AVENGER_ALLOW_WASM=1")?;
+                            let graph = graph.map_err(|e| e.to_string())?;
+                            let session =
+                                avenger_sql::bake::baked_session().map_err(|e| e.to_string())?;
+                            let baked = graph
+                                .bake(&session.state())
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            if baked.has_wasm() {
+                                return Err(
+                                    "A live Wasm report needs a publication directory".into()
+                                );
+                            }
+                        }
+                    }
                 }
                 let chart = value.filter(|_| project_dir.is_some());
                 if let (Some(chart), Some(size)) = (chart, size) {
@@ -373,9 +393,7 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                 }
                 Some(header)
             }
-            Err(error) if matches!(&library, quarto2_runtime::Library::Query(modules) if !modules.is_empty()) => {
-                return Err(error)
-            }
+            Err(error) if library.has_functions() => return Err(error),
             Err(error) => {
                 warnings.push(format!("the charts stay images: {error}"));
                 None
@@ -516,12 +534,17 @@ async fn graph(
         javascript |= graph.has_javascript();
         wasm |= graph.has_wasm();
         let mut baked = graph.bake(&session.state()).await?;
-        wasm = baked.has_wasm();
-        if wasm {
-            return Err(datafusion::common::DataFusionError::Execution(
-                "Live Wasm publication is unavailable".into(),
-            ));
-        }
+        let binaries = if baked.has_wasm() {
+            let policy = crate::WASM.get().ok_or_else(|| {
+                datafusion::common::DataFusionError::Execution(
+                    "Wasm publication requires AVENGER_ALLOW_WASM=1".into(),
+                )
+            })?;
+            baked.authorize_wasm_export(policy.clone())?
+        } else {
+            Default::default()
+        };
+        wasm = !binaries.is_empty();
         let modules = match crate::javascript_policy() {
             Some(policy) => baked.authorize_export(policy)?,
             None if javascript => {
@@ -533,19 +556,23 @@ async fn graph(
         };
         javascript = !modules.is_empty();
         let file = baked.encode().await?;
-        Ok::<_, datafusion::common::DataFusionError>((file, modules))
+        Ok::<_, datafusion::common::DataFusionError>((file, modules, binaries))
     }
     .await;
     let name = match encoded {
         Err(error) if javascript || wasm => return Err(error.to_string()),
-        Ok((encoded, modules)) => {
+        Ok((encoded, modules, binaries)) => {
             for warning in encoded.warnings {
                 warnings.push(format!("a chart does not follow in the page: {warning}"));
             }
-            if modules.is_empty() && encoded.plans == 0 && !encoded.has_writers {
+            if binaries.is_empty()
+                && modules.is_empty()
+                && encoded.plans == 0
+                && !encoded.has_writers
+            {
                 return Ok(Library::Chart);
             }
-            quarto2_runtime::write_graph(dir, &encoded.bytes).map(|name| (name, modules))
+            quarto2_runtime::write_graph(dir, &encoded.bytes).map(|name| (name, modules, binaries))
         }
         Err(datafusion::common::DataFusionError::External(error))
             if error.is::<avenger_query_graph::chart_graph::UnapprovedJavaScript>() =>
@@ -554,7 +581,7 @@ async fn graph(
         }
         Err(error) => Err(error.to_string()),
     };
-    let (name, modules) = match name {
+    let (name, modules, binaries) = match name {
         Ok(result) => result,
         Err(error) if javascript || wasm => return Err(error),
         Err(error) if queries.iter().any(ChartQuery::has_selection_writers) => {
@@ -583,7 +610,11 @@ async fn graph(
             "metadata": {},
         });
     }
-    Ok(Library::Query(modules))
+    Ok(Library::Query {
+        graph: name,
+        javascript: modules,
+        wasm: binaries,
+    })
 }
 
 /// The color schemes `names` of a request, at least one, each once.

@@ -86,4 +86,5 @@ jobs:
           if grep -q '<img ' _output/index.av.html; then exit 1; fi
           grep -q 'class="hl-keyword"' _output/index.av.html
           grep -q 'id="avenger-runtime"' _output/index.av.html
-          ls _output/_avenger/*/avenger_query_web_bg.wasm.gz
+          module=$(grep -oE '"wasm":"_avenger/published/assets/[a-f0-9]{64}\.wasm\.gz"' _output/index.av.html | cut -d '"' -f4)
+          test -f "_output/$module"
