@@ -115,7 +115,7 @@ impl Tables {
     }
 
     /// The size that the concats and the plots give a track, a track with a size, or `None` when
-    /// none gives one, which is a share of weight 1.
+    /// none gives one, which is 1fr.
     pub fn size(&self, table: usize, direction: usize, index: usize) -> Option<&proto::Track> {
         self.sizes
             .get(&(table, direction, index))
@@ -123,7 +123,7 @@ impl Tables {
     }
 
     /// Gives a track the size of `track` from the node at `path`: a fixed length takes the largest
-    /// of the lengths that it gets and wins over a share, and two different shares, by weight or
+    /// of the lengths that it gets and wins over a share, and two different fractional sizes, by weight or
     /// by maximum, are a conflict.
     fn give(&mut self, key: (usize, usize, usize), track: proto::Track, path: &str) -> Result<()> {
         use track::Size;
@@ -143,7 +143,7 @@ impl Tables {
                 return Err(ChartError::invalid(
                     path,
                     format!(
-                        "`{first}` and `{path}` give {} {} of their table different shares, which is a conflict",
+                        "`{first}` and `{path}` give {} {} of their table different fractional sizes, which is a conflict",
                         tracks_name(key.1),
                         key.2
                     ),

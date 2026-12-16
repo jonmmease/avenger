@@ -1094,17 +1094,13 @@ fn type_name(builtin: ProjectionType) -> String {
     (name.strip_prefix("PROJECTION_TYPE_").unwrap_or(name)).to_lowercase()
 }
 
-/// Checks the size of a track: a length of 0 pixels or more, or a share of a positive weight,
-/// and a positive maximum only with a share. An empty track holds the tracks of a nested concat.
+/// A fractional track needs a positive factor. Concats and wraps also allow a cap.
 pub(crate) fn track_size(track: &proto::Track, path: &str) -> Result<()> {
     match &track.size {
         Some(track::Size::Length(length)) => {
             non_negative(Some(f64::from(*length)), &format!("{path}.length"))?
         }
-        Some(track::Size::Fr(share)) => {
-            let name = "fr";
-            positive(Some(f64::from(*share)), &format!("{path}.{name}"))?
-        }
+        Some(track::Size::Fr(fr)) => positive(Some(f64::from(*fr)), &format!("{path}.fr"))?,
         None => {}
     }
     if track.max.is_some() && !matches!(track.size, Some(track::Size::Fr(_))) {
@@ -1178,6 +1174,32 @@ impl proto::Layout {
     /// Check declarations shared by SQL binding and chart validation. The
     /// active direction and wrapping combination depends on the cascade.
     pub(crate) fn check_options(&self, path: &str) -> Result<()> {
+        if let Some(n) = self.columns {
+            if !self.grid_template_columns.is_empty() {
+                return Err(fail(path, "choose columns or grid_template_columns"));
+            }
+            if n == 0 || n as usize > crate::grid::MAX_TRACKS {
+                return Err(fail(
+                    path,
+                    format!("columns must be between 1 and {}", crate::grid::MAX_TRACKS),
+                ));
+            }
+        }
+        for (name, tracks) in [
+            ("grid_template_columns", &self.grid_template_columns),
+            ("grid_template_rows", &self.grid_template_rows),
+        ] {
+            if tracks.len() > crate::grid::MAX_TRACKS {
+                return Err(fail(path, format!("{name} exceeds the grid track limit")));
+            }
+            for (i, t) in tracks.iter().enumerate() {
+                let track_path = format!("{path}.{name}[{i}]");
+                if t.max.is_some() {
+                    return Err(fail(track_path, "grid templates do not support track max"));
+                }
+                track_size(t, &track_path)?;
+            }
+        }
         if self.interactive && self.id.is_empty() {
             return Err(fail(path, "an interactive layout needs an id"));
         }
@@ -1209,7 +1231,18 @@ impl proto::Layout {
 
 impl proto::LayoutItem {
     pub fn check(&self) -> std::result::Result<(), &'static str> {
+        if self.row.is_some() != self.column.is_some() {
+            return Err("item row and column must be supplied together");
+        }
+        self.check_values()
+    }
+
+    /// Validate known values even when other options are still expressions.
+    pub fn check_values(&self) -> std::result::Result<(), &'static str> {
         use proto::layout_item::Basis;
+        if [self.row, self.column, self.row_span, self.column_span].contains(&Some(0)) {
+            return Err("grid starts and spans must be positive");
+        }
         if self
             .classes
             .iter()

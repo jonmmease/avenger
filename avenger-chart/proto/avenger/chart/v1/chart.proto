@@ -288,7 +288,7 @@ message Plot {
   // of its row track, as `Concat.tracks` describes tracks. A plot that spans more than one
   // column track, as a plot under a row of two plots in a column does, has no `width`, and one that
   // spans more than one row track has no `height`. A track that plots or concats fix takes the
-  // largest of their lengths, and a fixed length wins over a share that a concat gives the track. A
+  // largest of their lengths, and a fixed length wins over a fractional track size. A
   // plot whose size is less than its track stands at the start of the track, so the plots of a row
   // can have different heights. Inside a wrap, whose cells take their sizes from the wrap's
   // `min_column_width`, `max_columns`, and `row_height`, a reader ignores the width and the height
@@ -375,8 +375,8 @@ message Concat {
   // the tracks of this concat. A child that spans more than one track along this concat, such as a
   // concat in the same direction, has no size, as a plot that spans tracks has none, so its track
   // has no size, and its own tracks size its children's tracks. The fixed lengths that concats and
-  // plots give one track of the table take the largest, as `Plot.width` describes, and the shares
-  // that concats give one track must be equal, with equal maximums.
+  // plots give one track of the table take the largest, as `Plot.width` describes. Fractional
+  // sizes on the same track must have equal factors and maximums.
   //
   // A concat whose nodes below it are widget leaves alone, with or without empty cells, is a
   // panel. A panel is one cell of the table of the concat around it, as a plot is, whatever the
@@ -392,14 +392,14 @@ message Concat {
   // layers are all below it. The rules for the parts of facets and for attributions apply to
   // the facets and to the attributions of the plots below the concat.
   PartRules parts = 7;
-  // Where the outermost concat of a table puts the width that its tracks leave. Shares take the
-  // free length first, so width is left only when every horizontal track has a fixed length or a
-  // share at its maximum. It applies only to the outermost concat of a table, because it sizes the
+  // Where the outermost concat of a table puts the width left after fractional sizing.
+  // Space can remain when fractional factors sum to less than one or tracks reach a cap.
+  // This applies only to the outermost concat of a table, because it sizes the
   // tracks of every concat inside it: the root, a concat that is a child of a wrap, which starts
   // a table of its own, or a panel of widget leaves alone, which is a table of its own. A reader
   // ignores it on another concat. The tracks across the direction of
   // that concat come from the concats of the other direction inside it, so the distribution across
-  // that direction applies only when those concats give fixed lengths or maximums.
+  // that direction applies to the space their tracks leave.
   Distribute horizontal_distribute = 8;
   // Where the outermost concat of a table puts the height that its tracks leave, as for
   // `horizontal_distribute`.
@@ -482,7 +482,7 @@ message Wrap {
 // The size of a child along the direction of its concat, of a row of a wrap, or of a grid track.
 message Track {
   // When unset, the track gives no size: a track of a concat takes its size as `Concat.tracks`
-  // describes, and a row of a wrap takes the height that the styles give.
+  // describes, a wrap row takes its styled height, and a grid track is automatic.
   oneof size {
     // A fixed length, in pixels, at least 0 and finite. A number converts to a track of this
     // length.
@@ -555,6 +555,7 @@ enum LayoutDisplay {
   LAYOUT_DISPLAY_UNSPECIFIED = 0;
   LAYOUT_DISPLAY_FLEX = 1;
   LAYOUT_DISPLAY_NONE = 2;
+  LAYOUT_DISPLAY_GRID = 3;
 }
 enum JustifyContent {
   JUSTIFY_CONTENT_UNSPECIFIED = 0;
@@ -571,7 +572,7 @@ enum JustifyContent {
 // Independent children in source order. Omitted layout properties come from the cascade.
 message Layout {
   repeated Node children = 1;
-  // Flex by default. Set none to hide the layout.
+  // Use flex (default) or grid to arrange children. Set none to hide the layout.
   LayoutDisplay display = 2;
   // Main axis. Defaults to row.
   FlexDirection flex_direction = 3;
@@ -595,7 +596,7 @@ message Layout {
   optional float padding_left = 12;
   // Cross-axis alignment. Defaults to stretch.
   CrossAlignment align_items = 13;
-  // Distribute spare main-axis space after flex sizing.
+  // Distribute spare space along the flex main axis or across grid columns.
   JustifyContent justify_content = 14;
   // Wrap greedily or switch to a single column if the row cannot fit.
   WrapMode wrap_mode = 15;
@@ -612,6 +613,14 @@ message Layout {
   repeated PartitionValue key_values = 21;
   repeated PartitionValue partition = 22;
   ViewScope view_scope = 23;
+  // Number of automatic columns. Choose this or grid_template_columns. Requires display grid to take effect.
+  optional uint32 columns = 24;
+  // Grid columns, e.g. [track(240), track(fr => 1)]. Set display to grid in SQL or CSS to use them.
+  repeated Track grid_template_columns = 25 [(avenger.chart.v1.element) = "track"];
+  // Grid rows. Omit to grow automatic rows as needed. Requires display grid to take effect.
+  repeated Track grid_template_rows = 26 [(avenger.chart.v1.element) = "track"];
+  // Horizontal alignment within grid cells. Defaults to stretch.
+  CrossAlignment justify_items = 27;
 }
 
 message LayoutItem {
@@ -629,6 +638,11 @@ message LayoutItem {
   ItemAlignment align_self = 10;
   repeated string classes = 11;
   bool reserve = 12;
+  optional uint32 row = 13;
+  optional uint32 column = 14;
+  optional uint32 row_span = 15;
+  optional uint32 column_span = 16;
+  ItemAlignment justify_self = 17;
 }
 
 // A scalar label with an intrinsic size and optional measurement candidates.

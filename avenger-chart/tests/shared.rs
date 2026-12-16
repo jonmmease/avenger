@@ -646,7 +646,7 @@ fn the_shares_of_a_track_are_equal() {
             vec![],
         ),
         "root.concat.children[1].concat",
-        "different shares",
+        "different fractional sizes",
     );
     // Shares of one weight with different maximums differ.
     invalid(
@@ -658,7 +658,7 @@ fn the_shares_of_a_track_are_equal() {
             vec![],
         ),
         "root.concat.children[1].concat",
-        "different shares",
+        "different fractional sizes",
     );
 }
 
@@ -944,7 +944,7 @@ fn tracks_of_one_size_match_in_any_spelling() {
         concat_mut(&mut row).tracks = tracks;
         row
     };
-    // A track without a size is a share of weight 1.
+    // A track without a size is 1fr.
     let share = |weight: Option<f32>| proto::Track {
         size: weight.map(track::Size::Fr),
         max: None,
