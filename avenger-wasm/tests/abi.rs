@@ -53,7 +53,7 @@ fn echo(ty: ValueType, a: ArrayRef) -> (Frame, Vec<u8>) {
         Request {
             op: Op::Scalar,
             rows: a.len(),
-            columns: &[a.clone()],
+            columns: std::slice::from_ref(&a),
             groups: 0,
             ranges: &[],
             states: &[],
