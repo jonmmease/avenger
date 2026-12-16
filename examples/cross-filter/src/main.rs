@@ -28,7 +28,7 @@ use avenger_format_number_d3::D3NumberFormatProvider;
 use avenger_guides::axis::{Axis, AxisConfig, AxisPart, AxisStyle};
 use avenger_guides::GuideSide;
 use avenger_layout::{
-    Edges, Gap, Layout, Leaf, Measure, Measurement, Rect, Row, Side, Size, Slab, SolveOptions,
+    Edges, Gap, HConcat, Layout, Leaf, Measure, Measurement, Rect, Side, Size, Slab, SolveOptions,
     Track,
 };
 use avenger_scales::scales::linear::LinearScale;
@@ -213,7 +213,7 @@ fn page_layout() -> Layout<Id> {
         }
         Layout::from(chart)
     });
-    Row::new(charts)
+    HConcat::new(charts)
         .tracks(Track::fr(1.0))
         .gap(Gap::new(28.0))
         .into()

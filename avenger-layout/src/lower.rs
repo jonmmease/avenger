@@ -3,7 +3,7 @@
 //! The tree lists nodes in drawing order: each node, then its slabs and stacks, each stack
 //! followed by its members, then its children, then its overlays. Overlay nodes start their own roots, which are solved after their host.
 //!
-//! Rows and columns lower to grids. A sequence that joins its parent's table becomes a subgrid
+//! Horizontal and vertical concats lower to grids. A sequence that joins its parent's table becomes a subgrid
 //! in both directions, and the outermost sequence of a table owns the table's tracks, with the
 //! sizes that the table's sequences declare.
 
@@ -172,7 +172,7 @@ pub(crate) enum Arrangement {
     Lines(Vec<usize>),
 }
 
-/// What a Row or Column declares, for building its table and checking it.
+/// What an HConcat or VConcat declares, for building its table and checking it.
 #[derive(Clone, Debug)]
 pub(crate) struct SequenceNode {
     pub direction: Direction,
@@ -329,8 +329,8 @@ impl<Id: Clone> Tree<Id> {
                 justify: flex.justify,
                 items: Vec::with_capacity(flex.items.len()),
             })),
-            Layout::Row(row) => sequence_kind(&row.sequence, Direction::Horizontal),
-            Layout::Column(column) => sequence_kind(&column.sequence, Direction::Vertical),
+            Layout::HConcat(row) => sequence_kind(&row.sequence, Direction::Horizontal),
+            Layout::VConcat(column) => sequence_kind(&column.sequence, Direction::Vertical),
             Layout::Grid(grid) => NodeKind::Grid(Box::new(GridNode {
                 tracks: grid.tracks.clone(),
                 children: Vec::new(),
@@ -464,8 +464,8 @@ impl<Id: Clone> Tree<Id> {
         let children: Vec<(Option<GridSlot>, &Layout<Id>)> = match layout {
             Layout::Leaf(_) => Vec::new(),
             Layout::Flex(flex) => flex.items.iter().map(|item| (None, &item.child)).collect(),
-            Layout::Row(row) => row.sequence.children.iter().map(|c| (None, c)).collect(),
-            Layout::Column(column) => column.sequence.children.iter().map(|c| (None, c)).collect(),
+            Layout::HConcat(row) => row.sequence.children.iter().map(|c| (None, c)).collect(),
+            Layout::VConcat(column) => column.sequence.children.iter().map(|c| (None, c)).collect(),
             Layout::Grid(grid) => grid.children.iter().map(|(s, c)| (Some(*s), c)).collect(),
             // `lay_out_wraps` gives a Wrap's children their slots.
             Layout::Wrap(wrap) => wrap.children.iter().map(|c| (None, c)).collect(),
@@ -656,7 +656,7 @@ impl<Id> Tree<Id> {
         }
     }
 
-    /// The settings of a Row or Column.
+    /// The settings of an HConcat or VConcat.
     pub fn sequence(&self, node: usize) -> Option<&SequenceNode> {
         match &self.grid(node)?.kind {
             GridKind::Sequence(sequence) => Some(sequence),
@@ -670,7 +670,7 @@ impl<Id> Tree<Id> {
         self.sequence(node).is_some_and(|sequence| sequence.joins)
     }
 
-    /// Gives every Row and Column its tracks and its children their slots, by the table rules.
+    /// Gives every HConcat and VConcat its tracks and its children their slots, by the table rules.
     fn build_tables(&mut self) {
         let count = self.nodes.len();
         for node in 0..count {

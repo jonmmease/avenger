@@ -615,7 +615,8 @@ fn a_guide_on_the_flex_container_blocks_a_run_in_the_outer_table() {
     let middle = Flex::row()
         .child(Leaf::new().min_width(40.))
         .slab(Side::Left, Slab::new().tag("axis").min_width(10.));
-    let row = avenger_layout::Row::new([panel(0), middle.into(), panel(1)]).collapse_tag("title");
+    let row =
+        avenger_layout::HConcat::new([panel(0), middle.into(), panel(1)]).collapse_tag("title");
     let result = solve(row, 200., 40.);
     assert_eq!(slot(&result, 0).width, 12.);
     assert_eq!(slot(&result, 1).width, 12.);

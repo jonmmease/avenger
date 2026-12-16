@@ -2,7 +2,7 @@
 
 Compute rectangles for plots, axes, titles, and legends. Build a layout tree,
 provide content sizes, and use the result to position your chart's drawing commands.
-Nested rows and columns can align plot areas and share guides across panels.
+Nested `HConcat` and `VConcat` containers can align plot areas and share guides across panels.
 Your application supplies the data, scales, text measurement, and rendering.
 
 The default build has no runtime dependencies and supports WebAssembly. The
@@ -13,7 +13,7 @@ optional `diagnostics` feature adds Avenger dependencies for visual debugging.
 This layout places two plots side by side and reserves space for their axes:
 
 ```rust
-use avenger_layout::{Layout, Leaf, Rect, Row, Side, Size, Slab, SolveOptions};
+use avenger_layout::{HConcat, Layout, Leaf, Rect, Side, Size, Slab, SolveOptions};
 
 let plot = |index| {
     Leaf::new()
@@ -22,7 +22,7 @@ let plot = |index| {
         .slab(Side::Left, Slab::new().id(("y-axis", index)).min_width(40.0))
         .slab(Side::Bottom, Slab::new().id(("x-axis", index)).min_height(24.0))
 };
-let layout: Layout<(&str, usize)> = Row::new([plot(0), plot(1)]).into();
+let layout: Layout<(&str, usize)> = HConcat::new([plot(0), plot(1)]).into();
 let solution = layout.solve(&SolveOptions::sized(600.0, 300.0)).unwrap();
 
 let first_plot = solution.region(&("plot", 0)).unwrap().content;
@@ -50,30 +50,36 @@ Choose a container according to how its children should be arranged:
 
 | Container | Use it for |
 | --- | --- |
-| `Row` | Children placed left to right, such as adjacent plots. |
-| `Column` | Children placed top to bottom, such as a chart and a caption. |
+| `HConcat` | Children placed left to right, such as adjacent plots. |
+| `VConcat` | Children placed top to bottom, such as a chart and a caption. |
 | `Grid` | Explicit rows, columns, and spans, such as a dashboard. |
 | `Wrap` | Equal-width panels that reflow into rows as the width changes. |
 | `Flow` | Variable-width items that break into lines, such as legend entries. |
 | `Flex` | Independent controls that grow or shrink along a row, column or wrapped line. |
 
-Nested `Row`s and `Column`s share tracks by default. A track is a row or column
-of the resulting table. In a `Column` of `Row`s, corresponding columns line up.
-In a `Row` of `Column`s, corresponding rows line up. A `Row` inside a `Row` adds
-its children to the outer row's columns. A standalone child spans the table in
-the cross direction: `Column[Row[a, b], c]` puts `c` beneath both `a` and `b`.
+`HConcat` and `VConcat` correspond to `hconcat` and `vconcat` in Avenger SQL.
+Use them when plots need to align their drawing areas or share guides.
+Use `Flex::row()` or `Flex::column()` when each child should size its own guides
+and grow or shrink independently.
+
+Nested concats share tracks by default. Each track is a row or column of the
+resulting table. A `VConcat` of horizontal concats aligns corresponding columns.
+An `HConcat` of vertical concats aligns corresponding rows. Nesting two horizontal
+concats adds the inner children to the outer row. A standalone child spans the
+table in the cross direction. For example, `VConcat[HConcat[a, b], c]` puts `c`
+beneath both `a` and `b`.
 
 Use `share(false)` when child containers need independent layouts. For example,
-`Column::new([row_a, row_b]).share(false)` lets the two rows choose their column
-widths separately. A `Grid`, `Wrap`, or `Flow` also gives each child an independent
-layout within its cell.
+`VConcat::new([row_a, row_b]).share(false)` lets the two rows choose their column
+widths separately. Each child of a `Grid`, `Wrap`, `Flow`, or `Flex` also has an
+independent layout.
 
 Only the outermost sequence in a shared table can set padding, a maximum size,
 placement, `distribute`, or `Overflow::Contain`. Setting these on a sequence that
 joins its parent's table returns `LayoutError::SharedSequenceSetting`. Disable
 sharing when a nested container needs those settings.
 
-A child of a `Row` or `Column` can use `span(n)` to occupy multiple tracks in the
+A child of an `HConcat` or `VConcat` can use `span(n)` to occupy multiple tracks in the
 parent's direction. For a `Grid`, declare column and row tracks with `Grid::new`
 and place children with `GridSlot::new(column, row).span(columns, rows)`. Track
 indices start at zero. Empty cells are allowed.
@@ -184,7 +190,7 @@ Max-content is the size content would take without a space constraint, such as
 the width of unwrapped text. Declare it with `Leaf::max_content`, or return it from
 `Measure::max_content`.
 
-Use `Row::track` for a column and `Column::track` for a row. `tracks` sets the
+Use `HConcat::track` for a column and `VConcat::track` for a row. `tracks` sets the
 default for all their tracks. These indices count tracks, including spans, rather
 than children. Undeclared tracks use `Track::fr(1.0)`. Declarations for the same
 track in a shared table must agree.
@@ -239,7 +245,7 @@ aspect can run past its short side instead of squeezing to its length.
 Several guides can share one strip with `slab_stack`. A `SlabStack` is one band,
 as thick as its thickest member, outward of the slabs and stacks before it. Its
 member slabs divide the band's length along the side by tracks, with the track
-rules of a `Row` or `Column`: an `auto` track grows toward its member's
+rules of an `HConcat` or `VConcat`: an `auto` track grows toward its member's
 max-content length, and `fr` tracks share the rest. Without an `fr` track, the
 default distribution keeps the members together at the stack's start. A gap
 between two members grows to hold their overhang. This legend takes its
@@ -320,7 +326,7 @@ For an inset or annotation that should not affect surrounding sizes, use an
 
 A **tag** identifies a role, such as `x-labels` or `y-title`. A **content key**
 identifies what is drawn. Build every panel with its guides, then apply rules on
-a containing `Row`, `Column`, `Grid`, or `Wrap`:
+a containing `HConcat`, `VConcat`, `Grid`, or `Wrap`:
 
 - `match_tag(tag)` equalizes tagged track sizes, gap sizes, or slab thicknesses
   within its scope. Each kind and direction is matched separately. It does not
@@ -329,7 +335,7 @@ a containing `Row`, `Column`, `Grid`, or `Wrap`:
   with the same content key. For bottom axes, runs follow columns. For left axes,
   they follow rows. Runs do not cross separate tables or incompatible spans, or a
   panel that draws a different guide on that side.
-  Slabs on a `Row` or `Column` take part too, so the facet labels above each row
+  Slabs on an `HConcat` or `VConcat` take part too, so the facet labels above each row
   of a grid collapse to the top one.
 - `merge_tag(tag)` first collapses guides, then replaces the remaining guides on
   a side with one on the container if they have the same key, collectively
@@ -346,7 +352,7 @@ a `Wrap`, whose children are separate tables.
 This pair of vertically stacked plots shares one bottom axis:
 
 ```rust
-use avenger_layout::{Column, Layout, Leaf, Side, Size, Slab, SolveOptions};
+use avenger_layout::{Layout, Leaf, Side, Size, Slab, SolveOptions, VConcat};
 
 let panel = |index| {
     Leaf::new()
@@ -361,7 +367,7 @@ let panel = |index| {
                 .content_key("month-domain/month-format/12px-font"),
         )
 };
-let layout: Layout<(&str, usize)> = Column::new([panel(0), panel(1)])
+let layout: Layout<(&str, usize)> = VConcat::new([panel(0), panel(1)])
     .collapse_tag("x-labels")
     .into();
 let solution = layout.solve(&SolveOptions::sized(400.0, 300.0)).unwrap();

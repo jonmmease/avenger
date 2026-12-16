@@ -47,9 +47,9 @@ pub enum LayoutError {
         first: Vec<PathStep>,
         second: Vec<PathStep>,
     },
-    /// A Row or Column declares a track that it does not have.
+    /// An HConcat or VConcat declares a track that it does not have.
     TrackOutOfRange { path: Vec<PathStep>, track: usize },
-    /// A node with a span is not a child of a Row or Column.
+    /// A node with a span is not a child of an HConcat or VConcat.
     SpanOutsideSequence { path: Vec<PathStep> },
     /// A sequence that joins its parent's table sets what only the table's outermost sequence
     /// can: `distribute`, `Contain` on a side, padding, a maximum or a placement.
@@ -64,7 +64,7 @@ pub enum LayoutError {
         setting: &'static str,
     },
     /// An Aspect track is a column, refers to a column that does not exist, has a ratio that
-    /// is not positive, or is declared by a Row, Column, Wrap or stack, which cannot name a
+    /// is not positive, or is declared by an HConcat, VConcat, Wrap or stack, which cannot name a
     /// column.
     InvalidAspect { path: Vec<PathStep>, row: usize },
     /// Tracks in one match group are declared with different sizes.
@@ -152,8 +152,7 @@ impl fmt::Display for LayoutError {
             ),
             Self::SpanOutsideSequence { path } => write!(
                 f,
-                "{}: only a child of a Row or Column can span; a Grid places its children by \
-                 slot",
+                "{}: only children of HConcat or VConcat can span. Use GridSlot for a Grid child",
                 path_text(path)
             ),
             Self::SharedSequenceSetting { path, setting } => write!(

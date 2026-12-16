@@ -21,7 +21,7 @@ use avenger_eventstream::window::{
 };
 use avenger_format_number_d3::D3NumberFormatProvider;
 use avenger_layout::{
-    Column, Direction, Layout, Leaf, Measure, Rect, Row, Size, SolveOptions, Track,
+    Direction, HConcat, Layout, Leaf, Measure, Rect, Size, SolveOptions, Track, VConcat,
 };
 use avenger_scenegraph::marks::mark::SceneMark;
 use avenger_scenegraph::marks::rect::SceneRectMark;
@@ -382,7 +382,7 @@ fn arrow_keys_move_the_radio_selection_and_wrap() {
 /// Return the fixture, solved rectangle and measured height at the solved width.
 async fn radio_in(width: f32) -> (Fixture, Rect, f32) {
     let widgets = Widgets::new(CONTROLS, 10, placed).with(radio());
-    let layout: Layout<String> = Row::new([
+    let layout: Layout<String> = HConcat::new([
         Leaf::new().id("radio".to_string()),
         Leaf::new().min_size(Size::new(40.0, 10.0)),
     ])
@@ -678,7 +678,7 @@ fn a_group_box_frames_the_widgets_inside_it() {
         let radio_leaf = Layout::from(Leaf::new().id("radio".to_string()));
         let boxed = widgets.group_box_layout("box", "frame".to_string(), &engine, [radio_leaf]);
         let below = Leaf::new().min_size(Size::new(10.0, 10.0));
-        let layout: Layout<String> = Column::new([Layout::from(boxed), below.into()]).into();
+        let layout: Layout<String> = VConcat::new([Layout::from(boxed), below.into()]).into();
         let mut measure = widgets.measure(&engine);
         let options = SolveOptions {
             width: None,

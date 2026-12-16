@@ -359,7 +359,7 @@ impl<'a, Id: Clone + Eq + Hash> Painter<'a, Id> {
     }
 
     /// Whether a node inside `owner`, other than a slab, covers `piece` from one side of a gap
-    /// to the other. A container whose own tracks meet at the gap, as those of a Row or Column
+    /// to the other. A container whose own tracks meet at the gap, as those of an HConcat or VConcat
     /// in a table do, keeps the gap.
     fn spanned(&self, owner: &Region<Id>, direction: Direction, piece: &Rect) -> bool {
         const EPSILON: f32 = 1e-3;
@@ -540,8 +540,8 @@ impl<'a, Id: Clone + Eq + Hash> Painter<'a, Id> {
                     continue;
                 }
                 RegionKind::Slab { .. } | RegionKind::Stack { .. } => continue,
-                RegionKind::Row { .. } => "row",
-                RegionKind::Column { .. } => "column",
+                RegionKind::HConcat { .. } => "hconcat",
+                RegionKind::VConcat { .. } => "vconcat",
                 RegionKind::Grid { .. } => "grid",
                 RegionKind::Wrap { .. } => "wrap",
                 RegionKind::Flow { .. } => "flow",

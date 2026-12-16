@@ -2,7 +2,7 @@
 //! padding surrounds the content, and a solve without a given size takes the content's natural
 //! size with its padding.
 
-use avenger_layout::{Column, Edges, Layout, Leaf, Row, Size, SolveOptions, Track};
+use avenger_layout::{Edges, HConcat, Layout, Leaf, Size, SolveOptions, Track, VConcat};
 
 type Id = &'static str;
 
@@ -20,9 +20,9 @@ fn padded(padding: f32) -> Edges {
 #[test]
 fn a_fixed_track_has_its_length_in_every_row_of_its_table() {
     let row = |left: Id, right: Id| {
-        Row::new([Leaf::new().id(left), Leaf::new().id(right)]).track(0, Track::px(120.0))
+        HConcat::new([Leaf::new().id(left), Leaf::new().id(right)]).track(0, Track::px(120.0))
     };
-    let layout: Layout<Id> = Column::new([row("a", "b"), row("c", "d")]).into();
+    let layout: Layout<Id> = VConcat::new([row("a", "b"), row("c", "d")]).into();
     let solution = layout.solve(&SolveOptions::sized(600.0, 400.0)).unwrap();
     for id in ["a", "c"] {
         let width = solution.region(&id).unwrap().content.width;

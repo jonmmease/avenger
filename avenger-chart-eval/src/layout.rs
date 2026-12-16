@@ -1,7 +1,7 @@
 //! The lowering of a chart to an avenger-layout tree, the `Measure` that answers each slab with the
 //! extent of its guide, and the drawing of each guide in the slab that represents it.
 //!
-//! A concat lowers to a `Row` or a `Column` on the tracks of its table, a wrap to a `Wrap` whose
+//! A concat lowers to an `HConcat` or a `VConcat` on the tracks of its table, a wrap to a `Wrap` whose
 //! children each start a table of their own, an empty child to a `Leaf` that keeps its track and
 //! hosts the shared axes of the plots in its lanes, so they stand on the edge of a grid past it, and
 //! a plot to a `Leaf` with a slab for each part of each axis nearest the plot, a stack of legends
@@ -37,9 +37,9 @@ use avenger_chart::{
 };
 use avenger_guides::{axis::AxisPart, facet::FacetGuidePart, GuideSide, PartExtent};
 use avenger_layout::{
-    Column, Direction, Distribute, Edges, Gap, Layout, Leaf, Measure, Measured, Measurement,
-    Placement, Position, Rect, Row, Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag,
-    Track, Wrap,
+    Direction, Distribute, Edges, Gap, HConcat, Layout, Leaf, Measure, Measured, Measurement,
+    Placement, Position, Rect, Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track,
+    VConcat, Wrap,
 };
 use avenger_scales::scales::ConfiguredScale;
 use avenger_scenegraph::marks::{group::SceneGroup, mark::SceneMark};
@@ -961,8 +961,8 @@ impl Lowering<'_> {
             }};
         }
         match along {
-            0 => sequence!(Row::new(children)),
-            _ => sequence!(Column::new(children)),
+            0 => sequence!(HConcat::new(children)),
+            _ => sequence!(VConcat::new(children)),
         }
     }
 

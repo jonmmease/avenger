@@ -132,8 +132,8 @@ impl<Id: Clone + Eq + Hash> Solution<Id> {
                 RegionKind::Slab { .. } => Some((region, region.slot)),
                 // A stack's members are slab regions, which the check covers.
                 RegionKind::Stack { .. }
-                | RegionKind::Row { .. }
-                | RegionKind::Column { .. }
+                | RegionKind::HConcat { .. }
+                | RegionKind::VConcat { .. }
                 | RegionKind::Grid { .. }
                 | RegionKind::Wrap { .. }
                 | RegionKind::Flex { .. }
@@ -344,8 +344,8 @@ impl<Id: Clone + Eq + Hash> Solution<Id> {
         }
         for owner in &sizes.owners {
             let kind = match self.at_path(&owner.path).map(|region| &region.kind) {
-                Some(RegionKind::Row { .. }) => "Row",
-                Some(RegionKind::Column { .. }) => "Column",
+                Some(RegionKind::HConcat { .. }) => "HConcat",
+                Some(RegionKind::VConcat { .. }) => "VConcat",
                 Some(RegionKind::Wrap { .. }) => "Wrap",
                 Some(RegionKind::Flow { .. }) => "Flow",
                 _ => "Grid",

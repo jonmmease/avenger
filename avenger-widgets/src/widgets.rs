@@ -8,7 +8,7 @@ use avenger_common::cursor::CursorIcon;
 use avenger_eventstream::scene::SceneGraphEvent;
 use avenger_eventstream::stream::{Disposition, Rebuild};
 use avenger_layout::{
-    Column, Direction, Edges, Layout, Leaf, Measure, Measurement, Rect, Size, Track,
+    Direction, Edges, Layout, Leaf, Measure, Measurement, Rect, Size, Track, VConcat,
 };
 use avenger_scenegraph::marks::mark::SceneMark;
 use avenger_typst_label::LabelEngine;
@@ -255,7 +255,7 @@ impl<State: Send + Sync + 'static> Widgets<State> {
         container: Id,
         engine: &LabelEngine,
         children: impl IntoIterator<Item = Layout<Id>>,
-    ) -> Column<Id> {
+    ) -> VConcat<Id> {
         let widget = self
             .find(id)
             .unwrap_or_else(|| panic!("no widget is named {id:?}"));
@@ -268,7 +268,7 @@ impl<State: Send + Sync + 'static> Widgets<State> {
             widget.max_content(Direction::Vertical, &cx),
         );
         let title = Leaf::new().min_size(title).max_content(title);
-        Column::new(std::iter::once(Layout::from(title)).chain(children))
+        VConcat::new(std::iter::once(Layout::from(title)).chain(children))
             .id(container)
             .padding(widget.padding(&self.style))
             .tracks(Track::auto())

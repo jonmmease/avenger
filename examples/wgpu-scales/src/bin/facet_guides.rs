@@ -12,8 +12,8 @@ use avenger_guides::{
     GuideSide,
 };
 use avenger_layout::{
-    Column, Edges, Gap, Layout, Leaf, Rect, RegionKind, Row, Side, Size, Slab, Solution,
-    SolveOptions,
+    Edges, Gap, HConcat, Layout, Leaf, Rect, RegionKind, Side, Size, Slab, Solution, SolveOptions,
+    VConcat,
 };
 use avenger_scenegraph::{
     marks::{group::SceneGroup, mark::SceneMark, rect::SceneRectMark, symbol::SceneSymbolMark},
@@ -143,19 +143,19 @@ fn page(guides: &Guides) -> Layout<Id> {
                 Guide::Species { island, sex },
                 Side::Top,
             );
-            Row::new(panels)
+            HConcat::new(panels)
                 .gap(Gap::new(PANEL_GAP))
                 .slab(Side::Top, labels)
                 .slab(Side::Top, title)
         });
         let [labels, title] = guide_slabs(&guides.sexes, Guide::Sexes { island }, Side::Right);
-        Column::new(rows)
+        VConcat::new(rows)
             .gap(Gap::new(PANEL_GAP))
             .slab(Side::Right, labels)
             .slab(Side::Right, title)
     });
     let [labels, title] = guide_slabs(&guides.islands, Guide::Islands, Side::Top);
-    let mut page = Row::new(islands)
+    let mut page = HConcat::new(islands)
         .gap(Gap::new(ISLAND_GAP))
         .slab(Side::Top, labels)
         .slab(Side::Top, title);

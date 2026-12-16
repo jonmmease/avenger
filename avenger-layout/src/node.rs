@@ -331,7 +331,7 @@ pub(crate) struct Common<Id> {
     pub overflow: [Overflow; 4],
     /// By [`Direction::index`].
     pub place: [Placement; 2],
-    /// The tracks that the node spans along its parent [`Row`] or [`Column`].
+    /// The tracks that the node spans along its parent [`HConcat`] or [`VConcat`].
     pub span: Option<usize>,
     /// By [`Side::index`].
     pub padding: [f32; 4],
@@ -445,8 +445,8 @@ macro_rules! common_methods {
             self
         }
 
-        /// Spans `tracks` tracks along the parent: columns in a [`Row`], rows in a [`Column`].
-        /// Only a child of a `Row` or `Column` can span, since a [`Grid`] places its children
+        /// Spans `tracks` tracks along the parent: columns in an [`HConcat`], rows in a [`VConcat`].
+        /// Only a child of an `HConcat` or `VConcat` can span, since a [`Grid`] places its children
         /// by [`GridSlot`].
         pub fn span(mut self, tracks: usize) -> Self {
             self.$($common).+.span = Some(tracks);
@@ -645,7 +645,7 @@ pub(crate) enum SideEntry<Id> {
 /// and stacks attached before it. Its band is as thick as its thickest member, and every
 /// member's region spans the band. The members divide the band's length from the side's start,
 /// the top on a left or right side and the left on a top or bottom side, by their tracks, which
-/// follow a [`Row`]'s or [`Column`]'s track rules. A member's base size is its minimum length,
+/// follow an [`HConcat`]'s or [`VConcat`]'s track rules. A member's base size is its minimum length,
 /// an `auto` track grows toward the member's max-content length, and `fr` tracks share the
 /// rest. Within its segment, a member's content takes its maximum length and placement. Each
 /// member is measured as a slab is, as its thickness at its length, and the gap between two
@@ -842,7 +842,7 @@ macro_rules! rule_methods {
 
 /// A node that places its children in slots on declared column and row tracks.
 ///
-/// A grid's children are separate cells: a [`Row`] or [`Column`] in a grid cell starts its own
+/// A grid's children are separate cells: an [`HConcat`] or [`VConcat`] in a grid cell starts its own
 /// table.
 ///
 /// A grid's minimum and maximum size bound its content, its tracks and gaps, as a leaf's bound
@@ -924,7 +924,7 @@ impl<Id> Grid<Id> {
     common_methods!("grid's content, its tracks and gaps", common);
 }
 
-/// The settings that [`Row`] and [`Column`] share.
+/// The settings that [`HConcat`] and [`VConcat`] share.
 #[derive(Clone, Debug)]
 pub(crate) struct Sequence<Id> {
     pub common: Common<Id>,
@@ -959,14 +959,14 @@ macro_rules! sequence {
     ($name:ident, $along:literal, $across:literal, $order:literal, $other:literal) => {
         #[doc = concat!("A node that places its children ", $order, ", one or more ", $along, "s each.")]
         ///
-        #[doc = concat!("A `", stringify!($name), "` shares its tracks with the [`Row`]s and [`Column`]s around it")]
-        /// and inside it by default, so that nested sequences form one table, as the rows of a
-        /// facet line up their columns. A table ends at a [`Grid`], [`Wrap`] or [`Flow`] cell,
+        /// Nested [`HConcat`] and [`VConcat`] containers share tracks
+        /// by default, so nested sequences form one table. For example, the rows of a
+        /// facet line up their columns. A table ends at a [`Grid`], [`Wrap`], [`Flow`] or [`Flex`] cell,
         #[doc = concat!("at a sequence with [`share(false)`](", stringify!($name), "::share), or at the root.")]
         ///
         #[doc = concat!("- A child `", $other, "` lines up with the `", stringify!($name), "`'s other children, and a child `", stringify!($name), "`")]
         #[doc = concat!("  adds its children to the `", stringify!($name), "`'s ", $along, "s.")]
-        /// - A leaf, a [`Grid`], a [`Wrap`], a [`Flow`] or a sequence that does not share is one
+        /// - A leaf, a [`Grid`], a [`Wrap`], a [`Flow`], a [`Flex`] or a sequence that does not share is one
         ///   cell, which spans
         #[doc = concat!("  every ", $across, " of the `", stringify!($name), "`. A child `", $other, "` with fewer ", $across, "s than its")]
         ///   neighbors leaves its last cells empty.
@@ -1040,13 +1040,13 @@ macro_rules! sequence {
     };
 }
 
-sequence!(Row, "column", "row", "left to right", "Column");
-sequence!(Column, "row", "column", "top to bottom", "Row");
+sequence!(HConcat, "column", "row", "left to right", "VConcat");
+sequence!(VConcat, "row", "column", "top to bottom", "HConcat");
 
 /// A node that places its children row by row in as many equal columns as fit its width, so a
 /// facet wrap or a card gallery reflows as the canvas resizes.
 ///
-/// A `Wrap` that chooses `k` columns solves as a [`Column`] of [`Row`]s with `k` children per
+/// A `Wrap` that chooses `k` columns solves as a [`VConcat`] of [`HConcat`]s with `k` children per
 /// row would, with equal `Fr(1)` columns as CSS `repeat(auto-fit, minmax(min, 1fr))` gives,
 /// except that each column gap takes the largest gap that any two children could need, so that
 /// the widths do not depend on the count. Its children are its table's cells, so lanes,
@@ -1197,8 +1197,8 @@ impl<Id> From<Flow<Id>> for Layout<Id> {
     }
 }
 
-/// A row or column of independent boxes. Unlike a [`Row`] or [`Column`],
-/// nested flex containers never share tracks or guides.
+/// A row or column of independent boxes. Each child keeps its own tracks and guides.
+/// Use [`HConcat`] or [`VConcat`] to coordinate them across children.
 #[derive(Clone, Debug)]
 pub struct Flex<Id = usize> {
     pub(crate) common: Common<Id>,
@@ -1379,8 +1379,8 @@ impl<Id> FlexItem<Id> {
 #[derive(Clone, Debug)]
 pub enum Layout<Id = usize> {
     Leaf(Leaf<Id>),
-    Row(Row<Id>),
-    Column(Column<Id>),
+    HConcat(HConcat<Id>),
+    VConcat(VConcat<Id>),
     Grid(Grid<Id>),
     Wrap(Wrap<Id>),
     Flow(Flow<Id>),
@@ -1403,8 +1403,8 @@ impl<Id> Layout<Id> {
     pub(crate) fn common(&self) -> &Common<Id> {
         match self {
             Layout::Leaf(leaf) => &leaf.common,
-            Layout::Row(row) => &row.sequence.common,
-            Layout::Column(column) => &column.sequence.common,
+            Layout::HConcat(row) => &row.sequence.common,
+            Layout::VConcat(column) => &column.sequence.common,
             Layout::Grid(grid) => &grid.common,
             Layout::Wrap(wrap) => &wrap.common,
             Layout::Flow(flow) => &flow.common,

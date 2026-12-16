@@ -2553,8 +2553,8 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                         GridKind::Wrap(_) => self.wrap_region(index, tracks),
                         GridKind::Grid { .. } => RegionKind::Grid { tracks },
                         GridKind::Sequence(sequence) => match sequence.direction {
-                            Direction::Horizontal => RegionKind::Row { tracks },
-                            Direction::Vertical => RegionKind::Column { tracks },
+                            Direction::Horizontal => RegionKind::HConcat { tracks },
+                            Direction::Vertical => RegionKind::VConcat { tracks },
                         },
                     }
                 }

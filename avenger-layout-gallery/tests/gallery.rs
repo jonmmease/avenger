@@ -4,9 +4,9 @@
 
 use avenger_layout::diagnostics::{diagnostic_layer, diagnostic_scene};
 use avenger_layout::{
-    Column, Direction, Distribute, Flex, FlexItem, FlexWrap, Gap, Grid, GridSlot, Layout, Leaf,
-    Measure, Measurement, Overflow, Overlay, Placement, Position, Row, Side, Size, Slab, SlabStack,
-    Solution, SolveOptions, Track, Wrap,
+    Direction, Distribute, Flex, FlexItem, FlexWrap, Gap, Grid, GridSlot, HConcat, Layout, Leaf,
+    Measure, Measurement, Overflow, Overlay, Placement, Position, Side, Size, Slab, SlabStack,
+    Solution, SolveOptions, Track, VConcat, Wrap,
 };
 use avenger_render_fixtures::raster::{assert_baseline, svg_to_png};
 use avenger_scenegraph::marks::mark::SceneMark;
@@ -30,14 +30,14 @@ fn auto(count: usize) -> Vec<Track> {
     vec![Track::auto(); count]
 }
 
-/// A Row whose columns are Auto, so that each takes its content's size.
-fn auto_row(children: impl IntoIterator<Item = impl Into<L>>) -> Row<Id> {
-    Row::new(children).tracks(Track::auto())
+/// An HConcat whose columns are Auto, so that each takes its content's size.
+fn auto_row(children: impl IntoIterator<Item = impl Into<L>>) -> HConcat<Id> {
+    HConcat::new(children).tracks(Track::auto())
 }
 
-/// A Column whose rows are Auto, so that each takes its content's size.
-fn auto_column(children: impl IntoIterator<Item = impl Into<L>>) -> Column<Id> {
-    Column::new(children).tracks(Track::auto())
+/// A VConcat whose rows are Auto, so that each takes its content's size.
+fn auto_column(children: impl IntoIterator<Item = impl Into<L>>) -> VConcat<Id> {
+    VConcat::new(children).tracks(Track::auto())
 }
 
 fn explained(width: Option<f32>, height: Option<f32>) -> SolveOptions {
@@ -348,7 +348,7 @@ fn aspect_tracks() {
 #[test]
 fn table_facets() {
     let facet = |ids: &[Id]| {
-        Row::new(ids.iter().map(|&id| leaf(0.0, 50.0).id(id)))
+        HConcat::new(ids.iter().map(|&id| leaf(0.0, 50.0).id(id)))
             .tracks(Track::fr(1.0).tag("column"))
             .gap(Gap::new(10.0))
     };
@@ -366,7 +366,7 @@ fn three_facet_levels() {
             .slab(Side::Left, Slab::new().min_width(axis));
         auto_row([leaf(60.0, 40.0).id(a), second]).gap(Gap::new(10.0).tag("panel"))
     };
-    let facet = |panels: Row<Id>, legend: Id, title: f32| {
+    let facet = |panels: HConcat<Id>, legend: Id, title: f32| {
         let legend = leaf(40.0, 30.0)
             .id(legend)
             .slab(Side::Left, Slab::new().min_width(title));
@@ -542,11 +542,11 @@ fn shared_guides() {
             )
     };
     let region = |header: Id, y: &'static str, panels: [usize; 3]| {
-        Row::new(panels.map(|p| panel(p, y)))
+        HConcat::new(panels.map(|p| panel(p, y)))
             .gap(Gap::new(8.0))
             .slab(Side::Top, Slab::new().id(header))
     };
-    let figure = Column::new([
+    let figure = VConcat::new([
         region("header north", "y-labels/north", [0, 1, 2]),
         region("header south", "y-labels/south", [3, 4, 5]),
     ])

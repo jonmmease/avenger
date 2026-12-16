@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 
 use avenger_layout::{
-    Cell, Column, Direction, Distribute, Edges, Explanation, Flow, Gap, Grid, GridSlot, GridTracks,
-    Layout, LayoutError, Leaf, MatchedParts, Measure, Measurement, NodeMeasurement, Overflow,
-    Overlay, PathStep, Placement, Position, Rect, Region, RegionKind, RepresentationKind, Row,
-    Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track, Warning, Wrap,
+    Cell, Direction, Distribute, Edges, Explanation, Flow, Gap, Grid, GridSlot, GridTracks,
+    HConcat, Layout, LayoutError, Leaf, MatchedParts, Measure, Measurement, NodeMeasurement,
+    Overflow, Overlay, PathStep, Placement, Position, Rect, Region, RegionKind, RepresentationKind,
+    Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track, VConcat, Warning, Wrap,
 };
 
 type Id = &'static str;
@@ -23,14 +23,14 @@ fn auto(count: usize) -> Vec<Track> {
     vec![Track::auto(); count]
 }
 
-/// A Row whose columns are Auto, so that each takes its content's size.
-fn auto_row(children: impl IntoIterator<Item = impl Into<L>>) -> Row<Id> {
-    Row::new(children).tracks(Track::auto())
+/// An HConcat whose columns are Auto, so that each takes its content's size.
+fn auto_row(children: impl IntoIterator<Item = impl Into<L>>) -> HConcat<Id> {
+    HConcat::new(children).tracks(Track::auto())
 }
 
-/// A Column whose rows are Auto, so that each takes its content's size.
-fn auto_column(children: impl IntoIterator<Item = impl Into<L>>) -> Column<Id> {
-    Column::new(children).tracks(Track::auto())
+/// A VConcat whose rows are Auto, so that each takes its content's size.
+fn auto_column(children: impl IntoIterator<Item = impl Into<L>>) -> VConcat<Id> {
+    VConcat::new(children).tracks(Track::auto())
 }
 
 fn region(solution: &Solution<Id>, id: Id) -> &Region<Id> {
@@ -274,7 +274,8 @@ fn the_innermost_grid_sets_each_gap_for_three_facet_levels() {
         }
         auto_row([panel(a), second]).gap(Gap::new(5.0).clearance(2.0))
     };
-    let level2 = |first: Row<Id>, second: Row<Id>| auto_row([first, second]).gap(Gap::new(20.0));
+    let level2 =
+        |first: HConcat<Id>, second: HConcat<Id>| auto_row([first, second]).gap(Gap::new(20.0));
     let outer = auto_row([
         level2(level3("c0", "c1", true), level3("c2", "c3", false)),
         level2(level3("c4", "c5", false), level3("c6", "c7", false)),
@@ -344,7 +345,7 @@ fn matched_tracks_rise_together_while_a_legend_column_stays_auto() {
     );
 }
 
-fn rows_with_tagged_gaps(matched: bool) -> Column<Id> {
+fn rows_with_tagged_gaps(matched: bool) -> VConcat<Id> {
     let row = |id: Id, axis: f32| {
         let second = leaf(50.0, 10.0).slab(Side::Left, Slab::new().min_width(axis));
         auto_row([leaf(50.0, 10.0), second])
@@ -374,7 +375,7 @@ fn matched_gaps_take_the_largest_gap_across_separate_grids() {
 #[test]
 fn facets_with_different_counts_align_as_a_prefix_of_shared_tracks() {
     let facet = |ids: &[Id]| {
-        Row::new(ids.iter().map(|&id| leaf(20.0, 20.0).id(id)))
+        HConcat::new(ids.iter().map(|&id| leaf(20.0, 20.0).id(id)))
             .tracks(Track::fr(1.0).tag("column"))
             .gap(Gap::new(10.0))
     };
@@ -428,7 +429,7 @@ fn three_facet_levels_with_legends_match_panel_and_legend_gaps_separately() {
             .slab(Side::Left, Slab::new().min_width(axis));
         auto_row([leaf(50.0, 20.0).id(a), second]).gap(Gap::new(10.0).tag("panel"))
     };
-    let facet = |panels: Row<Id>, legend: Id, title: f32| {
+    let facet = |panels: HConcat<Id>, legend: Id, title: f32| {
         let legend = leaf(40.0, 20.0)
             .id(legend)
             .slab(Side::Left, Slab::new().min_width(title));
@@ -564,12 +565,12 @@ fn an_aspect_leaf_is_as_tall_as_its_width_gives_under_a_free_height() {
     assert_eq!(length(content(&capped, "map")), [300.0, 150.0]);
 
     // In a column, each map is as tall as the width of the column gives.
-    let column = Column::new([map(), titled("second", "second title")]);
+    let column = VConcat::new([map(), titled("second", "second title")]);
     let solution = at(column.into(), &width_only(400.0));
     assert_eq!(solution.size(), Size::new(400.0, 440.0));
     // In a row beside a taller leaf, the map fits inside the height of the row, below the band
     // of its title.
-    let row = Row::new([map(), leaf(0.0, 300.0).id("tall")]);
+    let row = HConcat::new([map(), leaf(0.0, 300.0).id("tall")]);
     let solution = at(row.into(), &width_only(400.0));
     assert_eq!(solution.size(), Size::new(400.0, 320.0));
     assert_eq!(length(content(&solution, "map")), [200.0, 100.0]);
@@ -590,15 +591,15 @@ fn cell(solution: &Solution<Id>, id: Id) -> Option<Cell> {
 fn three_nested_levels_align_without_counting_tracks() {
     let panel = |id: Id, width: f32, height: f32| leaf(width, height).id(id);
     let region = |ids: [Id; 4], first_width: f32, low_height: f32| {
-        Column::new([
-            Row::new([panel(ids[0], first_width, 10.0), panel(ids[1], 20.0, 10.0)])
+        VConcat::new([
+            HConcat::new([panel(ids[0], first_width, 10.0), panel(ids[1], 20.0, 10.0)])
                 .gap(Gap::new(4.0)),
-            Row::new([panel(ids[2], 20.0, low_height), panel(ids[3], 20.0, 10.0)])
+            HConcat::new([panel(ids[2], 20.0, low_height), panel(ids[3], 20.0, 10.0)])
                 .gap(Gap::new(4.0)),
         ])
         .gap(Gap::new(6.0))
     };
-    let figure = Row::new([
+    let figure = HConcat::new([
         region(["a0", "a1", "a2", "a3"], 20.0, 30.0),
         region(["b0", "b1", "b2", "b3"], 40.0, 10.0),
     ])
@@ -617,9 +618,9 @@ fn three_nested_levels_align_without_counting_tracks() {
 
 #[test]
 fn a_row_in_a_row_adds_its_children_to_the_columns() {
-    let row = Row::new([
+    let row = HConcat::new([
         Layout::from(
-            Row::new([leaf(10.0, 10.0).id("a"), leaf(20.0, 10.0).id("b")]).gap(Gap::new(2.0)),
+            HConcat::new([leaf(10.0, 10.0).id("a"), leaf(20.0, 10.0).id("b")]).gap(Gap::new(2.0)),
         ),
         leaf(30.0, 10.0).id("c").into(),
     ])
@@ -635,9 +636,9 @@ fn a_row_in_a_row_adds_its_children_to_the_columns() {
 #[test]
 fn a_leaf_in_a_column_spans_every_column_and_a_short_row_leaves_cells_empty() {
     let panel = |id: Id| leaf(30.0, 10.0).id(id);
-    let column = Column::new([
-        Layout::from(Row::new([panel("a"), panel("b"), panel("c")])),
-        Row::new([panel("d")]).id("short").into(),
+    let column = VConcat::new([
+        Layout::from(HConcat::new([panel("a"), panel("b"), panel("c")])),
+        HConcat::new([panel("d")]).id("short").into(),
         leaf(90.0, 10.0).id("wide").into(),
     ]);
     let solution = no_canvas(column);
@@ -653,9 +654,9 @@ fn a_leaf_in_a_column_spans_every_column_and_a_short_row_leaves_cells_empty() {
 #[test]
 fn a_span_runs_a_child_under_two_of_three_panels() {
     let panel = |id: Id| leaf(40.0, 10.0).id(id);
-    let column = Column::new([
-        Row::new([panel("a"), panel("b"), panel("c")]).gap(Gap::new(10.0)),
-        Row::new([
+    let column = VConcat::new([
+        HConcat::new([panel("a"), panel("b"), panel("c")]).gap(Gap::new(10.0)),
+        HConcat::new([
             leaf(0.0, 10.0).id("legend").span(2),
             leaf(0.0, 10.0).id("note"),
         ])
@@ -674,9 +675,9 @@ fn a_span_runs_a_child_under_two_of_three_panels() {
 
 #[test]
 fn a_span_widens_a_joined_sequences_tracks() {
-    let row = Row::new([
+    let row = HConcat::new([
         Layout::from(
-            Column::new([leaf(0.0, 10.0).id("a"), leaf(0.0, 10.0).id("b")])
+            VConcat::new([leaf(0.0, 10.0).id("a"), leaf(0.0, 10.0).id("b")])
                 .span(2)
                 .id("column"),
         ),
@@ -692,15 +693,15 @@ fn a_span_widens_a_joined_sequences_tracks() {
 #[test]
 fn share_false_separates_children_whose_own_sequences_still_share() {
     let facet = |ids: [Id; 4], first: Size| {
-        Column::new([
-            Row::new([
+        VConcat::new([
+            HConcat::new([
                 leaf(first.width, first.height).id(ids[0]),
                 leaf(20.0, 10.0).id(ids[1]),
             ]),
-            Row::new([leaf(20.0, 10.0).id(ids[2]), leaf(20.0, 10.0).id(ids[3])]),
+            HConcat::new([leaf(20.0, 10.0).id(ids[2]), leaf(20.0, 10.0).id(ids[3])]),
         ])
     };
-    let page = Row::new([
+    let page = HConcat::new([
         facet(["a0", "a1", "a2", "a3"], Size::new(50.0, 10.0)),
         facet(["b0", "b1", "b2", "b3"], Size::new(20.0, 30.0)),
     ])
@@ -722,11 +723,11 @@ fn a_sequence_in_a_grid_cell_starts_its_own_table() {
     let grid = Grid::new(auto(1), auto(2))
         .child(
             GridSlot::new(0, 0),
-            Row::new([leaf(50.0, 10.0).id("a"), leaf(10.0, 10.0).id("b")]),
+            HConcat::new([leaf(50.0, 10.0).id("a"), leaf(10.0, 10.0).id("b")]),
         )
         .child(
             GridSlot::new(0, 1),
-            Row::new([leaf(10.0, 10.0).id("c"), leaf(10.0, 10.0).id("d")]),
+            HConcat::new([leaf(10.0, 10.0).id("c"), leaf(10.0, 10.0).id("d")]),
         );
     let solution = no_canvas(grid);
     // The second row shares its cell's width equally instead of lining up with the first.
@@ -743,8 +744,9 @@ fn a_sequence_in_a_grid_cell_starts_its_own_table() {
 
 #[test]
 fn an_undeclared_track_takes_a_siblings_size_or_else_one_fr() {
-    let pair = |a: Id, b: Id| Row::new([leaf(0.0, 10.0).id(a), leaf(0.0, 10.0).id(b)]);
-    let column = Column::new([pair("a", "b").track(0, Track::fr(3.0)), pair("c", "d")]).id("table");
+    let pair = |a: Id, b: Id| HConcat::new([leaf(0.0, 10.0).id(a), leaf(0.0, 10.0).id(b)]);
+    let column =
+        VConcat::new([pair("a", "b").track(0, Track::fr(3.0)), pair("c", "d")]).id("table");
     let solution = L::solve(&column.into(), &width_only(400.0)).unwrap();
     assert_eq!(widths(&solution, "table"), [300.0, 100.0]);
     assert_eq!(content(&solution, "c").width, 300.0);
@@ -754,12 +756,12 @@ fn an_undeclared_track_takes_a_siblings_size_or_else_one_fr() {
 fn cells_report_slots_in_the_whole_table() {
     let panel = |id: Id| leaf(10.0, 10.0).id(id);
     let region = |ids: [Id; 4]| {
-        Column::new([
-            Row::new([panel(ids[0]), panel(ids[1])]),
-            Row::new([panel(ids[2]), panel(ids[3])]),
+        VConcat::new([
+            HConcat::new([panel(ids[0]), panel(ids[1])]),
+            HConcat::new([panel(ids[2]), panel(ids[3])]),
         ])
     };
-    let figure = Row::new([
+    let figure = HConcat::new([
         region(["a", "b", "c", "d"]),
         region(["e", "f", "g", "h"]).id("east"),
     ]);
@@ -835,7 +837,7 @@ fn labeled(id: Id, label: Id, key: &str) -> Leaf<Id> {
 #[test]
 fn a_column_collapses_to_its_bottom_slab() {
     let column = |collapse: bool| {
-        let column = Column::new([
+        let column = VConcat::new([
             labeled("p0", "l0", "x"),
             labeled("p1", "l1", "x"),
             labeled("p2", "l2", "x"),
@@ -864,7 +866,7 @@ fn a_column_collapses_to_its_bottom_slab() {
 #[test]
 fn a_slab_that_shows_another_key_or_none_ends_a_run() {
     let solution = no_canvas(
-        Column::new([
+        VConcat::new([
             labeled("p0", "l0", "a"),
             labeled("p1", "l1", "b"),
             labeled("p2", "l2", "b"),
@@ -883,7 +885,7 @@ fn a_slab_that_shows_another_key_or_none_ends_a_run() {
         Slab::new().min_height(10.0).id("l1").tag("x-labels"),
     );
     let solution = no_canvas(
-        Column::new([labeled("p0", "l0", "b"), unkeyed, labeled("p2", "l2", "b")])
+        VConcat::new([labeled("p0", "l0", "b"), unkeyed, labeled("p2", "l2", "b")])
             .collapse_tag("x-labels"),
     );
     for id in ["l0", "l1", "l2"] {
@@ -894,10 +896,10 @@ fn a_slab_that_shows_another_key_or_none_ends_a_run() {
 #[test]
 fn runs_pass_over_spacers_and_empty_cells_and_stop_at_spanning_plots() {
     let solution = no_canvas(
-        Column::new([
-            Row::new([labeled("a", "la", "x"), labeled("b", "lb", "x")]),
-            Row::new([leaf(30.0, 20.0).id("spacer")]),
-            Row::new([labeled("c", "lc", "x"), labeled("d", "ld", "x")]),
+        VConcat::new([
+            HConcat::new([labeled("a", "la", "x"), labeled("b", "lb", "x")]),
+            HConcat::new([leaf(30.0, 20.0).id("spacer")]),
+            HConcat::new([labeled("c", "lc", "x"), labeled("d", "ld", "x")]),
         ])
         .collapse_tag("x-labels"),
     );
@@ -912,10 +914,13 @@ fn runs_pass_over_spacers_and_empty_cells_and_stop_at_spanning_plots() {
     );
 
     let solution = no_canvas(
-        Column::new([
-            Layout::from(Row::new([labeled("a", "la", "x"), labeled("b", "lb", "x")])),
+        VConcat::new([
+            Layout::from(HConcat::new([
+                labeled("a", "la", "x"),
+                labeled("b", "lb", "x"),
+            ])),
             leaf(60.0, 20.0).id("wide").into(),
-            Row::new([labeled("c", "lc", "x"), labeled("d", "ld", "x")]).into(),
+            HConcat::new([labeled("c", "lc", "x"), labeled("d", "ld", "x")]).into(),
         ])
         .collapse_tag("x-labels"),
     );
@@ -933,7 +938,7 @@ fn a_run_stops_at_a_panel_with_another_guide() {
             .slab(Side::Left, shared_width(title, tag, key))
     };
     let solution = no_canvas(
-        Row::new([
+        HConcat::new([
             panel("a", "ta", "title", "y"),
             panel("b", "tb", "other", "z"),
             panel("c", "tc", "title", "y"),
@@ -948,9 +953,9 @@ fn a_run_stops_at_a_panel_with_another_guide() {
 
 #[test]
 fn rows_of_separate_tables_do_not_collapse_across_each_other() {
-    let figure = Column::new([
-        Row::new([labeled("a", "la", "x"), labeled("b", "lb", "x")]),
-        Row::new([labeled("c", "lc", "x"), labeled("d", "ld", "x")]),
+    let figure = VConcat::new([
+        HConcat::new([labeled("a", "la", "x"), labeled("b", "lb", "x")]),
+        HConcat::new([labeled("c", "lc", "x"), labeled("d", "ld", "x")]),
     ])
     .share(false)
     .collapse_tag("x-labels");
@@ -961,7 +966,7 @@ fn rows_of_separate_tables_do_not_collapse_across_each_other() {
 }
 
 /// A row of two panels with a header above it that labels both.
-fn headed_row(panels: [Id; 2], header: Id, key: &str) -> Row<Id> {
+fn headed_row(panels: [Id; 2], header: Id, key: &str) -> HConcat<Id> {
     auto_row(panels.map(|id| leaf(30.0, 20.0).id(id)))
         .gap(Gap::new(10.0))
         .slab(Side::Top, shared(header, "header", key, 12.0))
@@ -1039,7 +1044,7 @@ const PANELS: [Id; 5] = ["p0", "p1", "p2", "p3", "p4"];
 const TITLES: [Id; 5] = ["t0", "t1", "t2", "t3", "t4"];
 
 /// Five panels in rows of three and two, each with a centered x title under it.
-fn ragged_wrap() -> Column<Id> {
+fn ragged_wrap() -> VConcat<Id> {
     let panel = |i: usize| {
         let mut panel = leaf(40.0, 20.0).id(PANELS[i]).slab(
             Side::Bottom,
@@ -1055,9 +1060,9 @@ fn ragged_wrap() -> Column<Id> {
         }
         panel
     };
-    Column::new([
-        Row::new([panel(0), panel(1), panel(2)]),
-        Row::new([panel(3), panel(4)]),
+    VConcat::new([
+        HConcat::new([panel(0), panel(1), panel(2)]),
+        HConcat::new([panel(3), panel(4)]),
     ])
     .merge_tag("x-title")
     .id("wrap")
@@ -1114,7 +1119,7 @@ fn alternating_titles_do_not_merge() {
             .id(id)
             .slab(Side::Top, shared(title, "title", key, 12.0))
     };
-    let row = Row::new([
+    let row = HConcat::new([
         panel("a", "ta", "first"),
         panel("b", "tb", "second"),
         panel("c", "tc", "first"),
@@ -1141,9 +1146,9 @@ fn titles_away_from_the_side_do_not_merge() {
                 .content_key(["first", "second"][column]),
         )
     };
-    let grid = Column::new([
-        Row::new([panel("a0", "t0", 0), panel("a1", "t1", 1)]),
-        Row::new([panel("b0", "t2", 0), panel("b1", "t3", 1)]),
+    let grid = VConcat::new([
+        HConcat::new([panel("a0", "t0", 0), panel("a1", "t1", 1)]),
+        HConcat::new([panel("b0", "t2", 0), panel("b1", "t3", 1)]),
     ])
     .merge_tag("first")
     .merge_tag("second");
@@ -1174,9 +1179,9 @@ fn a_legend_merges_past_panels_that_show_it() {
     };
     let children: [L; 2] = [
         panel("a", "ga").into(),
-        Column::new([panel("b", "gb"), panel("c", "gc")]).into(),
+        VConcat::new([panel("b", "gb"), panel("c", "gc")]).into(),
     ];
-    let solution = no_canvas(Row::new(children).merge_tag("legend"));
+    let solution = no_canvas(HConcat::new(children).merge_tag("legend"));
     // The tall panel's legend passes the column's panels, which show it too.
     let merged = vec![PathStep::Merged(Side::Right, 0)];
     assert_eq!(path_of(&solution, "ga"), merged);
@@ -1193,10 +1198,10 @@ fn a_title_merges_past_an_empty_cell() {
             .slab(Side::Left, shared_width(title, "title", "y"))
     };
     let rows: [L; 2] = [
-        Row::new([panel("a", "ta"), panel("b", "tb")]).into(),
-        Row::new([leaf(40.0, 30.0).id("empty"), panel("d", "td")]).into(),
+        HConcat::new([panel("a", "ta"), panel("b", "tb")]).into(),
+        HConcat::new([leaf(40.0, 30.0).id("empty"), panel("d", "td")]).into(),
     ];
-    let solution = no_canvas(Column::new(rows).merge_tag("title"));
+    let solution = no_canvas(VConcat::new(rows).merge_tag("title"));
     // The empty cell draws nothing on its left, so the second row's title passes it.
     let merged = vec![PathStep::Merged(Side::Left, 0)];
     assert_eq!(path_of(&solution, "ta"), merged);
@@ -1206,7 +1211,7 @@ fn a_title_merges_past_an_empty_cell() {
 }
 
 /// Two regions of two panels, each panel with a legend on its right, at the top of its slab.
-fn legends(keys: [&str; 2]) -> Column<Id> {
+fn legends(keys: [&str; 2]) -> VConcat<Id> {
     let panel = |id: Id, legend: Id, key: &str| {
         leaf(40.0, 30.0).id(id).slab(
             Side::Right,
@@ -1218,11 +1223,11 @@ fn legends(keys: [&str; 2]) -> Column<Id> {
                 .place(Placement::fit(Position::Start)),
         )
     };
-    Column::new([
-        Row::new([panel("a0", "g0", keys[0]), panel("a1", "g1", keys[0])])
+    VConcat::new([
+        HConcat::new([panel("a0", "g0", keys[0]), panel("a1", "g1", keys[0])])
             .merge_tag("legend")
             .id("north"),
-        Row::new([panel("b0", "g2", keys[1]), panel("b1", "g3", keys[1])])
+        HConcat::new([panel("b0", "g2", keys[1]), panel("b1", "g3", keys[1])])
             .merge_tag("legend")
             .id("south"),
     ])
@@ -1317,9 +1322,9 @@ fn measured_facet() -> L {
                     .place(Placement::fit(Position::Center)),
             )
     };
-    Column::new([
-        Row::new([panel(0), panel(1)]).gap(Gap::new(10.0)),
-        Row::new([panel(2), panel(3)]).gap(Gap::new(10.0)),
+    VConcat::new([
+        HConcat::new([panel(0), panel(1)]).gap(Gap::new(10.0)),
+        HConcat::new([panel(2), panel(3)]).gap(Gap::new(10.0)),
     ])
     .collapse_tag("x-labels")
     .merge_tag("x-title")
@@ -1367,7 +1372,7 @@ fn a_slab_is_measured_at_its_content_length() {
 #[test]
 fn matching_skips_collapsed_slabs_and_holds_kept_slabs_across_tables() {
     let table = |ids: [Id; 4], key: &str, height: f32| {
-        Column::new([
+        VConcat::new([
             leaf(30.0, 20.0)
                 .id(ids[0])
                 .slab(Side::Bottom, shared(ids[1], "x-labels", key, height)),
@@ -1377,7 +1382,7 @@ fn matching_skips_collapsed_slabs_and_holds_kept_slabs_across_tables() {
         ])
         .collapse_tag("x-labels")
     };
-    let page = Row::new([
+    let page = HConcat::new([
         table(["a0", "la0", "a1", "la1"], "a", 10.0),
         table(["b0", "lb0", "b1", "lb1"], "b", 30.0),
     ])
@@ -1394,7 +1399,7 @@ fn matching_skips_collapsed_slabs_and_holds_kept_slabs_across_tables() {
 fn six_panels(key: &'static str) -> L {
     const PLOTS: [Id; 6] = ["q0", "q1", "q2", "q3", "q4", "q5"];
     const LABELS: [Id; 6] = ["m0", "m1", "m2", "m3", "m4", "m5"];
-    Row::new((0..6).map(|i| {
+    HConcat::new((0..6).map(|i| {
         leaf(50.0, 30.0)
             .id(PLOTS[i])
             .slab(Side::Bottom, Slab::new().id(LABELS[i]).content_key(key))
@@ -1436,7 +1441,7 @@ fn slabs_with_one_content_key_share_their_answers() {
 
 #[test]
 fn a_padded_card_keeps_its_title_and_content_inside_its_padding() {
-    let card = Column::new([leaf(100.0, 50.0).id("chart")])
+    let card = VConcat::new([leaf(100.0, 50.0).id("chart")])
         .padding(Edges::all(10.0))
         .overflow_direction(H, Overflow::Contain)
         .overflow_direction(V, Overflow::Contain)
@@ -1460,7 +1465,7 @@ fn a_padded_card_keeps_its_title_and_content_inside_its_padding() {
         .id("plot")
         .padding(Edges::new(5.0, 0.0, 0.0, 0.0))
         .slab(Side::Left, Slab::new().min_width(20.0).id("axis"));
-    let row = Row::new([leaf(30.0, 50.0).id("before"), plot]).tracks(Track::auto());
+    let row = HConcat::new([leaf(30.0, 50.0).id("before"), plot]).tracks(Track::auto());
     let solution = no_canvas(row);
     assert_eq!(slot(&solution, "plot"), Rect::new(50.0, 0.0, 105.0, 50.0));
     assert_eq!(content(&solution, "plot").x, 55.0);
@@ -1469,7 +1474,7 @@ fn a_padded_card_keeps_its_title_and_content_inside_its_padding() {
 
 #[test]
 fn a_container_minimum_grows_its_tracks() {
-    let row = Row::new([leaf(20.0, 10.0).id("a"), leaf(20.0, 10.0).id("b")])
+    let row = HConcat::new([leaf(20.0, 10.0).id("a"), leaf(20.0, 10.0).id("b")])
         .min_width(200.0)
         .id("row");
     let solution = no_canvas(row);
@@ -1479,7 +1484,7 @@ fn a_container_minimum_grows_its_tracks() {
 
 #[test]
 fn a_container_maximum_is_placed_in_a_larger_slot() {
-    let row = Row::new([leaf(0.0, 10.0).id("a"), leaf(0.0, 10.0).id("b")])
+    let row = HConcat::new([leaf(0.0, 10.0).id("a"), leaf(0.0, 10.0).id("b")])
         .max_width(100.0)
         .place(H, Placement::stretch(Position::Center))
         .id("row");
@@ -1496,9 +1501,9 @@ fn a_container_maximum_is_placed_in_a_larger_slot() {
 #[test]
 fn a_joined_sequences_minimum_spreads_over_its_tracks() {
     let small = |id: Id| leaf(10.0, 10.0).id(id);
-    let column = Column::new([
-        Row::new([small("a"), small("b")]).min_width(100.0),
-        Row::new([small("c"), small("d"), small("e")]),
+    let column = VConcat::new([
+        HConcat::new([small("a"), small("b")]).min_width(100.0),
+        HConcat::new([small("c"), small("d"), small("e")]),
     ])
     .id("table");
     let solution = no_canvas(column);
@@ -1508,7 +1513,7 @@ fn a_joined_sequences_minimum_spreads_over_its_tracks() {
 
 #[test]
 fn a_tall_legend_slab_makes_its_plots_row_taller() {
-    let row = Row::new([
+    let row = HConcat::new([
         leaf(100.0, 50.0).id("a").slab(
             Side::Right,
             Slab::new().min_size(Size::new(40.0, 80.0)).id("legend"),
@@ -1524,8 +1529,8 @@ fn a_tall_legend_slab_makes_its_plots_row_taller() {
 // --- max-content sizes ---
 
 /// A text leaf whose unwrapped width is 150 beside a plot.
-fn text_and_plot(text: Track) -> Row<Id> {
-    Row::new([
+fn text_and_plot(text: Track) -> HConcat<Id> {
+    HConcat::new([
         leaf(40.0, 20.0)
             .max_content(Size::new(150.0, 30.0))
             .id("text"),
@@ -1589,7 +1594,7 @@ fn band_steps(solution: &Solution<Id>) -> Vec<f32> {
 
 #[test]
 fn fr_bases_give_band_panels_equal_steps() {
-    let mut row = Row::new(["p0", "p1", "p2"].map(|id| leaf(20.0, 50.0).id(id)))
+    let mut row = HConcat::new(["p0", "p1", "p2"].map(|id| leaf(20.0, 50.0).id(id)))
         .gap(Gap::new(10.0))
         .id("row");
     for (column, bands) in BANDS.into_iter().enumerate() {
@@ -1605,12 +1610,12 @@ fn fr_bases_give_band_panels_equal_steps() {
 fn a_boundary_inside_a_spanned_panel_takes_the_panels_gap() {
     // Each panel spans a px column for its clip padding and an fr column for its bands.
     let panel = |id: Id, bands: f32| {
-        Row::new([leaf(20.0, 50.0).id(id).span(2)])
+        HConcat::new([leaf(20.0, 50.0).id(id).span(2)])
             .track(0, Track::px(CLIP))
             .track(1, Track::fr(bands))
             .gap(Gap::new(0.0))
     };
-    let row = Row::new([panel("p0", 2.0), panel("p1", 5.0), panel("p2", 3.0)])
+    let row = HConcat::new([panel("p0", 2.0), panel("p1", 5.0), panel("p2", 3.0)])
         .gap(Gap::new(10.0))
         .id("row");
     let solution = L::solve(&row.into(), &width_only(568.0)).unwrap();
@@ -1654,9 +1659,10 @@ fn a_fit_title_takes_its_max_content_length_without_widening_its_plot() {
 
 #[test]
 fn a_spanning_items_max_content_reaches_the_auto_tracks_it_spans() {
-    let column = Column::new([
+    let column = VConcat::new([
         Layout::from(
-            Row::new([leaf(10.0, 10.0).id("a"), leaf(10.0, 10.0).id("b")]).tracks(Track::auto()),
+            HConcat::new([leaf(10.0, 10.0).id("a"), leaf(10.0, 10.0).id("b")])
+                .tracks(Track::auto()),
         ),
         leaf(10.0, 10.0)
             .max_content(Size::new(100.0, 10.0))
@@ -1668,8 +1674,8 @@ fn a_spanning_items_max_content_reaches_the_auto_tracks_it_spans() {
 }
 
 /// Two matched Auto columns, one of them with a max-content width of 80.
-fn matched_row() -> Row<Id> {
-    Row::new([
+fn matched_row() -> HConcat<Id> {
+    HConcat::new([
         leaf(10.0, 10.0).max_content(Size::new(80.0, 10.0)).id("a"),
         leaf(10.0, 10.0).id("b"),
     ])
@@ -1841,9 +1847,9 @@ fn a_wrap_solves_as_the_column_of_rows_for_its_count() {
         .min_column(80.0)
         .gap(Gap::new(10.0))
         .id("wrap");
-    let rows = Column::new([
-        Row::new((0..3).map(|i| guided(i, "y"))).gap(Gap::new(10.0)),
-        Row::new((3..6).map(|i| guided(i, "y"))).gap(Gap::new(10.0)),
+    let rows = VConcat::new([
+        HConcat::new((0..3).map(|i| guided(i, "y"))).gap(Gap::new(10.0)),
+        HConcat::new((3..6).map(|i| guided(i, "y"))).gap(Gap::new(10.0)),
     ])
     .gap(Gap::new(10.0));
     let wrapped = at_width(wrap, 330.0);
@@ -2010,7 +2016,7 @@ fn a_row_of_wraps_without_a_canvas_puts_each_wraps_children_on_one_row() {
             .gap(Gap::new(10.0))
             .id(id)
     };
-    let row: L = Row::new([
+    let row: L = HConcat::new([
         wrap("left", &["l0", "l1", "l2", "l3", "l4"]),
         wrap("right", &["r0", "r1", "r2"]),
     ])
@@ -2051,7 +2057,7 @@ fn a_wrap_keeps_its_trailing_overflow_at_every_count() {
 #[test]
 fn merged_slabs_in_a_wrap_never_collapse_or_narrow_its_gaps() {
     let cell = |i: usize| {
-        Row::new([leaf(60.0, 40.0).id(WRAPPED[i]).slab(
+        HConcat::new([leaf(60.0, 40.0).id(WRAPPED[i]).slab(
             Side::Left,
             Slab::new()
                 .min_width(30.0)
@@ -2131,7 +2137,7 @@ fn wrapped_pairs(titles: [Option<&'static str>; 2]) -> Wrap<Id> {
             None => panel,
         }
     };
-    Wrap::new((0..2).map(|pair| Row::new([panel(2 * pair), panel(2 * pair + 1)])))
+    Wrap::new((0..2).map(|pair| HConcat::new([panel(2 * pair), panel(2 * pair + 1)])))
         .merge_tag("first")
         .merge_tag("second")
         .id("wrap")
@@ -2183,7 +2189,7 @@ fn a_match_group_holds_wrap_column_gaps() {
             .gap(Gap::new(gap).tag("g"))
             .id(id)
     };
-    let column = Column::new([pair(10.0, "a"), pair(40.0, "b")]).match_tag("g");
+    let column = VConcat::new([pair(10.0, "a"), pair(40.0, "b")]).match_tag("g");
     let solution = L::from(column)
         .solve(&SolveOptions::sized(300.0, 200.0))
         .unwrap();
@@ -2246,7 +2252,7 @@ fn distribute_places_each_lines_leftover_space() {
 
 #[test]
 fn nothing_collapses_or_merges_in_a_flow() {
-    let around = Column::new([chips(Distribute::Start)])
+    let around = VConcat::new([chips(Distribute::Start)])
         .collapse_tag("x-labels")
         .merge_tag("x-labels");
     let solution = at_width(around, 200.0);
@@ -2536,7 +2542,7 @@ fn a_y_axis_overhang_widens_the_row_gap_above_its_plot() {
             .id(id)
             .slab(Side::Left, Slab::new().id(labels))
     };
-    let column = Column::new([plot("a", "ya"), plot("b", "yb")])
+    let column = VConcat::new([plot("a", "ya"), plot("b", "yb")])
         .tracks(Track::auto())
         .gap(Gap::new(4.0));
     let mut measure = Measurer::widths(|id, _| {
@@ -2629,7 +2635,7 @@ fn a_collapsed_slab_adds_no_overhang() {
 
 #[test]
 fn a_slab_on_a_sequence_in_its_parents_table_counts_its_overhang() {
-    let column = Column::new([
+    let column = VConcat::new([
         auto_row([leaf(100.0, 50.0).id("a"), leaf(100.0, 50.0).id("b")])
             .slab(Side::Bottom, Slab::new().id("xr")),
         auto_row([leaf(100.0, 50.0).id("c"), leaf(100.0, 50.0).id("d")]),
@@ -2879,7 +2885,7 @@ fn merged_slabs_keep_their_places_at_every_count() {
 
 #[test]
 fn an_fr_maximum_bounds_its_max_content_share() {
-    let row = Row::new([
+    let row = HConcat::new([
         leaf(10.0, 10.0).max_content(Size::new(200.0, 10.0)).id("a"),
         leaf(10.0, 10.0).id("b"),
     ])
@@ -3357,7 +3363,7 @@ fn snapping_keeps_uniform_columns_equal() {
 #[test]
 fn snapping_keeps_aligned_edges_aligned() {
     let facet =
-        |ids: &[Id]| Row::new(ids.iter().map(|&id| leaf(0.0, 20.0).id(id))).gap(Gap::new(7.3));
+        |ids: &[Id]| HConcat::new(ids.iter().map(|&id| leaf(0.0, 20.0).id(id))).gap(Gap::new(7.3));
     let outer = auto_column([facet(&["a0", "a1"]), facet(&["b0", "b1", "b2"])]);
     let solution = L::from(outer).solve(&snapped(250.0, Some(1.0))).unwrap();
     for (a, b) in [("a0", "b0"), ("a1", "b1")] {
@@ -3471,7 +3477,7 @@ fn explaining_changes_no_rectangle() {
         auto_column([gapped(10.0), gapped(30.0)])
             .match_tag("g")
             .into(),
-        Column::new([pair(10.0), pair(40.0)]).match_tag("g").into(),
+        VConcat::new([pair(10.0), pair(40.0)]).match_tag("g").into(),
         ragged_wrap().into(),
     ];
     let mut parts = Vec::new();
@@ -3807,7 +3813,7 @@ fn overhang_between_members_widens_their_gap_and_at_the_ends_follows_the_host() 
             )
     };
     let page = |policy: Overflow| {
-        let column = Column::new([L::from(plot(policy)), leaf(100.0, 10.0).id("below").into()]);
+        let column = VConcat::new([L::from(plot(policy)), leaf(100.0, 10.0).id("below").into()]);
         measured_solution(column, &mut Measurer::widths(overhanging_members))
     };
     let solution = page(Overflow::Propagate);
@@ -3870,7 +3876,7 @@ fn members_of_stacks_with_one_content_key_share_their_answers() {
         _ => None,
     };
     let row = |key: Option<&'static str>| {
-        Row::new([
+        HConcat::new([
             panel("p0", ["a0", "b0"], key),
             panel("p1", ["a1", "b1"], key),
         ])
@@ -3928,7 +3934,7 @@ fn stack_represented_by(solution: &Solution<Id>, id: Id) -> Option<Vec<PathStep>
 
 #[test]
 fn stacks_along_a_row_collapse_to_the_outermost_one() {
-    let row = Row::new((0..3).map(|index| legend_panel(index, "k")))
+    let row = HConcat::new((0..3).map(|index| legend_panel(index, "k")))
         .gap(Gap::new(10.0))
         .collapse_tag("legends");
     let solution = no_canvas(row);
@@ -3957,7 +3963,7 @@ fn stacks_along_a_row_collapse_to_the_outermost_one() {
 
 #[test]
 fn stacks_merge_into_one_stack_along_the_whole_container() {
-    let column = Column::new([legend_panel(0, "k"), legend_panel(1, "k")])
+    let column = VConcat::new([legend_panel(0, "k"), legend_panel(1, "k")])
         .gap(Gap::new(10.0))
         .merge_tag("legends");
     let solution = no_canvas(column);
@@ -4278,8 +4284,8 @@ fn a_merged_stack_that_wraps_breaks_at_its_containers_length() {
                 .content_key("k"),
             )
         };
-        let column =
-            Column::new([panel("p0", ["a0", "b0"]), panel("p1", ["a1", "b1"])]).gap(Gap::new(10.0));
+        let column = VConcat::new([panel("p0", ["a0", "b0"]), panel("p1", ["a1", "b1"])])
+            .gap(Gap::new(10.0));
         let column = match merge {
             true => column.merge_tag("legends"),
             false => column,
