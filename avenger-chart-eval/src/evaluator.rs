@@ -147,6 +147,7 @@ pub struct EvaluatedLayer {
 /// What the evaluator derives from the computed styles, at no size: the scales, the reach of the
 /// marks, the guides, and the layout.
 struct Prepared {
+    grids: layout::Grids,
     /// The position scale of each position group, by its position in `Resolved::scales`.
     positions: Vec<Option<Position>>,
     /// The scale of each other group, by its position in `Resolved::scales`.
@@ -519,20 +520,23 @@ impl ChartEvaluator {
         let chart = &self.chart;
         let resolved = chart.resolve();
         if self.prepared.is_none() {
-            layout::validate_layouts(chart, &self.tree, &self.nodes, styles, host)?;
+            let grids = layout::validate_layouts(chart, &self.tree, &self.nodes, styles, host)?;
             #[allow(unused_mut)]
-            let mut prepared = prepare(&Inputs {
-                chart,
-                resolved: &resolved,
-                nodes: &self.nodes,
-                drawn: &self.drawn,
-                styles,
-                registry: &self.registry,
-                engine: &self.engine,
-                state: &self.state,
-                kinds: &self.kinds,
-                identities: &self.identities,
-            })?;
+            let mut prepared = prepare(
+                &Inputs {
+                    chart,
+                    resolved: &resolved,
+                    nodes: &self.nodes,
+                    drawn: &self.drawn,
+                    styles,
+                    registry: &self.registry,
+                    engine: &self.engine,
+                    state: &self.state,
+                    kinds: &self.kinds,
+                    identities: &self.identities,
+                },
+                grids,
+            )?;
             #[cfg(feature = "geo")]
             if let Some(resolver) = &self.resolver {
                 prepared.geo_plots.set_image_resolver(resolver.clone())?;
@@ -562,6 +566,7 @@ impl ChartEvaluator {
         }
         if changed {
             prepared.lowered = layout::lower(&Lowering {
+                grids: &prepared.grids,
                 labels: &prepared.labels,
                 chart,
                 resolved: &resolved,
@@ -2015,7 +2020,7 @@ struct Inputs<'a> {
 /// The scales, the reach of the marks, the guides, and the layout of a chart at its computed
 /// styles. The non-position scales fit first, without a size, so that the reach of each mark takes
 /// them, and the position scales fit their domains to the values with the reach of their marks.
-fn prepare(inputs: &Inputs) -> Result<Prepared> {
+fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
     let Inputs {
         chart,
         resolved,
@@ -2268,6 +2273,7 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
     );
     let labels = crate::boxes::labels(resolved, chart, nodes, styles, engine)?;
     let lowered = layout::lower(&Lowering {
+        grids: &grids,
         labels: &labels,
         chart,
         resolved,
@@ -2280,6 +2286,7 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
         identities,
     });
     Ok(Prepared {
+        grids,
         positions,
         scales,
         reach,

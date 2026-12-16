@@ -658,6 +658,12 @@ fn layout_text_reserves_the_candidate_width_and_uses_the_right_edge() {
 
 #[test]
 fn layout_keeps_the_concats_tracks_and_legend_together_in_one_slot() {
+    for grid in [false, true] {
+        check_nested_concat(grid);
+    }
+}
+
+fn check_nested_concat(grid: bool) {
     use avenger_chart::proto::{Layout, Node};
     let plot = || {
         Plot::cartesian([CartesianLayer::symbol(
@@ -668,13 +674,15 @@ fn layout_keeps_the_concats_tracks_and_legend_together_in_one_slot() {
         .height(80.)
     };
     let pair = Concat::new(Direction::Row).children([plot(), plot()]);
-    let chart = Chart::builder(
-        Layout::builder()
-            .gap(6.)
-            .children([Node::concat(pair), Node::plot(plot())]),
-    )
-    .build()
-    .unwrap();
+    let mut layout = Layout::builder()
+        .gap(6.)
+        .children([Node::concat(pair), Node::plot(plot())]);
+    if grid {
+        layout = layout
+            .display(avenger_chart::proto::LayoutDisplay::Grid)
+            .grid_template_columns([Track::length(480.), Track::fr(1.)]);
+    }
+    let chart = Chart::builder(layout).build().unwrap();
     let out = evaluate(&chart, [900., 240.]);
     assert_eq!(out.plots.len(), 3);
     assert_eq!(
@@ -685,6 +693,12 @@ fn layout_keeps_the_concats_tracks_and_legend_together_in_one_slot() {
         2
     );
     let rects = out.plots.iter().map(|plot| plot.rect).collect::<Vec<_>>();
+    if grid {
+        assert!(
+            rects[1][0] + 100. <= 480. && rects[2][0] >= 486.,
+            "{rects:?}"
+        );
+    }
     assert!(rects.iter().all(|r| (r[2] - 100.).abs() < 0.5), "{rects:?}");
     assert!(
         rects.windows(2).all(|pair| pair[0][0] + 100. < pair[1][0]),
@@ -938,5 +952,163 @@ fn layout_checks_hidden_bounds_only_when_reserved() {
         } else {
             result.unwrap();
         }
+    }
+}
+
+fn grid_tile(id: &str) -> NodeBuilder {
+    Node::layout(
+        avenger_chart::proto::Layout::builder()
+            .id(id)
+            .interactive(true)
+            .padding(4.),
+    )
+}
+
+fn grid_eval(layout: avenger_chart::proto::LayoutBuilder, css: &str) -> ChartEvaluator {
+    let chart = Chart::builder(layout.classes(["dashboard"]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .padding_top(0.)
+        .padding_bottom(0.)
+        .build()
+        .unwrap();
+    ChartEvaluator::new(chart, cascade_with(css), engine(), Registry::new()).unwrap()
+}
+
+#[test]
+fn grid_templates_from_sql_and_css_give_the_same_slots() {
+    use avenger_chart::proto::{Layout, LayoutDisplay};
+    let row = || Layout::builder().children([grid_tile("a"), grid_tile("b")]);
+    let template = row()
+        .display(LayoutDisplay::Grid)
+        .grid_template_columns([Track::length(240.), Track::fr(1.)])
+        .gap(16.)
+        .padding(8.);
+    let mut sql=grid_eval(template,
+        ".dashboard { display:flex } @container (width < 600px) { .dashboard {display:flex !important} }");
+    let mut css = grid_eval(
+        row(),
+        ".dashboard {display:grid;grid-template-columns:240px 1fr;gap:16px;padding:8px}",
+    );
+    let rects = |e: &mut ChartEvaluator, width| {
+        e.evaluate(&host([width, 200.]))
+            .unwrap()
+            .boxes
+            .iter()
+            .map(|b| b.rect)
+            .collect::<Vec<_>>()
+    };
+    for e in [&mut sql, &mut css] {
+        assert_eq!(
+            rects(e, 912.),
+            [[8., 8., 240., 184.], [264., 8., 640., 184.]]
+        );
+        assert_eq!(rects(e, 800.)[1][2], 528.);
+    }
+    assert_eq!(rects(&mut sql, 599.)[1][0], 32.);
+    let mut dormant = grid_eval(
+        row().columns(3),
+        "@container (width >= 600px) { .dashboard {display:grid} }",
+    );
+    assert_eq!(rects(&mut dormant, 599.)[1][0], 8.);
+    // The unoccupied third auto track starts at zero. The other two
+    // have an 8px floor before the remaining width is shared equally.
+    assert!((rects(&mut dormant, 600.)[1][0] - (8. + 584. / 3.)).abs() < 0.001);
+    let mut half = grid_eval(
+        Layout::builder().children([grid_tile("a")]),
+        ".dashboard{display:grid;grid-template-columns:0.5fr}",
+    );
+    assert_eq!(rects(&mut half, 200.)[0][2], 100.);
+    let concat = Chart::builder(
+        Concat::new(Direction::Row)
+            .tracks([Track::fr(0.5)])
+            .children([grid_tile("tile")]),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .padding_top(0.)
+    .padding_bottom(0.)
+    .build()
+    .unwrap();
+    assert_eq!(rects(&mut evaluator(&concat), 200.)[0][2], 100.);
+}
+
+#[test]
+fn grid_resolves_only_active_lines_and_recovers_after_a_bad_breakpoint() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let child = grid_tile("a").item(LayoutItem::builder().column_span(2).classes(["tile"]));
+    let mut eval = grid_eval(
+        Layout::builder().children([child]),
+        "
+        .dashboard {display:grid; grid-template-columns:100px 1fr 1fr;}
+        .tile {grid-row:1;grid-column:2 / span 1;}
+        @container (width < 600px) {.dashboard {grid-template-columns:1fr 1fr}}
+        @container (width < 400px) {.dashboard {display:flex}}",
+    );
+    for width in [600., 599., 390., 600.] {
+        let out = eval.evaluate(&host([width, 80.]));
+        if width == 599. {
+            let error = out.err().unwrap().to_string();
+            for part in ["root.layout", "599", "item[0]", "grid-column"] {
+                assert!(error.contains(part), "{error}");
+            }
+        } else if width == 600. {
+            assert_eq!(out.unwrap().boxes[0].rect, [100., 0., 500., 80.]);
+        } else {
+            assert_eq!(out.unwrap().boxes[0].rect[2], 8.);
+        }
+    }
+}
+
+#[test]
+fn grid_hidden_items_only_occupy_space_when_reserved() {
+    use avenger_chart::proto::{ItemAlignment, Layout, LayoutDisplay, LayoutItem};
+    for reserve in [false, true] {
+        let hidden = Node::layout(Layout::builder().display(LayoutDisplay::None))
+            .item(LayoutItem::builder().reserve(reserve));
+        let last = grid_tile("b").item(LayoutItem::builder().justify_self(ItemAlignment::End));
+        let mut eval = grid_eval(
+            Layout::builder().children([grid_tile("a"), hidden, last]),
+            ".dashboard {display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center}",
+        );
+        let result = eval.evaluate(&host([300., 100.])).unwrap();
+        let boxes = result.boxes.iter().map(|b| b.rect).collect::<Vec<_>>();
+        assert_eq!(
+            boxes,
+            [
+                [0., 46., 100., 8.],
+                [if reserve { 292. } else { 192. }, 46., 8., 8.]
+            ]
+        );
+    }
+}
+
+#[test]
+fn grid_auto_placement_follows_the_active_template_and_keeps_reserved_spans() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let blank = NodeBuilder::from(Empty::builder()).item(
+        LayoutItem::builder()
+            .reserve(true)
+            .row(1)
+            .column(1)
+            .column_span(2),
+    );
+    let mut eval=grid_eval(Layout::builder().row_gap(0.).children([grid_tile("a"),blank,grid_tile("b")]),
+        ".dashboard { display:grid; grid-template-columns:1fr 1fr 1fr; grid-template-rows:1fr 1fr; gap:16px }
+         @container (width < 600px) { .dashboard { grid-template-columns:1fr 1fr } }
+         @container (width < 400px) { .dashboard { display:flex; flex-direction:column } }");
+    for (width, origins) in [
+        (632., [[432., 0.], [0., 40.]]),
+        (416., [[0., 40.], [216., 40.]]),
+        (320., [[0., 0.], [0., 8.]]),
+        (632., [[432., 0.], [0., 40.]]),
+    ] {
+        let out = eval.evaluate(&host([width, 80.])).unwrap();
+        let actual = out
+            .boxes
+            .iter()
+            .map(|b| [b.rect[0], b.rect[1]])
+            .collect::<Vec<_>>();
+        assert_eq!(actual, origins, "width {width}");
     }
 }
