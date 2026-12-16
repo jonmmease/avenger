@@ -460,6 +460,21 @@ fn a_trail_paints_its_color_with_its_stroke() {
 }
 
 #[test]
+fn drawing_properties_apply_only_to_the_area_of_a_plot() {
+    let (tree, nodes) = chart();
+    let table = with("plot { width: 80px; background: red; border: 3px solid blue; }");
+    let computed = styles(&table, &tree, &HostInputs::default());
+    for node in [nodes.plot, nodes.area] {
+        assert_eq!(computed[node].number(Property::Width), None);
+        assert_ne!(
+            computed[node].color(Property::Background),
+            Some([1., 0., 0., 1.])
+        );
+        assert_ne!(computed[node].number(Property::BorderWidth), Some(3.));
+    }
+}
+
+#[test]
 fn the_base_stylesheet_derives_its_colors_from_its_parameters() {
     let (tree, nodes) = chart();
     let area = nodes.area;
@@ -520,10 +535,10 @@ fn the_base_stylesheet_derives_its_colors_from_its_parameters() {
 fn the_vega_lite_stylesheet_gives_its_looks() {
     let mut tree = StyleTree::new(Element::Chart);
     let plot = tree.add(tree.root(), Element::Plot);
-    let area = tree.add(plot, Element::PlotArea);
     tree.set_attribute(plot, "type", "cartesian");
     let symbol = tree.add(plot, Element::Mark);
     tree.set_attribute_forms(symbol, "type", "symbol", "symbol");
+    let area = tree.add(plot, Element::PlotArea);
     let table = base_table(Env::new()).with_author(table::vegalite().clone(), Env::new());
     let computed = styles(&table, &tree, &HostInputs::default());
     assert_eq!(computed[symbol].paint(Property::Fill), Paint::None);
@@ -1360,13 +1375,13 @@ fn the_parts_of_a_guide_take_the_properties_of_their_parts() {
 fn the_strokes_of_shape_marks_are_round_and_only_marks_take_a_band_position() {
     let mut tree = StyleTree::new(Element::Chart);
     let plot = tree.add(tree.root(), Element::Plot);
-    let area = tree.add(plot, Element::PlotArea);
     tree.set_attribute(plot, "type", "geo");
     let shape = tree.add(plot, Element::Mark);
     tree.set_attribute_forms(shape, "type", "shape", "shape");
     let line = tree.add(plot, Element::Mark);
     tree.set_attribute_forms(line, "type", "line", "line");
     let axis = tree.add(plot, Element::Axis);
+    let area = tree.add(plot, Element::PlotArea);
     let initial = styles(&StyleTable::new(), &tree, &HostInputs::default());
     assert_eq!(
         initial[shape].keyword(Property::StrokeLinecap),

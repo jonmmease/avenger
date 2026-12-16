@@ -1893,7 +1893,8 @@ fn guide_plot_max_width_and_align_cap_and_position_via_css() {
     let host = Plot::cartesian([CartesianLayer::symbol(
         penguins(),
         SymbolMark::builder().x("flipper").y("mass"),
-    )]);
+    )])
+    .classes(["host"]);
     let guide_layer =
         CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass")).scopes([
             avenger_chart::proto::Scope::builder()
@@ -1919,18 +1920,21 @@ fn guide_plot_max_width_and_align_cap_and_position_via_css() {
             .unwrap()
     };
 
-    // Wide canvas: base.css `plot[role=playback] > plot-area { max-width: 480; }` caps and centers.
-    let wide_default = eval_at(
-        "plot[role=playback] > plot-area { height: 70px; background: yellow; border: 2px solid red; }",
+    let styled = eval_at(
+        "plot[role=playback] > plot-area { height: 70px; background: yellow; border: 2px solid red; } \
+         plot.host > plot-area { background: blue; }",
         800.0,
     );
-    let guide = &wide_default.plots[1];
+    let guide = &styled.plots[1];
     assert_eq!(guide.rect[3], 24., "inline height wins over CSS");
     assert_eq!(
-        rect_paints(&wide_default, &format!("{}/background", guide.name)),
+        rect_paints(&styled, &format!("{}/background", guide.name)),
         Some([[1., 1., 0., 1.], [0.; 4]]),
         "a hosted guide keeps its background and suppresses its frame"
     );
+
+    // Wide canvas: base.css caps playback at 480 pixels and centers it.
+    let wide_default = eval_at("", 800.0);
     let [hx, _, hw, _] = wide_default.plots[0].rect;
     let [gx, _, gw, _] = wide_default.plots[1].rect;
     assert!(hw > 500.0, "host plot should be wider than 480: {hw}");

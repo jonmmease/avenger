@@ -30,7 +30,6 @@ const OUTPUT_OR_AUTO: Syntax = Syntax::Any(&[Syntax::Keywords(&["auto"]), Syntax
 
 /// The plot area can opt out of forced colors but has no independent display.
 const ADJUSTABLE: &[Element] = &[
-    PlotArea,
     Chart,
     Title,
     Subtitle,
@@ -54,8 +53,12 @@ const ADJUSTABLE: &[Element] = &[
     Rail,
     Thumb,
     Readout,
+    PlotArea,
 ];
-const DISPLAYABLE: &[Element] = ADJUSTABLE.split_at(1).1;
+const DISPLAYABLE: &[Element] = match ADJUSTABLE {
+    [nodes @ .., PlotArea] => nodes,
+    _ => unreachable!(),
+};
 
 /// The nodes that read `color`: through a text, a paint, `currentColor`, or the nodes below them.
 const COLORED: &[Element] = &[

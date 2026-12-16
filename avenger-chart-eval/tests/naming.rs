@@ -139,6 +139,9 @@ fn named_part(field: &str, parts: &[Element]) -> Option<Element> {
 
 /// Prefer the longest element name so `plot_area_width` refers to `plot-area`.
 fn element_prefix(name: &str) -> Option<(Element, &str)> {
+    if Element::from_name(&name.replace('_', "-")).is_some() {
+        return None;
+    }
     name.rmatch_indices(['_', '-']).find_map(|(i, _)| {
         let element = Element::from_name(&name[..i].replace('_', "-"))?;
         Some((element, &name[i + 1..]))
