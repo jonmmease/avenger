@@ -20,7 +20,8 @@ pub struct Batch {
 }
 
 struct Arena {
-    input: Arc<Vec<u128>>,
+    raw: Vec<u128>,
+    input: Option<Arc<Vec<u128>>>,
     output: output::Storage,
     replied: bool,
 }
@@ -28,13 +29,18 @@ thread_local! {static FRAME: RefCell<Option<Arena>>=const{RefCell::new(None)};}
 
 #[doc(hidden)]
 pub fn allocate(size: u32) -> u32 {
-    assert!((abi::REQUEST..=abi::FRAME_LIMIT).contains(&(size as usize)));
+    if !(abi::REQUEST..=abi::FRAME_LIMIT).contains(&(size as usize)) {
+        return 0;
+    }
     FRAME.with_borrow_mut(|slot| {
-        assert!(slot.is_none());
+        if slot.is_some() {
+            return 0;
+        }
         let mut words = vec![0u128; (size as usize).div_ceil(16)];
         let p = words.as_mut_ptr() as u32;
         *slot = Some(Arena {
-            input: Arc::new(words),
+            raw: words,
+            input: None,
             output: output::Storage::default(),
             replied: false,
         });
@@ -49,7 +55,7 @@ pub fn release() {
         assert!(frame.replied);
         drop(frame.output);
         assert!(
-            Arc::try_unwrap(frame.input).is_ok(),
+            Arc::try_unwrap(frame.input.unwrap()).is_ok(),
             "input escaped the call"
         );
     })
@@ -71,10 +77,12 @@ pub fn invoke(
 ) -> u32 {
     FRAME.with_borrow_mut(|slot| {
         let frame = slot.as_mut().unwrap();
-        assert!(!frame.replied && frame.input.as_ptr() as u32 == p);
+        assert!(!frame.replied && frame.raw.as_ptr() as u32 == p);
         frame.replied = true;
         let result = (|| {
-            let args = input::Call::read(&frame.input, kind, inputs)?;
+            // Freeze the allocation only once the host has finished writing.
+            let input = frame.input.insert(Arc::new(std::mem::take(&mut frame.raw)));
+            let args = input::Call::read(input, kind, inputs)?;
             let count = if args.groups > 0 {
                 args.groups
             } else {
@@ -107,7 +115,7 @@ pub fn typed<T: Array + 'static>(a: &ArrayRef) -> &T {
 pub fn constant<T: arrow::ArrayAccessor>(array: T) -> Option<T::Item> {
     array.is_valid(0).then(|| array.value(0))
 }
-#[doc(hidden)]
+/// A nullable field for nested Arrow results.
 pub fn field(name: &str, ty: DataType) -> Arc<Field> {
     Arc::new(Field::new(name, ty, true))
 }

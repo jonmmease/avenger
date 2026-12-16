@@ -40,7 +40,7 @@ impl Tree {
     ) -> Result<()> {
         let remaining = |n: usize| {
             scratch
-                .checked_sub(n.checked_mul(size_of::<usize>()).ok_or_else(invalid)?)
+                .checked_sub(n.checked_mul(8).ok_or_else(invalid)?)
                 .ok_or_else(invalid)
         };
         if s.start
@@ -81,6 +81,13 @@ impl Tree {
                     .left
                     .checked_sub(s.len.checked_mul(fields.len()).ok_or_else(invalid)?)
                     .ok_or_else(invalid)?;
+                if b.nulls == 0 {
+                    self.store(b)?;
+                    for ((_, t), col) in fields.iter().zip(a.as_struct().columns()) {
+                        self.gather_inner(t, col, s, scratch)?;
+                    }
+                    return Ok(());
+                }
                 let scratch = remaining(s.len)?;
                 let rows = (0..s.len)
                     .map(|i| {
@@ -102,6 +109,8 @@ impl Tree {
                 }
                 let mut rows = Vec::new();
                 let mut count = 0usize;
+                let mut contiguous = true;
+                let mut first = 0usize;
                 b.offsets.reserve_exact((s.len + 1) * 4);
                 b.offsets.extend(0i32.to_le_bytes());
                 // Views can overlap or go backwards. Gather only referenced spans,
@@ -118,6 +127,10 @@ impl Tree {
                                 {
                                     return Err(invalid());
                                 }
+                                if contiguous {
+                                    break;
+                                }
+                                remaining(count)?;
                                 rows.reserve_exact(count);
                             }
                             for i in 0..s.len {
@@ -135,8 +148,16 @@ impl Tree {
                                         continue;
                                     }
                                     self.left = self.left.checked_sub(len).ok_or_else(invalid)?;
-                                    count = count.checked_add(len).ok_or_else(invalid)?;
-                                    remaining(count)?;
+                                    if len > 0 {
+                                        if count == 0 {
+                                            first = start;
+                                        }
+                                        contiguous &= first.checked_add(count) == Some(start);
+                                    }
+                                    count = count
+                                        .checked_add(len)
+                                        .filter(|&n| n <= i32::MAX as usize)
+                                        .ok_or_else(invalid)?;
                                 }
                                 if !emit {
                                     b.offsets.extend((count as i32).to_le_bytes());
@@ -171,9 +192,25 @@ impl Tree {
                     _ => return Err(invalid()),
                 };
                 self.store(b)?;
-                let scratch = remaining(count)?;
-
-                self.gather_inner(child, child_array, &Selection::from_rows(&rows), scratch)?;
+                if contiguous {
+                    self.gather_inner(
+                        child,
+                        child_array,
+                        &Selection {
+                            start: first,
+                            len: count,
+                            rows: None,
+                        },
+                        scratch,
+                    )?;
+                } else {
+                    self.gather_inner(
+                        child,
+                        child_array,
+                        &Selection::from_rows(&rows),
+                        remaining(count)?,
+                    )?;
+                }
             }
             _ => self.store(b)?,
         }

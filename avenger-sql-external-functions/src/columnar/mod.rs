@@ -68,7 +68,7 @@ impl Selection<'_> {
 }
 
 impl Buffers {
-    pub fn gather(ty: &ValueType, a: &ArrayRef, sel: &Selection<'_>, limit: usize) -> Result<Self> {
+    fn gather(ty: &ValueType, a: &ArrayRef, sel: &Selection<'_>, limit: usize) -> Result<Self> {
         let n = sel.len;
         if n.div_ceil(8) > limit
             || !ty.accepts(a.data_type())
@@ -279,6 +279,9 @@ pub fn array(
     offsets: &[u8],
     values: &[u8],
 ) -> Result<ArrayRef> {
+    if nulls.as_ref().is_some_and(|m| m.len() != n) || n > crate::MAX_BYTES * 8 {
+        return Err(invalid());
+    }
     let valid = |i| nulls.as_ref().is_none_or(|b| b.is_valid(i));
     if !matches!(ty, ValueType::String | ValueType::Bytes) && !offsets.is_empty() {
         return Err(invalid());
@@ -286,7 +289,7 @@ pub fn array(
     macro_rules! numbers {
         ($t:ty,$a:ty) => {{
             let width = std::mem::size_of::<$t>();
-            if values.len() != width * n {
+            if n.checked_mul(width) != Some(values.len()) {
                 return Err(invalid());
             }
             let mut data = Vec::with_capacity(n);
@@ -335,12 +338,20 @@ pub fn array(
             Arc::new(Arc::unwrap_or_clone(a).with_timezone("UTC"))
         }
         ValueType::String | ValueType::Bytes => {
-            if offsets.len() != 4 * (n + 1) || offsets[..4] != [0; 4] {
+            if (n + 1).checked_mul(4) != Some(offsets.len()) || offsets[..4] != [0; 4] {
                 return Err(invalid());
             }
             let mut start = 0;
-            let mut out = StringViewBuilder::new();
-            let mut binary = BinaryBuilder::new();
+            let mut out =
+                StringViewBuilder::with_capacity(if ty == &ValueType::String { n } else { 0 });
+            let mut binary = BinaryBuilder::with_capacity(
+                if ty == &ValueType::Bytes { n } else { 0 },
+                if ty == &ValueType::Bytes {
+                    values.len()
+                } else {
+                    0
+                },
+            );
             for (i, bytes) in offsets[4..].chunks_exact(4).enumerate() {
                 let end = u32::from_le_bytes(bytes.try_into().unwrap()) as usize;
                 let span = values.get(start..end).ok_or_else(invalid)?;

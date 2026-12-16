@@ -96,7 +96,7 @@ impl Runtime {
         })
     }
     pub fn stats(&self) -> Stats {
-        let c = self.cache.lock().unwrap();
+        let c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         Stats {
             created: c.created,
             compilations: c.compilations,
@@ -107,7 +107,7 @@ impl Runtime {
     }
     fn compiled(&self, m: &Module, lease: &Lease, budget: &Budget) -> Result<wasmtime::Module> {
         let digest = m.digest();
-        let mut c = self.cache.lock().unwrap();
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             lease.check(budget)?;
             if let Some(i) = c.code.iter().position(|item| item.digest == digest) {
@@ -126,11 +126,16 @@ impl Runtime {
                 .0;
         }
         drop(c);
+        // Admission for compilation is separate from the active store pool.
+        // Release the slot even if the compiler unwinds.
+        let slot = CompileSlot {
+            runtime: self,
+            digest,
+        };
         let result = wasmtime::Module::new(&self.engine, m.bytes()).map_err(error);
-        let mut c = self.cache.lock().unwrap();
-        c.compiling.remove(&digest);
-        self.wake.notify_all();
-        lease.check(budget)?;
+
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+
         let compiled = result?;
         c.compilations += 1;
         c.code.push_back(Code {
@@ -143,6 +148,8 @@ impl Runtime {
             old.push(c.code.pop_front().unwrap());
         }
         drop(c);
+        drop(slot);
+        lease.check(budget)?;
         Ok(compiled)
     }
     fn acquire(
@@ -151,7 +158,7 @@ impl Runtime {
         lease: &Lease,
         budget: &Budget,
     ) -> Result<(Permit<'_>, Option<Guest>)> {
-        let mut c = self.cache.lock().unwrap();
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         while c.active >= 4 {
             lease.check(budget)?;
             c = self
@@ -172,9 +179,12 @@ impl Runtime {
     fn retain(&self, key: Key, mut guest: Guest, lease: &Lease, budget: &Budget) -> Result<()> {
         let size = guest.detach();
         let mut evicted = vec![];
-        let mut c = self.cache.lock().unwrap();
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         lease.check(budget)?;
-        if size <= self.idle_limit.min(8 << 20) && !c.idle.iter().any(|entry| entry.key == key) {
+        if self.idle_limit > 0
+            && size <= self.idle_limit.min(8 << 20)
+            && !c.idle.iter().any(|entry| entry.key == key)
+        {
             c.idle.push_back(Entry { key, guest, size });
             while c.idle.len() > 8
                 || c.idle.iter().map(|entry| entry.size).sum::<usize>() > self.idle_limit
@@ -186,10 +196,29 @@ impl Runtime {
         Ok(())
     }
 }
+struct CompileSlot<'a> {
+    runtime: &'a Runtime,
+    digest: Digest,
+}
+impl Drop for CompileSlot<'_> {
+    fn drop(&mut self) {
+        self.runtime
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .compiling
+            .remove(&self.digest);
+        self.runtime.wake.notify_all();
+    }
+}
 struct Permit<'a>(&'a Runtime);
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        self.0.cache.lock().unwrap().active -= 1;
+        self.0
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active -= 1;
         self.0.wake.notify_all();
     }
 }
@@ -200,22 +229,24 @@ impl Executor for Runtime {
         id: &str,
         module: &Module,
         budget: &Budget,
-        frame: Frame,
+        build: Box<dyn FnOnce() -> Result<Frame> + '_>,
     ) -> Result<Output> {
         let key = Key {
             generation: lease.generation(),
             id: id.to_owned(),
             digest: module.digest(),
         };
+        let code = self.compiled(module, lease, budget)?;
         let (_permit, idle) = self.acquire(&key, lease, budget)?;
+        let frame = build()?;
+        lease.check(budget)?;
         let mut guest = if let Some(mut guest) = idle {
             guest.attach(lease, budget);
             guest
         } else {
-            let code = self.compiled(module, lease, budget)?;
             lease.check(budget)?;
             let guest = Guest::new(&self.engine, &code, lease, budget)?;
-            self.cache.lock().unwrap().created += 1;
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).created += 1;
             guest
         };
         let lifetime = module.metadata().lifetime;
@@ -228,7 +259,7 @@ impl Executor for Runtime {
         Ok(result)
     }
     fn revoke(&self, generation: u64) {
-        let mut c = self.cache.lock().unwrap();
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let (evicted, live): (Vec<_>, _) = c
             .idle
             .drain(..)

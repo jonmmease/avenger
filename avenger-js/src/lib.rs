@@ -4,11 +4,7 @@ mod execution;
 mod packet;
 use datafusion::{
     arrow::datatypes::{DataType, Field, FieldRef},
-    common::{
-        exec_err,
-        tree_node::{TreeNode, TreeNodeRecursion},
-        Result,
-    },
+    common::{exec_err, tree_node::TreeNode, Result},
     logical_expr::{
         expr::{AggregateFunction, WindowFunction, WindowFunctionDefinition},
         function::{AccumulatorArgs, PartitionEvaluatorArgs, WindowUDFFieldArgs},

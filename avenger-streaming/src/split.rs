@@ -303,6 +303,7 @@ impl fmt::Display for Reason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
     JavaScript,
+    Wasm,
     /// Only row-wise operators stand over the read, so the result has a row for each event.
     NoFront,
     /// An `ORDER BY` over the read without a `LIMIT`.
@@ -362,6 +363,7 @@ impl Kind {
     pub fn code(self) -> &'static str {
         match self {
             Kind::JavaScript => "javascript",
+            Kind::Wasm => "wasm",
             Kind::NoFront => "no-front",
             Kind::OrderWithoutLimit => "order-without-limit",
             Kind::OffsetWithoutLimit => "offset-without-limit",
@@ -388,6 +390,7 @@ impl Kind {
     /// The correction of a query with a reason of the kind.
     pub fn help(self) -> &'static str {
         match self {
+            Kind::Wasm => "Evaluate Wasm over the full event window on each update.",
             Kind::JavaScript => "Evaluate JavaScript over the full event window on each update.",
             Kind::NoFront => {
                 "End the read with AGGREGATE, DISTINCT, ORDER BY ... LIMIT, or MATCH_RECOGNIZE."
@@ -632,6 +635,13 @@ pub fn split(
             downstream: plan.clone(),
             rest: plan.clone(),
         });
+    }
+    if avenger_wasm::contains_wasm(plan).unwrap_or(true) {
+        return Err(vec![Reason::new(
+            Kind::Wasm,
+            None,
+            "Wasm functions require batch evaluation",
+        )]);
     }
     if avenger_js::contains_js(plan).unwrap_or(true) {
         return Err(vec![Reason::new(

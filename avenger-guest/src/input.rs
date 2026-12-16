@@ -107,12 +107,29 @@ impl Reader<'_> {
         let bytes = self.span(p, len);
         // The checked slice supplies provenance. Every Arrow clone retains
         // this owner, even after the original column is dropped.
-        unsafe { Buffer::from_custom_allocation(NonNull::from(&bytes[0]), len, self.0.clone()) }
+        unsafe { Buffer::from_custom_allocation(NonNull::from(bytes).cast(), len, self.0.clone()) }
     }
     fn array(&self, p: usize, t: &DataType, n: usize) -> ArrayRef {
         assert!(n <= abi::FRAME_LIMIT * 8);
         let w = |i| self.word(p, i);
         assert_eq!(w(0), n);
+        assert!(w(2) <= n);
+        assert_eq!(
+            w(6),
+            match t {
+                DataType::Utf8 | DataType::Binary => 3,
+                DataType::Struct(_) => 1,
+                _ => 2,
+            }
+        );
+        assert_eq!(
+            w(8),
+            match t {
+                DataType::List(_) => 1,
+                DataType::Struct(f) => f.len(),
+                _ => 0,
+            }
+        );
         let b = |i| self.word(w(10), i);
         let child = |i| self.word(w(11), i);
         let bitmap = |i| BooleanBuffer::new(self.buffer(b(i), n.div_ceil(8)), 0, n);

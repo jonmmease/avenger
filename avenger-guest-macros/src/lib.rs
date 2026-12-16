@@ -102,7 +102,11 @@ fn column(kind: &str, attr: TokenStream, item: TokenStream) -> TokenStream {
         values.push(quote!(::avenger_guest::Batch { rows: call.rows }))
     }
     for (i, (t, c)) in args.iter().enumerate() {
-        values.push(argument(t, *c, quote!(call.arg(#i))))
+        values.push(argument(
+            t,
+            *c && name(&types[i]) == "Option",
+            quote!(call.arg(#i)),
+        ))
     }
     let id = &f.sig.ident;
     let wire = exports(
@@ -145,9 +149,11 @@ pub fn aggregate(attr: TokenStream, item: TokenStream) -> TokenStream {
         _ => vec![t],
     };
     let n = ts.len();
+    assert!(n > 0, "aggregates need at least one varying input");
     if let Some(t) = opts {
-        assert_eq!(name(&t), "Option");
-        ts.push(t);
+        if !matches!(&t,Type::Tuple(tuple) if tuple.elems.is_empty()) {
+            ts.push(t);
+        }
     } else {
         f.items.push(parse_quote!(
             type Options = ();
@@ -166,7 +172,15 @@ pub fn aggregate(attr: TokenStream, item: TokenStream) -> TokenStream {
     let out = resolve(&output, o.output.as_deref());
     let constant = args
         .get(n)
-        .map(|(ty, _)| argument(ty, true, quote!(call.arg(#n))))
+        .map(|(ty, c)| {
+            assert!(c, "Options requires a trailing NOT AGGREGATE input");
+            if name(&ts[n]) == "Option" {
+                argument(ty, true, quote!(call.arg(#n)))
+            } else {
+                let value = argument(ty, false, quote!(call.arg(#n)));
+                quote!((#value).clone())
+            }
+        })
         .unwrap_or_else(|| quote!(()));
     let values = args[..n]
         .iter()

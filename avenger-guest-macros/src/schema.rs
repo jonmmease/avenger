@@ -153,12 +153,13 @@ pub fn input_types(ts: &[Type], hint: Option<&str>) -> Vec<(TypeInfo, bool)> {
     ts.iter()
         .enumerate()
         .map(|(i, t)| {
-            let constant = name(t) == "Option";
+            let mut constant = name(t) == "Option";
             let hint = parts.as_ref().map(|p| {
                 let s = p[i];
                 let suffix = " NOT AGGREGATE";
                 let flagged = s.to_ascii_uppercase().ends_with(suffix);
-                assert_eq!(constant, flagged, "use Option<T> for NOT AGGREGATE");
+                assert!(!constant || flagged, "Option<T> requires NOT AGGREGATE");
+                constant = flagged;
                 if flagged {
                     &s[..s.len() - suffix.len()]
                 } else {
@@ -167,7 +168,7 @@ pub fn input_types(ts: &[Type], hint: Option<&str>) -> Vec<(TypeInfo, bool)> {
             });
             let ty = resolve(t, hint);
             assert!(
-                constant || matches!(t, Type::Reference(_)),
+                constant || matches!(t, Type::Reference(r) if r.mutability.is_none()),
                 "borrow input arrays"
             );
             (ty, constant)
