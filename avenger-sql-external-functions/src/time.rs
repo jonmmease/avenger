@@ -3,10 +3,12 @@ use super::*;
 use datafusion::common::{DataFusionError, ScalarValue};
 
 fn invalid() -> DataFusionError {
-    DataFusionError::Execution("JavaScript date or timestamp outside SQL range or precision".into())
+    DataFusionError::Execution(
+        "external function date or timestamp outside SQL range or precision".into(),
+    )
 }
 
-pub(super) fn day(d: i64) -> Result<i32> {
+pub fn day(d: i64) -> Result<i32> {
     // 0001-01-01 through 9999-12-31.
     if !(-719162..=2932896).contains(&d) {
         return Err(invalid());
@@ -14,12 +16,12 @@ pub(super) fn day(d: i64) -> Result<i32> {
     Ok(d as i32)
 }
 
-pub(super) fn instant(us: i64) -> Result<i64> {
+pub fn instant(us: i64) -> Result<i64> {
     day(us.div_euclid(86_400_000_000))?;
     Ok(us)
 }
 
-pub(super) fn encode(value: &ScalarValue, out: &mut Vec<u8>) -> Result<()> {
+pub fn encode(value: &ScalarValue, out: &mut Vec<u8>) -> Result<()> {
     let us = match value {
         ScalarValue::Date32(Some(d)) => {
             out.push(9);

@@ -217,6 +217,7 @@ mod tests {
         "avenger-query-web",
         "avenger-query-graph",
         "avenger-js",
+        "avenger-sql-external-functions",
         "avenger-lock",
         "avenger-streaming",
         "avenger-chart-datafusion",

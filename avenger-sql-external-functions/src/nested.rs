@@ -9,12 +9,14 @@ use datafusion::{
     common::{DataFusionError, ScalarValue},
 };
 
-pub(super) const LIMIT: usize = 1_000_000;
+pub const LIMIT: usize = 1_000_000;
 fn invalid() -> DataFusionError {
-    DataFusionError::Execution("Invalid nested JavaScript value or element limit exceeded".into())
+    DataFusionError::Execution(
+        "Invalid nested external function value or element limit exceeded".into(),
+    )
 }
 
-pub(super) struct Writer<'a> {
+pub struct Writer<'a> {
     pub bytes: &'a mut Vec<u8>,
     pub left: usize,
     pub normalize_floats: bool,
@@ -113,7 +115,7 @@ impl Writer<'_> {
     }
 }
 
-pub(super) enum Output<'a> {
+pub enum Output<'a> {
     Leaf(&'a ValueType, Vec<ScalarValue>),
     List(Box<Output<'a>>, Vec<i32>, Vec<bool>),
     Struct(&'a ValueType, Vec<Output<'a>>, Vec<bool>),
