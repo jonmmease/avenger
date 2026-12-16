@@ -116,9 +116,9 @@ CREATE FUNCTION surface(code STRING) RETURNS STRING LANGUAGE js AS r"""
 FROM UNNEST(['G', 'T']) AS code |> SELECT surface(code) AS name;
 ```
 
-A module receives SQL arguments by position. Scalar and window modules must export one synchronous default function. Aggregates keep their four named exports. All three kinds can use top-level `await` to finish setup before the first call, including calls to helpers from `OPTIONS (library = ...)`. The same setup rule applies to `AS FILE`. Each SQL call must return its result synchronously.
+A module receives SQL arguments by position. Scalar and window modules must export one synchronous default function. Aggregates keep their four named exports. All three kinds can use top-level `await` to finish setup before the first call, including calls to helpers from `OPTIONS (library = ...)`. The same setup rule applies to `AS FILE`. Await all setup work that the function needs. QuickJS can stop processing pending promises as soon as module evaluation finishes. Each SQL call must return its result synchronously.
 
-Setup runs once per module evaluation. Native execution can evaluate a module again when it switches functions. Browser graphs in one runtime share modules by URL. Keep query results independent of that reuse. Avenger checks the source without running setup during analysis.
+Setup runs once per module evaluation. Native execution can evaluate a module again when it switches functions. Browser graphs in one runtime share modules by URL. Keep query results independent of that reuse. Avenger checks the source without running setup during analysis. The checker cannot verify code generated at runtime, such as assignments inside `eval`.
 
 ## JavaScript function values
 

@@ -734,7 +734,7 @@ for (const inputDriven of [false, true]) {
 for (const kind of ["wasm", "javascript"]) {
   test(`${kind} watchdog covers only the dispatched call and reconciles a suspended page`, async t => {
     const p = await page(t, {framed:false});
-    const runtime = await p.runtime({wasmOpenTimeout:50, javascriptOpenTimeout:50});
+    const runtime = await p.runtime({[kind + "OpenTimeout"]: 50});
     let now=1000;
     t.mock.method(Date, "now", () => now);
     const wasm = {functions:{["a".repeat(64)]:{url:"f.wasm",definition:{}}}};
