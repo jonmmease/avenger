@@ -414,6 +414,27 @@ fn an_overlay_draws_the_layers_of_its_plots_in_one_plot() {
 }
 
 #[test]
+fn empty_canvas_options_inherit_the_overlaid_view_box() {
+    let plot = |options| {
+        Plot::canvas(
+            CanvasPlot::new([CanvasLayer::symbol(points(), SymbolMark::builder())])
+                .options(options),
+        )
+    };
+    let child = plot(Canvas::builder().view_box([120., 60.]));
+    let chart = Chart::builder(plot(Canvas::builder()).overlay([child]))
+        .build()
+        .unwrap();
+    let Some(Coord::Canvas(canvas)) = &root_plot(&chart).coord else {
+        panic!("expected canvas")
+    };
+    assert_eq!(
+        canvas.options.as_ref().and_then(Canvas::bounds),
+        Some([0., 0., 120., 60.])
+    );
+}
+
+#[test]
 fn the_fields_of_an_overlay_plot_win_and_its_layers_come_first() {
     let titled = |title: &str| {
         Plot::cartesian([CartesianLayer::symbol(
