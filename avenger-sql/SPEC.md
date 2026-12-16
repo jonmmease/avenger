@@ -427,7 +427,7 @@ FROM penguins
 - The options of a composition are named constants, as in `facet_wrap(chart, species, max_columns => 2)`. `resolve => resolve(y => 'independent')` gives each child its own scale of `y`, `parts => parts(legend => 'keep')` keeps a legend beside each plot, and `tracks => [200, 400]` sets the length of each child's track. An array that mixes lengths and fractions writes a constructor for each track, as in `tracks => [track(200), track(fr => 2, max => 600)]`.
 - The scalars `layer(a, b, ...)`, `hconcat(...)`, and `vconcat(...)` compose the charts of one row, in the order of their arguments, such as the marks of one `AGGREGATE` item: `layer(mark_bar(...), mark_symbol(...))`. Their options follow the charts by name.
 
-### Flex layout and labels
+### Flex and Grid layout
 
 Use `layout(a, b)` to place independent charts or controls side by side. Each child keeps its scales, guides and internal layout. A nested concat can share scales within its slot. Use `flex_direction => 'column'` for a column or `flex_wrap => 'wrap'` for a wrapping row. A standalone row fills the available width and fits the height of its contents. A column fills the available height and fits the width of its contents.
 
@@ -446,6 +446,28 @@ FROM UNNEST(['Apples', 'Blood oranges', 'Cherries']) AS fruit
 - A stylesheet can set omitted options. For example, `plot[type=layout] { gap: 8px; align-items: center }` centers every row's children vertically. Use `item(child, classes => ['main'])` with `.main { flex: 1 1 120px }` to style one occurrence. A plot's `plot-area` controls the drawing surface within its outer box. Explicit SQL options override ordinary CSS declarations. An author rule with `!important` overrides SQL.
 - `text_box(value)` draws a formatted scalar label. For example, `text_box(score, format => '%.1f', measure_over => [0, 100], min_width => 36, text_align => 'end')` reserves the widest of the actual value, the formatted candidates and 36 pixels. The candidates must convert to the value's type without loss. An empty string or NULL keeps a line of height. Use `syntax => 'plain_lines'` for explicit line breaks or typst for markup. `text_align` positions the text at the start, center or end of the reserved space.
 - A layout with `interactive => TRUE` needs an `id`. Its entire box takes hits, including padding and internal gaps. Interactive children take priority. Use `interactive => FALSE` on decorative marks. In `layout` supply `keys => ['item_id']` to identify repeated occurrences of `id => 'choice'`. The key columns must be available at the call, grouped in an aggregate query, non-null and unique together within each partition. An event has a `mark_id`, `mark_type` of `layout`, and typed keys such as `keys.choice.item_id`. It has no plotted position, domain or mark instance. An aggregate row or column can be one unkeyed target. To target individual items, put a keyed row or column inside the aggregate.
+
+#### Grid templates and placement
+
+Select Grid with `display => 'grid'` in `layout` or `layout_agg`, or with `display: grid` in CSS. A template alone leaves the current display mode in effect. A grid fills the host in each dimension it supplies and takes its natural size otherwise. Each cell includes its child's own axes and legends. Use a concat to line up plot edges across charts.
+
+```sql
+FROM UNNEST([1]) AS n
+|> SELECT layout(
+     item(text_box('Report'), column_span => 2),
+     text_box('Count'), text_box(n),
+     display => 'grid',
+     grid_template_columns => [track(240), track(fr => 1)],
+     gap => 16, padding => 8
+   ) AS chart
+```
+
+- Use `columns => 3` for three automatic columns or `grid_template_columns` for an explicit list. Each `track()` takes its content size plus a portion of any space left to stretch. Use `track(240)` for 240 pixels or `track(fr => 1)` for a fraction of the space remaining after fixed tracks and gaps. A lone `0.5fr` takes half of that space, subject to its minimum. A grid defaults to one automatic column and adds rows as needed. An explicit `grid_template_rows` limits the row count. Templates must be nonempty. Only concats and wraps accept a track maximum.
+- Use `item(child, row => 1, column => 2, row_span => 2)` to start in the second column of the first row and cover two rows. Supply both starts or neither. Spans default to one. The grid reserves explicit rectangles first, then places automatic children row by row in source order without revisiting holes. A reserved blank occupies its full span. Overlaps and rectangles outside the active template produce a layout error. Each axis allows up to 4,096 tracks, with up to 1,048,576 cells in total.
+- Set `justify_items` horizontally and `align_items` vertically, or override them on a child with `justify_self` and `align_self`. Both axes stretch by default. Use `start`, `center` or `end` to fit the child inside its cell. `justify_content` distributes spare horizontal space across the grid.
+- The CSS equivalents include `grid-template-columns: 240px 1fr`, `grid-row: 1 / span 2` and `grid-column: 2`. Use `grid-column: span 2` for automatic placement. Starts set the corresponding `-start` property and spans set `-end`. SQL overrides only the longhands it supplies. A container rule can change templates and placement together.
+
+[The dashboard](../examples/canvas/dashboard.av.sql) uses [a stylesheet](../examples/canvas/styles/main.css) to move a filter from beside the plot to above it below 600 pixels. The same chart retains its selection as the window resizes.
 
 [The choices example](../examples/canvas/choices.av.sql) groups a canvas square and label into a checkbox and wraps the ordered checkboxes as the window resizes.
 

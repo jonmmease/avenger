@@ -396,6 +396,8 @@ FROM penguins
 
 The aggregates of a layer and the concats take the `_agg` names, as GoogleSQL names `STRING_AGG` and `ARRAY_CONCAT_AGG`, because an aggregate and a scalar function cannot share a name. The facets keep their names, since they compose only rows.
 
+Use `layout` to place independent charts and controls in a flex row, a flex column or a grid. For example, `layout(filters, plot, display => 'grid', grid_template_columns => [track(240), track(fr => 1)])` gives the filters 240 pixels and the plot the remaining width. [The dashboard](../examples/canvas/dashboard.av.sql) sets the layout in CSS to switch to a column on narrow screens. See [Flex and Grid layout](SPEC.md#flex-and-grid-layout).
+
 ## Transforms
 
 `bin`, `stack`, and `timeunit` are window functions, whose options are named arguments, as `bin(body_mass_g, maxbins => 30) OVER ()`. An option is a literal or a parameter, such as a script variable or a query parameter, which stays a placeholder of the plan until it is bound, as `sql` binds the variables, so a plan of a document compiles once and binds each run. The analysis checks a literal at its argument, and the transform checks the value of a parameter when the query runs. The `method`, `flag`, and `partition_by` of `impute` decide the schema of its result, so they take literals.
