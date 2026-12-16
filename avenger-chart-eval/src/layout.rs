@@ -41,6 +41,7 @@ use avenger_layout::{
     Placement, Position, Rect, Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track,
     VConcat, Wrap,
 };
+use avenger_layout::{Flex, FlexItem, FlexWrap};
 use avenger_scales::scales::ConfiguredScale;
 use avenger_scenegraph::marks::{group::SceneGroup, mark::SceneMark};
 use avenger_style::{Computed, ComputedStyle, ComputedStyles, Property};
@@ -273,6 +274,7 @@ pub(crate) struct Lowering<'a> {
     pub(crate) guides: &'a Guides,
     pub(crate) geo_plots: &'a GeoPlots,
     pub(crate) widgets: &'a [PreparedWidget],
+    pub(crate) labels: &'a crate::boxes::Labels,
     pub(crate) nodes: &'a StyleNodes,
     pub(crate) styles: &'a ComputedStyles,
     /// The natural width and height of each plot that the discrete position scales with a `step`
@@ -286,6 +288,8 @@ pub(crate) struct Lowering<'a> {
 /// each plot, concat, wrap, and empty cell, by its path, and the identity and the content key of
 /// each strip that keeps a floor.
 pub(crate) struct Lowered {
+    /// Placed item boxes in style tree order, so descendants paint after parents.
+    pub(crate) items: Vec<(avenger_style::NodeId, SlabId, String)>,
     pub(crate) layout: Layout<SlabId>,
     pub(crate) slabs: Vec<SlabId>,
     pub(crate) nodes: HashMap<String, SlabId>,
@@ -371,6 +375,14 @@ fn content_tracks(chart: &Chart, resolved: &Resolved) -> HashSet<(usize, usize, 
         places: &mut Vec<&'a Place>,
     ) {
         let children = match &node.node {
+            Some(Node::Layout(proto::Layout { children, .. })) => {
+                places.extend(tables.place(slot));
+                children.iter()
+            }
+            Some(Node::Text(_)) => {
+                places.extend(tables.place(slot));
+                return;
+            }
             _ if widgets_alone([node]) => {
                 places.extend(tables.place(slot));
                 return;
@@ -413,7 +425,23 @@ pub(crate) fn lower(lowering: &Lowering) -> Lowered {
         ..Ids::default()
     };
     let layout = lowering.node(lowering.chart.root(), "root", true, &mut ids);
+    let mut items: Vec<_> = lowering
+        .nodes
+        .items
+        .iter()
+        .filter_map(|(path, &id)| {
+            let style = &lowering.styles[id];
+            if !style.color(Property::Background).is_some_and(|c| c[3] > 0.)
+                && style.keyword(Property::BorderStyle) == Some("none")
+            {
+                return None;
+            }
+            Some((id, *ids.nodes.get(path)?, format!("{path}/item")))
+        })
+        .collect();
+    items.sort_unstable_by_key(|(id, _, _)| *id);
     Lowered {
+        items,
         layout,
         slabs: ids.slabs,
         nodes: ids.nodes,
@@ -439,6 +467,7 @@ fn node_at<'a>(chart: &'a Chart, path: &str) -> Option<&'a proto::Node> {
             .ok()?;
         node = match (&node.node, kind) {
             (Some(Node::Concat(concat)), "concat") => concat.children.get(index)?,
+            (Some(Node::Layout(p)), "layout") => p.children.get(index)?,
             (Some(Node::Wrap(wrap)), "wrap") => wrap.children.get(index)?,
             _ => return None,
         };
@@ -453,6 +482,108 @@ fn node_rules<'a>(chart: &'a Chart, path: &str) -> Option<(Option<&'a proto::Par
         Some(Node::Concat(concat)) => Some((concat.parts.as_ref(), false)),
         Some(Node::Wrap(wrap)) => Some((wrap.parts.as_ref(), true)),
         _ => None,
+    }
+}
+
+/// Check only active declarations. A media query can change which axis
+/// supplies the bounds, or hide an entire subtree.
+pub(crate) fn validate_layouts(
+    chart: &Chart,
+    tree: &avenger_style::StyleTree,
+    nodes: &StyleNodes,
+    styles: &ComputedStyles,
+    host: &avenger_style::HostInputs,
+) -> Result<(), crate::EvalError> {
+    for (path, node) in &nodes.nodes {
+        if !path.ends_with(".layout") {
+            continue;
+        }
+        if std::iter::successors(Some(node.plot), |&n| tree.parent(n))
+            .any(|n| styles[n].is_hidden())
+        {
+            continue;
+        }
+        let style = &styles[node.plot];
+        let column = style.keyword(Property::FlexDirection) == Some("column");
+        let invalid = |reason: &str| {
+            crate::EvalError::InvalidLayout(format!(
+                "{path} at {:?} × {:?}: {reason}",
+                host.width, host.height
+            ))
+        };
+        if column && style.keyword(Property::FlexWrap) == Some("wrap") {
+            return Err(invalid("flex-wrap: wrap requires flex-direction: row"));
+        }
+        let (min, max) = if column {
+            (Property::MinHeight, Property::MaxHeight)
+        } else {
+            (Property::MinWidth, Property::MaxWidth)
+        };
+        let Some(Node::Layout(layout)) = node_at(chart, path).and_then(|node| node.node.as_ref())
+        else {
+            continue;
+        };
+        for (i, child) in layout.children.iter().enumerate() {
+            let slot = format!("{path}.children[{i}]");
+            let item = &styles[nodes.items[&node_path(child, &slot)]];
+            if (!item.is_hidden() || child.item.as_ref().is_some_and(|p| p.reserve))
+                && item.number(Property::FlexLength).is_none()
+                && item
+                    .number(min)
+                    .zip(item.number(max))
+                    .is_some_and(|(a, b)| a > b)
+            {
+                return Err(invalid(&format!("{} exceeds {}", min.name(), max.name())));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn alignment(value: Option<&str>) -> Placement {
+    match value {
+        Some("center") => Placement::fit(Position::Center),
+        Some("end") => Placement::fit(Position::End),
+        Some("start") => Placement::fit(Position::Start),
+        _ => Placement::stretch(Position::Start),
+    }
+}
+
+fn flex_item(child: Layout<SlabId>, style: &ComputedStyle, column: bool) -> FlexItem<SlabId> {
+    let mut item = FlexItem::new(child);
+    let (min, max) = if column {
+        (Property::MinHeight, Property::MaxHeight)
+    } else {
+        (Property::MinWidth, Property::MaxWidth)
+    };
+    if let Some(length) = style.number(Property::FlexLength) {
+        item = item.length(length);
+    } else {
+        item = item
+            .grow(style_number(style, Property::FlexGrow))
+            .shrink(style_number(style, Property::FlexShrink));
+        if let Some(v) = style.number(Property::FlexBasis) {
+            item = item.basis(v);
+        }
+        if let Some(v) = style.number(min) {
+            item = item.min(v);
+        }
+        if let Some(v) = style.number(max) {
+            item = item.max(v);
+        }
+    }
+    if let Some(value) = style.keyword(Property::AlignSelf).filter(|v| *v != "auto") {
+        item = item.align_self(alignment(Some(value)));
+    }
+    item
+}
+
+pub(crate) fn padding(style: &ComputedStyle) -> Edges {
+    Edges {
+        top: style_number(style, Property::PaddingTop),
+        bottom: style_number(style, Property::PaddingBottom),
+        left: style_number(style, Property::PaddingLeft),
+        right: style_number(style, Property::PaddingRight),
     }
 }
 
@@ -635,7 +766,92 @@ impl Lowering<'_> {
         ids: &mut Ids,
     ) -> Layout<SlabId> {
         let path = node_path(node, slot);
+        // A facet wrap hosts the strip on the child itself. Fit a standalone
+        // control to its contents. Parents allocate nested slots explicitly.
+        macro_rules! boxed {
+            ($node:expr,$fit:expr) => {{
+                let mut node = $node;
+                if slot == "root" {
+                    for direction in $fit {
+                        node = node.place(direction, Placement::fit(Position::Start));
+                    }
+                }
+                for (side, hosted) in self.host_slabs(&path, ids) {
+                    node = match hosted {
+                        Hosted::Slab(slab) => node.slab(side, slab),
+                        Hosted::Stack(stack) => node.slab_stack(side, stack),
+                    };
+                }
+                node.into()
+            }};
+        }
         match node.node.as_ref().expect("a valid node has a kind") {
+            Node::Text(_) => {
+                if self.plot_style(&path).is_hidden() {
+                    return Leaf::new().into();
+                }
+                let size = self.labels[&path].size;
+                boxed!(
+                    Leaf::new()
+                        .id(ids.node(&path))
+                        .min_width(size.width)
+                        .min_height(size.height)
+                        .max_content(size),
+                    [Direction::Horizontal, Direction::Vertical]
+                )
+            }
+            Node::Layout(p) => {
+                let style = self.plot_style(&path);
+                if style.is_hidden() {
+                    return Leaf::new().into();
+                }
+                let column = style.keyword(Property::FlexDirection) == Some("column");
+                let mut flex = if column {
+                    Flex::column()
+                } else if style.keyword(Property::FlexWrap) == Some("wrap") {
+                    Flex::wrap(if style.keyword(Property::WrapMode) == Some("column") {
+                        FlexWrap::OnePerLine
+                    } else {
+                        FlexWrap::Greedy
+                    })
+                } else {
+                    Flex::row()
+                }
+                .id(ids.node(&path))
+                .padding(padding(style))
+                .column_gap(style_number(style, Property::ColumnGap))
+                .row_gap(style_number(style, Property::RowGap))
+                .align_items(alignment(style.keyword(Property::AlignItems)))
+                .justify_content(match style.keyword(Property::JustifyContent) {
+                    Some("center") => Distribute::Center,
+                    Some("end") => Distribute::End,
+                    Some("space-between") => Distribute::SpaceBetween,
+                    Some("space-around") => Distribute::SpaceAround,
+                    Some("space-evenly") => Distribute::SpaceEvenly,
+                    _ => Distribute::Start,
+                });
+                for (i, child) in p.children.iter().enumerate() {
+                    let slot = format!("{path}.children[{i}]");
+                    let item = &self.styles[self.nodes.items[&node_path(child, &slot)]];
+                    let content = if item.is_hidden() {
+                        if !child.item.as_ref().is_some_and(|p| p.reserve) {
+                            continue;
+                        }
+                        Leaf::new().into()
+                    } else {
+                        self.node(child, &slot, true, ids)
+                    };
+                    flex = flex.item(flex_item(content, item, column));
+                }
+                boxed!(
+                    flex,
+                    [if column {
+                        Direction::Horizontal
+                    } else {
+                        Direction::Vertical
+                    }]
+                )
+            }
             Node::Concat(concat) => self.concat(concat, slot, &path, table_root, ids),
             Node::Wrap(wrap) => self.wrap(wrap, &path, ids),
             Node::Plot(_) => {
@@ -1266,7 +1482,10 @@ impl Lowering<'_> {
         let id = SlabId::Plot(plot);
         ids.nodes.insert(plot_ref.path.clone(), id);
         let style = self.plot_area_style(plot);
-        let mut leaf = Leaf::new().id(id);
+        let mut leaf = Leaf::new()
+            .id(id)
+            .min_width(style.number(Property::MinWidth).unwrap_or_default())
+            .min_height(style.number(Property::MinHeight).unwrap_or_default());
         if let Some(width) = style.number(Property::Width) {
             leaf = leaf.min_width(width).max_width(width);
         } else if let Some(max_width) = style.number(Property::MaxWidth) {

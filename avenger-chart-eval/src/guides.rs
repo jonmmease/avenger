@@ -1667,6 +1667,7 @@ fn facets(
     let (kind, children, facet) = match &node.node {
         Some(Node::Concat(concat)) => ("concat", &concat.children[..], concat.facet.as_ref()),
         Some(Node::Wrap(wrap)) => ("wrap", &wrap.children[..], wrap.facet.as_ref()),
+        Some(Node::Layout(p)) => ("layout", &p.children[..], None),
         _ => return Ok(()),
     };
     let path = format!("{path}.{kind}");
@@ -1721,6 +1722,8 @@ pub(crate) fn node_path(node: &proto::Node, slot: &str) -> String {
         Node::Wrap(_) => "wrap",
         Node::Empty(_) => "empty",
         Node::Widget(_) => "widget",
+        Node::Layout(_) => "layout",
+        Node::Text(_) => "text",
     };
     format!("{slot}.{kind}")
 }
@@ -1799,7 +1802,8 @@ fn node_titles(
         Node::Plot(plot) => (plot.title.as_ref(), &[][..]),
         Node::Concat(concat) => (concat.title.as_ref(), &concat.children[..]),
         Node::Wrap(wrap) => (wrap.title.as_ref(), &wrap.children[..]),
-        Node::Empty(_) | Node::Widget(_) => return Ok(()),
+        Node::Layout(p) => (None, &p.children[..]),
+        Node::Text(_) | Node::Empty(_) | Node::Widget(_) => return Ok(()),
     };
     if let Some(spec) = spec {
         if let Some(guide) = title(inputs, &path, spec)? {

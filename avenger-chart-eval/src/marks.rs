@@ -634,35 +634,59 @@ pub(crate) fn text_values(
     let formatted = rows
         .resolve(
             Channel::Text,
-            &|values, _scale: Option<&ConfiguredScale>| {
-                let strings = matches!(
-                    values.data_type(),
-                    DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
-                );
-                if strings {
-                    let text = cast(values, &DataType::Utf8)?;
-                    return Ok(ScalarOrArray::new_array(
-                        text.as_string::<i32>()
-                            .iter()
-                            .map(|value| (value.unwrap_or_default().to_string(), Text::Given))
-                            .collect(),
-                    ));
-                }
-                let values = engine.format_array(values, format, PrecisionSharing::PerValue)?;
-                Ok(ScalarOrArray::new_array(
-                    values
-                        .into_iter()
-                        .map(|value| match value {
-                            LabelValue::Markup(markup) => (markup, Text::Markup),
-                            LabelValue::Str(text) => (text, Text::Formatted),
-                            _ => (String::new(), Text::Formatted),
-                        })
-                        .collect(),
-                ))
-            },
+            &|values, _scale: Option<&ConfiguredScale>| format_values(engine, values, format),
         )?
         .unwrap_or_else(|| scalar((String::new(), Text::Given)));
-    let syntax = proto::TextSyntax::try_from(text.syntax).unwrap_or_default();
+    syntax_values(formatted, text.syntax)
+}
+
+fn format_values(
+    engine: &avenger_typst_label::LabelEngine,
+    values: &ArrayRef,
+    format: &str,
+) -> Result<ScalarOrArray<(String, Text)>> {
+    if values.data_type() == &DataType::Null {
+        return Ok(scalar((String::new(), Text::Given)));
+    }
+    let strings = matches!(
+        values.data_type(),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+    );
+    if strings {
+        let text = cast(values, &DataType::Utf8)?;
+        return Ok(ScalarOrArray::new_array(
+            text.as_string::<i32>()
+                .iter()
+                .map(|value| (value.unwrap_or_default().to_string(), Text::Given))
+                .collect(),
+        ));
+    }
+    let values = engine.format_array(values, format, PrecisionSharing::PerValue)?;
+    Ok(ScalarOrArray::new_array(
+        values
+            .into_iter()
+            .map(|value| match value {
+                LabelValue::Markup(markup) => (markup, Text::Markup),
+                LabelValue::Str(text) => (text, Text::Formatted),
+                _ => (String::new(), Text::Formatted),
+            })
+            .collect(),
+    ))
+}
+
+pub(crate) fn label_values(
+    engine: &avenger_typst_label::LabelEngine,
+    values: &ArrayRef,
+    text: &proto::TextBox,
+) -> Result<(ScalarOrArray<String>, TextSyntaxMode)> {
+    syntax_values(format_values(engine, values, &text.format)?, text.syntax)
+}
+
+fn syntax_values(
+    formatted: ScalarOrArray<(String, Text)>,
+    syntax: i32,
+) -> Result<(ScalarOrArray<String>, TextSyntaxMode)> {
+    let syntax = proto::TextSyntax::try_from(syntax).unwrap_or_default();
     // Under Typst syntax, the given text is markup, and a formatted value is plain text.
     if syntax == proto::TextSyntax::Typst {
         return Ok((

@@ -71,6 +71,7 @@ pub struct EvaluatedChart {
     pub plots: Vec<EvaluatedPlot>,
     /// The widgets that draw, with the rectangles of their drawings.
     pub widgets: Vec<EvaluatedWidget>,
+    pub boxes: Vec<crate::boxes::EvaluatedBox>,
     pub warnings: Vec<EvalWarning>,
 }
 
@@ -101,6 +102,9 @@ pub struct EvaluatedPlot {
 impl EvaluatedPlot {
     /// Plot-local bounds for pointer input. A canvas excludes its gutters.
     pub fn input_bounds(&self) -> Option<[[f32; 2]; 2]> {
+        if self.rect[2] <= 0. || self.rect[3] <= 0. {
+            return None;
+        }
         match self.kind {
             CoordKind::Canvas => self.coords.projection().bounds(),
             _ => Some([[0., 0.], [self.rect[2], self.rect[3]]]),
@@ -155,6 +159,7 @@ struct Prepared {
     /// The natural width and height of each plot, which a lowering after a view takes again.
     natural: Vec<[Option<f32>; 2]>,
     widgets: Vec<PreparedWidget>,
+    labels: crate::boxes::Labels,
     lowered: Lowered,
     warnings: Vec<EvalWarning>,
 }
@@ -273,25 +278,36 @@ impl PreparedChart {
                         "a geo plot without the `geo` feature".into(),
                     ));
                 }
-                // Only the finished chart has its enclosing facets. Events carry
-                // the plot's whole partition, which must match the instance key.
-                for layer in &resolved.tree.layers[plot.layers.clone()] {
-                    let Some(scope) = layer.layer.scopes().first() else {
-                        continue;
-                    };
-                    let keys = &scope.panel_columns;
-                    if !keys.is_empty()
-                        && (keys.len() != plot.partition.len()
-                            || keys.iter().any(|key| !plot.partition.contains_key(key)))
-                    {
-                        return Err(avenger_chart::ChartError::Invalid {
-                            path: plot.path.clone(),
+            }
+            // Only the finished chart has its enclosing facets. Events carry
+            // the view's whole partition, which must match the instance key.
+            let layer_views = resolved.tree.plots.iter().flat_map(|plot| {
+                resolved.tree.layers[plot.layers.clone()]
+                    .iter()
+                    .filter_map(move |layer| {
+                        Some((&plot.path, &plot.partition, layer.layer.scopes().first()?))
+                    })
+            });
+            let boxes = resolved.tree.boxes.iter().filter_map(|b| {
+                Some((
+                    &b.path,
+                    &resolved.tree.partitions[&b.path],
+                    b.node.view()?.scopes.first()?,
+                ))
+            });
+            for (path, partition, scope) in layer_views.chain(boxes) {
+                let keys = &scope.panel_columns;
+                if !keys.is_empty()
+                    && (keys.len() != partition.len()
+                        || keys.iter().any(|key| !partition.contains_key(key)))
+                {
+                    return Err(avenger_chart::ChartError::Invalid {
+                            path: path.clone(),
                             reason: format!(
                                 "Repeated instance `{}` needs a facet for each GROUP BY column ({}). Use facet_wrap, facet_row or facet_column with the original column names",
                                 scope.id, keys.join(", ")
                             ),
                         }.into());
-                    }
                 }
             }
             let kinds = (resolved.scales.iter())
@@ -503,6 +519,7 @@ impl ChartEvaluator {
         let chart = &self.chart;
         let resolved = chart.resolve();
         if self.prepared.is_none() {
+            layout::validate_layouts(chart, &self.tree, &self.nodes, styles, host)?;
             #[allow(unused_mut)]
             let mut prepared = prepare(&Inputs {
                 chart,
@@ -545,6 +562,7 @@ impl ChartEvaluator {
         }
         if changed {
             prepared.lowered = layout::lower(&Lowering {
+                labels: &prepared.labels,
                 chart,
                 resolved: &resolved,
                 guides: &prepared.guides,
@@ -617,10 +635,10 @@ impl ChartEvaluator {
         // nearest its host, past its offset.
         let rects: Vec<avenger_layout::Rect> = (0..resolved.tree.plots.len())
             .map(|plot| {
-                let rect = solution
-                    .region(&SlabId::Plot(plot))
-                    .expect("the layout has every plot")
-                    .content;
+                let Some(region) = solution.region(&SlabId::Plot(plot)) else {
+                    return avenger_layout::Rect::default();
+                };
+                let rect = region.content;
                 match prepared.lowered.stacked.get(&plot) {
                     Some(&(thickness, offset)) => {
                         let side = layout::guide_side(resolved.tree.plots[plot].plot);
@@ -631,6 +649,17 @@ impl ChartEvaluator {
             })
             .collect();
 
+        // Hidden plots retain their indices, but must not fit a projection or
+        // change a saved view at an artificial zero size.
+        let sizes: Vec<_> = rects
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                solution
+                    .region(&SlabId::Plot(i))
+                    .map(|_| [r.width, r.height])
+            })
+            .collect();
         // Each position scale of a Cartesian plot fits at the size of its first plot: the plots of
         // a shared scale stand in matched tracks of one length.
         let mut positions: Vec<Option<ConfiguredScale>> = vec![None; resolved.scales.len()];
@@ -643,6 +672,9 @@ impl ChartEvaluator {
                 continue;
             }
             let plot = resolved.tree.layers[group.lead().layer].plot;
+            if sizes[plot].is_none() {
+                continue;
+            }
             let rect = rects[plot];
             let length = match group.channel {
                 Channel::Y => rect.height,
@@ -671,7 +703,6 @@ impl ChartEvaluator {
         }
         // Each polar plot fits its circle at its size, and the scales of `theta` and `radius` take
         // their ranges at its frame, which the plots of a shared scale share.
-        let sizes: Vec<[f32; 2]> = rects.iter().map(|rect| [rect.width, rect.height]).collect();
         let polar_fits = prepared.polars.fit(
             &sizes,
             &|plot| resolved.tree.plots[plot].identity.name(),
@@ -696,10 +727,35 @@ impl ChartEvaluator {
             [0.0, 0.0, canvas.width, canvas.height],
             true,
         ));
+        for (id, key, name) in &prepared.lowered.items {
+            if let Some(region) = solution.region(key) {
+                let r = region.outer;
+                marks.extend(backdrop(
+                    name,
+                    &styles[*id],
+                    [r.x, r.y, r.width, r.height],
+                    true,
+                ));
+            }
+        }
         let mut data = SceneData::new();
         let sources = crate::convert::selection::sources(&resolved);
         let mut plots = Vec::with_capacity(resolved.tree.plots.len());
         for (plot_index, plot_ref) in resolved.tree.plots.iter().enumerate() {
+            // Tool declarations and view state refer to stable plot indices. Keep
+            // the index without exposing a layer, drawing or input surface.
+            if sizes[plot_index].is_none() {
+                plots.push(EvaluatedPlot {
+                    name: plot_ref.name.clone(),
+                    identity: plot_ref.identity.clone(),
+                    kind: plot_ref.kind,
+                    rect: [0.; 4],
+                    coords: PlotCoords::cartesian([0., 0.], [None, None]),
+                    layers: Vec::new(),
+                    facets: plot_ref.facets(),
+                });
+                continue;
+            }
             let rect = rects[plot_index];
             let plot_size = [rect.width, rect.height];
             let canvas_fit = match &plot_ref.plot.coord {
@@ -942,6 +998,16 @@ impl ChartEvaluator {
                 .labels(plot, fit, guide.labels[side].0, slot);
             marks.extend(labels.map(SceneMark::from));
         }
+        let boxes = crate::boxes::draw(
+            chart,
+            &resolved,
+            &prepared.labels,
+            &prepared.lowered,
+            &solution,
+            &self.nodes,
+            styles,
+            &mut marks,
+        );
         // Each widget that draws, in its slab or in the box of its leaf, at the value of its
         // clause or of its variable.
         let mut slots = layout::widget_slots(&prepared.widgets, &prepared.lowered, &solution);
@@ -977,6 +1043,7 @@ impl ChartEvaluator {
             },
             data,
             plots,
+            boxes,
             widgets,
             warnings,
         })
@@ -2199,7 +2266,9 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
         },
         &mut warnings,
     );
+    let labels = crate::boxes::labels(resolved, chart, nodes, styles, engine)?;
     let lowered = layout::lower(&Lowering {
+        labels: &labels,
         chart,
         resolved,
         guides: &guides,
@@ -2219,6 +2288,7 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
         geo_plots,
         natural,
         widgets,
+        labels,
         lowered,
         warnings,
     })

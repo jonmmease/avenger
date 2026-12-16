@@ -572,3 +572,371 @@ fn titles_of_compositions_run_along_their_side() {
         assert_eq!(count(&chart, [640.0, 320.0], title), 1, "{title}");
     }
 }
+
+#[test]
+fn layout_reflows_at_the_padded_breakpoint() {
+    use avenger_chart::proto::{FlexWrap, Layout, TextBox, WrapMode};
+    for wrap in [WrapMode::Greedy, WrapMode::Column] {
+        let items = ["a", "b", "c"].map(|name| {
+            Layout::builder()
+                .gap(6.)
+                .id(name)
+                .interactive(true)
+                .children([TextBox::new(name).min_width(60.)])
+        });
+        let chart = Chart::builder(
+            Layout::builder()
+                .flex_wrap(FlexWrap::Wrap)
+                .gap(6.)
+                .children(items)
+                .wrap_mode(wrap)
+                .padding(4.),
+        )
+        .padding_left(0.)
+        .padding_right(0.)
+        .padding_top(0.)
+        .padding_bottom(0.)
+        .build()
+        .unwrap();
+        let mut eval = evaluator(&chart);
+        for width in [200., 199., 200.] {
+            let evaluated = eval.evaluate(&host([width, 200.])).unwrap();
+            let boxes = evaluated.boxes;
+            assert_eq!(boxes.len(), 3);
+            let rects = boxes.iter().map(|b| b.rect).collect::<Vec<_>>();
+            let [x, y, w, h] = rects[0];
+            assert_eq!([x, y, w], [4., 4., 60.], "{rects:?}");
+            assert_eq!(
+                rects[1][0],
+                if width == 200. || wrap == WrapMode::Greedy {
+                    70.
+                } else {
+                    4.
+                },
+                "{rects:?}"
+            );
+            assert_eq!(
+                rects[2][1],
+                if width == 200. {
+                    4.
+                } else if wrap == WrapMode::Greedy {
+                    4. + h + 6.
+                } else {
+                    4. + 2. * (h + 6.)
+                },
+                "{rects:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn layout_text_reserves_the_candidate_width_and_uses_the_right_edge() {
+    use avenger_chart::proto::{Layout, TextAlign, TextBox};
+    let draw = |s: &str| {
+        let chart = Chart::builder(
+            Layout::builder().gap(6.).children([
+                TextBox::new(s)
+                    .measure_over(Value::list(Arc::new(arrow::array::StringArray::from(
+                        vec!["100", "99"],
+                    ))))
+                    .text_align(TextAlign::End),
+                TextBox::new("after"),
+            ]),
+        )
+        .build()
+        .unwrap();
+        scene_text_positions(&evaluate(&chart, [400., 100.]).scene.marks)
+    };
+    let a = draw("9");
+    let b = draw("100");
+    assert_eq!(a.len(), 2);
+    assert_eq!(a[0].1, b[0].1);
+    assert_eq!(a[1].1, b[1].1);
+    assert!(draw("10000")[1].1[0] > b[1].1[0]);
+}
+
+#[test]
+fn layout_keeps_the_concats_tracks_and_legend_together_in_one_slot() {
+    use avenger_chart::proto::{Layout, Node};
+    let plot = || {
+        Plot::cartesian([CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder().x("weight").y("mpg").color("origin"),
+        )])
+        .width(100.)
+        .height(80.)
+    };
+    let pair = Concat::new(Direction::Row).children([plot(), plot()]);
+    let chart = Chart::builder(
+        Layout::builder()
+            .gap(6.)
+            .children([Node::concat(pair), Node::plot(plot())]),
+    )
+    .build()
+    .unwrap();
+    let out = evaluate(&chart, [900., 240.]);
+    assert_eq!(out.plots.len(), 3);
+    assert_eq!(
+        scene_texts(&out.scene.marks)
+            .iter()
+            .filter(|s| *s == "origin")
+            .count(),
+        2
+    );
+    let rects = out.plots.iter().map(|plot| plot.rect).collect::<Vec<_>>();
+    assert!(rects.iter().all(|r| (r[2] - 100.).abs() < 0.5), "{rects:?}");
+    assert!(
+        rects.windows(2).all(|pair| pair[0][0] + 100. < pair[1][0]),
+        "{rects:?}"
+    );
+}
+
+#[test]
+fn layout_stretch_grows_the_target_and_preserves_the_contents() {
+    use avenger_chart::proto::{CrossAlignment, Layout, TextBox};
+    let row = |id: &str, width| {
+        Layout::builder()
+            .gap(6.)
+            .id(id)
+            .interactive(true)
+            .children([TextBox::new(id).min_width(width), TextBox::new("end")])
+    };
+    let chart = Chart::builder(
+        Layout::builder()
+            .flex_direction(avenger_chart::proto::FlexDirection::Column)
+            .align_items(CrossAlignment::Stretch)
+            .children([row("a", 25.), row("b", 80.)]),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .build()
+    .unwrap();
+    let mut eval = evaluator(&chart);
+    for width in [240., 360.] {
+        let out = eval.evaluate(&host([width, 180.])).unwrap();
+        assert_eq!(out.boxes.len(), 2);
+        // A standalone column fits its contents across the main axis.
+        let w = out.boxes[1].rect[2];
+        assert!(w >= 80. && w < width);
+        assert_eq!(out.boxes[0].rect[2], w);
+        let ends = scene_text_positions(&out.scene.marks)
+            .into_iter()
+            .filter(|(s, _)| s == "end")
+            .map(|(_, pos)| pos[0])
+            .collect::<Vec<_>>();
+        assert_eq!(ends, [31., 86.]);
+    }
+}
+
+#[test]
+fn layout_root_only_hits_its_measured_box() {
+    use avenger_chart::proto::{Layout, TextBox};
+    let chart = Chart::builder(
+        Layout::builder()
+            .gap(6.)
+            .padding(4.)
+            .interactive(true)
+            .id("pick")
+            .children([
+                TextBox::new("a").min_width(14.),
+                TextBox::new("b").min_width(40.),
+            ]),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .padding_top(0.)
+    .build()
+    .unwrap();
+    let out = evaluate(&chart, [400., 200.]);
+    let b = &out.boxes[0];
+    assert_eq!(b.rect[2], 400., "{b:?}");
+    assert!(b.contains([1., 1.]));
+    assert!(
+        !b.contains([390., 190.]) && !b.contains([5., 150.]),
+        "{b:?}"
+    );
+}
+
+#[test]
+fn layout_wrap_has_a_facet_header_on_each_label_and_target() {
+    use avenger_chart::proto::{Layout, TextBox};
+    let panels = Node::partitions(&cars_dataset(), "origin", PartitionOrder::Ascending, |_| {
+        Ok(Layout::builder()
+            .gap(6.)
+            .id("pick")
+            .interactive(true)
+            .children([TextBox::new("pick")]))
+    })
+    .unwrap();
+    let chart = Chart::builder(Wrap::builder().facet("origin").children(panels))
+        .build()
+        .unwrap();
+    let out = evaluate(&chart, [600., 180.]);
+    let labels = scene_texts(&out.scene.marks);
+    for origin in ["Europe", "Japan", "USA"] {
+        assert!(labels.iter().any(|s| s == origin), "{labels:?}");
+    }
+    assert_eq!(out.boxes.len(), 3);
+    assert_ne!(out.boxes[0].panel, out.boxes[1].panel);
+}
+
+#[test]
+fn layout_cascades_sizing_and_alignment_on_the_direct_child() {
+    use avenger_chart::proto::{JustifyContent, Layout, LayoutItem};
+    let run = |justify: Option<JustifyContent>, css: &str| {
+        let children = ["a", "b"].map(|id| {
+            Node::layout(Layout::builder().id(id).interactive(true).padding(12.))
+                .item(LayoutItem::builder().length(60.))
+        });
+        let mut row = Layout::builder()
+            .classes(["tools"])
+            .id("tools")
+            .interactive(true)
+            .children(children);
+        if let Some(j) = justify {
+            row = row.justify_content(j);
+        }
+        let chart = Chart::builder(row)
+            .padding_left(0.)
+            .padding_right(0.)
+            .padding_top(0.)
+            .padding_bottom(0.)
+            .build()
+            .unwrap();
+        let mut eval =
+            ChartEvaluator::new(chart, cascade_with(css), engine(), Registry::new()).unwrap();
+        let out = eval.evaluate(&host([400., 200.])).unwrap();
+        out.boxes.iter().map(|b| b.rect).collect::<Vec<_>>()
+    };
+    let first = run(None, "");
+    assert_eq!(
+        first,
+        [[0., 0., 400., 24.], [0., 0., 60., 24.], [60., 0., 60., 24.]]
+    );
+    let between = run(Some(JustifyContent::SpaceBetween), "");
+    assert_eq!(between[2][0], 340.);
+    assert_eq!(between, run(None, ".tools {justify-content:space-between}"));
+    assert_eq!(
+        first,
+        run(
+            Some(JustifyContent::Normal),
+            ".tools {justify-content:space-between}"
+        )
+    );
+    assert_eq!(
+        between,
+        run(
+            Some(JustifyContent::Start),
+            ".tools {justify-content:space-between !important}"
+        )
+    );
+}
+
+#[test]
+fn layout_wraps_then_grows_each_line_with_its_own_weights() {
+    use avenger_chart::proto::{FlexWrap, Layout, LayoutItem};
+    for source in 0..3 {
+        let children = [("a", 1.), ("b", 2.), ("c", 1.)].map(|(id, grow)| {
+            let child = Node::layout(Layout::builder().id(id).interactive(true).padding(4.));
+            match source {
+                0 => child.item(LayoutItem::builder().flex_basis(100.).flex_grow(grow)),
+                1 => child,
+                _ => child.item(LayoutItem::builder().flex_grow(grow)),
+            }
+        });
+        let row = Layout::builder().classes(["tools"]).children(children);
+        let row = if source == 0 {
+            row.flex_wrap(FlexWrap::Wrap).gap(10.)
+        } else {
+            row
+        };
+        let chart = Chart::builder(row)
+            .padding_left(0.)
+            .padding_right(0.)
+            .padding_top(0.)
+            .padding_bottom(0.)
+            .build()
+            .unwrap();
+        let css=match source {
+            0=>"",
+            1=>".tools { flex-wrap:wrap; gap:10px } .tools > plot { flex:1 1 100px } #b {flex-grow:2}",
+            _=>".tools {flex-wrap:wrap;gap:10px} .tools > plot {flex-basis:100px}",
+        };
+        let mut eval =
+            ChartEvaluator::new(chart, cascade_with(css), engine(), Registry::new()).unwrap();
+        for w in [320., 300., 320.] {
+            let out = eval.evaluate(&host([w, 200.])).unwrap();
+            let r = out.boxes.iter().map(|b| b.rect).collect::<Vec<_>>();
+            if w == 320. {
+                assert_eq!(
+                    r,
+                    [
+                        [0., 0., 100., 8.],
+                        [110., 0., 100., 8.],
+                        [220., 0., 100., 8.]
+                    ],
+                    "source {source}"
+                );
+            } else {
+                assert_eq!(
+                    r,
+                    [
+                        [0., 0., 130., 8.],
+                        [140., 0., 160., 8.],
+                        [0., 18., 300., 8.]
+                    ],
+                    "source {source}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn layout_validates_only_the_active_axis_after_a_resize() {
+    use avenger_chart::proto::{Layout, LayoutItem, TextBox};
+    let child = NodeBuilder::from(TextBox::new("label"))
+        .item(LayoutItem::builder().min_height(90.).max_height(40.));
+    let chart = Chart::builder(Layout::builder().classes(["tools"]).children([child]))
+        .build()
+        .unwrap();
+    let css = "@container (width < 400px) { .tools {flex-direction:column} }
+             @container (width < 300px) { .tools {flex-wrap:wrap} }";
+    let mut eval =
+        ChartEvaluator::new(chart, cascade_with(css), engine(), Registry::new()).unwrap();
+    eval.evaluate(&host([500., 200.])).unwrap();
+    for (width, reason) in [(350., "min-height"), (250., "flex-wrap")] {
+        let err = eval
+            .evaluate(&host([width, 200.]))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains(reason), "{err}");
+    }
+    eval.evaluate(&host([500., 200.])).unwrap();
+}
+
+#[test]
+fn layout_checks_hidden_bounds_only_when_reserved() {
+    use avenger_chart::proto::{Layout, LayoutDisplay, LayoutItem, TextBox};
+    for reserve in [false, true] {
+        let child = Node::layout(Layout::builder().display(LayoutDisplay::None)).item(
+            LayoutItem::builder()
+                .reserve(reserve)
+                .min_width(60.)
+                .max_width(40.),
+        );
+        let chart = Chart::builder(
+            Layout::builder().children([child, NodeBuilder::from(TextBox::new("visible"))]),
+        )
+        .build()
+        .unwrap();
+        let result = evaluator(&chart).evaluate(&host([400., 100.]));
+        if reserve {
+            assert!(result.err().unwrap().to_string().contains("min-width"));
+        } else {
+            result.unwrap();
+        }
+    }
+}

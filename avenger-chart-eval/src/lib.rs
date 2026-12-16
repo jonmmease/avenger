@@ -7,6 +7,8 @@
 //! tree's styles for the host inputs.
 
 mod bins;
+mod boxes;
+pub use boxes::EvaluatedBox;
 pub mod change;
 mod convert;
 mod encode;
