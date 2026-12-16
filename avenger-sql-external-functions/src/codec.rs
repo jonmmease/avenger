@@ -1,14 +1,17 @@
 use super::*;
 use datafusion::common::{DataFusionError, ScalarValue};
 
-pub(crate) fn check(ty: &ValueType, physical: &DataType) -> Result<()> {
+pub fn check(ty: &ValueType, physical: &DataType) -> Result<()> {
     if !ty.accepts(physical) {
-        return exec_err!("JavaScript argument expected {:?}, found {physical}", ty);
+        return exec_err!(
+            "external function argument expected {:?}, found {physical}",
+            ty
+        );
     }
     Ok(())
 }
 
-pub(crate) fn encode(value: &ScalarValue, out: &mut Vec<u8>) -> Result<()> {
+pub fn encode(value: &ScalarValue, out: &mut Vec<u8>) -> Result<()> {
     match value {
         v if v.is_null() => out.push(0),
         ScalarValue::Boolean(Some(v)) => out.push(1 + u8::from(*v)),
@@ -29,7 +32,7 @@ pub(crate) fn encode(value: &ScalarValue, out: &mut Vec<u8>) -> Result<()> {
         | ScalarValue::LargeBinary(Some(v))
         | ScalarValue::FixedSizeBinary(_, Some(v)) => {
             if v.len() > MAX_BYTES.saturating_sub(out.len() + 5) {
-                return exec_err!("JavaScript input exceeds 64 MiB");
+                return exec_err!("external function input exceeds 64 MiB");
             }
             out.push(8);
             out.extend((v.len() as u32).to_le_bytes());
@@ -45,17 +48,17 @@ pub(crate) fn encode(value: &ScalarValue, out: &mut Vec<u8>) -> Result<()> {
         | ScalarValue::Utf8View(Some(v))
         | ScalarValue::LargeUtf8(Some(v)) => {
             if v.len() > MAX_BYTES.saturating_sub(out.len() + 5) {
-                return exec_err!("JavaScript input exceeds 64 MiB");
+                return exec_err!("external function input exceeds 64 MiB");
             }
             out.push(5);
             out.extend((v.len() as u32).to_le_bytes());
             out.extend(v.as_bytes())
         }
-        _ => return exec_err!("Unsupported JavaScript argument type"),
+        _ => return exec_err!("Unsupported external function argument type"),
     }
     Ok(())
 }
-pub(crate) fn decode(input: &mut &[u8], ty: &ValueType) -> Result<ScalarValue> {
+pub fn decode(input: &mut &[u8], ty: &ValueType) -> Result<ScalarValue> {
     if matches!(ty, ValueType::Array(_) | ValueType::Struct(_)) {
         let mut output = nested::Output::new(ty);
         let mut left = nested::LIMIT;
@@ -64,7 +67,7 @@ pub(crate) fn decode(input: &mut &[u8], ty: &ValueType) -> Result<ScalarValue> {
     }
     fn take<'a>(input: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
         let Some((head, rest)) = input.split_at_checked(n) else {
-            return exec_err!("Incomplete JavaScript result");
+            return exec_err!("Incomplete external function result");
         };
         *input = rest;
         Ok(head)
@@ -81,7 +84,7 @@ pub(crate) fn decode(input: &mut &[u8], ty: &ValueType) -> Result<ScalarValue> {
         (4, DataType::Decimal128(..) | DataType::Decimal256(..)) => {
             let n = f64::from_le_bytes(take(input, 8)?.try_into().unwrap());
             if !n.is_finite() || n.abs() > 9007199254740991.0 {
-                return exec_err!("Unsafe JavaScript decimal result");
+                return exec_err!("Unsafe external function decimal result");
             }
             decimal::parse(&n.to_string(), matches!(ty, ValueType::BigNumeric))?
         }
@@ -107,11 +110,11 @@ pub(crate) fn decode(input: &mut &[u8], ty: &ValueType) -> Result<ScalarValue> {
         (5, DataType::Utf8View | DataType::Utf8 | DataType::LargeUtf8) => {
             let n = u32::from_le_bytes(take(input, 4)?.try_into().unwrap()) as usize;
             let value = std::str::from_utf8(take(input, n)?)
-                .map_err(|_| DataFusionError::Execution("Invalid JavaScript string".into()))?
+                .map_err(|_| DataFusionError::Execution("Invalid external function string".into()))?
                 .to_owned();
             ScalarValue::Utf8View(Some(value))
         }
-        _ => return exec_err!("Invalid JavaScript result type"),
+        _ => return exec_err!("Invalid external function result type"),
     })
 }
 

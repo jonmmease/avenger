@@ -19,13 +19,13 @@ use datafusion::{
 };
 use std::sync::Arc;
 use tree::HIDDEN;
-pub(crate) use tree::{nodes, Tree};
+pub use tree::{nodes, Tree};
 
-pub(super) fn invalid() -> DataFusionError {
-    DataFusionError::Execution("Invalid JavaScript column or buffer limit exceeded".into())
+pub fn invalid() -> DataFusionError {
+    DataFusionError::Execution("Invalid external function column or buffer limit exceeded".into())
 }
 
-pub(super) struct Buffers {
+pub struct Buffers {
     pub len: usize,
     pub nulls: usize,
     pub validity: Vec<u8>,
@@ -33,7 +33,7 @@ pub(super) struct Buffers {
     pub values: Vec<u8>,
 }
 
-pub(super) fn bit(bits: &[u8], i: usize) -> bool {
+pub fn bit(bits: &[u8], i: usize) -> bool {
     bits[i / 8] & (1 << (i % 8)) != 0
 }
 
@@ -44,7 +44,7 @@ fn bitmap(bits: &[u8], n: usize) -> Result<BooleanBuffer> {
     Ok(BooleanBuffer::new(bits.to_vec().into(), 0, n))
 }
 
-pub(super) fn validity(bits: &[u8], n: usize, nulls: usize) -> Result<Option<NullBuffer>> {
+pub fn validity(bits: &[u8], n: usize, nulls: usize) -> Result<Option<NullBuffer>> {
     if nulls == 0 && bits.is_empty() {
         return Ok(None);
     }
@@ -55,7 +55,7 @@ pub(super) fn validity(bits: &[u8], n: usize, nulls: usize) -> Result<Option<Nul
     Ok(Some(buffer))
 }
 
-pub(super) struct Selection<'a> {
+pub struct Selection<'a> {
     pub start: usize,
     pub len: usize,
     pub rows: Option<&'a [usize]>,
@@ -70,7 +70,8 @@ impl Selection<'_> {
 impl Buffers {
     pub fn gather(ty: &ValueType, a: &ArrayRef, sel: &Selection<'_>, limit: usize) -> Result<Self> {
         let n = sel.len;
-        if !ty.accepts(a.data_type())
+        if n.div_ceil(8) > limit
+            || !ty.accepts(a.data_type())
             || (0..n).any(|i| sel.index(i) != HIDDEN && sel.index(i) >= a.len())
         {
             return Err(invalid());
@@ -271,7 +272,7 @@ impl Buffers {
 }
 
 /// Reconstruct only from checked, canonical slices. Guest bytes may be unaligned.
-pub(super) fn array(
+pub fn array(
     ty: &ValueType,
     n: usize,
     nulls: Option<NullBuffer>,

@@ -3,9 +3,9 @@
 use super::*;
 use datafusion::common::ScalarValue;
 
-pub(crate) const HIDDEN: usize = usize::MAX;
+pub const HIDDEN: usize = usize::MAX;
 
-pub(crate) fn nodes(ty: &ValueType) -> usize {
+pub fn nodes(ty: &ValueType) -> usize {
     match ty {
         ValueType::Array(child) => 1 + nodes(child),
         ValueType::Struct(fields) => 1 + fields.iter().map(|(_, t)| nodes(t)).sum::<usize>(),
@@ -13,7 +13,7 @@ pub(crate) fn nodes(ty: &ValueType) -> usize {
     }
 }
 
-pub(crate) struct Tree {
+pub struct Tree {
     pub buffers: Vec<Buffers>,
     pub left: usize,
     pub bytes: usize,
@@ -28,13 +28,32 @@ impl Tree {
     }
 
     pub fn gather(&mut self, ty: &ValueType, a: &ArrayRef, s: &Selection<'_>) -> Result<()> {
-        if !ty.accepts(a.data_type())
+        self.gather_inner(ty, a, s, crate::MAX_BYTES)
+    }
+
+    fn gather_inner(
+        &mut self,
+        ty: &ValueType,
+        a: &ArrayRef,
+        s: &Selection<'_>,
+        scratch: usize,
+    ) -> Result<()> {
+        let remaining = |n: usize| {
+            scratch
+                .checked_sub(n.checked_mul(size_of::<usize>()).ok_or_else(invalid)?)
+                .ok_or_else(invalid)
+        };
+        if s.start
+            .checked_add(s.len)
+            .is_none_or(|end| end > s.rows.map_or(a.len(), |r| r.len()))
+            || !ty.accepts(a.data_type())
             || (0..s.len).any(|i| s.index(i) != HIDDEN && s.index(i) >= a.len())
         {
             return Err(invalid());
         }
         if let DataType::Dictionary(..) = a.data_type() {
             let dict = a.as_any_dictionary();
+            let scratch = remaining(s.len)?;
             let mut rows = Vec::with_capacity(s.len);
             for i in 0..s.len {
                 let j = s.index(i);
@@ -53,7 +72,7 @@ impl Tree {
                 }
                 rows.push(k);
             }
-            return self.gather(ty, dict.values(), &Selection::from_rows(&rows));
+            return self.gather_inner(ty, dict.values(), &Selection::from_rows(&rows), scratch);
         }
         let mut b = Buffers::gather(ty, a, s, self.bytes)?;
         match ty {
@@ -62,6 +81,7 @@ impl Tree {
                     .left
                     .checked_sub(s.len.checked_mul(fields.len()).ok_or_else(invalid)?)
                     .ok_or_else(invalid)?;
+                let scratch = remaining(s.len)?;
                 let rows = (0..s.len)
                     .map(|i| {
                         if b.nulls == 0 || bit(&b.validity, i) {
@@ -73,14 +93,15 @@ impl Tree {
                     .collect::<Vec<_>>();
                 self.store(b)?;
                 for ((_, t), col) in fields.iter().zip(a.as_struct().columns()) {
-                    self.gather(t, col, &Selection::from_rows(&rows))?;
+                    self.gather_inner(t, col, &Selection::from_rows(&rows), scratch)?;
                 }
             }
             ValueType::Array(child) => {
-                if (s.len + 1) * 4 > self.bytes {
+                if s.len >= self.bytes.saturating_sub(b.validity.len()) / 4 {
                     return Err(invalid());
                 }
                 let mut rows = Vec::new();
+                let mut count = 0usize;
                 b.offsets.reserve_exact((s.len + 1) * 4);
                 b.offsets.extend(0i32.to_le_bytes());
                 // Views can overlap or go backwards. Gather only referenced spans,
@@ -88,20 +109,39 @@ impl Tree {
                 macro_rules! list {
                     ($a:expr,$span:expr) => {{
                         let list = $a;
-                        for i in 0..s.len {
-                            if b.nulls == 0 || bit(&b.validity, i) {
-                                let row = s.index(i);
-                                let (start, len) = ($span)(list, row);
-                                let start = usize::try_from(start).map_err(|_| invalid())?;
-                                let len = usize::try_from(len).map_err(|_| invalid())?;
-                                self.left = self.left.checked_sub(len).ok_or_else(invalid)?;
-                                let end = start.checked_add(len).ok_or_else(invalid)?;
-                                if end > list.values().len() {
+                        for emit in [false, true] {
+                            if emit {
+                                if minimum(child, count)?
+                                    > self
+                                        .bytes
+                                        .saturating_sub(b.offsets.len() + b.validity.len())
+                                {
                                     return Err(invalid());
                                 }
-                                rows.extend(start..end);
+                                rows.reserve_exact(count);
                             }
-                            b.offsets.extend((rows.len() as i32).to_le_bytes());
+                            for i in 0..s.len {
+                                if b.nulls == 0 || bit(&b.validity, i) {
+                                    let row = s.index(i);
+                                    let (start, len) = ($span)(list, row);
+                                    let start = usize::try_from(start).map_err(|_| invalid())?;
+                                    let len = usize::try_from(len).map_err(|_| invalid())?;
+                                    let end = start.checked_add(len).ok_or_else(invalid)?;
+                                    if end > list.values().len() {
+                                        return Err(invalid());
+                                    }
+                                    if emit {
+                                        rows.extend(start..end);
+                                        continue;
+                                    }
+                                    self.left = self.left.checked_sub(len).ok_or_else(invalid)?;
+                                    count = count.checked_add(len).ok_or_else(invalid)?;
+                                    remaining(count)?;
+                                }
+                                if !emit {
+                                    b.offsets.extend((count as i32).to_le_bytes());
+                                }
+                            }
                         }
                         list.values()
                     }};
@@ -131,7 +171,9 @@ impl Tree {
                     _ => return Err(invalid()),
                 };
                 self.store(b)?;
-                self.gather(child, child_array, &Selection::from_rows(&rows))?;
+                let scratch = remaining(count)?;
+
+                self.gather_inner(child, child_array, &Selection::from_rows(&rows), scratch)?;
             }
             _ => self.store(b)?,
         }
@@ -146,4 +188,27 @@ impl<'a> Selection<'a> {
             rows: Some(rows),
         }
     }
+}
+
+fn minimum(ty: &ValueType, n: usize) -> Result<usize> {
+    use ValueType::*;
+    let width = match ty {
+        Boolean => return Ok(n.div_ceil(8)),
+        Struct(fields) => {
+            return fields.iter().try_fold(0usize, |total, (_, t)| {
+                total.checked_add(minimum(t, n)?).ok_or_else(invalid)
+            })
+        }
+        String | Bytes | Array(_) => {
+            return n
+                .checked_add(1)
+                .and_then(|v| v.checked_mul(4))
+                .ok_or_else(invalid)
+        }
+        Numeric => 16,
+        BigNumeric => 32,
+        Date => 4,
+        _ => 8,
+    };
+    n.checked_mul(width).ok_or_else(invalid)
 }
