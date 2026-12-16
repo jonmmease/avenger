@@ -44,6 +44,12 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    /// A failed layout has no coordinate system to continue a gesture in.
+    pub(crate) fn cancel_geometry(&mut self) {
+        self.cancelled |= self.layout.take().is_some();
+        self.cancelled |= self.press.take().is_some();
+    }
+
     /// A collapsed drawing has no pointer position. Restoring it cannot resume a drag.
     pub(crate) fn cancel_hidden(
         &mut self,

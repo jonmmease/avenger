@@ -717,19 +717,37 @@ async fn layout_reserved_blanks_are_not_tab_stops() {
             .with_scope(id, ScopeKind::Component)
             .focusable()
     };
-    let view =
-        Chart::builder(
-            Layout::builder().gap(8.).children([
-                NodeBuilder::from(button("back")),
+    let view = Chart::builder(
+        Layout::builder()
+            .gap(8.)
+            .classes(["buttons"])
+            .columns(3)
+            .children([
+                NodeBuilder::from(button("back")).item(LayoutItem::builder().row(1).column(3)),
                 NodeBuilder::from(Empty::builder())
                     .item(LayoutItem::builder().length(64.).reserve(true)),
                 NodeBuilder::from(button("next")),
             ]),
+    )
+    .build()
+    .unwrap();
+    use avenger_chart_app::{ChartApp, ChartUpdates};
+    let updates = ChartUpdates::new();
+    let mut app=ChartApp::new(view,cascade_with(".buttons{display:grid} @container (width < 600px){.buttons{display:flex;flex-direction:column}}"),engine())
+        .size([600.,160.]).updates(&updates).build().await.unwrap().with_runtime(tokio::runtime::Handle::current()).unwrap();
+    updates.capture_events(true);
+    app.refresh().await;
+    // Placement is reversed on screen. Tab still follows source order.
+    for (width, id) in [(600., "back"), (599., "next")] {
+        send(
+            &mut app,
+            [WindowEvent::WindowResize(
+                avenger_eventstream::window::WindowResizeEvent {
+                    size: [width, 160.],
+                },
+            )],
         )
-        .build()
-        .unwrap();
-    let mut app = capturing(view).await;
-    for id in ["back", "next"] {
+        .await;
         let rows = moves(&mut app, [tab()]).await;
         assert!(
             rows.contains(&row(types::FOCUS, Some(id), Some(id))),
