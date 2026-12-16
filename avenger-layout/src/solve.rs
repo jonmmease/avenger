@@ -1271,6 +1271,15 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             })
             .collect();
         TrackOwnerProblem {
+            weighted_first: tree.grid(owner_plan.node).is_some_and(|grid| {
+                matches!(
+                    grid.kind,
+                    GridKind::Grid {
+                        weighted_first: true,
+                        ..
+                    }
+                )
+            }),
             tracks,
             groups: &owner_plan.groups,
             grids,

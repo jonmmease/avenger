@@ -808,6 +808,167 @@ fn a_preferred_track_and_a_fractional_track_share_the_same_unit_at_natural_size(
 }
 
 #[test]
+fn a_spanning_heading_can_grow_the_control_track_before_the_labels_on_either_axis() {
+    let label = preferred(0., None, None, None);
+    let slider = |max| preferred(0., None, Some(1.), max);
+    let heading = leaf(0., 0.).max_content(Size::new(300., 300.));
+    for (second, expected) in [
+        (slider(None), [80., 220.]),
+        (slider(Some(180.)), [120., 180.]),
+        (label.clone(), [130., 170.]),
+    ] {
+        for direction in [H, V] {
+            let axis = [label.clone(), second.clone()];
+            let mut grid = match direction {
+                H => Grid::new(axis, auto(2)),
+                V => Grid::new(auto(2), axis),
+            }
+            .id("form");
+            let cell = |i, j| match direction {
+                H => GridSlot::new(i, j),
+                V => GridSlot::new(j, i),
+            };
+            let span = match direction {
+                H => cell(0, 0).span(2, 1),
+                V => cell(0, 0).span(1, 2),
+            };
+            grid = grid
+                .child(span, heading.clone())
+                .child(cell(0, 1), leaf(80., 80.))
+                .child(cell(1, 1), leaf(120., 120.));
+            let lengths = |grid| {
+                let result = no_canvas(grid);
+                match direction {
+                    H => widths(&result, "form"),
+                    V => heights(&result, "form"),
+                }
+            };
+            for grid in [grid.clone(), grid.independent_cells()] {
+                assert_eq!(lengths(grid.clone()), [130., 170.]);
+                assert_eq!(lengths(grid.grow_weighted_tracks_first()), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn spans_stop_at_soft_limits_and_count_each_interior_gap_once() {
+    let weighted = |weight, max| preferred(0., None, Some(weight), max);
+    let intrinsic = preferred(0., None, None, None);
+    let grid = |a, b, gap, minimum| {
+        Grid::new([a, b], auto(2))
+            .id("grid")
+            .grow_weighted_tracks_first()
+            .column_gap(Gap::new(gap))
+            .child(
+                GridSlot::new(0, 0).span(2, 1),
+                leaf(minimum, 10.)
+                    .max_content(Size::new(100., 10.))
+                    .id("heading"),
+            )
+            .child(GridSlot::new(0, 1), leaf(20., 10.))
+            .child(GridSlot::new(1, 1), leaf(20., 10.))
+    };
+    let capped = weighted(1., Some(30.));
+    for (a, b, gap, expected) in [
+        (capped.clone(), weighted(1., None), 10., [30., 60.]),
+        (
+            preferred(0., Some(30.), None, None),
+            intrinsic.clone(),
+            0.,
+            [30., 70.],
+        ),
+        (capped.clone(), weighted(1., Some(40.)), 0., [30., 40.]),
+        (Track::px(30.), intrinsic, 0., [30., 70.]),
+        (Track::px(30.), Track::px(40.), 0., [30., 40.]),
+    ] {
+        assert_eq!(widths(&no_canvas(grid(a, b, gap, 0.)), "grid"), expected);
+    }
+
+    // The span grows both columns equally. Only the final surplus uses weights.
+    let unequal = grid(weighted(1., None), weighted(3., None), 0., 0.);
+    assert_eq!(widths(&no_canvas(unequal.clone()), "grid"), [50., 50.]);
+    assert_eq!(widths(&sized(unequal, 180., 20.), "grid"), [70., 110.]);
+
+    let hard: L = grid(capped, weighted(1., Some(40.)), 0., 100.).into();
+    let result = hard.solve(&explained_size()).unwrap();
+    assert_eq!(widths(&result, "grid").iter().sum::<f32>(), 100.);
+    let owners = &result.explanation().sizes.as_ref().unwrap().owners;
+    let columns = owners.iter().find(|o| o.direction == H).unwrap();
+    for track in &columns.tracks {
+        assert_eq!(track.set_by, Some(path_of(&result, "heading")));
+    }
+    assert!(
+        result
+            .report()
+            .contains("Preferred content (min 0) weight 1 up to 30")
+    );
+}
+
+#[test]
+fn neighboring_spans_keep_matched_tracks_equal_and_fall_back_after_a_cap() {
+    let label = preferred(0., None, None, None).tag("label");
+    let grid = Grid::new(
+        [
+            label.clone(),
+            preferred(0., None, Some(1.), Some(60.)),
+            label,
+        ],
+        auto(2),
+    )
+    .id("grid")
+    .grow_weighted_tracks_first()
+    .match_tag("label")
+    .child(GridSlot::new(0, 0).span(2, 1), leaf(90., 10.))
+    .child(GridSlot::new(1, 1).span(2, 1), leaf(120., 10.));
+    assert_eq!(widths(&no_canvas(grid), "grid"), [60., 60., 60.]);
+}
+
+#[test]
+fn a_wrapping_label_in_a_preferred_grid_remeasures_at_its_assigned_width() {
+    let layout: L = Grid::new(
+        [Track::px(80.), preferred(0., None, Some(1.), None)],
+        auto(2),
+    )
+    .independent_cells()
+    .grow_weighted_tracks_first()
+    .column_gap(Gap::new(4.5))
+    .distribute(V, Distribute::Start)
+    .child(
+        GridSlot::new(0, 0).span(2, 1),
+        leaf(0., 0.).id("label").max_content(Size::new(200., 10.)),
+    )
+    .child(
+        GridSlot::new(1, 1),
+        leaf(20., 10.)
+            .id("control")
+            .slab(Side::Left, Slab::new().min_width(10.)),
+    )
+    .into();
+    let mut host = Measurer::heights(|id, width| {
+        (id == "label").then(|| Measurement::from(if width < 180. { 20. } else { 10. }))
+    });
+    for ratio in [1., 2.] {
+        let options = |width| SolveOptions {
+            pixel_ratio: Some(ratio),
+            ..SolveOptions::sized(width, 60.)
+        };
+        let mut measured = layout.measure(&options(150.), &mut host).unwrap();
+        for (width, y) in [(150., 20.), (240., 10.), (150., 20.)] {
+            let size = Size::new(width, 60.);
+            let fresh = layout.measure(&options(width), &mut host).unwrap();
+            let live = measured.remeasure(size, &mut host).unwrap();
+            let control = content(live, "control");
+            assert_eq!(control.y, y);
+            assert_eq!(control.right(), width);
+            assert!((control.x - 94.5).abs() <= 0.5 / ratio);
+            assert_eq!(control, content(fresh.solution(), "control"));
+            assert_eq!(control, content(&measured.resize(size).unwrap(), "control"));
+        }
+    }
+}
+
+#[test]
 fn independent_grid_cells_keep_the_tracks_but_size_their_own_guides() {
     let plot = |id, axis, height| {
         leaf(0., 0.)

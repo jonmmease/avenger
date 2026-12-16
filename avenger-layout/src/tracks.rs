@@ -57,6 +57,8 @@ pub(crate) struct TrackOwnerItem<'a> {
 #[derive(Clone, Debug)]
 pub(crate) struct TrackOwnerProblem<'a> {
     pub tracks: Vec<TrackSize>,
+    /// A grid can direct spanning needs to weighted preferred tracks first.
+    pub weighted_first: bool,
     /// The match groups: for each tag, the tracks that stay equal.
     pub groups: &'a [(Tag, Vec<usize>)],
     /// The owner first, then its subgrids.
@@ -323,9 +325,7 @@ pub(crate) fn track_sizes(
     let spanning = spanning(problem);
     for &index in &spanning {
         let item = &problem.items[index];
-        let grown = grow_to(problem, &mut sizes.base, gaps, item, item.min, |_| {
-            f64::INFINITY
-        });
+        let grown = grow_to(problem, &mut sizes.base, gaps, item, SpanPass::Minimum);
         if !grown.is_empty() {
             if let Some(provenance) = &mut sizes.provenance {
                 for track in grown {
@@ -348,57 +348,90 @@ pub(crate) fn track_sizes(
     equalize_groups(problem, &mut sizes.limits, None);
     for &index in &spanning {
         let item = &problem.items[index];
-        // Freeze a capped track during redistribution. Clamping afterward loses
-        // the part of the request that another track could have absorbed.
-        let cap = |i: usize| problem.tracks[i].growth_limit(sizes.base[i], f64::INFINITY);
-        if !grow_to(problem, &mut sizes.limits, gaps, item, item.max, cap).is_empty() {
+        if !grow_to(problem, &mut sizes.limits, gaps, item, SpanPass::MaxContent).is_empty() {
             equalize_groups(problem, &mut sizes.limits, None);
         }
     }
     sizes
 }
 
-/// Grows the tracks that a spanning item covers in `values` until they hold `need` with the
-/// gaps between them, spreading what is missing equally over the tracks that
-/// [`spread_over`] picks. A track stops at its `cap`, and the tracks below theirs share what it
-/// does not take, as CSS grid distributes space to tracks until each is frozen at its limit.
-/// Returns the tracks that grew.
+#[derive(Clone, Copy)]
+enum SpanPass {
+    Minimum,
+    MaxContent,
+}
+
+/// Distribute the part of a spanning request that the tracks and interior
+/// gaps do not yet cover. Return the indices that contributed to the increase.
 fn grow_to(
     problem: &TrackOwnerProblem,
     values: &mut [f64],
     gaps: &[f64],
     item: &TrackOwnerItem,
-    need: f64,
-    cap: impl Fn(usize) -> f64,
+    pass: SpanPass,
 ) -> Vec<usize> {
-    let mut growable = spread_over(problem, item.start..item.end);
+    let span = item.start..item.end;
+    let tracks = &problem.tracks;
+    let need = match pass {
+        SpanPass::Minimum => item.min,
+        SpanPass::MaxContent => item.max,
+    };
+    let mut missing = need - extent(&values[span.clone()], &gaps[item.start..item.end - 1]);
     let mut grown = Vec::new();
-    loop {
-        growable.retain(|&track| values[track] < cap(track));
-        let current = extent(
-            &values[item.start..item.end],
-            &gaps[item.start..item.end - 1],
-        );
-        let deficit = need - current;
-        if deficit <= 0.0 || growable.is_empty() {
-            return grown;
-        }
-        let share = deficit / growable.len() as f64;
-        // Every track grows alike, until the first one reaches its cap.
-        let step = growable
-            .iter()
-            .map(|&track| cap(track) - values[track])
-            .fold(share, f64::min);
-        for &track in &growable {
-            values[track] += step;
-            if !grown.contains(&track) {
-                grown.push(track);
-            }
-        }
-        if step >= share {
-            return grown;
-        }
+    if missing <= 0. {
+        return grown;
     }
+
+    let weighted_first = problem.weighted_first
+        && tracks[span.clone()]
+            .iter()
+            .any(|t| matches!(t, TrackSize::Preferred { .. }));
+    let mut spread = |eligible: fn(TrackSize) -> bool, respect_max: bool| {
+        if missing <= 0. {
+            return;
+        }
+        // Freeze a track during redistribution. Clamping afterward loses the
+        // part of the request that another track could have absorbed.
+        let cap = |i: usize| match (pass, tracks[i]) {
+            (SpanPass::MaxContent, track) => track.growth_limit(0., f64::INFINITY),
+            (SpanPass::Minimum, TrackSize::Preferred { max: Some(max), .. }) if respect_max => {
+                f64::from(max)
+            }
+            _ => f64::INFINITY,
+        };
+        let candidates: Vec<_> = span
+            .clone()
+            .filter(|&i| eligible(tracks[i]) && values[i] < cap(i))
+            .collect();
+        grown.extend_from_slice(&candidates);
+        missing = grow_equally(values, candidates, cap, missing);
+    };
+    if weighted_first {
+        let weighted = |track| {
+            matches!(
+                track,
+                TrackSize::Preferred {
+                    weight: Some(_),
+                    ..
+                }
+            )
+        };
+        spread(weighted, true);
+        spread(
+            |track| grows(track) || matches!(track, TrackSize::Preferred { weight: None, .. }),
+            true,
+        );
+        spread(|track| matches!(track, TrackSize::Fr { .. }), true);
+        if matches!(pass, SpanPass::Minimum) {
+            // If every eligible track is capped, the hard minimum wins.
+            spread(weighted, false);
+        }
+    } else if tracks[span.clone()].iter().copied().any(grows) {
+        spread(grows, false);
+    } else {
+        spread(intrinsic, false);
+    }
+    grown
 }
 
 /// The items that span several tracks, narrowest first.
@@ -408,30 +441,6 @@ fn spanning(problem: &TrackOwnerProblem) -> Vec<usize> {
         .collect();
     spanning.sort_by_key(|&index| problem.items[index].end - problem.items[index].start);
     spanning
-}
-
-/// The tracks of `tracks` that a spanning item grows: its Auto and fit-content tracks, or its
-/// Fr tracks when it has none.
-fn spread_over(problem: &TrackOwnerProblem, tracks: Range<usize>) -> Vec<usize> {
-    let of_kind = |auto: bool| -> Vec<usize> {
-        tracks
-            .clone()
-            .filter(|&track| {
-                let size = problem.tracks[track];
-                if auto {
-                    grows(size)
-                } else {
-                    matches!(size, TrackSize::Fr { .. } | TrackSize::Preferred { .. })
-                }
-            })
-            .collect()
-    };
-    let growable = of_kind(true);
-    if growable.is_empty() {
-        of_kind(false)
-    } else {
-        growable
-    }
 }
 
 /// Raises every track of each match group to the group's largest value in `values`, recording
@@ -538,7 +547,10 @@ pub(crate) fn allocate(
             }
             leftover = (leftover - total).max(0.0);
         }
-        leftover = maximize(tracks, &mut sizes, limits, leftover);
+        let growing = (0..tracks.len())
+            .filter(|&i| grows(tracks[i]) && limits[i] > sizes[i])
+            .collect();
+        leftover = grow_equally(&mut sizes, growing, |i| limits[i], leftover);
     }
     let fr: Vec<usize> = (0..tracks.len())
         .filter(|&i| tracks[i].share(sizes[i]).is_some())
@@ -596,33 +608,34 @@ pub(crate) fn distribution(distribute: Distribute, leftover: f64, count: usize) 
     }
 }
 
-/// Grows the Auto and fit-content tracks toward their growth limits, sharing `leftover`
-/// equally and freezing each track that reaches its limit, as CSS's maximize step does. Returns
-/// the space that is still left.
-fn maximize(tracks: &[TrackSize], sizes: &mut [f64], limits: &[f64], mut leftover: f64) -> f64 {
-    let mut growing: Vec<usize> = (0..tracks.len())
-        .filter(|&track| grows(tracks[track]) && limits[track] > sizes[track])
-        .collect();
+/// Split space evenly, redistributing any share a capped track cannot take.
+/// Candidates must start below their limits. Return any unallocated space.
+fn grow_equally(
+    sizes: &mut [f64],
+    mut growing: Vec<usize>,
+    limit: impl Fn(usize) -> f64,
+    mut leftover: f64,
+) -> f64 {
     // Each round either spends the whole share or brings at least one track to its limit.
     while leftover > 0.0 && !growing.is_empty() {
         let share = leftover / growing.len() as f64;
         let room = growing
             .iter()
-            .map(|&track| limits[track] - sizes[track])
+            .map(|&track| limit(track) - sizes[track])
             .fold(f64::INFINITY, f64::min);
         let step = share.min(room);
         for &track in &growing {
-            let grown = if limits[track] - sizes[track] <= step {
-                limits[track]
+            let grown = if limit(track) - sizes[track] <= step {
+                limit(track)
             } else {
                 sizes[track] + step
             };
             leftover -= grown - sizes[track];
             sizes[track] = grown;
         }
-        growing.retain(|&track| limits[track] > sizes[track]);
+        growing.retain(|&track| limit(track) > sizes[track]);
         if step >= share {
-            break;
+            return 0.;
         }
     }
     leftover.max(0.0)
@@ -759,6 +772,7 @@ mod tests {
             max,
         };
         let problem = TrackOwnerProblem {
+            weighted_first: false,
             groups: &[],
             tracks: vec![column(Some(30.)), column(None)],
             grids: vec![owner(2, 0., 0.)],
@@ -788,6 +802,7 @@ mod tests {
         let mut b = item(1, 2, 5.0);
         b.lead = 20.0;
         let problem = TrackOwnerProblem {
+            weighted_first: false,
             groups: &[],
             tracks: tracks(&[TrackSize::Auto; 2]),
             grids: vec![owner(2, 10.0, 4.0)],
@@ -817,6 +832,7 @@ mod tests {
         d.lead = 30.0;
         d.lane = 1..2;
         let problem = TrackOwnerProblem {
+            weighted_first: false,
             groups: &[],
             tracks: tracks(&[TrackSize::Auto; 2]),
             grids: vec![owner(2, 10.0, 0.0)],
@@ -828,6 +844,7 @@ mod tests {
     #[test]
     fn auto_tracks_take_their_largest_item() {
         let problem = TrackOwnerProblem {
+            weighted_first: false,
             groups: &[],
             tracks: tracks(&[TrackSize::Auto, TrackSize::Px(30.0)]),
             grids: vec![owner(2, 0.0, 0.0)],
@@ -842,6 +859,7 @@ mod tests {
     fn spans_grow_auto_tracks_before_fr_and_never_px() {
         let fr = fr(1.0);
         let problem = TrackOwnerProblem {
+            weighted_first: false,
             groups: &[],
             tracks: tracks(&[TrackSize::Px(10.0), fr, TrackSize::Auto]),
             grids: vec![owner(3, 0.0, 0.0)],
@@ -857,6 +875,7 @@ mod tests {
     fn matched_tracks_rise_together() {
         let groups = [(Tag::from("m"), vec![0, 1])];
         let problem = TrackOwnerProblem {
+            weighted_first: false,
             groups: &groups,
             tracks: tracks(&[TrackSize::Auto; 3]),
             grids: vec![owner(3, 0.0, 0.0)],
@@ -922,6 +941,7 @@ mod tests {
     fn an_fr_basis_is_a_floor_that_items_can_raise() {
         let basis = Track::fr_basis(1.0, 16.0).size;
         let problem = TrackOwnerProblem {
+            weighted_first: false,
             groups: &[],
             tracks: tracks(&[basis, basis]),
             grids: vec![owner(2, 0.0, 0.0)],

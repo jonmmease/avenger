@@ -873,6 +873,7 @@ pub struct Grid<Id = usize> {
     pub(crate) rules: Rules,
     pub(crate) fit_aspect: bool,
     pub(crate) independent_cells: bool,
+    pub(crate) weighted_first: bool,
 }
 
 /// The tags that a container declares rules for.
@@ -897,6 +898,7 @@ impl<Id> Grid<Id> {
             rules: Rules::default(),
             fit_aspect: false,
             independent_cells: false,
+            weighted_first: false,
         }
     }
 
@@ -908,6 +910,19 @@ impl<Id> Grid<Id> {
     /// still apply, and the grid's own guides remain visible to its parent.
     pub fn independent_cells(mut self) -> Self {
         self.independent_cells = true;
+        self
+    }
+
+    /// Give weighted [`TrackSize::Preferred`] tracks the first opportunity to
+    /// satisfy a spanning child. For example, let a wide heading grow a slider
+    /// column before it widens the labels beside it.
+    ///
+    /// Divide the missing length equally among eligible tracks, passing any
+    /// remainder to unweighted intrinsic tracks and then fractional tracks.
+    /// Weights determine the division of surplus space after measurement.
+    /// Spans without preferred tracks keep the default sizing rules.
+    pub fn grow_weighted_tracks_first(mut self) -> Self {
+        self.weighted_first = true;
         self
     }
 
