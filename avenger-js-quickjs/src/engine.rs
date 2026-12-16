@@ -146,8 +146,8 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
         job.def
             .failure("execution", "engine exception or resource limit exceeded")
     };
-    let fresh = slot.as_ref().is_none_or(|e| e.id != id);
-    if fresh {
+    let source = if slot.as_ref().is_none_or(|e| e.id != id) {
+        let source = avenger_js_analysis::entry(&job.def).map_err(|_| compile())?;
         *slot = None;
         let runtime = Runtime::new().map_err(|_| compile())?;
         runtime.set_memory_limit(128 * 1024 * 1024);
@@ -159,7 +159,10 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
             context,
             runtime,
         });
-    }
+        Some(source)
+    } else {
+        None
+    };
     let engine = slot.as_mut().unwrap();
     let deadline = job.deadline;
     let cancel = job.cancel.clone();
@@ -167,20 +170,20 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
         cancel.load(Ordering::Acquire) || Instant::now() >= deadline
     })));
     let result = engine.context.with(|ctx| -> Reply {
-        if fresh {
+        if let Some(source) = source {
             crate::apis::register(&ctx).map_err(|_| compile())?;
             let bind: Function = ctx.eval(BRIDGE).map_err(|_| compile())?;
             let bridge: Function = bind.call((job.def.descriptor(),)).map_err(|_| compile())?;
-            let source = avenger_js_analysis::entry(&job.def).map_err(|_| compile())?;
-            let (module, promise) = Module::declare(ctx.clone(), "function.mjs", source)
-                .and_then(|m| m.eval())
-                .map_err(|_| compile())?;
-            promise.finish::<()>().map_err(|_| {
+            let init = || {
                 job.def.failure(
                     "initialization",
                     "module evaluation failed or did not settle",
                 )
-            })?;
+            };
+            let module =
+                Module::declare(ctx.clone(), "function.mjs", source).map_err(|_| compile())?;
+            let (module, promise) = module.eval().map_err(|_| init())?;
+            promise.finish::<()>().map_err(|_| init())?;
             let namespace = module.namespace().map_err(|_| compile())?;
             let link: Function = ctx
                 .eval("(f,m) => input => f(m,input)")

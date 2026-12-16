@@ -52,12 +52,13 @@ async fn javascript_is_checked_but_never_runs_during_analysis() {
         .unwrap_err()
         .to_string()
         .contains("JavaScript execution is disabled"));
+    let meta = project.run_chart("meta", "CREATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js AS 'return import.meta.url'; FROM UNNEST([1]) AS x |> SELECT f(x) AS y").await.unwrap_err().to_string();
+    assert!(meta.contains("import.meta is unavailable"), "{meta}");
     for body in [
         "FILE './js/demo.mjs'",
         "FILE 'js/import.mjs'",
         "FILE 'js/reassign.mjs'",
         "FILE 'js/redeclare.mjs'",
-        "'return import.meta.url'",
         "'const a = async () => 1; return a()'",
         "FILE '../demo.mjs'",
         "FILE 'https://example.org/f.js'",
@@ -71,6 +72,10 @@ async fn javascript_is_checked_but_never_runs_during_analysis() {
         "'export default x => x; export function extra() {}'",
         "'await import(x); export default x => x'",
         "'export default 42'",
+        "'export default async x => x'",
+        "'export default f; var f = x => x'",
+        "'export default f; const f = x => x'",
+        "'let f = x => x; const g = f; f = null; export default g'",
         "'} function hidden(){'",
     ] {
         let sql=format!("CREATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js AS {body}; FROM UNNEST([1]) AS x |> SELECT f(x) AS y");
@@ -97,8 +102,8 @@ async fn inline_modules_initialize_before_synchronous_calls() {
         """;
         CREATE FUNCTION twice(xs INT64) OVER w RETURNS INT64 LANGUAGE js AS r"""
             const scale = await Promise.resolve(2n);
-            const apply = column => column.toArray().map(x => x * scale);
             export { apply as default };
+            const apply = column => column.toArray().map(x => x * scale);
         """;
         CREATE FUNCTION identity_js(x INT64) RETURNS INT64 LANGUAGE js AS r"""
             // export default is just a comment
@@ -187,19 +192,32 @@ async fn interrupts_a_loop_and_discards_the_engine() {
     let config =
         datafusion::prelude::SessionConfig::new().with_extension(std::sync::Arc::new(policy));
     let p = project(SessionContext::new_with_config(config)).await;
-    for (body, ok) in [
-        ("while(true){}", false),
-        ("await Promise.reject(); export default () => 1n", false),
+    for (body, failure) in [
+        ("while(true){}", Some("deadline")),
+        (
+            "await Promise.reject(); export default () => 1n",
+            Some("initialization"),
+        ),
         (
             "await new Promise(() => {}); export default () => 1n",
-            false,
+            Some("initialization"),
         ),
-        ("return 2n", true),
+        (
+            "while(true) await 0; export default () => 1n",
+            Some("deadline"),
+        ),
+        ("return 2n", None),
     ] {
         let sql=format!("CREATE FUNCTION f() RETURNS INT64 LANGUAGE js AS '{body}'; FROM UNNEST([1,2]) AS x |> SELECT f() AS y");
         let query = p.run_chart("test", &sql).await.unwrap();
         let result = query.collect().await;
-        assert_eq!(result.is_ok(), ok, "{result:?}");
+        match failure {
+            Some(message) => {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(message), "{error}");
+            }
+            None => assert!(result.is_ok(), "{result:?}"),
+        }
     }
 }
 
