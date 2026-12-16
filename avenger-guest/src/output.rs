@@ -14,12 +14,15 @@ impl Storage {
     pub fn address(&self) -> u32 {
         self.reply.as_ptr() as u32
     }
-    fn save(&mut self, data: &[u8]) -> u32 {
+    fn save(&mut self, data: &[u8]) -> Result<u32> {
         if data.is_empty() {
-            return 0;
+            return Ok(0);
         }
-        self.used += data.len();
-        assert!(self.used <= abi::FRAME_LIMIT);
+        self.used = self
+            .used
+            .checked_add(data.len())
+            .filter(|v| *v <= abi::FRAME_LIMIT - abi::REPLY)
+            .ok_or("Wasm reply exceeds 64 MiB")?;
         let mut block = vec![0u128; data.len().div_ceil(16)];
         // All bit patterns are valid for u128. The allocation is aligned for decimal values.
         unsafe {
@@ -27,7 +30,7 @@ impl Storage {
         }
         let p = block.as_ptr() as u32;
         self.blocks.push(block);
-        p
+        Ok(p)
     }
     pub fn error(&mut self, mut message: String) {
         if message.len() > abi::MESSAGE_LIMIT {
@@ -37,7 +40,7 @@ impl Storage {
         self.reply = [
             abi::ERROR,
             1,
-            self.save(message.as_bytes()),
+            self.save(message.as_bytes()).expect("bounded error"),
             message.len() as u32,
             0,
             0,
@@ -46,10 +49,11 @@ impl Storage {
         ];
     }
     pub fn states(&mut self, s: Vec<Vec<u8>>) -> Result<()> {
+        let limit = abi::FRAME_LIMIT - abi::REPLY - 4 * (s.len() + 1);
         let mut offsets = vec![0u32];
         let mut data = vec![];
         for item in s {
-            if item.len() > abi::STATE_LIMIT || data.len() + item.len() > abi::FRAME_LIMIT {
+            if item.len() > abi::STATE_LIMIT || data.len() + item.len() > limit {
                 return Err("aggregate state exceeds limit".into());
             }
             data.extend(item);
@@ -58,8 +62,8 @@ impl Storage {
         self.reply = [
             abi::STATES,
             offsets.len() as u32 - 1,
-            self.save(bytes(&offsets)),
-            self.save(&data),
+            self.save(bytes(&offsets))?,
+            self.save(&data)?,
             data.len() as u32,
             0,
             0,
@@ -86,7 +90,11 @@ impl Storage {
                 return Err(format!("expected {t}, got {}", a.data_type()));
             }
         }
-        if n != total || n > abi::FRAME_LIMIT * 8 {
+        if (matches!(t, DataType::List(_) | DataType::Binary | DataType::Utf8)
+            && n >= abi::FRAME_LIMIT / 4)
+            || n != total
+            || n > abi::FRAME_LIMIT * 8
+        {
             return Err("wrong result length".into());
         }
         let mut validity = vec![0u8; n.div_ceil(8)];
@@ -131,7 +139,11 @@ impl Storage {
                         let mut end = *offsets.last().unwrap();
                         if valid {
                             let child = typed::<ListArray>(a).value(i);
-                            end = end.checked_add(child.len() as i32).ok_or("list too long")?;
+                            end = end
+                                .checked_add(
+                                    i32::try_from(child.len()).map_err(|_| "list too long")?,
+                                )
+                                .ok_or("list too long")?;
                             if !child.is_empty() {
                                 list.push(child)
                             }
@@ -169,9 +181,9 @@ impl Storage {
                 row += 1;
             }
         }
-        let mut buffers = vec![if nulls == 0 { 0 } else { self.save(&validity) }];
+        let mut buffers = vec![if nulls == 0 { 0 } else { self.save(&validity)? }];
         if matches!(t, List(_) | Utf8 | Binary) {
-            buffers.push(self.save(bytes(&offsets)))
+            buffers.push(self.save(bytes(&offsets))?)
         }
         match t {
             Struct(fields) => {
@@ -184,15 +196,15 @@ impl Storage {
                 }
             }
             List(f) => children.push(self.node(&list, f.data_type(), offsets[n] as usize, None)?),
-            _ => buffers.push(self.save(&values)),
+            _ => buffers.push(self.save(&values)?),
         }
         let mut d = [0u32; 16];
         d[0] = n as u32;
         d[2] = nulls;
         d[6] = buffers.len() as u32;
         d[8] = children.len() as u32;
-        d[10] = self.save(bytes(&buffers));
-        d[11] = self.save(bytes(&children));
-        Ok(self.save(bytes(&d)))
+        d[10] = self.save(bytes(&buffers))?;
+        d[11] = self.save(bytes(&children))?;
+        self.save(bytes(&d))
     }
 }
