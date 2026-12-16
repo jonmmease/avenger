@@ -472,7 +472,9 @@ pub struct Leaf<Id = usize> {
     pub(crate) max_content: Option<Size>,
     pub(crate) aspect: Option<f32>,
     pub(crate) min_content_width: Option<f32>,
-    pub(crate) natural_aspect: bool,
+    /// Axes that derive their natural size from the ratio. With neither
+    /// axis selected, an aspect ratio constrains the final rectangle.
+    pub(crate) natural_aspect: [bool; 2],
 }
 
 impl<Id> Default for Leaf<Id> {
@@ -491,7 +493,7 @@ impl<Id> Leaf<Id> {
             max_content: None,
             aspect: None,
             min_content_width: None,
-            natural_aspect: false,
+            natural_aspect: [false; 2],
         }
     }
 
@@ -521,7 +523,7 @@ impl<Id> Leaf<Id> {
     /// Keeps the leaf's content at `ratio`, width over height, inside the space it gets.
     pub fn aspect(mut self, ratio: f32) -> Self {
         self.aspect = Some(ratio);
-        self.natural_aspect = false;
+        self.natural_aspect = [false; 2];
         self
     }
 
@@ -529,7 +531,16 @@ impl<Id> Leaf<Id> {
     /// When both axes have space, the leaf fills its box and fits its own drawing.
     pub fn natural_aspect(mut self, ratio: f32) -> Self {
         self.aspect = Some(ratio);
-        self.natural_aspect = true;
+        self.natural_aspect = [true; 2];
+        self
+    }
+
+    /// Derive the size of only the free axis in `direction` from the other
+    /// axis. As with [`Leaf::natural_aspect`], `ratio` is width over height.
+    pub fn natural_aspect_for(mut self, direction: Direction, ratio: f32) -> Self {
+        self.aspect = Some(ratio);
+        self.natural_aspect = [false; 2];
+        self.natural_aspect[direction.index()] = true;
         self
     }
 

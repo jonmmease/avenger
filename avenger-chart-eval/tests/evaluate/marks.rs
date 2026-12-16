@@ -907,6 +907,13 @@ fn a_canvas_preference_wins_over_the_view_box_when_one_side_is_free() {
             [600., 180.],
         ),
         (plot().preferred_width(160.), None, Some(300.), [160., 300.]),
+        (plot().preferred_width(160.), Some(600.), None, [600., 250.]),
+        (
+            plot().preferred_height(180.),
+            None,
+            Some(300.),
+            [720., 300.],
+        ),
     ] {
         let chart = Chart::builder(plot).build().unwrap();
         let got = canvas_evaluator(&chart)
@@ -916,8 +923,30 @@ fn a_canvas_preference_wins_over_the_view_box_when_one_side_is_free() {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(got.plots[0].rect[2..], want);
+        let size = &got.plots[0].rect[2..];
+        assert!(
+            (size[0] - want[0]).abs() < 0.001 && (size[1] - want[1]).abs() < 0.001,
+            "{size:?} vs {want:?}"
+        );
     }
+    // Clearing the inline preference restores the view box ratio.
+    let chart = Chart::builder(plot().preferred_height(180.))
+        .build()
+        .unwrap();
+    let mut eval = ChartEvaluator::new(
+        chart,
+        cascade_with("chart {padding:0} plot-area {contain-intrinsic-height:none !important}"),
+        engine(),
+        Registry::new(),
+    )
+    .unwrap();
+    let out = eval
+        .evaluate(&HostInputs {
+            width: Some(600.),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!((out.plots[0].rect[3] - 250.).abs() < 0.001);
 }
 
 #[test]

@@ -1762,6 +1762,17 @@ impl Lowering<'_> {
             }
             _ => None,
         };
+        // Only an explicit preference that survives the cascade overrides
+        // a view box or a discrete scale's natural step size.
+        let styled = [
+            Property::ContainIntrinsicWidth,
+            Property::ContainIntrinsicHeight,
+        ]
+        .map(|property| style.number(property));
+        let preferred = [
+            plot_ref.plot.preferred_width.and(styled[0]),
+            plot_ref.plot.preferred_height.and(styled[1]),
+        ];
         leaf = match (
             Sector::of_plot(plot_ref.plot),
             style.get(Property::AspectRatio),
@@ -1770,14 +1781,14 @@ impl Lowering<'_> {
             (None, Computed::Ratio(ratio)) => leaf.aspect(*ratio),
             (None, Computed::Keyword("auto")) => {
                 if let Some([_, _, w, h]) = view {
-                    // The view box supplies a default aspect for a free axis.
-                    // An explicit preference sizes the slot and the drawing fits inside.
-                    if plot_ref.plot.preferred_width.is_some()
-                        || plot_ref.plot.preferred_height.is_some()
-                    {
-                        leaf
-                    } else {
-                        leaf.natural_aspect((w / h) as f32)
+                    // The view box sizes each free axis unless that axis
+                    // has an explicit preference in the cascade.
+                    let ratio = (w / h) as f32;
+                    match (preferred[0].is_some(), preferred[1].is_some()) {
+                        (false, false) => leaf.natural_aspect(ratio),
+                        (false, true) => leaf.natural_aspect_for(Direction::Horizontal, ratio),
+                        (true, false) => leaf.natural_aspect_for(Direction::Vertical, ratio),
+                        (true, true) => leaf,
                     }
                 } else if let Some(ratio) = geo.and_then(|geo| geo.aspect) {
                     leaf.aspect(ratio)
@@ -1801,28 +1812,7 @@ impl Lowering<'_> {
         let natural = view
             .map(|[_, _, w, h]| [Some(w as f32), Some(h as f32)])
             .unwrap_or(self.natural[plot]);
-        // Explicit preferences override the natural step size. Default intrinsic
-        // styles still serve as a fallback for plots without a preferred size.
-        let preferred = |explicit: Option<f32>, natural: Option<f32>, property| {
-            let styled = style.number(property);
-            if explicit.is_some() {
-                styled.or(natural)
-            } else {
-                natural.or(styled)
-            }
-        };
-        let intrinsic = [
-            preferred(
-                plot_ref.plot.preferred_width,
-                natural[0],
-                Property::ContainIntrinsicWidth,
-            ),
-            preferred(
-                plot_ref.plot.preferred_height,
-                natural[1],
-                Property::ContainIntrinsicHeight,
-            ),
-        ];
+        let intrinsic: [_; 2] = std::array::from_fn(|i| preferred[i].or(natural[i]).or(styled[i]));
         if intrinsic.iter().any(Option::is_some) {
             let [width, height] = intrinsic.map(|size| size.unwrap_or(0.0));
             leaf = leaf.max_content(Size::new(width, height));
