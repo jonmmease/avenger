@@ -29,7 +29,14 @@ impl proto::Canvas {
             [x, y, w, h] => [x, y, w, h],
             _ => return None,
         };
-        (bounds.iter().all(|v| v.is_finite()) && bounds[2] > 0. && bounds[3] > 0.).then_some(bounds)
+        // Origins stay in f64. Layout takes the natural size and ratio in f32.
+        let [x, y, w, h] = bounds;
+        (x.is_finite()
+            && y.is_finite()
+            && [w, h, w / h]
+                .into_iter()
+                .all(|v| (v as f32).is_finite() && (v as f32) > 0.))
+        .then_some(bounds)
     }
 }
 

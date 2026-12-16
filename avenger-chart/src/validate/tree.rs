@@ -168,7 +168,7 @@ impl Checker<'_> {
                 if let Some(options) = &canvas.options {
                     let values = options.view_box.as_slice();
                     if !values.is_empty() && options.bounds().is_none() {
-                        return Err(fail(format!("{coord_path}.options.view_box"), "a canvas view_box needs [width, height] or [x, y, width, height] with finite values and positive dimensions"));
+                        return Err(fail(format!("{coord_path}.options.view_box"), "a canvas view_box needs [width, height] or [x, y, width, height] with a finite origin and positive dimensions and ratio that fit in single precision"));
                     }
                 }
             }

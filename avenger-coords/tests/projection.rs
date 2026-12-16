@@ -273,6 +273,12 @@ fn canvas_coordinates_round_trip_inside_the_fitted_rectangle() {
     assert_eq!(fitted.pixel([30., 30.]), Some([150., 150.]));
     assert_eq!(fitted.position([150., 150.]), Some([30., 30.]));
     assert_eq!(fitted.position([150., 74.]), None);
+    // A scale that cannot be used by the renderer cannot accept input either.
+    for side in [1e-40, 1e50] {
+        let fit = CanvasProjection::new([100., 100.], Some([0., 0., side, side]));
+        assert_eq!(fit.bounds(), None);
+        assert_eq!(fit.scale(), 0.);
+    }
     let collapsed = CanvasProjection::new([0., 100.], Some([0., 0., 100., 50.]));
     assert_eq!(collapsed.position([0., 50.]), None);
     assert_eq!(collapsed.pixel([0., 10.]), None);

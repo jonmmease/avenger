@@ -727,6 +727,8 @@ async fn canvas_rejects_ambiguous_geometry_and_scaled_positions() {
         "mark_canvas_symbol(x => datum(1))",
         "mark_canvas_symbol(x => x(a, axis => FALSE))",
         "mark_canvas_symbol(x => s)",
+        "mark_canvas_symbol(x => a, coord => canvas(view_box => [1e40, 1e40]))",
+        "mark_canvas_symbol(x => a, coord => canvas(view_box => [1e-30, 1e30]))",
         "mark_canvas_symbol(x => a, coord => canvas(view_box => [10, 0]))",
         "mark_canvas_symbol(x => a, tools => [navigate()])",
         "layer(mark_canvas_symbol(x => a), mark_symbol(x => a))",

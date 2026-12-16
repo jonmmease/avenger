@@ -21,6 +21,13 @@ impl CanvasProjection {
         } else {
             0.
         };
+        // Marks use an f32 scale. If the renderer cannot use this frame, it
+        // must not expose a pointer target either.
+        let scale = if (scale as f32).is_finite() && scale as f32 > 0. {
+            scale
+        } else {
+            0.
+        };
         let size = [(scale * view[2]) as f32, (scale * view[3]) as f32];
         let offset = [(width - size[0]) / 2., (height - size[1]) / 2.];
         Self {
