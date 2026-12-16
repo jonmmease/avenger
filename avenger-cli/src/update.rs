@@ -63,12 +63,11 @@ async fn discover(files: &ProjectFiles) -> Result<BTreeSet<String>, String> {
 fn owners(pins: &avenger_js_npm::Npm, id: &str) -> Vec<String> {
     pins.specifiers
         .iter()
-        .filter_map(|(req, root)| {
+        .filter(|(_, root)| {
             pins.closure([root.as_str()])
-                .ok()?
-                .contains(id)
-                .then(|| req.clone())
+                .is_ok_and(|ids| ids.contains(id))
         })
+        .map(|(req, _)| req.clone())
         .collect()
 }
 
