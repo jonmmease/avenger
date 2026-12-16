@@ -1435,6 +1435,7 @@ dependencies = [
  "avenger-selection",
  "avenger-selection-datafusion",
  "avenger-sql",
+ "avenger-sql-external-functions",
  "avenger-sql-syntax",
  "avenger-streaming",
  "avenger-wasm",

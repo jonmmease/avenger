@@ -73,6 +73,7 @@ use prost::Message;
 
 use crate::javascript::{inventory, Modules, Registry};
 pub use crate::scheduled::{InputState, KeptStatement, NewEvents, Scheduled, TableRows};
+use crate::wasm;
 use crate::{
     cut::{cut_requests, cut_schema, kept_table, scan_under, CutSource, Kept},
     graph::{Nodes, QueryGraph, QueryNode},
@@ -698,6 +699,9 @@ impl Travel<'_> {
         // The reader's check: the plan decodes, optimizes, and plans in the graph's session, for
         // a state that tests the selections' columns and the first values of the variables.
         let decoded = codec.decode(&bytes, &self.context)?;
+        if wasm::inventory(std::iter::once(plan))? != wasm::inventory(std::iter::once(&decoded))? {
+            return plan_err!("Wasm reference lost in plan round trip");
+        }
         if inventory(std::iter::once(plan))? != inventory(std::iter::once(&decoded))? {
             return plan_err!("JavaScript reference lost in plan round trip");
         }
@@ -2372,6 +2376,31 @@ impl ChartGraph {
         Ok(modules)
     }
 
+    /// Authorize exactly the calls that remain after baking. The publisher
+    /// must include these checked modules outside the graph in a trusted package.
+    pub fn authorize_wasm_export(&mut self, policy: avenger_wasm::Policy) -> Result<wasm::Modules> {
+        let Source::Baked {
+            state,
+            plans,
+            values,
+            scheduled,
+            ..
+        } = &mut self.source
+        else {
+            return plan_err!("Wasm inventory requires a baked graph");
+        };
+        let modules = wasm::inventory(
+            plans
+                .iter()
+                .chain(values.iter().flatten())
+                .chain(scheduled.iter().flatten()),
+        )?;
+        if !modules.is_empty() {
+            wasm::install(state, modules.clone(), None, policy)?;
+        }
+        Ok(modules)
+    }
+
     /// The file of the graph, which is baked. A chart that reads no selection and no variable
     /// travels as its rows. A chart that reads one travels as its rows and its plan, with the
     /// tables that the plan scans, and a value travels as its first value and its plan. A plan
@@ -2388,8 +2417,19 @@ impl ChartGraph {
         else {
             return plan_err!("a graph encodes after it bakes, since its file holds no source");
         };
-        if self.has_wasm() {
-            return plan_err!("Live Wasm graph serialization is unavailable");
+        let wasm_modules = wasm::inventory(
+            plans
+                .iter()
+                .chain(value_plans.iter().flatten())
+                .chain(scheduled_plans.iter().flatten()),
+        )?;
+        if !wasm_modules.is_empty()
+            && !state
+                .config()
+                .get_extension::<wasm::Registry>()
+                .is_some_and(|r| r.exports(&wasm_modules))
+        {
+            return plan_err!("Missing approved Wasm export");
         }
         let modules = inventory(
             plans
@@ -2572,12 +2612,13 @@ impl ChartGraph {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        if !modules.is_empty() && !warnings.is_empty() {
-            return plan_err!("Incomplete JavaScript graph: {}", warnings.join(", "));
+        if (!modules.is_empty() || !wasm_modules.is_empty()) && !warnings.is_empty() {
+            return plan_err!("Incomplete guest graph: {}", warnings.join(", "));
         }
         let file = ChartGraphFile {
             version: FILE_VERSION,
             javascript: modules.into_keys().collect(),
+            wasm: wasm_modules.into_keys().collect(),
             tables,
             charts,
             selections: (self.selections.iter())
@@ -2625,6 +2666,13 @@ impl ChartGraph {
     /// such as avenger-sql's `baked_session`.
     pub fn decode(bytes: &[u8], state: &SessionState) -> Result<Self> {
         let file = ChartGraphFile::from_bytes(bytes)?;
+        if !state
+            .config()
+            .get_extension::<wasm::Registry>()
+            .map_or_else(|| file.wasm.is_empty(), |r| r.matches(&file.wasm, bytes))
+        {
+            return plan_err!("Missing or incorrect Wasm authorization");
+        }
         if !state.config().get_extension::<Registry>().map_or_else(
             || file.javascript.is_empty(),
             |r| r.matches(&file.javascript, bytes),
@@ -2898,6 +2946,15 @@ impl ChartGraph {
             &scheduled,
             &selections,
         )?;
+        let modules = wasm::inventory(
+            plans
+                .iter()
+                .chain(value_plans.iter().flatten())
+                .chain(scheduled_plans.iter().flatten()),
+        )?;
+        if !modules.keys().eq(file.wasm.iter()) {
+            return plan_err!("Wasm inventory mismatch");
+        }
         let modules = inventory(
             plans
                 .iter()

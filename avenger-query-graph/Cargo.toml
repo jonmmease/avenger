@@ -7,6 +7,7 @@ description = "A memoized graph of the subplans of DataFusion queries that filte
 readme = "README.md"
 
 [dependencies]
+avenger-sql-external-functions = { path = "../avenger-sql-external-functions" }
 avenger-wasm = { path = "../avenger-wasm" }
 sha2 = "0.10"
 avenger-js = { path = "../avenger-js" }
