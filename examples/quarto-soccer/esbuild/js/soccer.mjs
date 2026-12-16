@@ -49,6 +49,15 @@ function hull(points) {
   for (i = +skipLeft; i < lowerIndexes.length - skipRight; ++i) hull3.push(points[sortedPoints[lowerIndexes[i]][2]]);
   return hull3;
 }
+function contains(polygon, point) {
+  var n = polygon.length, p = polygon[n - 1], x = point[0], y = point[1], x0 = p[0], y0 = p[1], x1, y1, inside = false;
+  for (var i = 0; i < n; ++i) {
+    p = polygon[i], x1 = p[0], y1 = p[1];
+    if (y1 > y !== y0 > y && x < (x0 - x1) * (y - y1) / (y0 - y1) + x1) inside = !inside;
+    x0 = x1, y0 = y1;
+  }
+  return inside;
+}
 
 // area.js
 function hull2(points) {
@@ -74,9 +83,50 @@ function finalize(state) {
   if (state.vertices.length < 3) return 0;
   return Math.abs(area(state.vertices));
 }
+
+// zone.js
+function zone() {
+  return [
+    [65, 0],
+    [105, 0],
+    [105, 68],
+    [65, 68],
+    [76, 48],
+    [90, 42],
+    [90, 26],
+    [76, 20]
+  ];
+}
+
+// pressing.js
+function inTargetZone(x, y) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return contains(zone(), [x, y]);
+}
+
+// hull.js
+function hullOrder(xs, ys) {
+  const unique = /* @__PURE__ */ new Map();
+  for (let i = 0; i < xs.length; ++i) {
+    const x = xs.get(i), y = ys.get(i);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const key = x + "," + y;
+    if (!unique.has(key)) unique.set(key, [x, y, i]);
+  }
+  const hull3 = hull(Array.from(unique.values()));
+  const order = Array(xs.length).fill(null);
+  if (hull3 && hull3.length >= 3) {
+    hull3.forEach((point, rank) => {
+      order[point[2]] = BigInt(rank);
+    });
+  }
+  return order;
+}
+
+// index.js
+var hullArea = { initialState, update, merge, finalize };
 export {
-  finalize,
-  initialState,
-  merge,
-  update
+  hullArea,
+  hullOrder,
+  inTargetZone
 };

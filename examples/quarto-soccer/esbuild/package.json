@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node generate.mjs && esbuild hull.js area.js pressing.js --bundle --format=esm --target=es2020 --platform=neutral --outdir=js --out-extension:.js=.mjs --banner:js=\"/*! $(cat node_modules/d3-polygon/LICENSE) */\""
+    "build": "node generate.mjs && esbuild index.js --bundle --format=esm --target=es2020 --platform=neutral --outfile=js/soccer.mjs --banner:js=\"/*! $(cat node_modules/d3-polygon/LICENSE) */\""
   },
   "dependencies": {
     "d3-polygon": "3.0.2"

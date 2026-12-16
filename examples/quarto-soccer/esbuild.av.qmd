@@ -11,13 +11,13 @@ DECLARE blue BOOL DEFAULT TRUE;
 IMPORT MODULE avenger.controls.*;
 
 CREATE FUNCTION in_target_zone(px FLOAT64, py FLOAT64)
-RETURNS BOOL LANGUAGE js AS FILE 'esbuild/js/pressing.mjs';
+RETURNS BOOL LANGUAGE js OPTIONS (entry_point = 'inTargetZone') AS FILE 'esbuild/js/soccer.mjs';
 
 CREATE FUNCTION hull_order(px FLOAT64, py FLOAT64) OVER w
-RETURNS INT64 LANGUAGE js AS FILE 'esbuild/js/hull.mjs';
+RETURNS INT64 LANGUAGE js OPTIONS (entry_point = 'hullOrder') AS FILE 'esbuild/js/soccer.mjs';
 
 CREATE AGGREGATE FUNCTION hull_area(px FLOAT64, py FLOAT64)
-RETURNS FLOAT64 LANGUAGE js AS FILE 'esbuild/js/area.mjs';
+RETURNS FLOAT64 LANGUAGE js OPTIONS (entry_point = 'hullArea') AS FILE 'esbuild/js/soccer.mjs';
 
 CREATE EXTERNAL TABLE frames OPTIONS (format = 'CSV', uris = ['frames.csv']);
 CREATE EXTERNAL TABLE players OPTIONS (format = 'CSV', uris = ['players.csv']);
