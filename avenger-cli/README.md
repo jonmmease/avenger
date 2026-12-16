@@ -64,6 +64,43 @@ The CLI stores remote images and map tiles under `images/` and JavaScript depend
 | Windows | `%LOCALAPPDATA%\avenger` |
 | Other platforms | `$XDG_CACHE_HOME/avenger` or `~/.cache/avenger` |
 
+## Wasm functions
+
+Use `LANGUAGE wasm AS FILE` with a project-relative module. Each file exports one function. Avenger checks its signature and memory requirements before running it. To try all three kinds, copy `square/square.wasm`, `squares/squares.wasm` and `partition/partition.wasm` from [the SDK fixtures](../avenger-guest/fixtures) beside an `avenger.toml`. Save this query there as `example.av.sql`.
+
+```sql
+CREATE FUNCTION sq(x FLOAT64)
+RETURNS FLOAT64 LANGUAGE wasm AS FILE 'square.wasm';
+
+CREATE AGGREGATE FUNCTION sum_sq(x FLOAT64)
+RETURNS FLOAT64 LANGUAGE wasm AS FILE 'squares.wasm';
+
+CREATE FUNCTION totals(a ARRAY<FLOAT64>, k INT64 NOT AGGREGATE) OVER w
+RETURNS STRUCT<x FLOAT64, y FLOAT64> LANGUAGE wasm AS FILE 'partition.wasm';
+
+FROM UNNEST([1.0, 2.0]) AS x
+|> EXTEND totals([sq(x)], 2) OVER (ORDER BY x) AS t
+|> AGGREGATE sum_sq(t.y) AS result
+```
+
+Run `avenger query --allow-wasm -f example.av.sql`. The scalar squares the inputs in a batch. The window processes the ordered partition once, returning one row per input. Both rows have `y = 2 * (1 + 4)`, so the aggregate returns 200. Moving frames are unsupported.
+
+Inspect the module with `avenger wasm check square.wasm`. Plain `avenger check` and the editor also work without execution. Use `--allow-wasm` for trusted functions in `query`, `render`, `view`, `interact` and `check --run`. This includes imports and reloads. JavaScript requires its own `--allow-js` grant. For Quarto set `AVENGER_ALLOW_WASM=1`. The [penguin reports](../examples/quarto-umap) show how to compute coordinates once or expose an explicit refit. Only live functions need code on the page. Publish the entire `_avenger` directory with the site. See [query worker hosting and recovery](../avenger-query-web/README.md#wasm-functions).
+
+### Building a module
+
+Start from the [Rust SDK](../avenger-guest) and the [UMAP crate](../examples/quarto-umap/guest). In `avenger.toml` add
+
+```toml
+[wasm.build.umap]
+manifest = "guest/Cargo.toml"
+output = "functions/umap.wasm"
+```
+
+Install the pinned Rust toolchain and its `wasm32-unknown-unknown` target. Run `avenger wasm build umap` after reviewing the package and dependencies. This runs trusted local Cargo build scripts with your permissions. Use `--offline` when all crates are cached. The build uses Cargo's lockfile and validates the result before replacing the module. Commit the module alongside the guest sources and `Cargo.lock`. Loading a report never invokes Cargo. `avenger.lock` covers managed JavaScript dependencies.
+
+Other languages can supply the same [core Wasm ABI](../avenger-wasm-abi/README.md). Modules have no imports, WASI or network access. The host limits a module to 8 MiB and its linear memory to 256 MiB. Write deterministic functions. A reusable instance may survive a call or be evicted immediately. Keep aggregate state in the adapter's serialized state and avoid relying on globals. Choose the SDK's single-call mode if your code needs a fresh instance.
+
 ## JavaScript function values
 
 Scalar functions receive one logical value per SQL argument for each row. A window receives each ordered partition as one column per varying argument and returns one result per row. An aggregate exports `initialState`, `update`, `merge` and `finalize`. Its `update(state, ...columns)` mutates state once per batch. A `NOT AGGREGATE` parameter stays a single value. Write functions that do not depend on batch boundaries, call order or retained module state.

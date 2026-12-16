@@ -1,0 +1,122 @@
+---
+title: "Penguins in four dimensions"
+---
+
+Each point represents a penguin from the Palmer Archipelago. The map uses bill length, bill depth, flipper length and body mass. Species determines the color and stays out of the fit.
+
+Drag across the bill lengths to highlight the same penguins in the map. Click outside the brush to clear it.
+
+```{avenger-sql}
+#| echo: false
+IMPORT MODULE avenger.tools.*;
+IMPORT MODULE tables.samples;
+DECLARE picked SELECTION;
+DECLARE action STRING;
+DECLARE n INT64;
+DECLARE alternate BOOL DEFAULT FALSE;
+
+CREATE FUNCTION umap(features ARRAY<FLOAT64>, neighbors INT64 NOT AGGREGATE) OVER w
+RETURNS STRUCT<x FLOAT64, y FLOAT64> LANGUAGE wasm
+AS FILE 'functions/umap.wasm';
+
+CREATE TABLE candidates AS (
+    FROM samples |> WHERE picked |> SELECT DISTINCT sample_id
+);
+SET n = (FROM candidates |> AGGREGATE count(*));
+SET action = (
+    FROM avenger.new_events
+    |> WHERE type = 'click' AND mark_id IN ('refit', 'reset')
+    |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id
+);
+
+-- Empty keys mean all samples, including when the published graph first opens.
+-- Keep the previous keys if a refit would have too few neighbors.
+CREATE TABLE training (sample_id INT64) AS (
+    FROM candidates
+    |> WHERE action = 'refit' AND n >= 11 AND n < (FROM samples |> AGGREGATE count(*))
+    |> UNION ALL (
+        FROM avenger.previous.training
+        |> WHERE action IS NULL OR (action = 'refit' AND n < 11)
+    )
+    |> ORDER BY sample_id
+);
+
+CREATE TABLE embedding AS (
+    FROM samples
+    |> WHERE NOT EXISTS (FROM training) OR sample_id IN (FROM training)
+    |> EXTEND umap(features, 10) OVER (ORDER BY sample_id) AS point
+    |> SELECT sample_id, species, bill_length_mm, point.x AS u, point.y AS v
+);
+
+FROM samples
+|> AGGREGATE mark_symbol(
+    x => x(bill_length_mm, title => 'Bill length (mm)', scale => scale(zero => FALSE)),
+    y => y(bill_depth_mm, title => 'Bill depth (mm)', scale => scale(zero => FALSE)),
+    fill => species, id => 'bills', width => 360, height => 155,
+    tools => [select(&picked, type => interval(channels => ['x']))]
+) AS chart
+```
+
+**Refit** recomputes the map using only the selected penguins. The fit needs at least eleven samples for ten neighbors. **Reset** restores the full population. The brush stays on the original bill lengths so you can compare the same group in both maps. The axes of two fits need not line up.
+
+```{avenger-sql}
+#| echo: false
+FROM one_row
+|> AGGREGATE hconcat(
+    layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1),
+                  fill => value('#006967'), id => 'refit'),
+        mark_text(x => value(0.5), y => value(0.5), text => 'Refit',
+                  fill => value('white'), interactive => FALSE),
+        width => 100, height => 36
+    ),
+    layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1),
+                  fill => value('#33465d'), id => 'reset'),
+        mark_text(x => value(0.5), y => value(0.5), text => 'Reset',
+                  fill => value('white'), interactive => FALSE),
+        width => 100, height => 36
+    ),
+    layer(
+        mark_text(x => value(0.5), y => value(0.5),
+                  text => IF(n < 11, 'Select at least 11', CONCAT(CAST(n AS STRING), ' selected'))),
+        width => 160, height => 36
+    )
+) AS chart
+```
+
+Focus the map to pan and zoom. Nearby points have similar measurements. The spacing between clusters has no direct physical unit.
+
+```{avenger-sql}
+#| echo: false
+CREATE COMPONENT projection(
+    INOUT highlight SELECTION, u FLOAT64 COLUMN, v FLOAT64 COLUMN,
+    species STRING COLUMN, bill_length_mm FLOAT64 COLUMN
+) BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE layer(
+        mark_symbol(
+            x => x(u, title => 'UMAP 1', scale => scale(zero => FALSE)),
+            y => y(v, title => 'UMAP 2', scale => scale(zero => FALSE)),
+            fill => species, size => size(bill_length_mm, title => 'Bill length (mm)',
+                scale => scale(domain => [30, 65], range => [12, 54])),
+            opacity => IF(highlight, value(0.9), value(0.12))
+        ),
+        id => 'plot', tools => [navigate(), tooltip()], width => 360, height => 310
+    ) AS chart;
+END;
+
+-- A new plot identity lets the new fit choose both axis domains.
+SET alternate = IF(action = 'reset' OR (action = 'refit' AND n >= 11),
+                   NOT avenger.previous.alternate, avenger.previous.alternate);
+FROM embedding
+|> AGGREGATE projection(&picked, u, v, species, bill_length_mm, id => 'a') AS chart
+|> WHERE alternate
+|> UNION ALL (
+    FROM embedding
+    |> AGGREGATE projection(&picked, u, v, species, bill_length_mm, id => 'b') AS chart
+    |> WHERE NOT alternate
+)
+```
+
+Data from the [Palmer penguins](https://allisonhorst.github.io/palmerpenguins/) by Dr. Kristen Gorman and the Palmer Station, Antarctica LTER.
