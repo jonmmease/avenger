@@ -891,6 +891,36 @@ fn canvas_uses_its_natural_size_until_the_host_constrains_it() {
 }
 
 #[test]
+fn a_canvas_preference_wins_over_the_view_box_when_one_side_is_free() {
+    use avenger_style::HostInputs;
+    let plot = || {
+        Plot::canvas(
+            CanvasPlot::new([CanvasLayer::symbol(cars(), SymbolMark::builder())])
+                .options(Canvas::builder().view_box([240., 100.])),
+        )
+    };
+    for (plot, width, height, want) in [
+        (
+            plot().preferred_height(180.),
+            Some(600.),
+            None,
+            [600., 180.],
+        ),
+        (plot().preferred_width(160.), None, Some(300.), [160., 300.]),
+    ] {
+        let chart = Chart::builder(plot).build().unwrap();
+        let got = canvas_evaluator(&chart)
+            .evaluate(&HostInputs {
+                width,
+                height,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(got.plots[0].rect[2..], want);
+    }
+}
+
+#[test]
 fn canvas_clips_the_stroke_at_the_fitted_edge_at_each_device_scale() {
     let edge = CanvasLayer::rule(
         cars().slice(0, 1),

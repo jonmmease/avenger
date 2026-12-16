@@ -1770,7 +1770,15 @@ impl Lowering<'_> {
             (None, Computed::Ratio(ratio)) => leaf.aspect(*ratio),
             (None, Computed::Keyword("auto")) => {
                 if let Some([_, _, w, h]) = view {
-                    leaf.natural_aspect((w / h) as f32)
+                    // The view box supplies a default aspect for a free axis.
+                    // An explicit preference sizes the slot and the drawing fits inside.
+                    if plot_ref.plot.preferred_width.is_some()
+                        || plot_ref.plot.preferred_height.is_some()
+                    {
+                        leaf
+                    } else {
+                        leaf.natural_aspect((w / h) as f32)
+                    }
                 } else if let Some(ratio) = geo.and_then(|geo| geo.aspect) {
                     leaf.aspect(ratio)
                 } else {
