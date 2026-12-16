@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 use avenger_sql_project::{FileSource, LoadedProject, ProjectFiles};
-use avenger_wasm::Policy;
+use avenger_sql_wasm_functions::Policy;
 use datafusion::prelude::{SessionConfig, SessionContext};
 use std::sync::Arc;
 
@@ -29,9 +29,9 @@ async fn project(wasm: bool, js: bool) -> LoadedProject {
             export { plus as increment, backwards };
         "#.to_vec()),
         ("modules/demo.av.sql",b"MODULE demo; CREATE PUBLIC FUNCTION sq(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm AS FILE 'square.wasm';".to_vec()),
-        ("square.wasm",include_bytes!("../../avenger-guest/fixtures/square/square.wasm").to_vec()),
-        ("squares.wasm",include_bytes!("../../avenger-guest/fixtures/squares/squares.wasm").to_vec()),
-        ("partition.wasm",include_bytes!("../../avenger-guest/fixtures/partition/partition.wasm").to_vec()),
+        ("square.wasm",include_bytes!("../../avenger-wasm-guest/fixtures/square/square.wasm").to_vec()),
+        ("squares.wasm",include_bytes!("../../avenger-wasm-guest/fixtures/squares/squares.wasm").to_vec()),
+        ("partition.wasm",include_bytes!("../../avenger-wasm-guest/fixtures/partition/partition.wasm").to_vec()),
     ]).await.unwrap();
     LoadedProject::load(
         ProjectFiles::open(files).await.unwrap(),

@@ -1,4 +1,4 @@
-use avenger_guest::{
+use avenger_wasm_guest::{
     arrow::{Array, Float64Array, ListArray, StructArray},
     field,
     schema::DataType,
@@ -7,7 +7,7 @@ use avenger_guest::{
 use std::sync::Arc;
 
 /// Every row is one sample. Avenger orders rows by the stable sample key.
-#[avenger_guest::window(
+#[avenger_wasm_guest::window(
     input = "ARRAY<FLOAT64>, INT64 NOT AGGREGATE",
     output = "STRUCT<x FLOAT64, y FLOAT64>"
 )]

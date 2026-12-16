@@ -2,7 +2,7 @@
 use super::Status;
 use avenger_sql_project::{Analysis, ProjectFiles};
 use avenger_sql_syntax::ast::{AstNode, CreateFunctionStmt, WasmFile};
-use avenger_wasm::Module;
+use avenger_sql_wasm_functions::Module;
 use sha2::{Digest, Sha256};
 use std::{
     fs,

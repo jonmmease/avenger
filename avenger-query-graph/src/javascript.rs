@@ -1,6 +1,6 @@
 //! JavaScript definitions authorized separately from the graph.
 use crate::guest::{self, Access, Guest};
-use avenger_js::{Call, Definition, Kind, Policy};
+use avenger_sql_js_functions::{Call, Definition, Kind, Policy};
 use datafusion::{
     common::{plan_err, Result},
     execution::context::SessionState,
@@ -12,7 +12,7 @@ pub(crate) type Registry = guest::Registry<Call>;
 pub(crate) fn inventory<'a>(plans: impl Iterator<Item = &'a LogicalPlan>) -> Result<Modules> {
     guest::inventory::<Call>(plans)
 }
-use avenger_js::{PROJECT_LIMIT, SOURCE_LIMIT};
+use avenger_sql_js_functions::{PROJECT_LIMIT, SOURCE_LIMIT};
 use sha2::{Digest, Sha256};
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -40,7 +40,7 @@ impl Guest for Call {
         for (id, def) in modules {
             def.validate()?;
             let size = def.source.byte_len();
-            if matches!(def.origin, avenger_js::Source::Pending(_))
+            if matches!(def.origin, avenger_sql_js_functions::Source::Pending(_))
                 || id != &def.id()
                 || size > SOURCE_LIMIT
                 || size > left

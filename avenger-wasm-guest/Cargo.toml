@@ -1,0 +1,11 @@
+[package]
+name = "avenger-wasm-guest"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+avenger-wasm-guest-macros = { path = "../avenger-wasm-guest-macros" }
+avenger-wasm-abi = { path = "../avenger-wasm-abi" }
+arrow-array = "59.3"
+arrow-schema = "59.3"
+arrow-buffer = "59.3"

@@ -1,6 +1,6 @@
 //! JavaScript values belong to the worker that registered them. Physical plans
 //! carry only the generation number. Closing a graph revokes that generation.
-use avenger_js::{Definition, Executor, Failure, Operation, Policy, MAX_BYTES};
+use avenger_sql_js_functions::{Definition, Executor, Failure, Operation, Policy, MAX_BYTES};
 use js_sys::{Array, Function, Uint8Array};
 use std::{
     cell::{Cell, RefCell},
@@ -94,8 +94,8 @@ impl Executor for Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use avenger_js::Parameter;
-    use avenger_js::{Kind, ValueType};
+    use avenger_sql_js_functions::Parameter;
+    use avenger_sql_js_functions::{Kind, ValueType};
     use wasm_bindgen::prelude::wasm_bindgen;
     use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -122,7 +122,7 @@ mod tests {
             name: "increment".into(),
             kind: Kind::Scalar,
             module: None,
-            origin: avenger_js::Source::Inline,
+            origin: avenger_sql_js_functions::Source::Inline,
             output: ValueType::Int64,
             params: vec![Parameter {
                 name: "x".into(),

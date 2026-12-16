@@ -81,31 +81,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
-name = "avenger-guest"
+name = "avenger-wasm-abi"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "avenger-wasm-guest"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-schema",
- "avenger-guest-macros",
  "avenger-wasm-abi",
+ "avenger-wasm-guest-macros",
 ]
 
 [[package]]
-name = "avenger-guest-macros"
+name = "avenger-wasm-guest-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
  "serde_json",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "avenger-wasm-abi"
-version = "0.1.0"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -514,7 +514,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 name = "sample-umap"
 version = "0.1.0"
 dependencies = [
- "avenger-guest",
+ "avenger-wasm-guest",
  "ndarray",
  "raso-umap",
 ]

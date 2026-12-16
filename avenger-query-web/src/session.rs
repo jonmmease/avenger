@@ -271,7 +271,7 @@ pub struct PageRun {
 /// diagnostic can still be reported by the worker as a recoverable warning.
 #[derive(Debug)]
 pub enum RunError {
-    Guest(avenger_js::Failure),
+    Guest(avenger_sql_js_functions::Failure),
     Wasm,
     Graph(String),
 }
@@ -295,7 +295,7 @@ impl From<datafusion_common::DataFusionError> for RunError {
         fn guest(mut cause: &(dyn std::error::Error + 'static)) -> Option<RunError> {
             use datafusion_common::DataFusionError;
             loop {
-                if let Some(failure) = cause.downcast_ref::<avenger_js::Failure>() {
+                if let Some(failure) = cause.downcast_ref::<avenger_sql_js_functions::Failure>() {
                     return Some(RunError::Guest(failure.clone()));
                 }
                 #[cfg(target_arch = "wasm32")]

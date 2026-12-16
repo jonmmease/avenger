@@ -1,5 +1,5 @@
 //! The portable executor only carries a key. JS handles never leave this worker.
-use avenger_wasm::{
+use avenger_sql_wasm_functions::{
     abi::Lifetime,
     frame::{Frame, Memory, Output},
     Budget, Executor, Instance, Lease, Module, Policy,
@@ -147,8 +147,9 @@ impl Executor for Browser {
             ),
         };
         let lifetime = module.metadata().lifetime;
-        let output = avenger_wasm::invoke(&mut instance, lease, budget, frame, lifetime)
-            .map_err(|_| failed())?;
+        let output =
+            avenger_sql_wasm_functions::invoke(&mut instance, lease, budget, frame, lifetime)
+                .map_err(|_| failed())?;
         if lifetime == Lifetime::Reusable {
             let size = instance.word("size", 0)? as usize;
             if size <= 8 << 20 {

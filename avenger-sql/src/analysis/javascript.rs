@@ -1,7 +1,7 @@
 //! Select dependencies at the same boundary as statement and variable binding.
 use super::{Analysis, Every, StatementPlan};
 use crate::data::DefinitionKind;
-use avenger_js::{Definitions, Prepared};
+use avenger_sql_js_functions::{Definitions, Prepared};
 use avenger_sql_syntax::TextRange;
 use datafusion::{common::Result, logical_expr::LogicalPlan};
 use std::collections::BTreeSet;
@@ -66,7 +66,7 @@ impl Analysis {
                 DefinitionKind::View { plan } | DefinitionKind::TableAs { plan } => plan.as_ref(),
                 _ => None,
             });
-        let functions = avenger_js::pending(plans.chain(sources))?;
+        let functions = avenger_sql_js_functions::pending(plans.chain(sources))?;
         Ok(JavaScriptInputs {
             statements,
             tables,

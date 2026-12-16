@@ -480,7 +480,7 @@ impl Windows {
             let mut order = window.params.order_by.clone();
             let marked = order.iter().any(is_mark_default_order);
             order.retain(|key| !is_mark_default_order(key));
-            let guest = avenger_js::Call::of(&expr)
+            let guest = avenger_sql_js_functions::Call::of(&expr)
                 .map(|c| {
                     (
                         "JavaScript",
@@ -489,7 +489,7 @@ impl Windows {
                     )
                 })
                 .or_else(|| {
-                    avenger_wasm::Call::of(&expr)
+                    avenger_sql_wasm_functions::Call::of(&expr)
                         .map(|c| ("Wasm", &c.definition.name, c.definition.order_required))
                 });
             let unordered = guest.is_some_and(|(_, _, order)| order == Some(false));

@@ -66,7 +66,7 @@ The CLI stores remote images and map tiles under `images/` and JavaScript depend
 
 ## Wasm functions
 
-Use `LANGUAGE wasm AS FILE` with a project-relative module. A file can provide several functions. Avenger checks the selected signature and memory requirements before running it. To try all three kinds, copy `square/square.wasm`, `squares/squares.wasm` and `partition/partition.wasm` from [the SDK fixtures](../avenger-guest/fixtures) beside an `avenger.toml`. Save this query there as `example.av.sql`.
+Use `LANGUAGE wasm AS FILE` with a project-relative module. A file can provide several functions. Avenger checks the selected signature and memory requirements before running it. To try all three kinds, copy `square/square.wasm`, `squares/squares.wasm` and `partition/partition.wasm` from [the SDK fixtures](../avenger-wasm-guest/fixtures) beside an `avenger.toml`. Save this query there as `example.av.sql`.
 
 ```sql
 CREATE FUNCTION sq(x FLOAT64)
@@ -89,7 +89,7 @@ Inspect the module with `avenger wasm check square.wasm`. Plain `avenger check` 
 
 ### Building a module
 
-Start from the [Rust SDK](../avenger-guest) and the [UMAP crate](../examples/quarto-umap/guest). In `avenger.toml` add
+Start from the [Rust SDK](../avenger-wasm-guest) and the [UMAP crate](../examples/quarto-umap/guest). In `avenger.toml` add
 
 ```toml
 [wasm.build.umap]
@@ -151,7 +151,7 @@ export const sum = {
 
 Without `entry_point`, JavaScript uses the default function or the four
 top-level aggregate exports. Wasm uses the entry named `default`.
-See [the Rust SDK](../avenger-guest/README.md#several-functions-in-one-module)
+See [the Rust SDK](../avenger-wasm-guest/README.md#several-functions-in-one-module)
 for building a Wasm bundle. Inline JavaScript cannot select an entry point.
 
 ## JavaScript function values

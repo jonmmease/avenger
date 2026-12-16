@@ -149,7 +149,7 @@ pub(crate) fn header(
             if crate::ALLOW_JS.get() != Some(&true) {
                 return Err("Publishing trusted JavaScript requires AVENGER_ALLOW_JS=1".into());
             }
-            let bridge = format!("export default {};\n", avenger_js::BRIDGE);
+            let bridge = format!("export default {};\n", avenger_sql_js_functions::BRIDGE);
             let mut functions = BTreeMap::new();
             for (id, def) in modules {
                 let source = avenger_js_analysis::entry(def).map_err(|e| e.message)?;
@@ -271,10 +271,10 @@ mod tests {
         "avenger-chart-web",
         "avenger-query-web",
         "avenger-query-graph",
-        "avenger-js",
+        "avenger-sql-js-functions",
         "avenger-sql-external-functions",
         "avenger-wasm-abi",
-        "avenger-wasm",
+        "avenger-sql-wasm-functions",
         "avenger-lock",
         "avenger-streaming",
         "avenger-chart-datafusion",

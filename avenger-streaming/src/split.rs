@@ -636,14 +636,14 @@ pub fn split(
             rest: plan.clone(),
         });
     }
-    if avenger_wasm::contains_wasm(plan).unwrap_or(true) {
+    if avenger_sql_wasm_functions::contains_wasm(plan).unwrap_or(true) {
         return Err(vec![Reason::new(
             Kind::Wasm,
             None,
             "Wasm functions require batch evaluation",
         )]);
     }
-    if avenger_js::contains_js(plan).unwrap_or(true) {
+    if avenger_sql_js_functions::contains_js(plan).unwrap_or(true) {
         return Err(vec![Reason::new(
             Kind::JavaScript,
             None,

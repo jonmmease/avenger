@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-avenger-js = { path = "../avenger-js" }
+avenger-sql-js-functions = { path = "../avenger-sql-js-functions" }
 avenger-lock = { path = "../avenger-lock", default-features=false }
 oxc_allocator = "0.152"
 oxc_ast = "0.152"

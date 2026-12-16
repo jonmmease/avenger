@@ -533,10 +533,10 @@ async fn library_preparation_precedes_variables_and_table_materialization() {
             Ok(defs
                 .into_iter()
                 .map(|(id, def)| {
-                    let module = avenger_js::Definition {
+                    let module = avenger_sql_js_functions::Definition {
                         source: format!("export default function(x) {{return x + {step}n;}}")
                             .into(),
-                        origin: avenger_js::Source::Bundle,
+                        origin: avenger_sql_js_functions::Source::Bundle,
                         ..def.as_ref().clone()
                     };
                     (id, Arc::new(module))

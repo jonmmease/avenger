@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-use avenger_wasm::{Definition, Kind, Module, Parameter, Policy};
+use avenger_sql_wasm_functions::{Definition, Kind, Module, Parameter, Policy};
 use avenger_wasmtime::Runtime;
 use datafusion::{
     arrow::{
@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 fn guest(name: &str) -> Arc<Definition> {
     let module = Module::parse(
-        std::fs::read(format!("../avenger-guest/fixtures/{name}/{name}.wasm"))
+        std::fs::read(format!("../avenger-wasm-guest/fixtures/{name}/{name}.wasm"))
             .unwrap()
             .into(),
     )

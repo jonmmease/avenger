@@ -19,11 +19,11 @@ npm = ["javascript","dep:avenger-js-npm"]
 javascript = ["dep:avenger-js-quickjs"]
 
 [dependencies]
-avenger-wasm = { path = "../avenger-wasm" }
+avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
 avenger-wasmtime = { path="../avenger-wasmtime", optional=true }
 toml = {version="0.8.23",default-features=false,features=["parse"]}
 avenger-js-npm = { path = "../avenger-js-npm", optional=true }
-avenger-js = { path = "../avenger-js" }
+avenger-sql-js-functions = { path = "../avenger-sql-js-functions" }
 avenger-js-analysis = { path = "../avenger-js-analysis" }
 avenger-js-quickjs = { path = "../avenger-js-quickjs", optional = true }
 avenger-app = { path = "../avenger-app" }

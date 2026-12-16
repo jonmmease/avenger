@@ -5,7 +5,7 @@ fn inspect_analyze_and_run_are_independent() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
     fs::write(root.join("avenger.toml"), "").unwrap();
-    let module = include_bytes!("../../avenger-guest/fixtures/square/square.wasm");
+    let module = include_bytes!("../../avenger-wasm-guest/fixtures/square/square.wasm");
     fs::write(root.join("square.wasm"), module).unwrap();
     let sql="CREATE FUNCTION sq(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm AS FILE 'square.wasm'; FROM UNNEST([3.0]) AS x |> SELECT sq(x) AS y";
     fs::write(root.join("chart.av.sql"), sql).unwrap();

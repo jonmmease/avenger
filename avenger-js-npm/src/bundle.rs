@@ -3,7 +3,7 @@
 //! to the filesystem or the host's node_modules is never an option.
 use crate::Resolved;
 use anyhow::{Context, Result, bail, ensure};
-use avenger_js::{Definition, Definitions, Source};
+use avenger_sql_js_functions::{Definition, Definitions, Source};
 use rolldown::{
     Bundler, BundlerOptions, OutputFormat,
     plugin::{
@@ -200,9 +200,9 @@ async fn generate(graph: Arc<Resolved>, def: &Definition) -> Result<Definition> 
     }
     source.push_str(std::str::from_utf8(result.assets[0].content_as_bytes())?);
     ensure!(
-        source.len() <= avenger_js::SOURCE_LIMIT,
+        source.len() <= avenger_sql_js_functions::SOURCE_LIMIT,
         "Bundled JavaScript exceeds {} KiB",
-        avenger_js::SOURCE_LIMIT / 1024
+        avenger_sql_js_functions::SOURCE_LIMIT / 1024
     );
     let module = Definition {
         source: source.into(),
@@ -219,7 +219,7 @@ async fn generate(graph: Arc<Resolved>, def: &Definition) -> Result<Definition> 
 /// Publication also checks the combined inventory, including FILE modules.
 pub async fn build(graph: Arc<Resolved>, functions: &Definitions) -> Result<Definitions> {
     let mut out = Definitions::new();
-    let mut left = avenger_js::PROJECT_LIMIT;
+    let mut left = avenger_sql_js_functions::PROJECT_LIMIT;
     for (id, def) in functions {
         let module = generate(graph.clone(), def)
             .await
@@ -233,8 +233,8 @@ pub async fn build(graph: Arc<Resolved>, functions: &Definitions) -> Result<Defi
 }
 #[tokio::test]
 async fn verified_imports_and_notices() -> Result<()> {
-    use avenger_js::ValueType::Float64;
-    use avenger_js::{Kind, Parameter};
+    use avenger_sql_js_functions::ValueType::Float64;
+    use avenger_sql_js_functions::{Kind, Parameter};
     let dir = tempfile::tempdir()?;
     let p = crate::Project {
         cache: Some(dir.path().join("cache")),
@@ -293,7 +293,7 @@ async fn verified_imports_and_notices() -> Result<()> {
             .unwrap()
             .contains("await")
     );
-    let avenger_js::Body::Text(source) = &mut def.source else {
+    let avenger_sql_js_functions::Body::Text(source) = &mut def.source else {
         unreachable!()
     };
     *source = source.replace(".bar", ".missing");
@@ -302,8 +302,8 @@ async fn verified_imports_and_notices() -> Result<()> {
 }
 #[cfg(test)]
 pub(super) async fn smoke(graph: Arc<Resolved>) -> Result<()> {
-    use avenger_js::ValueType::Float64;
-    use avenger_js::{Kind, Parameter};
+    use avenger_sql_js_functions::ValueType::Float64;
+    use avenger_sql_js_functions::{Kind, Parameter};
     let def = Definition {
         name: "test".into(),
         module: None,

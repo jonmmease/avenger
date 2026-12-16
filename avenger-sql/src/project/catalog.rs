@@ -6,7 +6,8 @@ use crate::{
 use std::sync::Arc;
 #[derive(Clone)]
 pub struct ProjectCatalog {
-    wasm: std::collections::BTreeMap<String, Result<Arc<avenger_wasm::Module>, String>>,
+    wasm:
+        std::collections::BTreeMap<String, Result<Arc<avenger_sql_wasm_functions::Module>, String>>,
     javascript: std::collections::BTreeMap<String, String>,
     tables: crate::data::ModuleTables,
     base: Arc<dyn Catalog + Send + Sync>,
@@ -33,7 +34,7 @@ impl ProjectCatalog {
             {
                 return Ok(m.clone());
             }
-            avenger_wasm::Module::parse(data.into())
+            avenger_sql_wasm_functions::Module::parse(data.into())
                 .map(Arc::new)
                 .map_err(|e| e.to_string())
         });
@@ -79,7 +80,7 @@ impl ProjectCatalog {
     }
 }
 impl Catalog for ProjectCatalog {
-    fn wasm(&self, path: &str) -> Option<Result<Arc<avenger_wasm::Module>, String>> {
+    fn wasm(&self, path: &str) -> Option<Result<Arc<avenger_sql_wasm_functions::Module>, String>> {
         self.wasm
             .get(path)
             .cloned()

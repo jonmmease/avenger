@@ -58,7 +58,7 @@ pub(super) fn lower(
             return Err(error(&format!("Undeclared JavaScript library {pkg}")));
         }
         let mut named = |name: &str| -> Result<String, Problem> {
-            if name != "default" && !avenger_js::binding_name(name) {
+            if name != "default" && !avenger_sql_js_functions::binding_name(name) {
                 return Err(invalid());
             }
             Ok(imports

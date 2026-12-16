@@ -1188,7 +1188,7 @@ struct Inspection {
 /// the sources are not, and it encodes as a file. Clones share the graph.
 #[derive(Clone)]
 pub struct ChartGraph {
-    wasm_owner: Option<avenger_wasm::Owner>,
+    wasm_owner: Option<avenger_sql_wasm_functions::Owner>,
     writers: Vec<Writer>,
     serial: Arc<futures::lock::Mutex<()>>,
     graph: Option<QueryGraph>,
@@ -1346,7 +1346,7 @@ impl ChartGraph {
         events: Option<&EventLog>,
     ) -> Result<Self> {
         let mut registered = state.clone();
-        let wasm_owner = avenger_wasm::register(&mut registered);
+        let wasm_owner = avenger_sql_wasm_functions::register(&mut registered);
         let state = &registered;
         let mut events = events.map(|log| Events::new(log.clone(), store.clone()));
         let states = states(&selections);
@@ -2274,7 +2274,7 @@ impl ChartGraph {
         log: Option<EventLog>,
     ) -> Result<Self> {
         let mut registered = state.clone();
-        let wasm_owner = avenger_wasm::register(&mut registered);
+        let wasm_owner = avenger_sql_wasm_functions::register(&mut registered);
         let state = &registered;
         let store = ResultStore::new(STORE);
         let mut events = log.map(|log| Events::new(log, store.clone()));
@@ -2353,7 +2353,10 @@ impl ChartGraph {
 
     /// Authorize exactly the calls that remain after baking. The publisher
     /// must include these checked modules outside the graph in a trusted package.
-    pub fn authorize_export(&mut self, policy: avenger_js::Policy) -> Result<Modules> {
+    pub fn authorize_export(
+        &mut self,
+        policy: avenger_sql_js_functions::Policy,
+    ) -> Result<Modules> {
         let Source::Baked {
             state,
             plans,
@@ -2378,7 +2381,10 @@ impl ChartGraph {
 
     /// Authorize exactly the calls that remain after baking. The publisher
     /// must include these checked modules outside the graph in a trusted package.
-    pub fn authorize_wasm_export(&mut self, policy: avenger_wasm::Policy) -> Result<wasm::Modules> {
+    pub fn authorize_wasm_export(
+        &mut self,
+        policy: avenger_sql_wasm_functions::Policy,
+    ) -> Result<wasm::Modules> {
         let Source::Baked {
             state,
             plans,
@@ -4744,10 +4750,10 @@ impl ChartGraph {
 impl ChartGraph {
     /// Speculative focus updates must never execute project code.
     pub fn has_javascript(&self) -> bool {
-        self.any_plan(|p| avenger_js::contains_js(p).unwrap_or(true))
+        self.any_plan(|p| avenger_sql_js_functions::contains_js(p).unwrap_or(true))
     }
     pub fn has_wasm(&self) -> bool {
-        self.any_plan(|p| avenger_wasm::contains_wasm(p).unwrap_or(true))
+        self.any_plan(|p| avenger_sql_wasm_functions::contains_wasm(p).unwrap_or(true))
     }
     pub fn has_guests(&self) -> bool {
         self.has_javascript() || self.has_wasm()

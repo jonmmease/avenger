@@ -78,7 +78,7 @@ try {
     filter: (path) => !path.endsWith("_avenger") && !path.endsWith("/guest"),
   });
   for (const name of ["square", "squares", "partition", "borrow"]) {
-    await copyFile(join(repo, "avenger-guest/fixtures", name, name + ".wasm"), join(project, name + ".wasm"));
+    await copyFile(join(repo, "avenger-wasm-guest/fixtures", name, name + ".wasm"), join(project, name + ".wasm"));
   }
   // A valid, large custom section exercises project loading, publication and the worker.
   // Its ULEB128 size includes one byte for the empty name.

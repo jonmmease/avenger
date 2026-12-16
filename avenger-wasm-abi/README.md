@@ -91,7 +91,7 @@ Decimal values are signed 128- or 256-bit integers with precision and
 scale (38,9) or (76,38). Clear unused bits and null payloads, give null
 lists and strings empty spans and mask every child of a null struct.
 
-[Golden tests](../avenger-wasm/tests/abi.rs) include the full core module
+[Golden tests](../avenger-sql-wasm-functions/tests/abi.rs) include the full core module
 prefix, metadata and a scalar request at address 64. Its first eight
 bytes are `01 00 00 00 02 00 00 00` for two input rows.
 
