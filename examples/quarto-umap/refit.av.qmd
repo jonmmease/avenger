@@ -33,7 +33,7 @@ SET action = (
 -- Keep the previous keys if a refit would have too few neighbors.
 CREATE TABLE training (sample_id INT64) AS (
     FROM candidates
-    |> WHERE action = 'refit' AND n >= 11 AND n < (FROM samples |> AGGREGATE count(*))
+    |> WHERE action = 'refit' AND n >= 11 AND n < (FROM samples |> AGGREGATE count(DISTINCT sample_id))
     |> UNION ALL (
         FROM avenger.previous.training
         |> WHERE action IS NULL OR (action = 'refit' AND n < 11)
