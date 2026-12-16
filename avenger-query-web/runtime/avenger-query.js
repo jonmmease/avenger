@@ -61,6 +61,22 @@ function resolveFunctions({ bridge, functions }) {
   };
 }
 
+function resolveWasm({ functions }) {
+  const entries = Object.entries(functions);
+  if (entries.length > 1024) throw RangeError("Too many Wasm definitions");
+  return entries.map(([id, { url, definition }]) => {
+    if (typeof url !== "string" || !url || !definition || typeof definition !== "object") {
+      throw TypeError("expected a Wasm URL and definition");
+    }
+    const path = new URL(url, document.baseURI);
+    if (!/^[0-9a-f]{64}$/.test(id) || !/^https?:$/.test(path.protocol) ||
+        path.origin !== location.origin || path.username || path.password) {
+      throw TypeError("expected a Wasm definition and same-origin HTTP URL");
+    }
+    return { id, url: path.href, definition };
+  });
+}
+
 /** Internal adapter shared by createRuntime and the lazy chart element. */
 export async function createClient(options = {}) {
   const url = value => new URL(value, document.baseURI);
@@ -108,6 +124,34 @@ export async function createClient(options = {}) {
   // reached the worker yet. Request sequence numbers only order dispatches.
   let inputOrder = 0;
 
+  const openBudget = options.wasmOpenTimeout ?? 60000;
+  const stepBudget = options.wasmStepTimeout ?? 30000;
+  for (const ms of [openBudget, stepBudget]) {
+    if (!Number.isFinite(ms) || ms <= 0 || ms > 2147483647) throw RangeError("invalid Wasm timeout");
+  }
+  let frozen = false;
+  function clearDeadline() {
+    if (active?.watch) clearTimeout(active.watch.timer);
+  }
+  function armDeadline(current, resume = false) {
+    const watch = current?.watch;
+    if (!watch || frozen || suspended) return;
+    clearTimeout(watch.timer);
+    let delay = watch.elapsed - performance.now();
+    if (resume || watch.grace) delay = Math.min(watch.end - Date.now(), delay);
+    if (delay <= 0 && !watch.grace) {
+      // A queued acknowledgement gets one turn after sleep or restoration.
+      watch.grace = true;
+      delay = 250;
+      watch.end = Date.now() + delay;
+      watch.elapsed = performance.now() + delay;
+    }
+    if (delay <= 0) return stop("wasm-timeout");
+    watch.timer = setTimeout(() => {
+      if (current === active) armDeadline(current);
+    }, Math.min(2147483647, delay));
+  }
+
   function fail(group, phase) {
     if (group.failed) return;
     group.failed = phase;
@@ -126,6 +170,7 @@ export async function createClient(options = {}) {
   function stop(phase) {
     if (stopped) return;
     stopped = phase;
+    clearDeadline();
     worker?.terminate();
     active = undefined;
     ready.clear();
@@ -142,6 +187,11 @@ export async function createClient(options = {}) {
     active = { group, request, order };
     try {
       worker.postMessage(request, transfers);
+      if (group?.wasm && (request.kind === "open" || request.kind === "step")) {
+        const ms = request.kind === "open" ? openBudget : stepBudget;
+        active.watch = { end: Date.now() + ms, elapsed: performance.now() + ms };
+        armDeadline(active);
+      }
     } catch (cause) {
       // A host can supply a definition that cannot cross the worker boundary.
       if (request.kind === "open" && cause.name === "DataCloneError") {
@@ -165,9 +215,14 @@ export async function createClient(options = {}) {
       return stop("init");
     }
     if (stopped) return;
+    const listeners = { signal: lifetime.signal };
+    document.addEventListener?.("freeze", () => { frozen = true; clearDeadline(); }, listeners);
+    document.addEventListener?.("resume", () => { frozen = false; armDeadline(active, true); }, listeners);
+    document.addEventListener?.("visibilitychange", () => armDeadline(active, !document.hidden), listeners);
     window.addEventListener("pagehide", (event) => {
       if (!event.persisted) return stop("teardown");
       suspended = true;
+      clearDeadline();
       for (const group of groups) {
         cancelWake(group);
         group.tick = false;
@@ -176,6 +231,7 @@ export async function createClient(options = {}) {
     window.addEventListener("pageshow", (event) => {
       if (!event.persisted) return;
       suspended = false;
+      armDeadline(active, true);
       for (const group of groups) schedule(group);
       dispatch();
     }, { signal: lifetime.signal });
@@ -183,10 +239,11 @@ export async function createClient(options = {}) {
 
   // Connect synchronously so the element can queue interactions with a host
   // chart before the graph has finished loading. Each open owns a new session.
-  function connect(source, javascript, update, error) {
+  function connect(source, javascript, update, error, wasm) {
+    const modules = wasm && resolveWasm(wasm);
     const bindings = javascript && resolveFunctions(javascript);
     const group = {
-      id: nextId++, sequence: 0, revision: 0, charts: [], inputs: [], frames: [],
+      wasm: !!modules?.length, id: nextId++, sequence: 0, revision: 0, charts: [], inputs: [], frames: [],
       updated: [], enabled: true, queuedBytes: 0, fetch: new AbortController(),
       update, error,
       writes: new Set(),
@@ -213,7 +270,7 @@ export async function createClient(options = {}) {
     if (stopped) fail(group, stopped);
     else readGraph(source, group.fetch.signal).then((bytes) => {
       if (group.failed) return;
-      group.pendingOpen = { kind: "open", bytes, javascript: bindings };
+      group.pendingOpen = { kind: "open", bytes, javascript: bindings, wasm: modules };
       enqueue(group);
     }).catch(() => fail(group, "fetch"));
     return group;
@@ -335,6 +392,7 @@ export async function createClient(options = {}) {
     if (reply.id !== request.id || reply.sequence !== request.sequence || reply.kind !== request.kind) {
       return stop("protocol");
     }
+    clearDeadline();
     active = undefined;
     if (!group) return dispatch();
     if (reply.failed || reply.kind === "close") {
@@ -442,13 +500,13 @@ export async function createRuntime(options = {}) {
   const graphs = new Set();
   let closed = false;
   return {
-    async openGraph(source, { javascript } = {}) {
+    async openGraph(source, { javascript, wasm } = {}) {
       if (closed) throw Error("runtime closed");
       if (typeof source !== "string" && !(source instanceof URL) &&
           !(source instanceof Uint8Array) && !(source instanceof ArrayBuffer)) {
         throw TypeError("expected a graph URL or bytes");
       }
-      const graph = open(client, source, javascript, options.onError, () => graphs.delete(graph));
+      const graph = open(client, source, javascript, wasm, options.onError, () => graphs.delete(graph));
       graphs.add(graph);
       try {
         await graph.loaded;
@@ -467,7 +525,7 @@ export async function createRuntime(options = {}) {
   };
 }
 
-function open(client, source, javascript, onError, remove) {
+function open(client, source, javascript, wasm, onError, remove) {
   const group = new client.ViewGroup(() => error("view", true));
   const views = group.elements;
   const listeners = new Set();
@@ -510,7 +568,7 @@ function open(client, source, javascript, onError, remove) {
     }
   }
 
-  const session = client.connect(source, javascript, update, error);
+  const session = client.connect(source, javascript, update, error, wasm);
   group.session = session;
 
   async function createView(canvas, { output = 0, onChange, onFocus, onEvents, ...options } = {}) {
