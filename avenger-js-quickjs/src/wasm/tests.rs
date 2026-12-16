@@ -144,3 +144,43 @@ fn interrupt_nonreturning_wasm() {
     });
     assert!(realm.finish().1.is_some());
 }
+
+#[test]
+fn callbacks_reenter_and_preserve_exceptions() {
+    run(
+        r#"
+    // Import f(i32) -> i32. Export a trampoline, an i32 global and a memory.
+    const bytes=new Uint8Array([...header,
+      ...section(1,1,96,1,127,1,127),
+      ...section(2,1,...name("js"),...name("f"),0,0),
+      ...section(3,1,0),...section(5,1,0,1),...section(6,1,127,1,65,0,11),
+      ...section(7,3,...name("f"),0,1,...name("g"),3,0,...name("mem"),2,0),
+      ...section(10,1,...body(32,0,16,0))
+    ]);
+    const mod=await W.compile(bytes);
+    check(W.Module.imports(mod)[0].name==="f");
+    throws(()=>new W.Instance(mod,{js:{}}),W.LinkError);
+    const other=new W.Instance(mod,{js:{f:x=>x}}).exports;
+    const e=new W.Instance(mod,{js:{f(x){
+      if (x===-1) throw 123;
+      if (x===-2) return Promise.resolve(0);
+      if (x===-3) return other.f(1);
+      if (x===-4) { try {e.f(-1)} catch(err) {throw err+1} }
+      if (x===-5) return {valueOf(){e.g.value=7; e.mem.grow(1);return e.g.value}};
+      if (x===0) return true;
+      return 1+e.f(x-1);
+    }}}).exports;
+    check(e.f(3)===4);
+    throws(()=>e.f(4),RangeError);
+    throws(()=>e.f(-2),TypeError);
+    throws(()=>e.f(-3),TypeError);
+    let thrown;try {e.f(-4)}catch(err){thrown=err}
+    check(thrown===124);
+    const b=e.mem.buffer;
+    new Uint8Array(b)[0]=6;
+    check(e.f(-5)===7 && b.byteLength===0 && new Uint8Array(e.mem.buffer)[0]===6);
+    check(e.f(1)===2);
+ "#,
+        false,
+    )
+}

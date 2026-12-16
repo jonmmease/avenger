@@ -92,9 +92,12 @@
           throw new CompileError("Invalid or unsupported WebAssembly dependency");
         }
         handle.exports = parse(handle.exports);
+        handle.imports = parse(handle.imports);
         this.#handle = handle;
       }
-      static imports(module) { read(module); return []; }
+      static imports(module) {
+        return map(read(module).imports, ({module, name}) => ({module, name, kind: "function"}));
+      }
       static exports(module) {
         return map(read(module).exports, ({name, kind}) => ({name, kind}));
       }
@@ -140,9 +143,22 @@
         if (imports === null || (imports !== undefined && typeof imports !== "object" && typeof imports !== "function")) {
           throw new TypeError("Expected an import object");
         }
+        const functions = create(null);
+        for (let i = 0; i < handle.imports.length; ++i) {
+          const {module: key, name} = handle.imports[i];
+          const group = imports?.[key];
+          if (!group || (typeof group !== "object" && typeof group !== "function")) {
+            throw new TypeError("Expected a WebAssembly import namespace");
+          }
+          const fn = group[name];
+          if (typeof fn !== "function") throw new LinkError("Expected a function import");
+          functions[i] = fn;
+        }
         const run = handle.instantiate();
         if (!run) throw new LinkError("Could not instantiate WebAssembly module");
         const state = create(null);
+        state.invoke = (index, ...args) => apply(functions[index], undefined, args);
+        state.convert = (index, x) => [convert(handle.imports[index].result, x)];
         state.install = buffer => { add(buffer); state.buffer = buffer; };
         const exports = create(null);
         const aliases = create(null);

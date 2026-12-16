@@ -13,7 +13,7 @@ pub(super) fn inspect(bytes: &[u8]) -> Option<Vec<u32>> {
     for part in Parser::new(0).parse_all(bytes) {
         match part.ok()? {
             Payload::StartSection { .. } => return None,
-            Payload::ImportSection(s) if s.count() != 0 => return None,
+            Payload::ImportSection(s) if s.count() > 128 => return None,
             Payload::TypeSection(s) => {
                 if s.count() > 1024 {
                     return None;
@@ -93,7 +93,16 @@ pub(super) fn inspect(bytes: &[u8]) -> Option<Vec<u32>> {
     }
     let numeric =
         |v: &ValType| matches!(v, ValType::I32 | ValType::I64 | ValType::F32 | ValType::F64);
-    for (_, item) in t.core_exports()? {
+    if t.core_imports()?
+        .any(|(_, _, item)| !matches!(item, EntityType::Func(_)))
+    {
+        return None;
+    }
+    for item in t
+        .core_imports()?
+        .map(|(_, _, item)| item)
+        .chain(t.core_exports()?.map(|(_, item)| item))
+    {
         match item {
             EntityType::Func(id) => {
                 let f = t[id].unwrap_func();

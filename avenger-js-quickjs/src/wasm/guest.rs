@@ -1,4 +1,9 @@
-use super::{limits::Limits, Clock};
+use super::{
+    limits::Limits,
+    mailbox::{Event, Mailbox, Transfer},
+    Clock,
+};
+use std::sync::Arc;
 use wasmtime::{
     AsContextMut, Extern, Instance, Memory, Module, Store, StoreContextMut, UpdateDeadline, Val,
 };
@@ -7,6 +12,9 @@ pub(super) struct Data {
     limits: Limits,
     clock: Option<Clock>,
     memory: Option<Memory>,
+    route: Option<Arc<Mailbox>>,
+    depth: usize,
+    transfer: Transfer,
 }
 pub(super) struct Guest {
     store: Store<Data>,
@@ -33,6 +41,9 @@ impl Guest {
                 limits,
                 clock: Some(clock),
                 memory: None,
+                route: None,
+                depth: 0,
+                transfer: Transfer::default(),
             },
         );
         store.limiter(|data| &mut data.limits);
@@ -44,7 +55,22 @@ impl Guest {
                 Err(wasmtime::Error::msg("expired JavaScript operation"))
             }
         });
-        let instance = Instance::new(&mut store, module, &[])?;
+        let imports: Vec<Extern> = module
+            .imports()
+            .enumerate()
+            .map(|(index, import)| {
+                wasmtime::Func::new(
+                    &mut store,
+                    import.ty().unwrap_func().clone(),
+                    move |mut caller, args, out| {
+                        callback(caller.as_context_mut(), index, args, out)
+                            .ok_or_else(|| wasmtime::Error::msg("JavaScript callback failed"))
+                    },
+                )
+                .into()
+            })
+            .collect();
+        let instance = Instance::new(&mut store, module, &imports)?;
         let exports: Vec<_> = module
             .exports()
             .map(|e| instance.get_export(&mut store, e.name()).unwrap())
@@ -93,4 +119,89 @@ fn execute(mut store: StoreContextMut<'_, Data>, action: Action) -> Outcome {
             }
         }
     }
+}
+
+fn snapshot(store: &mut StoreContextMut<'_, Data>) -> Option<Transfer> {
+    let mut transfer = std::mem::take(&mut store.data_mut().transfer);
+    if transfer.observed {
+        transfer.copy(store.data().memory?.data(&*store))?;
+    }
+    Some(transfer)
+}
+fn restore(store: &mut StoreContextMut<'_, Data>, transfer: Transfer) -> Option<()> {
+    if transfer.observed {
+        let mem = store.data().memory?;
+        if transfer.bytes.len() != mem.data_size(&*store) {
+            return None;
+        }
+        mem.write(&mut *store, 0, &transfer.bytes).ok()?;
+    }
+    store.data_mut().transfer = transfer;
+    Some(())
+}
+
+fn enter(
+    mut store: StoreContextMut<'_, Data>,
+    depth: usize,
+    action: Action,
+    transfer: Transfer,
+) -> Option<(Outcome, Transfer)> {
+    restore(&mut store, transfer)?;
+    if matches!(action, Action::Read) {
+        store.data_mut().transfer.observed = true
+    }
+    store.data_mut().depth = depth;
+    let outcome = execute(store.as_context_mut(), action);
+    store.data_mut().depth = depth - 1;
+    Some((outcome, snapshot(&mut store)?))
+}
+
+// An import suspends the outer call. Nested calls must use this Caller,
+// because Wasmtime still holds the outer mutable borrow of the store.
+fn callback(
+    mut store: StoreContextMut<'_, Data>,
+    index: usize,
+    args: &[Val],
+    out: &mut [Val],
+) -> Option<()> {
+    let pipe = store.data().route.clone()?;
+    let depth = store.data().depth;
+    pipe.send(
+        depth,
+        Event::Import(index, args.to_vec()),
+        snapshot(&mut store)?,
+    )?;
+    loop {
+        let (d, event, data) = pipe.receive(false)?;
+        match event {
+            Event::Return(value) if d == depth => {
+                restore(&mut store, data)?;
+                if let Some(value) = value.ok()? {
+                    *out.first_mut()? = value;
+                }
+                return Some(());
+            }
+            Event::Call(action) if d == depth + 1 && d <= 4 => {
+                let (result, data) = enter(store.as_context_mut(), d, action, data)?;
+                pipe.send(d, Event::Done(result, None), data)?;
+            }
+            _ => {
+                pipe.close();
+                return None;
+            }
+        }
+    }
+}
+
+pub(super) fn serve(mut guest: Box<Guest>, pipe: &Arc<Mailbox>) -> Option<()> {
+    let (1, Event::Call(action), data) = pipe.receive(false)? else {
+        return None;
+    };
+    guest.store.data_mut().route = Some(pipe.clone());
+    guest.store.data_mut().clock = Some(pipe.clock.clone());
+    guest.store.set_epoch_deadline(1);
+    let (result, data) = enter(guest.store.as_context_mut(), 1, action, data)?;
+    guest.store.data_mut().clock = None;
+    guest.store.data_mut().route = None;
+    pipe.send(1, Event::Done(result, Some(guest)), data)
 }

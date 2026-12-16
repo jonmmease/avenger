@@ -1,6 +1,8 @@
 //! Native implementation of the numeric WebAssembly API for QuickJS.
+mod broker;
 mod guest;
 mod limits;
+mod mailbox;
 use avenger_wasmtime::{Compiler, Package, MAX_BINARY};
 use guest::{Action, Guest, Outcome};
 use rquickjs::{
@@ -39,6 +41,7 @@ pub(crate) struct Owner {
     compiler: Compiler,
     images: Rc<RefCell<Vec<Weak<Image>>>>,
     ledger: limits::Ledger,
+    broker: Rc<broker::Broker>,
 }
 impl Owner {
     pub fn new(compiler: Compiler) -> Self {
@@ -46,6 +49,7 @@ impl Owner {
             compiler,
             images: Default::default(),
             ledger: Default::default(),
+            broker: Default::default(),
         }
     }
     fn pin(&self, package: &Package) -> Option<Rc<Image>> {
@@ -206,6 +210,15 @@ fn bind<'js>(
     image: Rc<Image>,
     permit: Permit,
 ) -> Result<()> {
+    let mut imports = vec![];
+    let mut returns = vec![];
+    for import in package.module.imports() {
+        let result = import.ty().unwrap_func().results().next();
+        imports.push(json!({"module":import.module(),"name":import.name(),"result":result.as_ref().map(ToString::to_string)}));
+        returns.push(result);
+    }
+    handle.set("imports", serde_json::Value::Array(imports).to_string())?;
+    let returns = Rc::new(returns);
     let mut exports = vec![];
     let mut signatures = vec![];
     for (export, index) in package.module.exports().zip(package.indices) {
@@ -243,6 +256,7 @@ fn bind<'js>(
                 &package.module,
                 image.clone(),
                 signatures.clone(),
+                returns.clone(),
             )
         })?,
     )
@@ -253,6 +267,7 @@ fn instantiate<'js>(
     module: &wasmtime::Module,
     image: Rc<Image>,
     signatures: Rc<Vec<Signature>>,
+    returns: Rc<Vec<Option<ValType>>>,
 ) -> Result<Option<Function<'js>>> {
     let clock = realm.check(&ctx)?;
     let instance = realm.charge(&ctx, &realm.instances, 4)?;
@@ -261,16 +276,24 @@ fn instantiate<'js>(
     let Ok(guest) = result else {
         return Ok(None);
     };
-    let guest = RefCell::new(guest);
+    let exports = guest.exports.clone();
+    let (direct, remote) = if returns.is_empty() {
+        (Some(RefCell::new(guest)), None)
+    } else {
+        (
+            None,
+            Some(broker::Remote {
+                guest: RefCell::new(Some(Box::new(guest))),
+                returns,
+            }),
+        )
+    };
 
     Function::new(
         ctx,
         move |ctx: Ctx<'js>, state: Object<'js>, i: usize, op: String, args: Object<'js>| {
             let _ = (&instance, &image);
             let clock = realm.check(&ctx)?;
-            let mut guest = guest
-                .try_borrow_mut()
-                .map_err(|_| realm.fail(&ctx, "Invalid WebAssembly call"))?;
             let action = match (&signatures[i], &*op) {
                 (Signature::Function(params, n), "call") => {
                     let vals = params
@@ -278,36 +301,56 @@ fn instantiate<'js>(
                         .enumerate()
                         .map(|(k, t)| argument(&args, k, t))
                         .collect::<Result<Vec<_>>>()?;
-                    Action::Call(guest.exports[i].clone().into_func().unwrap(), vals, *n)
+                    Action::Call(exports[i].clone().into_func().unwrap(), vals, *n)
                 }
                 (Signature::Memory, "read") => Action::Read,
                 (Signature::Memory, "grow") => Action::Grow(args.get(0)?),
                 (Signature::Global(_), "get") => {
-                    Action::Get(guest.exports[i].clone().into_global().unwrap())
+                    Action::Get(exports[i].clone().into_global().unwrap())
                 }
                 (Signature::Global(t), "set") => Action::Set(
-                    guest.exports[i].clone().into_global().unwrap(),
+                    exports[i].clone().into_global().unwrap(),
                     argument(&args, 0, t)?,
                 ),
                 _ => return Err(realm.fail(&ctx, "Invalid WebAssembly operation")),
             };
-            let old: Option<ArrayBuffer> = if matches!(action, Action::Get(_) | Action::Set(..)) {
-                None
+            let outcome = if let Some(remote) = &remote {
+                realm
+                    .owner
+                    .broker
+                    .invoke(&realm, &ctx, &state, remote, action)?
             } else {
-                state.get("buffer")?
+                if realm.owner.broker.active() {
+                    return Err(Exception::throw_type(
+                        &ctx,
+                        "Cross-instance WebAssembly callback",
+                    ));
+                }
+                let mut guest = direct
+                    .as_ref()
+                    .unwrap()
+                    .try_borrow_mut()
+                    .map_err(|_| realm.fail(&ctx, "Invalid WebAssembly call"))?;
+                let old: Option<ArrayBuffer> = if matches!(action, Action::Get(_) | Action::Set(..))
+                {
+                    None
+                } else {
+                    state.get("buffer")?
+                };
+                if let Some(buffer) = &old {
+                    let memory = guest.memory().ok_or_else(|| realm.fail(&ctx, SYNC))?;
+                    copy_in(buffer, memory).ok_or_else(|| realm.fail(&ctx, SYNC))?;
+                }
+                let outcome = guest.invoke(clock, action);
+                realm.check(&ctx)?;
+                if old.is_some() || op == "read" {
+                    let replace = op == "grow" && matches!(outcome, Outcome::Value(_));
+                    let memory = guest.memory().ok_or_else(|| realm.fail(&ctx, SYNC))?;
+                    refresh(&ctx, &state, old, memory, replace)
+                        .inspect_err(|_| realm.fatal.set(Some(SYNC)))?;
+                }
+                outcome
             };
-            if let Some(buffer) = &old {
-                let memory = guest.memory().ok_or_else(|| realm.fail(&ctx, SYNC))?;
-                copy_in(buffer, memory).ok_or_else(|| realm.fail(&ctx, SYNC))?;
-            }
-            let outcome = guest.invoke(clock, action);
-            realm.check(&ctx)?;
-            if old.is_some() || op == "read" {
-                let replace = op == "grow" && matches!(outcome, Outcome::Value(_));
-                let memory = guest.memory().ok_or_else(|| realm.fail(&ctx, SYNC))?;
-                refresh(&ctx, &state, old, memory, replace)
-                    .inspect_err(|_| realm.fatal.set(Some(SYNC)))?;
-            }
             match outcome {
                 Outcome::Value(Some(value)) => output(&ctx, value),
                 Outcome::Value(None) => Ok(Value::new_undefined(ctx)),
