@@ -229,6 +229,8 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
         use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
         use std::sync::Arc;
 
+        // Graph jobs and nested IF branches already own admission and
+        // cancellation. Only the outer standalone plan needs a Direct wrapper.
         if session
             .config()
             .get_extension::<avenger_functions::Budget>()

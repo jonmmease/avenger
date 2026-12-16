@@ -40,6 +40,7 @@ pub mod statement;
 #[cfg(feature = "npm")]
 mod update;
 pub mod view;
+mod wasm;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -59,13 +60,15 @@ struct Cli {
     /// Require pins in avenger.lock. Missing modules may still download.
     #[arg(long, global = true)]
     locked: bool,
-    #[cfg(feature = "npm")]
-    /// Require pins and local JavaScript modules. Disable dependency downloads.
+    /// Disable dependency downloads for JavaScript and Wasm builds.
     #[arg(long, global = true)]
     offline: bool,
     /// Trust JavaScript including imports and reloads. Allow jsDelivr downloads and new pins in cache mode.
     #[arg(long, global = true)]
     allow_js: bool,
+    /// Execute trusted project Wasm functions, including imports and reloads.
+    #[arg(long, global = true)]
+    allow_wasm: bool,
     /// Print the results as JSON, whose shape changes only with its `version` field.
     #[arg(long, global = true)]
     json: bool,
@@ -75,6 +78,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect or explicitly rebuild Wasm functions.
+    #[command(subcommand)]
+    Wasm(wasm::Action),
     /// Refresh jsDelivr releases and prune unused requests in avenger.lock.
     #[cfg(feature = "npm")]
     Update {
@@ -371,11 +377,11 @@ enum Status {
 /// Runs the command of the program's arguments, and gives its exit status.
 pub fn main() -> ExitCode {
     let cli = Cli::parse();
-    let allow = if matches!(cli.command, Command::Quarto2Engine) {
-        std::env::var_os("AVENGER_ALLOW_JS").as_deref() == Some(std::ffi::OsStr::new("1"))
-    } else {
-        cli.allow_js
-            && matches!(
+    let trusted = |flag: bool, key: &str| {
+        if matches!(cli.command, Command::Quarto2Engine) {
+            std::env::var_os(key).as_deref() == Some(std::ffi::OsStr::new("1"))
+        } else {
+            flag && matches!(
                 cli.command,
                 Command::Query { .. }
                     | Command::Render { .. }
@@ -383,7 +389,26 @@ pub fn main() -> ExitCode {
                     | Command::Interact(_)
                     | Command::Check { run: true, .. }
             )
+        }
     };
+    let allow = trusted(cli.allow_js, "AVENGER_ALLOW_JS");
+    if trusted(cli.allow_wasm, "AVENGER_ALLOW_WASM") {
+        #[cfg(not(feature = "wasm-functions"))]
+        {
+            eprintln!("This build of avenger omits the Wasm engine");
+            return ExitCode::FAILURE;
+        }
+        #[cfg(feature = "wasm-functions")]
+        match avenger_wasmtime::Runtime::new() {
+            Ok(engine) => {
+                let _ = WASM.set(avenger_wasm::Policy(std::sync::Arc::new(engine)));
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     if allow && !cfg!(feature = "javascript") {
         eprintln!("This build of avenger omits the JavaScript engine");
         return ExitCode::FAILURE;
@@ -455,6 +480,7 @@ pub fn main() -> ExitCode {
         }
     };
     let result = match cli.command {
+        Command::Wasm(action) => runtime.block_on(wasm::run(action, cli.offline)),
         #[cfg(feature = "npm")]
         Command::Update {
             target,
@@ -639,6 +665,7 @@ fn quarto2_engine_main() -> ExitCode {
     }
 }
 
+static WASM: std::sync::OnceLock<avenger_wasm::Policy> = std::sync::OnceLock::new();
 static ALLOW_JS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 fn javascript_policy() -> Option<avenger_js::Policy> {
     #[cfg(feature = "javascript")]
@@ -650,6 +677,9 @@ fn javascript_policy() -> Option<avenger_js::Policy> {
 fn execution_session(
     mut config: datafusion::prelude::SessionConfig,
 ) -> datafusion::prelude::SessionContext {
+    if let Some(policy) = WASM.get() {
+        config.set_extension(std::sync::Arc::new(policy.clone()));
+    }
     if let Some(policy) = javascript_policy() {
         config.set_extension(std::sync::Arc::new(policy));
         #[cfg(feature = "npm")]

@@ -845,6 +845,8 @@ dependencies = [
  "avenger-style",
  "avenger-svg",
  "avenger-typst-label",
+ "avenger-wasm",
+ "avenger-wasmtime",
  "avenger-wgpu",
  "base64 0.22.1",
  "cc",
@@ -865,6 +867,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -1684,8 +1687,11 @@ dependencies = [
  "avenger-streaming",
  "avenger-style",
  "avenger-typst-label",
+ "avenger-wasm",
+ "avenger-wasmtime",
  "bytes",
  "datafusion",
+ "futures",
  "getrandom 0.3.4",
  "glob",
  "notify",
@@ -1864,6 +1870,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
  "wasmparser",
 ]
 

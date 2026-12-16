@@ -11,3 +11,6 @@ datafusion.workspace = true
 sha2 = "0.10"
 serde_json.workspace = true
 wasmparser = { version = "0.254.2", default-features = false, features = ["std","validate","features","simd","prefer-btree-collections"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio={workspace=true,features=["sync"]}

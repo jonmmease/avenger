@@ -296,6 +296,19 @@ pub(crate) struct Param {
 /// The clause of the body of a function in the check of the body at its definition.
 pub(super) const FUNCTION_BODY: &str = "the function's body";
 
+#[derive(Clone, Debug)]
+pub(crate) enum External {
+    Js(Arc<avenger_js::Definition>),
+    Wasm(Arc<avenger_wasm::Definition>),
+}
+impl External {
+    fn output(&self) -> &avenger_functions::ValueType {
+        match self {
+            Self::Js(d) => &d.output,
+            Self::Wasm(d) => &d.output,
+        }
+    }
+}
 /// A temporary function, or a function of a module.
 #[derive(Clone, Debug)]
 pub(crate) struct TempFunction {
@@ -317,7 +330,7 @@ pub(crate) struct TempFunction {
     /// its `OPTIONS` names.
     pub mark_title: Option<String>,
     pub body: ast::FunctionBody,
-    pub js: Option<Arc<avenger_js::Definition>>,
+    pub external: Option<External>,
     pub libraries: Vec<String>,
     /// Whether a call from outside its module sees it.
     pub public: bool,
@@ -2209,15 +2222,19 @@ impl Pass<'_> {
             let options =
                 crate::data::parameter_options(parameter.options().as_ref(), &mut self.diagnostics);
             let values = match options.values {
-                Some((exprs, at)) => {
-                    Some(self.param_values(&exprs, at, &ty, create.js_language().is_some())?)
-                }
+                Some((exprs, at)) => Some(self.param_values(
+                    &exprs,
+                    at,
+                    &ty,
+                    create.js_language().is_some() || create.wasm_language().is_some(),
+                )?),
                 None => None,
             };
             // A call that omits the argument takes the default, so the default is one of the
             // values, and the call needs no check.
             if let (Some(values), Some(default), Some(at)) = (&values, &default, parameter.expr()) {
-                let accepted = if create.js_language().is_some() {
+                let accepted = if create.js_language().is_some() || create.wasm_language().is_some()
+                {
                     avenger_js::constant(default).is_ok_and(|v| js_allowed(values, &v))
                 } else {
                     literal_value(default).is_some_and(|default| values.contains(&default))
@@ -2338,7 +2355,7 @@ impl Pass<'_> {
             order_by,
             mark_title,
             body,
-            js: None,
+            external: None,
             libraries,
             public,
             module: module.map(|m| m.path.clone()),
@@ -2349,11 +2366,11 @@ impl Pass<'_> {
         Some((function, existing))
     }
 
-    fn js_definition(
+    fn external_definition(
         &mut self,
         function: &TempFunction,
         create: &ast::CreateFunctionStmt,
-    ) -> Option<avenger_js::Definition> {
+    ) -> Option<External> {
         use avenger_js::{Definition, Parameter, ValueType};
         fn js_type(ty: &Ty) -> Option<ValueType> {
             Some(match ty {
@@ -2405,15 +2422,23 @@ impl Pass<'_> {
             .chain(create.returns_clause().and_then(|r| r.ty()));
         for ty in declared {
             if let Some(range) = invalid_field(ty) {
-                self.error(range, "JavaScript structs require unique named fields");
+                self.error(
+                    range,
+                    "External function structs require unique named fields",
+                );
                 return None;
             }
         }
-        let at = create.js_language()?.syntax().text_range();
+        let wasm = create.wasm_language().is_some();
+        let at = if wasm {
+            create.wasm_language()?.syntax().text_range()
+        } else {
+            create.js_language()?.syntax().text_range()
+        };
         let Some(output) = function.returns.as_ref().and_then(js_type) else {
             self.error(
                 at,
-                "LANGUAGE js requires RETURNS BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE, TIMESTAMP, ARRAY or named STRUCT",
+                "An external function requires RETURNS BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE, TIMESTAMP, ARRAY or named STRUCT",
             );
             return None;
         };
@@ -2431,7 +2456,7 @@ impl Pass<'_> {
             }) else {
                 self.error(
                     at,
-                    "JavaScript parameters require BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE, TIMESTAMP, ARRAY or named STRUCT",
+                    "External function parameters require BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE, TIMESTAMP, ARRAY or named STRUCT",
                 );
                 return None;
             };
@@ -2439,10 +2464,13 @@ impl Pass<'_> {
                 .iter()
                 .any(|other| other.name.eq_ignore_ascii_case(&p.name))
             {
-                self.error(at, format!("Duplicate JavaScript parameter {}", p.name));
+                self.error(
+                    at,
+                    format!("Duplicate external function parameter {}", p.name),
+                );
                 return None;
             }
-            if !avenger_js::binding_name(&p.name) {
+            if !wasm && !avenger_js::binding_name(&p.name) {
                 self.error(at, "Expected a strict JavaScript parameter name");
                 return None;
             }
@@ -2452,7 +2480,7 @@ impl Pass<'_> {
             {
                 self.error(
                     at,
-                    "Only the final parameter of a JavaScript aggregate can be NOT AGGREGATE",
+                    "Only the final parameter of an external aggregate can be NOT AGGREGATE",
                 );
                 return None;
             }
@@ -2477,9 +2505,60 @@ impl Pass<'_> {
         if function.kind != Kind::Scalar && params.iter().all(|p| p.constant) {
             self.error(
                 at,
-                "JavaScript aggregates and windows require a row parameter",
+                "External aggregates and windows require a row parameter",
             );
             return None;
+        }
+        if wasm {
+            let file = function.body.wasm_file()?.literal()?;
+            let at = file.syntax().text_range();
+            let path = file.string_value()?;
+            if !function.libraries.is_empty() {
+                self.error(at, "Wasm functions take no libraries");
+                return None;
+            }
+            let artifact = match self.catalog.wasm(&path) {
+                Some(Ok(m)) => m,
+                Some(Err(error)) => {
+                    self.error(at, format!("Wasm file {path}: {error}"));
+                    return None;
+                }
+                None => {
+                    self.error(
+                        at,
+                        format!("Expected a readable project-local .wasm file at {path}"),
+                    );
+                    return None;
+                }
+            };
+            let def = avenger_wasm::Definition {
+                name: function.name.clone(),
+                module: function.module.clone(),
+                params,
+                output,
+                path,
+                digest: artifact.digest(),
+                artifact: Some(artifact),
+                kind: match function.kind {
+                    Kind::Scalar => avenger_wasm::Kind::Scalar,
+                    Kind::Window => avenger_wasm::Kind::Window,
+                    Kind::Aggregate => avenger_wasm::Kind::Aggregate,
+                    Kind::Table => {
+                        self.error(at, "Wasm table functions are unsupported");
+                        return None;
+                    }
+                },
+                order_required: match function.order_by {
+                    Need::Allowed => None,
+                    Need::Required => Some(true),
+                    Need::Forbidden => Some(false),
+                },
+            };
+            if let Err(e) = def.checked() {
+                self.error(at, format!("{} with {}: {e}", def.name, def.path));
+                return None;
+            }
+            return Some(External::Wasm(Arc::new(def)));
         }
         let file = function.body.js_file();
         let literal = if let Some(file) = &file {
@@ -2560,7 +2639,7 @@ impl Pass<'_> {
             at,
             "SQL checked. JavaScript syntax is unchecked in the browser.",
         ));
-        Some(def)
+        Some(External::Js(Arc::new(def)))
     }
 
     /// Plans the body of `function`, which `create` defines, once for its errors, the model, and
@@ -2573,12 +2652,12 @@ impl Pass<'_> {
     ) -> bool {
         let range = create.syntax().text_range();
         let kind = function.kind;
-        if create.js_language().is_some() {
-            let Some(def) = self.js_definition(function, create) else {
+        if create.js_language().is_some() || create.wasm_language().is_some() {
+            let Some(def) = self.external_definition(function, create) else {
                 return false;
             };
-            function.result = Some(def.output.arrow());
-            function.js = Some(Arc::new(def));
+            function.result = Some(def.output().arrow());
+            function.external = Some(def);
             return true;
         }
         // The scope of the body, whose columns are the parameters that take values, for an
@@ -3455,7 +3534,7 @@ impl Pass<'_> {
             if !self.resolve_member(Item::Function, &key, &function.name, name_range) {
                 return None;
             }
-            // Resolution checks the declaration and installs its typed JavaScript body.
+            // Resolution checks the declaration and installs its typed external body.
             self.functions
                 .iter()
                 .find(|f| {
@@ -3503,9 +3582,9 @@ impl Pass<'_> {
             }
             return None;
         }
-        let js_aggregate = function.js.is_some() && function.kind == Kind::Aggregate;
-        if js_aggregate && !self.match_recognize.is_empty() {
-            self.error(range, "JavaScript aggregates cannot run in MATCH_RECOGNIZE");
+        let external_aggregate = function.external.is_some() && function.kind == Kind::Aggregate;
+        if external_aggregate && !self.match_recognize.is_empty() {
+            self.error(range, "External aggregates cannot run in MATCH_RECOGNIZE");
             return None;
         }
         // A call of a SQL function passes its arguments to the body, which takes none of the
@@ -3515,7 +3594,7 @@ impl Pass<'_> {
                 (list.distinct_kw().map(|kw| kw.text_range()), "DISTINCT"),
                 (
                     list.null_treatment()
-                        .filter(|_| !js_aggregate)
+                        .filter(|_| !external_aggregate)
                         .map(|nulls| nulls.syntax().text_range()),
                     "IGNORE NULLS or RESPECT NULLS",
                 ),
@@ -3583,10 +3662,10 @@ impl Pass<'_> {
                 .help(help);
                 return None;
             }
-            (Kind::Aggregate, Some(over)) if function.js.is_some() => {
+            (Kind::Aggregate, Some(over)) if function.external.is_some() => {
                 self.error(
                     over.syntax().text_range(),
-                    "JavaScript aggregate functions take no OVER",
+                    "External aggregate functions take no OVER",
                 );
                 return None;
             }
@@ -3748,7 +3827,7 @@ impl Pass<'_> {
                         return None;
                     }
                     // Preserve source units and scale until the JS codec checks precision.
-                    if function.js.is_some()
+                    if function.external.is_some()
                         && found == *want
                         && matches!(
                             want,
@@ -3775,7 +3854,7 @@ impl Pass<'_> {
             if param.not_aggregate
                 && given
                 && !one_value(&value)
-                && !(function.js.is_some() && avenger_js::constant(&value).is_ok())
+                && !(function.external.is_some() && avenger_js::constant(&value).is_ok())
             {
                 self.error(
                     at,
@@ -3791,7 +3870,7 @@ impl Pass<'_> {
             // body as it is, where a place that takes one value reads it, and the call's result
             // checks it.
             let value = match (&param.values, given) {
-                (Some(allowed), true) if function.js.is_some() => {
+                (Some(allowed), true) if function.external.is_some() => {
                     if let Ok(v) = avenger_js::constant(&value) {
                         if !js_allowed(allowed, &v) {
                             self.error(at, takes_one_of(&param.name, allowed));
@@ -3858,14 +3937,17 @@ impl Pass<'_> {
             }),
             _ => None,
         };
-        if let Some(def) = &function.js {
+        if let Some(def) = &function.external {
             let (partition, order) = caller.map(|w| (w.partition, w.order)).unwrap_or_default();
-            let respect = js_aggregate
+            let respect = external_aggregate
                 && call
                     .arg_list()
                     .and_then(|list| list.null_treatment())
                     .is_some_and(|nulls| nulls.ignore_kw().is_none());
-            let mut body = def.expression(values, partition, order, respect);
+            let mut body = match def {
+                External::Js(d) => d.expression(values, partition, order, respect),
+                External::Wasm(d) => d.expression(values, partition, order, respect),
+            };
             self.check_records(&made);
             for (arg, param) in guards {
                 body = values_guard(
@@ -3875,7 +3957,7 @@ impl Pass<'_> {
                     body,
                 );
             }
-            let result = types::googlesql_name(&def.output.arrow());
+            let result = types::googlesql_name(&def.output().arrow());
             self.model.calls.push(CallForm {
                 range,
                 form: format!("{}({}) -> {result}", function.name, types.join(", ")),

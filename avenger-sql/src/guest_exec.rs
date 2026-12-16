@@ -29,12 +29,17 @@ pub async fn plan(
     let mut state = state.clone();
     let scope = Arc::new(Scope::start(state.config())?);
     scope.install(state.config_mut());
+    let js = avenger_js::contains_js(plan)?;
     let plan = plan.clone();
     #[cfg(not(target_arch = "wasm32"))]
     let input = {
         let _ = planner;
+        let slot = avenger_wasm::admit(js, true).await;
         tokio::task::spawn_blocking(move || {
-            tokio::runtime::Handle::current()
+            let _slot = slot;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
                 .block_on(super::QueryPlanner.create_physical_plan(&plan, &state))
         })
         .await
@@ -42,13 +47,27 @@ pub async fn plan(
     };
     #[cfg(target_arch = "wasm32")]
     let input = planner.create_physical_plan(&plan, &state).await?;
-    Ok(Arc::new(Direct { input, scope }))
+    #[cfg(not(target_arch = "wasm32"))]
+    let input = {
+        use datafusion::physical_plan::{
+            coalesce_partitions::CoalescePartitionsExec, ExecutionPlanProperties,
+        };
+        // One consumer owns the whole operation. Repartition tasks must run
+        // together on its executor rather than block each other on permits.
+        if input.output_partitioning().partition_count() > 1 {
+            Arc::new(CoalescePartitionsExec::new(input)) as Arc<dyn ExecutionPlan>
+        } else {
+            input
+        }
+    };
+    Ok(Arc::new(Direct { input, scope, js }))
 }
 
 #[derive(Debug)]
 struct Direct {
     input: Arc<dyn ExecutionPlan>,
     scope: Arc<Scope>,
+    js: bool,
 }
 struct Running(Arc<Scope>, bool);
 impl Drop for Running {
@@ -106,16 +125,27 @@ impl ExecutionPlan for Direct {
                     2,
                 );
             let tx = result.tx();
-            result.spawn_blocking(move || {
-                tokio::runtime::Handle::current().block_on(async move {
-                    let mut batches = input.execute(partition, context)?;
-                    while let Some(batch) = batches.next().await {
-                        if tx.send(batch).await.is_err() {
-                            break;
-                        }
-                    }
-                    Ok(())
+            let js = self.js;
+            result.spawn(async move {
+                let slot = avenger_wasm::admit(js, true).await;
+                tokio::task::spawn_blocking(move || {
+                    let _slot = slot;
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?
+                        .block_on(async move {
+                            let mut batches = input.execute(partition, context)?;
+                            while let Some(batch) = batches.next().await {
+                                let failed = batch.is_err();
+                                if tx.send(batch).await.is_err() || failed {
+                                    break;
+                                }
+                            }
+                            Ok(())
+                        })
                 })
+                .await
+                .map_err(|e| datafusion::common::DataFusionError::External(Box::new(e)))?
             });
             result.build()
         };
@@ -145,9 +175,17 @@ impl Direct {
         if children.len() != 1 {
             return exec_err!("WasmQuery requires one child");
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use datafusion::physical_plan::ExecutionPlanProperties;
+            if children[0].output_partitioning().partition_count() != 1 {
+                return exec_err!("A direct Wasm query needs a single output partition");
+            }
+        }
         Ok(Arc::new(Self {
             input: children.remove(0),
             scope: self.scope.clone(),
+            js: self.js,
         }))
     }
 }

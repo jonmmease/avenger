@@ -6,6 +6,8 @@ description = "Projects of avenger-sql: the manifest, the file source, the roles
 readme = "README.md"
 
 [dependencies]
+avenger-wasm = { path = "../avenger-wasm" }
+futures.workspace = true
 avenger-js = { path = "../avenger-js" }
 avenger-query-graph = { path = "../avenger-query-graph" }
 avenger-streaming = { path = "../avenger-streaming" }
@@ -35,6 +37,8 @@ notify = "8.0.0"
 # DataFusion draws random numbers, which need the browser's source on the web.
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+avenger-wasmtime = { path = "../avenger-wasmtime" }
 [dev-dependencies]
 avenger-js-quickjs = { path = "../avenger-js-quickjs" }
 # The tables of avenger-sql's tests, which the tests of the guide's examples include.

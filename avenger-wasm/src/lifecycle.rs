@@ -60,7 +60,9 @@ impl Lease {
             return exec_err!("Wasm operation cancelled");
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if budget.start.elapsed() >= std::time::Duration::from_secs(30) {
+        if budget.start.get_or_init(std::time::Instant::now).elapsed()
+            >= std::time::Duration::from_secs(30)
+        {
             return exec_err!("Wasm deadline exceeded");
         }
         Ok(())

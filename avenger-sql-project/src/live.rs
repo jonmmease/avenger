@@ -229,11 +229,36 @@ pub struct Analysis {
 
 /// Keep source snapshots across editor revisions. Each revision needs the
 /// default fresh module table cache, even when its JavaScript is unchanged.
-struct EditorSources(avenger_sql::project::ProjectCatalog);
+struct EditorSources {
+    scripts: avenger_sql::project::ProjectCatalog,
+    binaries: std::sync::Mutex<avenger_sql::project::ProjectCatalog>,
+    files: ProjectFiles,
+}
 
 impl Catalog for EditorSources {
     fn javascript(&self, path: &str) -> Option<&str> {
-        self.0.javascript(path)
+        self.scripts.javascript(path)
+    }
+    fn wasm(&self, path: &str) -> Option<Result<Arc<avenger_wasm::Module>, String>> {
+        use futures::FutureExt;
+        let mut catalog = self.binaries.lock().ok()?;
+        if let Some(entry) = catalog.wasm(path) {
+            return Some(entry);
+        }
+        // New references from an edit can read local or embedded bytes
+        // immediately. The synchronous analyzer never waits on a network.
+        let bytes = self
+            .files
+            .wasm_bytes(path, catalog.wasm_limit())
+            .now_or_never()?;
+        // A half-typed path is not a snapshot. Do not grow this cache with
+        // every keystroke or retain a miss after the file appears.
+        let data = match bytes {
+            Ok(data) => data,
+            Err(e) => return Some(Err(e)),
+        };
+        catalog.insert_wasm(path.to_owned(), Ok(data));
+        catalog.wasm(path)
     }
 
     fn table(&self, _: &[String]) -> Option<Table> {
@@ -251,6 +276,13 @@ impl Analysis {
     /// files has no table, so it has an unknown schema until [`Analysis::apply`] takes a
     /// [`LoadState`].
     pub async fn new(files: &ProjectFiles) -> Result<Analysis, ProjectError> {
+        Self::with_staged_wasm(files, None).await
+    }
+    /// Analyze an explicit rebuild before it replaces an existing module.
+    pub async fn with_staged_wasm(
+        files: &ProjectFiles,
+        staged: Option<(&str, Vec<u8>)>,
+    ) -> Result<Analysis, ProjectError> {
         let source = files.source();
         let roles = files
             .chart_scripts()
@@ -273,13 +305,16 @@ impl Analysis {
             documents.insert(path.clone(), document);
         }
         let mut base = avenger_sql::project::ProjectCatalog::new(Arc::new(MemoryCatalog::new()));
+        if let Some((path, bytes)) = staged {
+            base.insert_wasm(path.to_owned(), Ok(bytes));
+        }
         for (_, role, text) in &texts {
             let tree = if matches!(role, FileRole::Module { .. }) {
                 avenger_sql_syntax::parse_module(text)
             } else {
                 avenger_sql_syntax::parse(text)
             };
-            files.resolve_js(&tree.syntax(), &mut base).await;
+            files.resolve_functions(&tree.syntax(), &mut base).await;
         }
         // An editor can introduce a reference after startup. Give declarations
         // already present first claim on the project source budget.
@@ -294,7 +329,11 @@ impl Analysis {
             )
             .await;
         let project = Project::new(
-            Arc::new(EditorSources(base)),
+            Arc::new(EditorSources {
+                scripts: base.clone(),
+                binaries: std::sync::Mutex::new(base),
+                files: files.clone(),
+            }),
             Arc::new(Library::new()),
             Options::default(),
         )

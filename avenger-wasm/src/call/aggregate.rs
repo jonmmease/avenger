@@ -4,7 +4,7 @@ use crate::invalid;
 use abi::Op;
 use avenger_functions::Saved;
 use datafusion::{
-    arrow::array::{Array, BinaryArray, BooleanArray, UInt32Array},
+    arrow::array::{Array, BinaryArray, BooleanArray},
     logical_expr::{EmitTo, GroupsAccumulator},
 };
 
@@ -49,9 +49,9 @@ impl Groups {
         }
         s.strip_prefix(self.header.as_slice()).ok_or_else(invalid)
     }
-    fn save(&self, r: Request<'_>) -> Result<Vec<Arc<Saved>>> {
+    fn save(&self, r: Request<'_>, rows: Rows<'_>) -> Result<Vec<Arc<Saved>>> {
         let total = &self.call.binding()?.budget.state_bytes;
-        let Output::States(states) = self.call.execute(r)? else {
+        let Output::States(states) = self.call.execute(r, rows)? else {
             return Err(invalid());
         };
         states
@@ -68,14 +68,17 @@ impl Groups {
             .collect()
     }
     fn initialize(&self, n: usize) -> Result<Vec<Arc<Saved>>> {
-        self.save(Request {
-            op: Op::Initialize,
-            groups: n,
-            rows: 0,
-            columns: &self.constants,
-            states: &[],
-            ranges: &[],
-        })
+        self.save(
+            Request {
+                op: Op::Initialize,
+                groups: n,
+                rows: 0,
+                columns: &self.constants,
+                states: &[],
+                ranges: &[],
+            },
+            Rows::Exact,
+        )
     }
     fn apply(
         &mut self,
@@ -95,7 +98,7 @@ impl Groups {
         {
             return Err(invalid());
         }
-        let mut groups = std::collections::BTreeMap::<usize, Vec<u32>>::new();
+        let mut groups = std::collections::BTreeMap::<usize, Vec<usize>>::new();
         for (i, &id) in ids.iter().enumerate() {
             if id >= total {
                 return Err(invalid());
@@ -123,7 +126,7 @@ impl Groups {
                     continue;
                 }
             }
-            groups.entry(id).or_default().push(i as u32);
+            groups.entry(id).or_default().push(i);
         }
         let partial = if merge {
             Some(
@@ -148,7 +151,10 @@ impl Groups {
         while staged.len() < total {
             staged.extend(self.initialize((total - staged.len()).min(8192))?);
         }
-        let mut work = groups.into_iter().collect::<Vec<_>>();
+        let mut work = groups
+            .iter()
+            .map(|(&key, rows)| (key, rows.as_slice()))
+            .collect::<Vec<_>>();
         while !work.is_empty() {
             let mut next = vec![];
             for batch in work.chunks(4096) {
@@ -160,7 +166,7 @@ impl Groups {
                 for (key, indices) in batch {
                     let old = self.payload(&staged[*key].bytes)?;
                     if used + old.len() > 24 << 20 || rows.len() >= 8192 || inputs.len() >= 8192 {
-                        next.push((*key, indices.clone()));
+                        next.push((*key, *indices));
                         continue;
                     }
                     used += old.len();
@@ -168,9 +174,9 @@ impl Groups {
                     keys.push(*key);
                     if let Some(a) = partial {
                         for (j, &i) in indices.iter().enumerate() {
-                            let value = self.payload(a.value(i as usize))?;
+                            let value = self.payload(a.value(i))?;
                             if inputs.len() >= 16384 || used + value.len() > 48 << 20 {
-                                next.push((*key, indices[j..].to_vec()));
+                                next.push((*key, &indices[j..]));
                                 break;
                             }
                             inputs.push(value);
@@ -181,7 +187,7 @@ impl Groups {
                         let count = indices.len().min(8192 - rows.len());
                         rows.extend_from_slice(&indices[..count]);
                         if count < indices.len() {
-                            next.push((*key, indices[count..].to_vec()));
+                            next.push((*key, &indices[count..]));
                         }
                         offsets.push(rows.len() as u32);
                     }
@@ -192,22 +198,24 @@ impl Groups {
                 let mut columns = vec![];
                 let len = rows.len();
                 if !merge {
-                    let indices = UInt32Array::from(rows);
                     for (a, p) in v.iter().zip(&d.params) {
                         if !p.constant {
-                            columns.push(datafusion::arrow::compute::take(a, &indices, None)?)
+                            columns.push(a.clone())
                         }
                     }
                 }
                 columns.extend(self.constants.iter().cloned());
-                let saved = self.save(Request {
-                    op: if merge { Op::Merge } else { Op::Update },
-                    groups: keys.len(),
-                    rows: len,
-                    columns: &columns,
-                    states: &inputs,
-                    ranges: &offsets,
-                })?;
+                let saved = self.save(
+                    Request {
+                        op: if merge { Op::Merge } else { Op::Update },
+                        groups: keys.len(),
+                        rows: len,
+                        columns: &columns,
+                        states: &inputs,
+                        ranges: &offsets,
+                    },
+                    Rows::Selected(&rows),
+                )?;
                 for (key, s) in keys.into_iter().zip(saved) {
                     staged[key] = s;
                 }
@@ -222,19 +230,34 @@ impl Groups {
             return Ok(new_empty_array(&self.call.definition.output.arrow()));
         }
         let mut results = vec![];
-        for batch in states.chunks(8192) {
+        let mut remaining = states;
+        while !remaining.is_empty() {
+            let mut used = 0;
+            let n = remaining
+                .iter()
+                .take(8192)
+                .take_while(|s| {
+                    used += s.bytes.len();
+                    used <= 24 << 20
+                })
+                .count();
+            let (batch, rest) = remaining.split_at(n);
+            remaining = rest;
             let bytes = batch
                 .iter()
                 .map(|s| self.payload(&s.bytes))
                 .collect::<Result<Vec<_>>>()?;
-            let Output::Column(array) = self.call.execute(Request {
-                op: Op::Finalize,
-                groups: batch.len(),
-                columns: &self.constants,
-                states: &bytes,
-                ranges: &[],
-                rows: 0,
-            })?
+            let Output::Column(array) = self.call.execute(
+                Request {
+                    op: Op::Finalize,
+                    groups: batch.len(),
+                    columns: &self.constants,
+                    states: &bytes,
+                    ranges: &[],
+                    rows: 0,
+                },
+                Rows::Exact,
+            )?
             else {
                 return Err(invalid());
             };
