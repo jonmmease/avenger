@@ -802,6 +802,48 @@ async fn bound_lambda_arrays_and_casts_survive_simplification() {
 }
 
 #[tokio::test]
+async fn concat_discards_children_hidden_by_null_lists_before_casting() {
+    let sql = "FROM UNNEST([
+        STRUCT(1 AS k, CAST(NULL AS ARRAY<STRING>) AS xs, ['bad'] AS ys),
+        (2, ['3'], ['4'])
+    ]) AS r |> ORDER BY k
+    |> SELECT CAST(ARRAY_CONCAT(xs,ys) AS ARRAY<INT64>) AS v";
+    for batches in [pass::run(sql).await.unwrap(), baked_rows(sql).await] {
+        let rows: Vec<_> = batches
+            .iter()
+            .flat_map(|batch| {
+                (0..batch.num_rows()).map(move |i| pass::values::literal(batch.column(0), i))
+            })
+            .collect();
+        assert_eq!(rows, ["NULL", "[3, 4]"]);
+    }
+}
+
+#[tokio::test]
+async fn concat_checks_every_array_in_each_row() {
+    let sql = "FROM arrays |> ORDER BY k |> SELECT
+        ARRAY_CONCAT([0],xs,[k]) AS a, xs || [k] AS b,
+        ARRAY_CONCAT(xs,IF(k=2,NULL,[k])) AS c";
+    for batches in [pass::run(sql).await.unwrap(), baked_rows(sql).await] {
+        let rows: Vec<_> = batches
+            .iter()
+            .flat_map(|batch| {
+                (0..batch.num_rows())
+                    .map(move |i| [0, 1, 2].map(|j| pass::values::literal(batch.column(j), i)))
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ["[0, 1, 2, 1]", "[1, 2, 1]", "[1, 2, 1]"],
+                ["[0, 2]", "[2]", "NULL"],
+                ["NULL", "NULL", "NULL"],
+            ]
+        );
+    }
+}
+
+#[tokio::test]
 async fn concatenated_groups_and_frames_survive_baking() {
     let sql = "FROM UNNEST([0,1,2,3,4]) AS i
  |> EXTEND CASE i

@@ -15,6 +15,70 @@ async fn check(cases: &[(&str, &str)]) {
 }
 
 #[tokio::test]
+async fn concat_propagates_null_arrays_but_keeps_null_elements() {
+    check(&[
+        ("ARRAY_CONCAT(CAST(NULL AS ARRAY<INT64>),[1])", "NULL"),
+        (
+            "SAFE.ARRAY_CONCAT([1],CAST(NULL AS ARRAY<INT64>),[2])",
+            "NULL",
+        ),
+        ("[1] || CAST(NULL AS ARRAY<INT64>)", "NULL"),
+        ("ARRAY_CONCAT([1,NULL],[],[2])", "[1, NULL, 2]"),
+        ("ARRAY_CONCAT([1,2])", "[1, 2]"),
+    ])
+    .await;
+    let empty = pass::analysis("FROM one |> SELECT ARRAY_CONCAT() AS v");
+    assert!(empty
+        .diagnostics
+        .iter()
+        .any(|d| d.message.contains("at least one array")));
+    for sql in ["ARRAY_CONCAT([1],NULL,[2])", "ARRAY_CONCAT(NULL,NULL)"] {
+        assert!(
+            value(sql)
+                .await
+                .unwrap_err()
+                .join("")
+                .contains("requires an array"),
+            "{sql}"
+        );
+    }
+    let err = value("ARRAY_CONCAT(CAST(NULL AS ARRAY<INT64>),[CAST(ERROR('boom') AS INT64)])")
+        .await
+        .unwrap_err();
+    assert!(err.join("").contains("boom"), "{err:?}");
+}
+
+#[tokio::test]
+async fn concat_uses_the_declared_element_field_for_null_host_lists() {
+    use arrow::{
+        array::{ListArray, RecordBatch},
+        datatypes::{DataType, Field},
+    };
+    use std::sync::Arc;
+    let field = Arc::new(Field::new("element", DataType::Int64, false));
+    let lists = ListArray::new_null(field, 2);
+    let batch =
+        RecordBatch::try_from_iter([("xs", Arc::new(lists) as arrow::array::ArrayRef)]).unwrap();
+    let table =
+        datafusion::datasource::MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap();
+    let catalog = pass::catalog().with_table(&["host"], Arc::new(table));
+    let batches = pass::run_in(
+        &pass::session(),
+        &catalog,
+        "FROM host |> SELECT ARRAY_CONCAT(xs,xs) AS v",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        batches
+            .iter()
+            .map(|b| b.column(0).null_count())
+            .sum::<usize>(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn access() {
     check(&[
         ("ARRAY_FIRST([NULL, 1])", "NULL"),
