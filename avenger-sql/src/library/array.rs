@@ -111,9 +111,14 @@ pub(super) fn functions() -> Vec<Function> {
             .safe()
             .example("ARRAY_LENGTH([1, 2, 3])", "3"),
         Function::scalar("ARRAY_CONCAT", "Joins arrays into one.")
+            .description("A null array gives `NULL`. Empty arrays contribute no elements. Null elements keep their positions.")
             .param("arrays", "The arrays, of one element type, in order.")
             .form("(arrays: ARRAY<T>...) -> ARRAY<T> where T: ANY", |call| {
-                Ok(nested::array_concat(call.rest()))
+                let arrays = call.rest();
+                if arrays.is_empty() {
+                    return Err(super::CallError::call("ARRAY_CONCAT requires at least one array"));
+                }
+                Ok(concat::ARRAY_CONCAT.call(arrays))
             })
             .safe()
             .example("ARRAY_CONCAT([1, 2], [3])", "[1, 2, 3]"),

@@ -4571,15 +4571,20 @@ impl Pass<'_> {
                 self.array_arguments(op, &syntax, &mut args, arg_scope)?;
             }
         }
-        if concat_arrays {
-            if let [(_, Arg::Value(value))] = args.as_slice() {
+        if concat_arrays || fname == "ARRAY_CONCAT" {
+            for ((_, arg), &at) in args.iter().zip(&ranges) {
+                let Arg::Value(value) = arg else { continue };
                 if self.type_of(value, arg_scope)? == DataType::Null {
                     self.error(
-                        ranges[0],
-                        "ARRAY_CONCAT_AGG requires an array. Use CAST(NULL AS ARRAY<INT64>) for a null array",
+                        at,
+                        format!("{fname} requires an array. Use CAST(NULL AS ARRAY<INT64>) for a null array"),
                     );
                     return None;
                 }
+            }
+        }
+        if concat_arrays {
+            if let [(_, Arg::Value(value))] = args.as_slice() {
                 if let Some(order) = list.as_ref().and_then(|list| list.order_by()) {
                     for (syntax, key) in order.order_keys().zip(&mut order_by) {
                         if distinct && key.expr != *value {

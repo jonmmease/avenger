@@ -42,6 +42,7 @@ pub mod bake;
 pub mod catalog;
 pub mod data;
 mod functions;
+mod lambda_projection;
 pub mod library;
 mod parts;
 mod pipeline;
@@ -179,6 +180,11 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
         analyzers.push(Arc::new(LumpAggregateFusion));
     }
     let mut physical = state.physical_optimizers().to_vec();
+    // ProjectionPushdown runs twice, including after limit pushdown.
+    let rebind = lambda_projection::RebindLambdas;
+    if !physical.iter().any(|rule| rule.name() == rebind.name()) {
+        physical.push(Arc::new(rebind));
+    }
     if !(physical.iter()).any(|rule| rule.name() == ChainPartitions.name()) {
         // Last, after the rules that add the merges of partitions. A session of one partition,
         // as that of a page, then merges them without tasks, which need a Tokio runtime.

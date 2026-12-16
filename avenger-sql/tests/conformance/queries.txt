@@ -691,6 +691,17 @@ FROM UNNEST([1,2,3]) AS n
 FROM UNNEST([1,2]) AS n
 |> SELECT FORMAT('%T', ARRAY_DISTINCT([n,NULL,1,NULL])) AS items,
   ARRAY_IS_DISTINCT([NULL,n,1]) AS unique_values
+## concat-null-before-cast
+FROM UNNEST([STRUCT(1 AS k, CAST(NULL AS ARRAY<STRING>) AS xs, ['bad'] AS ys), (2, ['3'], ['4'])]) AS r
+|> SELECT k, FORMAT('%T', CAST(ARRAY_CONCAT(xs,ys) AS ARRAY<INT64>)) AS items
+## concat-null-arrays
+FROM UNNEST([0,1,2]) AS i
+|> EXTEND CASE i WHEN 0 THEN CAST(NULL AS ARRAY<INT64>) WHEN 1 THEN [] ELSE [i,NULL] END AS a
+|> SELECT i, FORMAT('%T', ARRAY_CONCAT([1],a,[i])) AS joined, FORMAT('%T', a || [i]) AS appended
+## lambda-cast-after-unnest
+FROM UNNEST([STRUCT([1,2] AS xs)]) AS r
+|> CROSS JOIN UNNEST([0,1]) AS u
+|> SELECT ARRAY_TRANSFORM(COALESCE(CAST(xs AS ARRAY<INT64>), []), x -> x+1) AS items
 ## concat-limit
 FROM UNNEST([0,1,2,3]) AS i
 |> EXTEND CASE i WHEN 0 THEN CAST(NULL AS ARRAY<INT64>) WHEN 1 THEN [] ELSE [i,NULL] END AS a

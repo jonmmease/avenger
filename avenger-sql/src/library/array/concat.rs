@@ -1,4 +1,4 @@
-//! ARRAY_CONCAT_AGG collects arrays using the ordinary ARRAY_AGG accumulator.
+//! Scalar ARRAY_CONCAT propagates null arrays. ARRAY_CONCAT_AGG skips them.
 //! Keep input boundaries through filtering, ordering, merging and windowing.
 use super::{
     distinct::Keys,
@@ -7,10 +7,12 @@ use super::{
 use crate::library::columnar;
 use datafusion::{
     arrow::{
-        array::{new_empty_array, Array, AsArray, BinaryArray},
+        array::{make_array, new_empty_array, new_null_array, Array, AsArray, BinaryArray},
+        buffer::NullBuffer,
         datatypes::DataType,
     },
     common::{exec_err, Result, ScalarValue},
+    functions_nested::concat::{array_concat_inner, ArrayConcat},
     logical_expr::{
         lit, ColumnarValue, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature,
         Volatility,
@@ -20,6 +22,61 @@ use std::{
     collections::HashSet,
     sync::{Arc, LazyLock},
 };
+
+pub(crate) static ARRAY_CONCAT: LazyLock<Arc<ScalarUDF>> =
+    LazyLock::new(|| Arc::new(ScalarUDF::new_from_impl(StrictConcat(ArrayConcat::new()))));
+
+#[derive(Debug, Eq, PartialEq, Hash)]
+struct StrictConcat(ArrayConcat);
+
+impl ScalarUDFImpl for StrictConcat {
+    fn name(&self) -> &str {
+        "$array_concat"
+    }
+    fn signature(&self) -> &Signature {
+        self.0.signature()
+    }
+    fn coerce_types(&self, types: &[DataType]) -> Result<Vec<DataType>> {
+        self.0.coerce_types(types)
+    }
+    fn return_type(&self, types: &[DataType]) -> Result<DataType> {
+        self.0.return_type(types)
+    }
+    fn is_strict(&self) -> bool {
+        true
+    }
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let ty = args.return_field.data_type();
+        if args.number_rows == 0 {
+            return Ok(ColumnarValue::Array(new_empty_array(ty)));
+        }
+        let mut arrays = ColumnarValue::values_to_arrays(&args.args)?;
+        // DataFusion skips null lists. Mask every input on rows with any null
+        // list so no hidden elements reach a later cast of the child array.
+        if let Some(nulls) = NullBuffer::union_many(arrays.iter().map(|a| a.nulls())) {
+            if nulls.null_count() == nulls.len() {
+                return columnar(new_null_array(ty, nulls.len()), &args.args);
+            }
+            for a in &mut arrays {
+                if a.null_count() != nulls.null_count() {
+                    let data = a
+                        .to_data()
+                        .into_builder()
+                        .nulls(Some(nulls.clone()))
+                        .build()?;
+                    *a = make_array(data);
+                }
+            }
+        }
+        columnar(array_concat_inner(&arrays)?, &args.args)
+    }
+}
+
+#[test]
+fn concat_handles_empty_batches() {
+    let list = ScalarValue::new_list(&[ScalarValue::from(1_i64)], &DataType::Int64, true);
+    crate::library::check_empty_batch(&ARRAY_CONCAT, vec![ScalarValue::List(list)]);
+}
 
 pub(crate) static CONCAT: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
     Arc::new(ScalarUDF::new_from_impl(Concat(Signature::any(

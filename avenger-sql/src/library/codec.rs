@@ -116,6 +116,7 @@ impl State {
 fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
     [
         super::array::lambda::DEPENDENT.clone(),
+        super::array::concat::ARRAY_CONCAT.clone(),
         super::array::concat::CONCAT.clone(),
         super::array::concat::SORT_KEY.clone(),
         Arc::new(string_format::FORMAT.clone()),
