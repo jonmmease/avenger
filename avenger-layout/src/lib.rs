@@ -7,7 +7,7 @@
 //! and a [`Flow`] breaks them into lines by their widths. Any node can carry [`Slab`]s on its
 //! sides, such as axes and facet labels, [`SlabStack`]s whose slabs share one strip along a side,
 //! such as a legend above a colorbar, or break into lines of strips when they do not fit, and
-//! [`Overlay`]s over it. Solving the tree gives a
+//! [`Overlay`]s over it. A [`Flex`] sizes independent items along each line. Solving the tree gives a
 //! [`Solution`] with one positioned [`Region`] per node, in which plot edges line up across
 //! rows, columns and nested tables.
 //!
@@ -42,6 +42,7 @@
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
 mod explain;
+mod flex;
 mod geometry;
 mod lower;
 mod measure;
@@ -56,17 +57,17 @@ mod tracks;
 mod validate;
 
 pub use explain::{
-    AspectFit, ExplainedSizes, Explanation, GapExplanation, GapTerm, MatchGroup, MatchedParts,
-    RaisedOverhang, RaisedWidth, Representation, RepresentationKind, TrackExplanation,
-    TrackOwnerExplanation,
+    AspectFit, ExplainedSizes, Explanation, FlexFreeze, FlexItemExplanation, FlexLineExplanation,
+    GapExplanation, GapTerm, MatchGroup, MatchedParts, RaisedOverhang, RaisedWidth, Representation,
+    RepresentationKind, TrackExplanation, TrackOwnerExplanation,
 };
 pub use geometry::{Direction, Edges, Rect, Side, Size};
 pub use measure::{Holds, Measure, Measurement};
 pub use measured::{Measured, NodeMeasurement};
 pub use node::{
-    Column, ContentKey, Distribute, Extent, Flow, Gap, Grid, GridSlot, Layout, Leaf, Overflow,
-    Overlay, Placement, Position, Row, Sizing, Slab, SlabStack, SolveOptions, Tag, Track,
-    TrackSize, Wrap,
+    Column, ContentKey, Distribute, Extent, Flex, FlexItem, FlexWrap, Flow, Gap, Grid, GridSlot,
+    Layout, Leaf, Overflow, Overlay, Placement, Position, Row, Sizing, Slab, SlabStack,
+    SolveOptions, Tag, Track, TrackSize, Wrap,
 };
 pub use report::{GapAt, PointExplanation, TrackAt, Warning};
 pub use solution::{Cell, GridTracks, PathStep, Region, RegionKind, Solution, TrackSpan};

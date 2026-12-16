@@ -51,6 +51,11 @@ pub(crate) fn path_text(path: &[PathStep]) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RegionKind {
     Leaf,
+    /// A flex container and the child indices on each line, in source order.
+    Flex {
+        direction: crate::Direction,
+        lines: Vec<std::ops::Range<usize>>,
+    },
     /// A row, with the positions of the tracks it spans in its table.
     Row {
         tracks: GridTracks,
@@ -118,7 +123,10 @@ impl RegionKind {
             | RegionKind::Grid { tracks }
             | RegionKind::Wrap { tracks, .. }
             | RegionKind::Flow { tracks } => Some(tracks),
-            RegionKind::Leaf | RegionKind::Slab { .. } | RegionKind::Stack { .. } => None,
+            RegionKind::Leaf
+            | RegionKind::Flex { .. }
+            | RegionKind::Slab { .. }
+            | RegionKind::Stack { .. } => None,
         }
     }
 }
@@ -142,7 +150,7 @@ pub struct Region<Id> {
     pub path: Vec<PathStep>,
     pub kind: RegionKind,
     /// The child's place in its table, so a caller can tell which panel is first in its row or
-    /// lowest in its column. `None` for the root, slabs and overlays.
+    /// lowest in its column. `None` for the root, flex items, slabs and overlays.
     pub cell: Option<Cell>,
     /// The space that the node's parent gave it. For a slab, the band it occupies along its side.
     pub slot: Rect,
@@ -158,6 +166,7 @@ pub struct Solution<Id> {
     pub(crate) regions: Vec<Region<Id>>,
     pub(crate) index: HashMap<Id, usize>,
     pub(crate) explanation: Explanation,
+    pub(crate) flex_warnings: Vec<crate::Warning>,
     pub(crate) stale: Vec<Id>,
 }
 
@@ -178,6 +187,7 @@ impl<Id: Clone + Eq + Hash> Solution<Id> {
             regions,
             index,
             explanation,
+            flex_warnings: Vec::new(),
             stale,
         }
     }

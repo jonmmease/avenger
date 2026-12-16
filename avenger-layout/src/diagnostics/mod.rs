@@ -431,6 +431,7 @@ impl<'a, Id: Clone + Eq + Hash> Painter<'a, Id> {
                 RegionKind::Grid { .. } => "grid",
                 RegionKind::Wrap { .. } => "wrap",
                 RegionKind::Flow { .. } => "flow",
+                RegionKind::Flex { .. } => "flex",
             };
             let name = format!("{kind}:{}", compact_path(&region.path));
             self.push_outline(name, region.content, INK_FAINT, 0.5, false);

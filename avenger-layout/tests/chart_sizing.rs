@@ -76,3 +76,29 @@ fn a_solve_without_a_size_takes_the_natural_size_with_its_padding() {
     assert_eq!(wide.size(), Size::new(500.0, 170.0));
     assert_eq!(wide.region(&"plot").unwrap().content.width, 480.0);
 }
+
+#[test]
+fn a_flex_row_shrinks_by_base_size_and_recovers_on_resize() {
+    use avenger_layout::{Flex, FlexItem};
+    let layout: Layout<Id> = Flex::row()
+        .item(FlexItem::new(Leaf::new().id("a")).basis(200.).min(100.))
+        .item(FlexItem::new(Leaf::new().id("b")).basis(100.).min(0.))
+        .into();
+    let mut measured = layout
+        .measure(&SolveOptions::sized(240., 30.), &mut ())
+        .unwrap();
+    for width in [240., 300., 240.] {
+        let fresh = layout.solve(&SolveOptions::sized(width, 30.)).unwrap();
+        let cached = measured.resize(Size::new(width, 30.)).unwrap();
+        let live = measured.remeasure(Size::new(width, 30.), &mut ()).unwrap();
+        for result in [&fresh, &cached, live] {
+            let a = result.region(&"a").unwrap().slot;
+            let b = result.region(&"b").unwrap().slot;
+            // The two bases have equal room above their minima, but a 2:1 shrink weight.
+            assert_eq!(
+                [a.x, a.width, b.x, b.width],
+                [0., width * 2. / 3., width * 2. / 3., width / 3.]
+            );
+        }
+    }
+}

@@ -247,7 +247,52 @@ pub(crate) fn validate<Id: Eq + Hash>(
             });
         }
         match &node.kind {
-            NodeKind::Leaf { aspect } => {
+            NodeKind::Flex(flex) => {
+                check_size(path, node.min, node.max)?;
+                for gap in flex.gap {
+                    non_negative(path, "flex gap", gap as f32)?;
+                }
+                for &(child, sizing) in &flex.items {
+                    let path = &tree.nodes[child].path;
+                    if let Some(length) = sizing.length {
+                        non_negative(path, "flex length", length)?;
+                    }
+                    for (name, value) in [
+                        ("flex basis", sizing.basis),
+                        ("flex minimum", sizing.min),
+                        ("flex maximum", sizing.max),
+                        ("flex grow", sizing.grow),
+                        ("flex shrink", sizing.shrink),
+                    ] {
+                        if let Some(value) = value {
+                            if sizing.length.is_some() {
+                                return Err(LayoutError::InvalidValue {
+                                    path: path.clone(),
+                                    field: "fixed length with flexible sizing",
+                                });
+                            }
+                            non_negative(path, name, value)?;
+                        }
+                    }
+                    if sizing
+                        .min
+                        .zip(sizing.max)
+                        .is_some_and(|(min, max)| min > max)
+                    {
+                        return Err(LayoutError::MaxBelowMin {
+                            path: path.clone(),
+                            direction: flex.direction,
+                        });
+                    }
+                }
+            }
+            NodeKind::Leaf {
+                aspect,
+                min_content_width,
+            } => {
+                if let Some(width) = min_content_width {
+                    non_negative(path, "min-content width", *width)?;
+                }
                 check_size(path, node.min, node.max)?;
                 check_max_content(path, node.max_content)?;
                 if let Some(ratio) = aspect {

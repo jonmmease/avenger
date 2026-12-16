@@ -55,6 +55,7 @@ Choose a container according to how its children should be arranged:
 | `Grid` | Explicit rows, columns, and spans, such as a dashboard. |
 | `Wrap` | Equal-width panels that reflow into rows as the width changes. |
 | `Flow` | Variable-width items that break into lines, such as legend entries. |
+| `Flex` | Independent controls that grow or shrink along a row, column or wrapped line. |
 
 Nested `Row`s and `Column`s share tracks by default. A track is a row or column
 of the resulting table. In a `Column` of `Row`s, corresponding columns line up.
@@ -102,6 +103,67 @@ children's guides do not collapse or merge. Use
 `distribute(Direction::Horizontal, ...)` to place unused space on each line.
 Children of `Wrap` and `Flow` cannot span tracks. Both use `Track::fr(1.0)` for
 their rows by default. Use `rows(track)` to change row sizing.
+
+## Size independent items with flex
+
+Use `Flex::row()` for a toolbar or `Flex::column()` for a vertical group.
+`Flex::wrap(FlexWrap::Greedy)` starts a new line before the next item would
+exceed the available width. Each line divides its own spare space.
+
+```rust
+use avenger_layout::{Flex, FlexItem, FlexWrap, Layout, Leaf, SolveOptions};
+
+let card = |id, weight| FlexItem::new(Leaf::new().id(id))
+    .basis(100.0)
+    .grow(weight);
+let layout: Layout<usize> = Flex::wrap(FlexWrap::Greedy)
+    .gap(10.0)
+    .item(card(0, 1.0))
+    .item(card(1, 2.0))
+    .item(card(2, 1.0))
+    .into();
+
+let result = layout.solve(&SolveOptions::sized(300.0, 90.0)).unwrap();
+let widths = [0, 1, 2].map(|id| result.region(&id).unwrap().slot.width);
+assert_eq!(widths, [130.0, 160.0, 300.0]);
+```
+
+The first two cards and their gap use 210 pixels. Their growth weights split
+the remaining 90 pixels into 30 and 60. The last card grows alone. At 320
+pixels all three fit. With `FlexWrap::OnePerLine` the cards switch from a
+single line to one card per line as soon as the full row no longer fits.
+
+Use `child(leaf)` for the defaults. The basis starts at the natural size,
+`grow` defaults to zero and `shrink` to one. The basis includes padding and
+contained guides. A flexible basis smaller than the padding starts at the
+amount of padding, as in Chrome. Line breaks use the basis within the
+item's limits before shrinking. On a single line, items absorb a deficit in proportion to their
+shrink factors times their original bases excluding padding. When a factor
+sum is below one, the line can leave spare space or overflow. With no main
+size constraint a growing, shrinkable child contributes its natural size
+within its limits, even with a zero basis.
+
+Supply a soft minimum with `Leaf::min_content_width` or the
+`Measure::min_content_width` callback. An explicit item minimum such as
+`min(0.0)` replaces that suggestion. The child's declared minimum, measured
+width and height, and required guides still apply. Use `length` on its own
+for a fixed slot. Content can overflow a fixed slot. Check
+`Solution::warnings` for `Warning::FlexOverflow`.
+
+The container stretches into its assigned space by default. Use
+`place(Direction::Vertical, Placement::fit(Position::Start))` to fit a row
+to its content height. `justify_content` positions items along each line
+after growth. Wrapped lines split extra height equally. `align_items` sets
+cross-axis placement within a line and `align_self` overrides it for one
+item. The child's own placement still applies inside the resulting slot.
+A flex item keeps its guides and nested tables independent of its siblings.
+
+Each item keeps its child path across line breaks. `RegionKind::Flex`
+reports ranges of child indices. With `SolveOptions::explain` enabled,
+`Solution::report` shows each basis, limit, final size and the reason the
+item stopped growing or shrinking. `explain_at` returns lines with an item
+under the point. Callers with exhaustive matches on `Layout`, `RegionKind`
+or `Warning` need to handle the new variants.
 
 ## Control sizes and spacing
 

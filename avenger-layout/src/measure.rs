@@ -96,6 +96,14 @@ pub enum Holds {
 /// with equal keys share answers, and the solver asks with the id of the first node in tree
 /// order that needs one.
 pub trait Measure<Id> {
+    /// The leaf's intrinsic minimum width before padding. Flex items use this
+    /// suggestion for their automatic minimum. Unlike [`Measure::width`], it
+    /// is independent of height and an explicit item minimum can replace it.
+    fn min_content_width(&mut self, id: &Id) -> Option<f32> {
+        let _ = id;
+        None
+    }
+
     /// The leaf's minimum height at its final width.
     fn height(&mut self, id: &Id, width: f32) -> Option<Measurement> {
         let _ = (id, width);
@@ -164,13 +172,29 @@ impl Answer {
     }
 }
 
+/// Intrinsic queries are independent of the space on the other axis.
+#[derive(Clone, Copy)]
+pub(crate) enum Intrinsic {
+    Max(Direction),
+    MinWidth,
+}
+
+impl Intrinsic {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Max(direction) => direction.index(),
+            Self::MinWidth => 2,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct KeyAnswers {
     /// By measured direction: heights for vertical, widths for horizontal. Sorted by range,
     /// with no overlaps.
     answers: [Vec<Answer>; 2],
-    /// The max-content answer per direction, once asked.
-    max_content: [Option<Option<f32>>; 2],
+    /// An absent measurement is a cached answer too.
+    intrinsic: [Option<Option<f32>>; 3],
     /// The clock when the answers were last used.
     used: u64,
 }
@@ -248,24 +272,24 @@ impl<K: Clone + Eq + Hash> History<K> {
         }
     }
 
-    /// The stored max-content answer for `key` in `direction`, once it has been asked.
-    pub fn find_max_content(&self, key: &K, direction: Direction) -> Option<Option<f32>> {
-        self.keys.get(key)?.max_content[direction.index()]
+    /// The stored intrinsic answer for `key`, once it has been asked.
+    pub fn find_intrinsic(&self, key: &K, query: Intrinsic) -> Option<Option<f32>> {
+        self.keys.get(key)?.intrinsic[query.index()]
     }
 
-    /// The stored max-content answer that [`find_max_content`](Self::find_max_content) gives,
+    /// The stored intrinsic answer that [`find_intrinsic`](Self::find_intrinsic) gives,
     /// which marks the key used.
-    pub fn max_content(&mut self, key: &K, direction: Direction) -> Option<Option<f32>> {
-        let answer = self.find_max_content(key, direction)?;
+    pub fn intrinsic(&mut self, key: &K, query: Intrinsic) -> Option<Option<f32>> {
+        let answer = self.find_intrinsic(key, query)?;
         self.touch(key);
         Some(answer)
     }
 
-    pub fn insert_max_content(&mut self, key: &K, direction: Direction, answer: Option<f32>) {
+    pub fn insert_intrinsic(&mut self, key: &K, query: Intrinsic, answer: Option<f32>) {
         self.clock += 1;
         let entry = self.keys.entry(key.clone()).or_default();
         entry.used = self.clock;
-        entry.max_content[direction.index()] = Some(answer);
+        entry.intrinsic[query.index()] = Some(answer);
     }
 
     pub fn forget(&mut self, key: &K) {

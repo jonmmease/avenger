@@ -33,10 +33,45 @@ pub struct Explanation {
 /// Why each track and gap has its size: what a solve records when asked to explain.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExplainedSizes {
+    /// Main-axis allocations, one record per flex line.
+    pub flex: Vec<FlexLineExplanation>,
     /// The tracks and gaps of each track owner, per direction, for every root.
     pub owners: Vec<TrackOwnerExplanation>,
     /// The match groups that held tracks, gaps or slabs.
     pub match_groups: Vec<MatchGroup>,
+}
+
+/// A line in a flex container. Sizes precede device-pixel snapping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlexLineExplanation {
+    pub path: Vec<PathStep>,
+    pub direction: Direction,
+    pub children: std::ops::Range<usize>,
+    /// Surplus before justification, negative for overflow.
+    pub free: f32,
+    pub items: Vec<FlexItemExplanation>,
+}
+
+/// How the line resolved one item, in source order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlexItemExplanation {
+    pub base: f32,
+    pub inner_base: f32,
+    pub min: f32,
+    pub max: Option<f32>,
+    pub grow: f32,
+    pub shrink: f32,
+    pub size: f32,
+    pub frozen: FlexFreeze,
+}
+
+/// What determined the item's final length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexFreeze {
+    Inflexible,
+    Minimum,
+    Maximum,
+    Distributed,
 }
 
 /// One slab that stands in for others with the same tag and content key on one side.

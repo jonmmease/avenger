@@ -465,6 +465,7 @@ pub struct Leaf<Id = usize> {
     pub(crate) content_key: Option<ContentKey>,
     pub(crate) max_content: Option<Size>,
     pub(crate) aspect: Option<f32>,
+    pub(crate) min_content_width: Option<f32>,
 }
 
 impl<Id> Default for Leaf<Id> {
@@ -482,6 +483,7 @@ impl<Id> Leaf<Id> {
             content_key: None,
             max_content: None,
             aspect: None,
+            min_content_width: None,
         }
     }
 
@@ -498,6 +500,13 @@ impl<Id> Leaf<Id> {
     /// [`Measure::max_content`](crate::Measure::max_content) instead.
     pub fn max_content(mut self, size: Size) -> Self {
         self.max_content = Some(size);
+        self
+    }
+
+    /// The intrinsic width before padding. A flex item can override this
+    /// suggestion with an explicit minimum. Use [`Leaf::min_width`] for a hard limit.
+    pub fn min_content_width(mut self, width: f32) -> Self {
+        self.min_content_width = Some(width);
         self
     }
 
@@ -1188,6 +1197,183 @@ impl<Id> From<Flow<Id>> for Layout<Id> {
     }
 }
 
+/// A row or column of independent boxes. Unlike a [`Row`] or [`Column`],
+/// nested flex containers never share tracks or guides.
+#[derive(Clone, Debug)]
+pub struct Flex<Id = usize> {
+    pub(crate) common: Common<Id>,
+    pub(crate) items: Vec<FlexItem<Id>>,
+    pub(crate) direction: Direction,
+    pub(crate) wrap: FlexWrap,
+    pub(crate) gap: f32,
+    pub(crate) gaps: [Option<f32>; 2],
+    pub(crate) align: Placement,
+    pub(crate) justify: Distribute,
+}
+
+/// How a horizontal flex container collects lines before sizing their items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexWrap {
+    /// Keep all items together, shrinking them when necessary.
+    NoWrap,
+    /// Start a new line when the next bounded basis would overflow.
+    Greedy,
+    /// Use one item per line if all the items cannot fit on one line.
+    OnePerLine,
+}
+
+impl<Id> Flex<Id> {
+    /// A single horizontal line, with no gaps and stretched items.
+    pub fn row() -> Self {
+        Self {
+            common: Common::default(),
+            items: Vec::new(),
+            direction: Direction::Horizontal,
+            wrap: FlexWrap::NoWrap,
+            gap: 0.0,
+            gaps: [None; 2],
+            align: Placement::default(),
+            justify: Distribute::Start,
+        }
+    }
+
+    /// A single vertical line. Heights are measured after widths are assigned.
+    pub fn column() -> Self {
+        Self {
+            direction: Direction::Vertical,
+            ..Self::row()
+        }
+    }
+
+    /// A horizontal row with independent lines.
+    pub fn wrap(mode: FlexWrap) -> Self {
+        Self {
+            wrap: mode,
+            ..Self::row()
+        }
+    }
+
+    /// Append a child with the default sizing rules.
+    pub fn child(self, child: impl Into<Layout<Id>>) -> Self {
+        self.item(FlexItem::new(child))
+    }
+
+    /// Append a configured item.
+    pub fn item(mut self, item: FlexItem<Id>) -> Self {
+        self.items.push(item);
+        self
+    }
+
+    /// The horizontal and vertical gaps, unless overridden individually.
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    /// The horizontal gap between neighbors.
+    pub fn column_gap(mut self, gap: f32) -> Self {
+        self.gaps[0] = Some(gap);
+        self
+    }
+
+    /// The vertical gap between rows.
+    pub fn row_gap(mut self, gap: f32) -> Self {
+        self.gaps[1] = Some(gap);
+        self
+    }
+
+    /// How items fit and align across their line.
+    pub fn align_items(mut self, align: Placement) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// Where remaining space goes along each line after sizing.
+    /// [`Distribute::Stretch`] behaves like [`Distribute::Start`] here.
+    pub fn justify_content(mut self, justify: Distribute) -> Self {
+        self.justify = justify;
+        self
+    }
+
+    common_methods!("flex container's content", common);
+}
+
+impl<Id> From<Flex<Id>> for Layout<Id> {
+    fn from(flex: Flex<Id>) -> Self {
+        Self::Flex(flex)
+    }
+}
+
+/// How one child participates in its flex container. The item adds no region or path step.
+#[derive(Clone, Debug)]
+pub struct FlexItem<Id = usize> {
+    pub(crate) child: Layout<Id>,
+    pub(crate) sizing: FlexSizing,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FlexSizing {
+    pub length: Option<f32>,
+    pub basis: Option<f32>,
+    pub min: Option<f32>,
+    pub max: Option<f32>,
+    pub grow: Option<f32>,
+    pub shrink: Option<f32>,
+    pub align: Option<Placement>,
+}
+
+impl<Id> FlexItem<Id> {
+    /// Start at the child's natural size, with no growth and a shrink factor of one.
+    pub fn new(child: impl Into<Layout<Id>>) -> Self {
+        Self {
+            child: child.into(),
+            sizing: FlexSizing::default(),
+        }
+    }
+
+    /// Reserve a fixed slot even if the child overflows. Only alignment may accompany it.
+    pub fn length(mut self, length: f32) -> Self {
+        self.sizing.length = Some(length);
+        self
+    }
+
+    /// The starting length including padding, before enforcing limits.
+    pub fn basis(mut self, basis: f32) -> Self {
+        self.sizing.basis = Some(basis);
+        self
+    }
+
+    /// Replace the intrinsic suggestion. The child's hard minimum still applies.
+    pub fn min(mut self, min: f32) -> Self {
+        self.sizing.min = Some(min);
+        self
+    }
+
+    /// Cap the slot unless the child's hard minimum requires more room.
+    pub fn max(mut self, max: f32) -> Self {
+        self.sizing.max = Some(max);
+        self
+    }
+
+    /// Weight for sharing spare space. Zero disables growth.
+    pub fn grow(mut self, grow: f32) -> Self {
+        self.sizing.grow = Some(grow);
+        self
+    }
+
+    /// Weight for absorbing a deficit, scaled by the inner basis.
+    pub fn shrink(mut self, shrink: f32) -> Self {
+        self.sizing.shrink = Some(shrink);
+        self
+    }
+
+    /// Override the container's cross-axis alignment for this item.
+    pub fn align_self(mut self, align: Placement) -> Self {
+        self.sizing.align = Some(align);
+        self
+    }
+}
+
 /// One node of a layout.
 #[derive(Clone, Debug)]
 pub enum Layout<Id = usize> {
@@ -1197,6 +1383,7 @@ pub enum Layout<Id = usize> {
     Grid(Grid<Id>),
     Wrap(Wrap<Id>),
     Flow(Flow<Id>),
+    Flex(Flex<Id>),
 }
 
 impl<Id> From<Leaf<Id>> for Layout<Id> {
@@ -1220,6 +1407,7 @@ impl<Id> Layout<Id> {
             Layout::Grid(grid) => &grid.common,
             Layout::Wrap(wrap) => &wrap.common,
             Layout::Flow(flow) => &flow.common,
+            Layout::Flex(flex) => &flex.common,
         }
     }
 }
