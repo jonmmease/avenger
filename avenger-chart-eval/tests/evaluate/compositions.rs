@@ -334,7 +334,7 @@ fn a_free_height_is_the_height_that_the_chart_needs_at_its_width() {
         .map(|width| at_width(&plain, "", width).plots[0].rect[3]);
     assert_eq!(heights, [200.0, 200.0, 300.0, 375.0, 450.0, 450.0]);
     // A rule of the chart's stylesheet takes the place of those heights.
-    let css = "plot { contain-intrinsic-height: 120; }";
+    let css = "plot-area { contain-intrinsic-height: 120; }";
     assert_eq!(at_width(&plain, css, 800.0).plots[0].rect[3], 120.0);
     // A host that gives no width leaves the plot at its natural size, and a host that gives a
     // height stretches the plot to it.
@@ -349,7 +349,7 @@ fn a_free_height_is_the_height_that_the_chart_needs_at_its_width() {
     assert!(short.plots[0].rect[3] < 300.0);
 
     // A plot that keeps its aspect is as tall as its width gives.
-    let css = "plot { aspect-ratio: 2; }";
+    let css = "plot-area { aspect-ratio: 2; }";
     let [narrow, wide] = [320.0, 640.0].map(|width| at_width(&plain, css, width));
     for evaluated in [&narrow, &wide] {
         let [_, _, width, height] = evaluated.plots[0].rect;

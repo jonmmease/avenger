@@ -52,9 +52,9 @@ A chart of a page draws in a canvas and takes the width of its container, as it 
 
 The sizes of a script and of a stylesheet mean in a page what they mean in a window:
 
-- A plot without a `width` or a `height` takes the width that it gets. Its height is 200 pixels. A plot that is alone in its chart is taller in a wider chart: 300 pixels from a width of 450, 375 from 600, and 450 from 720. These heights are rules of the base stylesheet, and a rule of a project's stylesheet, such as `plot { contain-intrinsic-height: 300; }`, takes their place.
+- A plot without a `width` or a `height` takes the width that it gets. Its height is 200 pixels. A plot that is alone in its chart is taller in a wider chart: 300 pixels from a width of 450, 375 from 600, and 450 from 720. These heights are rules of the base stylesheet, and a rule of a project's stylesheet, such as `plot-area { contain-intrinsic-height: 300; }`, takes their place.
 - `width => 400` on a mark fixes the width of its plot at every width of the chart. On a page narrower than the chart then needs, the chart scrolls sideways.
-- `coord => cartesian(aspect_ratio => 1.5)` keeps the shape of the plot, so its height follows its width. The rule `plot { aspect-ratio: 3 / 2 }` of a project's stylesheet does that for every chart.
+- `coord => cartesian(aspect_ratio => 1.5)` keeps the shape of the plot, so its height follows its width. The rule `plot-area { aspect-ratio: 3 / 2 }` of a project's stylesheet does that for every chart.
 - A `facet_wrap` takes the columns that fit its width, so its panels stand in more rows on a narrower page.
 
 A cell narrows its chart with `out-width`, a percentage of the width of its container or a length in pixels:

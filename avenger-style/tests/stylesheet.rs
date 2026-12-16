@@ -63,6 +63,10 @@ fn unknown_elements_and_attributes_are_errors() {
         "the element `axis` has no attribute `mark`",
     );
     error(
+        "plot-area[type=cartesian] { width: 200px; }",
+        "the element `plot-area` has no attribute `type`",
+    );
+    error(
         "[colour] { fill: red; }",
         "no element has the attribute `colour`",
     );
@@ -457,7 +461,8 @@ fn shorthands_set_their_longhands() {
     let (sheet, diagnostics) = parse(
         ":root { padding: 5 10; }
          scale { padding: 0.5; }
-         plot { border: 1 solid #ddd; gap: 4px 16px; }",
+         plot-area { border: 1 solid #ddd; }
+         plot { gap: 4px 16px; }",
     );
     assert!(diagnostics.is_empty(), "{diagnostics:#?}");
     let properties = |rule: usize| -> Vec<Property> {
@@ -485,10 +490,9 @@ fn shorthands_set_their_longhands() {
             Property::BorderWidth,
             Property::BorderStyle,
             Property::BorderColor,
-            Property::RowGap,
-            Property::ColumnGap
         ]
     );
+    assert_eq!(properties(3), [Property::RowGap, Property::ColumnGap]);
 }
 
 #[test]

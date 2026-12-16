@@ -60,6 +60,8 @@ pub(crate) struct StyleNodes {
     /// The nodes of each plot, concat, and wrap, by its path, such as `root.concat` or
     /// `root.concat.children[1].plot`.
     pub(crate) nodes: HashMap<String, NodeNodes>,
+    /// The drawing rectangle of each coordinate plot, in the order of `Tree::plots`.
+    pub(crate) plot_areas: Vec<NodeId>,
     /// The `attribution` of each plot that has one, in the order of `Tree::plots`.
     pub(crate) attributions: Vec<Option<NodeId>>,
     /// The `mark` of each layer, in the order of `Tree::layers`.
@@ -265,8 +267,22 @@ pub(crate) fn build(
         widgets.push(widget);
     }
 
+    // Append the area after the other parts to preserve their sibling positions.
+    // Tree::plots includes guide plots and excludes composition containers.
+    let plot_areas = resolved
+        .tree
+        .plots
+        .iter()
+        .map(|plot| {
+            let area = tree.add(nodes[&plot.path].plot, Element::PlotArea);
+            inline::plot_area(&mut tree, area, plot.plot);
+            area
+        })
+        .collect();
+
     let nodes = StyleNodes {
         chart: chart_node,
+        plot_areas,
         nodes,
         attributions,
         marks,
@@ -312,7 +328,7 @@ fn guide_plot_nodes(
     );
 }
 
-/// Sets the attributes and the inline styles of `plot_node`, the node of `plot` at `path`: its
+/// Sets the attributes of `plot_node`, the node of `plot` at `path`: its
 /// type, its id, its classes, its role, and the position channels whose scales are discrete.
 fn plot_attributes(
     tree: &mut Styled,
@@ -341,7 +357,6 @@ fn plot_attributes(
     if !discrete.is_empty() {
         tree.set_attribute(plot_node, "discrete", discrete.join(" "));
     }
-    inline::plot(tree, plot_node, plot);
 }
 
 /// The nodes of `node` at `path`, whose `chart` is `chart_node`, and of the nodes below it: a

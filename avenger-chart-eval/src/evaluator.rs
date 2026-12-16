@@ -861,7 +861,7 @@ impl ChartEvaluator {
             // `sphere` draws its sphere. A guide draws as a control, without a border.
             marks.extend(backdrop(
                 &format!("{}/background", plot_ref.name),
-                &styles[self.nodes.plot(&plot_ref.path).plot],
+                &styles[self.nodes.plot_areas[plot_index]],
                 [rect.x, rect.y, rect.width, rect.height],
                 plot_ref.host.is_none(),
             ));

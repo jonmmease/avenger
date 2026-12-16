@@ -32,7 +32,8 @@ change with the radius. The polar plots that share a scale take the smallest out
 them, so a value draws at one distance from each center. A text lies beside its point as its
 computed `text-orient`, `radius-side`, and `theta-side` say, and a tangential text curves along the
 circle through its point. A scale of `theta` or `radius` draws a polar axis only when an encoding
-sets one, with spokes and rings as its grid lines, and its labels have a halo of the plot's background.
+sets one, with spokes and rings as its grid lines, and its labels have a halo in the `plot-area`
+background color. A transparent area uses the chart background for the halo.
 The coordinates of a polar plot are its circle with the scale of `theta` and the scale of `radius`,
 or without a scale of `radius`, the map of fractions of the outer radius to pixels.
 
@@ -46,8 +47,7 @@ and its y axes as its spec says. A conic projection without parallels takes the 
 geo plots that share a projection fit one view of the sphere, a box, or the data of their layers,
 inset by the largest reach of their marks past their places, at the size of their first plot. A geo
 plot keeps the aspect of what it fits, or its own, or none. A geo plot whose spec shows a sphere
-fills and outlines the outline of its projection with the computed background and border of its
-`plot[type=geo]`, and a graticule that shows takes the styles of its `graticule`, `grid`, and
+uses the fill and stroke of `sphere` for the outline of its projection. A visible graticule takes the styles of its `graticule`, `grid`, and
 `label`, with its labels in slabs of the plot. The `projection` attribute of the `plot[type=geo]`
 names the projection's type, such as `equal_earth` or `identity`, or the name of a custom
 projection. Tiles load through
@@ -257,6 +257,11 @@ encodes the marks. The rows that draw and the selection states never recompute.
 
 ## Styles
 
+Each coordinate plot has one `plot-area` alongside its marks and guides. Explicit plot sizes
+and coordinate aspect ratios become inline declarations on that area. The evaluator uses
+its computed style for sizing and paints its background and frame at the solved drawing
+rectangle. Use `plot[role=playback] > plot-area` to cap the width of the playback control.
+
 Every style comes from the style table: the evaluator applies no default of its own. The base
 stylesheet, which a table imports with `@import 'std:base.css'`, gives the look of Vega-Lite, and
 the initial values of the properties give the rest. The style fields of the format are inline
@@ -264,6 +269,7 @@ styles on the nodes of the style tree, which `ChartEvaluator::style_tree` return
 selects the parts of a chart as CSS selects the elements of a page:
 
 ```css
+plot[type=cartesian] > plot-area { aspect-ratio: 3 / 2; }
 plot > mark[type=symbol] { size: 60; }
 axis[channel=y] > grid { display: none; }
 legend { orient: bottom; }

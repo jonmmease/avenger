@@ -16,8 +16,8 @@
   scale:is([channel=x], [channel=y])[type=point] { padding-outer: 0.5; }
 
   /* 300px for a continuous dimension, and 20px for each step of a discrete dimension. */
-  plot:is([type=cartesian], [type=polar], [type=geo]):not([discrete~=x]) { width: 300; }
-  plot:is([type=cartesian], [type=polar], [type=geo]):not([discrete~=y]) { height: 300; }
+  plot:is([type=cartesian], [type=polar], [type=geo]):not([discrete~=x]) > plot-area { width: 300; }
+  plot:is([type=cartesian], [type=polar], [type=geo]):not([discrete~=y]) > plot-area { height: 300; }
   scale:is([channel=x], [channel=y]):is([type=band], [type=point]) { step: 20; }
 
   /* 5px of padding around the chart. */

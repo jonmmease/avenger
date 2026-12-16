@@ -14,6 +14,7 @@ use avenger_style::{
 struct Nodes {
     chart: NodeId,
     plot: NodeId,
+    area: NodeId,
     bar: NodeId,
     bar_other: NodeId,
     line: NodeId,
@@ -50,11 +51,13 @@ fn chart() -> (StyleTree, Nodes) {
     tree.set_attribute(scale, "type", "ordinal");
     tree.set_attribute(scale, "kind", "categorical");
     tree.set_attribute_forms(scale, "marks", "bar line", "bar line");
+    let area = tree.add(plot, Element::PlotArea);
     (
         tree,
         Nodes {
             chart,
             plot,
+            area,
             bar,
             bar_other,
             line,
@@ -174,7 +177,21 @@ fn forced_colors_win_except_where_forced_color_adjust_is_none() {
         },
         ..Default::default()
     };
-    let computed = styles(&with("chart { color: red !important; }"), &tree, &host);
+    let css = "chart { color: red !important; } plot-area { background: red; }";
+    let computed = styles(&with(css), &tree, &host);
+    assert_eq!(
+        hex(computed[nodes.area].color(Property::Background)),
+        "#ffffff"
+    );
+    let computed = styles(
+        &with(&format!("{css} plot-area {{ forced-color-adjust: none; }}")),
+        &tree,
+        &host,
+    );
+    assert_eq!(
+        hex(computed[nodes.area].color(Property::Background)),
+        "#ff0000"
+    );
     // `CanvasText` is black in the light scheme.
     assert_eq!(hex(computed[nodes.chart].color(Property::Color)), "#000000");
     let computed = styles(
@@ -443,8 +460,24 @@ fn a_trail_paints_its_color_with_its_stroke() {
 }
 
 #[test]
+fn drawing_properties_apply_only_to_the_area_of_a_plot() {
+    let (tree, nodes) = chart();
+    let table = with("plot { width: 80px; background: red; border: 3px solid blue; }");
+    let computed = styles(&table, &tree, &HostInputs::default());
+    for node in [nodes.plot, nodes.area] {
+        assert_eq!(computed[node].number(Property::Width), None);
+        assert_ne!(
+            computed[node].color(Property::Background),
+            Some([1., 0., 0., 1.])
+        );
+        assert_ne!(computed[node].number(Property::BorderWidth), Some(3.));
+    }
+}
+
+#[test]
 fn the_base_stylesheet_derives_its_colors_from_its_parameters() {
     let (tree, nodes) = chart();
+    let area = nodes.area;
     let host = HostInputs::default();
     let white = styles(&base_table(Env::new()), &tree, &host);
     assert_eq!(
@@ -468,15 +501,9 @@ fn the_base_stylesheet_derives_its_colors_from_its_parameters() {
         "a sequential axis draws its grid"
     );
     // The border shorthand of a Cartesian plot substitutes and expands to its longhands.
-    assert_eq!(
-        hex(white[nodes.plot].color(Property::BorderColor)),
-        "#dddddd"
-    );
-    assert_eq!(
-        white[nodes.plot].keyword(Property::BorderStyle),
-        Some("solid")
-    );
-    assert_eq!(white[nodes.plot].number(Property::BorderWidth), Some(1.0));
+    assert_eq!(hex(white[area].color(Property::BorderColor)), "#dddddd");
+    assert_eq!(white[area].keyword(Property::BorderStyle), Some("solid"));
+    assert_eq!(white[area].number(Property::BorderWidth), Some(1.0));
 
     let dark = styles(&base_table(env(&[("background", "#1e1e2e")])), &tree, &host);
     assert_eq!(
@@ -511,6 +538,7 @@ fn the_vega_lite_stylesheet_gives_its_looks() {
     tree.set_attribute(plot, "type", "cartesian");
     let symbol = tree.add(plot, Element::Mark);
     tree.set_attribute_forms(symbol, "type", "symbol", "symbol");
+    let area = tree.add(plot, Element::PlotArea);
     let table = base_table(Env::new()).with_author(table::vegalite().clone(), Env::new());
     let computed = styles(&table, &tree, &HostInputs::default());
     assert_eq!(computed[symbol].paint(Property::Fill), Paint::None);
@@ -518,7 +546,7 @@ fn the_vega_lite_stylesheet_gives_its_looks() {
         paint_hex(computed[symbol].paint(Property::Stroke)),
         "#4c78a8"
     );
-    assert_eq!(computed[plot].number(Property::Width), Some(300.0));
+    assert_eq!(computed[area].number(Property::Width), Some(300.0));
     assert_eq!(
         computed[tree.root()].number(Property::PaddingTop),
         Some(5.0)
@@ -567,7 +595,7 @@ fn structural_pseudo_classes_and_has_match_the_tree() {
     let computed = styles(
         &with(
             "plot[type=hconcat] > chart:nth-of-type(2) { background: red; }
-             plot:has(> mark[type=bar]) { background: blue; }
+             plot:has(> mark[type=bar]) { color: blue; }
              plot[type=hconcat] > chart:first-child { background: green; }
              :root { background: yellow; }",
         ),
@@ -576,7 +604,7 @@ fn structural_pseudo_classes_and_has_match_the_tree() {
     );
     assert_eq!(hex(computed[second].color(Property::Background)), "#ff0000");
     assert_eq!(hex(computed[first].color(Property::Background)), "#008000");
-    assert_eq!(hex(computed[plot].color(Property::Background)), "#0000ff");
+    assert_eq!(hex(computed[plot].color(Property::Color)), "#0000ff");
     assert_eq!(
         hex(computed[tree.root()].color(Property::Background)),
         "#ffff00"
@@ -1353,6 +1381,7 @@ fn the_strokes_of_shape_marks_are_round_and_only_marks_take_a_band_position() {
     let line = tree.add(plot, Element::Mark);
     tree.set_attribute_forms(line, "type", "line", "line");
     let axis = tree.add(plot, Element::Axis);
+    let area = tree.add(plot, Element::PlotArea);
     let initial = styles(&StyleTable::new(), &tree, &HostInputs::default());
     assert_eq!(
         initial[shape].keyword(Property::StrokeLinecap),
@@ -1367,13 +1396,13 @@ fn the_strokes_of_shape_marks_are_round_and_only_marks_take_a_band_position() {
         initial[line].keyword(Property::StrokeLinejoin),
         Some("miter")
     );
-    assert_eq!(initial[plot].keyword(Property::AspectRatio), Some("auto"));
+    assert_eq!(initial[area].keyword(Property::AspectRatio), Some("auto"));
     let computed = styles(
-        &with("plot { aspect-ratio: none; } mark, axis { band-position: 0; }"),
+        &with("plot-area { aspect-ratio: none; } mark, axis { band-position: 0; }"),
         &tree,
         &HostInputs::default(),
     );
-    assert_eq!(computed[plot].keyword(Property::AspectRatio), Some("none"));
+    assert_eq!(computed[area].keyword(Property::AspectRatio), Some("none"));
     assert_eq!(computed[line].number(Property::BandPosition), Some(0.0));
     assert!(!Property::BandPosition.applies_to(Element::Axis));
     assert_eq!(computed[axis].number(Property::BandPosition), Some(0.5));

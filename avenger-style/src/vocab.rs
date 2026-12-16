@@ -36,6 +36,7 @@ elements! {
     Title = "title",
     Subtitle = "subtitle",
     Plot = "plot",
+    PlotArea = "plot-area",
     Mark = "mark",
     Component = "component",
     Tool = "tool",
@@ -93,6 +94,7 @@ impl Element {
                 Graticule,
                 Widget,
                 Chart,
+                PlotArea,
             ],
             Component | Tool => &[Component, Tool, Mark],
             Mark | Label => &[Other, Null],
@@ -102,8 +104,8 @@ impl Element {
             Facet => &[Title, Label, Tick, Rule],
             Graticule => &[Grid, Label],
             Widget => &[Title, Label, Rail, Thumb, Readout],
-            Subtitle | Scale | Attribution | Sphere | Tick | Rule | Grid | Swatch | Ramp | Rail
-            | Thumb | Readout | Other | Null => &[],
+            PlotArea | Subtitle | Scale | Attribution | Sphere | Tick | Rule | Grid | Swatch
+            | Ramp | Rail | Thumb | Readout | Other | Null => &[],
         }
     }
 
