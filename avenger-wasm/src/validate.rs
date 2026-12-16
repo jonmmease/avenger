@@ -12,24 +12,20 @@ pub fn validate(bytes: &[u8]) -> Result<Metadata> {
     inspect(bytes).map(|(m, _)| m)
 }
 pub(crate) fn inspect(bytes: &[u8]) -> Result<(Metadata, (u64, u64))> {
-    if bytes.len() > abi::MODULE_LIMIT {
-        return Err(malformed("file exceeds 8 MiB"));
-    }
     let types = Validator::new_with_features(WasmFeatures::WASM2)
         .validate_all(bytes)
         .map_err(malformed)?;
     let t = types.as_ref();
-    if t.memory_count() != 1 || t.table_count() > 1 {
-        return Err(malformed("expected one memory and at most one table"));
+    if t.memory_count() != 1 {
+        return Err(malformed("expected one memory"));
     }
     let mem = t.memory_at(0);
     if mem.maximum.is_none_or(|max| max > abi::MEMORY_PAGES) {
         return Err(malformed("declare a memory maximum of at most 256 MiB"));
     }
-    if t.table_count() == 1 {
-        let table = t.table_at(0);
-        if table.element_type != RefType::FUNCREF || table.maximum.is_none_or(|max| max > 65536) {
-            return Err(malformed("expected a bounded function table"));
+    for i in 0..t.table_count() {
+        if t.table_at(i).element_type != RefType::FUNCREF {
+            return Err(malformed("expected a function table"));
         }
     }
     let mut metadata = None;
@@ -79,12 +75,20 @@ pub(crate) fn inspect(bytes: &[u8]) -> Result<(Metadata, (u64, u64))> {
             Payload::ElementSection(s) => {
                 for e in s {
                     let e = e.map_err(malformed)?;
-                    if let ElementKind::Active { offset_expr, .. } = e.kind {
+                    if let ElementKind::Active {
+                        table_index,
+                        offset_expr,
+                    } = e.kind
+                    {
                         let len = match e.items {
                             ElementItems::Functions(f) => f.count(),
                             ElementItems::Expressions(_, f) => f.count(),
                         };
-                        segment(offset_expr, len.into(), t.table_at(0).initial)?;
+                        segment(
+                            offset_expr,
+                            len.into(),
+                            t.table_at(table_index.unwrap_or(0)).initial,
+                        )?;
                     }
                 }
             }

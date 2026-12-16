@@ -61,7 +61,7 @@ impl WorkerGraph {
     #[wasm_bindgen(js_name=checkWasm)]
     pub fn check_wasm(id: &str, descriptor: &str, bytes: &[u8]) -> Result<(), JsError> {
         let invalid = || JsError::new("Invalid Wasm module");
-        if descriptor.len() > 1 << 20 || bytes.len() > avenger_wasm::abi::MODULE_LIMIT {
+        if descriptor.len() > 1 << 20 {
             return Err(invalid());
         }
         let mut def: avenger_wasm::Definition =
@@ -128,7 +128,6 @@ impl WorkerGraph {
         let mut modules = avenger_query_graph::wasm::Modules::new();
         let mut functions = std::collections::BTreeMap::new();
         let mut shared = std::collections::BTreeMap::new();
-        let mut left = 64usize << 20;
         for (id, mut def) in defs {
             let key = JsValue::from_str(&id);
             let factory = factories
@@ -142,11 +141,6 @@ impl WorkerGraph {
                         .get(&key)
                         .dyn_into::<Uint8Array>()
                         .map_err(|_| invalid())?;
-                    let len = bytes.length() as usize;
-                    if len > avenger_wasm::abi::MODULE_LIMIT || len > left {
-                        return Err(invalid());
-                    }
-                    left -= len;
                     e.insert(std::sync::Arc::new(
                         avenger_wasm::Module::parse(bytes.to_vec().into())
                             .map_err(|_| invalid())?,

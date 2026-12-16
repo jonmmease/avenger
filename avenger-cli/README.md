@@ -99,7 +99,7 @@ output = "functions/umap.wasm"
 
 Install the pinned Rust toolchain and its `wasm32-unknown-unknown` target. Run `avenger wasm build umap` after reviewing the package and dependencies. This runs trusted local Cargo build scripts with your permissions. Use `--offline` when all crates are cached. The build uses Cargo's lockfile and validates the result before replacing the module. Commit the module alongside the guest sources and `Cargo.lock`. Loading a report never invokes Cargo. `avenger.lock` covers managed JavaScript dependencies.
 
-Other languages can supply the same [core Wasm ABI](../avenger-wasm-abi/README.md). Modules have no imports, WASI or network access. The host limits a module to 8 MiB and its linear memory to 256 MiB. Write deterministic functions. A reusable instance may survive a call or be evicted immediately. Keep aggregate state in the adapter's serialized state and avoid relying on globals. Choose the SDK's single-call mode if your code needs a fresh instance.
+Other languages can supply the same [core Wasm ABI](../avenger-wasm-abi/README.md). Modules have no imports, WASI or network access. The host limits guest linear memory to 256 MiB. Module size and function tables are subject to engine and platform limits. Write deterministic functions. A reusable instance may survive a call or be evicted immediately. Keep aggregate state in the adapter's serialized state and avoid relying on globals. Choose the SDK's single-call mode if your code needs a fresh instance.
 
 ## Inline JavaScript modules
 

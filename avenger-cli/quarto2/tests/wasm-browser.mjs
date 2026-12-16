@@ -1,11 +1,10 @@
 // Run with ENGINE=chromium, firefox or webkit. Set HTTP_GZIP=1 to
 // exercise HTTP decoding in place of raw .gz file downloads.
 import assert from "node:assert/strict";
-import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
-import { cp, copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -81,7 +80,11 @@ try {
   for (const name of ["square", "squares", "partition", "borrow"]) {
     await copyFile(join(repo, "avenger-guest/fixtures", name, name + ".wasm"), join(project, name + ".wasm"));
   }
-  await writeFile(join(project, "huge.wasm.gz"), gzipSync(Buffer.alloc((8 << 20) + 1)));
+  // A valid, large custom section exercises project loading, publication and the worker.
+  // Its ULEB128 size includes one byte for the empty name.
+  await appendFile(join(project, "square.wasm"), Buffer.concat([
+    Buffer.from([0, 0x81, 0x80, 0x80, 0x04, 0]), Buffer.alloc(8 << 20),
+  ]));
   await writeFile(join(project, "invalid.wasm"), Uint8Array.of(1, 2, 3));
   await writeFile(join(project, "math.mjs"), "export function increment(x){return x+1} export const twice = x => 2*x;");
   const example = (code) =>
@@ -161,7 +164,7 @@ try {
         const peer = await open(good);
         const umap = await open(live);
         umap.close();
-        for (const url of ["missing.wasm", "huge.wasm.gz", "invalid.wasm"]) {
+        for (const url of ["missing.wasm", "invalid.wasm"]) {
           const invalid = structuredClone(good);
           Object.values(invalid.config.graphBindings[good.name].wasm.functions)[0].url = url;
           await open(invalid).then(

@@ -3,20 +3,14 @@ use avenger_wasm::{
     Budget, Instance, Lease,
 };
 use datafusion::common::{DataFusionError, Result};
-use wasmtime::{
-    Engine, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, UpdateDeadline,
-};
+use wasmtime::{Engine, Memory, Module, Store, TypedFunc, UpdateDeadline};
 
 pub(crate) fn error(e: impl std::fmt::Display) -> DataFusionError {
     DataFusionError::Execution(format!("Wasm execution failed: {e}"))
 }
 
-struct Context {
-    current: Option<(Lease, Budget)>,
-    limits: StoreLimits,
-}
 pub(crate) struct Guest {
-    store: Store<Context>,
+    store: Store<Option<(Lease, Budget)>>,
     memory: Memory,
     allocate: TypedFunc<u32, u32>,
     call: TypedFunc<u32, u32>,
@@ -24,23 +18,12 @@ pub(crate) struct Guest {
 }
 impl Guest {
     pub fn new(engine: &Engine, module: &Module, lease: &Lease, budget: &Budget) -> Result<Self> {
-        let mut store = Store::new(
-            engine,
-            Context {
-                current: Some((lease.clone(), budget.clone())),
-                limits: StoreLimitsBuilder::new()
-                    .memory_size(256 << 20)
-                    .table_elements(65536)
-                    .instances(1)
-                    .memories(1)
-                    .tables(1)
-                    .build(),
-            },
-        );
-        store.limiter(|state| &mut state.limits);
+        // Each store holds one import-free instance. Validation already requires
+        // one memory with a declared maximum within the ABI limit.
+        let mut store = Store::new(engine, Some((lease.clone(), budget.clone())));
         store.set_epoch_deadline(1);
         store.epoch_deadline_callback(|ctx| {
-            let (lease, budget) = ctx.data().current.as_ref().unwrap();
+            let (lease, budget) = ctx.data().as_ref().unwrap();
             lease
                 .check(budget)
                 .map_err(|e| wasmtime::Error::msg(e.to_string()))?;
@@ -66,11 +49,11 @@ impl Guest {
         })
     }
     pub fn attach(&mut self, lease: &Lease, budget: &Budget) {
-        self.store.data_mut().current = Some((lease.clone(), budget.clone()));
+        *self.store.data_mut() = Some((lease.clone(), budget.clone()));
         self.store.set_epoch_deadline(1);
     }
     pub fn detach(&mut self) -> usize {
-        self.store.data_mut().current = None;
+        *self.store.data_mut() = None;
         self.memory.data_size(&self.store)
     }
 }

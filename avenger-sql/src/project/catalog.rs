@@ -7,7 +7,6 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct ProjectCatalog {
     wasm: std::collections::BTreeMap<String, Result<Arc<avenger_wasm::Module>, String>>,
-    wasm_bytes: usize,
     javascript: std::collections::BTreeMap<String, String>,
     tables: crate::data::ModuleTables,
     base: Arc<dyn Catalog + Send + Sync>,
@@ -18,22 +17,11 @@ pub struct ProjectCatalog {
 }
 
 impl ProjectCatalog {
-    pub fn wasm_limit(&self) -> usize {
-        (64usize << 20)
-            .saturating_sub(self.wasm_bytes)
-            .min(avenger_wasm::abi::MODULE_LIMIT)
-    }
     pub fn insert_wasm(&mut self, path: String, bytes: Result<Vec<u8>, String>) {
         if self.wasm.contains_key(&path) {
             return;
         }
         let value = bytes.and_then(|data| {
-            if data.len() > self.wasm_limit() {
-                return Err("Wasm module exceeds the project or file size limit".into());
-            }
-            // Charge reads even when validation fails. Repeated invalid
-            // binaries must not bypass the project I/O budget.
-            self.wasm_bytes += data.len();
             if data.starts_with(b"version https://git-lfs.github.com/spec/") {
                 return Err("Git LFS pointer. Run git lfs pull to obtain the Wasm file".into());
             }
@@ -65,7 +53,6 @@ impl ProjectCatalog {
     pub fn new(base: Arc<dyn Catalog + Send + Sync>) -> ProjectCatalog {
         ProjectCatalog {
             wasm: Default::default(),
-            wasm_bytes: 0,
             javascript: Default::default(),
             tables: base.module_tables(),
             base,

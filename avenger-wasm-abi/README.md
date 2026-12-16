@@ -1,9 +1,9 @@
 # Avenger Wasm ABI 0
 
-A bundle is an import-free core WebAssembly 2 module of up to 8 MiB.
+A bundle is an import-free core WebAssembly 2 module.
 Export one wasm32 `memory` with a declared maximum of at most 4,096 pages.
-A `funcref` table must declare a maximum of at most 65,536 entries.
-The module can have at most one table. Omit the start section.
+The module may use multiple `funcref` tables, with or without declared maxima.
+Omit the start section.
 Include exactly one `avenger:function` custom section with at most 64 KiB
 of UTF-8 JSON. For example, a function that squares a column declares
 

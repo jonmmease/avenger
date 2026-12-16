@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 
 pub const SECTION: &str = "avenger:function";
 pub const ABI: u32 = 0;
-pub const MODULE_LIMIT: usize = 8 << 20;
 pub const METADATA_LIMIT: usize = 64 << 10;
 pub const FRAME_LIMIT: usize = 64 << 20;
 pub const STATE_LIMIT: usize = 1 << 20;

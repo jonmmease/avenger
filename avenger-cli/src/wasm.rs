@@ -2,11 +2,11 @@
 use super::Status;
 use avenger_sql_project::{Analysis, ProjectFiles};
 use avenger_sql_syntax::ast::{AstNode, CreateFunctionStmt, WasmFile};
-use avenger_wasm::{abi::MODULE_LIMIT, Module};
+use avenger_wasm::Module;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -33,10 +33,7 @@ fn inspect(path: &Path) -> Result<Module, Error> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err("Expected a regular Wasm file".into());
     }
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(MODULE_LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)?;
+    let bytes = fs::read(path)?;
     Ok(Module::parse(bytes.into())?)
 }
 async fn checked(action: Action, offline: bool) -> Result<(), Error> {
