@@ -434,7 +434,8 @@ fn brief(function: &Function, resolved: &str) -> String {
             let mut results: Vec<String> = (function.forms.iter())
                 .map(|form| form.signature.result.to_string())
                 .collect();
-            results.dedup();
+            let mut seen = std::collections::HashSet::new();
+            results.retain(|ty| seen.insert(ty.clone()));
             vec![format!("{}(...) -> {}", function.name, results.join(" | "))]
         }
     };

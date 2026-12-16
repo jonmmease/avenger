@@ -1407,11 +1407,17 @@ async fn reduce_state_and_finisher_types() {
         ("ARRAY_REDUCE([1,2],STRUCT(0.0 AS n),(s,x)->STRUCT(x AS n),s->s.n=2.0)","TRUE"),
         ("ARRAY_REDUCE([1],[STRUCT(0 AS n)],(s,x)->[STRUCT(x AS m)],s->s[OFFSET(0)].n)","1"),
         ("ARRAY_REDUCE([1],STRUCT(DATE '2001-01-01' AS n),(s,x)->STRUCT('2020-01-01' AS m),s->s.n=DATE '2020-01-01')","TRUE"),
+        ("ARRAY_REDUCE([1],ARRAY<STRUCT<d INTERVAL>>[],(s,x)->[STRUCT(INTERVAL 1 DAY AS d)],s->ARRAY_LENGTH(s))","1"),
+        ("ARRAY_REDUCE([1],BIGNUMERIC '0',(s,x)->0.1)=BIGNUMERIC '0.1'","TRUE"),
+        ("ARRAY_REDUCE([1],TIME '10:00:00',(s,x)->'11:00:00')=TIME '11:00:00'","TRUE"),
+        ("ARRAY_REDUCE([1],DATETIME '2020-01-01 10:00:00',(s,x)->'2020-01-02 10:00:00')=DATETIME '2020-01-02 10:00:00'","TRUE"),
+        ("ARRAY_REDUCE([1],TIMESTAMP '2020-01-01 10:00:00',(s,x)->'2020-01-02 10:00:00')=TIMESTAMP '2020-01-02 10:00:00'","TRUE"),
         ("ARRAY_REDUCE([1],STRUCT(1 AS n),(s,x)->NULL) IS NULL","TRUE"),
         ("ARRAY_REDUCE([1],STRUCT(1 AS n),(s,x)->STRUCT(CAST(NULL AS INT64) AS n),s->s.n IS NULL)","TRUE"),
         ("ARRAY_REDUCE([STRUCT(1 AS n),STRUCT(2 AS n)],(s,x)->REPLACE_FIELDS(s,s.n+x.n AS n),s->s.n)","3"),
     ]).await;
     for sql in [
+        "CREATE FUNCTION ARRAY_REDUCE(v INT64) AS (v+1); FROM t |> SELECT ARRAY_REDUCE(x) AS folded",
         "CREATE FUNCTION step(s INT64,x INT64) AS (s+x); FROM t |> SELECT ARRAY_REDUCE([1,2],0,(s,v)->step(s,v),s->step(s,x)) AS folded",
         "CREATE FUNCTION total(a ARRAY<INT64>) AS (ARRAY_REDUCE(a,0,(s,v)->s+v)); FROM t |> SELECT total([x,2]) AS folded",
         "FROM t |> AGGREGATE ARRAY_REDUCE(ARRAY_AGG(x ORDER BY x),0,(s,v)->10*s+v) AS folded"
@@ -1488,6 +1494,31 @@ async fn reduce_safe_stops_only_the_failing_parent() {
 #[test]
 fn reduce_errors_point_to_the_argument() {
     for (expr, reason, span) in [
+        (
+            "ARRAY_REDUCE([INTERVAL 1 DAY],INTERVAL 1 MONTH,(s,x)->s+x)",
+            "calendar months",
+            "s+x",
+        ),
+        (
+            "ARRAY_REDUCE([1],STRUCT(ARRAY<STRING>[] AS xs),(s,x)->STRUCT([] AS xs))",
+            "state type",
+            "STRUCT([] AS xs)",
+        ),
+        (
+            "SAFE.ARRAY_REDUCE(ARRAY<INT64>[],DATE '2020-01-01',(a,x)->'bad')",
+            "Invalid DATE literal",
+            "'bad'",
+        ),
+        (
+            "ARRAY_REDUCE([1],0,(s,x)->SUM(x))",
+            "not allowed in an array lambda",
+            "SUM(x)",
+        ),
+        (
+            "ARRAY_REDUCE([1],(s,x)->s,s->ROW_NUMBER() OVER ())",
+            "not allowed in an array lambda",
+            "ROW_NUMBER() OVER ()",
+        ),
         (
             "ARRAY_REDUCE([1.5],0,(s,v)->s+v)",
             "initial value sets the state type to INT64",
@@ -1568,5 +1599,23 @@ fn reduce_errors_point_to_the_argument() {
             errors.iter().any(|(m, r)| m.contains(reason) && r == span),
             "{expr}: {errors:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn reduce_reassembles_variable_width_results_in_input_order() {
+    let batches = pass::run("FROM UNNEST([1,2,3]) AS x |> ORDER BY x
+        |> SELECT SAFE.ARRAY_REDUCE([x],0,(s,v)->DIV(1,v-2),s->IF(s<0,'a long string from row one','a different long string')) AS label,
+        SAFE.ARRAY_REDUCE([x],0,(s,v)->DIV(1,v-2),s->[s,x]) AS values_out,
+        SAFE.ARRAY_REDUCE([x],0,(s,v)->DIV(1,v-2),s->STRUCT(s AS n,b'data' AS payload)) AS record_out").await.unwrap();
+    let batch = &batches[0];
+    assert_eq!(batch.num_rows(), 3);
+    assert_eq!(literal(batch.column(0), 0), "'a long string from row one'");
+    assert_eq!(literal(batch.column(0), 2), "'a different long string'");
+    assert_eq!(literal(batch.column(1), 0), "[-1, 1]");
+    assert_eq!(literal(batch.column(1), 2), "[1, 3]");
+    for col in batch.columns() {
+        assert_eq!(col.null_count(), 1);
+        assert!(col.is_null(1));
     }
 }

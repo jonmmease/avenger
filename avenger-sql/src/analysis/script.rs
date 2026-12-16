@@ -542,7 +542,7 @@ impl ScopeItem for standard::StandardBuiltin {
 }
 
 /// Report the first incompatible leaf, including its position in a nested assignment.
-fn interval_mismatch(want: &Ty, found: &Ty, path: &str) -> Option<String> {
+pub(super) fn interval_mismatch(want: &Ty, found: &Ty, path: &str) -> Option<String> {
     let expected = match (want, found) {
         (Ty::Array(a), Ty::Array(b)) => return interval_mismatch(a, b, &format!("{path}[]")),
         (Ty::Struct(a), Ty::Struct(b)) if a.len() == b.len() => {

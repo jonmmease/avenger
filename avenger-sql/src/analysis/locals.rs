@@ -70,7 +70,10 @@ fn fits_state(actual: &library::Ty, expr: Option<&Expr>, target: &library::Ty) -
                     })
         }
         (Ty::Array(a), Ty::Array(b)) if a.contains_struct() && b.contains_struct() => {
-            a.arrow().equals_datatype(&b.arrow())
+            a.generalize()
+                .arrow()
+                .equals_datatype(&b.generalize().arrow())
+                && fits_state(a, None, b)
         }
         _ => library::form::coercion(actual, matches!(expr, Some(Expr::Literal(..))), target)
             .is_some(),
@@ -622,6 +625,11 @@ impl Pass<'_> {
                 LambdaResult::State { seeded } => {
                     let target = Ty::of_arrow(field.data_type())?;
                     if !fits_state(&actual, Some(&body), &target) {
+                        if let Some(reason) = super::script::interval_mismatch(&target, &actual, "")
+                        {
+                            self.error(at, format!("{reason} in ARRAY_REDUCE. For mixed units use an initial value with both families, such as INTERVAL 1 MONTH + INTERVAL 0 DAY"));
+                            return None;
+                        }
                         let source = if seeded {
                             "initial value"
                         } else {
@@ -633,6 +641,7 @@ impl Pass<'_> {
                         );
                         return None;
                     }
+                    self.contextual_literal(syntax, &actual, &target, &mut body, at)?;
                     body = self.conform_to(body, &target, field.data_type(), body_scope)?;
                 }
                 LambdaResult::Predicate => {
@@ -804,7 +813,9 @@ impl Pass<'_> {
             element.clone(),
             Field::new("index", DataType::Int64, false).into(),
         ];
-        let (ids, body, _, _) = self.lambda_body(
+        // Bind the sibling scopes independently so an invalid reducer
+        // does not hide the finisher's fields from the language service.
+        let reducer = self.lambda_body(
             step,
             &function.name,
             &params,
@@ -813,11 +824,11 @@ impl Pass<'_> {
             },
             safe,
             scope,
-        )?;
-        let reducer = Expr::Lambda(Lambda::new(ids, body));
+        );
+        let state = ty(state_field.data_type());
         let mut types = vec![format!("ARRAY<{}>", ty(element.data_type()))];
         if seed.is_some() {
-            types.push(state.to_string());
+            types.push(state.clone());
         }
         let idx = if indexed { ", INT64" } else { "" };
         types.push(format!(
@@ -877,6 +888,8 @@ impl Pass<'_> {
         } else {
             lit(false)
         };
+        let (ids, body, _, _) = reducer?;
+        let reducer = Expr::Lambda(Lambda::new(ids, body));
         let reducer_index = 1 + usize::from(seed.is_some());
         let index = function.forms.iter().position(|form| {
             let params = &form.signature.args;

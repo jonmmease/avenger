@@ -750,4 +750,13 @@ fn reduce_fields_follow_the_seed() {
             .contains("FUNCTION<(INT64, STRING, INT64)->INT64>, FUNCTION<INT64->BOOL>) -> BOOL"),
         "{resolved}"
     );
+    assert!(!resolved.contains("T2 | T3 | T1 | T2"));
+    let doc = document(
+        "FROM penguins |> SELECT ARRAY_REDUCE([1],STRUCT(NULL AS a),(s,v)->STRUCT(v AS a))",
+    );
+    let resolved = hover(&doc, "ARRAY_REDUCE", 0).unwrap().1;
+    assert!(
+        resolved.contains("STRUCT<a INT64>") && !resolved.contains("STRUCT<a NULL>"),
+        "{resolved}"
+    );
 }

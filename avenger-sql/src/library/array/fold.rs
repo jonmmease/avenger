@@ -277,6 +277,12 @@ impl HigherOrderUDFImpl for Fold {
         }
         let inputs = Args::parse(&args.args)?;
         let batch = Batch::new(inputs, n)?;
+        if [&batch.array, &batch.flag]
+            .iter()
+            .any(|a| a.len() == 1 && a.is_null(0))
+        {
+            return Ok(ColumnarValue::Array(new_null_array(out, n)));
+        }
         let mut results = Results::new(n, out);
         if self.safe || n == 1 {
             for row in 0..n {
@@ -301,37 +307,56 @@ fn slots(arg: &ColumnarValue, n: usize) -> Result<ArrayRef> {
         _ => internal_err!("Wrong number of ARRAY_REDUCE input rows"),
     }
 }
-// Arrow take allocates the child buffer before converting its length to
-// a List offset. Check repeated list states first, including struct fields.
-fn check_lists(array: &ArrayRef, indices: &UInt64Array) -> Result<()> {
-    match array.data_type() {
-        DataType::List(_) => {
-            let lists = array.as_list::<i32>();
-            let length: u64 = indices
-                .values()
-                .iter()
-                .map(|&i| i as usize)
-                .filter(|&i| lists.is_valid(i))
-                .map(|i| lists.value_length(i) as u64)
-                .sum();
-            if length > i32::MAX as u64 {
-                return Err(datafusion::common::DataFusionError::ResourcesExhausted(
-                    "Too many ARRAY_REDUCE state elements".into(),
-                ));
+// Arrow take sizes the child allocation before checking 32-bit offsets.
+// Count each variable-width column separately, including lists and bytes
+// inside a list of structs. A range of parents spans one range of children.
+#[derive(Default)]
+struct Offsets(Vec<u64>);
+
+impl Offsets {
+    fn add(&mut self, a: &ArrayRef, rows: std::ops::Range<usize>, column: usize) -> Result<usize> {
+        let offsets = match a.data_type() {
+            DataType::List(_) => a.as_list::<i32>().value_offsets(),
+            DataType::Binary => a.as_binary::<i32>().value_offsets(),
+            DataType::Utf8 => a.as_string::<i32>().value_offsets(),
+            DataType::Struct(_) => {
+                return a
+                    .as_struct()
+                    .columns()
+                    .iter()
+                    .try_fold(column, |next, child| self.add(child, rows.clone(), next));
             }
+            _ => return Ok(column),
+        };
+        let children = offsets[rows.start] as usize..offsets[rows.end] as usize;
+        if column == self.0.len() {
+            self.0.push(0);
         }
-        DataType::Struct(_) => {
-            for child in array.as_struct().columns() {
-                check_lists(child, indices)?;
-            }
+        self.0[column] += children.len() as u64;
+        if self.0[column] > i32::MAX as u64 {
+            return Err(datafusion::common::DataFusionError::ResourcesExhausted(
+                "ARRAY_REDUCE result exceeds Arrow's offset limit".into(),
+            ));
         }
-        _ => {}
+        if let DataType::List(_) = a.data_type() {
+            self.add(a.as_list::<i32>().values(), children, column + 1)
+        } else {
+            Ok(column + 1)
+        }
     }
-    Ok(())
 }
 
 fn gather(array: &ArrayRef, indices: &UInt64Array) -> Result<ArrayRef> {
-    check_lists(array, indices)?;
+    if matches!(
+        array.data_type(),
+        DataType::Binary | DataType::Utf8 | DataType::List(_) | DataType::Struct(_)
+    ) {
+        let mut offsets = Offsets::default();
+        for &index in indices.values() {
+            let i = index as usize;
+            offsets.add(array, i..i + 1, 0)?;
+        }
+    }
     Ok(take(array, indices, None)?)
 }
 
@@ -450,24 +475,26 @@ impl<'a> Batch<'a> {
         if active.is_empty() {
             return Ok(());
         }
-        let initial =
-            UInt64Array::from_iter_values(active.iter_mut().map(|c| self.initial(c) as u64));
-        let mut state = gather(self.source(), &initial)?;
+        // Split finished and continuing rows before expanding a scalar
+        // seed. Later rounds index the state by the current lane.
+        let mut state = self.source().clone();
+        let mut first = true;
         let mut done = Vec::new();
         let mut keep = Vec::new();
         loop {
             done.clear();
             keep.clear();
-            for (lane, c) in active.iter().enumerate() {
+            for (lane, c) in active.iter_mut().enumerate() {
+                let index = if first { self.initial(c) } else { lane };
                 if c.pos == c.end {
-                    done.push(lane);
+                    done.push((c.row, index));
                 } else {
-                    keep.push(lane);
+                    keep.push(index);
                 }
             }
             if !done.is_empty() {
-                let rows = done.iter().map(|&i| active[i].row);
-                let final_state = select(&state, &done)?;
+                let rows = done.iter().map(|&(row, _)| row);
+                let final_state = select(&state, done.iter().map(|&(_, index)| index), first)?;
                 let output = if let Some(finish) = self.finish {
                     let value = finish.evaluate(&[&|| Ok(final_state.clone())], |cs| {
                         spread(cs, rows.clone())
@@ -480,9 +507,10 @@ impl<'a> Batch<'a> {
                 if keep.is_empty() {
                     return Ok(());
                 }
-                state = select(&state, &keep)?;
                 active.retain(|c| c.pos < c.end);
             }
+            state = select(&state, keep.iter().copied(), first)?;
+            first = false;
             let next = self.reducer.evaluate(
                 &[
                     &|| Ok(state.clone()),
@@ -509,15 +537,18 @@ impl<'a> Batch<'a> {
     }
 }
 
-fn select(array: &ArrayRef, indices: &[usize]) -> Result<ArrayRef> {
-    if indices.len() == array.len() {
+fn select(
+    array: &ArrayRef,
+    indices: impl ExactSizeIterator<Item = usize>,
+    first: bool,
+) -> Result<ArrayRef> {
+    if !first && indices.len() == array.len() {
         return Ok(array.clone());
     }
-    Ok(take(
+    gather(
         array,
-        &UInt64Array::from_iter_values(indices.iter().map(|&i| i as u64)),
-        None,
-    )?)
+        &UInt64Array::from_iter_values(indices.map(|i| i as u64)),
+    )
 }
 
 fn spread(cs: &[ArrayRef], rows: impl Iterator<Item = usize>) -> Result<Vec<ArrayRef>> {
@@ -533,7 +564,11 @@ fn checked(value: ColumnarValue, n: usize, ty: &DataType) -> Result<ArrayRef> {
     // as a scalar seed. ScalarValue::to_array_of_size also calls Arrow take.
     let array = match &value {
         ColumnarValue::Scalar(s)
-            if n > 1 && matches!(ty, DataType::List(_) | DataType::Struct(_)) =>
+            if n > 1
+                && matches!(
+                    ty,
+                    DataType::List(_) | DataType::Struct(_) | DataType::Binary | DataType::Utf8
+                ) =>
         {
             gather(&s.to_array_of_size(1)?, &UInt64Array::from(vec![0; n]))?
         }
@@ -578,6 +613,22 @@ impl<'a> Results<'a> {
         }
         if self.parts.len() == 1 && self.parts[0].len() == n {
             return Ok(self.parts.remove(0));
+        }
+        // Collect string views once. MutableArrayData keeps every backing
+        // buffer from every one-row slice, even slices of the same input.
+        if self.ty == &DataType::Utf8View {
+            let strings = self.positions.into_iter().map(|pos| {
+                let (part, i) = pos?;
+                let a = self.parts[part].as_string_view();
+                a.is_valid(i).then(|| a.value(i))
+            });
+            return Ok(Arc::new(
+                datafusion::arrow::array::StringViewArray::from_iter(strings),
+            ));
+        }
+        let mut offsets = Offsets::default();
+        for part in &self.parts {
+            offsets.add(part, 0..part.len(), 0)?;
         }
         let data = self.parts.iter().map(|a| a.to_data()).collect::<Vec<_>>();
         let mut result = MutableArrayData::new(data.iter().collect(), true, n);
@@ -872,9 +923,34 @@ mod tests {
         let seed = ListArray::from_iter_primitive::<Int64Type, _, _>([Some(vec![Some(1); 32768])]);
         let rows = UInt64Array::from(vec![0; 65536]);
         assert!(matches!(
-            check_lists(&(Arc::new(seed) as ArrayRef), &rows),
+            gather(&(Arc::new(seed) as ArrayRef), &rows),
             Err(datafusion::common::DataFusionError::ResourcesExhausted(_))
         ));
+    }
+
+    #[test]
+    fn offset_checks_include_binary_and_nested_lists_across_parts() -> Result<()> {
+        use datafusion::arrow::array::{BinaryArray, StructArray};
+        let bytes = BinaryArray::from_vec(vec![&[1u8; 32768]]);
+        let children = StructArray::from(vec![(
+            Arc::new(Field::new("data", DataType::Binary, true)),
+            Arc::new(bytes) as ArrayRef,
+        )]);
+        let nested = Arc::new(ListArray::new(
+            Arc::new(Field::new("item", children.data_type().clone(), true)),
+            datafusion::arrow::buffer::OffsetBuffer::from_lengths([1]),
+            Arc::new(children),
+            None,
+        )) as ArrayRef;
+        let mut sizes = Offsets::default();
+        for _ in 0..65535 {
+            sizes.add(&nested, 0..1, 0)?;
+        }
+        assert!(matches!(
+            sizes.add(&nested, 0..1, 0),
+            Err(datafusion::common::DataFusionError::ResourcesExhausted(_))
+        ));
+        Ok(())
     }
 
     #[test]

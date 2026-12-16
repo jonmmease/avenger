@@ -1347,6 +1347,8 @@ fn zip_arguments_follow_the_arrays() {
 
 #[test]
 fn reduce_scopes_and_flag() {
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_REDUCE([1],STRUCT(0 AS score),(s,x)->bad_name,total->total.$0)");
+    assert!(item(&items, "score").is_some());
     let (items,_) = complete("FROM penguins |> SELECT ARRAY_REDUCE([1],STRUCT(0 AS score),(s,x)->s,final_state->final_state.$0)");
     assert!(item(&items, "score").is_some());
     let (items, _) = complete("FROM penguins |> SELECT ARRAY_REDUCE([1],0,(s,x)->s+x,total->$0)");

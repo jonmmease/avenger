@@ -932,14 +932,16 @@ async fn reduction_shapes_round_trip_with_separate_captures() {
 
 #[tokio::test]
 async fn reduction_state_survives_binding_and_simplification() {
-    let sql="DECLARE start_value INT64 DEFAULT 2;
+    let sql = "DECLARE start_value INT64 DEFAULT 2;
         DECLARE events DEFAULT [1,NULL,2];
         FROM UNNEST([1,2]) AS n |> SELECT
         ARRAY_REDUCE(events,start_value,(s,v,i)->s+v*n+i,s->[s,n],ignore_nulls=>TRUE)=[4+3*n,n] AS mapped,
-        ARRAY_REDUCE(events,STRUCT(1 AS x),(s,v)->REPLACE_FIELDS(s,v AS x),s->s.x)=2 AS updated,
-        ARRAY_REDUCE(ARRAY<INT64>[],1,(s,x)->ARRAY_REDUCE([x],CAST('bad' AS INT64),(a,y)->a+y))=1 AS skipped,
-        SAFE.ARRAY_REDUCE([1],9223372036854775807,(s,v)->s+v) IS NULL AS caught,
-        ARRAY_REDUCE(ARRAY<INT64>[],(s,x)->s+x,s->CAST('bad' AS INT64)) IS NULL AS no_finish";
+        ARRAY_REDUCE(events,STRUCT(n AS x),(s,v)->REPLACE_FIELDS(s,v+n AS x),s->s.x)=2+n AS updated,
+        ARRAY_REDUCE(ARRAY<INT64>[],n,(s,x)->ARRAY_REDUCE([x],CAST('bad' AS INT64),(a,y)->a+y))=n AS skipped,
+        SAFE.ARRAY_REDUCE([n],9223372036854775807,(s,v)->s+v) IS NULL AS caught,
+        SAFE.ARRAY_REDUCE([n],-9223372036854775808,(s,v)->s-v) IS NULL AS underflow,
+        SAFE.ARRAY_REDUCE([n],9223372036854775807,(s,v)->s*(v+1)) IS NULL AS overflow,
+        ARRAY_REDUCE(ARRAY<INT64>[],(s,x)->s+x,s->CAST('bad' AS INT64)+n) IS NULL AS no_finish";
     for b in baked_rows(sql).await {
         for col in b.columns() {
             assert!(col.as_boolean().iter().all(|v| v == Some(true)), "{b:?}");

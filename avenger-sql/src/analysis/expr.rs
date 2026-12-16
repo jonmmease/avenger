@@ -1997,36 +1997,47 @@ impl Pass<'_> {
         let Some(Ty::Array(element)) = Ty::of_arrow(&self.type_of(&right.0, scope)?) else {
             return Some(());
         };
+        self.contextual_literal(probe, &left_type, &element, &mut left.0, left.1)?;
+        self.array_literals(array, left_type, &element, right)
+    }
+
+    /// The surrounding type can give a literal a more precise reading
+    /// than a runtime cast (notably the decimal digits of a float token).
+    pub(super) fn contextual_literal(
+        &mut self,
+        probe: ast::Expr,
+        actual: &Ty,
+        target: &Ty,
+        value: &mut Expr,
+        at: TextRange,
+    ) -> Option<()> {
         let temporal = |t: &Ty| matches!(t, Ty::Date | Ty::Time | Ty::Datetime | Ty::Timestamp);
         let decimal = |t: &Ty| matches!(t, Ty::Numeric | Ty::BigNumeric);
-        if decimal(&element) && left_type == Ty::Float64 {
+        if decimal(target) && *actual == Ty::Float64 {
             if let Some((literal, negative)) = number_token(probe.clone()) {
                 if let Some(token) = literal.float() {
-                    let Some(value) =
-                        library::decimal::from_token(token.text(), negative, &element)
+                    let Some(decimal_value) =
+                        library::decimal::from_token(token.text(), negative, target)
                     else {
-                        self.error(
-                            left.1,
-                            format!("Invalid {element} literal: {}", probe.syntax()),
-                        );
+                        self.error(at, format!("Invalid {target} literal: {}", probe.syntax()));
                         return None;
                     };
-                    left.0 = Expr::Literal(value, None);
+                    *value = Expr::Literal(decimal_value, None);
                 }
             }
         }
-        if temporal(&element) && left_type == Ty::String {
+        if temporal(target) && *actual == Ty::String {
             if let ast::Expr::Literal(lit) = unparen(probe)? {
-                left.0 = self.literal_as(
+                *value = self.literal_as(
                     &lit.string_value()?,
-                    &element.arrow(),
-                    &element.to_string(),
-                    left.1,
+                    &target.arrow(),
+                    &target.to_string(),
+                    at,
                     lit.syntax().to_string(),
                 )?;
             }
         }
-        self.array_literals(array, left_type, &element, right)
+        Some(())
     }
 
     fn array_literals(

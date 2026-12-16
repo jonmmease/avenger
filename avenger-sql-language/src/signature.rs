@@ -294,6 +294,16 @@ fn takes(args: &[FormArg], at: &At) -> bool {
             return false;
         }
     } else {
+        // An earlier value cannot fill a lambda slot. For instance, in
+        // ARRAY_REDUCE(xs, 0, s -> ...) the 0 rules out an unseeded fold.
+        for (i, arg) in positional.iter().take(at.positional).enumerate() {
+            if Some(i) != at.position
+                && matches!(arg.accept, Accept::Lambda { .. })
+                && !at.lambdas.iter().any(|&(index, _)| index == i)
+            {
+                return false;
+            }
+        }
         for &(i, n) in &at.lambdas {
             let Some(Accept::Lambda { params, .. }) = positional.get(i).map(|a| &a.accept) else {
                 return false;

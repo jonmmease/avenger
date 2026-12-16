@@ -393,6 +393,8 @@ fn reduction_signatures_keep_both_lambda_arities() {
     for (args, form, param) in [
         ("[1],(s,x)->$0", 4, 1),
         ("[1],0,(s,x,i)->$0", 1, 2),
+        ("[1],0,(s)->$0", 0, 2),
+        ("[1],0,s->$0", 0, 2),
         ("[1],(s,x,i)->s+x+i,s->$0", 7, 2),
         ("[1],0,(s,x,i)->s+$0x+i,s->s*2", 3, 2),
         ("[1],(s,x)->s+x,$0", 6, 2),
