@@ -24,10 +24,16 @@ pub enum Lifetime {
 #[serde(deny_unknown_fields)]
 pub struct Metadata<K, T> {
     pub abi: u32,
+    pub lifetime: Lifetime,
+    pub functions: Vec<Signature<K, T>>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signature<K, T> {
+    pub name: String,
     pub kind: K,
     pub inputs: Vec<Input<T>>,
     pub output: T,
-    pub lifetime: Lifetime,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

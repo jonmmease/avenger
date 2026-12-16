@@ -29,7 +29,10 @@ pub use avenger_sql_external_functions::{Kind, Parameter, ValueType};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Source {
     Inline,
-    File(String),
+    File {
+        path: String,
+        entry_point: Option<String>,
+    },
     #[serde(skip)]
     Pending(Vec<String>),
     Bundle,
@@ -93,7 +96,17 @@ impl fmt::Debug for Definition {
 }
 
 impl Definition {
+    pub fn entry_point(&self) -> Option<&str> {
+        match &self.origin {
+            Source::File { entry_point, .. } => entry_point.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
+        if self.entry_point().is_some_and(|name| name.is_empty()) {
+            return exec_err!("Expected a nonempty JavaScript entry_point");
+        }
         let mut left = 1024;
         self.output.validate(1, &mut left)?;
         for p in &self.params {
@@ -145,6 +158,7 @@ impl Definition {
                 .map(|p| (&p.ty, p.constant))
                 .collect::<Vec<_>>(),
             &self.output,
+            self.entry_point(),
         ))
         .expect("serializable JavaScript signature")
     }
@@ -161,7 +175,7 @@ impl Definition {
             &self.output,
             &match &self.origin {
                 Source::Inline => ("inline", &[][..]),
-                Source::File(path) => ("file", std::slice::from_ref(path)),
+                Source::File { path, .. } => ("file", std::slice::from_ref(path)),
                 Source::Pending(requests) => ("pending", requests.as_slice()),
                 Source::Bundle => ("bundle", &[][..]),
             },
@@ -170,6 +184,10 @@ impl Definition {
         .expect("serializable JS descriptor");
         hash.update((descriptor.len() as u64).to_le_bytes());
         hash.update(descriptor);
+        if let Some(name) = self.entry_point() {
+            hash.update((name.len() as u64).to_le_bytes());
+            hash.update(name.as_bytes());
+        }
         hash.update(self.source.digest());
         format!("{:x}", hash.finalize())
     }

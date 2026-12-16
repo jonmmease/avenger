@@ -532,7 +532,7 @@ function aggregate(module, src, args, output, reserve) {
 
 
 export function bind(signature) {
-    const [kind, params, output] = JSON.parse(signature);
+    const [kind, params, output, entry] = JSON.parse(signature);
     const counts = {all:0, options:0};
     for (const [type,constant] of params) {
         const nodes = nodeCount(type);
@@ -554,15 +554,15 @@ export function bind(signature) {
                 define(args, i-src.first, {__proto__:null, value:readers[i](src,n,scalar)});
             }
             src.done();
-            if (kind === 'Aggregate') return aggregate(module,src,args,output,reserve);
+            if (kind === 'Aggregate') return aggregate(entry == null ? module : module[entry],src,args,output,reserve);
             if (!scalar) {
                 status = 1;
-                const result = apply(module.default,undefined,args);
+                const result = apply(module[entry ?? "default"],undefined,args);
                 status = 2;
                 return windowResult(result,output,n,reserve);
             }
             const {append, finish} = writer(output,n,reserve,0,trace);
-            const f = module.default;
+            const f = module[entry ?? "default"];
             const a = args.length > 0 && args[0], b = args.length > 1 && args[1];
             const c = args.length > 2 && args[2], d = args.length > 3 && args[3];
             const wide = {__proto__:null, length:args.length};

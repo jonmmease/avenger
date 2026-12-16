@@ -11,7 +11,10 @@ fn independent_guest_signatures() {
     ] {
         let bytes = std::fs::read(format!("../avenger-guest/fixtures/{path}.wasm")).unwrap();
         let m = validate(&bytes).unwrap_or_else(|e| panic!("{path}: {e}"));
-        assert_eq!((m.kind, m.lifetime), (kind, lifetime));
-        assert_eq!(m.inputs.len(), if kind == Kind::Window { 2 } else { 1 });
+        assert_eq!((m.functions[0].kind, m.lifetime), (kind, lifetime));
+        assert_eq!(
+            m.functions[0].inputs.len(),
+            if kind == Kind::Window { 2 } else { 1 }
+        );
     }
 }

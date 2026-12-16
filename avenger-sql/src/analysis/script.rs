@@ -333,6 +333,7 @@ pub(crate) struct TempFunction {
     pub body: ast::FunctionBody,
     pub external: Option<External>,
     pub libraries: Vec<String>,
+    pub entry_point: Option<String>,
     /// Whether a call from outside its module sees it.
     pub public: bool,
     /// The key of the import of its module, whose scope its body reads, or `None` for a
@@ -2312,6 +2313,7 @@ impl Pass<'_> {
         let body = create.function_body()?;
         let crate::data::FunctionOptions {
             libraries,
+            entry_point,
             description,
             mark_window,
             order_by,
@@ -2404,6 +2406,7 @@ impl Pass<'_> {
             body,
             external: None,
             libraries,
+            entry_point,
             public,
             module: module.map(|m| m.path.clone()),
             definition: module.is_none().then(|| name_path.syntax().text_range()),
@@ -2584,6 +2587,10 @@ impl Pass<'_> {
                 params,
                 output,
                 path,
+                entry_point: function
+                    .entry_point
+                    .clone()
+                    .unwrap_or_else(|| "default".into()),
                 digest: artifact.digest(),
                 artifact: Some(artifact),
                 kind: match function.kind {
@@ -2639,7 +2646,10 @@ impl Pass<'_> {
             params,
             output,
             origin: match file {
-                Some(path) => avenger_js::Source::File(path),
+                Some(path) => avenger_js::Source::File {
+                    path,
+                    entry_point: function.entry_point.clone(),
+                },
                 None if function.libraries.is_empty() => avenger_js::Source::Inline,
                 None => avenger_js::Source::Pending(function.libraries.clone()),
             },
@@ -2667,7 +2677,7 @@ impl Pass<'_> {
                 }
             }
             Err(e) => {
-                if let avenger_js::Source::File(file) = &def.origin {
+                if let avenger_js::Source::File { path: file, .. } = &def.origin {
                     self.error(
                         at,
                         format!("JavaScript in {file} at byte {}: {}", e.offset, e.message),

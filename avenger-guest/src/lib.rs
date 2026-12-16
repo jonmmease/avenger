@@ -1,9 +1,9 @@
-//! Typed Arrow adapters for a single Avenger function per core Wasm module.
+//! Typed Arrow adapters for Avenger functions in core Wasm modules.
 pub use arrow_array as arrow;
 use arrow_array::*;
 pub use arrow_schema as schema;
 use arrow_schema::{DataType, Field};
-pub use avenger_guest_macros::{aggregate, scalar, window, State};
+pub use avenger_guest_macros::{aggregate, module, scalar, window, State};
 use avenger_wasm_abi as abi;
 use std::{cell::RefCell, sync::Arc};
 
@@ -65,6 +65,16 @@ pub fn release() {
 pub enum Answer {
     Columns(Vec<ArrayRef>),
     States(Vec<Vec<u8>>),
+}
+
+/// Read the entry index only from the active request allocation.
+#[doc(hidden)]
+pub fn entry(address: u32) -> u32 {
+    FRAME.with_borrow(|slot| {
+        let frame = slot.as_ref().unwrap();
+        assert_eq!(frame.raw.as_ptr() as u32, address);
+        (frame.raw[2] >> 64) as u32
+    })
 }
 
 #[doc(hidden)]

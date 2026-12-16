@@ -66,6 +66,7 @@ pub enum OptionPlace {
     /// parameters an `OVER` follows.
     WindowFunction,
     JsInlineFunction,
+    ExternalFileFunction,
     /// The options of a module: the `OPTIONS (...)` of its `MODULE` statement.
     Module,
     /// The options of a variable: the `OPTIONS (...)` of a `DECLARE` of a type other than
@@ -269,6 +270,15 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         formats: &[],
         meaning: "Whether the `OVER` of a call of a window function takes an `ORDER BY`: 'required', 'allowed', or 'forbidden'. Without it, 'allowed'. A call in a mark's channel without `OVER`, or over a window of the mark call, takes the default order of the mark call's window.",
         values: &["required", "allowed", "forbidden"],
+    },
+    FileOption {
+        name: "entry_point",
+        ty: OptionType::String,
+        required: false,
+        places: &[OptionPlace::ExternalFileFunction],
+        formats: &[],
+        meaning: "Case-sensitive name of the JavaScript export or Wasm function in an AS FILE module.",
+        values: &[],
     },
     FileOption {
         name: "library",
@@ -548,8 +558,21 @@ pub fn option_places(list: &SyntaxNode) -> Option<&'static [OptionPlace]> {
         (OPTIONS, COLUMN_DEF | ALTER_COLUMN) => &[OptionPlace::Column],
         (OPTIONS, CREATE_FUNCTION_STMT) => {
             let create = ast::CreateFunctionStmt::cast(parent)?;
-            let inline = create.js_language().is_some()
-                && create.function_body().is_none_or(|b| b.js_file().is_none());
+            if create
+                .function_body()
+                .is_some_and(|b| b.js_file().is_some() || b.wasm_file().is_some())
+            {
+                return Some(if create.caller_window().is_some() {
+                    &[
+                        OptionPlace::Function,
+                        OptionPlace::WindowFunction,
+                        OptionPlace::ExternalFileFunction,
+                    ]
+                } else {
+                    &[OptionPlace::Function, OptionPlace::ExternalFileFunction]
+                });
+            }
+            let inline = create.js_language().is_some();
             match (create.caller_window().is_some(), inline) {
                 (true, true) => &[
                     OptionPlace::Function,
@@ -870,6 +893,7 @@ impl<'a> Reader<'a> {
                         "{} is an option of files, which {what} doesn't read",
                         option.name
                     ),
+                    OptionPlace::ExternalFileFunction => "entry_point requires LANGUAGE js or wasm AS FILE".to_string(),
                     OptionPlace::JsInlineFunction => "library requires an inline LANGUAGE js function".to_string(),
                     OptionPlace::WindowFunction => format!(
                         "{} is an option of a window function, whose parameters an OVER and the name of its window follow",
@@ -944,7 +968,7 @@ impl<'a> Reader<'a> {
                 }
             }
             if let Value::Null = value {
-                if option.required || option.name == "library" {
+                if option.required || matches!(option.name, "library" | "entry_point") {
                     self.error(value_range, format!("Option {} takes a value", option.name));
                 }
                 self.nulls.push(option.name);
@@ -1162,6 +1186,7 @@ pub(crate) fn selection_options(
 /// The options of a function, with the errors of the options.
 pub(crate) struct FunctionOptions {
     pub libraries: Vec<String>,
+    pub entry_point: Option<String>,
     pub description: Option<String>,
     /// The `mark_window` of a window function, in lower case.
     pub mark_window: Option<String>,
@@ -1230,6 +1255,7 @@ pub(crate) fn function_options(
     }
     FunctionOptions {
         libraries: libraries.into_values().collect(),
+        entry_point: reader.string("entry_point").map(|(value, _)| value),
         description,
         mark_window,
         order_by,

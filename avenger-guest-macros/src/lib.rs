@@ -1,4 +1,4 @@
-//! Attribute macros for one Avenger function per cdylib.
+//! Attribute macros for Avenger functions in a cdylib.
 use proc_macro::TokenStream;
 use proc_macro2::{Literal, TokenStream as Tokens};
 use quote::{format_ident, quote};
@@ -9,6 +9,7 @@ use schema::*;
 
 #[derive(Default)]
 struct Options {
+    name: Option<String>,
     input: Option<String>,
     output: Option<String>,
     single: bool,
@@ -21,12 +22,14 @@ fn options(attr: TokenStream) -> Options {
             return Ok(());
         }
         let s = meta.value()?.parse::<syn::LitStr>()?.value();
-        if meta.path.is_ident("input") {
+        if meta.path.is_ident("name") {
+            o.name = Some(s)
+        } else if meta.path.is_ident("input") {
             o.input = Some(s)
         } else if meta.path.is_ident("output") {
             o.output = Some(s)
         } else {
-            return Err(meta.error("expected input, output or single_call"));
+            return Err(meta.error("expected name, input, output or single_call"));
         }
         Ok(())
     });
@@ -34,45 +37,130 @@ fn options(attr: TokenStream) -> Options {
     o
 }
 
-fn exports(
+struct Entry {
+    item: Tokens,
+    signature: serde_json::Value,
+    invoke: Tokens,
+    single: bool,
+}
+fn entry(
+    item: Tokens,
     o: &Options,
     kind: &str,
     args: &[(TypeInfo, bool)],
     result: &TypeInfo,
     body: Tokens,
-) -> Tokens {
+) -> Entry {
     let inputs = args
         .iter()
         .map(|(t, c)| json!({"ty":t.json,"constant":c}))
         .collect::<Vec<_>>();
-    let meta=json!({"abi":0,"inputs":inputs,"output":result.json,"kind":kind,"lifetime":if o.single{"single_call"}else{"reusable"}}).to_string();
-    let len = meta.len();
-    let bytes = Literal::byte_string(meta.as_bytes());
     let schema = args.iter().map(|(t, c)| {
         let ty = &t.arrow;
         quote!((#ty,#c))
     });
     let output = &result.arrow;
-    let release = (!o.single).then(|| {
+    Entry {
+        item,
+        signature: json!({"name":o.name.as_deref().unwrap_or("default"), "inputs":inputs, "output":result.json,"kind":kind}),
+        invoke: quote! {::avenger_guest::invoke(address,#kind,&[#(#schema),*],#output,|call|{#body})},
+        single: o.single,
+    }
+}
+fn exports(entries: Vec<Entry>) -> TokenStream {
+    assert!(!entries.is_empty(), "expected at least one function");
+    let single = entries.iter().any(|e| e.single);
+    let mut names = std::collections::HashSet::new();
+    for e in &entries {
+        let name = e.signature["name"].as_str().unwrap();
+        assert!(
+            !name.is_empty() && names.insert(name),
+            "empty or duplicate entry point {name}"
+        );
+    }
+    let signatures = entries.iter().map(|e| &e.signature).collect::<Vec<_>>();
+    let meta =
+        json!({"abi":0,"functions":signatures,"lifetime":if single{"single_call"}else{"reusable"}})
+            .to_string();
+    assert!(meta.len() <= 64 * 1024, "Wasm metadata exceeds 64 KiB");
+    let len = meta.len();
+    let bytes = Literal::byte_string(meta.as_bytes());
+    let items = entries.iter().map(|e| &e.item);
+    let arms = entries.iter().enumerate().map(|(i, e)| {
+        let i = i as u32;
+        let call = &e.invoke;
+        quote!(#i => #call,)
+    });
+    let release = (!single).then(|| {
         quote! {
            #[unsafe(no_mangle)] pub extern "C" fn av_release(){::avenger_guest::release()}
         }
     });
     quote! {
+       #(#items)*
        #[cfg(target_arch="wasm32")]
        #[used]
        #[unsafe(link_section="avenger:function")]
        static AVENGER_SIGNATURE:[u8;#len]=*#bytes;
        #[unsafe(no_mangle)] pub extern "C" fn av_alloc(size:u32)->u32{::avenger_guest::allocate(size)}
        #[unsafe(no_mangle)] pub extern "C" fn av_call(address:u32)->u32{
-          ::avenger_guest::invoke(address,#kind,&[#(#schema),*],#output,|call|{#body})
+          match ::avenger_guest::entry(address) { #(#arms)* _ => 0 }
        }
        #release
-    }
+    }.into()
 }
-fn column(kind: &str, attr: TokenStream, item: TokenStream) -> TokenStream {
-    let o = options(attr);
-    let f = parse_macro_input!(item as ItemFn);
+
+/// Group annotated functions and aggregate implementations in one Wasm module.
+#[proc_macro]
+pub fn module(input: TokenStream) -> TokenStream {
+    let file = parse_macro_input!(input as syn::File);
+    let entries = file
+        .items
+        .into_iter()
+        .map(|mut item| {
+            let attrs = match &mut item {
+                syn::Item::Fn(f) => &mut f.attrs,
+                syn::Item::Impl(i) => &mut i.attrs,
+                _ => panic!("expected a function or aggregate implementation"),
+            };
+            let index = attrs
+                .iter()
+                .position(|a| {
+                    ["scalar", "window", "aggregate"]
+                        .iter()
+                        .any(|k| a.path().is_ident(k))
+                })
+                .expect("expected #[scalar], #[window] or #[aggregate]");
+            let attr = attrs.remove(index);
+            let mut o = match &attr.meta {
+                syn::Meta::Path(_) => Options::default(),
+                syn::Meta::List(l) => options(l.tokens.clone().into()),
+                _ => panic!("invalid function attributes"),
+            };
+            match item {
+                syn::Item::Fn(f) if !attr.path().is_ident("aggregate") => {
+                    o.name.get_or_insert_with(|| f.sig.ident.to_string());
+                    column(
+                        if attr.path().is_ident("scalar") {
+                            "Scalar"
+                        } else {
+                            "Window"
+                        },
+                        o,
+                        f,
+                    )
+                }
+                syn::Item::Impl(i) if attr.path().is_ident("aggregate") => {
+                    assert!(o.name.is_some(), "specify #[aggregate(name = ...)]");
+                    aggregate_entry(o, i)
+                }
+                _ => panic!("invalid entry point"),
+            }
+        })
+        .collect();
+    exports(entries)
+}
+fn column(kind: &str, o: Options, f: ItemFn) -> Entry {
     let mut types = vec![];
     let mut batch = false;
     for arg in &f.sig.inputs {
@@ -109,7 +197,8 @@ fn column(kind: &str, attr: TokenStream, item: TokenStream) -> TokenStream {
         ))
     }
     let id = &f.sig.ident;
-    let wire = exports(
+    entry(
+        quote!(#f),
         &o,
         kind,
         &args,
@@ -118,22 +207,33 @@ fn column(kind: &str, attr: TokenStream, item: TokenStream) -> TokenStream {
            let array=#id(#(#values),*)?;
            Ok(::avenger_guest::Answer::Columns(vec![::std::sync::Arc::new(array)]))
         },
-    );
-    quote!(#f #wire).into()
+    )
 }
 #[proc_macro_attribute]
 pub fn scalar(attr: TokenStream, item: TokenStream) -> TokenStream {
-    column("Scalar", attr, item)
+    exports(vec![column(
+        "Scalar",
+        options(attr),
+        parse_macro_input!(item as ItemFn),
+    )])
 }
 #[proc_macro_attribute]
 pub fn window(attr: TokenStream, item: TokenStream) -> TokenStream {
-    column("Window", attr, item)
+    exports(vec![column(
+        "Window",
+        options(attr),
+        parse_macro_input!(item as ItemFn),
+    )])
 }
 
 #[proc_macro_attribute]
 pub fn aggregate(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let o = options(attr);
-    let mut f = parse_macro_input!(item as ItemImpl);
+    exports(vec![aggregate_entry(
+        options(attr),
+        parse_macro_input!(item as ItemImpl),
+    )])
+}
+fn aggregate_entry(o: Options, mut f: ItemImpl) -> Entry {
     let get = |name: &str| {
         f.items.iter().find_map(|i| match i {
             ImplItem::Type(t) if t.ident == name => Some(t.ty.clone()),
@@ -199,7 +299,8 @@ pub fn aggregate(attr: TokenStream, item: TokenStream) -> TokenStream {
         quote!(value)
     };
     let state = &f.self_ty;
-    let wire = exports(
+    entry(
+        quote!(#f),
         &o,
         "Aggregate",
         &args,
@@ -207,8 +308,7 @@ pub fn aggregate(attr: TokenStream, item: TokenStream) -> TokenStream {
         quote! {
            ::avenger_guest::run::<#state>(call,#n,#constant,|columns|#values,|value|::std::sync::Arc::new(#value))
         },
-    );
-    quote!(#f #wire).into()
+    )
 }
 
 #[proc_macro_derive(State)]

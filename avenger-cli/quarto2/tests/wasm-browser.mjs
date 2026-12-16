@@ -83,6 +83,7 @@ try {
   }
   await writeFile(join(project, "huge.wasm.gz"), gzipSync(Buffer.alloc((8 << 20) + 1)));
   await writeFile(join(project, "invalid.wasm"), Uint8Array.of(1, 2, 3));
+  await writeFile(join(project, "math.mjs"), "export function increment(x){return x+1} export const twice = x => 2*x;");
   const example = (code) =>
     [
       "```{avenger-sql}",
@@ -92,12 +93,14 @@ try {
       "CREATE FUNCTION square_w(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm AS FILE 'square.wasm';",
       "CREATE AGGREGATE FUNCTION total_w(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm AS FILE 'squares.wasm';",
       "CREATE FUNCTION pair_w(x ARRAY<FLOAT64>, k INT64 NOT AGGREGATE) OVER w RETURNS STRUCT<x FLOAT64,y FLOAT64> LANGUAGE wasm AS FILE 'partition.wasm';",
-      "CREATE FUNCTION increment(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'return x+1';",
+      "CREATE FUNCTION cube_w(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm OPTIONS(entry_point='cube') AS FILE 'squares.wasm';",
+      "CREATE FUNCTION increment(x FLOAT64) RETURNS FLOAT64 LANGUAGE js OPTIONS(entry_point='increment') AS FILE 'math.mjs';",
+      "CREATE FUNCTION twice(x FLOAT64) RETURNS FLOAT64 LANGUAGE js OPTIONS(entry_point='twice') AS FILE 'math.mjs';",
       "FROM UNNEST([2.0]) AS x",
       "|> EXTEND identity_w(IF(enabled, x, " + code + ")) AS v",
-      "|> AGGREGATE total_w(square_w(v)) AS y",
+      "|> AGGREGATE total_w(cube_w(square_w(v))) AS y",
       "|> EXTEND pair_w([y],2) OVER (ORDER BY y) AS point",
-      "|> AGGREGATE hconcat(checkbox(&enabled), mark_symbol(x=>y, y=>increment(point.y), size=>point.x)) AS chart",
+      "|> AGGREGATE hconcat(checkbox(&enabled), mark_symbol(x=>y, y=>twice(increment(point.y)), size=>point.x)) AS chart",
       "```",
       "",
     ].join("\n");
@@ -115,7 +118,12 @@ try {
   html = live.html;
   assert.equal(live.config.javascript, undefined);
   assert.equal(good.config.javascript, undefined);
-  assert.equal(Object.keys(good.config.graphBindings[good.name].wasm.functions).length, 4);
+  const bindings = good.config.graphBindings[good.name];
+  for (const [group, count, files] of [[bindings.wasm, 5, 4], [bindings.javascript, 2, 1]]) {
+    const entries = Object.values(group.functions);
+    assert.equal(entries.length, count);
+    assert.equal(new Set(entries.map(f => f.url)).size, files);
+  }
   for (const { url } of Object.values(live.config.graphBindings[live.name].wasm.functions)) {
     const stored = await readFile(join(project, url));
     assert(url.endsWith(createHash("sha256").update(stored).digest("hex") + ".wasm.gz"));

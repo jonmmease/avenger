@@ -49,13 +49,22 @@ pub(crate) fn inspect(bytes: &[u8]) -> Result<(Metadata, (u64, u64))> {
                 if m.abi != abi::ABI {
                     return Err(malformed(format!("unsupported ABI {}", m.abi)));
                 }
-                let mut left = 1024;
-                m.output.validate(1, &mut left)?;
-                for p in &m.inputs {
-                    if m.kind == Kind::Scalar && p.constant {
-                        return Err(malformed("scalar arguments are columns"));
+                if m.functions.is_empty() {
+                    return Err(malformed("expected at least one entry point"));
+                }
+                let mut names = std::collections::HashSet::new();
+                for m in &m.functions {
+                    if m.name.is_empty() || !names.insert(&m.name) {
+                        return Err(malformed("empty or duplicate entry point"));
                     }
-                    p.ty.validate(1, &mut left)?;
+                    let mut left = 1024;
+                    m.output.validate(1, &mut left)?;
+                    for p in &m.inputs {
+                        if m.kind == Kind::Scalar && p.constant {
+                            return Err(malformed("scalar arguments are columns"));
+                        }
+                        p.ty.validate(1, &mut left)?;
+                    }
                 }
                 metadata = Some(m);
             }

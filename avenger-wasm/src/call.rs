@@ -36,6 +36,7 @@ pub struct Definition {
     pub output: ValueType,
     pub order_required: Option<bool>,
     pub path: String,
+    pub entry_point: String,
     pub digest: [u8; 32],
     #[serde(skip)]
     pub artifact: Option<Arc<Module>>,
@@ -75,6 +76,7 @@ impl Definition {
         );
         field(self.name.to_ascii_lowercase().as_bytes());
         field(self.path.as_bytes());
+        field(self.entry_point.as_bytes());
         field(&[
             match self.kind {
                 Kind::Scalar => 1,
@@ -108,7 +110,7 @@ impl Definition {
         if self.digest != m.digest() {
             return exec_err!("Wasm digest mismatch for {}", self.path);
         }
-        m.check(self.kind, &self.params, &self.output)?;
+        m.check(&self.entry_point, self.kind, &self.params, &self.output)?;
         Ok(m)
     }
 }
@@ -193,7 +195,8 @@ impl Call {
             .as_deref()
             .ok_or_else(super::invalid)?;
         b.lease.execute(&b.id, m, &b.budget, || {
-            let mut frame = super::frame::Frame::gather(m.metadata(), req, rows)?;
+            let mut frame =
+                super::frame::Frame::gather(m.entry(&self.definition.entry_point)?, req, rows)?;
             frame.output = self.definition.output.clone();
             Ok(frame)
         })
@@ -256,7 +259,7 @@ impl Call {
                         states: &[],
                     };
                     match super::frame::Frame::gather(
-                        module.metadata(),
+                        module.entry(&d.entry_point)?,
                         req,
                         Rows::Broadcast(&broadcast),
                     ) {
@@ -298,7 +301,8 @@ impl Definition {
             p.ty.validate(1, &mut left)?;
         }
         let mut names = std::collections::HashSet::new();
-        if self.params.len() >= 1024
+        if self.entry_point.is_empty()
+            || self.params.len() >= 1024
             || (self.kind != Kind::Scalar && self.params.iter().all(|p| p.constant))
             || (self.kind != Kind::Window && self.order_required.is_some())
         {

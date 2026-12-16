@@ -9,7 +9,7 @@ void *av_alloc(uint32_t n) {
   return initialized && n <= sizeof(arena) ? arena : 0;
 }
 Reply *av_call(Request *request) {
-  if (request->op != 1 || request->argc != 1) return 0;
+  if (request->entry != 0 || request->op != 1 || request->argc != 1) return 0;
   ArrowArray *x = request->inputs[0];
   double *v = x->buffers[1];
   // The host already cleared null payloads. Reuse its private input copy.

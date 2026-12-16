@@ -41,12 +41,17 @@ pub(crate) enum Rows<'a> {
     Broadcast(&'a [bool]),
 }
 impl Frame {
-    pub fn build(m: &Metadata, r: Request<'_>) -> Result<Self> {
-        Self::gather(m, r, Rows::Exact)
+    pub fn build(entry: (usize, &super::Signature), r: Request<'_>) -> Result<Self> {
+        Self::gather(entry, r, Rows::Exact)
     }
     // Gather directly from original Arrow storage. In particular, a repeated
     // scalar or dictionary key can expand beyond the transfer budget.
-    pub(crate) fn gather(m: &Metadata, r: Request<'_>, selection: Rows<'_>) -> Result<Self> {
+    pub(crate) fn gather(
+        entry: (usize, &super::Signature),
+        r: Request<'_>,
+        selection: Rows<'_>,
+    ) -> Result<Self> {
+        let (index, m) = entry;
         let mut left = 1024;
         m.output.validate(1, &mut left)?;
         for arg in &m.inputs {
@@ -59,8 +64,7 @@ impl Frame {
         };
         let aggregate = kind == Kind::Aggregate;
         let ranged = matches!(r.op, Op::Update | Op::Merge);
-        if m.abi != abi::ABI
-            || (kind == Kind::Scalar && m.inputs.iter().any(|a| a.constant))
+        if (kind == Kind::Scalar && m.inputs.iter().any(|a| a.constant))
             || m.kind != kind
             || r.rows > 1_000_000
             || r.groups > 1_000_000
@@ -147,6 +151,7 @@ impl Frame {
             f.set(ranges + 4 * i, *v as usize)
         }
         f.set(24, r.states.len());
+        f.set(40, index);
         if !r.states.is_empty() {
             let offsets = f.reserve((r.states.len() + 1) * 4)?;
             f.link(28, offsets);
