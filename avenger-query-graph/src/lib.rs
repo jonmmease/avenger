@@ -20,11 +20,13 @@ pub mod chart_graph;
 mod cut;
 mod dot;
 mod graph;
+mod guest;
 #[cfg(test)]
 mod instrumentation;
 pub mod javascript;
 mod key;
 mod prepared;
+pub mod wasm;
 pub mod proto {
     //! The prost messages of package `avenger.graph.v1`, the messages of the file of a baked
     //! graph, generated from `proto/avenger/graph/v1/graph.proto`, whose comments are their

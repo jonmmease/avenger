@@ -1,0 +1,158 @@
+//! Graph references are typed, independent of the session that issued them.
+use avenger_chart_datafusion::codec::{HostCodec, Hosts};
+use avenger_sql_external_functions::Kind;
+use datafusion::{
+    common::{plan_err, Result},
+    execution::context::SessionState,
+    logical_expr::{AggregateUDF, Expr, LogicalPlan, ScalarUDF, WindowUDF},
+};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt::Debug,
+    sync::Arc,
+};
+pub(crate) trait Guest: Debug + Send + Sync + Sized + 'static {
+    type Def: Debug + Send + Sync + Eq + 'static;
+    type Policy: Send + Sync + 'static;
+    const PREFIX: &'static [u8];
+    const CODEC: &'static str;
+    fn of(expr: &Expr) -> Option<&Self>;
+    fn info(&self) -> (&Arc<Self::Def>, String, bool);
+    fn call(def: &Arc<Self::Def>, name: &str, kind: Kind, respect: bool) -> Result<Self>;
+    fn validate(modules: &BTreeMap<String, Arc<Self::Def>>) -> Result<()>;
+}
+type Modules<G> = BTreeMap<String, Arc<<G as Guest>::Def>>;
+pub(crate) fn inventory<'a, G: Guest>(
+    plans: impl Iterator<Item = &'a LogicalPlan>,
+) -> Result<Modules<G>> {
+    let mut modules = BTreeMap::new();
+    let mut seen = HashSet::new();
+    let mut conflict = false;
+    for plan in plans {
+        avenger_sql_external_functions::visit::visit(plan, &mut seen, &mut |expr| {
+            if let Some(call) = G::of(expr) {
+                let (def, id, _) = call.info();
+                if modules.entry(id).or_insert_with(|| def.clone()) != def {
+                    conflict = true;
+                    return true;
+                }
+            }
+            false
+        })?;
+        if conflict {
+            return plan_err!("Conflicting definitions for one guest ID");
+        }
+    }
+    G::validate(&modules)?;
+    Ok(modules)
+}
+#[derive(Debug)]
+pub(crate) struct Registry<G: Guest> {
+    modules: Modules<G>,
+    access: Access,
+}
+
+#[derive(Debug)]
+pub(crate) enum Access {
+    Export,
+    Graph(String),
+    #[cfg(target_arch = "wasm32")]
+    Published,
+}
+
+impl<G: Guest> Registry<G> {
+    pub(crate) fn matches(&self, ids: &[String], bytes: &[u8]) -> bool {
+        self.modules.keys().eq(ids)
+            && match &self.access {
+                Access::Export => false,
+                Access::Graph(expected) => expected == &crate::javascript::digest(bytes),
+                #[cfg(target_arch = "wasm32")]
+                Access::Published => true,
+            }
+    }
+    pub(crate) fn exports(&self, modules: &Modules<G>) -> bool {
+        matches!(self.access, Access::Export) && &self.modules == modules
+    }
+    fn encode(&self, c: &G) -> Result<Vec<u8>> {
+        if !matches!(self.access, Access::Export) {
+            return plan_err!("Guest references require export permission");
+        }
+        let (def, id, respect) = c.info();
+        if self.modules.get(&id) != Some(def) {
+            return plan_err!("Unknown guest definition");
+        }
+        let mut bytes = G::PREFIX.to_vec();
+        bytes.push(u8::from(respect));
+        bytes.extend(id.as_bytes());
+        Ok(bytes)
+    }
+    fn decode(&self, name: &str, kind: Kind, bytes: &[u8]) -> Result<G> {
+        let Some((&respect, id)) = bytes.split_first() else {
+            return plan_err!("Missing guest reference");
+        };
+        let Some(def) = std::str::from_utf8(id)
+            .ok()
+            .and_then(|id| self.modules.get(id))
+        else {
+            return plan_err!("Unapproved guest reference");
+        };
+        if respect > 1 || (respect == 1 && kind != Kind::Aggregate) {
+            return plan_err!("Invalid guest null treatment");
+        }
+        G::call(def, name, kind, respect == 1)
+    }
+}
+
+macro_rules! codec {
+    ($enc:ident, $dec:ident, $ty:ident, $kind:ident) => {
+        fn $enc(&self, f: &$ty) -> Option<Result<Vec<u8>>> {
+            Some(self.encode(f.inner().downcast_ref::<G>()?))
+        }
+        fn $dec(&self, name: &str, bytes: &[u8]) -> Option<Result<Arc<$ty>>> {
+            Some(
+                self.decode(name, Kind::$kind, bytes.strip_prefix(G::PREFIX)?)
+                    .map(|call| Arc::new($ty::from(call))),
+            )
+        }
+    };
+}
+impl<G: Guest> HostCodec for Registry<G>
+where
+    G: datafusion::logical_expr::ScalarUDFImpl
+        + datafusion::logical_expr::AggregateUDFImpl
+        + datafusion::logical_expr::WindowUDFImpl,
+{
+    fn name(&self) -> &str {
+        G::CODEC
+    }
+    codec!(encode_udf, decode_udf, ScalarUDF, Scalar);
+    codec!(encode_udaf, decode_udaf, AggregateUDF, Aggregate);
+    codec!(encode_udwf, decode_udwf, WindowUDF, Window);
+}
+
+pub(crate) fn register<G: Guest>(
+    state: &mut SessionState,
+    modules: Modules<G>,
+    access: Access,
+    policy: G::Policy,
+) -> Result<()>
+where
+    Registry<G>: HostCodec,
+{
+    G::validate(&modules)?;
+    let registry = Arc::new(Registry::<G> { modules, access });
+
+    if state.config().get_extension::<Registry<G>>().is_some()
+        || state.config().get_extension::<G::Policy>().is_some()
+    {
+        return plan_err!("Guest registry or policy already installed");
+    }
+    // Some stateless codecs claim a call by name alone. Inspect our
+    // concrete type or disjoint wire prefix before asking those codecs.
+    let mut hosts = Hosts::of(state.config());
+    hosts.0.insert(0, registry.clone());
+    state.config_mut().set_extension(Arc::new(hosts));
+    state.config_mut().set_extension(registry);
+    state.config_mut().set_extension(Arc::new(policy));
+    Ok(())
+}
