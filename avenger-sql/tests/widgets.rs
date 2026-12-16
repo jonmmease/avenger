@@ -1619,7 +1619,8 @@ fn widgets_of_plots(chart: &Chart) -> Vec<Vec<String>> {
                 concat.children.iter().for_each(|child| walk(child, plots))
             }
             Some(Node::Wrap(wrap)) => wrap.children.iter().for_each(|child| walk(child, plots)),
-            Some(Node::Widget(_) | Node::Empty(_)) | None => {}
+            Some(Node::Layout(p)) => p.children.iter().for_each(|child| walk(child, plots)),
+            Some(Node::Text(_) | Node::Widget(_) | Node::Empty(_)) | None => {}
         }
     }
     let mut plots = Vec::new();

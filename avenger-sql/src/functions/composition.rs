@@ -209,7 +209,10 @@ fn bind(
         return plan_err!("{name}() needs a column of charts");
     };
     let (_, field) = chart.to_field(schema)?;
-    if !is_chart(&field) {
+    let accepts = is_chart(&field)
+        || (spec.kind.is_layout() && field.data_type() == &DataType::Null)
+        || avenger_chart_datafusion::functions::is_layout_item(spec, field.data_type());
+    if !accepts {
         return plan_err!(
             "{name}() takes a column of charts, and `{}` is not one",
             column_name(&chart)
@@ -240,8 +243,13 @@ fn bind(
                 )
             }
         };
-        checked.push(super::arg(&value)?);
+        checked.push(avenger_chart_datafusion::functions::composition_option(
+            spec, param.name, &value,
+        )?);
         options.push((!value.is_null()).then_some(value));
+    }
+    if spec.key_count(&checked) > 0 {
+        return plan_err!("put keys on a scalar layout inside the aggregate");
     }
     spec.check(column.as_deref(), &checked)
         .map_err(|error| plan_datafusion_err!("{name}(): {error}"))?;

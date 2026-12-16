@@ -101,6 +101,16 @@ fn a_name_prints_the_page_of_its_function_or_its_constructors() {
         kinds.iter().filter(|kind| **kind == "constructor").count() >= 2,
         "{kinds:?}"
     );
+    // A flex item sizes one child. A concat takes an array of tracks.
+    let (_, flex, _) = avenger(&here, &["docs", "item"]);
+    assert!(
+        flex.contains("item(child:") && flex.contains("layout(item("),
+        "{flex}"
+    );
+    assert!(!flex.contains("tracks =>"), "{flex}");
+    let (_, track, _) = avenger(&here, &["docs", "track"]);
+    assert!(track.contains("tracks => [track("), "{track}");
+    assert!(!track.contains("track(child:"), "{track}");
     // `--brief` and `--examples`.
     let (_, stdout, _) = avenger(&here, &["docs", "DATE_TRUNC", "--brief"]);
     assert!(
@@ -287,7 +297,31 @@ fn search_ranks_the_entries_and_names_an_alias() {
     assert!(stdout.starts_with("date_trunc "), "{stdout}");
     assert!(stderr.starts_with("no entry `date_trunk`"), "{stderr}");
     // Filters, with words and alone.
-    let (_, value) = json(&here, &["docs", "search", "date", "--kind", "scalar"]);
+    // Search displays the family of a chart function even when its SQL kind is scalar.
+    let (_, value) = json(&here, &["docs", "search", "layout", "--kind", "scalar"]);
+    let results = value["results"].as_array().unwrap();
+    assert!(
+        results
+            .iter()
+            .any(|r| r["name"] == "layout" && r["kind"] == "composition"),
+        "{value}"
+    );
+    assert!(
+        !results.iter().any(|r| r["name"] == "layout_agg"),
+        "{value}"
+    );
+    let (_, value) = json(
+        &here,
+        &[
+            "docs",
+            "search",
+            "date",
+            "--kind",
+            "scalar",
+            "--family",
+            "googlesql",
+        ],
+    );
     let results = value["results"].as_array().unwrap();
     assert!(results.iter().all(|r| r["kind"] == "scalar"), "{value}");
     assert!(results.iter().any(|r| r["name"] == "date_trunc"), "{value}");
