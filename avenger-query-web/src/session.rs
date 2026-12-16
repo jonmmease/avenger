@@ -272,11 +272,13 @@ pub struct PageRun {
 #[derive(Debug)]
 pub enum RunError {
     Guest(avenger_js::Failure),
+    Wasm,
     Graph(String),
 }
 impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Wasm => f.write_str("Wasm function failed"),
             Self::Guest(e) => std::fmt::Display::fmt(e, f),
             Self::Graph(m) => f.write_str(m),
         }
@@ -290,11 +292,15 @@ impl From<String> for RunError {
 }
 impl From<datafusion_common::DataFusionError> for RunError {
     fn from(error: datafusion_common::DataFusionError) -> Self {
-        fn guest(mut cause: &(dyn std::error::Error + 'static)) -> Option<avenger_js::Failure> {
+        fn guest(mut cause: &(dyn std::error::Error + 'static)) -> Option<RunError> {
             use datafusion_common::DataFusionError;
             loop {
                 if let Some(failure) = cause.downcast_ref::<avenger_js::Failure>() {
-                    return Some(failure.clone());
+                    return Some(RunError::Guest(failure.clone()));
+                }
+                #[cfg(target_arch = "wasm32")]
+                if cause.is::<crate::wasm::Failure>() {
+                    return Some(RunError::Wasm);
                 }
                 if let Some(DataFusionError::Collection(errors)) =
                     cause.downcast_ref::<DataFusionError>()
@@ -305,7 +311,7 @@ impl From<datafusion_common::DataFusionError> for RunError {
             }
         }
         if let Some(failure) = guest(&error) {
-            return Self::Guest(failure);
+            return failure;
         }
         Self::Graph(error.to_string())
     }

@@ -1464,6 +1464,7 @@ dependencies = [
  "avenger-scales",
  "avenger-selection",
  "avenger-sql",
+ "avenger-wasm",
  "datafusion",
  "datafusion-common",
  "js-sys",

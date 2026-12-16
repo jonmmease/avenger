@@ -120,9 +120,16 @@ let graphless = false;
  * - `graphs`: the URL of the folder of the graphs' files that elements name with `graph`, the
  *   page's own URL by default.
  */
-export function start(options) {
+export function start(options = {}) {
   if (!start.started) {
-    config = { colorSchemes: ["light"], fonts: [], ...options };
+    const bindings = new Map();
+    const base = new URL(options.graphs ?? "", document.baseURI);
+    for (const [name, value] of Object.entries(options.graphBindings ?? {})) {
+      const url = new URL(name, base).href;
+      if (bindings.has(url)) throw Error("Duplicate graph bindings");
+      bindings.set(url, value);
+    }
+    config = { colorSchemes: ["light"], fonts: [], ...options, bindings };
     start.started = load().then(() => {
       // With two schemes, the charts follow the scheme of the page.
       if (config.colorSchemes.length > 1) {
@@ -243,9 +250,11 @@ function graphOf(element) {
   const group = join("graph " + url, element);
   if (!group.session) {
     group.url = url;
-    group.session = client.connect(url, config.javascript,
+    const binding = config.graphBindings ? config.bindings.get(url) : config;
+    group.session = client.connect(url, binding?.javascript,
       (...args) => group.update(...args),
-      (phase, recoverable) => report(group, phase, recoverable));
+      (phase, recoverable) => report(group, phase, recoverable),
+      config.graphBindings ? binding?.wasm : undefined);
   } else if (group.session.failed) {
     report(group, group.session.failed, false, [element]);
   } else if (group.elements.size === 1) {

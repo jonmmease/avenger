@@ -8,5 +8,7 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 mod graph;
 mod session;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 
 pub use session::{GraphSession, PageRun, RunError, RunInputs};

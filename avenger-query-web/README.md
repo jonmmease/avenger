@@ -21,7 +21,7 @@ const view = await graph.createView(document.querySelector("#chart"));
 For linked charts, open the graph once. Each view takes a zero-based output, which defaults to 0. For example, add a second canvas with `await graph.createView(otherCanvas, { output: 1 })`. The views share local selections and widget values immediately. For selections written by SQL, the worker merges each gesture with the SQL clauses and returns the accepted state. The runtime forwards changes, focus and event frames, schedules ticks and updates views when the worker replies.
 
 - `createRuntime({ glue, wasm, worker, views, fonts, onError })` accepts optional URLs for the matching assets and an ordered list of font URLs in place of the bundled faces. Explicit URLs resolve against the document. Wasm and font URLs ending in `.gz` contain gzip data. The worker must be on the page's origin and allowed by `worker-src`. The page shares one drawing library and font registry per glue module.
-- `runtime.openGraph(source, { javascript } = {})` accepts a URL, a URL string, a `Uint8Array` or an `ArrayBuffer`. Each call opens a separate graph and resolves after the initial run. The caller retains its bytes. A failed open rejects the promise. After opening, `onError({ graph, phase, message, recoverable })` identifies the affected graph. A fatal worker failure stops every graph in that runtime.
+- `runtime.openGraph(source, { javascript, wasm } = {})` accepts a URL, a URL string, a `Uint8Array` or an `ArrayBuffer`. Each call opens a separate graph and resolves after the initial run. The caller retains its bytes. A failed open rejects the promise. After opening, `onError({ graph, phase, message, recoverable })` identifies the affected graph. A fatal worker failure stops every graph in that runtime.
 - `graph.createView(canvas, options)` also accepts [ChartView options](../avenger-chart-web/README.md), including `onChange`, `onFocus` and `onEvents`. Reports default to `"every"`. The returned handle exposes the underlying ChartView as `handle.view`. Call `handle.close()` to detach and free it. Call `graph.close()` to close all its views and release its session, or `runtime.close()` to close all graphs and terminate the worker.
 - For a custom renderer, `graph.onUpdate(({ output, bytes, state }) => …)` delivers a copy of each current output immediately, then each changed output. Apply the optional SQL selection `state` even if the chart bytes stayed the same. A missing chart has `bytes === null`. Call the returned function to unsubscribe. Submit inputs with `graph.change(bytes, viewId)` (use a stable ID per view), `graph.focus(viewId, bytes)` (omit bytes to clear focus) and `graph.push(frame)` for a single event frame when `graph.readsEvents` is true. Use integer IDs from 0 through 2³¹ − 1. These calls enqueue work and the worker batches pending inputs. Calling `change` directly updates the queries only. Managed views also share local brush and widget state when a reader interacts with them.
 
@@ -43,6 +43,20 @@ Each `javascript` object supplies a `bridge` URL and a `functions` object keyed 
 The worker binds the functions for each graph and releases those bindings when the graph closes. Graphs that import the same module URL share its module-level state until the runtime closes.
 
 Only publish code you trust, including its dependencies. Functions run with the worker’s access to the site and network. A function that never returns can stall all queries in that runtime.
+
+### Wasm functions
+
+A graph can use Wasm, JavaScript or both. Pass the bindings for that graph when you open it. For example, given the configuration published with a Quarto report and a graph filename `name`,
+
+```js
+const runtime = await createRuntime({ ...config, onError: console.error });
+const url = new URL(name, new URL(config.graphs, document.baseURI));
+const graph = await runtime.openGraph(url, config.graphBindings[name]);
+```
+
+`createRuntime({ wasm })` selects the query library binary. The separate `openGraph(url, { wasm })` option supplies guest functions. Its `functions` object maps each required definition ID to `{ url, definition }`. The host supplies the definitions and same-origin URLs. Serve `.wasm.gz` files as gzip bytes or with `Content-Encoding: gzip`. The worker verifies the uncompressed bytes against each definition before compiling them. It can share compiled code across graphs. Instances belong to one registration.
+
+Publish trusted code only. A failed guest call ends the affected graph. A synchronous infinite loop can block the entire worker. The page terminates it after the deadline (`wasmStepTimeout` in milliseconds, default 30000). All graphs in that runtime then stop. Recreate the runtime and reopen the graphs to recover.
 
 ## Build
 
