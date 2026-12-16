@@ -32,13 +32,33 @@ impl Job {
 struct Native {
     worker: Mutex<Option<Arc<SyncSender<Job>>>>,
     timeout: Duration,
+    #[cfg(feature = "wasm")]
+    compiler: Option<avenger_wasmtime::Compiler>,
 }
 
 pub fn policy() -> Policy {
     policy_with_timeout(Duration::from_secs(5))
 }
 pub fn policy_with_timeout(timeout: Duration) -> Policy {
+    native(
+        timeout,
+        #[cfg(feature = "wasm")]
+        None,
+    )
+}
+/// Authorizes embedded WebAssembly in every trusted JS module of this policy.
+/// The caller supplies the compiler from the direct Wasmtime runtime.
+#[cfg(feature = "wasm")]
+pub fn policy_with_wasm(compiler: avenger_wasmtime::Compiler) -> Policy {
+    native(Duration::from_secs(5), Some(compiler))
+}
+fn native(
+    timeout: Duration,
+    #[cfg(feature = "wasm")] compiler: Option<avenger_wasmtime::Compiler>,
+) -> Policy {
     Policy(Arc::new(Native {
+        #[cfg(feature = "wasm")]
+        compiler,
         worker: Mutex::new(None),
         timeout: timeout.min(Duration::from_secs(5)),
     }))
@@ -59,16 +79,25 @@ impl Executor for Native {
             let mut slot = self.worker.lock().map_err(|_| unavailable())?;
             if slot.is_none() {
                 let (tx, jobs) = mpsc::sync_channel::<Job>(1);
+                #[cfg(feature = "wasm")]
+                let compiler = self.compiler.clone();
                 std::thread::Builder::new()
                     .name("avenger-js".into())
                     .stack_size(4 << 20)
                     .spawn(move || {
+                        #[cfg(feature = "wasm")]
+                        let owner = compiler.map(crate::wasm::Owner::new);
                         let mut engine = None;
                         for job in jobs {
                             let result = if job.expired() {
                                 Err(job.timeout())
                             } else {
-                                run(&job, &mut engine)
+                                run(
+                                    &job,
+                                    &mut engine,
+                                    #[cfg(feature = "wasm")]
+                                    owner.as_ref(),
+                                )
                             };
                             if result.is_err() {
                                 engine = None
@@ -129,11 +158,17 @@ impl Executor for Native {
 struct Engine {
     // Rust drops fields in declaration order. Release the root before its runtime.
     entry: Option<Persistent<Function<'static>>>,
+    #[cfg(feature = "wasm")]
+    realm: Option<std::rc::Rc<crate::wasm::Realm>>,
     id: String,
     context: Context,
     runtime: Runtime,
 }
-fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
+fn run(
+    job: &Job,
+    slot: &mut Option<Engine>,
+    #[cfg(feature = "wasm")] owner: Option<&crate::wasm::Owner>,
+) -> Reply {
     if matches!(job.def.origin, avenger_js::Source::Pending(_)) {
         return Err(job.def.failure("preparation", "unresolved npm libraries"));
     }
@@ -155,6 +190,8 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
         let context = Context::full(&runtime).map_err(|_| compile())?;
         *slot = Some(Engine {
             entry: None,
+            #[cfg(feature = "wasm")]
+            realm: owner.cloned().map(crate::wasm::Realm::new),
             id,
             context,
             runtime,
@@ -169,9 +206,18 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
     engine.runtime.set_interrupt_handler(Some(Box::new(move || {
         cancel.load(Ordering::Acquire) || Instant::now() >= deadline
     })));
+    #[cfg(feature = "wasm")]
+    if let Some(realm) = &engine.realm {
+        realm.begin(job.cancel.clone(), deadline)
+    }
     let result = engine.context.with(|ctx| -> Reply {
         if let Some(source) = source {
-            crate::apis::register(&ctx).map_err(|_| compile())?;
+            crate::apis::register(
+                &ctx,
+                #[cfg(feature = "wasm")]
+                engine.realm.clone(),
+            )
+            .map_err(|_| compile())?;
             let bind: Function = ctx.eval(BRIDGE).map_err(|_| compile())?;
             let bridge: Function = bind.call((job.def.descriptor(),)).map_err(|_| compile())?;
             let init = || {
@@ -224,6 +270,23 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
         Ok(bytes.to_vec())
     });
     engine.runtime.set_interrupt_handler(None);
+    #[cfg(feature = "wasm")]
+    if let Some(realm) = &engine.realm {
+        let (used, fatal) = realm.finish();
+        if let Some(reason) = fatal {
+            return Err(job.def.failure(
+                if engine.entry.is_none() {
+                    "initialization"
+                } else {
+                    "execution"
+                },
+                reason,
+            ));
+        }
+        if used && engine.runtime.is_job_pending() {
+            *slot = None;
+        }
+    }
     if job.expired() {
         Err(job.timeout())
     } else {

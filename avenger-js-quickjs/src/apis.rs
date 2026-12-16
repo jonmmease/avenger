@@ -2,7 +2,10 @@
 use llrt_utils::primordials::{BasePrimordials, Primordial};
 use rquickjs::{Class, Ctx, Result};
 
-pub(super) fn register(ctx: &Ctx<'_>) -> Result<()> {
+pub(super) fn register<'js>(
+    ctx: &Ctx<'js>,
+    #[cfg(feature = "wasm")] wasm: Option<std::rc::Rc<crate::wasm::Realm>>,
+) -> Result<()> {
     BasePrimordials::init(ctx)?;
     llrt_intl::init(ctx)?;
     llrt_url::init(ctx)?;
@@ -11,7 +14,19 @@ pub(super) fn register(ctx: &Ctx<'_>) -> Result<()> {
     Class::<llrt_util::text_decoder::TextDecoder>::define(&globals)?;
     // The pinned encoder cannot establish bounds for every destination view.
     ctx.eval::<(), _>("'use strict'; delete TextEncoder.prototype.encodeInto;")?;
-    ctx.eval::<(), _>(include_str!("../polyfills/structured-clone.js"))
+    #[cfg(feature = "wasm")]
+    let installer = wasm
+        .map(|realm| {
+            ctx.eval::<rquickjs::Function, _>(include_str!("wasm/facade.js"))
+                .map(|f| (realm, f))
+        })
+        .transpose()?;
+    ctx.eval::<(), _>(include_str!("../polyfills/structured-clone.js"))?;
+    #[cfg(feature = "wasm")]
+    if let Some((realm, install)) = installer {
+        crate::wasm::register(ctx, install, realm)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -27,7 +42,7 @@ mod tests {
         context.with(|ctx| {
             use rquickjs::CatchResultExt;
             ctx.eval::<(),_>("const before = Object.getOwnPropertyNames(globalThis)").unwrap();
-            register(&ctx).catch(&ctx).unwrap();
+            register(&ctx,#[cfg(feature="wasm")] None).catch(&ctx).unwrap();
             assert_eq!(ctx.eval::<String,_>("Object.getOwnPropertyNames(globalThis).filter(k=>!before.includes(k)).sort().join(',')").unwrap(),"Intl,TextDecoder,TextEncoder,URL,URLSearchParams,structuredClone");
             assert!(ctx.eval::<bool,_>(r#"
                 const d = new TextDecoder('utf-8', {fatal: true});
@@ -49,7 +64,7 @@ mod tests {
         let context = rquickjs::Context::full(&rt).unwrap();
         context.with(|ctx| {
             use rquickjs::CatchResultExt;
-            register(&ctx).catch(&ctx).unwrap();
+            register(&ctx,#[cfg(feature="wasm")] None).catch(&ctx).unwrap();
             assert!(ctx.eval::<bool,_>(r#"
                 const b=new ArrayBuffer(8),v=new Uint8Array(b,2,3),d=new DataView(b,1,6);
                 const x={b,v,d,again:v,items:[,1]};
