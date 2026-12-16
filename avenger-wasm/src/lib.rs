@@ -65,3 +65,6 @@ fn same(a: &ValueType, b: &ValueType) -> bool {
 fn invalid() -> DataFusionError {
     DataFusionError::Execution("Invalid Wasm frame or transfer limit exceeded".into())
 }
+
+mod lifecycle;
+pub use lifecycle::*;

@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "avenger-wasmtime",
     "avenger-guest",
     "avenger-guest-macros",
     "avenger-functions",

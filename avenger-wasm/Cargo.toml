@@ -10,4 +10,4 @@ avenger-wasm-abi = { path = "../avenger-wasm-abi" }
 datafusion.workspace = true
 sha2 = "0.10"
 serde_json.workspace = true
-wasmparser = { version = "0.251", default-features = false, features = ["std","validate","features","simd","prefer-btree-collections"] }
+wasmparser = { version = "0.254.2", default-features = false, features = ["std","validate","features","simd","prefer-btree-collections"] }
