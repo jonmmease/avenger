@@ -1,6 +1,6 @@
 //! A direct DataFrame has no graph coordinator. Keep its operation alive
 //! through physical execution, including selectors in nested IF plans.
-use avenger_wasm::Scope;
+use avenger_sql_wasm_functions::Scope;
 use datafusion::{
     catalog::Session,
     common::{exec_err, tree_node::TreeNodeRecursion, Result},
@@ -29,12 +29,12 @@ pub async fn plan(
     let mut state = state.clone();
     let scope = Arc::new(Scope::start(state.config())?);
     scope.install(state.config_mut());
-    let js = avenger_js::contains_js(plan)?;
+    let js = avenger_sql_js_functions::contains_js(plan)?;
     let plan = plan.clone();
     #[cfg(not(target_arch = "wasm32"))]
     let input = {
         let _ = planner;
-        let slot = avenger_wasm::admit(js, true).await;
+        let slot = avenger_sql_wasm_functions::admit(js, true).await;
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             tokio::runtime::Builder::new_current_thread()
@@ -127,7 +127,7 @@ impl ExecutionPlan for Direct {
             let tx = result.tx();
             let js = self.js;
             result.spawn(async move {
-                let slot = avenger_wasm::admit(js, true).await;
+                let slot = avenger_sql_wasm_functions::admit(js, true).await;
                 tokio::task::spawn_blocking(move || {
                     let _slot = slot;
                     tokio::runtime::Builder::new_current_thread()

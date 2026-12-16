@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-use avenger_wasm::{
+use avenger_sql_wasm_functions::{
     abi::Op,
     frame::{Output, Request},
     Budget, Lease, Module, Owner,
@@ -15,7 +15,7 @@ use std::{
 };
 
 fn fixture(name: &str) -> Module {
-    let path = format!("../avenger-guest/fixtures/{name}.wasm");
+    let path = format!("../avenger-wasm-guest/fixtures/{name}.wasm");
     Module::parse(std::fs::read(path).unwrap().into()).unwrap()
 }
 fn scalar(lease: &Lease, m: &Module, id: &str, x: f64, b: &Budget) -> Result<Option<f64>> {

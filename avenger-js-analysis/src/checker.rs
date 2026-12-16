@@ -1,4 +1,4 @@
-use avenger_js::{Body, Definition, Kind, Source, EXPORTS};
+use avenger_sql_js_functions::{Body, Definition, Kind, Source, EXPORTS};
 use oxc_allocator::Allocator;
 use oxc_ast::{ast::*, AstKind};
 use oxc_parser::Parser;

@@ -391,8 +391,8 @@ async fn check_image_fallback(queries: &[ChartQuery]) -> Result<(), String> {
     let mut javascript = graph.as_ref().is_ok_and(|g| g.has_javascript());
     for query in queries {
         let plan = query.frame().logical_plan();
-        javascript |= avenger_js::contains_js(plan).map_err(|e| e.to_string())?;
-        wasm |= avenger_wasm::contains_wasm(plan).map_err(|e| e.to_string())?;
+        javascript |= avenger_sql_js_functions::contains_js(plan).map_err(|e| e.to_string())?;
+        wasm |= avenger_sql_wasm_functions::contains_wasm(plan).map_err(|e| e.to_string())?;
     }
     if javascript {
         return Err("A live JavaScript report needs a publication directory".into());
@@ -526,10 +526,10 @@ async fn graph(
     // The graph of the cells' charts, baked in the session of a page, as a file.
     let mut javascript = queries
         .iter()
-        .any(|q| avenger_js::contains_js(q.frame().logical_plan()).unwrap_or(true));
-    let mut wasm = queries
-        .iter()
-        .any(|q| avenger_wasm::contains_wasm(q.frame().logical_plan()).unwrap_or(true));
+        .any(|q| avenger_sql_js_functions::contains_js(q.frame().logical_plan()).unwrap_or(true));
+    let mut wasm = queries.iter().any(|q| {
+        avenger_sql_wasm_functions::contains_wasm(q.frame().logical_plan()).unwrap_or(true)
+    });
     let encoded = async {
         let session = avenger_sql::bake::baked_session()?;
         let graph = ChartQuery::chart_graph_of(&queries)?;

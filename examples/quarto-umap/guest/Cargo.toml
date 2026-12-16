@@ -10,7 +10,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-avenger-guest = { path = "../../../avenger-guest" }
+avenger-wasm-guest = { path = "../../../avenger-wasm-guest" }
 ndarray = "0.16"
 raso-umap = { version = "=0.2.0", default-features = false }
 

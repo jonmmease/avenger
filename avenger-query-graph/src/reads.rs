@@ -107,7 +107,8 @@ impl Reads {
         };
         let mut reads = Reads::default();
         if matches!(plan, LogicalPlan::TableScan(_)) {
-            reads.volatile |= avenger_js::contains_js(plan)? || avenger_wasm::contains_wasm(plan)?;
+            reads.volatile |= avenger_sql_js_functions::contains_js(plan)?
+                || avenger_sql_wasm_functions::contains_wasm(plan)?;
         }
         for expr in plan.expressions() {
             reads.add(&Reads::of_expr(&expr, &schema)?);

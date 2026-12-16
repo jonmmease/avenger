@@ -1,14 +1,14 @@
 [workspace]
 members = [
     "avenger-wasmtime",
-    "avenger-guest",
-    "avenger-guest-macros",
+    "avenger-wasm-guest",
+    "avenger-wasm-guest-macros",
     "avenger-sql-external-functions",
     "avenger-wasm-abi",
-    "avenger-wasm",
+    "avenger-sql-wasm-functions",
     "avenger-js-npm",
     "avenger-lock",
-    "avenger-js",
+    "avenger-sql-js-functions",
     "avenger-js-analysis",
     "avenger-js-quickjs",
     "avenger-typst-label",

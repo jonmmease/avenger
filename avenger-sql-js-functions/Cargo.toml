@@ -1,0 +1,13 @@
+[package]
+name = "avenger-sql-js-functions"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+avenger-sql-external-functions = { path = "../avenger-sql-external-functions" }
+avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
+datafusion.workspace = true
+sha2 = "0.10"
+serde.workspace = true
+arrow-schema = { workspace = true, features = ["serde"] }
+serde_json.workspace = true

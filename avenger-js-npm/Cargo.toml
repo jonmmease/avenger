@@ -9,7 +9,7 @@ oxc_parser = "0.152"
 oxc_semantic = "0.152"
 oxc_ast = "0.152"
 oxc_span = "0.152"
-avenger-js = { path = "../avenger-js" }
+avenger-sql-js-functions = { path = "../avenger-sql-js-functions" }
 avenger-js-analysis = { path = "../avenger-js-analysis" }
 rolldown = "=1.2.12"
 avenger-lock = { path = "../avenger-lock" }

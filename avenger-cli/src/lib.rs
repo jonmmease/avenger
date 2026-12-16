@@ -401,7 +401,9 @@ pub fn main() -> ExitCode {
         #[cfg(feature = "wasm-functions")]
         match avenger_wasmtime::Runtime::new() {
             Ok(engine) => {
-                let _ = WASM.set(avenger_wasm::Policy(std::sync::Arc::new(engine)));
+                let _ = WASM.set(avenger_sql_wasm_functions::Policy(std::sync::Arc::new(
+                    engine,
+                )));
             }
             Err(error) => {
                 eprintln!("{error}");
@@ -665,9 +667,9 @@ fn quarto2_engine_main() -> ExitCode {
     }
 }
 
-static WASM: std::sync::OnceLock<avenger_wasm::Policy> = std::sync::OnceLock::new();
+static WASM: std::sync::OnceLock<avenger_sql_wasm_functions::Policy> = std::sync::OnceLock::new();
 static ALLOW_JS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-fn javascript_policy() -> Option<avenger_js::Policy> {
+fn javascript_policy() -> Option<avenger_sql_js_functions::Policy> {
     #[cfg(feature = "javascript")]
     if ALLOW_JS.get() == Some(&true) {
         return Some(avenger_js_quickjs::policy());

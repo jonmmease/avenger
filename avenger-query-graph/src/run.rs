@@ -356,8 +356,8 @@ fn job_plan(
     state: &SessionState,
 ) -> Result<Plan> {
     if !prepared::prepares(node)
-        || avenger_js::contains_js(&node.plan)?
-        || avenger_wasm::contains_wasm(&node.plan)?
+        || avenger_sql_js_functions::contains_js(&node.plan)?
+        || avenger_sql_wasm_functions::contains_wasm(&node.plan)?
     {
         return Ok(Plan::Optimized(direct(node, columns, inputs, state)?));
     }
@@ -424,8 +424,8 @@ impl States {
     /// The states of the graph `inner`, with now as the time of the run.
     fn start(
         inner: &GraphInner,
-        operation: Option<&Arc<avenger_js::Operation>>,
-        wasm: Option<&avenger_wasm::Scope>,
+        operation: Option<&Arc<avenger_sql_js_functions::Operation>>,
+        wasm: Option<&avenger_sql_wasm_functions::Scope>,
     ) -> Arc<Self> {
         let mut session = inner.state.clone();
         session.mark_start_execution();
@@ -589,14 +589,14 @@ pub(crate) async fn fresh(
     let plan = with_results(plan, results)?;
     #[cfg(not(target_arch = "wasm32"))]
     let guests = (
-        avenger_js::contains_js(&plan)?,
-        avenger_wasm::contains_wasm(&plan)?,
+        avenger_sql_js_functions::contains_js(&plan)?,
+        avenger_sql_wasm_functions::contains_wasm(&plan)?,
     );
     #[cfg(not(target_arch = "wasm32"))]
     if guests.0 || guests.1 {
         // A synchronous UDF may wait on the interpreter. Keep the coordinator
         // available to drop the run guard even with a current-thread Tokio host.
-        let slot = avenger_wasm::admit(guests.0, guests.1).await;
+        let slot = avenger_sql_wasm_functions::admit(guests.0, guests.1).await;
         let state = state.clone();
         return tokio::task::spawn_blocking(move || {
             let _slot = slot;
@@ -764,25 +764,21 @@ pub(crate) async fn resolve(
         .collect();
     sources::check(&inner.store, &read.into_iter().collect::<Vec<_>>()).await?;
 
-    let javascript = inner
-        .direct
-        .nodes
-        .iter()
-        .any(|node| node.reads.volatile && avenger_js::contains_js(&node.plan).unwrap_or(true));
-    let wasm = inner
-        .direct
-        .nodes
-        .iter()
-        .any(|n| n.reads.volatile && avenger_wasm::contains_wasm(&n.plan).unwrap_or(true));
+    let javascript = inner.direct.nodes.iter().any(|node| {
+        node.reads.volatile && avenger_sql_js_functions::contains_js(&node.plan).unwrap_or(true)
+    });
+    let wasm = inner.direct.nodes.iter().any(|n| {
+        n.reads.volatile && avenger_sql_wasm_functions::contains_wasm(&n.plan).unwrap_or(true)
+    });
     let scope = wasm
-        .then(|| avenger_wasm::Scope::start(inner.state.config()))
+        .then(|| avenger_sql_wasm_functions::Scope::start(inner.state.config()))
         .transpose()?;
-    let guard = avenger_js::CancelOnDrop(if javascript {
+    let guard = avenger_sql_js_functions::CancelOnDrop(if javascript {
         let mut config = inner.state.config().clone();
         if let Some(s) = &scope {
             s.install(&mut config);
         }
-        avenger_js::Operation::start(&config)
+        avenger_sql_js_functions::Operation::start(&config)
     } else {
         None
     });

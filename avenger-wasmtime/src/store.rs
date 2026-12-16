@@ -1,4 +1,4 @@
-use avenger_wasm::{
+use avenger_sql_wasm_functions::{
     frame::{Frame, Output},
     Budget, Instance, Lease,
 };

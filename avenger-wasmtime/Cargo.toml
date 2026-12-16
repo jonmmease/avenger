@@ -4,6 +4,6 @@ version = "0.1.0"
 edition = "2021"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-avenger-wasm = { path = "../avenger-wasm" }
+avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
 datafusion.workspace = true
 wasmtime = { version = "48.0.11", default-features = false, features = ["runtime", "std", "cranelift"] }

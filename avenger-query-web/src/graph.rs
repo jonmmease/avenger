@@ -64,13 +64,13 @@ impl WorkerGraph {
         if descriptor.len() > 1 << 20 {
             return Err(invalid());
         }
-        let mut def: avenger_wasm::Definition =
+        let mut def: avenger_sql_wasm_functions::Definition =
             serde_json::from_str(descriptor).map_err(|_| invalid())?;
         if def.id() != id {
             return Err(invalid());
         }
         def.artifact = Some(std::sync::Arc::new(
-            avenger_wasm::Module::parse(bytes.into()).map_err(|_| invalid())?,
+            avenger_sql_wasm_functions::Module::parse(bytes.into()).map_err(|_| invalid())?,
         ));
         def.checked().map_err(|_| invalid())?;
         Ok(())
@@ -95,12 +95,12 @@ impl WorkerGraph {
         {
             return Err(invalid());
         }
-        let defs: std::collections::BTreeMap<String, avenger_js::Definition> =
+        let defs: std::collections::BTreeMap<String, avenger_sql_js_functions::Definition> =
             serde_json::from_str(descriptors).map_err(|_| invalid())?;
         let mut modules = javascript::Modules::new();
         let mut functions = std::collections::BTreeMap::new();
         for (id, def) in defs {
-            if !matches!(def.source, avenger_js::Body::Published { .. }) {
+            if !matches!(def.source, avenger_sql_js_functions::Body::Published { .. }) {
                 return Err(invalid());
             }
             functions.insert(
@@ -123,7 +123,7 @@ impl WorkerGraph {
             None
         };
         let invalid = || JsError::new("Invalid Wasm publication");
-        let defs: std::collections::BTreeMap<String, avenger_wasm::Definition> =
+        let defs: std::collections::BTreeMap<String, avenger_sql_wasm_functions::Definition> =
             serde_json::from_str(wasm_descriptors).map_err(|_| invalid())?;
         let mut modules = avenger_query_graph::wasm::Modules::new();
         let mut functions = std::collections::BTreeMap::new();
@@ -142,7 +142,7 @@ impl WorkerGraph {
                         .dyn_into::<Uint8Array>()
                         .map_err(|_| invalid())?;
                     e.insert(std::sync::Arc::new(
-                        avenger_wasm::Module::parse(bytes.to_vec().into())
+                        avenger_sql_wasm_functions::Module::parse(bytes.to_vec().into())
                             .map_err(|_| invalid())?,
                     ))
                 }

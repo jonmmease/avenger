@@ -426,7 +426,8 @@ impl crate::ProjectFiles {
         use avenger_sql::catalog::Catalog;
         for path in paths {
             let Some(key) = relative(&path) else { continue };
-            if key != path || catalog.javascript_bytes() >= avenger_js::PROJECT_LIMIT {
+            if key != path || catalog.javascript_bytes() >= avenger_sql_js_functions::PROJECT_LIMIT
+            {
                 continue;
             }
             if !key.ends_with(".mjs") && !key.ends_with(".js")
@@ -440,11 +441,13 @@ impl crate::ProjectFiles {
             }
             if let Some(source) = self
                 .source()
-                .read_function(&key, Some(avenger_js::SOURCE_LIMIT))
+                .read_function(&key, Some(avenger_sql_js_functions::SOURCE_LIMIT))
                 .await
                 .and_then(|bytes| String::from_utf8(bytes).ok())
             {
-                if catalog.javascript_bytes() + source.len() <= avenger_js::PROJECT_LIMIT {
+                if catalog.javascript_bytes() + source.len()
+                    <= avenger_sql_js_functions::PROJECT_LIMIT
+                {
                     catalog.insert_javascript(path, source);
                 }
             }

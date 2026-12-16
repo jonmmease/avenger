@@ -2,7 +2,7 @@
 //! are local to a runtime. Every checkout removes its store from the LRU.
 #![cfg(not(target_arch = "wasm32"))]
 mod store;
-use avenger_wasm::{
+use avenger_sql_wasm_functions::{
     abi::Lifetime,
     frame::{Frame, Output},
     Budget, Executor, Lease, Module,
@@ -250,7 +250,7 @@ impl Executor for Runtime {
             guest
         };
         let lifetime = module.metadata().lifetime;
-        let result = avenger_wasm::invoke(&mut guest, lease, budget, frame, lifetime);
+        let result = avenger_sql_wasm_functions::invoke(&mut guest, lease, budget, frame, lifetime);
         lease.check(budget)?;
         let result = result?;
         if lifetime == Lifetime::Reusable {

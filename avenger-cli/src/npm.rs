@@ -1,7 +1,7 @@
 //! Package work is outside the render loop and the JS execution budget.
 //! Keep preparation off the caller's runtime, including single-threaded hosts.
-use avenger_js::Definitions;
 use avenger_js_npm::{Action, Project};
+use avenger_sql_js_functions::Definitions;
 use avenger_sql_project::JavaScriptPreparer;
 use datafusion::common::DataFusionError;
 use std::{
@@ -104,7 +104,7 @@ fn run(
     let roots = functions
         .values()
         .flat_map(|def| match &def.origin {
-            avenger_js::Source::Pending(r) => r.as_slice(),
+            avenger_sql_js_functions::Source::Pending(r) => r.as_slice(),
             _ => &[],
         })
         .cloned()

@@ -1,6 +1,6 @@
 //! Wasm definitions authorized separately from the graph.
 use crate::guest::{self, Access, Guest};
-use avenger_wasm::{Call, Definition, Kind, Policy};
+use avenger_sql_wasm_functions::{Call, Definition, Kind, Policy};
 use datafusion::{
     common::{plan_err, Result},
     execution::context::SessionState,
