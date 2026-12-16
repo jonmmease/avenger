@@ -1113,3 +1113,104 @@ async fn canvas_press_uses_the_fitted_frame_and_a_held_drag_clamps_to_it() {
     let release = rows.iter().find(|row| row.ty == types::MOUSE_UP).unwrap();
     assert!(release.inverted_texts.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn layout_hits_include_padding_and_gaps_but_skip_space_between_items() {
+    use avenger_chart::proto::{Layout, PartitionValue, TextBox};
+    let item = |key: i64| {
+        Layout::builder()
+            .gap(6.)
+            .id("choice")
+            .interactive(true)
+            .padding(4.)
+            .keys(["id"])
+            .key_values([PartitionValue::new("id", key)])
+            .children([
+                TextBox::new("").min_width(14.),
+                TextBox::new("A").min_width(40.),
+            ])
+    };
+    let chart = Chart::builder(
+        Layout::builder()
+            .gap(6.)
+            .align_items(avenger_chart::proto::CrossAlignment::Start)
+            .children([item(9), item(3)]),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .padding_top(0.)
+    .build()
+    .unwrap();
+    let mut app = capturing(chart).await;
+    for (x, want) in [
+        (1., Some("9")),
+        (20., Some("9")),
+        (40., Some("9")),
+        (67., Some("9")),
+        (70., None),
+        (75., Some("3")),
+    ] {
+        send(
+            &mut app,
+            [
+                moved([x, 5.]),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let rows = events(&mut app);
+        let click = rows
+            .iter()
+            .find(|e| e.ty == types::CLICK)
+            .unwrap_or_else(|| panic!("missing click at {x}: {rows:?}"));
+        assert_eq!(click.mark_id.as_deref(), want.map(|_| "choice"), "{x}");
+        if let Some(key) = want {
+            assert_eq!(click.key_texts, texts(&[Some(key)]));
+            assert_eq!(click.mark_type.as_deref(), Some("layout"));
+            assert!(click.instance.is_none() && click.inverted_texts.is_empty());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn layout_capture_follows_the_pressed_key_and_only_clicks_the_same_item() {
+    use avenger_chart::proto::{CrossAlignment, Layout, PartitionValue, TextBox};
+    let chart = |keys: [i64; 2]| {
+        Chart::builder(
+            Layout::builder()
+                .gap(6.)
+                .align_items(CrossAlignment::Start)
+                .children(keys.map(|key| {
+                    Layout::builder()
+                        .gap(6.)
+                        .id("pick")
+                        .interactive(true)
+                        .keys(["id"])
+                        .key_values([PartitionValue::new("id", key)])
+                        .padding(5.)
+                        .children([TextBox::new("X").min_width(40.)])
+                })),
+        )
+        .build()
+        .unwrap()
+    };
+    let (mut app, updates, _) = app(chart([1, 2])).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    for (next, want) in [([2, 1], Some("1")), ([3, 4], None)] {
+        send(&mut app, [moved([10., 10.]), mouse(ElementState::Pressed)]).await;
+        let next = chart(next);
+        updates.send(next.clone());
+        refresh_until(&mut app, |app| app.state().chart() == &next).await;
+        send(&mut app, [mouse(ElementState::Released)]).await;
+        let rows = events(&mut app);
+        let up = rows.iter().find(|row| row.ty == types::MOUSE_UP).unwrap();
+        assert_eq!(
+            up.key_texts.first().and_then(Option::as_deref),
+            want,
+            "{rows:?}"
+        );
+        assert!(rows.iter().all(|r| r.ty != types::CLICK), "{rows:?}");
+    }
+}
