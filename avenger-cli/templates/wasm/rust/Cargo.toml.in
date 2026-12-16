@@ -1,0 +1,23 @@
+[package]
+name = "square"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+avenger-wasm-guest = { path = "vendor/avenger-wasm-guest" }
+
+[workspace]
+resolver = "2"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive","rc"] }
+
+[profile.release]
+panic = "abort"
+strip = "symbols"
+lto = true
+codegen-units = 1

@@ -66,6 +66,34 @@ The CLI stores remote images and map tiles under `images/` and JavaScript depend
 
 ## Wasm functions
 
+Create a standalone project in a new directory with either command.
+Each starter includes a nullable square function, a query and build instructions.
+Initialization works offline without a compiler. It never modifies an existing directory.
+
+```sh
+avenger wasm init --language c square-c
+avenger wasm init --language rust square-rust
+```
+
+For C, set `WASI_SDK_PATH` to the unpacked WASI SDK 29 directory and run
+`make` in `square-c`. See the [C guide](../avenger-wasm-guest/C.md) for named
+functions and aggregate state. For Rust, install Rust 1.97.0 with the
+`wasm32-unknown-unknown` target and run `avenger wasm build square` in
+`square-rust`. The project includes the SDK sources and a Cargo lockfile.
+
+From either project, run `avenger query --allow-wasm -f example.av.sql`.
+Commit the validated `function.wasm` beside the sources so readers can use the
+project without a compiler.
+
+For maintainers, the CLI embeds the three SDK crates from the workspace.
+After a dependency change, build the CLI, generate a fresh Rust starter,
+run `cargo generate-lockfile` in its `guest` directory and copy the reviewed
+lockfile to `avenger-cli/templates/wasm/rust/Cargo.lock.in`. Run
+`bash avenger-cli/scripts/test-wasm-init.sh` with the SDK path set to test both
+starters. Set `AVENGER` to an absolute path to test another CLI build.
+
+### Call a Wasm function
+
 Use `LANGUAGE wasm AS FILE` with a project-relative module. A file can provide several functions. Avenger checks the selected signature and memory requirements before running it. To try all three kinds, copy `square/square.wasm`, `squares/squares.wasm` and `partition/partition.wasm` from [the SDK fixtures](../avenger-wasm-guest/fixtures) beside an `avenger.toml`. Save this query there as `example.av.sql`.
 
 ```sql
