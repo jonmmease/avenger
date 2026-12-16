@@ -83,6 +83,19 @@ impl Document {
             .rfind(|form| form.range == call.text_range())
             .and_then(|form| form.index);
         let mut at = at;
+        // The ordering clause belongs to the array even when it is the receiver.
+        if function.name == "ARRAY_SORT"
+            && list.order_by().is_some_and(|o| o.range().start() <= offset)
+        {
+            at.position = Some(0);
+            at.positional = 1;
+        }
+        // A trailing comma can extend an already resolved one-flag call.
+        if function.name == "ARRAY_SORT"
+            && resolved.is_some_and(|i| function.forms[i].signature.args.len() < at.positional)
+        {
+            resolved = None;
+        }
         // A comma after the zip lambda or mode can only start the other
         // option. The call may already resolve without that option.
         if function.name == "ARRAY_ZIP" && at.name.is_none() {

@@ -874,6 +874,32 @@ mod tests {
             ScalarUDF::new_from_impl(Count(name, UdfSignature::nullary(Volatility::Volatile)))
                 .call(vec![])
         };
+        // A sort computes its keys once per live element (including nulls).
+        for safe in [false, true] {
+            use crate::library::array::{lambda::Operation, sort};
+            let body = datafusion::functions::core::expr_fn::named_struct(vec![
+                lit("value"),
+                var("v"),
+                lit("key"),
+                count("step"),
+            ]);
+            let decorated =
+                Operation::Transform.call(safe, col("xs"), vec!["v".to_owned()], body, None);
+            let order = sort::Options {
+                keys: vec![sort::Key::default()],
+                payload: Some(sort::Payload {
+                    name: "item".into(),
+                    nullable: true,
+                    ..Default::default()
+                }),
+                null_flag: false,
+            };
+            let expr = order.udf()?.call(vec![decorated]);
+            let physical = ctx.create_physical_expr(expr, &schema)?;
+            assert!(physical.evaluate(&b.slice(0, 0))?.into_array(0)?.is_empty());
+            physical.evaluate(&b)?;
+            assert_eq!(STEPS.swap(0, Ordering::SeqCst), 5);
+        }
         // APPLY shares the lambda runtime. An unused input still runs once
         // per row, and reusing the parameter doesn't evaluate it again.
         for safe in [false, true] {

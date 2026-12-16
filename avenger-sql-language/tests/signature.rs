@@ -445,3 +445,30 @@ fn apply_lambda_is_active_after_the_receiver() {
         );
     }
 }
+
+#[test]
+fn array_sort_flags_and_receiver() {
+    let (doc, _) = at_cursor("FROM penguins |> SELECT ARRAY_SORT([1] AS p ORDER BY $0)");
+    let diagnostics = doc.diagnostics();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.message.contains("expected an expression")),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|d| !d.message.contains("Invalid ARRAY_SORT options")),
+        "{diagnostics:?}"
+    );
+    for (call, form, pos) in [
+        ("ARRAY_SORT([1],'NULLS_$0LAST')", 2, 1),
+        ("([1]).ARRAY_SORT('DESC',$0)", 3, 2),
+        ("([1]).ARRAY_SORT(ORDER BY $0)", 0, 0),
+    ] {
+        let h = help(&format!("FROM penguins |> SELECT {call}")).unwrap();
+        assert_eq!(h.active_signature, form, "{call}");
+        assert_eq!(h.signatures[form].active_parameter, Some(pos), "{call}");
+    }
+}

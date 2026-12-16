@@ -249,6 +249,12 @@ The lambda takes one parameter. Both arguments are positional. The body can read
 
 A typed null reaches the body, so `APPLY(CAST(NULL AS INT64), x -> IFNULL(x, 7))` returns 7. Give a bare NULL or empty array an explicit input type. `SAFE.APPLY(0, x -> DIV(1, x))` returns NULL. `SAFE.APPLY(DIV(1, 0), x -> 7)` raises an input error even though the lambda ignores its argument.
 
+## Sorting arrays
+
+`ARRAY_SORT(xs)` sorts scalar elements in ascending order with nulls first. The optional positional literals `'ASC'` or `'DESC'` and `'NULLS_FIRST'` or `'NULLS_LAST'` select the order. Either flag can appear alone. Descending order defaults to nulls last. A single null flag is ambiguous. With two flags, either null makes the result null.
+
+`ARRAY_SORT(players AS p ORDER BY p.score DESC, id)` orders the original elements by scalar expressions. The alias and struct fields are local to the keys. A path supplies its last name when you omit the alias, including in `(players).ARRAY_SORT(ORDER BY score DESC)`. Keys may capture outer values. They cannot use ordinals, untyped literals, subqueries, aggregates or windows. Equal keys retain input order. NaNs tie before other numbers in ascending order and both zeros tie. A key failure in `SAFE.ARRAY_SORT` makes that array null. GoogleSQL's sort is experimental.
+
 ## Temporal arrays
 
 `GENERATE_DATE_ARRAY(start_date, end_date[, INTERVAL count unit])` includes the endpoint when a step lands on it. The default step is one day. Use `DAY`, `WEEK`, `MONTH`, `QUARTER` or `YEAR`. Each calendar step starts at the last date emitted. From January 31, 2024, monthly steps reach February 29 and then March 29.

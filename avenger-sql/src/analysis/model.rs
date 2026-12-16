@@ -14,6 +14,8 @@ pub struct Model {
     pub names: Vec<NameUse>,
     /// The form of each call and operator that resolved, such as `$add(DATE, INT64) -> DATE`.
     pub calls: Vec<CallForm>,
+    /// Element aliases and fields visible inside an ARRAY_SORT ordering clause.
+    pub sort_scopes: Vec<(TextRange, Vec<Column>)>,
     /// Each string literal that a parameter takes as one value of a set.
     pub enum_values: Vec<EnumValue>,
     /// The range of each string literal that holds Typst markup: an argument, or an item of an

@@ -1248,10 +1248,12 @@ impl Pass<'_> {
         scalar: bool,
     ) -> Option<(Rows, Option<super::group_rows::Read>)> {
         if self.in_lambda() {
-            self.error(
-                paren.syntax().text_range(),
-                "Subqueries inside lambda bodies are not supported",
-            );
+            let message = if scope.clause == "ARRAY_SORT ORDER BY" {
+                "Subqueries inside ARRAY_SORT ordering keys are not supported"
+            } else {
+                "Subqueries inside lambda bodies are not supported"
+            };
+            self.error(paren.syntax().text_range(), message);
             return None;
         }
         let query = paren.query()?;
@@ -3461,6 +3463,13 @@ impl Pass<'_> {
             "ARRAY_ZIP" | "ARRAY_REDUCE" | "APPLY"
         );
         if let Some(arg) = &lambda {
+            if function.name == "ARRAY_SORT" {
+                self.error(
+                    arg.range(),
+                    "Use ARRAY_SORT(xs AS x ORDER BY x) instead of a comparator lambda",
+                );
+                return None;
+            }
             if !custom_lambda && !function.forms.iter().any(|form| form.lambda().is_some()) {
                 self.unexpected_lambda(arg);
                 return None;
@@ -3602,7 +3611,11 @@ impl Pass<'_> {
             if list.call_limit().is_some() && !clauses.limit {
                 self.error(
                     range,
-                    format!("Aggregate function {fname} does not support LIMIT in arguments"),
+                    if function.kind == library::FunctionKind::Scalar {
+                        format!("{fname} does not support LIMIT in arguments")
+                    } else {
+                        format!("Aggregate function {fname} does not support LIMIT in arguments")
+                    },
                 );
                 ok = false;
             }
@@ -3683,6 +3696,12 @@ impl Pass<'_> {
                 return None;
             }
             return self.temporal_bucket(call, function, safe, arg_scope);
+        }
+        if fname == "ARRAY_SORT" {
+            if !ok {
+                return None;
+            }
+            return self.array_sort(call, function, safe, arg_scope);
         }
         if custom_lambda
             || lambda.is_some()
@@ -5784,7 +5803,7 @@ pub(super) fn literal_operand(mut expr: ast::Expr) -> Option<ast::Expr> {
     }
 }
 
-fn number_token(expr: ast::Expr) -> Option<(ast::Literal, bool)> {
+pub(super) fn number_token(expr: ast::Expr) -> Option<(ast::Literal, bool)> {
     let (expr, negative) = match literal_operand(expr)? {
         // A minus belongs to the token only when applied directly to a number.
         ast::Expr::PrefixExpr(p) if p.operator()? == PrefixOp::Neg => (p.expr()?, true),
@@ -5824,7 +5843,7 @@ fn same_fields(a: &Ty, b: &Ty) -> bool {
     }
 }
 
-fn unparen(mut expr: ast::Expr) -> Option<ast::Expr> {
+pub(super) fn unparen(mut expr: ast::Expr) -> Option<ast::Expr> {
     while let ast::Expr::ParenExpr(p) = expr {
         expr = p.expr()?;
     }

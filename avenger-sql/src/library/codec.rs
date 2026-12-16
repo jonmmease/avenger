@@ -157,6 +157,9 @@ pub(crate) fn encode_udf(udf: &ScalarUDF) -> Option<Result<Vec<u8>>> {
     if let Some(update) = inner.downcast_ref::<super::replace::Replace>() {
         return Some(Ok(update.paths.encode_to_vec()));
     }
+    if let Some(sort) = inner.downcast_ref::<super::array::sort::Sort>() {
+        return Some(Ok(sort.options.encode_to_vec()));
+    }
     if let Some(zip) = inner.downcast_ref::<super::array::zip::Zip>() {
         return Some(Ok(zip.options.encode_to_vec()));
     }
@@ -207,6 +210,9 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
         Ok(Arc::new(udf))
     };
     let decoded = match name {
+        "$array_sort" => super::array::sort::Options::decode(bytes)
+            .map_err(invalid)
+            .and_then(|o| o.udf()),
         "$array_zip" => super::array::zip::Options::decode(bytes)
             .map_err(invalid)
             .and_then(|o| o.udf()),
@@ -289,6 +295,32 @@ mod tests {
         functions.push(Arc::new(crate::library::replace::udf(vec![
             crate::library::replace::Path { fields: vec![1, 0] },
         ])));
+        use crate::library::array::sort;
+        let sort = sort::Options {
+            keys: vec![sort::Key::default(); 2],
+            payload: Some(sort::Payload {
+                name: "position".into(),
+                nullable: false,
+                metadata: [("unit".into(), "px".into())].into(),
+            }),
+            null_flag: false,
+        };
+        functions.push(sort.clone().udf().unwrap());
+        for invalid in [
+            sort::Options::default(),
+            sort::Options {
+                payload: None,
+                ..sort.clone()
+            },
+            sort::Options {
+                null_flag: true,
+                ..sort
+            },
+        ] {
+            assert!(decode_udf("$array_sort", &invalid.encode_to_vec())
+                .unwrap()
+                .is_err());
+        }
         use crate::library::array::zip::{Mode, Options};
         let zip = Options {
             mode: Mode::Pad as i32,

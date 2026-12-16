@@ -743,6 +743,20 @@ impl Document {
                 }
                 _ => {}
             }
+            if ast::OrderBy::can_cast(node.kind()) {
+                if let Some((_, columns)) = self
+                    .model()
+                    .sort_scopes
+                    .iter()
+                    .find(|(at, _)| *at == node.text_range())
+                {
+                    for column in columns {
+                        if seen.insert(column.name.to_ascii_lowercase()) {
+                            locals.push(column);
+                        }
+                    }
+                }
+            }
             let names: Vec<_> = if let Some(lambda) = ast::LambdaArg::cast(node.clone()) {
                 if lambda
                     .thin_arrow()
@@ -1549,6 +1563,9 @@ impl Document {
                     .filter(|argument| argument.positional_value())
                     .filter(|argument| argument.syntax().text_range().end() <= end)
                     .count();
+                if function.name == "ARRAY_SORT" && position == 1 {
+                    push_values(function, "null_order", items);
+                }
                 positional_param(function, position)
             }
         };
@@ -1713,6 +1730,9 @@ impl Document {
                     .filter(|argument| argument.positional_value())
                     .take_while(|other| other.syntax() != &argument)
                     .count();
+                if function.name == "ARRAY_SORT" && position == 1 {
+                    push_values(function, "null_order", items);
+                }
                 positional_param(function, position)
             }
         };
@@ -1793,6 +1813,7 @@ pub(crate) fn argument_list(before: &SyntaxToken) -> Option<ast::ArgList> {
                 node.kind(),
                 SyntaxKind::ARG_LIST
                     | SyntaxKind::QUERY
+                    | SyntaxKind::ORDER_BY
                     | SyntaxKind::WINDOW_SPEC
                     | SyntaxKind::ARRAY_EXPR
             )

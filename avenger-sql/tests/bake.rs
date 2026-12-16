@@ -1024,3 +1024,19 @@ async fn buckets_bake_the_session_origin() {
         }
     }
 }
+
+#[tokio::test]
+async fn array_sort_captured_keys_and_failures() {
+    let sql = "FROM UNNEST([1,2]) AS n |> SELECT
+        ARRAY_SORT([2,1] AS e ORDER BY ABS(e-n),e DESC NULLS FIRST)[OFFSET(0)]=n AS picked,
+        ARRAY_SORT([n,3],'DESC')[OFFSET(0)]=3 AS biggest,
+        (SAFE.ARRAY_SORT([n] AS x ORDER BY CAST(IF(x=2,'bad','1') AS INT64)) IS NULL)=(n=2) AS isolated";
+    for batch in baked_rows(sql).await {
+        for col in batch.columns() {
+            assert!(
+                col.as_boolean().iter().all(|v| v == Some(true)),
+                "{batch:?}"
+            );
+        }
+    }
+}

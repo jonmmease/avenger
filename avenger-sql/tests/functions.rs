@@ -311,6 +311,7 @@ fn ours(name: &str, form: &Form) -> Vec<Vec<String>> {
                 {
                     "ARRAY_FIND_MODE".to_string()
                 }
+                Accept::OneOf(_) if name == "ARRAY_SORT" => arg.param.to_ascii_uppercase(),
                 Accept::OneOf(_) => "STRING".to_string(),
                 Accept::Lambda { .. } => return vec![], // Compared with the full result signature below.
                 Accept::Part(_) => "DATE_TIME_PART".to_string(),

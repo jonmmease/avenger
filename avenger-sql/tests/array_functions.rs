@@ -368,6 +368,26 @@ async fn host_inputs() {
             )),
         ),
         (
+            "mixed_sign",
+            list(Arc::new(IntervalDayTimeArray::from(vec![
+                IntervalDayTime::new(0, 1),
+                IntervalDayTime::new(1, -86_400_000),
+            ]))),
+        ),
+        (
+            "seconds",
+            list(Arc::new(arrow::array::DurationSecondArray::from(vec![
+                60, -1,
+            ]))),
+        ),
+        (
+            "encoded_strings",
+            list(Arc::new(DictionaryArray::<Int8Type>::new(
+                Int8Array::from(vec![0, 1]),
+                Arc::new(arrow::array::StringArray::from(vec!["z", "a"])),
+            ))),
+        ),
+        (
             "encoded_floats",
             list(Arc::new(DictionaryArray::<Int8Type>::new(
                 Int8Array::from(vec![0, 1]),
@@ -419,6 +439,28 @@ async fn host_inputs() {
     let batch = RecordBatch::try_from_iter(columns).unwrap();
     let table = MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap();
     let catalog = pass::catalog().with_table(&["host"], Arc::new(table));
+    let times = pass::run_in(
+        &pass::session(),
+        &catalog,
+        "FROM host |> SELECT ARRAY_SORT(mixed_sign)[OFFSET(0)]=INTERVAL 0 DAY AS first_day,
+         ARRAY_SORT(seconds)[OFFSET(0)]=INTERVAL -1 SECOND AS first_second",
+    )
+    .await
+    .unwrap();
+    for column in times[0].columns() {
+        assert_eq!(literal(column, 0), "TRUE");
+    }
+    let sorted=pass::run_in(&pass::session(),&catalog,
+        "FROM host |> SELECT ARRAY_SORT(encoded_strings)[OFFSET(0)]='a' AS first_string, ARRAY_SORT(big AS e ORDER BY e DESC) AS by_key, ARRAY_SORT(big) AS by_value").await.unwrap();
+    assert_eq!(literal(sorted[0].column(0), 0), "TRUE");
+    for column in &sorted[0].columns()[1..] {
+        let DataType::List(item) = column.data_type() else {
+            panic!("expected list")
+        };
+        assert_eq!(item.data_type(), &DataType::Int32);
+        assert_eq!(item.metadata()["unit"], "px");
+        assert!(!item.is_nullable());
+    }
     // A scan normalizes host DayTime intervals to microseconds.
     // Both forms should preserve the resulting values and child fields.
     let scanned = pass::run_in(
@@ -939,7 +981,9 @@ async fn sliced_arrays_ignore_hidden_children() {
         SAFE.ARRAY_FILTER(a,x->x IS NULL OR x=n) AS safe_kept,
         ARRAY_FIND(a,x->IF(x=99,ERROR('hidden'),TRUE),'LAST') AS found,
         SAFE.ARRAY_OFFSET(a,x->TRUE,2) AS pos,
-        ARRAY_OFFSETS(a,x->x IS NULL OR x=n) AS positions",
+        ARRAY_OFFSETS(a,x->x IS NULL OR x=n) AS positions,
+        ARRAY_SORT(a) AS natural_order,
+        ARRAY_SORT(a AS e ORDER BY IF(e=99,ERROR('hidden'),e) DESC) AS by_key",
     )
     .await
     .unwrap();
@@ -958,10 +1002,10 @@ async fn sliced_arrays_ignore_hidden_children() {
     assert_eq!(
         found,
         [
-            "[2, 4]/[1]/TRUE/[1]/2/1/[0]",
-            "NULL/NULL/NULL/NULL/NULL/NULL/NULL",
-            "[]/[]/FALSE/[]/NULL/NULL/[]",
-            "[NULL, 9]/[NULL, 4]/TRUE/[NULL, 4]/4/1/[0, 1]"
+            "[2, 4]/[1]/TRUE/[1]/2/1/[0]/[1, 2]/[2, 1]",
+            "NULL/NULL/NULL/NULL/NULL/NULL/NULL/NULL/NULL",
+            "[]/[]/FALSE/[]/NULL/NULL/[]/[]/[]",
+            "[NULL, 9]/[NULL, 4]/TRUE/[NULL, 4]/4/1/[0, 1]/[NULL, 4]/[4, NULL]"
         ]
         .repeat(2)
     );
@@ -1741,4 +1785,183 @@ fn apply_lambda_diagnostics() {
             "{args}: {d:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn array_sort_values_and_flags() {
+    check(&[
+        ("ARRAY_SORT(NULL)", "NULL"),
+        ("ARRAY_SORT([])", "[]"),
+        ("ARRAY_SORT([3,NULL,1,3])", "[NULL, 1, 3, 3]"),
+        ("ARRAY_SORT([3,NULL,1,3],'ASC')", "[NULL, 1, 3, 3]"),
+        ("ARRAY_SORT([3,NULL,1,3],'NULLS_FIRST')", "[NULL, 1, 3, 3]"),
+        ("ARRAY_SORT([3,NULL,1,3],'NULLS_LAST')", "[1, 3, 3, NULL]"),
+        ("([3,NULL,1,3]).ARRAY_SORT('DESC')", "[3, 3, 1, NULL]"),
+        (
+            "ARRAY_SORT([3,NULL,1,3],'DESC','NULLS_FIRST')",
+            "[NULL, 3, 3, 1]",
+        ),
+        ("ARRAY_SORT([1],NULL,'NULLS_FIRST')", "NULL"),
+        ("ARRAY_SORT([1],'DESC',NULL)", "NULL"),
+        ("ARRAY_SORT([1],NULL,NULL)", "NULL"),
+        ("ARRAY_SORT(NULL AS x ORDER BY x)", "NULL"),
+        ("ARRAY_SORT([] AS x ORDER BY x)", "[]"),
+        (
+            "ARRAY_SORT([3,1] AS x ORDER BY IF(TRUE,NULL,NULL))",
+            "[3, 1]",
+        ),
+        (
+            "ARRAY_SORT([3,NULL,1,3] AS x ORDER BY x DESC NULLS FIRST)",
+            "[NULL, 3, 3, 1]",
+        ),
+        (
+            "ARRAY_SORT([1,2,NULL] AS _ ORDER BY IFNULL(_,3) DESC)",
+            "[NULL, 2, 1]",
+        ),
+        (
+            "ARRAY_SORT([3,2] ORDER BY CAST(NULL AS INT64),CAST(1 AS INT64),DATE '2024-01-01')",
+            "[3, 2]",
+        ),
+        (
+            "ARRAY_SORT([INTERVAL 2 YEAR,INTERVAL 3 MONTH])[OFFSET(0)]=INTERVAL 3 MONTH",
+            "TRUE",
+        ),
+        (
+            "ARRAY_SORT([INTERVAL 1 MONTH, INTERVAL 1 DAY] AS x ORDER BY CAST(1 AS INT64)) IS NULL",
+            "FALSE",
+        ),
+    ])
+    .await;
+    let values = "[CAST('inf' AS FLOAT64),0.0,CAST('NaN' AS FLOAT64),-1.5,CAST('-0' AS FLOAT64),CAST('-inf' AS FLOAT64),NULL]";
+    let floats = value(&format!("ARRAY_SORT({values})")).await.unwrap();
+    let child = floats.as_list::<i32>().value(0);
+    let numbers = child.as_primitive::<Float64Type>();
+    assert!(numbers.iter().next().unwrap().is_none());
+    assert!(numbers.value(1).is_nan());
+    assert_eq!(
+        &numbers.values()[2..],
+        &[f64::NEG_INFINITY, -1.5, 0.0, -0.0, f64::INFINITY]
+    );
+    assert!(!numbers.value(4).is_sign_negative() && numbers.value(5).is_sign_negative());
+    for (flags, start) in [("'DESC'", 0), ("'DESC','NULLS_FIRST'", 1)] {
+        let sorted = value(&format!("ARRAY_SORT({values},{flags})"))
+            .await
+            .unwrap();
+        let child = sorted.as_list::<i32>().value(0);
+        let numbers = child.as_primitive::<Float64Type>();
+        assert!(numbers
+            .iter()
+            .nth(if start == 0 { 6 } else { 0 })
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            &numbers.values()[start..start + 5],
+            &[f64::INFINITY, 0.0, -0.0, -1.5, f64::NEG_INFINITY]
+        );
+        assert!(
+            !numbers.value(start + 1).is_sign_negative()
+                && numbers.value(start + 2).is_sign_negative()
+        );
+        assert!(numbers.value(start + 5).is_nan());
+    }
+}
+
+#[tokio::test]
+async fn array_sort_element_scope() {
+    check(&[
+        ("ARRAY_TRANSFORM(ARRAY_SORT([STRUCT(2 AS score,9 AS id),(2,1),(NULL,3)] AS p ORDER BY p.score DESC),p->p.id)","[9, 1, 3]"),
+        ("([STRUCT(2 AS score,9 AS id),(2,1),(NULL,3)]).ARRAY_SORT(ORDER BY score DESC,id).ARRAY_TRANSFORM(p->p.id)","[1, 9, 3]"),
+        ("ARRAY_SORT([STRUCT([2] AS x),STRUCT([1] AS x)] AS x ORDER BY x.x[OFFSET(0)])[OFFSET(0)].x","[1]"),
+        ("WITH(items AS [1,3,2],(items).ARRAY_SORT(ORDER BY items DESC))","[3, 2, 1]"),
+        ("WITH(items AS [1,3,2],ARRAY_SORT(items AS x ORDER BY ARRAY_LENGTH(items)-x))","[3, 2, 1]"),
+        ("WITH(x AS 2, ARRAY_SORT([2,3] AS x ORDER BY -x)[OFFSET(0)]+x)","5"),
+        ("ARRAY_SORT([1,3,2] AS x ORDER BY ARRAY_SORT([x,0] AS y ORDER BY -y)[OFFSET(0)])","[1, 2, 3]"),
+        ("ARRAY_TRANSFORM([1,2,3],target->ARRAY_SORT([2,3,1] AS x ORDER BY ABS(x-target))[OFFSET(0)])","[1, 2, 3]"),
+    ]).await;
+    let rows=pass::run("FROM t |> SELECT ARRAY_SORT([3,1,2] AS y ORDER BY ABS(y-x), y DESC) AS a |> ORDER BY a[OFFSET(0)]").await.unwrap();
+    let lists = rows
+        .iter()
+        .flat_map(|b| (0..b.num_rows()).map(|i| literal(b.column(0), i)))
+        .collect::<Vec<_>>();
+    assert_eq!(lists, ["[1, 2, 3]", "[2, 3, 1]", "[3, 2, 1]"]);
+}
+
+#[tokio::test]
+async fn array_sort_safe_keys() {
+    check(&[
+        ("SAFE.ARRAY_SORT([1] AS x ORDER BY ERROR('bad'))","NULL"),
+        ("SAFE.ARRAY_SORT([1] AS x ORDER BY x+9223372036854775807)","NULL"),
+        ("ARRAY_SORT(ARRAY<STRING>[] AS x ORDER BY CAST('bad' AS INT64))","[]"),
+        ("SAFE.ARRAY_TRANSFORM([1], x->ARRAY_SORT([x] AS y ORDER BY CAST('oops' AS INT64))[OFFSET(0)])","NULL"),
+    ]).await;
+    for expr in [
+        "SAFE.ARRAY_SORT(CAST(ERROR('input') AS ARRAY<INT64>))",
+        "SAFE.ARRAY_SORT(CAST(ERROR('input') AS ARRAY<INT64>), NULL, 'NULLS_FIRST')",
+        "ARRAY_SORT([1] AS x ORDER BY CAST('bad' AS INT64))",
+    ] {
+        assert!(value(expr).await.is_err(), "{expr}");
+    }
+    let batches=pass::run("FROM t |> SELECT SAFE.ARRAY_SORT([x] AS y ORDER BY CAST(IF(y=2,'bad','1') AS INT64)) AS a,x |> ORDER BY x").await.unwrap();
+    let actual = batches
+        .iter()
+        .flat_map(|b| (0..b.num_rows()).map(|i| literal(b.column(0), i)))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, ["[1]", "NULL", "[3]"]);
+}
+
+#[test]
+fn array_sort_diagnostics() {
+    for (args, at, message) in [
+        ("[1], 'desc'", "'desc'", "'DESC'"),
+        ("[1], 'NULLS_FIRST','ASC'", "'NULLS_FIRST'", "'ASC'"),
+        ("[1], NULL", "NULL", "ambiguous"),
+        ("[1], 1", "1", "'ASC'"),
+        ("[1], +'DESC'", "+'DESC'", "'ASC'"),
+        ("[1], +NULL, 'NULLS_LAST'", "+NULL", "'ASC'"),
+        ("[STRUCT(1 AS a,2 AS a)] ORDER BY a", "a", "ambiguous"),
+        ("[STRUCT(1 AS x)] AS x ORDER BY x", "x", "scalar"),
+        (
+            "[1] AS e ORDER BY (FROM one |> SELECT e)",
+            "(FROM one |> SELECT e)",
+            "ARRAY_SORT ordering keys",
+        ),
+        ("[1], x", "x", "'ASC'"),
+        ("[1],sort_order=>'ASC'", "sort_order=>'ASC'", "positional"),
+        ("[1] AS e ORDER BY missing", "missing", "missing"),
+        ("[1] AS e ORDER BY -1", "-1", "ordinal"),
+        ("[1] AS e ORDER BY TRUE", "TRUE", "untyped"),
+        ("[1] AS e ORDER BY NULL", "NULL", "untyped"),
+        ("[1] AS e ORDER BY 'x'", "'x'", "untyped"),
+        ("[1] AS e ORDER BY [e]", "[e]", "scalar"),
+        ("[1],e -> -e", "e -> -e", "AS x ORDER BY"),
+        (
+            "[INTERVAL 1 MONTH,INTERVAL 1 DAY] AS e ORDER BY e",
+            "e",
+            "calendar months",
+        ),
+    ] {
+        let errors = pass::errors(&format!("FROM t |> SELECT ARRAY_SORT({args})"));
+        assert!(
+            errors.iter().any(|(m, r)| r == at && m.contains(message)),
+            "{args} {errors:?}"
+        );
+    }
+    for expr in [
+        "ARRAY_SORT([1] AS x)",
+        "ARRAY_SORT([1],'ASC' ORDER BY x)",
+        "ARRAY_SORT([STRUCT(1 AS x)])",
+        "ARRAY_SORT([1] AS v ORDER BY SUM(v))",
+        "ARRAY_SORT([1] AS v ORDER BY ROW_NUMBER() OVER ())",
+        "ARRAY_SORT([1] AS v ORDER BY (FROM one |> SELECT v))",
+        "ARRAY_SORT(DISTINCT [1])",
+        "ARRAY_SORT([1] LIMIT 1)",
+        "ARRAY_SORT([1]) OVER ()",
+    ] {
+        assert!(
+            !pass::errors(&format!("FROM t |> SELECT {expr}")).is_empty(),
+            "{expr}"
+        );
+    }
+    let errors = pass::errors("FROM t |> SELECT ARRAY_SORT([1] AS p ORDER BY bad), p");
+    assert!(errors.iter().any(|(_, r)| r == "p"), "{errors:?}");
 }

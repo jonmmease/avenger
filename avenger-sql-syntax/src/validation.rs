@@ -909,14 +909,18 @@ impl Validator {
             let name = name.unwrap_or_default().join(".").to_ascii_uppercase();
             let message = match name.as_str() {
                 "REPLACE_FIELDS" | "SAFE.REPLACE_FIELDS" => continue,
-                "ARRAY_ZIP" | "SAFE.ARRAY_ZIP" => {
+                "ARRAY_ZIP" | "SAFE.ARRAY_ZIP" | "ARRAY_SORT" | "SAFE.ARRAY_SORT" => {
                     if target.path().and_then(|p| p.names()).is_some_and(|n| n.len() == 1) {
                         continue;
                     }
-                    "ARRAY_ZIP takes a single field name after AS"
+                    if name.ends_with("ARRAY_SORT") {
+                        "ARRAY_SORT takes a single element name after AS"
+                    } else {
+                        "ARRAY_ZIP takes a single field name after AS"
+                    }
                 }
                 _ => {
-                    "AS field.path is only allowed in REPLACE_FIELDS. Use a single field name in ARRAY_ZIP"
+                    "AS field.path is only allowed in REPLACE_FIELDS. Use a single name in ARRAY_ZIP or ARRAY_SORT"
                 }
             };
             self.error(DiagnosticCode::Expected, target.range(), message);
