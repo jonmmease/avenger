@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+avenger-functions = { path = "../avenger-functions" }
 avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 datafusion.workspace = true
 sha2 = "0.10"

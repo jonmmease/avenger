@@ -1113,6 +1113,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "avenger-functions"
+version = "0.1.0"
+dependencies = [
+ "datafusion",
+ "serde",
+]
+
+[[package]]
 name = "avenger-geo"
 version = "0.1.0"
 dependencies = [
@@ -1235,6 +1243,7 @@ version = "0.1.0"
 dependencies = [
  "arrow-schema",
  "avenger-datafusion-shared",
+ "avenger-functions",
  "datafusion",
  "serde",
  "serde_json",
@@ -1801,6 +1810,26 @@ dependencies = [
  "tiny-skia 0.12.0",
  "tracing",
  "usvg",
+]
+
+[[package]]
+name = "avenger-wasm"
+version = "0.1.0"
+dependencies = [
+ "avenger-functions",
+ "avenger-wasm-abi",
+ "datafusion",
+ "serde",
+ "serde_json",
+ "sha2",
+ "wasmparser",
+]
+
+[[package]]
+name = "avenger-wasm-abi"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -11748,6 +11777,16 @@ name = "wasm-bindgen-test-shared"
 version = "0.2.130"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ab365ce29ba0232367502b2894556ae77a9c214d33dbf453fdba7f586905918"
+
+[[package]]
+name = "wasmparser"
+version = "0.251.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "437970b35b1a85cfde9c74b2398352d8d653f3bd8e3a3db0c063ea8f5b4b36ff"
+dependencies = [
+ "bitflags 2.13.2",
+ "indexmap",
+]
 
 [[package]]
 name = "wayland-backend"
