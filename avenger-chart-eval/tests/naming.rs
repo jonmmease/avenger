@@ -130,10 +130,19 @@ fn takes(element: Element, leaf: &str) -> bool {
 
 /// The part that a field names, in the singular or in Vega-Lite's plural.
 fn named_part(field: &str, parts: &[Element]) -> Option<Element> {
+    let field = field.replace('_', "-");
     let named = |name: &str| (parts.iter().copied()).find(|part| part.name() == name);
-    named(field)
+    named(&field)
         .or_else(|| field.strip_suffix("es").and_then(named))
         .or_else(|| field.strip_suffix('s').and_then(named))
+}
+
+/// Prefer the longest element name so `plot_area_width` refers to `plot-area`.
+fn element_prefix(name: &str) -> Option<(Element, &str)> {
+    name.rmatch_indices(['_', '-']).find_map(|(i, _)| {
+        let element = Element::from_name(&name[..i].replace('_', "-"))?;
+        Some((element, &name[i + 1..]))
+    })
 }
 
 /// Whether `field` of a message that styles `elements` follows the rule: a leaf that one of the
@@ -142,9 +151,8 @@ fn follows(elements: &[Element], field: &str) -> bool {
     let parts = parts(elements);
     let leaf = elements.iter().any(|element| takes(*element, field));
     let part = named_part(field, &parts).is_some();
-    let prefixed = (field.split_once('_')).is_some_and(|(prefix, leaf)| {
-        (parts.iter()).any(|part| part.name() == prefix && takes(*part, leaf))
-    });
+    let prefixed = element_prefix(field)
+        .is_some_and(|(part, leaf)| parts.contains(&part) && takes(part, leaf));
     leaf || part || prefixed
 }
 
@@ -154,10 +162,9 @@ fn excepted(message: &str, field: &str) -> bool {
 
 #[test]
 fn no_property_starts_with_the_name_of_an_element() {
-    let elements: BTreeSet<&str> = Element::ALL.iter().map(|element| element.name()).collect();
     let starting: Vec<&str> = (Property::ALL.iter())
         .map(|property| property.name())
-        .filter(|name| (name.split_once('-')).is_some_and(|(first, _)| elements.contains(first)))
+        .filter(|name| element_prefix(name).is_some())
         .collect();
     assert!(
         starting.is_empty(),
@@ -190,14 +197,11 @@ fn a_word_that_names_an_element_starts_only_the_settings_of_that_part() {
     for (message, names) in fields() {
         let parts = holders(&message).map(|holders| parts(&holders));
         for field in &names {
-            let Some((first, _)) = field.split_once('_') else {
+            let Some((element, _)) = element_prefix(field) else {
                 continue;
             };
-            if Element::from_name(first).is_none() {
-                continue;
-            }
             // A part of the holder, where a message outside the style tree has no parts.
-            let part = (parts.iter().flatten()).any(|part| part.name() == first);
+            let part = parts.as_ref().is_some_and(|parts| parts.contains(&element));
             if !part {
                 wrong.push(format!("{message}.{field}"));
             }
@@ -255,7 +259,12 @@ fn the_rules_reject_the_names_that_the_renames_replaced() {
     // member `free` of the oneof `aspect` did not.
     let oneofs = oneofs();
     assert_eq!(oneof_of(&oneofs, "Scale", "values"), Some("range"));
-    assert!(follows_by_name(&oneofs, "Geo", &[Element::Plot], "none"));
-    assert!(!follows(&[Element::Plot], "free"));
-    assert!(!follows(&[Element::Plot], "aspect"));
+    assert!(follows_by_name(
+        &oneofs,
+        "Geo",
+        &[Element::PlotArea],
+        "none"
+    ));
+    assert!(!follows(&[Element::PlotArea], "free"));
+    assert!(!follows(&[Element::PlotArea], "aspect"));
 }

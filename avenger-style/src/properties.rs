@@ -28,8 +28,9 @@ const PAINT: Syntax = Syntax::Any(&[Syntax::Keywords(&["auto", "none"]), Syntax:
 const LINE_STYLE: Syntax = Syntax::Keywords(&["none", "solid", "dashed", "dotted"]);
 const OUTPUT_OR_AUTO: Syntax = Syntax::Any(&[Syntax::Keywords(&["auto"]), Syntax::OutputItem]);
 
-/// Every element except the variants, `other` and `null`.
-const NODES: &[Element] = &[
+/// The plot area can opt out of forced colors but has no independent display.
+const ADJUSTABLE: &[Element] = &[
+    PlotArea,
     Chart,
     Title,
     Subtitle,
@@ -54,12 +55,15 @@ const NODES: &[Element] = &[
     Thumb,
     Readout,
 ];
+const DISPLAYABLE: &[Element] = ADJUSTABLE.split_at(1).1;
+
 /// The nodes that read `color`: through a text, a paint, `currentColor`, or the nodes below them.
 const COLORED: &[Element] = &[
     Chart,
     Title,
     Subtitle,
     Plot,
+    PlotArea,
     Mark,
     Axis,
     Legend,
@@ -112,11 +116,13 @@ const STROKED: &[Element] = &[Mark, Tick, Rule, Grid, Sphere, Thumb];
 const LINES: &[Element] = &[Mark, Tick, Rule, Grid];
 /// The lines and the outline of a geo plot's sphere.
 const OUTLINES: &[Element] = &[Mark, Tick, Rule, Grid, Sphere];
-const BOXES: &[Element] = &[Chart, Plot, Legend, Attribution, Widget];
+const PADDED: &[Element] = &[Chart, Plot, Legend, Attribution, Widget];
+const BOXES: &[Element] = &[Chart, PlotArea, Legend, Attribution, Widget];
 /// The nodes that can have keyboard focus, which draw a focus ring.
 const FOCUS: &[Element] = &[Widget, Component, Tool];
 const MARK: &[Element] = &[Mark];
 const PLOT: &[Element] = &[Plot];
+const PLOT_AREA: &[Element] = &[PlotArea];
 const SCALE: &[Element] = &[Scale];
 
 // The sets of elements of the properties are bits of a `u32`.
@@ -205,20 +211,20 @@ macro_rules! properties {
 
 properties! {
     // Size and composition.
-    Width = "width", false, SIZE_OR_AUTO, "auto", &[Plot, Mark, Widget];
-    Height = "height", false, SIZE_OR_AUTO, "auto", &[Plot, Mark];
-    ContainIntrinsicWidth = "contain-intrinsic-width", false, SIZE_OR_NONE, "none", PLOT;
-    ContainIntrinsicHeight = "contain-intrinsic-height", false, SIZE_OR_NONE, "none", PLOT;
-    AspectRatio = "aspect-ratio", false, Syntax::Any(&[Syntax::Ratio, Syntax::Keywords(&["auto", "none"])]), "auto", PLOT;
+    Width = "width", false, SIZE_OR_AUTO, "auto", &[PlotArea, Mark, Widget];
+    Height = "height", false, SIZE_OR_AUTO, "auto", &[PlotArea, Mark];
+    ContainIntrinsicWidth = "contain-intrinsic-width", false, SIZE_OR_NONE, "none", PLOT_AREA;
+    ContainIntrinsicHeight = "contain-intrinsic-height", false, SIZE_OR_NONE, "none", PLOT_AREA;
+    AspectRatio = "aspect-ratio", false, Syntax::Any(&[Syntax::Ratio, Syntax::Keywords(&["auto", "none"])]), "auto", PLOT_AREA;
     Step = "step", false, SIZE_OR_NONE, "none", SCALE;
-    PaddingTop = "padding-top", false, SIZE, "0", BOXES;
-    PaddingRight = "padding-right", false, SIZE, "0", BOXES;
-    PaddingBottom = "padding-bottom", false, SIZE, "0", BOXES;
-    PaddingLeft = "padding-left", false, SIZE, "0", BOXES;
+    PaddingTop = "padding-top", false, SIZE, "0", PADDED;
+    PaddingRight = "padding-right", false, SIZE, "0", PADDED;
+    PaddingBottom = "padding-bottom", false, SIZE, "0", PADDED;
+    PaddingLeft = "padding-left", false, SIZE, "0", PADDED;
     Columns = "columns", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["auto", "none"])]), "auto", &[Plot, Legend];
     MaxColumns = "max-columns", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", PLOT;
     MinColumnWidth = "min-column-width", false, SIZE_OR_AUTO, "auto", PLOT;
-    Align = "align", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["auto", "left", "center", "right"])]), "auto", &[Plot, Mark];
+    Align = "align", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["auto", "left", "center", "right"])]), "auto", &[PlotArea, Mark];
     RowGap = "row-gap", false, SIZE, "0", &[Plot, Legend];
     ColumnGap = "column-gap", false, SIZE, "0", &[Plot, Legend];
 
@@ -260,8 +266,8 @@ properties! {
     FontFamily = "font-family", true, Syntax::FontFamilies, "sans-serif", FONTED;
     FontStyle = "font-style", true, Syntax::Keywords(&["normal", "italic"]), "normal", STYLED_TEXTS;
     LineHeight = "line-height", true, Syntax::Any(&[Syntax::Keywords(&["normal"]), Syntax::Number { min: Some(0.0), max: None }, SIZE]), "normal", &[Chart, Plot, Mark, Axis, Legend, Facet, Graticule, Title, Subtitle, Label];
-    MaxWidth = "max-width", false, SIZE_OR_NONE, "none", &[Plot, Mark, Title, Subtitle, Label];
-    MaxHeight = "max-height", false, SIZE_OR_NONE, "none", PLOT;
+    MaxWidth = "max-width", false, SIZE_OR_NONE, "none", &[PlotArea, Mark, Title, Subtitle, Label];
+    MaxHeight = "max-height", false, SIZE_OR_NONE, "none", PLOT_AREA;
     MaxLines = "max-lines", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", TEXT_BOXES;
     TextAlign = "text-align", false, Syntax::Keywords(&["start", "center", "end", "auto"]), "auto", &[Title, Label, Attribution];
     VerticalAlign = "vertical-align", false, Syntax::Keywords(&["top", "middle", "bottom", "alphabetic", "auto"]), "auto", &[Label];
@@ -296,8 +302,8 @@ properties! {
     OutlineColor = "outline-color", false, Syntax::Any(&[Syntax::Keywords(&["auto"]), Syntax::Color]), "auto", FOCUS;
     OutlineOffset = "outline-offset", false, LENGTH, "2", FOCUS;
     // Whether the node draws: `true` or `block` draws it, and `false` or `none` hides it.
-    Display = "display", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["block", "none"])]), "true", NODES;
-    ForcedColorAdjust = "forced-color-adjust", true, Syntax::Keywords(&["auto", "none"]), "auto", NODES;
+    Display = "display", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["block", "none"])]), "true", DISPLAYABLE;
+    ForcedColorAdjust = "forced-color-adjust", true, Syntax::Keywords(&["auto", "none"]), "auto", ADJUSTABLE;
 
     // Scales.
     Scheme = "scheme", false, Syntax::Scheme, "auto", SCALE;

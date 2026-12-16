@@ -22,7 +22,6 @@ fn tree() -> StyleTree {
         for kind in ["bar", "line", "symbol"] {
             let mark = tree.add(plot, Element::Mark);
             tree.set_attribute_forms(mark, "type", kind, kind);
-            tree.add(mark, Element::Label);
         }
         for channel in ["x", "y"] {
             let axis = tree.add(plot, Element::Axis);
@@ -40,6 +39,7 @@ fn tree() -> StyleTree {
         let scale = tree.add(plot, Element::Scale);
         tree.set_attribute(scale, "channel", "color");
         tree.set_attribute(scale, "kind", "categorical");
+        tree.add(plot, Element::PlotArea);
     }
     let legend = tree.add(facet, Element::Legend);
     for _ in 0..5 {

@@ -51,18 +51,18 @@ grid {
 }
 /* A plot without a size counts at 200 by 200 in a chart that takes its natural size, except
    along a discrete position scale, whose length is 20 pixels for each step. */
-plot:is([type=cartesian], [type=polar], [type=geo]) { contain-intrinsic-size: 200; }
+plot:is([type=cartesian], [type=polar], [type=geo]) > plot-area { contain-intrinsic-size: 200; }
 /* A Cartesian plot that is alone in its chart is taller in a wider host, about two thirds of its
    width and at most 450, where the host leaves its height free. A host that gives no width
    leaves it at 200, and a host that gives a height stretches it to that height. */
 @container (width >= 450px) {
-  chart:root > plot[type=cartesian] { contain-intrinsic-height: 300; }
+  chart:root > plot[type=cartesian] > plot-area { contain-intrinsic-height: 300; }
 }
 @container (width >= 600px) {
-  chart:root > plot[type=cartesian] { contain-intrinsic-height: 375; }
+  chart:root > plot[type=cartesian] > plot-area { contain-intrinsic-height: 375; }
 }
 @container (width >= 720px) {
-  chart:root > plot[type=cartesian] { contain-intrinsic-height: 450; }
+  chart:root > plot[type=cartesian] > plot-area { contain-intrinsic-height: 450; }
 }
 scale:is([channel=x], [channel=y]):is([type=band], [type=point], [type=nested_band]) {
   step: 20;
@@ -78,7 +78,7 @@ plot[type=geo] > sphere {
 }
 graticule > label { margin: 4; }
 graticule > grid { stroke-width: 0.7; }
-plot[type=cartesian] {
+plot[type=cartesian] > plot-area {
   border: 1 solid color-mix(in srgb,
             env(foreground, contrast-color(env(background, white))) calc(100% * 2 / 15),
             env(background, white));
@@ -131,7 +131,7 @@ mark[role=crosshair_dot] { fill: env(background, white); }
 
 /* The playback control spans its host plot up to 480 pixels, centered, and adapts to light and
    dark color schemes. */
-plot[role=playback] { max-width: 480; }
+plot[role=playback] > plot-area { max-width: 480; }
 mark[roles~=playback][role=track] { stroke: #999ea8; }
 mark[roles~=playback][role=fill] { stroke: #296bd9; }
 mark[roles~=playback][role=ring] { stroke: #296bd9; }
@@ -191,7 +191,7 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
               env(foreground, contrast-color(env(background, white))) calc(100% * 7 / 15),
               env(background, white));
   }
-  plot[type=cartesian] {
+  plot[type=cartesian] > plot-area {
     border: 1 solid color-mix(in srgb,
               env(foreground, contrast-color(env(background, white))) calc(100% * 7 / 15),
               env(background, white));
@@ -217,7 +217,7 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
 
 /* Forced colors: system colors for backgrounds, texts, guides, the store layer, and focus. */
 @media (forced-colors: active) {
-  chart, plot { background: Canvas !important; }
+  chart, plot-area { background: Canvas !important; }
   plot[type=geo] > sphere { fill: Canvas !important; }
   chart { color: CanvasText !important; }
   :is(title, subtitle), :is(axis, legend, facet) > label { fill: CanvasText !important; }

@@ -27,6 +27,7 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `title` | The title of a chart, a guide, or a widget | |
 | `subtitle` | The subtitle of a chart's title, below the `title` | |
 | `plot` | The coordinate system of a chart, or the layout of a composition | `type`, `projection`, `discrete`, `role` |
+| `plot-area` | The drawing rectangle of a Cartesian, polar or geographic plot, including a guide plot | |
 | `mark` | The marks of a layer, or the box or the lasso that a selection tool draws | `type`, `store`, `role`, `roles` |
 | `component` | The instance of a component in a plot, whose id is the instance's id, whose `mark` children are the marks of the instance's view, and whose `component` and `tool` children are the instances of the calls of components and tools in its view, its private parts, by their own ids. So `component#counter mark#button` selects the mark `button` of the instance `counter`, `#button` selects the mark `button` of each instance, and `component#range component#lo mark#thumb` selects the `thumb` of the part `lo` of the instance `range`. The outline and the `offset` of the instance of the chart, the outermost `component`, apply to the plots of its parts. | |
 | `tool` | The instance of a tool in a plot, whose id is the instance's id, whose `mark` children are the marks of the tool's view, and whose `component` and `tool` children are its private parts. So `tool#mean mark#rule` selects the mark `rule` of the tool instance `mean`. Unlike `component`, `tool` does not take `offset`, because a tool overlays its host plot rather than standing beside it. | |
@@ -81,8 +82,18 @@ chart
     ├── attribution
     ├── sphere
     ├── graticule: grid, label
-    └── widget: title, label, rail, thumb, readout
+    ├── widget: title, label, rail, thumb, readout
+    └── plot-area
 ```
+
+Use `plot-area` for the rectangle inside the axes. The plot keeps its ID, classes and attributes. To migrate a rule such as `plot.sales { width: 240px; }`, move the drawing properties to `plot.sales > plot-area`. Declarations for the drawing rectangle left on `plot` have no effect and produce no warning. The direct child selector keeps the rule from also styling nested guide plots. The composition itself has no `plot-area`.
+
+```css
+plot.sales > plot-area { width: 240px; background: white; border: 1px solid #ddd; }
+plot.sales > mark { fill: steelblue; }
+```
+
+The area takes the plot's dimensions, maximum sizes, intrinsic size, aspect ratio, alignment, background and border. Its width excludes the axes and other guides. A guide plot keeps its background and draws no frame. The area is the last child of its plot, alongside marks and guides. Use `mark:last-of-type` to select the last mark. A sibling of `plot-area` cannot match `:last-child` or `:only-child`.
 
 The fields of the chart format follow the tree, so a field reads as a selector and a property. A part with text of its own, such as a title or labels, is a message in its holder, and its fields are properties of the part's element: `Axis.labels.angle` is `axis > label { angle }`. A part that only draws is a prefix of its holder's fields: `Axis.tick_stroke` is `axis > tick { stroke }`. A field's leaf is a property of this vocabulary with its hyphens as underscores, and no property starts with the name of an element, so a property of a part is a property of the part's element. `avenger-chart-eval/tests/naming.rs` checks both rules against these parts and the elements that `STYLE_FIELDS` gives each message of the format.
 
@@ -164,11 +175,11 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 <!-- properties -->
 | Property | Values | Initial | Inherited | Elements |
 |---|---|---|---|---|
-| `width` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `mark`, `widget` |
-| `height` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `mark` |
-| `contain-intrinsic-width` | `<length [0,∞]> \| none` | `none` | no | `plot` |
-| `contain-intrinsic-height` | `<length [0,∞]> \| none` | `none` | no | `plot` |
-| `aspect-ratio` | `<ratio> \| auto \| none` | `auto` | no | `plot` |
+| `width` | `<length [0,∞]> \| auto` | `auto` | no | `plot-area`, `mark`, `widget` |
+| `height` | `<length [0,∞]> \| auto` | `auto` | no | `plot-area`, `mark` |
+| `contain-intrinsic-width` | `<length [0,∞]> \| none` | `none` | no | `plot-area` |
+| `contain-intrinsic-height` | `<length [0,∞]> \| none` | `none` | no | `plot-area` |
+| `aspect-ratio` | `<ratio> \| auto \| none` | `auto` | no | `plot-area` |
 | `step` | `<length [0,∞]> \| none` | `none` | no | `scale` |
 | `padding-top` | `<length [0,∞]>` | `0` | no | `chart`, `plot`, `legend`, `attribution`, `widget` |
 | `padding-right` | `<length [0,∞]>` | `0` | no | `chart`, `plot`, `legend`, `attribution`, `widget` |
@@ -177,10 +188,10 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `columns` | `<integer [1,∞]> \| auto \| none` | `auto` | no | `plot`, `legend` |
 | `max-columns` | `<integer [1,∞]> \| none` | `none` | no | `plot` |
 | `min-column-width` | `<length [0,∞]> \| auto` | `auto` | no | `plot` |
-| `align` | `true \| false \| auto \| left \| center \| right` | `auto` | no | `plot`, `mark` |
+| `align` | `true \| false \| auto \| left \| center \| right` | `auto` | no | `plot-area`, `mark` |
 | `row-gap` | `<length [0,∞]>` | `0` | no | `plot`, `legend` |
 | `column-gap` | `<length [0,∞]>` | `0` | no | `plot`, `legend` |
-| `color` | `<color>` | `black` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `label`, `tick`, `rule`, `grid`, `widget`, `readout` |
+| `color` | `<color>` | `black` | yes | `chart`, `title`, `subtitle`, `plot`, `plot-area`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `label`, `tick`, `rule`, `grid`, `widget`, `readout` |
 | `accent-color` | `auto \| <color>` | `auto` | yes | `widget` |
 | `fill` | `auto \| none \| <color>` | `auto` | yes | `mark`, `title`, `subtitle`, `attribution`, `label`, `sphere`, `rail`, `thumb`, `readout` |
 | `stroke` | `auto \| none \| <color>` | `auto` | yes | `mark`, `tick`, `rule`, `grid`, `sphere`, `thumb` |
@@ -215,8 +226,8 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `font-family` | `<family-name>#` | `sans-serif` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
 | `font-style` | `normal \| italic` | `normal` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `label`, `widget`, `readout` |
 | `line-height` | `normal \| <number [0,∞]> \| <length [0,∞]>` | `normal` | yes | `chart`, `plot`, `mark`, `axis`, `legend`, `facet`, `graticule`, `title`, `subtitle`, `label` |
-| `max-width` | `<length [0,∞]> \| none` | `none` | no | `plot`, `mark`, `title`, `subtitle`, `label` |
-| `max-height` | `<length [0,∞]> \| none` | `none` | no | `plot` |
+| `max-width` | `<length [0,∞]> \| none` | `none` | no | `plot-area`, `mark`, `title`, `subtitle`, `label` |
+| `max-height` | `<length [0,∞]> \| none` | `none` | no | `plot-area` |
 | `max-lines` | `<integer [1,∞]> \| none` | `none` | no | `mark`, `title`, `subtitle`, `label` |
 | `text-align` | `start \| center \| end \| auto` | `auto` | no | `title`, `label`, `attribution` |
 | `vertical-align` | `top \| middle \| bottom \| alphabetic \| auto` | `auto` | no | `label` |
@@ -235,17 +246,17 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `separator` | `<string>` | `" · "` | no | `attribution` |
 | `separator-space` | `<length [0,∞]>` | `4` | no | `attribution` |
 | `line-gap` | `<length [0,∞]>` | `2` | no | `attribution` |
-| `background` | `<color>` | `transparent` | no | `chart`, `plot`, `legend`, `attribution`, `widget` |
-| `border-width` | `<length [0,∞]>` | `1` | no | `chart`, `plot`, `legend`, `attribution`, `widget` |
-| `border-style` | `none \| solid \| dashed \| dotted` | `none` | no | `chart`, `plot`, `legend`, `attribution`, `widget` |
-| `border-color` | `<color>` | `currentColor` | no | `chart`, `plot`, `legend`, `attribution`, `widget` |
-| `border-radius` | `<length [0,∞]>` | `0` | no | `chart`, `plot`, `legend`, `attribution`, `widget` |
+| `background` | `<color>` | `transparent` | no | `chart`, `plot-area`, `legend`, `attribution`, `widget` |
+| `border-width` | `<length [0,∞]>` | `1` | no | `chart`, `plot-area`, `legend`, `attribution`, `widget` |
+| `border-style` | `none \| solid \| dashed \| dotted` | `none` | no | `chart`, `plot-area`, `legend`, `attribution`, `widget` |
+| `border-color` | `<color>` | `currentColor` | no | `chart`, `plot-area`, `legend`, `attribution`, `widget` |
+| `border-radius` | `<length [0,∞]>` | `0` | no | `chart`, `plot-area`, `legend`, `attribution`, `widget` |
 | `outline-width` | `<length [0,∞]>` | `2` | no | `widget`, `component`, `tool` |
 | `outline-style` | `auto \| none \| solid` | `auto` | no | `widget`, `component`, `tool` |
 | `outline-color` | `auto \| <color>` | `auto` | no | `widget`, `component`, `tool` |
 | `outline-offset` | `<length>` | `2` | no | `widget`, `component`, `tool` |
 | `display` | `true \| false \| block \| none` | `true` | no | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout` |
-| `forced-color-adjust` | `auto \| none` | `auto` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout` |
+| `forced-color-adjust` | `auto \| none` | `auto` | yes | `plot-area`, `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout` |
 | `scheme` | `auto \| <palette-name> <integer>? reverse?` | `auto` | no | `scale` |
 | `range` | `auto \| <output>#` | `auto` | no | `scale` |
 | `unknown` | `auto \| <output>` | `auto` | no | `scale` |

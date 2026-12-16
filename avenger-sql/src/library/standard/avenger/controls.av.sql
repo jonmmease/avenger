@@ -20,7 +20,7 @@ CREATE PUBLIC COMPONENT playback(
   width FLOAT64 DEFAULT NULL NOT AGGREGATE
     OPTIONS (description = 'Fixed width of the control in pixels. When `NULL`, spans its host plot up to `max_width` (or CSS `max-width`, 480 px by default).'),
   max_width FLOAT64 DEFAULT NULL NOT AGGREGATE
-    OPTIONS (description = 'Maximum width of the control in pixels when `width` is `NULL`. Defaults to CSS `max-width` on `plot[role=playback]` (480 px).')
+    OPTIONS (description = 'Maximum width of the control in pixels when `width` is `NULL`. Defaults to CSS `max-width` on `plot[role=playback] > plot-area` (480 px).')
 )
 OPTIONS (
   orient = 'bottom',

@@ -596,14 +596,13 @@ impl Lowering<'_> {
             true => Property::MaxHeight,
             false => Property::MaxWidth,
         };
-        self.plot_style(&guide_ref.path).number(property)
+        self.plot_area_style(guide).number(property)
     }
 
     /// Where a guide plot capped by `max-width` or `max-height` stands along its side: centered by
     /// default (`auto` or `center`), or at the start (`left`) or end (`right`).
     fn guide_align(&self, guide: usize) -> Position {
-        let guide_ref = &self.resolved.tree.plots[guide];
-        plot_align(self.plot_style(&guide_ref.path))
+        plot_align(self.plot_area_style(guide))
     }
 
     /// The size that the view of the guide plot `guide` sets across its side when `across`
@@ -615,12 +614,16 @@ impl Lowering<'_> {
             true => Property::Width,
             false => Property::Height,
         };
-        self.plot_style(&guide_ref.path).number(property)
+        self.plot_area_style(guide).number(property)
+    }
+
+    fn plot_area_style(&self, plot: usize) -> &ComputedStyle {
+        &self.styles[self.nodes.plot_areas[plot]]
     }
 
     /// The computed style of the `plot` of the node at `path`.
     fn plot_style(&self, path: &str) -> &ComputedStyle {
-        &self.styles[self.nodes.nodes[path].plot]
+        &self.styles[self.nodes.plot(path).plot]
     }
 
     /// The node in the slot `slot`, which is the root of its table when `table_root` holds.
@@ -1262,7 +1265,7 @@ impl Lowering<'_> {
         let name = plot_ref.identity.name();
         let id = SlabId::Plot(plot);
         ids.nodes.insert(plot_ref.path.clone(), id);
-        let style = self.plot_style(&plot_ref.path);
+        let style = self.plot_area_style(plot);
         let mut leaf = Leaf::new().id(id);
         if let Some(width) = style.number(Property::Width) {
             leaf = leaf.min_width(width).max_width(width);

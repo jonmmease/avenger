@@ -14,8 +14,8 @@ use crate::EvalWarning;
 /// The style fields that this module maps, by message, with the elements of the nodes that the
 /// message styles: every field of the format that is neither content nor deferred to a later
 /// evaluator, which `tests/style_fields.rs` checks. A message that holds a chart's title and its
-/// plot, as `Plot`, `Concat`, and `Wrap` do, stands for the `chart` and its `plot`, and
-/// `tests/naming.rs` checks the fields' names against the parts of these elements.
+/// plot stands for the `chart` and its `plot`. A coordinate plot also has a `plot-area`.
+/// `tests/naming.rs` checks the field names against the parts of these elements.
 #[doc(hidden)]
 pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
     (
@@ -30,7 +30,7 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
     ),
     (
         "Plot",
-        &[Element::Chart, Element::Plot],
+        &[Element::Chart, Element::Plot, Element::PlotArea],
         &["width", "height", "max_width", "max_height"],
     ),
     ("Concat", &[Element::Chart, Element::Plot], &["gap"]),
@@ -53,10 +53,10 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
             "rule_stroke_width",
         ],
     ),
-    ("Cartesian", &[Element::Plot], &["aspect_ratio"]),
+    ("Cartesian", &[Element::PlotArea], &["aspect_ratio"]),
     (
         "Geo",
-        &[Element::Plot],
+        &[Element::Plot, Element::PlotArea],
         &[
             "ratio",
             "none",
@@ -515,9 +515,9 @@ pub(crate) fn chart(tree: &mut Styled, node: NodeId, chart: &proto::Chart) {
     px(tree, node, Property::PaddingLeft, chart.padding_left);
 }
 
-/// `Plot.width` and `height`, and the aspects of Cartesian and geo plots, on its `plot`: a ratio,
+/// `Plot.width` and `height`, and the aspects of Cartesian and geo plots, on its `plot-area`: a ratio,
 /// or for `Geo.aspect_ratio` of `none`, `none`.
-pub(crate) fn plot(tree: &mut Styled, node: NodeId, plot: &proto::Plot) {
+pub(crate) fn plot_area(tree: &mut Styled, node: NodeId, plot: &proto::Plot) {
     px(tree, node, Property::Width, plot.width);
     px(tree, node, Property::Height, plot.height);
     px(tree, node, Property::MaxWidth, plot.max_width);

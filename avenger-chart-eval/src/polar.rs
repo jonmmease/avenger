@@ -959,11 +959,11 @@ fn center(extents: &[Extent], radius: f32, size: [f32; 2]) -> [f32; 2] {
     })
 }
 
-/// The halo behind the labels of the axes of the plot at `path`: its computed `background`, or the
-/// chart's when the plot's is transparent, at [`HALO_OPACITY`], or none over a transparent chart.
-fn label_halo(inputs: &PolarInputs, path: &str) -> Option<TextHalo> {
+/// Polar axis labels use the plot area's background at [`HALO_OPACITY`]. A transparent
+/// area falls back to the chart's background. If both are transparent, omit the halo.
+fn label_halo(inputs: &PolarInputs, index: usize) -> Option<TextHalo> {
     let plot = style_color(
-        &inputs.styles[inputs.nodes.plot(path).plot],
+        &inputs.styles[inputs.nodes.plot_areas[index]],
         Property::Background,
     );
     let chart = style_color(&inputs.styles[inputs.nodes.chart], Property::Background);
@@ -1041,7 +1041,7 @@ fn polar_axis(
                 angle => PolarLabelOrient::Angle(angle),
             },
         };
-        config.label_halo = label_halo(inputs, &inputs.resolved.tree.plots[plot].path);
+        config.label_halo = label_halo(inputs, plot);
         grid = !styles[nodes.grid].is_hidden();
     }
     // A band or a point axis labels the kept categories, the Other group, and the NULL

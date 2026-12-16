@@ -467,7 +467,7 @@ fn turned_labels_end_their_solves_in_a_plot_that_keeps_its_aspect() {
     for height in [200.0, 260.0, 320.0, 400.0, 520.0] {
         let mut evaluator = ChartEvaluator::new(
             months(),
-            cascade_with("plot { aspect-ratio: 3; }"),
+            cascade_with("plot-area { aspect-ratio: 3; }"),
             engine(),
             Registry::new(),
         )
@@ -520,7 +520,7 @@ fn crowded_short_labels_never_thicken_as_the_axis_grows() {
     for height in (70..=160).step_by(5) {
         let mut evaluator = ChartEvaluator::new(
             letters(),
-            cascade_with("plot { aspect-ratio: 4; }"),
+            cascade_with("plot-area { aspect-ratio: 4; }"),
             engine(),
             Registry::new(),
         )

@@ -11,7 +11,7 @@ use avenger_chart::prelude::*;
 use avenger_chart_eval::{ChartEvaluator, EvalWarning, EvaluatedChart, Registry};
 use avenger_common::types::{StrokeCap, StrokeJoin};
 use avenger_format_number_d3::D3NumberFormatProvider;
-use avenger_scenegraph::marks::mark::SceneMark;
+use avenger_scenegraph::marks::{mark::SceneMark, rect::SceneRectMark};
 use avenger_style::{
     Cascade, Element, Env, HostInputs, NodeId, ParseOptions, Property, Sheet, SourceId, StyleTable,
     StyleTree,
@@ -132,6 +132,10 @@ fn the_style_tree_has_a_node_for_each_part() {
     let plot = nodes_of(tree, Element::Plot);
     assert_eq!(plot.len(), 1);
     assert_eq!(attribute(tree, plot[0], "type"), "cartesian");
+    assert_eq!(
+        tree.children(plot[0]).last(),
+        Some(&part(tree, plot[0], Element::PlotArea))
+    );
 
     let marks = nodes_of(tree, Element::Mark);
     assert_eq!(marks.len(), 2);
@@ -237,7 +241,7 @@ fn stylesheets_select_marks_and_plots_by_their_roles() {
     // concat with a role.
     let boxplot = Plot::cartesian([symbols("outliers"), symbols("")]).role("boxplot");
     let overlaid = Plot::overlay([boxplot, Plot::cartesian([symbols("line")])]);
-    let plain = Plot::cartesian([symbols("")]);
+    let plain = Plot::cartesian([symbols("")]).classes(["plain"]);
     let chart = Chart::builder(
         Concat::new(Direction::Row)
             .children([NodeBuilder::from(overlaid), plain.into()])
@@ -245,12 +249,17 @@ fn stylesheets_select_marks_and_plots_by_their_roles() {
     )
     .build()
     .unwrap();
-    let css = "mark[role=outliers] { opacity: 0.25; } \
+    let css = ".plain > plot-area { width: 140px; } \
+               mark[role=outliers] { opacity: 0.25; } \
                mark[roles~=boxplot] { stroke-width: 7px; } \
                mark[roles~=panels] { fill-opacity: 0.5; }";
     let mut evaluator = evaluator(chart, cascade(css));
     let tree = evaluator.style_tree();
     let plots = nodes_of(tree, Element::Plot);
+    let areas = nodes_of(tree, Element::PlotArea);
+    assert_eq!(areas.len(), 2);
+    assert_eq!(tree.parent(areas[0]), Some(plots[1]));
+    assert_eq!(tree.parent(areas[1]), Some(plots[2]));
     assert_eq!(attribute(tree, plots[0], "role"), "panels");
     assert_eq!(attribute(tree, plots[1], "role"), "");
     let marks: Vec<NodeId> = (nodes_of(tree, Element::Mark).into_iter())
@@ -275,6 +284,8 @@ fn stylesheets_select_marks_and_plots_by_their_roles() {
         ]
     );
     let styles = evaluator.styles(&HostInputs::sized(400.0, 300.0));
+    assert_eq!(styles[areas[0]].number(Property::Width), None);
+    assert_eq!(styles[areas[1]].number(Property::Width), Some(140.));
     let numbers = |property: Property| -> Vec<Option<f32>> {
         marks
             .iter()
@@ -835,6 +846,21 @@ fn the_properties_of_parts_reach_their_guides() {
     )]))
     .build()
     .unwrap();
+    let halo = |css| {
+        let result = evaluated(&rose, css);
+        all_marks(&result).into_iter().find_map(|mark| match mark {
+            SceneMark::Text(text) => text.halo.as_ref()?.color.first().copied(),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        halo("chart { background: red; } plot-area { background: yellow; }"),
+        Some([1., 1., 0., 0.75])
+    );
+    assert_eq!(
+        halo("chart { background: red; } plot-area { background: transparent; }"),
+        Some([1., 0., 0., 0.75])
+    );
     let plain = evaluated(&rose, "");
     let radial = evaluated(&rose, "axis > label { text-orient: radial; }");
     assert_eq!(text_angles(&plain), [0.0, 0.0]);
@@ -878,6 +904,51 @@ fn text_named<'a>(
         .unwrap_or_else(|| panic!("a text mark named `{name}`"))
 }
 
+#[test]
+fn the_plot_area_sizes_and_paints_the_drawing_rectangle_inside_the_axes() {
+    let symbols = CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"));
+    let chart = Chart::builder(Plot::cartesian([symbols]).classes(["sales"]))
+        .build()
+        .unwrap();
+    let css = ".sales { color: blue; }
+               .sales > plot-area { width: 240px; background: yellow; border: 2px solid currentColor; }
+               .sales > mark { size: 64; }";
+    let mut evaluator = evaluator(chart, cascade(css));
+    let host = HostInputs::sized(500., 300.);
+    let mark = nodes_of(evaluator.style_tree(), Element::Mark)[0];
+    assert_eq!(
+        evaluator.styles(&host)[mark].number(Property::Size),
+        Some(64.)
+    );
+    let result = evaluator.evaluate(&host).unwrap();
+    let plot = &result.plots[0];
+    let [x, y, width, height] = plot.rect;
+    assert!(
+        x > 5.,
+        "the y axis takes space outside the drawing rectangle"
+    );
+    assert_eq!(width, 240.);
+    let name = format!("{}/background", plot.name);
+    assert_eq!(
+        rect_paints(&result, &name),
+        Some([[1., 1., 0., 1.], [0., 0., 1., 1.]])
+    );
+    let rect = rect_named(&result, &name).unwrap();
+    assert_eq!(rect.x.first(), Some(&x));
+    assert_eq!(rect.y.first(), Some(&y));
+    assert_eq!(rect.width.as_ref().unwrap().first(), Some(&width));
+    assert_eq!(rect.height.as_ref().unwrap().first(), Some(&height));
+}
+
+fn rect_named<'a>(evaluated: &'a EvaluatedChart, name: &str) -> Option<&'a SceneRectMark> {
+    all_marks(evaluated)
+        .into_iter()
+        .find_map(|mark| match mark {
+            SceneMark::Rect(rect) if rect.name == name => Some(rect),
+            _ => None,
+        })
+}
+
 /// The fill and the stroke of the rectangle mark named `name` of a scene.
 fn rect_paints(evaluated: &EvaluatedChart, name: &str) -> Option<[[f32; 4]; 2]> {
     use avenger_color::ColorOrGradient;
@@ -885,12 +956,8 @@ fn rect_paints(evaluated: &EvaluatedChart, name: &str) -> Option<[[f32; 4]; 2]> 
         Some(ColorOrGradient::Color(color)) => *color,
         other => panic!("a color: {other:?}"),
     };
-    (all_marks(evaluated).into_iter()).find_map(|mark| match mark {
-        SceneMark::Rect(rect) if rect.name == name => {
-            Some([color(rect.fill.first()), color(rect.stroke.first())])
-        }
-        _ => None,
-    })
+    let rect = rect_named(evaluated, name)?;
+    Some([color(rect.fill.first()), color(rect.stroke.first())])
 }
 
 /// A subtitle is a part of its title, so it takes the title's text styles unless it sets its own.
@@ -1015,7 +1082,7 @@ fn a_geo_plot_draws_its_sphere_and_its_box_from_their_nodes() {
     let styled = evaluated(
         &chart,
         "plot[type=geo] > sphere { fill: blue; stroke: green; stroke-width: 3; }
-         plot[type=geo] { background: yellow; }",
+         plot[type=geo] > plot-area { background: yellow; }",
     );
     let green = [0.0, 128.0 / 255.0, 0.0, 1.0];
     assert_eq!(sphere(&styled), Some(([1.0, 0.0, 0.0, 1.0], green, 3.0)));
@@ -1522,11 +1589,11 @@ fn a_plot_keeps_its_aspect_ratio() {
     assert_eq!(
         format!(
             "{:?}",
-            evaluated(&chart, "plot { aspect-ratio: none; }").scene
+            evaluated(&chart, "plot-area { aspect-ratio: none; }").scene
         ),
         format!("{:?}", plain.scene)
     );
-    let square = evaluated(&chart, "plot { aspect-ratio: 1; }");
+    let square = evaluated(&chart, "plot-area { aspect-ratio: 1; }");
     assert!((shape(&square) - 1.0).abs() < 1e-3, "{}", shape(&square));
 
     let rose = Chart::builder(Plot::polar([PolarLayer::bar(
@@ -1538,7 +1605,10 @@ fn a_plot_keeps_its_aspect_ratio() {
     .build()
     .unwrap();
     let plain = evaluated(&rose, "");
-    for css in ["plot { aspect-ratio: 3; }", "plot { aspect-ratio: none; }"] {
+    for css in [
+        "plot-area { aspect-ratio: 3; }",
+        "plot-area { aspect-ratio: none; }",
+    ] {
         assert_eq!(
             format!("{:?}", evaluated(&rose, css).scene),
             format!("{:?}", plain.scene),
@@ -1580,19 +1650,28 @@ fn a_geo_plot_keeps_its_aspect_ratio() {
     let kept = chart(Geo::new(world()));
     let [width, height] = at(&kept, "");
     assert!(width / height > 1.5, "{width} {height}");
-    assert_eq!(at(&kept, "plot { aspect-ratio: auto; }"), [width, height]);
-    let [width, height] = at(&kept, "plot[type=geo] { aspect-ratio: 1; }");
+    assert_eq!(
+        at(&kept, "plot-area { aspect-ratio: auto; }"),
+        [width, height]
+    );
+    let [width, height] = at(&kept, "plot[type=geo] > plot-area { aspect-ratio: 1; }");
     assert!((width - height).abs() < 1e-3, "{width} {height}");
     // `none` fills the space, as a `Geo.aspect_ratio` of `none` does.
     let free = chart(Geo::none(world()));
     let filled = at(&free, "");
     assert!((filled[0] - filled[1]).abs() < 1.0, "{filled:?}");
-    assert_eq!(at(&kept, "plot[type=geo] { aspect-ratio: none; }"), filled);
+    assert_eq!(
+        at(&kept, "plot[type=geo] > plot-area { aspect-ratio: none; }"),
+        filled
+    );
     // `Geo.aspect_ratio` is an inline style, which wins over the stylesheets.
-    assert_eq!(at(&free, "plot[type=geo] { aspect-ratio: 3; }"), filled);
+    assert_eq!(
+        at(&free, "plot[type=geo] > plot-area { aspect-ratio: 3; }"),
+        filled
+    );
     let [width, height] = at(
         &chart(Geo::ratio(world(), 3.0)),
-        "plot { aspect-ratio: 1; }",
+        "plot-area { aspect-ratio: 1; }",
     );
     assert!((width / height - 3.0).abs() < 1e-3, "{width} {height}");
 }
@@ -1840,8 +1919,18 @@ fn guide_plot_max_width_and_align_cap_and_position_via_css() {
             .unwrap()
     };
 
-    // Wide canvas: base.css `plot[role=playback] { max-width: 480; }` caps and centers.
-    let wide_default = eval_at("", 800.0);
+    // Wide canvas: base.css `plot[role=playback] > plot-area { max-width: 480; }` caps and centers.
+    let wide_default = eval_at(
+        "plot[role=playback] > plot-area { height: 70px; background: yellow; border: 2px solid red; }",
+        800.0,
+    );
+    let guide = &wide_default.plots[1];
+    assert_eq!(guide.rect[3], 24., "inline height wins over CSS");
+    assert_eq!(
+        rect_paints(&wide_default, &format!("{}/background", guide.name)),
+        Some([[1., 1., 0., 1.], [0.; 4]]),
+        "a hosted guide keeps its background and suppresses its frame"
+    );
     let [hx, _, hw, _] = wide_default.plots[0].rect;
     let [gx, _, gw, _] = wide_default.plots[1].rect;
     assert!(hw > 500.0, "host plot should be wider than 480: {hw}");
@@ -1863,14 +1952,14 @@ fn guide_plot_max_width_and_align_cap_and_position_via_css() {
 
     // CSS `max-width` + `align: left` / `right`, and `max-width: none`.
     let left = eval_at(
-        "plot[role=playback] { max-width: 300; align: left; }",
+        "plot[role=playback] > plot-area { max-width: 300; align: left; }",
         800.0,
     );
     assert!((left.plots[1].rect[2] - 300.0).abs() < 1.0);
     assert!((left.plots[1].rect[0] - left.plots[0].rect[0]).abs() < 1.0);
 
     let right = eval_at(
-        "plot[role=playback] { max-width: 300; align: right; }",
+        "plot[role=playback] > plot-area { max-width: 300; align: right; }",
         800.0,
     );
     assert!((right.plots[1].rect[2] - 300.0).abs() < 1.0);
@@ -1881,6 +1970,9 @@ fn guide_plot_max_width_and_align_cap_and_position_via_css() {
             < 1.0
     );
 
-    let full = eval_at("plot[role=playback] { max-width: none; }", 800.0);
+    let full = eval_at(
+        "plot[role=playback] > plot-area { max-width: none; }",
+        800.0,
+    );
     assert!((full.plots[1].rect[2] - full.plots[0].rect[2]).abs() < 1.0);
 }
