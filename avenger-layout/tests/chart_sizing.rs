@@ -2,7 +2,7 @@
 //! padding surrounds the content, and a solve without a given size takes the content's natural
 //! size with its padding.
 
-use avenger_layout::{Column, Edges, Layout, Leaf, Row, Size, SolveOptions, Track};
+use avenger_layout::{Edges, HConcat, Layout, Leaf, Size, SolveOptions, Track, VConcat};
 
 type Id = &'static str;
 
@@ -20,9 +20,9 @@ fn padded(padding: f32) -> Edges {
 #[test]
 fn a_fixed_track_has_its_length_in_every_row_of_its_table() {
     let row = |left: Id, right: Id| {
-        Row::new([Leaf::new().id(left), Leaf::new().id(right)]).track(0, Track::px(120.0))
+        HConcat::new([Leaf::new().id(left), Leaf::new().id(right)]).track(0, Track::px(120.0))
     };
-    let layout: Layout<Id> = Column::new([row("a", "b"), row("c", "d")]).into();
+    let layout: Layout<Id> = VConcat::new([row("a", "b"), row("c", "d")]).into();
     let solution = layout.solve(&SolveOptions::sized(600.0, 400.0)).unwrap();
     for id in ["a", "c"] {
         let width = solution.region(&id).unwrap().content.width;
@@ -75,4 +75,30 @@ fn a_solve_without_a_size_takes_the_natural_size_with_its_padding() {
         .unwrap();
     assert_eq!(wide.size(), Size::new(500.0, 170.0));
     assert_eq!(wide.region(&"plot").unwrap().content.width, 480.0);
+}
+
+#[test]
+fn a_flex_row_shrinks_by_base_size_and_recovers_on_resize() {
+    use avenger_layout::{Flex, FlexItem};
+    let layout: Layout<Id> = Flex::row()
+        .item(FlexItem::new(Leaf::new().id("a")).basis(200.).min(100.))
+        .item(FlexItem::new(Leaf::new().id("b")).basis(100.).min(0.))
+        .into();
+    let mut measured = layout
+        .measure(&SolveOptions::sized(240., 30.), &mut ())
+        .unwrap();
+    for width in [240., 300., 240.] {
+        let fresh = layout.solve(&SolveOptions::sized(width, 30.)).unwrap();
+        let cached = measured.resize(Size::new(width, 30.)).unwrap();
+        let live = measured.remeasure(Size::new(width, 30.), &mut ()).unwrap();
+        for result in [&fresh, &cached, live] {
+            let a = result.region(&"a").unwrap().slot;
+            let b = result.region(&"b").unwrap().slot;
+            // The two bases have equal room above their minima, but a 2:1 shrink weight.
+            assert_eq!(
+                [a.x, a.width, b.x, b.width],
+                [0., width * 2. / 3., width * 2. / 3., width / 3.]
+            );
+        }
+    }
 }

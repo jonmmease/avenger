@@ -17,8 +17,8 @@ use avenger_guides::legend::{
 use avenger_guides::{GuideSide, PartExtent};
 use avenger_layout::diagnostics::diagnostic_layer;
 use avenger_layout::{
-    Column, Direction, Edges, Gap, Layout, Leaf, Measure, Measurement, Placement, Position, Rect,
-    RegionKind, Side, Size, Slab, SlabStack, Solution, SolveOptions, Track, Warning, Wrap,
+    Direction, Edges, Gap, Layout, Leaf, Measure, Measurement, Placement, Position, Rect,
+    RegionKind, Side, Size, Slab, SlabStack, Solution, SolveOptions, Track, VConcat, Warning, Wrap,
 };
 use avenger_render_fixtures::raster::{assert_baseline, svg_to_png};
 use avenger_scales::scales::linear::LinearScale;
@@ -666,7 +666,7 @@ fn stacks_match_their_widths_in_a_wrap() {
     );
 }
 
-/// Two panels in a Column show one legend and one colorbar, so a merge rule replaces their
+/// Two panels in a VConcat show one legend and one colorbar, so a merge rule replaces their
 /// stacks with one stack along both panels, whose colorbar fills their combined height.
 #[test]
 fn stacks_merge_along_a_figure() {
@@ -687,7 +687,7 @@ fn stacks_merge_along_a_figure() {
                     .content_key("cohort, temperature"),
             )
     };
-    let layout: Layout<Id> = Column::new([
+    let layout: Layout<Id> = VConcat::new([
         panel("top", "legend", "colorbar"),
         panel("bottom", "legend 1", "colorbar 1"),
     ])

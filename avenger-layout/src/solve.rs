@@ -22,6 +22,7 @@
 //! range starts at a fractional position. A measure is asked at its length rounded to `f32` one
 //! time, and the history keeps the answer under that length.
 
+mod flex;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -31,7 +32,7 @@ use crate::explain::{
 };
 use crate::geometry::{Direction, Rect, Side, Size};
 use crate::lower::{Arrangement, DirPlan, Extras, GridKind, NodeKind, Tree};
-use crate::measure::{Answer, AnswerKey, History, Holds, Measure, Measurement};
+use crate::measure::{Answer, AnswerKey, History, Holds, Intrinsic, Measure, Measurement};
 use crate::node::{
     Distribute, Extent, Gap, GridSlot, Layout, Overflow, Placement, Position, Sizing, SolveOptions,
     Tag, Track, TrackSize,
@@ -298,8 +299,8 @@ pub(crate) struct Measurements {
     pub height: Vec<Option<Answer>>,
     /// The width answer that set each leaf's or left or right slab's width.
     pub width: Vec<Option<Answer>>,
-    /// Each leaf's and slab's max-content answer per direction, by [`Direction::index`].
-    pub max_content: Vec<[Option<f64>; 2]>,
+    /// The last intrinsic answers, including explicit absence.
+    pub intrinsic: Vec<[Option<Option<f32>>; 3]>,
     /// The largest overhang that each slab's answers gave in this measure, past the start and
     /// the end of its slot. The passes count it, so it only grows.
     pub overhang: Vec<[f64; 2]>,
@@ -318,7 +319,7 @@ impl Measurements {
         Self {
             height: vec![None; count],
             width: vec![None; count],
-            max_content: vec![[None; 2]; count],
+            intrinsic: vec![[None; 3]; count],
             overhang: vec![[0.0; 2]; count],
             fitted_height: vec![0.0; count],
             stack_lines: vec![None; count],
@@ -394,40 +395,45 @@ impl<Id: Clone + Eq + Hash> Answers<'_, Id> {
         }
     }
 
-    /// The max-content size of `node` in `direction`.
-    fn max_content(
+    /// Intrinsic answers are shared by content key, including negative answers.
+    fn intrinsic(
         &mut self,
         node: usize,
         id: &Id,
         key: &AnswerKey<Id>,
         path: &[PathStep],
-        direction: Direction,
-    ) -> Result<Option<f64>, LayoutError> {
+        query: Intrinsic,
+    ) -> Result<Option<f32>, LayoutError> {
         match self {
             Answers::Live { measure, history } => {
-                if let Some(answer) = history.max_content(key, direction) {
-                    return Ok(answer.map(f64::from));
+                if let Some(answer) = history.intrinsic(key, query) {
+                    return Ok(answer);
                 }
-                let answer = measure.max_content(id, direction);
+                let answer = match query {
+                    Intrinsic::Max(direction) => measure.max_content(id, direction),
+                    Intrinsic::MinWidth => measure.min_content_width(id),
+                };
                 if answer.is_some_and(|size| !size.is_finite() || size < 0.0) {
                     return Err(LayoutError::InvalidMeasurement {
                         path: path.to_vec(),
                     });
                 }
-                history.insert_max_content(key, direction, answer);
-                Ok(answer.map(f64::from))
+                history.insert_intrinsic(key, query, answer);
+                Ok(answer)
             }
             Answers::Stored {
                 history,
                 last,
                 stale,
             } => {
-                let stored = history.find_max_content(key, direction);
-                let fallback = last.max_content[node][direction.index()];
-                stale[node][direction.index()] |= stored.is_none() && fallback.is_some();
-                Ok(stored
-                    .map(|answer| answer.map(f64::from))
-                    .unwrap_or(fallback))
+                let stored = history.find_intrinsic(key, query);
+                let fallback = last.intrinsic[node][query.index()];
+                let axis = match query {
+                    Intrinsic::Max(direction) => direction,
+                    Intrinsic::MinWidth => H,
+                };
+                stale[node][axis.index()] |= stored.is_none() && fallback.is_some();
+                Ok(stored.or(fallback).flatten())
             }
         }
     }
@@ -562,6 +568,7 @@ struct Solver<'a, 's, Id> {
     measurements: &'a mut Measurements,
     answers: &'a mut Answers<'s, Id>,
     states: [DirState; 2],
+    flex: std::collections::BTreeMap<usize, flex::FlexState>,
     /// For each horizontal owner, the cap on its Fr tracks from an aspect fit pass.
     caps: Vec<f64>,
     snap: Option<Snap>,
@@ -613,6 +620,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             measurements,
             answers,
             states,
+            flex: Default::default(),
             caps: vec![f64::INFINITY; plans[0].owners.len()],
             snap: Snap::new(options.pixel_ratio.map(f64::from)),
             explanation: Explanation {
@@ -695,7 +703,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
     ) -> Result<(), LayoutError> {
         let mut solves = 0;
         self.height_follows_width = available[0].is_some() && available[1].is_none();
-        self.measure_max_content(root)?;
+        self.measure_intrinsic(root)?;
         loop {
             solves += 1;
             self.caps.fill(f64::INFINITY);
@@ -802,7 +810,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         }
         for &node in members.iter().rev() {
             match &tree.nodes[node].kind {
-                NodeKind::Leaf { .. } => self.finish_overflow(direction, node),
+                NodeKind::Leaf { .. } | NodeKind::Flex(_) => self.finish_overflow(direction, node),
                 NodeKind::Grid(_) if plan.owner[node] == node => {
                     let owner = plan.owner_plan[node].expect("owners have plans");
                     self.owner_overflow(direction, owner);
@@ -815,29 +823,53 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             .filter(|&owner| tree.nodes[plan.owners[owner].node].root == root)
             .collect();
         self.gaps(direction, &owners, &members);
-        for &node in &members {
+        // Reverse tree order interleaves grid and flex containers after their children.
+        for &node in members.iter().rev() {
             if matches!(tree.nodes[node].kind, NodeKind::Leaf { .. }) {
                 let content = self
                     .measured_min(node, direction)
                     .max(self.slab_length_min(direction, node));
                 let fit = match self.height_of_width(node, direction) {
                     Some(height) => height.max(content),
+                    None if direction == H && tree.is_flex_item(node) => {
+                        self.fit_content(node, direction, content.max(self.min_content_width(node)))
+                    }
                     None => self.fit_content(node, direction, content),
                 };
                 self.set_box(direction, node, content, fit);
+            } else if let Some(flex) = tree.flex(node) {
+                self.measure_flex(node, direction, flex);
+            } else if let Some(owner) = plan.owner_plan[node] {
+                self.owner_track_sizes(direction, owner);
             }
         }
-        for &owner in &owners {
-            self.owner_track_sizes(direction, owner);
-        }
+    }
+
+    /// A flex child's intrinsic suggestion sets a lower bound on its natural
+    /// width, even when width is the cross axis of a column.
+    fn min_content_width(&self, node: usize) -> f64 {
+        let NodeKind::Leaf {
+            min_content_width, ..
+        } = self.tree.nodes[node].kind
+        else {
+            return 0.0;
+        };
+        let width = self.measurements.intrinsic[node][Intrinsic::MinWidth.index()]
+            .flatten()
+            .or(min_content_width)
+            .unwrap_or_default();
+        f64::from(width.min(self.tree.nodes[node].max.width))
     }
 
     /// A leaf's or slab's max-content size in `direction`: its measured answer, or else the
     /// size it declares.
     fn max_content_of(&self, node: usize, direction: Direction) -> Option<f64> {
-        self.measurements.max_content[node][direction.index()].or(self.tree.nodes[node]
-            .max_content
-            .map(|size| f64::from(size.along(direction))))
+        self.measurements.intrinsic[node][Intrinsic::Max(direction).index()]
+            .flatten()
+            .map(f64::from)
+            .or(self.tree.nodes[node]
+                .max_content
+                .map(|size| f64::from(size.along(direction))))
     }
 
     /// A leaf's or slab's fit-content target in `direction`: its max-content size within its
@@ -853,6 +885,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
     fn height_of_width(&self, node: usize, direction: Direction) -> Option<f64> {
         let NodeKind::Leaf {
             aspect: Some(ratio),
+            ..
         } = self.tree.nodes[node].kind
         else {
             return None;
@@ -1008,10 +1041,12 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         }
     }
 
-    /// A node's overflow policy on `side`. A root contains what it would propagate.
+    /// Roots and independent items contain overflow they would otherwise propagate.
     fn policy(&self, node: usize, side: Side) -> Overflow {
         let policy = self.tree.nodes[node].overflow[side.index()];
-        if self.tree.nodes[node].parent.is_none() && policy == Overflow::Propagate {
+        if (self.tree.nodes[node].parent.is_none() || self.tree.is_independent_item(node))
+            && policy == Overflow::Propagate
+        {
             Overflow::Contain
         } else {
             policy
@@ -1390,13 +1425,17 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 .collect(),
         };
         let gaps = self.states[direction.index()].owners[owner].gaps.clone();
-        let sizes = tracks::track_sizes(&problem, &gaps, &aspect, self.options.explain);
+        let fractions = match tree.grid(node).expect("owners are grids").kind {
+            GridKind::Grid { .. } => tracks::FrSizing::Grid,
+            _ => tracks::FrSizing::Proportional,
+        };
+        let sizes = tracks::track_sizes(&problem, &gaps, &aspect, fractions, self.options.explain);
         let (content, fit) = if direction == H && tree.wrap(node).is_some() {
             self.wrap_lengths(node, &sizes)
         } else {
             (
                 tracks::extent(&sizes.base, &gaps),
-                tracks::max_content(&problem.tracks, &sizes, &gaps),
+                tracks::max_content(&problem.tracks, &sizes, &gaps, &problem.items),
             )
         };
         let content = content
@@ -1509,34 +1548,65 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             state.box_fit[root]
         };
         let length = available.unwrap_or(open);
-        let range = self.snap.map_or((origin, origin + length), |snap| {
-            snap.range((origin, origin + length))
-        });
-        state.slot[root] = range;
-        // A root smaller than the canvas is placed in it, and one too large for it keeps its
-        // minimum and overflows it from the start.
-        let boxed = if length < state.box_min[root] {
-            let boxed = (range.0, range.0 + state.box_min[root]);
-            self.snap.map_or(boxed, |snap| snap.range(boxed))
-        } else {
-            let boxed = place(
-                range,
-                state.box_min[root],
-                state.box_fit[root],
-                box_max(self.tree, state, root, direction),
-                self.tree.nodes[root].place[direction.index()],
-            );
-            self.snap.map_or(boxed, |snap| snap.range(boxed))
-        };
-        state.boxed[root] = boxed;
-        let content = (
-            boxed.0 + state.contain[root][0],
-            boxed.1 - state.contain[root][1],
-        );
-        state.content[root] = content;
-        if let Some(owner) = self.plans[direction.index()].owner_plan[root] {
-            self.allocate_owner(direction, owner, content);
+        self.place_node(direction, root, (origin, origin + length));
+
+        // Every parent precedes its children. A table owner places all of its
+        // cells, including those reached through a shared row or column.
+        for node in self.tree.members(root) {
+            if let Some(flex) = self.tree.flex(node) {
+                self.allocate_flex(
+                    node,
+                    direction,
+                    flex,
+                    node == root && available.is_none() && !self.minimums,
+                );
+            } else if let Some(owner) = self.plans[direction.index()].owner_plan[node] {
+                let content = self.states[direction.index()].content[node];
+                self.allocate_owner(direction, owner, content);
+            }
         }
+    }
+
+    /// Resolve placement once. A grid has already snapped its tracks. Flex
+    /// lines instead use the original inner range and snap absolute endpoints.
+    fn place_node(&mut self, direction: Direction, node: usize, slot: (f64, f64)) {
+        let tree = self.tree;
+        let root = tree.nodes[node].parent.is_none();
+        let flex = tree.flex(node).is_some();
+        let item = tree.is_flex_item(node);
+        let d = direction.index();
+        let min = self.placement_min(node, direction);
+        let state = &mut self.states[d];
+        let snap = |r| self.snap.map_or(r, |s| s.range(r));
+        let range = if root && !flex { snap(slot) } else { slot };
+        let outer = if (root || flex || item) && length(slot) < min {
+            (range.0, range.0 + min)
+        } else {
+            place(
+                range,
+                min,
+                state.box_fit[node],
+                box_max(tree, state, node, direction),
+                tree.nodes[node].place[d],
+            )
+        };
+        state.slot[node] = if root || item { snap(slot) } else { slot };
+        state.boxed[node] = snap(outer);
+        if (item || flex)
+            && let Some(snap) = self.snap
+        {
+            let (start, end) = &mut state.boxed[node];
+            *end = end.max(*start + snap.up(min));
+        }
+        let [before, after] = state.contain[node];
+        let inset = |(start, end): (f64, f64)| (start + before, (end - after).max(start + before));
+        state.content[node] = if flex {
+            let inner = inset(outer);
+            self.flex.get_mut(&node).unwrap().range = inner;
+            snap(inner)
+        } else {
+            inset(state.boxed[node])
+        };
     }
 
     fn allocate_owner(&mut self, direction: Direction, owner: usize, range: (f64, f64)) {
@@ -1561,54 +1631,31 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 allocation.starts[last] + allocation.sizes[last],
             )
         };
-        let mut nested = Vec::new();
-        {
-            let state = &mut self.states[direction.index()];
-            for &subgrid in &owner_plan.grids[1..] {
-                let first = plan.offset[subgrid];
-                let last = first + tree.slot_range(subgrid, direction).len() - 1;
-                let range = span(first, last);
-                state.slot[subgrid] = range;
-                state.boxed[subgrid] = range;
-                state.content[subgrid] = range;
-            }
-            let items = owner_plan.items.iter().filter(|item| !item.container);
-            for (index, item) in items.enumerate() {
-                let child = item.node;
-                // A Wrap's children take its columns in order, row by row, and a flow's each
-                // take the span that their line gives them.
-                let slot = if flow {
-                    span(index, index)
-                } else if wrap {
-                    let column = index % allocation.sizes.len();
-                    span(column, column)
-                } else {
-                    span(item.start, item.end - 1)
-                };
-                let boxed = place(
-                    slot,
-                    state.box_min[child],
-                    state.box_fit[child],
-                    box_max(tree, state, child, direction),
-                    tree.nodes[child].place[direction.index()],
-                );
-                let boxed = self.snap.map_or(boxed, |snap| snap.range(boxed));
-                state.slot[child] = slot;
-                state.boxed[child] = boxed;
-                let content = (
-                    boxed.0 + state.contain[child][0],
-                    boxed.1 - state.contain[child][1],
-                );
-                state.content[child] = content;
-                if let Some(child_owner) = plan.owner_plan[child] {
-                    nested.push((child_owner, content));
-                }
-            }
-            state.owners[owner].allocation = Some(allocation);
+        let state = &mut self.states[direction.index()];
+        for &subgrid in &owner_plan.grids[1..] {
+            let first = plan.offset[subgrid];
+            let last = first + tree.slot_range(subgrid, direction).len() - 1;
+            let range = span(first, last);
+            state.slot[subgrid] = range;
+            state.boxed[subgrid] = range;
+            state.content[subgrid] = range;
         }
-        for (child_owner, content) in nested {
-            self.allocate_owner(direction, child_owner, content);
+        let items = owner_plan.items.iter().filter(|item| !item.container);
+        for (index, item) in items.enumerate() {
+            let child = item.node;
+            // A Wrap's children take its columns in order, row by row, and a flow's each
+            // take the span that their line gives them.
+            let slot = if flow {
+                span(index, index)
+            } else if wrap {
+                let column = index % allocation.sizes.len();
+                span(column, column)
+            } else {
+                span(item.start, item.end - 1)
+            };
+            self.place_node(direction, child, slot);
         }
+        self.states[direction.index()].owners[owner].allocation = Some(allocation);
     }
 
     /// An owner's tracks in `length`, from its track sizes and gaps.
@@ -2010,6 +2057,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let overflowed = between.iter().map(|&member| overflowed[member]).collect();
         let tracks: Vec<TrackSize> = line.iter().map(|&member| stack.tracks[member]).collect();
         let sizes = TrackSizes {
+            fractions: tracks::FrSizing::Proportional,
             base: line.iter().map(|&member| base[member]).collect(),
             limits: line.iter().map(|&member| limits[member]).collect(),
             provenance: None,
@@ -2168,9 +2216,9 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             .collect()
     }
 
-    /// Asks the max-content size of each measured leaf in both directions, and of each measured
-    /// slab along its side. A max-content size depends on no other size, so it is asked once.
-    fn measure_max_content(&mut self, root: usize) -> Result<(), LayoutError> {
+    /// Ask for max-content on both axes of leaves and along slabs. Only
+    /// leaves inside flex need an independent min-content width.
+    fn measure_intrinsic(&mut self, root: usize) -> Result<(), LayoutError> {
         let tree = self.tree;
         for node in tree.members(root) {
             let Some(id) = &tree.nodes[node].id else {
@@ -2183,13 +2231,21 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 NodeKind::Leaf { .. } => &Direction::BOTH,
                 NodeKind::Slab { side, .. } if side.direction() == V => &[H],
                 NodeKind::Slab { .. } => &[V],
-                NodeKind::Grid(_) | NodeKind::Stack(_) => &[],
+                NodeKind::Flex(_) | NodeKind::Grid(_) | NodeKind::Stack(_) => &[],
             };
             let key = tree.answer_key(node, id);
-            for &direction in directions {
-                self.measurements.max_content[node][direction.index()] =
+            let flex_child =
+                matches!(tree.nodes[node].kind, NodeKind::Leaf { .. }) && tree.is_flex_item(node);
+            let queries = directions
+                .iter()
+                .copied()
+                .map(Intrinsic::Max)
+                .chain(flex_child.then_some(Intrinsic::MinWidth));
+            for query in queries {
+                let answer =
                     self.answers
-                        .max_content(node, id, &key, &tree.nodes[node].path, direction)?;
+                        .intrinsic(node, id, &key, &tree.nodes[node].path, query)?;
+                self.measurements.intrinsic[node][query.index()] = Some(answer);
             }
         }
         Ok(())
@@ -2208,7 +2264,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 let measured_here = match tree.nodes[node].kind {
                     NodeKind::Leaf { .. } => true,
                     NodeKind::Slab { side, .. } => side.direction() == measured,
-                    NodeKind::Grid(_) | NodeKind::Stack(_) => false,
+                    NodeKind::Flex(_) | NodeKind::Grid(_) | NodeKind::Stack(_) => false,
                 };
                 measured_here.then(|| (node, id, length(across.content[node])))
             })
@@ -2343,8 +2399,15 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let fitting: Vec<usize> = tree
             .members(root)
             .filter(|&node| {
-                tree.grid(node)
-                    .is_some_and(|grid| matches!(grid.kind, GridKind::Grid { fit_aspect: true }))
+                tree.grid(node).is_some_and(|grid| {
+                    matches!(
+                        grid.kind,
+                        GridKind::Grid {
+                            fit_aspect: true,
+                            ..
+                        }
+                    )
+                })
             })
             .collect();
         let mut caps = Vec::new();
@@ -2425,6 +2488,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         for node in tree.members(root) {
             let NodeKind::Leaf {
                 aspect: Some(ratio),
+                ..
             } = tree.nodes[node].kind
             else {
                 continue;
@@ -2465,6 +2529,10 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             };
             let kind = match &node.kind {
                 NodeKind::Leaf { .. } => RegionKind::Leaf,
+                NodeKind::Flex(flex) => RegionKind::Flex {
+                    direction: flex.direction,
+                    lines: self.flex[&index].lines.clone(),
+                },
                 NodeKind::Slab {
                     side,
                     extent,
@@ -2497,8 +2565,8 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                         GridKind::Wrap(_) => self.wrap_region(index, tracks),
                         GridKind::Grid { .. } => RegionKind::Grid { tracks },
                         GridKind::Sequence(sequence) => match sequence.direction {
-                            Direction::Horizontal => RegionKind::Row { tracks },
-                            Direction::Vertical => RegionKind::Column { tracks },
+                            Direction::Horizontal => RegionKind::HConcat { tracks },
+                            Direction::Vertical => RegionKind::VConcat { tracks },
                         },
                     }
                 }
@@ -2544,7 +2612,24 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             .filter_map(|node| tree.nodes[node].id.clone())
             .collect();
         let explanation = self.explain();
-        Ok(Solution::new(size, regions, explanation, stale))
+        let mut solution = Solution::new(size, regions, explanation, stale);
+        for &node in self.flex.keys() {
+            let flex = tree.flex(node).unwrap();
+            let state = &self.states[flex.direction.index()];
+            for &(child, sizing) in &flex.items {
+                if let Some(limit) = sizing.length.or(sizing.max) {
+                    let excess = state.box_min[child] - f64::from(limit);
+                    if excess > GROWTH {
+                        solution.flex_warnings.push(crate::Warning::FlexOverflow {
+                            path: tree.nodes[child].path.clone(),
+                            direction: flex.direction,
+                            excess: excess as f32,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(solution)
     }
 
     /// A Wrap's region: its tracks at its count, and the cells that its last row leaves empty.
@@ -2767,6 +2852,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             match_groups.extend(provenance.groups.iter().map(|(_, group)| group.clone()));
         }
         explanation.sizes = Some(ExplainedSizes {
+            flex: self.explain_flex(),
             owners,
             match_groups,
         });

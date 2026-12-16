@@ -114,9 +114,8 @@ impl<Id: Clone + Eq + Hash> Measured<Id> {
         Ok(&self.solution)
     }
 
-    /// The smallest canvas at which no leaf falls below its minimum, with the stored answers:
-    /// the narrowest width that keeps every leaf at its minimum width, and the height at that
-    /// width. A narrower canvas makes the solution overflow.
+    /// The layout's minimum width and the height at that width, using stored answers.
+    /// Fixed flex slots and partial shrink factors can still leave overflowing content.
     pub fn min_size(&self) -> Result<Size, LayoutError> {
         let options = SolveOptions {
             width: None,

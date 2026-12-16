@@ -21,8 +21,8 @@ use avenger_guides::axis::{Axis, AxisConfig, AxisPart};
 use avenger_guides::legend::{Legend, LegendConfig, LegendSwatches, SymbolSwatches};
 use avenger_guides::{GuideSide, PartExtent};
 use avenger_layout::{
-    Column, Direction, Distribute, Edges, Gap, Layout, Leaf, Measure, Measurement, Overflow, Rect,
-    Row, Side, Size, Slab, SolveOptions, Track,
+    Direction, Distribute, Edges, Gap, HConcat, Layout, Leaf, Measure, Measurement, Overflow, Rect,
+    Side, Size, Slab, SolveOptions, Track, VConcat,
 };
 use avenger_scales::scales::linear::LinearScale;
 use avenger_scales::scales::ordinal::OrdinalScale;
@@ -571,7 +571,7 @@ fn chart_layout(
     let points = controls
         .group_box_layout(POINTS, container, engine, [control(OPACITY), control(SIZE)])
         .gap(Gap::new(10.0));
-    let controls = Column::new([
+    let controls = VConcat::new([
         control(DRAG),
         control(ZOOM_ASPECT),
         Layout::from(points),
@@ -583,7 +583,7 @@ fn chart_layout(
     .gap(Gap::new(12.0))
     .distribute(Direction::Vertical, Distribute::Start)
     .share(false);
-    Row::new([Layout::from(plot), controls.into()])
+    HConcat::new([Layout::from(plot), controls.into()])
         .track(0, Track::fr(1.0))
         .track(1, Track::auto())
         .gap(Gap::new(24.0))

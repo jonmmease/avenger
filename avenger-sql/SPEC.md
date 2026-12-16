@@ -224,7 +224,7 @@ FROM orders AS o JOIN customers AS c USING (customer_id)
 A dot passes a value to a function as the first positional argument. The following expressions both trim a name, convert it to uppercase and take its first three characters.
 
 ```sql
-FROM players
+FROM UNNEST(['  Alice  ', ' Bob ']) AS name
 |> SELECT (name).TRIM().UPPER().LEFT(3) AS badge,
           LEFT(UPPER(TRIM(name)), 3) AS same_badge
 ```
@@ -238,7 +238,7 @@ Normal argument and scope rules apply, including lambda arguments, named options
 `APPLY(value, x -> expression)` evaluates the value once and gives it a local name. This can make a formula easier to read when several terms use the same intermediate result.
 
 ```sql
-FROM players
+FROM UNNEST([STRUCT([2, -1, 3] AS scores)])
 |> SELECT (scores)
      .ARRAY_FILTER(x -> x > 0)
      .ARRAY_SUM()

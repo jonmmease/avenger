@@ -2,7 +2,7 @@
 
 Compute rectangles for plots, axes, titles, and legends. Build a layout tree,
 provide content sizes, and use the result to position your chart's drawing commands.
-Nested rows and columns can align plot areas and share guides across panels.
+Nested `HConcat` and `VConcat` containers can align plot areas and share guides across panels.
 Your application supplies the data, scales, text measurement, and rendering.
 
 The default build has no runtime dependencies and supports WebAssembly. The
@@ -13,7 +13,7 @@ optional `diagnostics` feature adds Avenger dependencies for visual debugging.
 This layout places two plots side by side and reserves space for their axes:
 
 ```rust
-use avenger_layout::{Layout, Leaf, Rect, Row, Side, Size, Slab, SolveOptions};
+use avenger_layout::{HConcat, Layout, Leaf, Rect, Side, Size, Slab, SolveOptions};
 
 let plot = |index| {
     Leaf::new()
@@ -22,7 +22,7 @@ let plot = |index| {
         .slab(Side::Left, Slab::new().id(("y-axis", index)).min_width(40.0))
         .slab(Side::Bottom, Slab::new().id(("x-axis", index)).min_height(24.0))
 };
-let layout: Layout<(&str, usize)> = Row::new([plot(0), plot(1)]).into();
+let layout: Layout<(&str, usize)> = HConcat::new([plot(0), plot(1)]).into();
 let solution = layout.solve(&SolveOptions::sized(600.0, 300.0)).unwrap();
 
 let first_plot = solution.region(&("plot", 0)).unwrap().content;
@@ -50,32 +50,49 @@ Choose a container according to how its children should be arranged:
 
 | Container | Use it for |
 | --- | --- |
-| `Row` | Children placed left to right, such as adjacent plots. |
-| `Column` | Children placed top to bottom, such as a chart and a caption. |
+| `HConcat` | Children placed left to right, such as adjacent plots. |
+| `VConcat` | Children placed top to bottom, such as a chart and a caption. |
 | `Grid` | Explicit rows, columns, and spans, such as a dashboard. |
 | `Wrap` | Equal-width panels that reflow into rows as the width changes. |
 | `Flow` | Variable-width items that break into lines, such as legend entries. |
+| `Flex` | Independent controls that grow or shrink along a row, column or wrapped line. |
 
-Nested `Row`s and `Column`s share tracks by default. A track is a row or column
-of the resulting table. In a `Column` of `Row`s, corresponding columns line up.
-In a `Row` of `Column`s, corresponding rows line up. A `Row` inside a `Row` adds
-its children to the outer row's columns. A standalone child spans the table in
-the cross direction: `Column[Row[a, b], c]` puts `c` beneath both `a` and `b`.
+`HConcat` and `VConcat` correspond to `hconcat` and `vconcat` in Avenger SQL.
+Use them when plots need to align their drawing areas or share guides.
+Use `Flex::row()` or `Flex::column()` when each child should size its own guides
+and grow or shrink independently.
+
+Nested concats share tracks by default. Each track is a row or column of the
+resulting table. A `VConcat` of horizontal concats aligns corresponding columns.
+An `HConcat` of vertical concats aligns corresponding rows. Nesting two horizontal
+concats adds the inner children to the outer row. A standalone child spans the
+table in the cross direction. For example, `VConcat[HConcat[a, b], c]` puts `c`
+beneath both `a` and `b`.
 
 Use `share(false)` when child containers need independent layouts. For example,
-`Column::new([row_a, row_b]).share(false)` lets the two rows choose their column
-widths separately. A `Grid`, `Wrap`, or `Flow` also gives each child an independent
-layout within its cell.
+`VConcat::new([row_a, row_b]).share(false)` lets the two rows choose their column
+widths separately. A concat inside a `Grid`, `Wrap`, `Flow`, or `Flex` starts its
+own table.
 
 Only the outermost sequence in a shared table can set padding, a maximum size,
 placement, `distribute`, or `Overflow::Contain`. Setting these on a sequence that
 joins its parent's table returns `LayoutError::SharedSequenceSetting`. Disable
 sharing when a nested container needs those settings.
 
-A child of a `Row` or `Column` can use `span(n)` to occupy multiple tracks in the
+A child of an `HConcat` or `VConcat` can use `span(n)` to occupy multiple tracks in the
 parent's direction. For a `Grid`, declare column and row tracks with `Grid::new`
 and place children with `GridSlot::new(column, row).span(columns, rows)`. Track
 indices start at zero. Empty cells are allowed.
+
+By default, a grid aligns plot edges across cells. In the first image the taller
+axis sets the bottom edge of both plots. Use `Grid::new(columns, rows).independent_cells()`
+to reserve guide space inside each cell. In the second image, plot A uses the
+extra height above its shorter axis. The grid still sizes tracks, gaps and spans
+together. Tag rules on the grid or its ancestors cannot reach into the cells.
+Each cell can still share guides among its own children.
+
+![Grid with aligned plot edges](../avenger-layout-gallery/tests/baselines/grid_coordinated_cells.png)
+![Grid with independent cells](../avenger-layout-gallery/tests/baselines/grid_independent_cells.png)
 
 For responsive facets, set a column minimum and an optional column limit:
 
@@ -103,6 +120,74 @@ children's guides do not collapse or merge. Use
 Children of `Wrap` and `Flow` cannot span tracks. Both use `Track::fr(1.0)` for
 their rows by default. Use `rows(track)` to change row sizing.
 
+## Size independent items with flex
+
+Use `Flex::row()` for a toolbar or `Flex::column()` for a vertical group.
+`Flex::wrap(FlexWrap::Greedy)` starts a new line before the next item would
+exceed the available width. Each line divides its own spare space.
+
+```rust
+use avenger_layout::{Flex, FlexItem, FlexWrap, Layout, Leaf, SolveOptions};
+
+let card = |id, weight| FlexItem::new(Leaf::new().id(id))
+    .basis(100.0)
+    .grow(weight);
+let layout: Layout<usize> = Flex::wrap(FlexWrap::Greedy)
+    .gap(10.0)
+    .item(card(0, 1.0))
+    .item(card(1, 2.0))
+    .item(card(2, 1.0))
+    .into();
+
+let result = layout.solve(&SolveOptions::sized(300.0, 90.0)).unwrap();
+let widths = [0, 1, 2].map(|id| result.region(&id).unwrap().slot.width);
+assert_eq!(widths, [130.0, 160.0, 300.0]);
+```
+
+The first two cards and their gap use 210 pixels. Their growth weights split
+the remaining 90 pixels into 30 and 60. The last card grows alone. At 320
+pixels all three fit. With `FlexWrap::OnePerLine` the cards switch from a
+single line to one card per line as soon as the full row no longer fits.
+
+Use `child(leaf)` for the defaults. The basis starts at the natural size,
+`grow` defaults to zero and `shrink` to one. The basis includes padding and
+contained guides. A flexible basis smaller than the padding starts at the
+amount of padding, as in Chrome. Line breaks use the basis within the
+item's limits before shrinking. On a single line, items absorb a deficit in
+proportion to their shrink factors times their original bases excluding
+padding. When a factor sum is below one, the line can leave spare space
+or overflow.
+
+An unconstrained root places the bounded natural sizes on one line. A
+growing, shrinkable child contributes its natural size even with a zero
+basis. A bare leaf with no preferred size uses its basis. An explicit
+max-content size of zero still counts as a measurement. Once a parent
+assigns a definite slot, the flex rules apply within that slot.
+
+Supply a soft minimum with `Leaf::min_content_width` or the
+`Measure::min_content_width` callback. An explicit item minimum such as
+`min(0.0)` replaces that suggestion. The child's declared minimum, measured
+width and height, and required guides still apply. Use `length` on its own
+for a fixed slot. `Solution::warnings` reports `Warning::FlexOverflow` if
+a hard minimum exceeds the fixed slot or an explicit item maximum.
+The slot stays fixed in the first case and expands in the second.
+
+The container stretches into its assigned space by default. Use
+`place(Direction::Vertical, Placement::fit(Position::Start))` to fit a row
+to its content height. `justify_content` positions items along each line
+after growth. Wrapped lines keep their natural heights when space is short
+and split extra height equally when space permits. `align_items` sets
+cross-axis placement within a line and `align_self` overrides it for one
+item. The child's own placement still applies inside the resulting slot.
+A flex item keeps its guides and nested tables independent of its siblings.
+
+Each item keeps its child path across line breaks. `RegionKind::Flex`
+reports ranges of child indices. With `SolveOptions::explain` enabled,
+`Solution::report` shows each basis, limit, final size and the reason the
+item stopped growing or shrinking. `explain_at` returns lines with an item
+under the point. Callers with exhaustive matches on `Layout`, `RegionKind`
+or `Warning` need to handle the new variants.
+
 ## Control sizes and spacing
 
 `min_size` and `max_size` bound a node's content. For a container, that content
@@ -115,7 +200,7 @@ Max-content is the size content would take without a space constraint, such as
 the width of unwrapped text. Declare it with `Leaf::max_content`, or return it from
 `Measure::max_content`.
 
-Use `Row::track` for a column and `Column::track` for a row. `tracks` sets the
+Use `HConcat::track` for a column and `VConcat::track` for a row. `tracks` sets the
 default for all their tracks. These indices count tracks, including spans, rather
 than children. Undeclared tracks use `Track::fr(1.0)`. Declarations for the same
 track in a shared table must agree.
@@ -138,6 +223,56 @@ that space first, so changing distribution may have no visible effect.
 larger. Add `clearance` to reserve space beyond the guides themselves:
 `Gap::new(12.0).clearance(4.0)`. Use `gap` on sequences, `Wrap`, and `Flow`, or
 `column_gap` and `row_gap` on a `Grid`.
+
+### Size a grid around its content
+
+Use `Track::auto()` for a label and `Track::fr(1.)` for a slider. A heading
+that spans both columns sets the natural width of the form. The label keeps
+its width as the form grows or shrinks.
+
+```rust
+use avenger_layout::{Grid, GridSlot, Layout, Leaf, Size, SolveOptions, Track};
+
+let form: Layout<usize> = Grid::new(
+    [Track::auto(), Track::fr(1.)],
+    [Track::auto(), Track::auto()],
+)
+.child(
+    GridSlot::new(0, 0).span(2, 1),
+    Leaf::new().max_content(Size::new(300., 20.)),
+)
+.child(GridSlot::new(0, 1), Leaf::new().min_width(80.))
+.child(GridSlot::new(1, 1), Leaf::new().min_width(120.).id(1))
+.into();
+
+let natural = form.solve(&SolveOptions::default()).unwrap();
+assert_eq!(natural.region(&1).unwrap().slot.width, 220.);
+let narrow = form.solve(&SolveOptions::sized(220., 60.)).unwrap();
+assert_eq!(narrow.region(&1).unwrap().slot.width, 140.);
+```
+
+The heading requests 300 pixels through `max_content`. At 220 pixels the
+heading can wrap or overflow. Use `min_width` to require a width. The grid
+reserves that minimum even when its tracks overflow the canvas.
+
+A `Grid` uses the [CSS Grid rules for flexible tracks](https://www.w3.org/TR/css-grid-2/#algo-flex-tracks)
+on each axis. At natural size, each item that crosses a flexible track
+contributes to the size of one `fr` across the grid. The calculation includes
+the gaps and fixed tracks inside each span. With a fixed canvas, tracks
+that reach their minimum keep it and the others divide the remaining space.
+If their weights total less than one, they take only that fraction of the
+space. The default `Distribute::Stretch` shares the rest among `auto` tracks.
+Concats, wraps and guide stacks use relative weights.
+
+In this three-column grid the label and readout stay at 62 and 50 pixels.
+The two gaps take 20 pixels. At widths of 260, 320 and 460 pixels, the
+slider takes 128, 188 and 328 pixels.
+
+![Narrow settings grid](../avenger-layout-gallery/tests/baselines/grid_fr_narrow.png)
+![Settings grid at natural width](../avenger-layout-gallery/tests/baselines/grid_fr_natural.png)
+![Wide settings grid](../avenger-layout-gallery/tests/baselines/grid_fr_wide.png)
+
+### Fit an aspect ratio
 
 A `Leaf::aspect(ratio)` fits its content to a width-to-height ratio inside its
 allocated space. This differs from `Track::aspect`, which sizes a whole row.
@@ -170,7 +305,7 @@ aspect can run past its short side instead of squeezing to its length.
 Several guides can share one strip with `slab_stack`. A `SlabStack` is one band,
 as thick as its thickest member, outward of the slabs and stacks before it. Its
 member slabs divide the band's length along the side by tracks, with the track
-rules of a `Row` or `Column`: an `auto` track grows toward its member's
+rules of an `HConcat` or `VConcat`: an `auto` track grows toward its member's
 max-content length, and `fr` tracks share the rest. Without an `fr` track, the
 default distribution keeps the members together at the stack's start. A gap
 between two members grows to hold their overhang. This legend takes its
@@ -239,8 +374,9 @@ is reserved:
 | `Overflow::Contain` | Reserve space inside the node's slot. Useful for a padded dashboard card. |
 | `Overflow::Flush` | Reserve no space for overflow. Content may overlap neighboring regions. |
 
-The root contains overflow that it would otherwise propagate. Node `padding`
-reserves space inside the node regardless of its overflow policy.
+The root, flex items and independent grid cells contain overflow that they would
+otherwise propagate. Node `padding` reserves space inside the node regardless of
+its overflow policy.
 `SolveOptions::padding` reserves an outer margin within the requested canvas.
 These policies allocate rectangles. Your renderer controls clipping.
 
@@ -251,7 +387,7 @@ For an inset or annotation that should not affect surrounding sizes, use an
 
 A **tag** identifies a role, such as `x-labels` or `y-title`. A **content key**
 identifies what is drawn. Build every panel with its guides, then apply rules on
-a containing `Row`, `Column`, `Grid`, or `Wrap`:
+a containing `HConcat`, `VConcat`, `Grid`, or `Wrap`:
 
 - `match_tag(tag)` equalizes tagged track sizes, gap sizes, or slab thicknesses
   within its scope. Each kind and direction is matched separately. It does not
@@ -260,7 +396,7 @@ a containing `Row`, `Column`, `Grid`, or `Wrap`:
   with the same content key. For bottom axes, runs follow columns. For left axes,
   they follow rows. Runs do not cross separate tables or incompatible spans, or a
   panel that draws a different guide on that side.
-  Slabs on a `Row` or `Column` take part too, so the facet labels above each row
+  Slabs on an `HConcat` or `VConcat` take part too, so the facet labels above each row
   of a grid collapse to the top one.
 - `merge_tag(tag)` first collapses guides, then replaces the remaining guides on
   a side with one on the container if they have the same key, collectively
@@ -277,7 +413,7 @@ a `Wrap`, whose children are separate tables.
 This pair of vertically stacked plots shares one bottom axis:
 
 ```rust
-use avenger_layout::{Column, Layout, Leaf, Side, Size, Slab, SolveOptions};
+use avenger_layout::{Layout, Leaf, Side, Size, Slab, SolveOptions, VConcat};
 
 let panel = |index| {
     Leaf::new()
@@ -292,7 +428,7 @@ let panel = |index| {
                 .content_key("month-domain/month-format/12px-font"),
         )
 };
-let layout: Layout<(&str, usize)> = Column::new([panel(0), panel(1)])
+let layout: Layout<(&str, usize)> = VConcat::new([panel(0), panel(1)])
     .collapse_tag("x-labels")
     .into();
 let solution = layout.solve(&SolveOptions::sized(400.0, 300.0)).unwrap();
@@ -426,7 +562,8 @@ cache. Choose the next operation according to what changed:
 
 A drag over a chart with axes calls `remeasure` on each frame, because an axis's labels answer
 only at the length that was asked. After `resize`, check `solution.stale()`. It identifies content that used a
-fallback measurement. Remeasure before relying on those sizes. `resize` leaves
+fallback measurement, including a forgotten intrinsic answer that was `None`.
+Remeasure before relying on those sizes. `resize` leaves
 the stored solution unchanged. Cached answers remain valid only while the content
 and measurement settings they describe remain unchanged.
 
@@ -449,8 +586,21 @@ with `explanation()`, print them with `report()`, or query a point with
 With the `diagnostics` feature, `diagnostics::diagnostic_scene` creates an Avenger
 scene graph for inspection. `diagnostics::diagnostic_layer` creates an overlay to
 add to your chart. Both take an ID-naming function and a `LabelEngine`. Enable
-`explain` to include tracks and gaps. See the
-[diagnostic gallery](../avenger-layout-gallery/tests/baselines/) for examples.
+`explain` to include tracks, gaps and flex lines.
+
+A dashed violet outline marks each flex line. Darker violet bands show the
+configured gaps. In a justified row, the lighter space beside a gap comes
+from justification. A green bar marks an item larger than its basis and
+an orange bar marks a smaller one. The bar runs along the main axis.
+Teal stripes show where a child extends beyond its fixed slot.
+
+Compare the same seven cards at [430 pixels](../avenger-layout-gallery/tests/baselines/flex_wrap_wide.png)
+and [320 pixels](../avenger-layout-gallery/tests/baselines/flex_wrap_narrow.png).
+The [diagnostic gallery](../avenger-layout-gallery/tests/baselines/) also shows
+[sizing](../avenger-layout-gallery/tests/baselines/flex_sizing.png),
+[alignment](../avenger-layout-gallery/tests/baselines/flex_alignment.png),
+[a nested grid](../avenger-layout-gallery/tests/baselines/flex_nested_grid.png)
+and [overflow](../avenger-layout-gallery/tests/baselines/flex_overflow.png).
 
 The [chart_grid example](../avenger-layout-gallery/examples/chart_grid/) measures
 each axis's ticks, labels, and title in their own slabs, and its legend in one, with the

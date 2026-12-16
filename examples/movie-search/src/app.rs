@@ -22,8 +22,8 @@ use avenger_geometry::data::SceneData;
 use avenger_guides::axis::{Axis, AxisConfig, AxisPart};
 use avenger_guides::{GuideSide, PartExtent};
 use avenger_layout::{
-    Column, Direction, Edges, Gap, Layout, Leaf, Measure, Measurement, Overflow, Placement,
-    Position, Rect, Side, Size, Slab, SolveOptions, Track,
+    Direction, Edges, Gap, Layout, Leaf, Measure, Measurement, Overflow, Placement, Position, Rect,
+    Side, Size, Slab, SolveOptions, Track, VConcat,
 };
 use avenger_scales::scales::linear::LinearScale;
 use avenger_scenegraph::marks::group::SceneGroup;
@@ -187,7 +187,7 @@ fn layout() -> Layout<Part> {
     let search = Leaf::new()
         .id(Part::Widget(SEARCH.to_string()))
         .place(Direction::Horizontal, Placement::fit(Position::Start));
-    Column::new([Layout::from(search), plot.into()])
+    VConcat::new([Layout::from(search), plot.into()])
         .track(0, Track::auto())
         .track(1, Track::fr(1.0))
         .gap(Gap::new(20.0))

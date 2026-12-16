@@ -4,8 +4,9 @@
 
 use avenger_layout::diagnostics::{diagnostic_layer, diagnostic_scene};
 use avenger_layout::{
-    Column, Direction, Gap, Grid, GridSlot, Layout, Leaf, Measure, Measurement, Overflow, Overlay,
-    Placement, Position, Row, Side, Size, Slab, SlabStack, Solution, SolveOptions, Track, Wrap,
+    Direction, Distribute, Flex, FlexItem, FlexWrap, Gap, Grid, GridSlot, HConcat, Layout, Leaf,
+    Measure, Measurement, Overflow, Overlay, Placement, Position, Side, Size, Slab, SlabStack,
+    Solution, SolveOptions, Track, VConcat, Wrap,
 };
 use avenger_render_fixtures::raster::{assert_baseline, svg_to_png};
 use avenger_scenegraph::marks::mark::SceneMark;
@@ -29,14 +30,14 @@ fn auto(count: usize) -> Vec<Track> {
     vec![Track::auto(); count]
 }
 
-/// A Row whose columns are Auto, so that each takes its content's size.
-fn auto_row(children: impl IntoIterator<Item = impl Into<L>>) -> Row<Id> {
-    Row::new(children).tracks(Track::auto())
+/// An HConcat whose columns are Auto, so that each takes its content's size.
+fn auto_row(children: impl IntoIterator<Item = impl Into<L>>) -> HConcat<Id> {
+    HConcat::new(children).tracks(Track::auto())
 }
 
-/// A Column whose rows are Auto, so that each takes its content's size.
-fn auto_column(children: impl IntoIterator<Item = impl Into<L>>) -> Column<Id> {
-    Column::new(children).tracks(Track::auto())
+/// A VConcat whose rows are Auto, so that each takes its content's size.
+fn auto_column(children: impl IntoIterator<Item = impl Into<L>>) -> VConcat<Id> {
+    VConcat::new(children).tracks(Track::auto())
 }
 
 fn explained(width: Option<f32>, height: Option<f32>) -> SolveOptions {
@@ -60,6 +61,217 @@ fn render(name: &str, solution: &Solution<Id>) {
 
 fn solve(layout: impl Into<L>, options: SolveOptions) -> Solution<Id> {
     layout.into().solve(&options).unwrap()
+}
+
+#[test]
+fn flex_sizing() {
+    let item = |id, basis| FlexItem::new(leaf(0., 48.).id(id)).basis(basis);
+    let grow = Flex::row()
+        .gap(10.)
+        .item(item("grow 1", 80.).grow(1.))
+        .item(item("grow 2", 80.).grow(2.))
+        .item(item("grow 1, max 100", 80.).grow(1.).max(100.));
+    let shrink = Flex::row()
+        .gap(10.)
+        .item(item("basis 300", 300.))
+        .item(item("basis 150", 150.))
+        .item(item("min 100", 100.).min(100.));
+    let fixed = Flex::row()
+        .gap(10.)
+        .item(FlexItem::new(leaf(0., 48.).id("left 80")).length(80.))
+        .item(item("fill", 0.).grow(1.))
+        .item(FlexItem::new(leaf(0., 48.).id("right 80")).length(80.));
+    let layout = Flex::column()
+        .gap(12.)
+        .child(grow)
+        .child(shrink)
+        .child(fixed);
+    render("flex_sizing", &solve(layout, explained(Some(420.), None)));
+}
+
+fn cards(width: f32) -> Solution<Id> {
+    let layout = ["A", "B", "C", "D", "E", "F", "G"].into_iter().fold(
+        Flex::wrap(FlexWrap::Greedy).column_gap(10.).row_gap(14.),
+        |row, id| row.item(FlexItem::new(leaf(0., 42.).id(id)).basis(100.).grow(1.)),
+    );
+    solve(layout, explained(Some(width), Some(180.)))
+}
+
+#[test]
+fn flex_wrap_wide() {
+    render("flex_wrap_wide", &cards(430.));
+}
+
+#[test]
+fn flex_wrap_narrow() {
+    render("flex_wrap_narrow", &cards(320.));
+}
+
+#[test]
+fn flex_overlay_draws_line_details_only_when_explained() {
+    let engine = bundled_label_engine();
+    for explain in [false, true] {
+        let layout = Flex::column()
+            .gap(6.)
+            .child(leaf(90., 20.).id("top"))
+            .item(FlexItem::new(leaf(90., 20.).id("bottom")).grow(1.));
+        let result = solve(
+            layout,
+            SolveOptions {
+                explain,
+                ..SolveOptions::sized(90., 100.)
+            },
+        );
+        let layer = diagnostic_layer(&result, &|id| id.to_string(), &engine).unwrap();
+        let has = |prefix: &str| {
+            layer
+                .marks
+                .iter()
+                .any(|mark| mark.mark_name().starts_with(prefix))
+        };
+        assert!(has("content:"));
+        for prefix in ["flex-line:", "flex-gap:", "flex-size:"] {
+            assert_eq!(has(prefix), explain);
+        }
+        assert!(!has("empty:"));
+    }
+}
+
+#[test]
+fn flex_alignment() {
+    let item =
+        |id, position| FlexItem::new(leaf(72., 28.).id(id)).align_self(Placement::fit(position));
+    let row = Flex::row()
+        .gap(12.)
+        .justify_content(Distribute::SpaceBetween)
+        .item(item("start", Position::Start))
+        .item(item("center", Position::Center))
+        .item(item("end", Position::End))
+        .child(leaf(72., 28.).id("stretch"));
+    render(
+        "flex_alignment",
+        &solve(row, explained(Some(444.), Some(124.))),
+    );
+}
+
+#[test]
+fn flex_nested_grid() {
+    let filters = Flex::column()
+        .gap(8.)
+        .child(leaf(90., 30.).id("Filter"))
+        .item(FlexItem::new(leaf(90., 46.).id("Choices")).grow(1.))
+        .child(leaf(90., 28.).id("Reset"));
+    let plots = Grid::new(
+        [Track::fr(1.), Track::fr(1.)],
+        [Track::fr(1.), Track::fr(1.)],
+    )
+    .column_gap(Gap::new(8.))
+    .row_gap(Gap::new(8.))
+    .child(GridSlot::new(0, 0).span(2, 1), leaf(0., 0.).id("Overview"))
+    .child(GridSlot::new(0, 1), leaf(0., 0.).id("Detail A"))
+    .child(GridSlot::new(1, 1), leaf(0., 0.).id("Detail B"));
+    let layout = Flex::row()
+        .gap(14.)
+        .child(filters)
+        .item(FlexItem::new(plots).grow(1.));
+    render(
+        "flex_nested_grid",
+        &solve(layout, explained(Some(400.), Some(184.))),
+    );
+}
+
+#[test]
+fn flex_overflow() {
+    let plot = leaf(130., 100.)
+        .id("Plot")
+        .slab(Side::Left, Slab::new().id("Axis").min_width(24.));
+    let layout = Flex::row()
+        .gap(50.)
+        .item(FlexItem::new(plot).length(120.))
+        .child(leaf(100., 100.).id("Neighbor"))
+        .slab(Side::Bottom, Slab::new().id("Shared guide").min_height(28.));
+    render(
+        "flex_overflow",
+        &solve(layout, explained(Some(270.), Some(160.))),
+    );
+}
+
+fn settings_grid() -> Grid<Id> {
+    let mut grid = Grid::new([Track::auto(), Track::fr(1.), Track::auto()], auto(3))
+        .independent_cells()
+        .column_gap(Gap::new(10.))
+        .row_gap(Gap::new(8.))
+        .child(
+            GridSlot::new(0, 0).span(3, 1),
+            leaf(0., 32.)
+                .max_content(Size::new(320., 32.))
+                .id("Playback settings"),
+        );
+    for (row, label, width, control, value) in [
+        (1, "Volume", 62., "Volume slider", "65%"),
+        (2, "Speed", 52., "Speed slider", "1.25×"),
+    ] {
+        grid = grid
+            .child(GridSlot::new(0, row), leaf(width, 30.).id(label))
+            .child(GridSlot::new(1, row), leaf(110., 30.).id(control))
+            .child(GridSlot::new(2, row), leaf(50., 30.).id(value));
+    }
+    grid
+}
+
+#[test]
+fn grid_fr_narrow() {
+    render(
+        "grid_fr_narrow",
+        &solve(settings_grid(), explained(Some(260.), None)),
+    );
+}
+
+#[test]
+fn grid_fr_natural() {
+    render(
+        "grid_fr_natural",
+        &solve(settings_grid(), explained(None, None)),
+    );
+}
+
+#[test]
+fn grid_fr_wide() {
+    render(
+        "grid_fr_wide",
+        &solve(settings_grid(), explained(Some(460.), None)),
+    );
+}
+
+fn grid_with_axes() -> Grid<Id> {
+    let plot = |id, axis, height| {
+        leaf(0., 0.)
+            .id(id)
+            .slab(Side::Bottom, Slab::new().id(axis).min_height(height))
+    };
+    Grid::new([Track::fr(1.), Track::fr(1.)], [Track::fr(1.)])
+        .column_gap(Gap::new(12.))
+        .child(GridSlot::new(0, 0), plot("Plot A", "Short axis", 24.))
+        .child(GridSlot::new(1, 0), plot("Plot B", "Tall axis", 56.))
+}
+
+#[test]
+fn grid_coordinated_cells() {
+    render(
+        "grid_coordinated_cells",
+        &solve(grid_with_axes(), explained(Some(320.), Some(180.))),
+    );
+}
+
+#[test]
+fn grid_independent_cells() {
+    render(
+        "grid_independent_cells",
+        &solve(
+            grid_with_axes().independent_cells(),
+            explained(Some(320.), Some(180.)),
+        ),
+    );
 }
 
 #[test]
@@ -214,7 +426,7 @@ fn aspect_tracks() {
 #[test]
 fn table_facets() {
     let facet = |ids: &[Id]| {
-        Row::new(ids.iter().map(|&id| leaf(0.0, 50.0).id(id)))
+        HConcat::new(ids.iter().map(|&id| leaf(0.0, 50.0).id(id)))
             .tracks(Track::fr(1.0).tag("column"))
             .gap(Gap::new(10.0))
     };
@@ -232,7 +444,7 @@ fn three_facet_levels() {
             .slab(Side::Left, Slab::new().min_width(axis));
         auto_row([leaf(60.0, 40.0).id(a), second]).gap(Gap::new(10.0).tag("panel"))
     };
-    let facet = |panels: Row<Id>, legend: Id, title: f32| {
+    let facet = |panels: HConcat<Id>, legend: Id, title: f32| {
         let legend = leaf(40.0, 30.0)
             .id(legend)
             .slab(Side::Left, Slab::new().min_width(title));
@@ -408,11 +620,11 @@ fn shared_guides() {
             )
     };
     let region = |header: Id, y: &'static str, panels: [usize; 3]| {
-        Row::new(panels.map(|p| panel(p, y)))
+        HConcat::new(panels.map(|p| panel(p, y)))
             .gap(Gap::new(8.0))
             .slab(Side::Top, Slab::new().id(header))
     };
-    let figure = Column::new([
+    let figure = VConcat::new([
         region("header north", "y-labels/north", [0, 1, 2]),
         region("header south", "y-labels/south", [3, 4, 5]),
     ])

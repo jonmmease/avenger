@@ -1,7 +1,7 @@
 use avenger_layout::{
-    Column, Direction, Distribute, Edges, Gap, Grid, GridSlot, Layout, LayoutError, Leaf, Measure,
-    Measurement, Overflow, Overlay, Placement, Position, Row, Side, Size, Slab, SlabStack,
-    SolveOptions, Track, Wrap,
+    Direction, Distribute, Edges, Gap, Grid, GridSlot, HConcat, Layout, LayoutError, Leaf, Measure,
+    Measurement, Overflow, Overlay, Placement, Position, Side, Size, Slab, SlabStack, SolveOptions,
+    Track, VConcat, Wrap,
 };
 
 type L = Layout<&'static str>;
@@ -37,7 +37,7 @@ fn slots_outside_the_grid_are_rejected() {
 #[test]
 fn non_finite_inputs_are_rejected() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let in_grid = |child: Layout<&'static str>| Column::new([child]);
+        let in_grid = |child: Layout<&'static str>| VConcat::new([child]);
         let cases: Vec<L> = vec![
             Leaf::new().min_size(Size::new(bad, 10.0)).into(),
             leaf().slab(Side::Top, Slab::new().min_height(bad)).into(),
@@ -45,13 +45,13 @@ fn non_finite_inputs_are_rejected() {
             Grid::new([Track::fr(bad)], auto(1)).into(),
             Grid::new([Track::fr_max(1.0, bad)], auto(1)).into(),
             Grid::new([Track::fr_basis(1.0, bad)], auto(1)).into(),
-            Column::new([leaf()]).gap(Gap::new(bad)).into(),
-            Column::new([leaf()])
+            VConcat::new([leaf()]).gap(Gap::new(bad)).into(),
+            VConcat::new([leaf()])
                 .gap(Gap::new(0.0).clearance(bad))
                 .into(),
             Grid::new(auto(1), auto(1)).column_gap(Gap::new(bad)).into(),
-            Row::new([leaf()]).track(0, Track::px(bad)).into(),
-            Row::new([leaf()]).tracks(Track::fr(bad)).into(),
+            HConcat::new([leaf()]).track(0, Track::px(bad)).into(),
+            HConcat::new([leaf()]).tracks(Track::fr(bad)).into(),
             leaf()
                 .overlay(Overlay::new(leaf()).rect(0.0, 0.0, bad, 1.0))
                 .into(),
@@ -118,7 +118,7 @@ fn out_of_range_values_are_rejected() {
         leaf().aspect(0.0).into(),
         Grid::new([Track::px(-5.0)], auto(1)).into(),
         Grid::new([Track::fr(-1.0)], auto(1)).into(),
-        Row::new([leaf().span(0)]).into(),
+        HConcat::new([leaf().span(0)]).into(),
         leaf().padding(Edges::new(0.0, -1.0, 0.0, 0.0)).into(),
         Wrap::new([leaf()]).max_columns(0).into(),
         Wrap::new([leaf()]).min_column(-1.0).into(),
@@ -154,7 +154,10 @@ fn out_of_range_values_are_rejected() {
 fn a_maximum_below_the_minimum_is_rejected() {
     let cases: Vec<L> = vec![
         leaf().max_width(5.0).into(),
-        Row::new([leaf()]).min_width(50.0).max_width(20.0).into(),
+        HConcat::new([leaf()])
+            .min_width(50.0)
+            .max_width(20.0)
+            .into(),
         leaf()
             .slab(
                 Side::Left,
@@ -169,7 +172,7 @@ fn a_maximum_below_the_minimum_is_rejected() {
 
 #[test]
 fn duplicate_ids_are_rejected() {
-    let leaves = Row::new([leaf().id("a"), leaf().id("a")]);
+    let leaves = HConcat::new([leaf().id("a"), leaf().id("a")]);
     assert!(matches!(
         solve(leaves),
         Err(LayoutError::DuplicateId { .. })
@@ -182,12 +185,12 @@ fn duplicate_ids_are_rejected() {
 
 #[test]
 fn a_track_past_the_sequence_is_rejected() {
-    let row = Row::new([leaf(), leaf().span(2)]).track(3, Track::auto());
+    let row = HConcat::new([leaf(), leaf().span(2)]).track(3, Track::auto());
     assert!(matches!(
         solve(row),
         Err(LayoutError::TrackOutOfRange { track: 3, .. })
     ));
-    let last = Row::new([leaf(), leaf().span(2)]).track(2, Track::auto());
+    let last = HConcat::new([leaf(), leaf().span(2)]).track(2, Track::auto());
     assert!(solve(last).is_ok());
 }
 
@@ -214,9 +217,9 @@ fn a_span_outside_a_sequence_is_rejected() {
 
 #[test]
 fn sequences_in_one_table_must_declare_tracks_alike() {
-    let pair = || Row::new([leaf(), leaf()]);
+    let pair = || HConcat::new([leaf(), leaf()]);
     let facet = |first: Track, second: Track| {
-        Column::new([pair().track(0, first), pair().track(0, second)])
+        VConcat::new([pair().track(0, first), pair().track(0, second)])
     };
     assert!(matches!(
         solve(facet(Track::fr(2.0), Track::fr(1.0))),
@@ -237,8 +240,8 @@ fn sequences_in_one_table_must_declare_tracks_alike() {
 
 #[test]
 fn a_sequence_in_its_parents_table_cannot_size_the_table() {
-    let joined = |row: Row<&'static str>| Column::new([row, Row::new([leaf()])]);
-    let row = || Row::new([leaf()]);
+    let joined = |row: HConcat<&'static str>| VConcat::new([row, HConcat::new([leaf()])]);
+    let row = || HConcat::new([leaf()]);
     let cases = [
         (
             row().distribute(Direction::Vertical, Distribute::Center),
@@ -274,7 +277,7 @@ fn slabs_that_stand_in_for_each_other_must_be_declared_alike() {
             .content_key("x")
     };
     let column = |second: Slab<&'static str>| {
-        Column::new([
+        VConcat::new([
             leaf().slab(Side::Bottom, labels(10.0)),
             leaf().slab(Side::Bottom, second),
         ])
@@ -290,7 +293,7 @@ fn slabs_that_stand_in_for_each_other_must_be_declared_alike() {
     assert!(solve(column(labels(12.0).content_key("y"))).is_ok());
     assert!(solve(column(labels(12.0).tag("other"))).is_ok());
     assert!(
-        solve(Column::new([
+        solve(VConcat::new([
             leaf().slab(Side::Bottom, labels(10.0)),
             leaf().slab(Side::Bottom, labels(12.0)),
         ]))
@@ -305,13 +308,13 @@ fn a_host_with_two_slabs_of_a_collapsed_tag_on_one_side_is_rejected() {
         .slab(Side::Bottom, labels())
         .slab(Side::Bottom, labels());
     assert!(matches!(
-        solve(Column::new([doubled.clone()]).merge_tag("x-labels")),
+        solve(VConcat::new([doubled.clone()]).merge_tag("x-labels")),
         Err(LayoutError::RepeatedTag {
             side: Side::Bottom,
             ..
         })
     ));
-    assert!(solve(Column::new([doubled])).is_ok());
+    assert!(solve(VConcat::new([doubled])).is_ok());
 }
 
 #[test]
@@ -320,7 +323,7 @@ fn invalid_aspect_tracks_are_rejected() {
         Grid::new([Track::aspect(0, 1.0)], auto(1)).into(),
         Grid::new(auto(1), [Track::aspect(3, 1.0)]).into(),
         Grid::new(auto(1), [Track::aspect(0, 0.0)]).into(),
-        Column::new([leaf()]).tracks(Track::aspect(0, 1.0)).into(),
+        VConcat::new([leaf()]).tracks(Track::aspect(0, 1.0)).into(),
         Wrap::new([leaf()]).rows(Track::aspect(0, 1.0)).into(),
     ];
     for case in cases {
@@ -377,8 +380,8 @@ impl Measure<&'static str> for Answers {
 #[test]
 fn spans_past_a_tables_tracks_are_rejected() {
     for row in [
-        Row::new([leaf().span(usize::MAX), leaf()]),
-        Row::new([leaf().span(1 << 21)]),
+        HConcat::new([leaf().span(usize::MAX), leaf()]),
+        HConcat::new([leaf().span(1 << 21)]),
     ] {
         assert!(
             matches!(
@@ -425,7 +428,7 @@ fn invalid_measurements_are_rejected() {
 
 #[test]
 fn arithmetic_overflow_is_reported() {
-    let layout = Row::new([
+    let layout = HConcat::new([
         Leaf::<&'static str>::new().min_size(Size::new(f32::MAX, 10.0)),
         Leaf::new().min_size(Size::new(f32::MAX, 10.0)),
     ]);
@@ -478,7 +481,7 @@ fn stacks_that_stand_in_for_each_other_must_be_alike() {
             .content_key("k")
     };
     let pair = |second: Leaf<&'static str>| {
-        Row::new([leaf().slab_stack(Side::Right, stack(2)), second]).collapse_tag("legends")
+        HConcat::new([leaf().slab_stack(Side::Right, stack(2)), second]).collapse_tag("legends")
     };
     for second in [
         leaf().slab_stack(Side::Right, stack(3)),
@@ -495,7 +498,7 @@ fn stacks_that_stand_in_for_each_other_must_be_alike() {
             "{second:?}"
         );
     }
-    let repeated = Row::new([leaf()
+    let repeated = HConcat::new([leaf()
         .slab_stack(Side::Right, stack(2))
         .slab_stack(Side::Right, stack(2))])
     .collapse_tag("legends");
@@ -507,7 +510,7 @@ fn stacks_that_stand_in_for_each_other_must_be_alike() {
 
 #[test]
 fn a_collapse_rule_cannot_name_a_stack_members_tag() {
-    let row = Row::new([leaf().slab_stack(
+    let row = HConcat::new([leaf().slab_stack(
         Side::Right,
         SlabStack::new([Slab::new().tag("legend").content_key("k")]),
     )])

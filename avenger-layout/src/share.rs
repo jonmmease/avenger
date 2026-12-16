@@ -243,12 +243,7 @@ fn place<Id>(
 /// with a slab of that tag there. A sequence that joins its table without such a slab is only
 /// the container of other hosts.
 fn takes_part<Id>(tree: &Tree<Id>, node: usize, tag: &Tag, side: Side) -> bool {
-    tagged_slab(tree, node, tag, side).is_some()
-        || match &tree.nodes[node].kind {
-            NodeKind::Leaf { .. } => true,
-            NodeKind::Grid(_) => !tree.joins(node),
-            NodeKind::Slab { .. } | NodeKind::Stack(_) => false,
-        }
+    tagged_slab(tree, node, tag, side).is_some() || is_cell(tree, node)
 }
 
 /// For a Wrap's left and right sides, the tags whose slabs collapse along its rows: those that
@@ -264,7 +259,9 @@ pub(crate) fn wrap_collapses<Id>(tree: &Tree<Id>, wrap: usize) -> [Vec<Tag>; 2] 
                 }
             }
         }
-        current = tree.nodes[node].parent;
+        current = tree.nodes[node]
+            .parent
+            .filter(|&p| !tree.isolates_children(p));
     }
     Direction::Horizontal.sides().map(|side| {
         tags.iter()
@@ -719,15 +716,15 @@ fn at_side<Id>(
 /// Whether a node is a cell of its table: a leaf, or a container that starts a table of its own.
 fn is_cell<Id>(tree: &Tree<Id>, node: usize) -> bool {
     match &tree.nodes[node].kind {
-        NodeKind::Leaf { .. } => true,
+        NodeKind::Leaf { .. } | NodeKind::Flex(_) => true,
         NodeKind::Grid(_) => !tree.joins(node),
         NodeKind::Slab { .. } | NodeKind::Stack(_) => false,
     }
 }
 
-/// Whether a slab with `tag` and `key` on `side` may pass `cell`: whether each leaf of the cell
-/// draws that slab or nothing on `side`, through itself or a container around it inside the
-/// cell. With no key, only a cell that draws nothing there lets it pass.
+/// Each leaf visible to this table must draw the matching slab or nothing
+/// on this side, including any enclosing nodes up to the cell. Containers with
+/// independent children act as leaves here.
 fn passes<Id>(
     tree: &Tree<Id>,
     cell: usize,
@@ -737,7 +734,9 @@ fn passes<Id>(
 ) -> bool {
     (0..tree.nodes.len())
         .filter(|&leaf| {
-            tree.is_within(leaf, cell) && matches!(tree.nodes[leaf].kind, NodeKind::Leaf { .. })
+            tree.is_within(leaf, cell)
+                && (matches!(tree.nodes[leaf].kind, NodeKind::Leaf { .. })
+                    || tree.isolates_children(leaf))
         })
         .all(|leaf| {
             let mut draws = false;

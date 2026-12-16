@@ -143,20 +143,18 @@ pub enum Extent {
 pub enum TrackSize {
     /// As large as the largest item in the track, and growing toward the largest max-content
     /// size of its items when there is room, before Fr tracks share what is left, as CSS `auto`
-    /// tracks do. Auto tracks also share leftover space when the grid has no Fr tracks and
-    /// distributes by stretching.
+    /// tracks do. With stretch alignment, Auto tracks share any space left in a grid.
     Auto,
     /// A length in layout units. Items larger than the track overflow it.
     Px(f32),
     /// An Auto track that grows toward its items' max-content size no further than the limit,
     /// as CSS `fit-content(limit)` does.
     FitContent(f32),
-    /// `basis` plus a share, by weight, of the space that the other tracks, the gaps and the Fr
-    /// bases leave, as CSS flex items with a `flex-basis` grow: no smaller than its basis or its
-    /// largest item, and no larger than `max`. With a zero basis, the track is a CSS `fr` track.
-    /// Without a canvas size, the share is large enough for every Fr track's largest
-    /// max-content item, so that a container in an Fr column, such as a Wrap, takes its
-    /// max-content size.
+    /// A fixed `basis` plus a share of the remaining space, subject to the
+    /// track's minimum and optional cap. [`Grid`] uses CSS Grid fractions.
+    /// At natural size each spanning item contributes to a common fraction.
+    /// At a fixed size, weights that sum to less than one leave space for
+    /// alignment. Concats, wraps and guide stacks use relative weights.
     Fr {
         weight: f32,
         basis: f32,
@@ -264,12 +262,10 @@ impl Gap {
 }
 
 /// Where a grid puts the space left over after its tracks are sized, as CSS
-/// `justify-content` and `align-content` do. Fr tracks take the leftover space first under every
-/// setting, so only a grid without Fr tracks, or with Fr tracks at their maximums, has space to
-/// place.
+/// `justify-content` and `align-content` do. Fr tracks take their shares first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Distribute {
-    /// Grow the Auto tracks equally, when the grid has no Fr tracks.
+    /// Grow the Auto tracks equally to fill any remaining grid space.
     #[default]
     Stretch,
     Start,
@@ -331,7 +327,7 @@ pub(crate) struct Common<Id> {
     pub overflow: [Overflow; 4],
     /// By [`Direction::index`].
     pub place: [Placement; 2],
-    /// The tracks that the node spans along its parent [`Row`] or [`Column`].
+    /// The tracks that the node spans along its parent [`HConcat`] or [`VConcat`].
     pub span: Option<usize>,
     /// By [`Side::index`].
     pub padding: [f32; 4],
@@ -445,8 +441,8 @@ macro_rules! common_methods {
             self
         }
 
-        /// Spans `tracks` tracks along the parent: columns in a [`Row`], rows in a [`Column`].
-        /// Only a child of a `Row` or `Column` can span, since a [`Grid`] places its children
+        /// Spans `tracks` tracks along the parent: columns in an [`HConcat`], rows in a [`VConcat`].
+        /// Only a child of an `HConcat` or `VConcat` can span, since a [`Grid`] places its children
         /// by [`GridSlot`].
         pub fn span(mut self, tracks: usize) -> Self {
             self.$($common).+.span = Some(tracks);
@@ -465,6 +461,7 @@ pub struct Leaf<Id = usize> {
     pub(crate) content_key: Option<ContentKey>,
     pub(crate) max_content: Option<Size>,
     pub(crate) aspect: Option<f32>,
+    pub(crate) min_content_width: Option<f32>,
 }
 
 impl<Id> Default for Leaf<Id> {
@@ -482,6 +479,7 @@ impl<Id> Leaf<Id> {
             content_key: None,
             max_content: None,
             aspect: None,
+            min_content_width: None,
         }
     }
 
@@ -498,6 +496,13 @@ impl<Id> Leaf<Id> {
     /// [`Measure::max_content`](crate::Measure::max_content) instead.
     pub fn max_content(mut self, size: Size) -> Self {
         self.max_content = Some(size);
+        self
+    }
+
+    /// The intrinsic width before padding. A flex item can override this
+    /// suggestion with an explicit minimum. Use [`Leaf::min_width`] for a hard limit.
+    pub fn min_content_width(mut self, width: f32) -> Self {
+        self.min_content_width = Some(width);
         self
     }
 
@@ -636,7 +641,7 @@ pub(crate) enum SideEntry<Id> {
 /// and stacks attached before it. Its band is as thick as its thickest member, and every
 /// member's region spans the band. The members divide the band's length from the side's start,
 /// the top on a left or right side and the left on a top or bottom side, by their tracks, which
-/// follow a [`Row`]'s or [`Column`]'s track rules. A member's base size is its minimum length,
+/// follow an [`HConcat`]'s or [`VConcat`]'s track rules. A member's base size is its minimum length,
 /// an `auto` track grows toward the member's max-content length, and `fr` tracks share the
 /// rest. Within its segment, a member's content takes its maximum length and placement. Each
 /// member is measured as a slab is, as its thickness at its length, and the gap between two
@@ -833,7 +838,7 @@ macro_rules! rule_methods {
 
 /// A node that places its children in slots on declared column and row tracks.
 ///
-/// A grid's children are separate cells: a [`Row`] or [`Column`] in a grid cell starts its own
+/// A grid's children are separate cells: an [`HConcat`] or [`VConcat`] in a grid cell starts its own
 /// table.
 ///
 /// A grid's minimum and maximum size bound its content, its tracks and gaps, as a leaf's bound
@@ -850,6 +855,7 @@ pub struct Grid<Id = usize> {
     pub(crate) distribute: [Distribute; 2],
     pub(crate) rules: Rules,
     pub(crate) fit_aspect: bool,
+    pub(crate) independent_cells: bool,
 }
 
 /// The tags that a container declares rules for.
@@ -873,7 +879,19 @@ impl<Id> Grid<Id> {
             distribute: [Distribute::Stretch; 2],
             rules: Rules::default(),
             fit_aspect: false,
+            independent_cells: false,
         }
+    }
+
+    /// Reserve space for guides inside each cell instead of aligning plot edges across cells.
+    ///
+    /// The grid still sizes its tracks, gaps and spans together. Like flex items, cells contain
+    /// overflow they would otherwise propagate. An explicit [`Overflow::Flush`] still applies.
+    /// Tag rules on the grid or its ancestors stop at the cell boundary. Rules inside a cell
+    /// still apply, and the grid's own guides remain visible to its parent.
+    pub fn independent_cells(mut self) -> Self {
+        self.independent_cells = true;
+        self
     }
 
     pub fn child(mut self, slot: GridSlot, child: impl Into<Layout<Id>>) -> Self {
@@ -915,7 +933,7 @@ impl<Id> Grid<Id> {
     common_methods!("grid's content, its tracks and gaps", common);
 }
 
-/// The settings that [`Row`] and [`Column`] share.
+/// The settings that [`HConcat`] and [`VConcat`] share.
 #[derive(Clone, Debug)]
 pub(crate) struct Sequence<Id> {
     pub common: Common<Id>,
@@ -950,14 +968,14 @@ macro_rules! sequence {
     ($name:ident, $along:literal, $across:literal, $order:literal, $other:literal) => {
         #[doc = concat!("A node that places its children ", $order, ", one or more ", $along, "s each.")]
         ///
-        #[doc = concat!("A `", stringify!($name), "` shares its tracks with the [`Row`]s and [`Column`]s around it")]
-        /// and inside it by default, so that nested sequences form one table, as the rows of a
-        /// facet line up their columns. A table ends at a [`Grid`], [`Wrap`] or [`Flow`] cell,
+        /// Nested [`HConcat`] and [`VConcat`] containers share tracks
+        /// by default, so nested sequences form one table. For example, the rows of a
+        /// facet line up their columns. A table ends at a [`Grid`], [`Wrap`], [`Flow`] or [`Flex`] cell,
         #[doc = concat!("at a sequence with [`share(false)`](", stringify!($name), "::share), or at the root.")]
         ///
         #[doc = concat!("- A child `", $other, "` lines up with the `", stringify!($name), "`'s other children, and a child `", stringify!($name), "`")]
         #[doc = concat!("  adds its children to the `", stringify!($name), "`'s ", $along, "s.")]
-        /// - A leaf, a [`Grid`], a [`Wrap`], a [`Flow`] or a sequence that does not share is one
+        /// - A leaf, a [`Grid`], a [`Wrap`], a [`Flow`], a [`Flex`] or a sequence that does not share is one
         ///   cell, which spans
         #[doc = concat!("  every ", $across, " of the `", stringify!($name), "`. A child `", $other, "` with fewer ", $across, "s than its")]
         ///   neighbors leaves its last cells empty.
@@ -1031,13 +1049,13 @@ macro_rules! sequence {
     };
 }
 
-sequence!(Row, "column", "row", "left to right", "Column");
-sequence!(Column, "row", "column", "top to bottom", "Row");
+sequence!(HConcat, "column", "row", "left to right", "VConcat");
+sequence!(VConcat, "row", "column", "top to bottom", "HConcat");
 
 /// A node that places its children row by row in as many equal columns as fit its width, so a
 /// facet wrap or a card gallery reflows as the canvas resizes.
 ///
-/// A `Wrap` that chooses `k` columns solves as a [`Column`] of [`Row`]s with `k` children per
+/// A `Wrap` that chooses `k` columns solves as a [`VConcat`] of [`HConcat`]s with `k` children per
 /// row would, with equal `Fr(1)` columns as CSS `repeat(auto-fit, minmax(min, 1fr))` gives,
 /// except that each column gap takes the largest gap that any two children could need, so that
 /// the widths do not depend on the count. Its children are its table's cells, so lanes,
@@ -1188,15 +1206,194 @@ impl<Id> From<Flow<Id>> for Layout<Id> {
     }
 }
 
+/// A row or column of independent boxes. Each child keeps its own tracks and guides.
+/// Use [`HConcat`] or [`VConcat`] to coordinate them across children.
+#[derive(Clone, Debug)]
+pub struct Flex<Id = usize> {
+    pub(crate) common: Common<Id>,
+    pub(crate) items: Vec<FlexItem<Id>>,
+    pub(crate) direction: Direction,
+    pub(crate) wrap: FlexWrap,
+    pub(crate) gap: f32,
+    pub(crate) gaps: [Option<f32>; 2],
+    pub(crate) align: Placement,
+    pub(crate) justify: Distribute,
+}
+
+/// How a horizontal flex container collects lines before sizing their items.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FlexWrap {
+    /// Keep all items together, shrinking them when necessary.
+    #[default]
+    NoWrap,
+    /// Start a new line when the next bounded basis would overflow.
+    Greedy,
+    /// Use one item per line if all the items cannot fit on one line.
+    OnePerLine,
+}
+
+impl<Id> Flex<Id> {
+    /// A single horizontal line, with no gaps and stretched items.
+    pub fn row() -> Self {
+        Self {
+            common: Common::default(),
+            items: Vec::new(),
+            direction: Direction::Horizontal,
+            wrap: FlexWrap::NoWrap,
+            gap: 0.0,
+            gaps: [None; 2],
+            align: Placement::default(),
+            justify: Distribute::Start,
+        }
+    }
+
+    /// A single vertical line. Heights are measured after widths are assigned.
+    pub fn column() -> Self {
+        Self {
+            direction: Direction::Vertical,
+            ..Self::row()
+        }
+    }
+
+    /// A horizontal row with independent lines.
+    pub fn wrap(mode: FlexWrap) -> Self {
+        Self {
+            wrap: mode,
+            ..Self::row()
+        }
+    }
+
+    /// Append a child with the default sizing rules.
+    pub fn child(self, child: impl Into<Layout<Id>>) -> Self {
+        self.item(FlexItem::new(child))
+    }
+
+    /// Append a configured item.
+    pub fn item(mut self, item: FlexItem<Id>) -> Self {
+        self.items.push(item);
+        self
+    }
+
+    /// The horizontal and vertical gaps, unless overridden individually.
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    /// The horizontal gap between neighbors.
+    pub fn column_gap(mut self, gap: f32) -> Self {
+        self.gaps[0] = Some(gap);
+        self
+    }
+
+    /// The vertical gap between rows.
+    pub fn row_gap(mut self, gap: f32) -> Self {
+        self.gaps[1] = Some(gap);
+        self
+    }
+
+    /// How items fit and align across their line.
+    pub fn align_items(mut self, align: Placement) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// Where remaining space goes along each line after sizing.
+    /// [`Distribute::Stretch`] behaves like [`Distribute::Start`] here.
+    pub fn justify_content(mut self, justify: Distribute) -> Self {
+        self.justify = justify;
+        self
+    }
+
+    common_methods!("flex container's content", common);
+}
+
+impl<Id> From<Flex<Id>> for Layout<Id> {
+    fn from(flex: Flex<Id>) -> Self {
+        Self::Flex(flex)
+    }
+}
+
+/// How one child participates in its flex container. The item adds no region or path step.
+#[derive(Clone, Debug)]
+pub struct FlexItem<Id = usize> {
+    pub(crate) child: Layout<Id>,
+    pub(crate) sizing: FlexSizing,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FlexSizing {
+    pub length: Option<f32>,
+    pub basis: Option<f32>,
+    pub min: Option<f32>,
+    pub max: Option<f32>,
+    pub grow: Option<f32>,
+    pub shrink: Option<f32>,
+    pub align: Option<Placement>,
+}
+
+impl<Id> FlexItem<Id> {
+    /// Start at the child's natural size, with no growth and a shrink factor of one.
+    pub fn new(child: impl Into<Layout<Id>>) -> Self {
+        Self {
+            child: child.into(),
+            sizing: FlexSizing::default(),
+        }
+    }
+
+    /// Reserve a fixed slot even if the child overflows. Only alignment may accompany it.
+    pub fn length(mut self, length: f32) -> Self {
+        self.sizing.length = Some(length);
+        self
+    }
+
+    /// The starting length including padding and contained guides, before enforcing limits.
+    pub fn basis(mut self, basis: f32) -> Self {
+        self.sizing.basis = Some(basis);
+        self
+    }
+
+    /// Replace the intrinsic suggestion. The child's hard minimum still applies.
+    pub fn min(mut self, min: f32) -> Self {
+        self.sizing.min = Some(min);
+        self
+    }
+
+    /// Cap the slot unless the child's hard minimum requires more room.
+    pub fn max(mut self, max: f32) -> Self {
+        self.sizing.max = Some(max);
+        self
+    }
+
+    /// Weight for sharing spare space. Zero disables growth.
+    pub fn grow(mut self, grow: f32) -> Self {
+        self.sizing.grow = Some(grow);
+        self
+    }
+
+    /// Weight for absorbing a deficit, scaled by the inner basis.
+    pub fn shrink(mut self, shrink: f32) -> Self {
+        self.sizing.shrink = Some(shrink);
+        self
+    }
+
+    /// Override the container's cross-axis alignment for this item.
+    pub fn align_self(mut self, align: Placement) -> Self {
+        self.sizing.align = Some(align);
+        self
+    }
+}
+
 /// One node of a layout.
 #[derive(Clone, Debug)]
 pub enum Layout<Id = usize> {
     Leaf(Leaf<Id>),
-    Row(Row<Id>),
-    Column(Column<Id>),
+    HConcat(HConcat<Id>),
+    VConcat(VConcat<Id>),
     Grid(Grid<Id>),
     Wrap(Wrap<Id>),
     Flow(Flow<Id>),
+    Flex(Flex<Id>),
 }
 
 impl<Id> From<Leaf<Id>> for Layout<Id> {
@@ -1215,11 +1412,12 @@ impl<Id> Layout<Id> {
     pub(crate) fn common(&self) -> &Common<Id> {
         match self {
             Layout::Leaf(leaf) => &leaf.common,
-            Layout::Row(row) => &row.sequence.common,
-            Layout::Column(column) => &column.sequence.common,
+            Layout::HConcat(row) => &row.sequence.common,
+            Layout::VConcat(column) => &column.sequence.common,
             Layout::Grid(grid) => &grid.common,
             Layout::Wrap(wrap) => &wrap.common,
             Layout::Flow(flow) => &flow.common,
+            Layout::Flex(flex) => &flex.common,
         }
     }
 }

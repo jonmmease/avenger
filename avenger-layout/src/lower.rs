@@ -3,7 +3,7 @@
 //! The tree lists nodes in drawing order: each node, then its slabs and stacks, each stack
 //! followed by its members, then its children, then its overlays. Overlay nodes start their own roots, which are solved after their host.
 //!
-//! Rows and columns lower to grids. A sequence that joins its parent's table becomes a subgrid
+//! Horizontal and vertical concats lower to grids. A sequence that joins its parent's table becomes a subgrid
 //! in both directions, and the outermost sequence of a table owns the table's tracks, with the
 //! sizes that the table's sequences declare.
 
@@ -81,7 +81,9 @@ impl<Id> Default for Extras<Id> {
 pub(crate) enum NodeKind {
     Leaf {
         aspect: Option<f32>,
+        min_content_width: Option<f32>,
     },
+    Flex(Box<FlexNode>),
     Grid(Box<GridNode>),
     /// A slab, or a member of the stack `stack`. A member's `extent` is what it declares, which
     /// validation keeps at [`Extent::Content`]; its stack's extent applies.
@@ -93,6 +95,23 @@ pub(crate) enum NodeKind {
         stack: Option<usize>,
     },
     Stack(Box<StackNode>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FlexNode {
+    pub direction: Direction,
+    pub wrap: crate::FlexWrap,
+    pub gap: f32,
+    pub gaps: [Option<f32>; 2],
+    pub align: Placement,
+    pub justify: Distribute,
+    pub items: Vec<(usize, crate::node::FlexSizing)>,
+}
+
+impl FlexNode {
+    pub fn gap(&self, dir: Direction) -> f64 {
+        f64::from(self.gaps[dir.index()].unwrap_or(self.gap))
+    }
 }
 
 /// A stack of slabs on a side of `host`, which share one band.
@@ -129,7 +148,10 @@ pub(crate) struct GridNode {
 /// What kind of container a grid node is, with the settings of that kind.
 #[derive(Clone, Debug)]
 pub(crate) enum GridKind {
-    Grid { fit_aspect: bool },
+    Grid {
+        fit_aspect: bool,
+        independent_cells: bool,
+    },
     Sequence(SequenceNode),
     Wrap(WrapNode),
 }
@@ -153,7 +175,7 @@ pub(crate) enum Arrangement {
     Lines(Vec<usize>),
 }
 
-/// What a Row or Column declares, for building its table and checking it.
+/// What an HConcat or VConcat declares, for building its table and checking it.
 #[derive(Clone, Debug)]
 pub(crate) struct SequenceNode {
     pub direction: Direction,
@@ -299,9 +321,19 @@ impl<Id: Clone> Tree<Id> {
         let kind = match layout {
             Layout::Leaf(leaf) => NodeKind::Leaf {
                 aspect: leaf.aspect,
+                min_content_width: leaf.min_content_width,
             },
-            Layout::Row(row) => sequence_kind(&row.sequence, Direction::Horizontal),
-            Layout::Column(column) => sequence_kind(&column.sequence, Direction::Vertical),
+            Layout::Flex(flex) => NodeKind::Flex(Box::new(FlexNode {
+                direction: flex.direction,
+                wrap: flex.wrap,
+                gap: flex.gap,
+                gaps: flex.gaps,
+                align: flex.align,
+                justify: flex.justify,
+                items: Vec::with_capacity(flex.items.len()),
+            })),
+            Layout::HConcat(row) => sequence_kind(&row.sequence, Direction::Horizontal),
+            Layout::VConcat(column) => sequence_kind(&column.sequence, Direction::Vertical),
             Layout::Grid(grid) => NodeKind::Grid(Box::new(GridNode {
                 tracks: grid.tracks.clone(),
                 children: Vec::new(),
@@ -310,6 +342,7 @@ impl<Id: Clone> Tree<Id> {
                 rules: grid.rules.clone(),
                 kind: GridKind::Grid {
                     fit_aspect: grid.fit_aspect,
+                    independent_cells: grid.independent_cells,
                 },
             })),
             Layout::Wrap(wrap) => NodeKind::Grid(Box::new(GridNode {
@@ -434,8 +467,9 @@ impl<Id: Clone> Tree<Id> {
 
         let children: Vec<(Option<GridSlot>, &Layout<Id>)> = match layout {
             Layout::Leaf(_) => Vec::new(),
-            Layout::Row(row) => row.sequence.children.iter().map(|c| (None, c)).collect(),
-            Layout::Column(column) => column.sequence.children.iter().map(|c| (None, c)).collect(),
+            Layout::Flex(flex) => flex.items.iter().map(|item| (None, &item.child)).collect(),
+            Layout::HConcat(row) => row.sequence.children.iter().map(|c| (None, c)).collect(),
+            Layout::VConcat(column) => column.sequence.children.iter().map(|c| (None, c)).collect(),
             Layout::Grid(grid) => grid.children.iter().map(|(s, c)| (Some(*s), c)).collect(),
             // `lay_out_wraps` gives a Wrap's children their slots.
             Layout::Wrap(wrap) => wrap.children.iter().map(|c| (None, c)).collect(),
@@ -452,8 +486,12 @@ impl<Id: Clone> Tree<Id> {
                 child_slot,
                 child_path,
             );
-            if let NodeKind::Grid(node) = &mut self.nodes[index].kind {
-                node.children.push(child_index);
+            match (&mut self.nodes[index].kind, layout) {
+                (NodeKind::Grid(node), _) => node.children.push(child_index),
+                (NodeKind::Flex(node), Layout::Flex(flex)) => {
+                    node.items.push((child_index, flex.items[position].sizing));
+                }
+                _ => unreachable!("only grids and flex containers have children"),
             }
         }
 
@@ -622,7 +660,7 @@ impl<Id> Tree<Id> {
         }
     }
 
-    /// The settings of a Row or Column.
+    /// The settings of an HConcat or VConcat.
     pub fn sequence(&self, node: usize) -> Option<&SequenceNode> {
         match &self.grid(node)?.kind {
             GridKind::Sequence(sequence) => Some(sequence),
@@ -636,7 +674,7 @@ impl<Id> Tree<Id> {
         self.sequence(node).is_some_and(|sequence| sequence.joins)
     }
 
-    /// Gives every Row and Column its tracks and its children their slots, by the table rules.
+    /// Gives every HConcat and VConcat its tracks and its children their slots, by the table rules.
     fn build_tables(&mut self) {
         let count = self.nodes.len();
         for node in 0..count {
@@ -787,6 +825,13 @@ impl<Id> Tree<Id> {
 }
 
 impl<Id> Tree<Id> {
+    pub fn flex(&self, node: usize) -> Option<&FlexNode> {
+        match &self.nodes[node].kind {
+            NodeKind::Flex(flex) => Some(flex),
+            _ => None,
+        }
+    }
+
     pub fn grid(&self, node: usize) -> Option<&GridNode> {
         match &self.nodes[node].kind {
             NodeKind::Grid(grid) => Some(grid),
@@ -902,12 +947,45 @@ impl<Id> Tree<Id> {
         Some((stack, position))
     }
 
-    /// Whether `node` is `ancestor` or lies inside it, without crossing into an overlay.
+    /// Direct layout child, excluding the flex container's own slabs.
+    pub fn is_flex_item(&self, node: usize) -> bool {
+        self.nodes[node]
+            .parent
+            .is_some_and(|p| self.flex(p).is_some())
+            && self.band_place(node).is_none()
+    }
+
+    /// Whether each child starts its own scope for guide layout and tag rules.
+    pub fn isolates_children(&self, node: usize) -> bool {
+        self.flex(node).is_some()
+            || self.grid(node).is_some_and(|grid| {
+                matches!(
+                    grid.kind,
+                    GridKind::Grid {
+                        independent_cells: true,
+                        ..
+                    }
+                )
+            })
+    }
+
+    /// Slabs on the container itself remain visible to its parent.
+    pub fn is_independent_item(&self, node: usize) -> bool {
+        self.nodes[node]
+            .parent
+            .is_some_and(|p| self.isolates_children(p))
+            && self.band_place(node).is_none()
+    }
+
+    /// Scope for sharing tracks, gaps and slabs.
     pub fn is_within(&self, node: usize, ancestor: usize) -> bool {
         let mut current = Some(node);
         while let Some(index) = current {
             if index == ancestor {
                 return true;
+            }
+            if self.is_independent_item(index) {
+                return false;
             }
             current = self.nodes[index].parent;
         }
@@ -1014,6 +1092,12 @@ impl DirPlan {
     }
 
     fn visit<Id>(&mut self, tree: &Tree<Id>, node: usize) {
+        if let Some(flex) = tree.flex(node) {
+            for &(child, _) in &flex.items {
+                self.visit(tree, child);
+            }
+            return;
+        }
         let Some(grid) = tree.grid(node) else {
             return;
         };

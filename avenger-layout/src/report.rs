@@ -23,6 +23,12 @@ pub enum Warning {
         slab: Vec<PathStep>,
         other: Vec<PathStep>,
     },
+    /// A flex item's hard minimum exceeds its fixed slot or explicit maximum.
+    FlexOverflow {
+        path: Vec<PathStep>,
+        direction: Direction,
+        excess: f32,
+    },
     /// A leaf or slab reaches past the canvas.
     PastCanvas { path: Vec<PathStep> },
     /// An extra width pass capped a grid's Fr columns to fit its Aspect rows.
@@ -39,6 +45,19 @@ impl Warning {
     pub(crate) fn describe(&self, name: impl Fn(&[PathStep]) -> String) -> String {
         match self {
             Warning::Overlap { slab, other } => format!("{} overlaps {}", name(slab), name(other)),
+            Warning::FlexOverflow {
+                path,
+                direction,
+                excess,
+            } => format!(
+                "{} exceeds its flex {} limit by {}",
+                name(path),
+                match direction {
+                    Direction::Horizontal => "width",
+                    Direction::Vertical => "height",
+                },
+                number(*excess)
+            ),
             Warning::PastCanvas { path } => format!("{} reaches past the canvas", name(path)),
             Warning::AspectFit(fit) => {
                 let mut text = format!(
@@ -73,6 +92,8 @@ impl std::fmt::Display for Warning {
 pub struct PointExplanation<'a, Id> {
     /// The regions whose slot holds the point, in drawing order.
     pub regions: Vec<&'a Region<Id>>,
+    /// The explained flex lines with an item under this point.
+    pub flex: Vec<&'a crate::FlexLineExplanation>,
     /// The tracks that hold the point, in either direction, when the solve explained.
     pub tracks: Vec<TrackAt<'a>>,
     /// The gaps that hold the point, in either direction, when the solve explained.
@@ -100,7 +121,7 @@ impl<Id: Clone + Eq + Hash> Solution<Id> {
     /// rectangles past the canvas, aspect fits, widths that were still growing, and stale
     /// measurements.
     pub fn warnings(&self) -> Vec<Warning> {
-        let mut warnings = Vec::new();
+        let mut warnings = self.flex_warnings.clone();
         let canvas = Rect::new(0.0, 0.0, self.size.width, self.size.height);
         let drawn: Vec<(&Region<Id>, Rect)> = self
             .regions
@@ -111,10 +132,11 @@ impl<Id: Clone + Eq + Hash> Solution<Id> {
                 RegionKind::Slab { .. } => Some((region, region.slot)),
                 // A stack's members are slab regions, which the check covers.
                 RegionKind::Stack { .. }
-                | RegionKind::Row { .. }
-                | RegionKind::Column { .. }
+                | RegionKind::HConcat { .. }
+                | RegionKind::VConcat { .. }
                 | RegionKind::Grid { .. }
                 | RegionKind::Wrap { .. }
+                | RegionKind::Flex { .. }
                 | RegionKind::Flow { .. } => None,
             })
             .collect();
@@ -172,7 +194,7 @@ impl<Id: Clone + Eq + Hash> Solution<Id> {
     /// The regions, tracks and gaps under `point`, with the explanation of each track and gap
     /// when the solve explained.
     pub fn explain_at(&self, point: [f32; 2]) -> PointExplanation<'_, Id> {
-        let regions = self
+        let regions: Vec<_> = self
             .regions
             .iter()
             .filter(|region| region.slot.contains(point))
@@ -209,7 +231,20 @@ impl<Id: Clone + Eq + Hash> Solution<Id> {
                 }
             }
         }
+        let flex = self
+            .explanation
+            .sizes
+            .iter()
+            .flat_map(|sizes| &sizes.flex)
+            .filter(|line| {
+                regions.iter().any(|region| {
+                    matches!(region.path.split_last(), Some((PathStep::Child(i),parent))
+                    if parent == line.path && line.children.contains(i))
+                })
+            })
+            .collect();
         PointExplanation {
+            flex,
             regions,
             tracks,
             gaps,
@@ -276,17 +311,41 @@ impl<Id: Clone + Eq + Hash> Solution<Id> {
                 let _ = writeln!(text, "  {warning}");
             }
         }
-        let Some(owners) = explanation.sizes.as_ref().map(|sizes| &sizes.owners) else {
+        let Some(sizes) = &explanation.sizes else {
             let _ = writeln!(
                 text,
                 "tracks and gaps were not recorded; solve with `explain` set to see them"
             );
             return text;
         };
-        for owner in owners {
+        for line in &sizes.flex {
+            let _ = writeln!(
+                text,
+                "{} Flex {:?} items {:?}, free {}",
+                path_text(&line.path),
+                line.direction,
+                line.children,
+                number(line.free)
+            );
+            for (index, item) in line.children.clone().zip(&line.items) {
+                let _ = writeln!(
+                    text,
+                    "  {index}: base {} (inner {}), min {}, max {}, grow {}, shrink {}, size {} ({:?})",
+                    number(item.base),
+                    number(item.inner_base),
+                    number(item.min),
+                    item.max.map_or_else(|| "none".to_owned(), number),
+                    number(item.grow),
+                    number(item.shrink),
+                    number(item.size),
+                    item.frozen
+                );
+            }
+        }
+        for owner in &sizes.owners {
             let kind = match self.at_path(&owner.path).map(|region| &region.kind) {
-                Some(RegionKind::Row { .. }) => "Row",
-                Some(RegionKind::Column { .. }) => "Column",
+                Some(RegionKind::HConcat { .. }) => "HConcat",
+                Some(RegionKind::VConcat { .. }) => "VConcat",
                 Some(RegionKind::Wrap { .. }) => "Wrap",
                 Some(RegionKind::Flow { .. }) => "Flow",
                 _ => "Grid",

@@ -51,12 +51,17 @@ pub(crate) fn path_text(path: &[PathStep]) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RegionKind {
     Leaf,
-    /// A row, with the positions of the tracks it spans in its table.
-    Row {
+    /// A flex container and the child indices on each line, in source order.
+    Flex {
+        direction: crate::Direction,
+        lines: Vec<std::ops::Range<usize>>,
+    },
+    /// A horizontal concat and the tracks it spans in its table.
+    HConcat {
         tracks: GridTracks,
     },
-    /// A column, with the positions of the tracks it spans in its table.
-    Column {
+    /// A vertical concat and the tracks it spans in its table.
+    VConcat {
         tracks: GridTracks,
     },
     /// A grid, with the positions of its tracks.
@@ -94,7 +99,7 @@ pub enum RegionKind {
     },
 }
 
-/// The solved positions of a container's columns and rows. A Row or Column that joins its
+/// The solved positions of a container's columns and rows. An HConcat or VConcat that joins its
 /// parent's table reports the table's tracks that it spans.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GridTracks {
@@ -110,15 +115,18 @@ pub struct TrackSpan {
 }
 
 impl RegionKind {
-    /// The tracks of a Row, Column, Grid, Wrap or Flow.
+    /// The tracks of an HConcat, VConcat, Grid, Wrap or Flow.
     pub fn tracks(&self) -> Option<&GridTracks> {
         match self {
-            RegionKind::Row { tracks }
-            | RegionKind::Column { tracks }
+            RegionKind::HConcat { tracks }
+            | RegionKind::VConcat { tracks }
             | RegionKind::Grid { tracks }
             | RegionKind::Wrap { tracks, .. }
             | RegionKind::Flow { tracks } => Some(tracks),
-            RegionKind::Leaf | RegionKind::Slab { .. } | RegionKind::Stack { .. } => None,
+            RegionKind::Leaf
+            | RegionKind::Flex { .. }
+            | RegionKind::Slab { .. }
+            | RegionKind::Stack { .. } => None,
         }
     }
 }
@@ -126,7 +134,7 @@ impl RegionKind {
 /// A child's place in the table of tracks that holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Cell {
-    /// The path of the table's owner: the Grid or Wrap, or the outermost Row or Column of the
+    /// The path of the table's owner: the Grid or Wrap, or the outermost HConcat or VConcat of the
     /// table.
     pub table: Vec<PathStep>,
     /// The tracks that the child occupies, counted in the table's tracks. For a child of a Grid,
@@ -142,7 +150,7 @@ pub struct Region<Id> {
     pub path: Vec<PathStep>,
     pub kind: RegionKind,
     /// The child's place in its table, so a caller can tell which panel is first in its row or
-    /// lowest in its column. `None` for the root, slabs and overlays.
+    /// lowest in its column. `None` for the root, flex items, slabs and overlays.
     pub cell: Option<Cell>,
     /// The space that the node's parent gave it. For a slab, the band it occupies along its side.
     pub slot: Rect,
@@ -158,6 +166,7 @@ pub struct Solution<Id> {
     pub(crate) regions: Vec<Region<Id>>,
     pub(crate) index: HashMap<Id, usize>,
     pub(crate) explanation: Explanation,
+    pub(crate) flex_warnings: Vec<crate::Warning>,
     pub(crate) stale: Vec<Id>,
 }
 
@@ -178,6 +187,7 @@ impl<Id: Clone + Eq + Hash> Solution<Id> {
             regions,
             index,
             explanation,
+            flex_warnings: Vec::new(),
             stale,
         }
     }

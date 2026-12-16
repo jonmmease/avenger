@@ -47,9 +47,9 @@ pub enum LayoutError {
         first: Vec<PathStep>,
         second: Vec<PathStep>,
     },
-    /// A Row or Column declares a track that it does not have.
+    /// An HConcat or VConcat declares a track that it does not have.
     TrackOutOfRange { path: Vec<PathStep>, track: usize },
-    /// A node with a span is not a child of a Row or Column.
+    /// A node with a span is not a child of an HConcat or VConcat.
     SpanOutsideSequence { path: Vec<PathStep> },
     /// A sequence that joins its parent's table sets what only the table's outermost sequence
     /// can: `distribute`, `Contain` on a side, padding, a maximum or a placement.
@@ -64,7 +64,7 @@ pub enum LayoutError {
         setting: &'static str,
     },
     /// An Aspect track is a column, refers to a column that does not exist, has a ratio that
-    /// is not positive, or is declared by a Row, Column, Wrap or stack, which cannot name a
+    /// is not positive, or is declared by an HConcat, VConcat, Wrap or stack, which cannot name a
     /// column.
     InvalidAspect { path: Vec<PathStep>, row: usize },
     /// Tracks in one match group are declared with different sizes.
@@ -152,8 +152,7 @@ impl fmt::Display for LayoutError {
             ),
             Self::SpanOutsideSequence { path } => write!(
                 f,
-                "{}: only a child of a Row or Column can span; a Grid places its children by \
-                 slot",
+                "{}: only children of HConcat or VConcat can span. Use GridSlot for a Grid child",
                 path_text(path)
             ),
             Self::SharedSequenceSetting { path, setting } => write!(
@@ -247,7 +246,53 @@ pub(crate) fn validate<Id: Eq + Hash>(
             });
         }
         match &node.kind {
-            NodeKind::Leaf { aspect } => {
+            NodeKind::Flex(flex) => {
+                check_size(path, node.min, node.max)?;
+                non_negative(path, "flex gap", flex.gap)?;
+                for gap in flex.gaps.into_iter().flatten() {
+                    non_negative(path, "flex gap", gap)?;
+                }
+                for &(child, sizing) in &flex.items {
+                    let path = &tree.nodes[child].path;
+                    if let Some(length) = sizing.length {
+                        non_negative(path, "flex length", length)?;
+                    }
+                    for (name, value) in [
+                        ("flex basis", sizing.basis),
+                        ("flex minimum", sizing.min),
+                        ("flex maximum", sizing.max),
+                        ("flex grow", sizing.grow),
+                        ("flex shrink", sizing.shrink),
+                    ] {
+                        if let Some(value) = value {
+                            if sizing.length.is_some() {
+                                return Err(LayoutError::InvalidValue {
+                                    path: path.clone(),
+                                    field: "fixed length with flexible sizing",
+                                });
+                            }
+                            non_negative(path, name, value)?;
+                        }
+                    }
+                    if sizing
+                        .min
+                        .zip(sizing.max)
+                        .is_some_and(|(min, max)| min > max)
+                    {
+                        return Err(LayoutError::MaxBelowMin {
+                            path: path.clone(),
+                            direction: flex.direction,
+                        });
+                    }
+                }
+            }
+            NodeKind::Leaf {
+                aspect,
+                min_content_width,
+            } => {
+                if let Some(width) = min_content_width {
+                    non_negative(path, "min-content width", *width)?;
+                }
                 check_size(path, node.min, node.max)?;
                 check_max_content(path, node.max_content)?;
                 if let Some(ratio) = aspect {
