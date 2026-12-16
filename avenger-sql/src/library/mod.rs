@@ -729,25 +729,55 @@ pub enum DefaultWindow {
 
 impl Function {
     /// Whether a call can supply its first argument before a dot.
-    pub fn chainable(&self) -> bool {
-        self.kind != FunctionKind::Table
-            && !matches!(
+    pub fn chainable(&self, receiver: Option<&DataType>) -> bool {
+        if self.kind == FunctionKind::Table
+            || matches!(
                 self.name.as_str(),
                 "REPLACE_FIELDS" | "GROUPING" | "selected"
             )
-            && self.forms.iter().any(|form| {
-                form.signature
-                    .args
+        {
+            return false;
+        }
+        // Completion can rule out incompatible input types. Leave generic
+        // inference, literal restrictions and the remaining slots to binding.
+        let input = receiver.and_then(Ty::of_arrow);
+        if self.name == "RANGE_BUCKET"
+            && matches!(input, Some(Ty::Struct(_) | Ty::Array(_) | Ty::Chart))
+        {
+            return false;
+        }
+        self.forms.iter().any(|form| {
+            let Some(arg) = form.signature.args.iter().find(|arg| !arg.named_only) else {
+                return false;
+            };
+            if arg.writes {
+                return false;
+            }
+            let target = match &arg.accept {
+                Accept::Value(ty) | Accept::Const(ty) => ty,
+                Accept::OneOf(_) => &Ty::String,
+                _ => return false,
+            };
+            let Some(input) = &input else {
+                return true;
+            };
+            match target {
+                Ty::Var(name) => form
+                    .signature
+                    .vars
                     .iter()
-                    .find(|arg| !arg.named_only)
-                    .is_some_and(|arg| {
-                        !arg.writes
-                            && matches!(
-                                arg.accept,
-                                Accept::Value(_) | Accept::Const(_) | Accept::OneOf(_)
-                            )
-                    })
-            })
+                    .find(|(n, _)| n == name)
+                    .is_none_or(|(_, choices)| {
+                        choices.is_empty()
+                            || choices
+                                .iter()
+                                .any(|t| form::coercion(input, true, t).is_some())
+                    }),
+                Ty::Array(_) => matches!(input, Ty::Array(_) | Ty::Null),
+                Ty::Struct(_) => matches!(input, Ty::Struct(_) | Ty::Null),
+                _ => form::coercion(input, true, target).is_some(),
+            }
+        })
     }
 
     fn new(name: &str, kind: FunctionKind, summary: &str, clauses: Clauses) -> Self {

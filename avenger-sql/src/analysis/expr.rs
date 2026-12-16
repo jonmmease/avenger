@@ -3084,7 +3084,7 @@ impl Pass<'_> {
                     }
                     let message = self.function_not_found(&names.join("."));
                     if call.receiver().is_none()
-                        && library.get(item).is_some_and(|f| f.chainable())
+                        && library.get(item).is_some_and(|f| f.chainable(None))
                         && (scope
                             .columns
                             .iter()
@@ -3165,6 +3165,11 @@ impl Pass<'_> {
                                 self.report_unimported_builtin(call, name_range, &name, builtin);
                                 return None;
                             }
+                            // An unknown outer function should not hide an earlier
+                            // error in its input. Only visit it on this failure path.
+                            if let Some(receiver) = call.receiver() {
+                                self.child(receiver.expr(), scope)?;
+                            }
                             let places = library.constructor_places(&name);
                             let channel = avenger_chart::functions::channel_function(&name);
                             let message = match places.is_empty() {
@@ -3221,7 +3226,7 @@ impl Pass<'_> {
                 return None;
             }
         }
-        if call.receiver().is_some() && !function.chainable() {
+        if call.receiver().is_some() && !function.chainable(None) {
             self.report(
                 path_range,
                 format!("{} does not support chained calls", function.name),

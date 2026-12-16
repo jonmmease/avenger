@@ -1658,6 +1658,8 @@ async fn chained_calls() {
     .await
     .unwrap();
     assert_eq!(literal(b[0].column(0), 0), "6");
+    let d = pass::analysis("FROM t |> SELECT (x).bad_inner().bad_outer() AS v").diagnostics;
+    assert!(d[0].message.contains("bad_inner"), "{d:?}");
     for (expr, hint) in [
         ("x.ABS()", "(x).ABS"),
         ("(x).SAFE.SQRT()", ".(SAFE.SQRT)"),

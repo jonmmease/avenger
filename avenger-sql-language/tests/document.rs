@@ -274,8 +274,6 @@ fn subquery_and_replacement_errors_select_the_offending_expression() {
         ("FROM penguins |> SELECT (FROM UNNEST([body_mass_g]) AS x |> AGGREGATE SUM(x)) AS total",
          "[body_mass_g]"),
         ("FROM penguins |> SELECT SAFE.REPLACE_FIELDS(STRUCT(1 AS a), 2 AS a)", "SAFE."),
-        ("FROM penguins |> SELECT species IN (FROM penguins |> SELECT species) AS known",
-         "species IN (FROM penguins |> SELECT species)"),
         ("FROM penguins AS p |> EXTEND EXISTS(FROM penguins AS q |> WHERE q.body_mass_g < p.body_mass_g) AS lighter",
          "EXISTS(FROM penguins AS q |> WHERE q.body_mass_g < p.body_mass_g)"),
     ] {
@@ -294,4 +292,12 @@ fn predicate_search_highlights_the_find_mode() {
         .highlights()
         .iter()
         .any(|r| r.range.start() == at && r.highlight == Highlight::EnumValue));
+}
+
+#[test]
+fn projected_membership_is_valid_in_a_chain() {
+    let doc = document(
+        "FROM penguins |> SELECT (species IN (FROM penguins |> SELECT species)).IF(1,0) AS known",
+    );
+    assert!(doc.diagnostics().is_empty(), "{:?}", doc.diagnostics());
 }

@@ -147,11 +147,21 @@ fn oracle(env: &Env, prefix: &str, insert: &str, item: Item) -> Option<String> {
         // error of the place, with and without `OVER`, and over an aggregate, as
         // `ABS(ANY_VALUE(1))` in `|> AGGREGATE`.
         Item::Function => {
+            // Fill in the parentheses that a chained suggestion inserts.
+            let chained = insert.ends_with("()") && prefix.trim_end().ends_with('.');
+            let insert = if chained {
+                &insert[..insert.len() - 2]
+            } else {
+                insert
+            };
             let forms = env.library.get(insert).map(|function| &function.forms);
             let mut calls: Vec<String> = Vec::new();
             for form in forms.into_iter().flatten() {
                 let signature = &form.signature;
-                for base in [call_of(signature, false), call_of(signature, true)] {
+                for base in [
+                    call_of(signature, false, chained),
+                    call_of(signature, true, chained),
+                ] {
                     for over in ["", " OVER ()", " OVER (ORDER BY 1)"] {
                         let call = format!("{base}{over}");
                         if !calls.contains(&call) {
@@ -237,15 +247,19 @@ fn literal(ty: &Ty, vars: &[(String, Vec<Ty>)]) -> String {
 /// The arguments of a call of a form of `signature`: one of its type for each argument that it
 /// needs. When `wrapped` holds, its first value is an aggregate's, as `ANY_VALUE(1)`, of an
 /// optional argument when it needs none, as `axis(title => ANY_VALUE('a'))`.
-fn call_of(signature: &Signature, wrapped: bool) -> String {
+fn call_of(signature: &Signature, wrapped: bool, chained: bool) -> String {
     let needs_value = (signature.args.iter())
         .any(|arg| arg.arity != Arity::Optional && matches!(arg.accept, Accept::Value(_)));
     let mut first = true;
     let mut values: Vec<String> = Vec::new();
     // The number of positional arguments before `arg`.
-    let mut position = 0;
+    let mut position = 0usize;
     for arg in &signature.args {
-        let before = position;
+        if chained && position == 0 && !arg.named_only {
+            position += 1;
+            continue;
+        }
+        let before = position.saturating_sub(usize::from(chained));
         position += usize::from(!arg.named_only);
         let value_arg = matches!(arg.accept, Accept::Value(_));
         let wrap = wrapped && first && value_arg;
@@ -259,6 +273,17 @@ fn call_of(signature: &Signature, wrapped: bool) -> String {
         let mut value = match &arg.accept {
             Accept::Value(ty) | Accept::Const(ty) => literal(ty, &signature.vars),
             Accept::OneOf(values) => format!("'{}'", values[0]),
+            // A reducer returns the state type. Pass the state through
+            // instead of hardcoding a Boolean result for every lambda.
+            Accept::Lambda { params, result }
+                if params.first() == Some(result) && arg.param == "reducer" =>
+            {
+                if params.len() == 2 {
+                    "(s,x) -> s".into()
+                } else {
+                    "(s,x,i) -> s".into()
+                }
+            }
             Accept::Lambda { params, .. } => match params.len() {
                 1 => "x -> TRUE".into(),
                 2 => "(x, i) -> TRUE".into(),

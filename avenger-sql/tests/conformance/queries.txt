@@ -703,3 +703,9 @@ FROM UNNEST([1,2,3]) AS i
 FROM UNNEST([1,2,3]) AS i
 |> SELECT i, MOD(i,2) AS g
 |> PIVOT(ARRAY_CONCAT_AGG([i] ORDER BY i) FOR g IN (0 AS evens,1 AS odds,2 AS absent))
+## chain-aggregate
+FROM sales
+|> AGGREGATE (region).COUNT(DISTINCT) AS regions, (units).SUM().ABS() AS total
+## chain-aggregate-modifiers
+FROM UNNEST([1, 2, 3]) AS n
+|> AGGREGATE (n).ARRAY_AGG(ORDER BY n DESC LIMIT 2).ARRAY_SUM() AS total
