@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild sha256.js --bundle --format=esm --target=es2022 --minify --legal-comments=inline --outfile=sha256.mjs"
+  },
+  "dependencies": { "hash-wasm": "4.12.0" },
+  "devDependencies": { "esbuild": "0.28.2" }
+}

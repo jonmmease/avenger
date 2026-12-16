@@ -1,0 +1,8 @@
+version = 0
+
+[npm.specifiers]
+"xxhash-wasm@1.1.0" = "xxhash-wasm@1.1.0"
+
+[npm.modules."xxhash-wasm@1.1.0"]
+integrity = "sha512-j52HEzMEnGQHo014VrFGMrJiSk4+kUazOjpnXnZuw7hWdObSHOV5JX4HuGtG6QRlSO5f9SViE8uFQg4v9hHweg=="
+size = 11509

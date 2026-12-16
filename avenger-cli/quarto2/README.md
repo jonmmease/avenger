@@ -19,6 +19,8 @@ Keep `"_avenger/**"` in Quarto's `project.resources`. Public sites can serve the
 
 ## JavaScript functions
 
+For JavaScript dependencies with [embedded WebAssembly](../README.md#embedded-webassembly-in-javascript), set both `AVENGER_ALLOW_JS=1` and `AVENGER_ALLOW_WASM=1` for native rendering. These settings authorize all trusted dependencies. Live charts use the browser worker’s own WebAssembly API.
+
 Review the functions and [their dependencies](../README.md#javascript-libraries) before setting `AVENGER_ALLOW_JS=1`. Serve live documents over HTTPS or localhost. Functions run in the ordinary query worker with access to the site and network. The worker imports the bridge and function modules directly from the site. Serve the JavaScript files with a JavaScript MIME type. Readers need no access to jsDelivr.
 
 Quarto puts the function IDs, definitions, signatures and module URLs in the page configuration. When the page opens its graph, the worker binds its functions and checks that the graph uses exactly those IDs. The page trusts the site to serve the published modules.

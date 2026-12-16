@@ -66,7 +66,7 @@ struct Cli {
     /// Trust JavaScript including imports and reloads. Allow jsDelivr downloads and new pins in cache mode.
     #[arg(long, global = true)]
     allow_js: bool,
-    /// Execute trusted project Wasm functions, including imports and reloads.
+    /// Execute trusted Wasm functions. With --allow-js, also allow embedded Wasm in all trusted JS dependencies.
     #[arg(long, global = true)]
     allow_wasm: bool,
     /// Print the results as JSON, whose shape changes only with its `version` field.
@@ -401,6 +401,8 @@ pub fn main() -> ExitCode {
         #[cfg(feature = "wasm-functions")]
         match avenger_wasmtime::Runtime::new() {
             Ok(engine) => {
+                #[cfg(feature = "javascript")]
+                let _ = COMPILER.set(engine.compiler());
                 let _ = WASM.set(avenger_wasm::Policy(std::sync::Arc::new(engine)));
             }
             Err(error) => {
@@ -665,11 +667,17 @@ fn quarto2_engine_main() -> ExitCode {
     }
 }
 
+#[cfg(all(feature = "wasm-functions", feature = "javascript"))]
+static COMPILER: std::sync::OnceLock<avenger_wasmtime::Compiler> = std::sync::OnceLock::new();
 static WASM: std::sync::OnceLock<avenger_wasm::Policy> = std::sync::OnceLock::new();
 static ALLOW_JS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 fn javascript_policy() -> Option<avenger_js::Policy> {
     #[cfg(feature = "javascript")]
     if ALLOW_JS.get() == Some(&true) {
+        #[cfg(feature = "wasm-functions")]
+        if let Some(compiler) = COMPILER.get() {
+            return Some(avenger_js_quickjs::policy_with_wasm(compiler.clone()));
+        }
         return Some(avenger_js_quickjs::policy());
     }
     None

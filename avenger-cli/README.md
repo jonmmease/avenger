@@ -181,7 +181,7 @@ Save the query as `distance.av.sql` beside `avenger.toml`. Run `avenger update` 
 
 - List up to 16 distinct lowercase names per declaration. Omit the version for a stable release or use `*`, `3`, `3.1`, `3.1.2`, `^3.1.2` or `~3.1.2`. Each function can request its own versions.
 - Use the bare name for lookup. Avenger turns `libraries["d3-array"].sum`, `libraries["pkg"].default` and `const { sum: total } = libraries["d3-array"]` into static imports. An imported function receives no namespace as its receiver. Avenger rejects computed names, writes, rest patterns and passing a whole namespace.
-- Choose browser-compatible modules. Avenger follows exact jsDelivr `+esm` imports. A CommonJS package can work if jsDelivr converts it completely. Use `libraries` for inline dependencies. Avenger rejects explicit imports and dynamic imports in function source. Native JavaScript has no Node built-ins, timers, network access or `WebAssembly` global. Keep results independent of earlier calls. Each bundled function has a 256 KiB limit. The publication limit is 4 MiB.
+- Choose browser-compatible modules. Avenger follows exact jsDelivr `+esm` imports. A CommonJS package can work if jsDelivr converts it completely. Use `libraries` for inline dependencies. Avenger rejects explicit imports and dynamic imports in function source. Native JavaScript has no Node built-ins, timers or network access. Keep results independent of earlier calls. Each bundled function has a 256 KiB limit. The publication limit is 4 MiB.
 - For private packages, TypeScript, custom transforms or independent registry verification, build a self-contained module with your own tools and use `AS FILE 'js/example.mjs'`. Omit `library` and keep the build inputs and package lock separately.
 
 ### Summing decimals in JavaScript
@@ -204,6 +204,18 @@ FROM UNNEST([NUMERIC '9007199254740993', NUMERIC '0.000000001']) AS x
 ```
 
 Both columns should contain `9007199254740993.000000001`.
+
+### Embedded WebAssembly in JavaScript
+
+Pass both `--allow-js` and `--allow-wasm` to run a trusted package that embeds its own WebAssembly. Both grants apply to every trusted module in the session. With only `--allow-js`, QuickJS leaves `WebAssembly` undefined so packages can choose a JavaScript fallback. Native library hosts can opt in with `avenger_js_quickjs::policy_with_wasm(runtime.compiler())`. Build with the `javascript` and `wasm-functions` features. Managed dependencies also need `npm`.
+
+The [hash example](../examples/js-wasm-hashes) initializes one package from an inline module and another from a bundled file. Use top-level `await` for setup. Scalar calls, aggregate operations and window calls stay synchronous. Setup can run again after eviction. Keep each result independent of earlier calls.
+
+QuickJS runs embedded core modules through Wasmtime. The native subset accepts numeric exports, numeric globals and one unshared 32-bit memory. It rejects imports, start functions and exported tables. Include the bytes in the bundle. There is no streaming API, WASI, sidecar file loader or network access. An initialization failure in a package that requires WebAssembly can indicate a missing Wasm grant. The source limit includes the encoded bytes. The decoded binary also has a separate 2 MiB limit. Each memory can grow to 16 MiB. The original five-second operation budget includes initialization and execution.
+
+QuickJS copies observed memory at call boundaries. Prefer one batch call to many small calls on a large memory. Growth replaces the exposed buffer and detaches old views. An internal Wasm `memory.grow 0` leaves views intact because the host cannot observe it. A JavaScript `memory.grow(0)` still detaches them.
+
+Live browser charts use the browser worker’s WebAssembly API. Native grants do not restrict browser code. A package can select a different implementation in the browser.
 
 ### Pinning and updating modules
 

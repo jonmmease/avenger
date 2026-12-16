@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 export const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const binary = process.env.AVENGER || join(repo, "target/release/avenger");
 
-export async function checkDocument(project, documentPath, { outputs, tamper, playback, change, chapter }) {
+export async function checkDocument(project, documentPath, { outputs, tamper, playback, change, chapter, wasm }) {
   const text = await readFile(documentPath, "utf8");
   let report;
   const server = createServer(async (req, res) => {
@@ -37,6 +37,8 @@ export async function checkDocument(project, documentPath, { outputs, tamper, pl
     const input = JSON.stringify({ protocol: 2, document, text: source,
       projectDir: project, interactive: true, colorSchemes: ["light"], image: {format:"svg"} });
     const env = { ...process.env, AVENGER_ALLOW_JS: "1" };
+    if (wasm) env.AVENGER_ALLOW_WASM = "1";
+    else delete env.AVENGER_ALLOW_WASM;
     env.AVENGER_OFFLINE = "1";
     env.AVENGER_CACHE_DIR = join(project, ".empty-cache");
     return JSON.parse(execFileSync(binary, ["quarto2-engine"], {input,env,maxBuffer:16<<20,encoding:"utf8"}));
