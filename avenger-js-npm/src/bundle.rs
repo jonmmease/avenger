@@ -275,7 +275,8 @@ async fn verified_imports_and_notices() -> Result<()> {
         order_required: None,
         origin: Source::Pending(roots.into_iter().collect()),
         source: r#"/*! entry */ const offset = await Promise.resolve(libraries["b"].bar);
-            export default x => libraries["@s/a"].default*x + offset;"#.into(),
+            export default x => libraries["@s/a"].default*x + offset;"#
+            .into(),
     };
     let first = generate(graph.clone(), &def).await?;
     assert_eq!(first.id(), generate(graph.clone(), &def).await?.id());
