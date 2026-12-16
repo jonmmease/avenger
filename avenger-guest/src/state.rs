@@ -75,7 +75,7 @@ where
 {
     let mut states = vec![];
     let mut output = vec![];
-    let mut used = 0;
+    let mut used = abi::REPLY + 4 * (call.groups + 1);
     for i in 0..call.groups {
         let mut state = match call.op {
             Op::Initialize | Op::Merge => T::initial(options.clone()),

@@ -59,3 +59,9 @@ release, the instance traps and the host discards the result. Add
 
 Return `Err(String)` for a diagnostic. The SDK truncates it to 4 KiB
 on a UTF-8 boundary. A panic traps. Either failure ends the call.
+
+An aggregate takes at least one varying input and at most one trailing
+`NOT AGGREGATE` parameter. For a constant outside the `Option<T>` shorthand,
+declare its SQL type explicitly and take a one-row Arrow array, borrowed
+for a window and owned for aggregate `Options`. An aggregate can also
+return a one-row Arrow array as `Output`.
