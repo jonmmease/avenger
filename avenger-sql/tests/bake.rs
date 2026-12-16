@@ -844,6 +844,41 @@ async fn concat_checks_every_array_in_each_row() {
 }
 
 #[tokio::test]
+async fn lambda_parameters_follow_the_final_projection_inputs() {
+    for (sql, expected) in [
+        (
+            "FROM UNNEST([STRUCT([1,2] AS xs)]) AS r
+         |> CROSS JOIN UNNEST([0,1]) AS u
+         |> SELECT ARRAY_TRANSFORM(COALESCE(CAST(xs AS ARRAY<INT64>), []), x -> x+1) AS v",
+            "[2, 3]",
+        ),
+        (
+            "FROM UNNEST([STRUCT(5 AS k,[1,2] AS xs)]) AS r
+         |> CROSS JOIN UNNEST([0,1]) AS u
+         |> SELECT ARRAY_TRANSFORM(COALESCE(CAST(xs AS ARRAY<INT64>), []), (x,i) ->
+              ARRAY_SUM(ARRAY_TRANSFORM([3,4], (y,j) -> k+x+y+i+j))) AS v",
+            "[20, 24]",
+        ),
+        (
+            "FROM UNNEST([STRUCT(5 AS k,[1,2] AS xs),(5,[1,2])]) AS r
+         |> EXTEND ARRAY_TRANSFORM(xs, x -> x+k) AS ys
+         |> SELECT ARRAY_TRANSFORM([10,20], z -> ARRAY_SUM(ys)+z+k) AS v",
+            "[28, 38]",
+        ),
+    ] {
+        for batches in [pass::run(sql).await.unwrap(), baked_rows(sql).await] {
+            let rows: Vec<_> = batches
+                .iter()
+                .flat_map(|batch| {
+                    (0..batch.num_rows()).map(move |i| pass::values::literal(batch.column(0), i))
+                })
+                .collect();
+            assert_eq!(rows, [expected, expected], "{sql}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn concatenated_groups_and_frames_survive_baking() {
     let sql = "FROM UNNEST([0,1,2,3,4]) AS i
  |> EXTEND CASE i
