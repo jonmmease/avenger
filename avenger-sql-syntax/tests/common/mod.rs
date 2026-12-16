@@ -548,9 +548,9 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
     ),
     ("IF x THEN FROM t; END IF", "have no IF statement", "IF"),
     (
-        "CREATE FUNCTION f(x STRING) RETURNS STRING LANGUAGE js AS 'x'",
-        "take no LANGUAGE",
-        "LANGUAGE",
+        "CREATE FUNCTION f(x STRING) RETURNS STRING LANGUAGE python AS 'x'",
+        "Expected js",
+        "python",
     ),
     (
         "CREATE TABLE t (a INT64) PARTITION BY a",

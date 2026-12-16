@@ -40,6 +40,8 @@ message ChartGraphFile {
   // reader makes a table of those events for each, which the plans of the statement scan.
   uint32 new_events = 10;
   repeated WriterFile writers = 11;
+  // Sorted SHA-256 identities of required module descriptors.
+  repeated string javascript = 12;
 }
 
 // A table that the plans scan.

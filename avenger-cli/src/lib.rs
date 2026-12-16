@@ -14,6 +14,7 @@
 
 mod assist;
 mod at;
+mod cache;
 mod cells;
 mod charts;
 mod check;
@@ -25,6 +26,8 @@ mod fmt;
 mod images;
 mod interact;
 pub mod lsp;
+#[cfg(feature = "npm")]
+mod npm;
 mod project;
 mod quarto2_engine;
 mod quarto2_images;
@@ -34,6 +37,8 @@ mod query;
 mod render;
 mod report;
 pub mod statement;
+#[cfg(feature = "npm")]
+mod update;
 pub mod view;
 
 use std::path::{Path, PathBuf};
@@ -50,6 +55,17 @@ use crate::report::Output;
     about = "Check, format, query, render, and look up avenger-sql projects"
 )]
 struct Cli {
+    #[cfg(feature = "npm")]
+    /// Require pins in avenger.lock. Missing modules may still download.
+    #[arg(long, global = true)]
+    locked: bool,
+    #[cfg(feature = "npm")]
+    /// Require pins and local JavaScript modules. Disable dependency downloads.
+    #[arg(long, global = true)]
+    offline: bool,
+    /// Trust JavaScript including imports and reloads. Allow jsDelivr downloads and new pins in cache mode.
+    #[arg(long, global = true)]
+    allow_js: bool,
     /// Print the results as JSON, whose shape changes only with its `version` field.
     #[arg(long, global = true)]
     json: bool,
@@ -59,6 +75,25 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Refresh jsDelivr releases and prune unused requests in avenger.lock.
+    #[cfg(feature = "npm")]
+    Update {
+        /// Refresh only requests for npm:package or npm:@scope/package.
+        target: Option<String>,
+        /// Accept reviewed bytes for an existing module. Repeat for each changed ID.
+        #[arg(long, value_name = "ID=sha512-BASE64")]
+        accept_rebuild: Vec<String>,
+        /// Directory in the project. Defaults to the current directory.
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
+    /// Verify and copy all locked modules into vendor/avenger/jsdelivr.
+    #[cfg(feature = "npm")]
+    Vendor {
+        /// Directory in the project. Defaults to the current directory.
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
     /// Play a scripted chart interaction offscreen, inspect its state and capture frames.
     #[command(
         override_usage = "avenger interact [OPTIONS] <TARGET> --script <SCRIPT> [-- <FFMPEG_OPTIONS>...]
@@ -336,6 +371,30 @@ enum Status {
 /// Runs the command of the program's arguments, and gives its exit status.
 pub fn main() -> ExitCode {
     let cli = Cli::parse();
+    let allow = if matches!(cli.command, Command::Quarto2Engine) {
+        std::env::var_os("AVENGER_ALLOW_JS").as_deref() == Some(std::ffi::OsStr::new("1"))
+    } else {
+        cli.allow_js
+            && matches!(
+                cli.command,
+                Command::Query { .. }
+                    | Command::Render { .. }
+                    | Command::View { .. }
+                    | Command::Interact(_)
+                    | Command::Check { run: true, .. }
+            )
+    };
+    if allow && !cfg!(feature = "javascript") {
+        eprintln!("This build of avenger omits the JavaScript engine");
+        return ExitCode::FAILURE;
+    }
+    let _ = ALLOW_JS.set(allow);
+    #[cfg(feature = "npm")]
+    npm::configure(
+        cli.locked,
+        cli.offline,
+        matches!(cli.command, Command::Quarto2Engine),
+    );
     if let Command::Lsp = cli.command {
         return match lsp::serve_stdio() {
             Ok(()) => ExitCode::SUCCESS,
@@ -385,7 +444,10 @@ pub fn main() -> ExitCode {
     }
     let output = Output::new(cli.json);
     // The futures of a loaded project are not `Send`, so they run on this thread.
-    let runtime = match tokio::runtime::Builder::new_current_thread().build() {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("error: {error}");
@@ -393,6 +455,20 @@ pub fn main() -> ExitCode {
         }
     };
     let result = match cli.command {
+        #[cfg(feature = "npm")]
+        Command::Update {
+            target,
+            project,
+            accept_rebuild,
+        } => runtime.block_on(update::run(
+            project.as_deref(),
+            Some((target, accept_rebuild)),
+            &output,
+        )),
+        #[cfg(feature = "npm")]
+        Command::Vendor { project } => {
+            runtime.block_on(update::run(project.as_deref(), None, &output))
+        }
         Command::Check { paths, run, events } => {
             runtime.block_on(check::run(&paths, run, events, &output))
         }
@@ -561,4 +637,27 @@ fn quarto2_engine_main() -> ExitCode {
         true => ExitCode::SUCCESS,
         false => ExitCode::from(1),
     }
+}
+
+static ALLOW_JS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn javascript_policy() -> Option<avenger_js::Policy> {
+    #[cfg(feature = "javascript")]
+    if ALLOW_JS.get() == Some(&true) {
+        return Some(avenger_js_quickjs::policy());
+    }
+    None
+}
+fn execution_session(
+    mut config: datafusion::prelude::SessionConfig,
+) -> datafusion::prelude::SessionContext {
+    if let Some(policy) = javascript_policy() {
+        config.set_extension(std::sync::Arc::new(policy));
+        #[cfg(feature = "npm")]
+        {
+            let cache = std::sync::Arc::new(npm::SessionCache::default());
+            config.set_extension(cache.clone());
+            config.set_extension(std::sync::Arc::new(npm::service(cache)));
+        }
+    }
+    datafusion::prelude::SessionContext::new_with_config(config)
 }

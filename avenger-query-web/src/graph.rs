@@ -1,5 +1,5 @@
 //! The graph of a document's queries in a page, which builds its charts and follows the reader's
-//! selections, widgets, and events without a server: [`ChartGraph`] reads the file of a baked
+//! selections, widgets, and events without a server: [`WorkerGraph`] reads the file of a baked
 //! graph, takes the selections and the variables of the changes that its views report, the focus
 //! of each view, the frames of the views' events, and the ticks of the document's statements on
 //! a schedule, and runs the graph for them.
@@ -10,42 +10,85 @@ use js_sys::{Array, Promise, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
-use crate::session::GraphSession;
+use crate::session::{GraphSession, RunError};
+
+fn run_error(error: RunError) -> JsValue {
+    let message = js_sys::Error::new(&error.to_string());
+    if matches!(error, RunError::Guest(_)) {
+        message.set_name("AvengerJavaScriptError");
+    }
+    message.into()
+}
 
 /// A document's graph, as `avenger render` and the Quarto engine write its file, which runs the
 /// document's queries for the clauses of its selections and the values of the variables that
 /// its widgets set.
-#[wasm_bindgen]
-pub struct ChartGraph {
+#[wasm_bindgen(skip_typescript)]
+pub struct WorkerGraph {
     session: Rc<RefCell<GraphSession>>,
+    _owner: Option<crate::browser::Registration>,
 }
 
 #[wasm_bindgen]
-impl ChartGraph {
+impl WorkerGraph {
     /// Reads the file `bytes` of a baked graph, and compiles its plans in a baked graph's session.
     /// Throws for bytes of no file, or of a file whose plans name a function or a node that the
     /// library lacks.
     #[wasm_bindgen(constructor)]
-    pub fn new(bytes: &[u8]) -> Result<ChartGraph, JsError> {
+    pub fn new(bytes: &[u8]) -> Result<WorkerGraph, JsError> {
+        if !js_sys::global().is_instance_of::<web_sys::DedicatedWorkerGlobalScope>() {
+            return Err(JsError::new("Graphs run in a dedicated worker"));
+        }
         let session = GraphSession::new(bytes).map_err(|error| JsError::new(&error))?;
-        Ok(ChartGraph {
+        Ok(WorkerGraph {
             session: Rc::new(RefCell::new(session)),
+            _owner: None,
         })
     }
 
-    /// The names of the selections that the graph's queries read, so a page runs the graph when
-    /// one of them changes.
-    #[wasm_bindgen(getter)]
-    pub fn reads(&self) -> Vec<String> {
-        self.session.borrow().reads().iter().cloned().collect()
-    }
-
-    /// The names of the variables that the graph's queries read, directly or through a value
-    /// that the document computes from them, so a page runs the graph when a widget sets one of
-    /// them.
-    #[wasm_bindgen(getter, js_name = variableReads)]
-    pub fn variable_reads(&self) -> Vec<String> {
-        (self.session.borrow().variable_reads().iter().cloned()).collect()
+    /// Internal entry for trusted functions in the query worker. No module
+    /// bytes from the graph are parsed or evaluated as JavaScript.
+    #[wasm_bindgen(js_name=openPublished)]
+    pub fn open_published(
+        bytes: &[u8],
+        descriptors: &str,
+        callbacks: js_sys::Map,
+    ) -> Result<WorkerGraph, JsError> {
+        use avenger_query_graph::{chart_graph, javascript};
+        let invalid = || JsError::new("Invalid JavaScript publication");
+        if !js_sys::global().is_instance_of::<web_sys::DedicatedWorkerGlobalScope>()
+            || descriptors.len() > 32 << 20
+        {
+            return Err(invalid());
+        }
+        let defs: std::collections::BTreeMap<String, avenger_js::Definition> =
+            serde_json::from_str(descriptors).map_err(|_| invalid())?;
+        let mut modules = javascript::Modules::new();
+        let mut functions = std::collections::BTreeMap::new();
+        for (id, def) in defs {
+            if !matches!(def.source, avenger_js::Body::Published { .. }) {
+                return Err(invalid());
+            }
+            functions.insert(
+                id.clone(),
+                callbacks
+                    .get(&JsValue::from_str(&id))
+                    .dyn_into::<js_sys::Function>()
+                    .map_err(|_| invalid())?,
+            );
+            modules.insert(id, std::sync::Arc::new(def));
+        }
+        let (owner, policy) =
+            crate::browser::Registration::new(functions).map_err(|_| invalid())?;
+        let ctx = avenger_sql::bake::baked_session().map_err(|_| invalid())?;
+        let mut state = ctx.state();
+        javascript::install_published(&mut state, modules, policy).map_err(|_| invalid())?;
+        let graph = chart_graph::ChartGraph::decode(bytes, &state).map_err(|_| invalid())?;
+        let session = GraphSession::from_graph(graph).map_err(|_| invalid())?;
+        Ok(Self {
+            session: Rc::new(RefCell::new(session)),
+            _owner: Some(owner),
+        })
     }
 
     /// Whether a query of the graph reads the events of the document. A page then creates the
@@ -67,7 +110,7 @@ impl ChartGraph {
         let push = (self.session.borrow()).push(frames.iter().map(Vec::as_slice));
         future_to_promise(async move {
             let push = push.map_err(|error| JsError::new(&error))?;
-            let changed = push.run().await.map_err(|error| JsError::new(&error))?;
+            let changed = push.run().await.map_err(run_error)?;
             Ok(JsValue::from_bool(changed))
         })
     }
@@ -82,7 +125,7 @@ impl ChartGraph {
     pub fn advance(&self, at: Option<f64>) -> Promise {
         let tick = self.session.borrow().advance(at, true);
         future_to_promise(async move {
-            let changed = tick.run().await.map_err(|error| JsError::new(&error))?;
+            let changed = tick.run().await.map_err(run_error)?;
             Ok(JsValue::from_bool(changed))
         })
     }
@@ -120,7 +163,7 @@ impl ChartGraph {
     pub fn tick(&self, at: f64) -> Promise {
         let tick = self.session.borrow().tick(at);
         future_to_promise(async move {
-            let changed = tick.run().await.map_err(|error| JsError::new(&error))?;
+            let changed = tick.run().await.map_err(run_error)?;
             Ok(JsValue::from_bool(changed))
         })
     }
@@ -160,7 +203,7 @@ impl ChartGraph {
     pub fn warm(&self) -> Promise {
         let inputs = self.session.borrow().inputs();
         future_to_promise(async move {
-            inputs.warm().await.map_err(|error| JsError::new(&error))?;
+            inputs.warm().await.map_err(run_error)?;
             Ok(JsValue::UNDEFINED)
         })
     }
@@ -173,7 +216,7 @@ impl ChartGraph {
         let session = self.session.clone();
         let inputs = self.session.borrow().inputs();
         future_to_promise(async move {
-            let outputs = inputs.run().await.map_err(|error| JsError::new(&error))?;
+            let outputs = inputs.run().await.map_err(run_error)?;
             if !session.borrow_mut().accept(&outputs) {
                 return Ok(JsValue::NULL);
             }
@@ -194,4 +237,37 @@ impl ChartGraph {
             Ok(charts.into())
         })
     }
+}
+
+#[cfg(test)]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+#[cfg(test)]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn the_worker_bridge_discards_a_superseded_promise_and_attaches_state_to_the_retry() {
+    use arrow::array::Int64Array;
+    use avenger_chart_app::ChartChange;
+    use js_sys::{Array, Reflect, Uint8Array};
+    use std::sync::Arc;
+    use wasm_bindgen_futures::JsFuture;
+    let graph = WorkerGraph::new(include_bytes!(
+        "../../avenger-query-graph/tests/baselines/chart_graph/restyle.graph"
+    ))
+    .unwrap();
+    assert_eq!(graph.writes(), ["b"]);
+    let pending = graph.run();
+    let change = ChartChange {
+        variables: vec![("n".into(), Arc::new(Int64Array::from(vec![2])))],
+        ..Default::default()
+    };
+    let bytes = change.to_message().unwrap().to_bytes().unwrap().to_vec();
+    assert!(graph.change(bytes.clone(), Some(1)).unwrap());
+    assert!(JsFuture::from(pending).await.unwrap().is_null());
+    let charts = JsFuture::from(graph.run()).await.unwrap();
+    assert_eq!(Array::from(&charts).length(), 3);
+    let state = Uint8Array::new(&Reflect::get(&charts, &"state".into()).unwrap()).to_vec();
+    let message = avenger_chart::ChangeMessage::from_bytes(state).unwrap();
+    let delivery = ChartChange::from_message(&message).unwrap();
+    assert_eq!(delivery.selection("b").unwrap()[0].owner, "pick");
+    assert!(!graph.change(bytes, Some(1)).unwrap());
 }

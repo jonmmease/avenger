@@ -12,7 +12,16 @@ path = "src/lib.rs"
 name = "avenger"
 path = "src/main.rs"
 
+[features]
+default = ["javascript","npm"]
+npm = ["javascript","dep:avenger-js-npm"]
+javascript = ["dep:avenger-js-quickjs"]
+
 [dependencies]
+avenger-js-npm = { path = "../avenger-js-npm", optional=true }
+avenger-js = { path = "../avenger-js" }
+avenger-js-analysis = { path = "../avenger-js-analysis" }
+avenger-js-quickjs = { path = "../avenger-js-quickjs", optional = true }
 avenger-app = { path = "../avenger-app" }
 avenger-eventstream = { path = "../avenger-eventstream" }
 chrono = { workspace = true }

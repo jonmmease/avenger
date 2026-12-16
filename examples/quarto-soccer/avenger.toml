@@ -1,0 +1,6 @@
+[project]
+name = "soccer"
+format = 1
+
+[npm]
+vendor = true

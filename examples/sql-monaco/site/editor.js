@@ -39,7 +39,7 @@ await library.default({ module_or_path: fetch("./lib/avenger_chart_web_bg.wasm",
 for (const font of manifest.fonts) library.addFonts(await bytes(font));
 
 // The project's files: text for the scripts, the stylesheets, and the manifest, bytes for data.
-const TEXT = /\.(sql|css|toml|qmd)$/;
+const TEXT = /\.(sql|css|toml|qmd|m?js)$/;
 const files = {};
 for (const path of manifest.files) {
   files[path] = TEXT.test(path) ? new TextDecoder().decode(await bytes(`project/${path}`)) : await bytes(`project/${path}`);
@@ -58,7 +58,8 @@ const monaco = await loadMonaco;
 // The files that the editor edits: the scripts and modules, which avenger-sql-web analyzes, and
 // the stylesheets, which style the charts.
 const SCRIPT = /\.av\.sql$/;
-const editable = manifest.files.filter((path) => SCRIPT.test(path) || path.endsWith(".css"));
+const MODULE = /\.m?js$/;
+const editable = manifest.files.filter((path) => SCRIPT.test(path) || MODULE.test(path) || path.endsWith(".css"));
 // A script and a module have one extension, and the project gives each file its role.
 const charts = new Set(project.chartScripts());
 const modules = new Set(project.modules());
@@ -81,7 +82,7 @@ const uri = (path) => monaco.Uri.parse(`file:///${path}`);
 const pathOf = (model) => model.uri.path.slice(1);
 const models = new Map();
 for (const path of editable) {
-  const language = SCRIPT.test(path) ? "avenger-sql" : "css";
+  const language = SCRIPT.test(path) ? "avenger-sql" : MODULE.test(path) ? "javascript" : "css";
   models.set(path, monaco.editor.createModel(files[path], language, uri(path)));
 }
 const modelOf = (path) => models.get(path);
@@ -99,7 +100,7 @@ function changed(model) {
   drawing++;
   fixes.clear();
   const path = pathOf(model);
-  if (SCRIPT.test(path)) project.setText(path, model.getValue()).catch(report);
+  if (SCRIPT.test(path) || MODULE.test(path)) project.setText(path, model.getValue()).catch(report);
   scheduleRefresh();
 }
 

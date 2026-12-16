@@ -318,6 +318,8 @@ pub(crate) struct TempFunction {
     /// its `OPTIONS` names.
     pub mark_title: Option<String>,
     pub body: ast::FunctionBody,
+    pub js: Option<Arc<avenger_js::Definition>>,
+    pub libraries: Vec<String>,
     /// Whether a call from outside its module sees it.
     pub public: bool,
     /// The key of the import of its module, whose scope its body reads, or `None` for a
@@ -2254,13 +2256,20 @@ impl Pass<'_> {
             let options =
                 crate::data::parameter_options(parameter.options().as_ref(), &mut self.diagnostics);
             let values = match options.values {
-                Some((exprs, at)) => Some(self.param_values(&exprs, at, &ty)?),
+                Some((exprs, at)) => {
+                    Some(self.param_values(&exprs, at, &ty, create.js_language().is_some())?)
+                }
                 None => None,
             };
             // A call that omits the argument takes the default, so the default is one of the
             // values, and the call needs no check.
             if let (Some(values), Some(default), Some(at)) = (&values, &default, parameter.expr()) {
-                if !literal_value(default).is_some_and(|default| values.contains(&default)) {
+                let accepted = if create.js_language().is_some() {
+                    avenger_js::constant(default).is_ok_and(|v| js_allowed(values, &v))
+                } else {
+                    literal_value(default).is_some_and(|default| values.contains(&default))
+                };
+                if !accepted {
                     self.error(at.syntax().text_range(), takes_one_of(&param_name, values));
                     return None;
                 }
@@ -2285,6 +2294,7 @@ impl Pass<'_> {
         };
         let body = create.function_body()?;
         let crate::data::FunctionOptions {
+            libraries,
             description,
             mark_window,
             order_by,
@@ -2375,6 +2385,8 @@ impl Pass<'_> {
             order_by,
             mark_title,
             body,
+            js: None,
+            libraries,
             public,
             module: module.map(|m| m.path.clone()),
             definition: module.is_none().then(|| name_path.syntax().text_range()),
@@ -2382,6 +2394,220 @@ impl Pass<'_> {
             result: None,
         };
         Some((function, existing))
+    }
+
+    fn js_definition(
+        &mut self,
+        function: &TempFunction,
+        create: &ast::CreateFunctionStmt,
+    ) -> Option<avenger_js::Definition> {
+        use avenger_js::{Definition, Parameter, ValueType};
+        fn js_type(ty: &Ty) -> Option<ValueType> {
+            Some(match ty {
+                Ty::Bool => ValueType::Boolean,
+                Ty::Int64 => ValueType::Int64,
+                Ty::Float64 => ValueType::Float64,
+                Ty::Numeric => ValueType::Numeric,
+                Ty::BigNumeric => ValueType::BigNumeric,
+                Ty::Bytes => ValueType::Bytes,
+                Ty::Date => ValueType::Date,
+                Ty::Timestamp => ValueType::Timestamp,
+                Ty::Array(t) => ValueType::Array(Box::new(js_type(t)?)),
+                Ty::Struct(fields) => ValueType::Struct(
+                    fields
+                        .iter()
+                        .map(|(name, t)| Some((name.clone(), js_type(t)?)))
+                        .collect::<Option<_>>()?,
+                ),
+                Ty::String => ValueType::String,
+                _ => return None,
+            })
+        }
+        fn invalid_field(ty: ast::Type) -> Option<TextRange> {
+            match ty {
+                ast::Type::ArrayType(a) => invalid_field(a.ty()?),
+                ast::Type::StructType(s) => {
+                    let mut names = std::collections::HashSet::new();
+                    for field in s.struct_fields() {
+                        let name = field.name().and_then(|n| n.text()).unwrap_or_default();
+                        if name.is_empty() || !names.insert(name.to_ascii_lowercase()) {
+                            return Some(field.syntax().text_range());
+                        }
+                        if let Some(range) = invalid_field(field.ty()?) {
+                            return Some(range);
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+        let declared = create
+            .param_list()?
+            .parameters()
+            .filter_map(|p| match p.param_type()? {
+                ast::ParamType::Type(ty) => Some(ty),
+                _ => None,
+            })
+            .chain(create.returns_clause().and_then(|r| r.ty()));
+        for ty in declared {
+            if let Some(range) = invalid_field(ty) {
+                self.error(range, "JavaScript structs require unique named fields");
+                return None;
+            }
+        }
+        let at = create.js_language()?.syntax().text_range();
+        let Some(output) = function.returns.as_ref().and_then(js_type) else {
+            self.error(
+                at,
+                "LANGUAGE js requires RETURNS BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE, TIMESTAMP, ARRAY or named STRUCT",
+            );
+            return None;
+        };
+        let mut params = Vec::new();
+        for (i, (p, node)) in function
+            .params
+            .iter()
+            .zip(create.param_list()?.parameters())
+            .enumerate()
+        {
+            let at = node.syntax().text_range();
+            let Some(ty) = (match &p.ty {
+                ParamTy::Value(ty) => js_type(ty),
+                _ => None,
+            }) else {
+                self.error(
+                    at,
+                    "JavaScript parameters require BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE, TIMESTAMP, ARRAY or named STRUCT",
+                );
+                return None;
+            };
+            if function.params[..i]
+                .iter()
+                .any(|other| other.name.eq_ignore_ascii_case(&p.name))
+            {
+                self.error(at, format!("Duplicate JavaScript parameter {}", p.name));
+                return None;
+            }
+            if !avenger_js::binding_name(&p.name) {
+                self.error(at, "Expected a strict JavaScript parameter name");
+                return None;
+            }
+            if p.not_aggregate
+                && (function.kind == Kind::Scalar
+                    || (function.kind == Kind::Aggregate && i + 1 != function.params.len()))
+            {
+                self.error(
+                    at,
+                    "Only the final parameter of a JavaScript aggregate can be NOT AGGREGATE",
+                );
+                return None;
+            }
+            params.push(Parameter {
+                name: p.name.clone(),
+                ty,
+                constant: p.not_aggregate,
+                allowed: p
+                    .values
+                    .as_ref()
+                    .map(|allowed| {
+                        allowed
+                            .iter()
+                            .map(avenger_js::option_bytes)
+                            .collect::<datafusion::common::Result<Vec<_>>>()
+                    })
+                    .transpose()
+                    .map_err(|e| self.error(at, e.to_string()))
+                    .ok()?,
+            });
+        }
+        if function.kind != Kind::Scalar && params.iter().all(|p| p.constant) {
+            self.error(
+                at,
+                "JavaScript aggregates and windows require a row parameter",
+            );
+            return None;
+        }
+        let file = function.body.js_file();
+        let literal = if let Some(file) = &file {
+            file.literal()?
+        } else {
+            function.body.js_inline()?.literal()?
+        };
+        let at = literal.syntax().text_range();
+        let decoded = literal.decoded_string()?;
+        let file = file.map(|_| decoded.text.clone());
+        let source = match &file {
+            Some(path) => match self.catalog.javascript(path) {
+                Some(source) => source.to_owned(),
+                None => {
+                    self.error(
+                        at,
+                        "AS FILE requires a readable JavaScript module in this project",
+                    );
+                    return None;
+                }
+            },
+            None => decoded.text.clone(),
+        };
+        if source.len() > avenger_js::SOURCE_LIMIT {
+            self.error(at, "JavaScript source exceeds 256 KiB");
+            return None;
+        }
+        let def = Definition {
+            name: function.name.clone(),
+            module: function.module.clone(),
+            params,
+            output,
+            origin: match file {
+                Some(path) => avenger_js::Source::File(path),
+                None if function.libraries.is_empty() => avenger_js::Source::Inline,
+                None => avenger_js::Source::Pending(function.libraries.clone()),
+            },
+            source: source.into(),
+            kind: match function.kind {
+                Kind::Window => avenger_js::Kind::Window,
+                Kind::Scalar => avenger_js::Kind::Scalar,
+                Kind::Aggregate => avenger_js::Kind::Aggregate,
+                Kind::Table => return None,
+            },
+            order_required: match function.order_by {
+                Need::Allowed => None,
+                Need::Required => Some(true),
+                Need::Forbidden => Some(false),
+            },
+        };
+        def.validate()
+            .map_err(|e| self.error(at, e.to_string()))
+            .ok()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        match avenger_js_analysis::check(&def) {
+            Ok(unused) => {
+                for request in unused {
+                    self.warnings.push(super::Diagnostic::new(at,format!("Unused JavaScript library {request}. Remove it to avoid fetching the package.")));
+                }
+            }
+            Err(e) => {
+                if let avenger_js::Source::File(file) = &def.origin {
+                    self.error(
+                        at,
+                        format!("JavaScript in {file} at byte {}: {}", e.offset, e.message),
+                    );
+                } else {
+                    self.error(
+                        decoded.spans.get(e.offset).copied().unwrap_or(at),
+                        format!("JavaScript: {}", e.message),
+                    );
+                }
+                return None;
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.warnings.push(super::Diagnostic::new(
+            at,
+            "SQL checked. JavaScript syntax is unchecked in the browser.",
+        ));
+        Some(def)
     }
 
     /// Plans the body of `function`, which `create` defines, once for its errors, the model, and
@@ -2394,6 +2620,14 @@ impl Pass<'_> {
     ) -> bool {
         let range = create.syntax().text_range();
         let kind = function.kind;
+        if create.js_language().is_some() {
+            let Some(def) = self.js_definition(function, create) else {
+                return false;
+            };
+            function.result = Some(def.output.arrow());
+            function.js = Some(Arc::new(def));
+            return true;
+        }
         // The scope of the body, whose columns are the parameters that take values, for an
         // editor. A table function plans its body only where a query calls it.
         let input: Vec<super::model::Column> = (create.param_list().iter())
@@ -3122,6 +3356,7 @@ impl Pass<'_> {
         exprs: &[ast::Expr],
         at: TextRange,
         ty: &ParamTy,
+        js: bool,
     ) -> Option<Vec<ScalarValue>> {
         let want = match ty {
             ParamTy::Value(want) => want,
@@ -3161,7 +3396,11 @@ impl Pass<'_> {
                 return None;
             }
             let coerced = self.coerce_to(planned, want, scope)?;
-            let Some(value) = literal_value(&coerced) else {
+            let Some(value) = (if js {
+                avenger_js::constant(&coerced).ok()
+            } else {
+                literal_value(&coerced)
+            }) else {
                 self.error(range, "A value of the option values is a literal");
                 return None;
             };
@@ -3169,7 +3408,7 @@ impl Pass<'_> {
                 self.error(range, "The option values takes no NULL");
                 return None;
             }
-            if values.contains(&value) {
+            if (js && js_allowed(&values, &value)) || (!js && values.contains(&value)) {
                 self.error(
                     range,
                     format!("The option values takes {} twice", value_text(&value)),
@@ -3260,11 +3499,20 @@ impl Pass<'_> {
         name_range: TextRange,
     ) -> Option<Expr> {
         let range = call.syntax().text_range();
-        if let Some(key) = function.module.clone() {
+        let function = if let Some(key) = function.module.clone() {
             if !self.resolve_member(Item::Function, &key, &function.name, name_range) {
                 return None;
             }
-        }
+            // Resolution checks the declaration and installs its typed JavaScript body.
+            self.functions
+                .iter()
+                .find(|f| {
+                    f.module == function.module && f.name.eq_ignore_ascii_case(&function.name)
+                })?
+                .clone()
+        } else {
+            function
+        };
         let definition = self.function_definition(&function);
         self.use_name(name_range, definition);
         self.planned_bodies.extend(function.definition);
@@ -3303,6 +3551,11 @@ impl Pass<'_> {
             }
             return None;
         }
+        let js_aggregate = function.js.is_some() && function.kind == Kind::Aggregate;
+        if js_aggregate && !self.match_recognize.is_empty() {
+            self.error(range, "JavaScript aggregates cannot run in MATCH_RECOGNIZE");
+            return None;
+        }
         // A call of a SQL function passes its arguments to the body, which takes none of the
         // clauses of an aggregate's arguments.
         let clause = call.arg_list().and_then(|list| {
@@ -3310,6 +3563,7 @@ impl Pass<'_> {
                 (list.distinct_kw().map(|kw| kw.text_range()), "DISTINCT"),
                 (
                     list.null_treatment()
+                        .filter(|_| !js_aggregate)
                         .map(|nulls| nulls.syntax().text_range()),
                     "IGNORE NULLS or RESPECT NULLS",
                 ),
@@ -3375,6 +3629,13 @@ impl Pass<'_> {
                     format!("Window function {} takes OVER", function.name),
                 )
                 .help(help);
+                return None;
+            }
+            (Kind::Aggregate, Some(over)) if function.js.is_some() => {
+                self.error(
+                    over.syntax().text_range(),
+                    "JavaScript aggregate functions take no OVER",
+                );
                 return None;
             }
             (Kind::Aggregate, Some(over))
@@ -3541,7 +3802,24 @@ impl Pass<'_> {
                         );
                         return None;
                     }
-                    self.coerce_to(value, want, scope)?
+                    // Preserve source units and scale until the JS codec checks precision.
+                    if function.js.is_some()
+                        && found == *want
+                        && matches!(
+                            want,
+                            Ty::Numeric
+                                | Ty::BigNumeric
+                                | Ty::Date
+                                | Ty::Timestamp
+                                | Ty::Bytes
+                                | Ty::Array(_)
+                                | Ty::Struct(_)
+                        )
+                    {
+                        value
+                    } else {
+                        self.coerce_to(value, want, scope)?
+                    }
                 }
                 ParamTy::Any => value,
                 ParamTy::Table(_) => {
@@ -3549,7 +3827,11 @@ impl Pass<'_> {
                     return None;
                 }
             };
-            if param.not_aggregate && given && !one_value(&value) {
+            if param.not_aggregate
+                && given
+                && !one_value(&value)
+                && !(function.js.is_some() && avenger_js::constant(&value).is_ok())
+            {
                 self.error(
                     at,
                     format!(
@@ -3564,6 +3846,21 @@ impl Pass<'_> {
             // body as it is, where a place that takes one value reads it, and the call's result
             // checks it.
             let value = match (&param.values, given) {
+                (Some(allowed), true) if function.js.is_some() => {
+                    if let Ok(v) = avenger_js::constant(&value) {
+                        if !js_allowed(allowed, &v) {
+                            self.error(at, takes_one_of(&param.name, allowed));
+                            return None;
+                        }
+                        if let Some((_, Some(range))) = strings.iter().find(|(arg, _)| *arg == at) {
+                            self.model.enum_values.push(EnumValue {
+                                range: *range,
+                                param: param.name.clone(),
+                            });
+                        }
+                    }
+                    value
+                }
                 (Some(allowed), true) => {
                     match self.literal_in(&value, allowed, param, at, &strings)? {
                         true => value,
@@ -3618,6 +3915,31 @@ impl Pass<'_> {
             }),
             _ => None,
         };
+        if let Some(def) = &function.js {
+            let (partition, order) = caller.map(|w| (w.partition, w.order)).unwrap_or_default();
+            let respect = js_aggregate
+                && call
+                    .arg_list()
+                    .and_then(|list| list.null_treatment())
+                    .is_some_and(|nulls| nulls.ignore_kw().is_none());
+            let mut body = def.expression(values, partition, order, respect);
+            self.check_records(&made);
+            for (arg, param) in guards {
+                body = values_guard(
+                    arg,
+                    param.values.as_deref().unwrap_or_default(),
+                    &param.name,
+                    body,
+                );
+            }
+            let result = types::googlesql_name(&def.output.arrow());
+            self.model.calls.push(CallForm {
+                range,
+                form: format!("{}({}) -> {result}", function.name, types.join(", ")),
+                index: None,
+            });
+            return Some(body);
+        }
         let body_scope = match caller {
             Some(_) => Scope {
                 aggregates: false,
@@ -5063,6 +5385,15 @@ fn name_range(stmt: &ast::Stmt) -> TextRange {
     path.map_or(stmt.syntax().text_range(), |path| {
         path.syntax().text_range()
     })
+}
+
+fn js_allowed(values: &[ScalarValue], value: &ScalarValue) -> bool {
+    let Ok(bytes) = avenger_js::option_bytes(value) else {
+        return false;
+    };
+    values
+        .iter()
+        .any(|v| avenger_js::option_bytes(v).is_ok_and(|b| b == bytes))
 }
 
 /// Whether `value`, an argument in its parameter's type, is one value for the call: a literal,

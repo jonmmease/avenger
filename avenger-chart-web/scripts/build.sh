@@ -46,7 +46,7 @@ module="$out/${stem}_bg.wasm"
 
 # A plain browser import gets the worker and the same default faces as Quarto.
 if [[ "$name" == avenger-query-web ]]; then
-  cp "$crate/runtime/"*.js "$out/"
+  cp "$crate/runtime/"{avenger-query,avenger-query-worker}.js "$repo/avenger-chart-web/element/avenger-views.js" "$out/"
   mkdir -p "$out/fonts"
   for face in "$repo/avenger-fonts/fonts/"*/*.{ttf,otf}.br; do
     brotli -dc "$face" | gzip -9n >"$out/fonts/$(basename "$face" .br).gz"

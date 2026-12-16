@@ -8,6 +8,8 @@ readme = "README.md"
 [dependencies]
 num-bigint = "0.4"
 num-traits = "0.2"
+avenger-lock = { path = "../avenger-lock", default-features=false }
+avenger-js = { path = "../avenger-js" }
 farmhash2 = "1.1.5"
 async-trait = { workspace = true }
 avenger-chart = { path = "../avenger-chart", features = ["functions"] }
@@ -67,3 +69,6 @@ avenger-svg = { path = "../avenger-svg" }
 avenger-typst-label = { path = "../avenger-typst-label" }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+avenger-js-analysis = { path = "../avenger-js-analysis" }

@@ -984,10 +984,14 @@ pub(crate) async fn result_image(
 /// Loads the project of the chart `chart`, a path of a chart script or `doc.av.qmd#NAME`, and finds its text. A target at a line,
 /// `FILE:LINE`, names the statement at a line of a script or of a document's cell.
 pub(crate) async fn load(chart: &str) -> Result<Target, Failure> {
+    load_in(chart, crate::execution_session(Default::default())).await
+}
+
+pub(crate) async fn load_in(chart: &str, session: SessionContext) -> Result<Target, Failure> {
     let (file, line) = split_line(chart)?;
     let (file, _) = split_name(file);
     let file = std::fs::canonicalize(file).map_err(|error| format!("{file}: {error}"))?;
-    let project = Project::open(&file, line.is_some(), None).await?;
+    let project = Project::open_in(&file, line.is_some(), None, session).await?;
     Ok(project.aim(chart)?.target(project))
 }
 
@@ -1034,7 +1038,13 @@ impl Project {
         statement: bool,
         text: Option<String>,
     ) -> Result<Project, String> {
-        Self::open_in(file, statement, text, SessionContext::new()).await
+        Self::open_in(
+            file,
+            statement,
+            text,
+            crate::execution_session(Default::default()),
+        )
+        .await
     }
 
     async fn open_in(
@@ -1092,7 +1102,12 @@ impl Project {
     pub(crate) async fn open_root(root: &Path) -> Result<Project, String> {
         let files =
             (ProjectFiles::find(root).await).map_err(|e| format!("{}: {e}", root.display()))?;
-        Project::load(files, root.to_path_buf(), SessionContext::new()).await
+        Project::load(
+            files,
+            root.to_path_buf(),
+            crate::execution_session(Default::default()),
+        )
+        .await
     }
 
     async fn load(

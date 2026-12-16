@@ -61,7 +61,6 @@ use avenger_sql_project::{
     watch::{watched, Watched},
     ChartQuery, PagedQuery, ProjectFiles, ProjectStylesheet, Role, MANIFEST,
 };
-use datafusion::prelude::SessionContext;
 
 use avenger_chart::results::is_chart_field;
 use avenger_chart_app::ChartChange;
@@ -77,7 +76,7 @@ use datafusion::{
 use futures::{future::LocalBoxFuture, StreamExt};
 
 use crate::render::{
-    cell_aim, collect_target, load, load_for_window, plan_target, plan_target_with, plan_units,
+    cell_aim, collect_target, load_for_window, load_in, plan_target, plan_target_with, plan_units,
     Failure, Planned, Target, Unit,
 };
 use crate::report::{Report, Severity};
@@ -132,6 +131,8 @@ pub enum Section {
 /// variables, as the widgets of its charts set them, and the live graph of its chart, which its
 /// runs run with them.
 pub struct Session {
+    #[cfg(feature = "npm")]
+    npm: Option<Arc<crate::npm::SessionCache>>,
     chart: String,
     /// A replay starts the schedules at frame zero before the first chart run.
     replay: bool,
@@ -428,19 +429,23 @@ impl Session {
         events: Option<EventLog>,
         replay: Option<&Arc<ReplayClock>>,
     ) -> Result<(Session, Outcome), String> {
-        let loaded = match single {
-            true => load(chart).await.map(|target| (target, false)),
-            false => {
-                let ctx = match replay {
-                    Some(replay) => SessionContext::new_with_config(
-                        replay
-                            .config()
-                            .with_extension(Arc::new(avenger_sql_project::InspectVariables)),
-                    ),
-                    None => SessionContext::new(),
-                };
-                load_for_window(chart, ctx).await
-            }
+        let ctx = match replay {
+            Some(replay) => crate::execution_session(
+                replay
+                    .config()
+                    .with_extension(Arc::new(avenger_sql_project::InspectVariables)),
+            ),
+            None => crate::execution_session(Default::default()),
+        };
+        #[cfg(feature = "npm")]
+        let npm = ctx
+            .state()
+            .config()
+            .get_extension::<crate::npm::SessionCache>();
+        let loaded = if single {
+            load_in(chart, ctx).await.map(|target| (target, false))
+        } else {
+            load_for_window(chart, ctx).await
         };
         let (target, alone) = loaded.map_err(|failure| match failure {
             Failure::Usage(error) => error,
@@ -451,6 +456,8 @@ impl Session {
             set.map_err(|error| error.to_string())?;
         }
         let mut session = Session {
+            #[cfg(feature = "npm")]
+            npm,
             chart: chart.to_string(),
             replay: replay.is_some(),
             target,
@@ -498,7 +505,9 @@ impl Session {
             Some(shown) => shown.live.as_ref(),
             None => self.live.as_ref().map(|(live, _)| live),
         };
-        if let Some(live) = live.filter(|live| live.reads.contains(&focus.selection)) {
+        if let Some(live) = live
+            .filter(|live| live.reads.contains(&focus.selection) && !live.graph.has_javascript())
+        {
             // A run that fails here fails again at the next change, which reports it.
             if live.graph.has_writers() {
                 let _ = live.graph.warm_focus(focus).await;
@@ -1172,7 +1181,31 @@ impl Session {
                 continue;
             }
             match watched(&root, &self.target.files, path) {
+                Some(Watched::Vendor(_relative)) => {
+                    #[cfg(feature = "npm")]
+                    if let Some(cache) = &self.npm {
+                        let used = cache.lock().await.uses(&_relative);
+                        if used {
+                            return self.reopen().await;
+                        }
+                    }
+                    continue;
+                }
+                Some(Watched::Lock) => {
+                    // Ignore a notification for pins already in use. An
+                    // overlapping external edit must still reopen the project.
+                    #[cfg(feature = "npm")]
+                    if let Some(cache) = &self.npm {
+                        if cache.lock().await.current(&root) {
+                            continue;
+                        }
+                    }
+                    return self.reopen().await;
+                }
                 Some(Watched::Project(relative)) => {
+                    if relative.ends_with(".mjs") || relative.ends_with(".js") {
+                        return self.reopen().await;
+                    }
                     match self.target.files.manifest().role(&relative) {
                         Some(Role::Module(_)) => {
                             let Ok(text) = std::fs::read_to_string(path) else {

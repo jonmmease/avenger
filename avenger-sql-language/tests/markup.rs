@@ -150,3 +150,17 @@ fn the_strings_of_markup_formats_regexes_and_typed_literals_are_in_languages_of_
         ]
     );
 }
+
+#[test]
+fn only_inline_javascript_is_embedded() {
+    let body = "r'''\n  return x;\n'''";
+    let source = format!(
+        "CREATE FUNCTION f(x FLOAT64) RETURNS FLOAT64 LANGUAGE js
+         OPTIONS (library = ['d3-array@3']) AS {body};
+         CREATE FUNCTION g(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS FILE 'g.mjs';"
+    );
+    assert_eq!(
+        embedded(&common::document(&source)),
+        [(body.to_string(), Embedded::JavaScript)]
+    );
+}

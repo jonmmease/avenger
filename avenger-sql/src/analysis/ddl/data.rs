@@ -130,6 +130,7 @@ fn the_table_of_options_holds_the_options_of_files_tables_and_selections() {
             "legend",
             "mark_window",
             "order_by",
+            "library",
             "mark_title",
             "examples",
             "values",

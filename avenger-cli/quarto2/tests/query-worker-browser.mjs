@@ -14,8 +14,14 @@ const [directory, mode = "packaged"] = process.argv.slice(2);
 assert.ok(directory && ["baseline", "source", "packaged"].includes(mode));
 const project = resolve(directory);
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
-const runtime = "/_avenger/runtime/";
-const workerName = "avenger-query-worker.js";
+const widgets = await readFile(resolve(project, "widgets.av.html"), "utf8");
+const config = JSON.parse(widgets.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1]);
+const sources = new Map([
+  [config.element, "avenger-chart-web/element/avenger-chart.js"],
+  [config.views, "avenger-chart-web/element/avenger-views.js"],
+  [config.runtime, "avenger-query-web/runtime/avenger-query.js"],
+  [config.worker, "avenger-query-web/runtime/avenger-query-worker.js"],
+]);
 const engine = process.env.ENGINE || "chromium";
 const playwright = createRequire(import.meta.url)("playwright");
 
@@ -27,12 +33,12 @@ const server = createServer(async (req, res) => {
     if (!file.startsWith(project + sep)) throw Error();
     if (path === "/fixtures/" + name) {
       file = resolve(repo, "avenger-query-graph/tests/baselines/chart_graph", name);
-    } else if (mode === "source" && path === runtime + name && ["avenger-chart.js", "avenger-query.js", workerName].includes(name)) {
-      file = resolve(repo, name === "avenger-chart.js" ? "avenger-chart-web/element" : "avenger-query-web/runtime", name);
+    } else if (mode === "source" && sources.has(path.slice(1))) {
+      file = resolve(repo, sources.get(path.slice(1)));
     }
     const type = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
     const body = path === "/probe.html" ? "<!doctype html>" :
-      path === runtime + "avenger_query_web_bg.wasm" ? gunzipSync(await readFile(file + ".gz")) : await readFile(file);
+      path + ".gz" === "/" + config.wasm ? gunzipSync(await readFile(file + ".gz")) : await readFile(file);
     res.writeHead(200, { "Content-Type": type[extname(path)] || "application/octet-stream" });
     res.end(body);
   } catch {
@@ -54,7 +60,7 @@ try {
       const page = await browser.newPage();
       page.setDefaultTimeout(30000);
       await page.goto(base + "/probe.html");
-      const result = await page.evaluate(probe, { runtime, workerName, gzip });
+      const result = await page.evaluate(probe, { config, gzip });
       assert.deepEqual(result, [true, true, true, true, true, true, true]);
       console.log("worker ok", gzip ? "gzip streaming" : "plain bytes");
       await page.close();
@@ -77,10 +83,10 @@ try {
   server.close();
 }
 
-async function probe({ runtime, workerName, gzip }) {
+async function probe({ config, gzip }) {
   const get = async (path) => new Uint8Array(await (await fetch(path)).arrayBuffer());
-  const glue = new URL(runtime + "avenger_query_web.js", location.href).href;
-  const wasm = runtime + "avenger_query_web_bg.wasm";
+  const glue = new URL(config.glue, location.href).href;
+  const wasm = config.wasm.slice(0, -3);
   const module = gzip
     ? await WebAssembly.compileStreaming(new Response(
         (await fetch(wasm + ".gz")).body.pipeThrough(new DecompressionStream("gzip")),
@@ -88,7 +94,14 @@ async function probe({ runtime, workerName, gzip }) {
     : await WebAssembly.compile(await get(wasm));
   const lib = await import(glue);
   await lib.default({ module_or_path: module });
-  const worker = new Worker(runtime + workerName, { type: "module" });
+  if ("ChartGraph" in lib) throw Error("unexpected public graph");
+  try {
+    new lib.WorkerGraph(await get("/fixtures/bars.graph"));
+    throw Error("graph ran on the page");
+  } catch (e) {
+    if (!e.message.includes("dedicated worker")) throw e;
+  }
+  const worker = new Worker(config.worker, { type: "module" });
   let sequence = 0;
   function send(kind, id, data = {}) {
     return new Promise((resolve, reject) => {
@@ -106,16 +119,14 @@ async function probe({ runtime, workerName, gzip }) {
   await send("init", undefined, { module, glue });
   const equal = (a, b) => a === b || (a?.length === b?.length && a.every((v, i) => b[i] === v));
   const results = [];
-  for (const id of ["bars", "bins", "events", "steps", "counter", "restyle"]) {
+  const outputs = { bars: 1, bins: 5, events: 3, steps: 1, counter: 1, restyle: 3 };
+  for (const [id, count] of Object.entries(outputs)) {
     const bytes = await get("/fixtures/" + id + ".graph");
-    // The direct API is the reference for this standalone probe only.
-    const graph = new lib.ChartGraph(bytes);
-    const expected = await graph.run();
     const open = await send("open", id, { bytes });
-    results.push(!bytes.byteLength && open.readsEvents === graph.readsEvents &&
-      equal(open.writes, graph.writes) && equal(open.state, expected.state) &&
-      open.outputs?.length === expected.length && expected.every((b, i) => equal(b, open.outputs[i][1])));
-    graph.free();
+    results.push(!bytes.byteLength && !open.failed && open.outputs?.length === count &&
+      open.outputs.every(([index, chart], i) => index === i && (id === "steps" ? chart === null : chart?.length > 0)) &&
+      open.readsEvents === (id === "events") &&
+      (id !== "restyle" || (open.writes.includes("b") && open.state?.length > 0)));
   }
   const invalid = await send("open", "bad", { bytes: new Uint8Array([0]) });
   let step;
@@ -171,14 +182,17 @@ async function report(name) {
       const set = el.view.setChart.bind(el.view);
       el.view.setChart = (...args) => { draws++; return set(...args); };
     }
-    return { ms: Math.round(performance.now()), version: JSON.parse(document.getElementById("avenger-runtime").textContent).version };
+    return { ms: Math.round(performance.now()) };
   });
-  const assets = requests.filter(u => u.pathname.startsWith(runtime));
-  assert.equal(assets.filter(u => u.pathname.endsWith(".wasm.gz")).length, 1);
   assert.equal(page.workers().length, Number(threaded));
-  assert.equal(assets.filter(u => u.pathname.endsWith("avenger-query.js")).length, Number(threaded));
-  assert.equal(assets.filter(u => u.pathname.endsWith(workerName)).length, Number(threaded));
-  assert.ok(assets.every(u => u.searchParams.get("v") === start.version));
+  if (mode !== "baseline") {
+    const assets = requests.filter(u => u.pathname.startsWith("/_avenger/published/assets/"));
+    assert.equal(assets.filter(u => u.pathname.endsWith(".wasm.gz")).length, 1);
+    for (const url of [config.runtime, config.worker]) {
+      assert.equal(assets.filter(u => u.pathname === "/" + url).length, Number(threaded));
+    }
+    assert.ok(assets.every(u => !u.search));
+  }
   assert.equal(requests.filter(u => u.pathname.endsWith(".graph")).length, Number(graph));
   if (name === "frames") await page.waitForFunction(() => draws >= 10);
   const slider = name === "widgets" || name === "heavy";
@@ -237,13 +251,13 @@ async function report(name) {
 async function standalone() {
   const page = await browser.newPage();
   await page.goto(base + "/probe.html");
-  const initial = await page.evaluate(async runtime => {
-    const { createRuntime } = await import(runtime + "avenger-query.js?v=test");
-    const host = await createRuntime();
+  const initial = await page.evaluate(async config => {
+    const { createRuntime } = await import(new URL(config.runtime, location.href));
+    const host = await createRuntime(config);
     const html = await (await fetch("widgets.av.html")).text();
     const widgets = new DOMParser().parseFromString(html, "text/html");
     const elements = [...widgets.querySelectorAll("avenger-chart")];
-    const graph = await host.openGraph("/_avenger/graphs/" + elements[0].getAttribute("graph"));
+    const graph = await host.openGraph(config.graphs + elements[0].getAttribute("graph"));
     const updates = [];
     graph.onUpdate(({ output, bytes }) => updates.push([output, bytes?.length]));
     const views = await Promise.all(elements.map(el => {
@@ -254,7 +268,7 @@ async function standalone() {
     }));
     window.standalone = { host, graph, views, updates };
     return updates;
-  }, runtime);
+  }, config);
   assert.equal(initial.length, 2);
   assert.ok(initial.every(([, size]) => size > 0));
   assert.equal(page.workers().length, 1);

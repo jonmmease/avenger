@@ -103,6 +103,16 @@ async fn a_changed_path_is_a_file_of_the_project_or_a_data_file() {
         project("reports/overview.av.qmd")
     );
     // A removed file, whose directory is still there.
+    for path in [
+        "vendor",
+        "vendor/avenger",
+        "vendor/avenger/jsdelivr/gone.esm",
+    ] {
+        assert_eq!(
+            watched(&root.join(path)),
+            Some(Watched::Vendor(path.to_string()))
+        );
+    }
     assert_eq!(watched(&root.join("data/gone.csv")), data("data/gone.csv"));
     // The manifest, a hidden file or directory, and a file outside the root are neither.
     let neither = [

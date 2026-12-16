@@ -4,10 +4,9 @@
 pub use avenger_chart_web::*;
 
 #[cfg(target_arch = "wasm32")]
+mod browser;
+#[cfg(target_arch = "wasm32")]
 mod graph;
 mod session;
 
-pub use session::{GraphSession, PageRun, RunInputs};
-
-#[cfg(target_arch = "wasm32")]
-pub use graph::ChartGraph;
+pub use session::{GraphSession, PageRun, RunError, RunInputs};

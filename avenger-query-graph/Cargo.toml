@@ -7,6 +7,8 @@ description = "A memoized graph of the subplans of DataFusion queries that filte
 readme = "README.md"
 
 [dependencies]
+sha2 = "0.10"
+avenger-js = { path = "../avenger-js" }
 async-trait = { workspace = true }
 # The rows of the events that the graph writes for the new values of its schedules.
 avenger-chart = { path = "../avenger-chart" }
@@ -30,7 +32,7 @@ prost-build = { workspace = true }
 protoc-bin-vendored = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt","sync"] }
 
 # A page runs the computations on its event loop.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

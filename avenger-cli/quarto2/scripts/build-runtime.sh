@@ -19,7 +19,7 @@ out="$quarto2/runtime"
 # The library, the crates that read the graphs that the CLI writes and run their events, and the
 # crates that evaluate and draw a chart, its widgets, its maps, and its images, whose trees
 # RUNTIME records.
-trees=(avenger-chart-web avenger-query-web avenger-query-graph avenger-streaming avenger-chart-datafusion avenger-selection avenger-selection-datafusion avenger-datafusion-shared avenger-datafusion-recursive avenger-datafusion-if avenger-datafusion-group-rows avenger-datafusion-transforms avenger-sql avenger-chart avenger-chart-eval avenger-chart-app avenger-style avenger-widgets avenger-geo avenger-guides-geo avenger-image avenger-wgpu)
+trees=(avenger-chart-web avenger-query-web avenger-query-graph avenger-js avenger-lock avenger-streaming avenger-chart-datafusion avenger-selection avenger-selection-datafusion avenger-datafusion-shared avenger-datafusion-recursive avenger-datafusion-if avenger-datafusion-group-rows avenger-datafusion-transforms avenger-sql avenger-chart avenger-chart-eval avenger-chart-app avenger-style avenger-widgets avenger-geo avenger-guides-geo avenger-image avenger-wgpu)
 dirty=$(git -C "$repo" status --porcelain -- "${trees[@]}" | head -n 1)
 if [[ -n "$dirty" ]]; then
   echo "build-runtime.sh: commit the changes of ${trees[*]} first" >&2
@@ -41,7 +41,7 @@ for build_of in avenger-chart-web:size avenger-query-web:speed; do
   cp "$build/$crate/$stem.js" "$out/$stem.js"
 done
 cp "$repo/avenger-chart-web/element/avenger-chart.js" "$out/"
-cp "$build/avenger-query-web/"{avenger-query,avenger-query-worker}.js "$out/"
+cp "$build/avenger-query-web/"{avenger-query,avenger-query-worker,avenger-views}.js "$out/"
 format=$(sed -n 's/^pub const FORMAT_VERSION: u32 = \([0-9]*\);/\1/p' "$repo/avenger-chart/src/codec.rs")
 datafusion=$(awk '/^name = "datafusion"$/ { getline; gsub(/version = |"/, ""); print; exit }' "$repo/Cargo.lock")
 : >"$out/RUNTIME"

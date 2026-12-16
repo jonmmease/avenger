@@ -12,9 +12,9 @@ The script uses wasm-pack to build `CRATE` (default `avenger-chart-web`) into `O
 
 `OPTIMIZE` selects the Rust profile. The default, `size`, uses `release-size`. The CLI uses `speed` (`release-perf`) for `avenger-query-web` because interactive charts can run queries on every frame.
 
-Both profiles and the SQL worker build run `scripts/optimize.sh` on the output of wasm-bindgen. Set `WASM_OPT` to the path of the wasm-opt executable or put it on `PATH`. The script also checks the wasm-pack cache on macOS and Linux. It prints the wasm-opt version before compiling.
+Both profiles and the SQL worker build use [Binaryen 134.a](https://github.com/WebAssembly/binaryen/releases/tag/version_134.a). Extract the release for your platform and set `WASM_OPT` to the path of its `bin/wasm-opt` executable. With no override, `scripts/optimize.sh` looks in `${XDG_CACHE_HOME:-$HOME/.cache}/avenger/binaryen/version_134.a/bin` and then on `PATH`. Run `avenger-chart-web/scripts/optimize.sh --check` to verify the version.
 
-We tested the two passes with Binaryen 117. The first keeps `-O3` but sets `--one-caller-inline-max-function-size=0`. This removes the extra inlining allowance for functions with one caller. Smaller function bodies reduce peak memory use when Chrome compiles the query module. The second pass uses `--merge-similar-functions` to reduce the size of the module. When you update Binaryen, check both browser memory use and frame rate.
+The first pass limits single-caller inlining to reduce peak memory while the browser compiles the module. The second merges similar functions. Binaryen 134.a uses tail calls for the resulting wrappers when enabled, which keeps deeply nested query plans such as playback within WebKit’s call stack. The script lists the supported features explicitly because `--all-features` also enables compact imports. When upgrading Binaryen, check WebKit playback, browser memory and frame rate.
 
 ## The element
 
@@ -45,12 +45,12 @@ start({
 - In a revealjs deck, which lays every slide out in one place, only the charts of the present slide hold views, and a change of slide creates and frees them. A pointer on a slide that revealjs scales lands in the canvas's own pixels.
 - With one color scheme, a chart draws in it on its background. With two, a chart draws on a transparent canvas and follows the `quarto-light` and `quarto-dark` classes of `body`, as the light and dark themes of Quarto switch.
 - For a graph, set `graph` to the file name relative to the `graphs` URL and `output` to the zero-based output index. Use the glue and Wasm from `avenger-query-web`. The smaller chart library warns once and leaves graph elements blank. A graph element reports every change unless its `reports` attribute says otherwise. A tool can throttle these reports during a gesture.
-- Elements with their own bytes share their selections and their variables without a graph when they name one `group`: a change of one element's selections restyles the others of its group, and a widget moves its copies there, with either library.
+- Serve `avenger-views.js` from [the element directory](element/) beside the element for linked views. Elements with their own bytes share their selections and their variables without a graph when they name one `group`: a change of one element's selections restyles the others of its group, and a widget moves its copies there, with either library.
 - Once the element is defined (`await customElements.whenDefined("avenger-chart")`), it fires an `avenger-change` event, which bubbles, for each change by the reader, whose `detail` is the view's change, and an `avenger-focus` event for each focus of its view, whose `detail` is the view's focus. Its `reports` attribute picks the changes: `settled`, by default, or `every`, as the view's option names them. `setChart(bytes, options)`, `setState(bytes, parts)`, `setMode(name, on)`, `clearSelection(name)`, `resetViews()`, and `refitLayout()` update it in place, at once or when its next view appears, and `state(parts)` gives the bytes of its state. As its view leaves, the element saves the view's state, its selections, its modes, and its views, and its next view applies it, then the calls since, in order, so a brush survives a scroll away and back.
 
 ## Graphs in a worker
 
-Serve `avenger-query.js` and `avenger-query-worker.js` from the [query build](../avenger-query-web/README.md#build) beside `avenger-chart.js` on the page's origin. Both inherit the version query. To serve them separately, pass `runtime` and `worker` URLs to `start`. Permit module workers in the page's content security policy (for example `worker-src 'self'`) and allow the worker to load the matching glue and instantiate WebAssembly. A page of inline charts needs no worker.
+Serve `avenger-views.js`, `avenger-query.js` and `avenger-query-worker.js` from the [query build](../avenger-query-web/README.md#build) beside `avenger-chart.js` on the page's origin. To serve the query runtime elsewhere, pass its `runtime` URL to `start`. The views and worker modules load beside the runtime and inherit its version query. Set `worker` to override the worker URL. Permit module workers in the page's content security policy (for example `worker-src 'self'`) and allow the worker to load the matching glue and instantiate WebAssembly. A page of inline charts needs no worker.
 
 The page downloads and compiles the combined module once. The first graph starts one dedicated worker with its own Wasm instance. Each distinct resolved graph URL has one session for the life of the document, including while its views are off screen. The page shares selections and widget values locally, captures events and keeps drawing while queries run. Chart decoding, layout, fonts, images and WebGPU still use the page thread.
 
@@ -135,7 +135,7 @@ Three crates build WebAssembly packages, each over the one before it, whose modu
 | Package | Input | Adds |
 |---|---|---|
 | avenger-chart-web | a chart's message | the renderer and the `<avenger-chart>` element |
-| avenger-query-web | the file of a document's baked graph, which the Quarto engine writes | `ChartGraph`, which runs a document's queries for the reader's selections and widgets |
+| avenger-query-web | the file of a document's baked graph, which the Quarto engine writes | `createRuntime`, which runs a document's queries for the reader's selections and widgets |
 | avenger-sql-web | a project's files | `SqlProject`, which builds charts from avenger-sql, with the features of an editor |
 
 ## The module

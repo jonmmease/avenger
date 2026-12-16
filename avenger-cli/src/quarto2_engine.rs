@@ -309,6 +309,15 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                     })
                     .collect();
                 // The browser's library draws the chart of an interactive request.
+                if live
+                    && project_dir.is_none()
+                    && query.as_ref().is_some_and(|q| {
+                        avenger_js::contains_js(q.frame().logical_plan()).unwrap_or(true)
+                            || q.chart_graph().is_ok_and(|g| g.has_javascript())
+                    })
+                {
+                    return Err("A live JavaScript report needs a publication directory".into());
+                }
                 let chart = value.filter(|_| project_dir.is_some());
                 if let (Some(chart), Some(size)) = (chart, size) {
                     let fixed = options.size.map(|side| side.is_some());
@@ -346,31 +355,31 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
     }
     warnings.extend(renderer.warnings());
     let mut acting = elements(drawable, &mut warnings)?;
-    // A runtime that does not write leaves the page without its loader, so the charts keep their
-    // images.
-    let header = match (!acting.is_empty(), project_dir) {
-        (true, Some(dir)) => match quarto2_runtime::write(&dir).and_then(|folder| {
-            crate::quarto2_images::publish(&dir, &project, &mut warnings)
-                .map(|images| (folder, images))
-        }) {
-            Ok((folder, images)) => {
-                let library = graph(&dir, &mut acting, &mut warnings).await;
-                // A chart that acts in the page has its element in place of its images.
+    let header = if let Some(dir) = project_dir.filter(|_| !acting.is_empty()) {
+        let library = graph(&dir, &mut acting, &mut warnings).await?;
+        let header =
+            crate::quarto2_images::publish(&dir, &project, &mut warnings).and_then(|images| {
+                let entry = project.files.manifest().style.entry();
+                let styles = quarto2_runtime::styles(&project.root, &entry, &project.stylesheet);
+                quarto2_runtime::header(&file, &dir, &images, &library, &schemes, styles)
+            });
+        match header {
+            Ok(header) => {
                 for element in acting {
                     responses[element.response]["outputs"] = json!([element.output]);
                 }
-                let entry = project.files.manifest().style.entry();
-                let styles = quarto2_runtime::styles(&project.root, &entry, &project.stylesheet);
-                Some(quarto2_runtime::header(
-                    &file, &folder, &images, library, &schemes, styles,
-                ))
+                Some(header)
+            }
+            Err(error) if matches!(&library, quarto2_runtime::Library::Query(modules) if !modules.is_empty()) => {
+                return Err(error)
             }
             Err(error) => {
                 warnings.push(format!("the charts stay images: {error}"));
                 None
             }
-        },
-        _ => None,
+        }
+    } else {
+        None
     };
     Ok(Answer {
         cells: responses,
@@ -483,47 +492,70 @@ async fn graph(
     dir: &std::path::Path,
     acting: &mut [Element],
     warnings: &mut Vec<String>,
-) -> quarto2_runtime::Library {
+) -> Result<quarto2_runtime::Library, String> {
     use quarto2_runtime::Library;
     let queries: Vec<ChartQuery> = (acting.iter())
         .filter_map(|element| element.query.clone())
         .collect();
     if queries.is_empty() {
-        return Library::Chart;
+        return Ok(Library::Chart);
     }
     // The graph of the cells' charts, baked in the session of a page, as a file.
+    let mut javascript = queries
+        .iter()
+        .any(|q| avenger_js::contains_js(q.frame().logical_plan()).unwrap_or(true));
     let encoded = async {
         let session = avenger_sql::bake::baked_session()?;
         let graph = ChartQuery::chart_graph_of(&queries)?;
-        graph.bake(&session.state()).await?.encode().await
-    };
-    let name = match encoded.await {
-        Ok(encoded) => {
+        javascript |= graph.has_javascript();
+        let mut baked = graph.bake(&session.state()).await?;
+        let modules = match crate::javascript_policy() {
+            Some(policy) => baked.authorize_export(policy)?,
+            None if javascript => {
+                return Err(datafusion::common::DataFusionError::Execution(
+                    "JavaScript publication requires --allow-js".into(),
+                ))
+            }
+            None => Default::default(),
+        };
+        javascript = !modules.is_empty();
+        let file = baked.encode().await?;
+        Ok::<_, datafusion::common::DataFusionError>((file, modules))
+    }
+    .await;
+    let name = match encoded {
+        Err(error) if javascript => return Err(error.to_string()),
+        Ok((encoded, modules)) => {
             for warning in encoded.warnings {
                 warnings.push(format!("a chart does not follow in the page: {warning}"));
             }
-            // A writer can restyle a constant chart without changing its rows.
-            if encoded.plans == 0 && !encoded.has_writers {
-                return Library::Chart;
+            if modules.is_empty() && encoded.plans == 0 && !encoded.has_writers {
+                return Ok(Library::Chart);
             }
-            quarto2_runtime::write_graph(dir, &encoded.bytes)
+            quarto2_runtime::write_graph(dir, &encoded.bytes).map(|name| (name, modules))
+        }
+        Err(datafusion::common::DataFusionError::External(error))
+            if error.is::<avenger_query_graph::chart_graph::UnapprovedJavaScript>() =>
+        {
+            return Err(error.to_string())
         }
         Err(error) => Err(error.to_string()),
     };
-    let name = match name {
-        Ok(name) => name,
+    let (name, modules) = match name {
+        Ok(result) => result,
+        Err(error) if javascript => return Err(error),
         Err(error) if queries.iter().any(ChartQuery::has_selection_writers) => {
             warnings.push(format!(
                 "the page keeps the first draw of SQL-written selections because their graph could not be published: {error}"
             ));
-            return Library::Chart;
+            return Ok(Library::Chart);
         }
         Err(error) => {
             warnings.push(format!(
                 "the charts restyle by their selections but do not filter or follow their \
                  widgets in the page: {error}"
             ));
-            return Library::Chart;
+            return Ok(Library::Chart);
         }
     };
     let graphed = acting.iter_mut().filter(|element| element.query.is_some());
@@ -538,7 +570,7 @@ async fn graph(
             "metadata": {},
         });
     }
-    Library::Query
+    Ok(Library::Query(modules))
 }
 
 /// The color schemes `names` of a request, at least one, each once.
@@ -699,7 +731,7 @@ FROM one_row |> AGGREGATE slider(&n,domain => [0,5]) AS control\n```\n
             .await
             .unwrap();
         assert!(answer.warnings.is_empty(), "{:?}", answer.warnings);
-        assert!(answer.header.unwrap().contains("avenger_query_web"));
+        assert!(answer.header.unwrap().contains("\"worker\""));
         for index in 0..2 {
             let html = answer.cells[index]["outputs"][0]["data"]["text/html"]
                 .as_str()
@@ -712,19 +744,23 @@ FROM one_row |> AGGREGATE slider(&n,domain => [0,5]) AS control\n```\n
                 .split('"')
                 .next()
                 .unwrap();
-            assert!(root.path().join("_avenger/graphs").join(name).is_file());
+            assert!(root
+                .path()
+                .join("_avenger/published/graphs")
+                .join(name)
+                .is_file());
         }
 
         // A graph that cannot be published leaves the original inline first draw intact.
         let mut blocked = request;
         let site = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(site.path().join("_avenger")).unwrap();
-        std::fs::write(site.path().join("_avenger/graphs"), "blocked").unwrap();
+        std::fs::create_dir_all(site.path().join("_avenger/published")).unwrap();
+        std::fs::write(site.path().join("_avenger/published/graphs"), "blocked").unwrap();
         blocked["projectDir"] = json!(site.path());
         let fallback = run(&blocked.to_string(), tokio::runtime::Handle::current())
             .await
             .unwrap();
-        assert!(fallback.header.unwrap().contains("avenger_chart_web"));
+        assert!(!fallback.header.unwrap().contains("\"worker\""));
         assert!(
             fallback
                 .warnings

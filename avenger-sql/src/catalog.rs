@@ -181,6 +181,10 @@ pub fn column_options<'c>(columns: &'c [ColumnOptions], name: &str) -> Option<&'
 
 /// Tables, module sources and host mounts available during analysis.
 pub trait Catalog {
+    /// A project-relative ESM source snapshot. SQL-only hosts have no file resolver.
+    fn javascript(&self, _path: &str) -> Option<&str> {
+        None
+    }
     fn mounts(&self) -> &[ModuleMount] {
         &[]
     }

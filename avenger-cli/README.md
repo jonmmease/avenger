@@ -46,13 +46,155 @@ See [Migrating an existing project](../avenger-sql-project/README.md#migrating-a
 
 A Quarto document (`.av.qmd`) holds avenger-sql in cells: fenced code blocks whose attributes are `{avenger-sql}`, or `{avenger-sql` and a space or a comma before more attributes, as in `` ```{avenger-sql echo=false} ``. A document's cells, in order, are one chart script of its project, so a cell reads the project's tables, imports its modules, and reads what the cells before it define, and the script's diagnostics are at their places in the document. A cell's value is its last query, and a cell without a query has none. A cell's value runs as a part of the document's script, from one analysis of the whole document: its query with what the query reads, in its own cell and in the cells before it. It fails for an error of a statement that it reads, of another statement of its cell, or of text before it that is no statement, and not for an error of a statement of another cell that it does not read. Ordinary `.qmd` files are ignored. The cell's `#|` option lines are comments to avenger-sql, and `check` and `lsp` report an option of the wrong type. avenger-sql-project finds the cells, and its README gives the rules of the fences.
 
-`avenger quarto2-init [DIR]` sets up a project for Quarto 2 (q2). It creates an empty `avenger.toml` if the destination has no project yet. It installs the engine extension that this avenger embeds with `q2 add`, writes `_quarto.yml` when the project has none, with `output-dir: _output` and `preview: engine: auto`, adds `/.quarto/`, `/_output/`, and `*_files/`, the figures that q2 leaves beside each document, to `.gitignore`, and writes avenger-sql's tree-sitter grammar to `_quarto/grammars/avenger-sql/`, which q2 highlights the cells' code with. `--example` writes `index.av.qmd`, `--dry-run` prints the steps without taking them, and `--force` replaces an extension with local changes, or one from a newer avenger. Run it again after upgrading avenger, to move the extension and the grammar with it. q2 then runs the `{avenger-sql}` cells of a render or a preview through `avenger quarto2-engine`, the extension's interface to avenger, and writes each cell's chart as a figure, with its caption, label, and cross-references. A document whose theme has a dark variant, such as `theme: {light: cosmo, dark: darkly}`, gets each chart in both color schemes, on a transparent background, and the page's toggle shows the chart of its scheme. In `html`, `dashboard`, and `revealjs`, a chart draws in a canvas in place of an image, with the tools that it declares, such as `tools => [navigate(), tooltip()]`, through a WebAssembly build of avenger's renderer, in browsers with WebGPU. Its element keeps the room of the chart, and draws it when the chart is within one screen of the screen. A brush in one chart of a document restyles the document's other charts. When a chart's query filters by the selection, as `WHERE brush` does, the document's charts draw from one graph of their queries, which the engine writes to the project's `_avenger/graphs/`, and the chart runs again in the page with the brush's clauses, without a server. A subquery beside the selection, such as `WHERE brush OR k IN (...)`, filters in the page too. A chart whose query reads the selection in a plan that the graph's file cannot hold restyles but does not filter in the page, which the engine warns of. A widget that sets a variable draws in the page and holds its value there, and a chart whose query reads the variable, directly or through a `SET` or a `DEFAULT` of another variable, runs again in the page with the widget's value, as it does in a window of `avenger view`: the charts of the document's cells draw from the same graph, which takes the values of the widgets beside the clauses of the selections, whether the cell of the widget is before the cell of the chart or after it. A variable follows in each place of a query that takes one, a `LIMIT` and an `OFFSET` too. A chart that reads the variable in a plan that the graph's file cannot hold keeps the rows of the variable's `DEFAULT` in the page, which the engine warns of. A chart whose query reads the events of the document's charts, such as the latest click of `avenger.events`, directly or through a `SET` or a temporary table, runs again in the page after the events of the page's charts that change its rows, as it does in a window of `avenger view`. The graph's file holds no event, so the page starts as the document rendered it, before the first event. A cell whose chart holds widgets alone, such as a `vconcat` of sliders, takes the width of its container in the page, and the height that its widgets need at that width, so the items of a radio group stand in a row where they fit and in a column where they do not. A `fig-width` of the cell is its width, and a `fig-height` has no effect on it. A chart takes the width of its container in a page, as it takes its window in `avenger view`, at the height that it needs there: a plot without a size has the height of its styles, which is more for a plot alone in its chart on a wider page, a plot that keeps its aspect grows with its width, and a `facet_wrap` stands its panels in more rows on a narrower page. A cell with `out-width`, a percentage of the width of its container or a length in pixels, narrows its chart to that width. A `fig-width` or a `fig-height` of the cell fixes that dimension. A block `avenger` in the front matter of a document, or in the project's `_quarto.yml`, sets the `out-width` of each cell without its own, and its `static: true` makes every chart of the document an image at its natural size, so its page loads no runtime. A document's `fig-width` and `fig-height` size the charts of its cells without their own. In a dashboard, a chart in a card that fills takes the width and the height of the card. In a dashboard (`format: dashboard`), the cells of widgets below a `{.sidebar}` heading are a panel of controls of the charts of the cards, a cell below a `{.toolbar}` heading puts its widgets in the toolbar, and a cell with `content: card-toolbar` puts them in the header of the next card. A mark or a widget without an `id` takes its number in the document, so two cells that each hold such a widget hold two widgets. The engine writes the runtime to the project's `_avenger/`, which `quarto2-init` adds to the project's `resources:`, as `"_avenger/**"`, and to `.gitignore`, and a page loads it once, without waiting for it, when its first chart is within one screen of the screen. The runtime holds two libraries, and a page loads one of them: the library that runs a graph, about 5.7 MB with brotli, or 8.8 MB with gzip, when one of its charts runs again in it, and otherwise the library that only draws charts, about 2.5 MB with brotli, or 3.6 MB with gzip. The pages need a server, such as `q2 preview --static` or a website's host, which serves `_avenger/` too: GitHub Pages skips a folder whose name begins with `_` unless the site has a `.nojekyll` file. A page opened from disk, a page without scripts, and a browser without WebGPU show empty room for a chart of a canvas, and `static: true` gives a document images for them. A chart whose message is above 100 MB is an image, which the engine warns of. The page fetches the raster tiles of a map and the images of image marks itself, so their servers must allow requests from the page's origin. The machine needs q2 and Node 24 or newer.
+`avenger quarto2-init [DIR]` sets up a project for Quarto 2 (q2). It creates an empty `avenger.toml` if the destination has no project yet. It installs the engine extension that this avenger embeds with `q2 add`, writes `_quarto.yml` when the project has none, with `output-dir: _output` and `preview: engine: auto`, adds `/.quarto/`, `/_output/`, and `*_files/`, the figures that q2 leaves beside each document, to `.gitignore`, and writes avenger-sql's tree-sitter grammar to `_quarto/grammars/avenger-sql/`, which q2 highlights the cells' code with. `--example` writes `index.av.qmd`, `--dry-run` prints the steps without taking them, and `--force` replaces an extension with local changes, or one from a newer avenger. Run it again after upgrading avenger, to move the extension and the grammar with it. q2 then runs the `{avenger-sql}` cells of a render or a preview through `avenger quarto2-engine`, the extension's interface to avenger, and writes each cell's chart as a figure, with its caption, label, and cross-references. A document whose theme has a dark variant, such as `theme: {light: cosmo, dark: darkly}`, gets each chart in both color schemes, on a transparent background, and the page's toggle shows the chart of its scheme. In `html`, `dashboard`, and `revealjs`, a chart draws in a canvas in place of an image, with the tools that it declares, such as `tools => [navigate(), tooltip()]`, through a WebAssembly build of avenger's renderer, in browsers with WebGPU. Its element keeps the room of the chart, and draws it when the chart is within one screen of the screen. A brush in one chart of a document restyles the document's other charts. When a chart's query filters by the selection, as `WHERE brush` does, the document's charts draw from one graph of their queries, which the engine writes to the project's `_avenger/published/graphs/`, and the chart runs again in the page with the brush's clauses, without a server. A subquery beside the selection, such as `WHERE brush OR k IN (...)`, filters in the page too. A chart whose query reads the selection in a plan that the graph's file cannot hold restyles but does not filter in the page, which the engine warns of. A widget that sets a variable draws in the page and holds its value there, and a chart whose query reads the variable, directly or through a `SET` or a `DEFAULT` of another variable, runs again in the page with the widget's value, as it does in a window of `avenger view`: the charts of the document's cells draw from the same graph, which takes the values of the widgets beside the clauses of the selections, whether the cell of the widget is before the cell of the chart or after it. A variable follows in each place of a query that takes one, a `LIMIT` and an `OFFSET` too. A chart that reads the variable in a plan that the graph's file cannot hold keeps the rows of the variable's `DEFAULT` in the page, which the engine warns of. A chart whose query reads the events of the document's charts, such as the latest click of `avenger.events`, directly or through a `SET` or a temporary table, runs again in the page after the events of the page's charts that change its rows, as it does in a window of `avenger view`. The graph's file holds no event, so the page starts as the document rendered it, before the first event. A cell whose chart holds widgets alone, such as a `vconcat` of sliders, takes the width of its container in the page, and the height that its widgets need at that width, so the items of a radio group stand in a row where they fit and in a column where they do not. A `fig-width` of the cell is its width, and a `fig-height` has no effect on it. A chart takes the width of its container in a page, as it takes its window in `avenger view`, at the height that it needs there: a plot without a size has the height of its styles, which is more for a plot alone in its chart on a wider page, a plot that keeps its aspect grows with its width, and a `facet_wrap` stands its panels in more rows on a narrower page. A cell with `out-width`, a percentage of the width of its container or a length in pixels, narrows its chart to that width. A `fig-width` or a `fig-height` of the cell fixes that dimension. A block `avenger` in the front matter of a document, or in the project's `_quarto.yml`, sets the `out-width` of each cell without its own, and its `static: true` makes every chart of the document an image at its natural size, so its page loads no runtime. A document's `fig-width` and `fig-height` size the charts of its cells without their own. In a dashboard, a chart in a card that fills takes the width and the height of the card. In a dashboard (`format: dashboard`), the cells of widgets below a `{.sidebar}` heading are a panel of controls of the charts of the cards, a cell below a `{.toolbar}` heading puts its widgets in the toolbar, and a cell with `content: card-toolbar` puts them in the header of the next card. A mark or a widget without an `id` takes its number in the document, so two cells that each hold such a widget hold two widgets. The engine writes the runtime to the project's `_avenger/`, which `quarto2-init` adds to the project's `resources:`, as `"_avenger/**"`, and to `.gitignore`, and a page loads it once, without waiting for it, when its first chart is within one screen of the screen. The runtime holds two libraries, and a page loads one of them: the library that runs a graph, about 5.7 MB with brotli, or 8.8 MB with gzip, when one of its charts runs again in it, and otherwise the library that only draws charts, about 2.5 MB with brotli, or 3.6 MB with gzip. The pages need a server, such as `q2 preview --static` or a website's host, which serves `_avenger/` too: GitHub Pages skips a folder whose name begins with `_` unless the site has a `.nojekyll` file. A page opened from disk, a page without scripts, and a browser without WebGPU show empty room for a chart of a canvas, and `static: true` gives a document images for them. A chart whose message is above 100 MB is an image, which the engine warns of. The page fetches the raster tiles of a map and the images of image marks itself, so their servers must allow requests from the page's origin. The machine needs q2 and Node 24 or newer.
 
 ### Images in interactive pages
 
 Use `image => 'logos/acme.png'` for a file at `images/logos/acme.png`, including from a document in `reports/`. The image root defaults to `images/` beside `avenger.toml`. The Quarto project determines where the generated `_avenger/` resources go. Keep `"_avenger/**"` under `project.resources` in `_quarto.yml` when rendering to an output directory. `avenger quarto2-init` includes this rule in new configurations.
 
 **Check what will be public.** Interactive documents publish all eligible PNG, JPG, JPEG and SVG files under the image root, even when a chart first selects them after an interaction. Keep private files outside that directory. See [page images](quarto2/README.md#page-images) for exclusions and fallback behavior.
+
+## Disk cache
+
+The CLI stores remote images and map tiles under `images/` and JavaScript dependencies under `npm/jsdelivr/` in the same cache directory. Set `AVENGER_CACHE_DIR` to an absolute path to override the directory for both.
+
+| Platform | Default cache directory |
+| --- | --- |
+| macOS | `~/Library/Caches/avenger` |
+| Windows | `%LOCALAPPDATA%\avenger` |
+| Other platforms | `$XDG_CACHE_HOME/avenger` or `~/.cache/avenger` |
+
+## JavaScript function values
+
+Scalar functions receive one logical value per SQL argument for each row. A window receives each ordered partition as one column per varying argument and returns one result per row. An aggregate exports `initialState`, `update`, `merge` and `finalize`. Its `update(state, ...columns)` mutates state once per batch. A `NOT AGGREGATE` parameter stays a single value. Write functions that do not depend on batch boundaries, call order or retained module state.
+
+Read a column with `column.get(i)`, iterate it with `for ... of`, or materialize an ordinary array with `column.toArray()`. Each column has `length`, `nullCount`, `isValid(i)` and a packed `validity` bitmap (null when all rows are valid). Bit zero of the first byte describes row zero. SQL nulls read as `null`. Treat the input buffers as read-only. A dense FLOAT64 or INT64 column has a fast path through `.values` after checking `nullCount === 0`. Booleans expose packed `.bits` and strings expose `.offsets` and UTF-8 `.bytes`.
+
+Return a dense ordinary array from a window. FLOAT64 and INT64 also accept a matching `Float64Array` or `BigInt64Array`, optionally wrapped in `{values, validity}` with a packed `Uint8Array` mask. Logical INT64 inputs are bigints. Ordinary INT64 results can also be safe integers or signed decimal integer strings. JavaScript has already converted values assigned to typed arrays before Avenger can validate them.
+
+BYTES columns expose offsets and bytes. DATE and TIMESTAMP columns have Int32Array and BigInt64Array values and accept the same typed window results as numeric columns. List columns expose offsets and a child column. Struct columns expose named child columns through `.fields`. When a struct is null, each of its fields reads as null at that row. Aggregates skip rows with null inputs by default. Use `RESPECT NULLS` to include them.
+
+| SQL type | JavaScript value |
+| --- | --- |
+| `BOOL`, `STRING`, `FLOAT64` | Boolean, string, number |
+| `INT64` | A `bigint` such as `42n`. Results can also be safe integers or base-10 integer strings. |
+| `NUMERIC`, `BIGNUMERIC` | Canonical decimal string, including for integers. Return a string to preserve exact digits. Avenger rejects results that exceed the precision or require rounding. |
+| `BYTES` | An independent `Uint8Array`. |
+| `DATE` | Integer days since 1970-01-01. |
+| `TIMESTAMP` | A bigint count of microseconds since the Unix epoch in UTC. |
+| `ARRAY<T>` | A dense array of converted elements. Each list cell is a separate array. |
+| `STRUCT<…>` | An object with exactly the declared field names and spelling. Fields and array elements can be null. |
+
+For example, the following window returns a displacement for each position. The first position in each partition has no predecessor.
+
+```sql
+CREATE FUNCTION movement(points STRUCT<x FLOAT64, y FLOAT64>) OVER w
+RETURNS STRUCT<dx FLOAT64, dy FLOAT64> LANGUAGE js AS r"""
+  return points.toArray().map((p, i) => {
+    const q = i ? points.get(i - 1) : null;
+    if (p?.x == null || p.y == null || q?.x == null || q.y == null) return null;
+    return {dx: p.x - q.x, dy: p.y - q.y};
+  });
+""";
+
+FROM tracking
+|> EXTEND movement(STRUCT(x_m AS x, y_m AS y))
+          OVER (PARTITION BY player_id ORDER BY frame_id) AS delta
+|> SELECT player_id, frame_id, delta.dx, delta.dy;
+```
+
+## JavaScript libraries
+
+Inline scalar, aggregate and window functions can use public npm packages. Avenger downloads ES modules from jsDelivr and bundles the selected exports into each function. An aggregate body contains four named exports.
+
+```sql
+CREATE FUNCTION distance_km(lon FLOAT64, lat FLOAT64)
+RETURNS FLOAT64 LANGUAGE js
+OPTIONS (library = ['@turf/distance@7.2.0'])
+AS r"""
+  const { distance } = libraries["@turf/distance"];
+  return distance([0, 0], [lon, lat]);
+""";
+
+FROM UNNEST([1.0]) AS lon |> SELECT distance_km(lon, 0.0) AS km;
+```
+
+Save the query as `distance.av.sql` beside `avenger.toml`. Run `avenger update` to resolve the dependencies without executing the functions. Review and commit `avenger.lock` with the SQL. Run `avenger query --allow-js --locked -f distance.av.sql` to calculate a distance of about 111.2 km.
+
+**Review the project and its dependencies before using `--allow-js`.** The grant covers imported modules, reloads and third-party JavaScript. In cache mode the first authorized run can resolve missing requests, download code, add pins and execute the functions. A plain `avenger check` and editor analysis require no library downloads. Avenger runs no package installation scripts.
+
+- List up to 16 distinct lowercase names per declaration. Omit the version for a stable release or use `*`, `3`, `3.1`, `3.1.2`, `^3.1.2` or `~3.1.2`. Each function can request its own versions.
+- Use the bare name for lookup. Avenger turns `libraries["d3-array"].sum`, `libraries["pkg"].default` and `const { sum: total } = libraries["d3-array"]` into static imports. An imported function receives no namespace as its receiver. Avenger rejects computed names, writes, rest patterns and passing a whole namespace.
+- Choose synchronous, browser-compatible modules. Avenger follows exact jsDelivr `+esm` imports. A CommonJS package can work if jsDelivr converts it completely. Node built-ins, dynamic imports and asynchronous functions are unavailable. Keep results independent of earlier calls. Each bundled function has a 256 KiB limit. The publication limit is 4 MiB.
+- For private packages, TypeScript, custom transforms or independent registry verification, build a self-contained module with your own tools and use `AS FILE 'js/example.mjs'`. Omit `library` and keep the build inputs and package lock separately.
+
+### Summing decimals in JavaScript
+
+NUMERIC and BIGNUMERIC arrive as exact decimal strings, including integer values. Columns also expose `scale`, `precision` and `coefficient(i)` for scaled bigint arithmetic. Keep large coefficients as strings in saved state because bigint state is limited to signed INT64. The partial state stores the sum as text so that each merge can reconstruct the decimal. The precision of 60 digits covers the two example inputs. For ordinary sums, use SQL `SUM`.
+
+```sql
+CREATE AGGREGATE FUNCTION exact_sum(x NUMERIC) RETURNS NUMERIC
+LANGUAGE js OPTIONS (library = ['decimal.js@10.6.0']) AS r"""
+  const Decimal = libraries["decimal.js"].default.clone({precision: 60});
+  export function initialState() { return {total: "0"}; }
+  function add(s, x) { s.total = new Decimal(s.total).plus(x).toFixed(); }
+  export function update(s, xs) { for (const x of xs) add(s, x); }
+  export function merge(s, other) { add(s, other.total); }
+  export function finalize(s) { return s.total; }
+""";
+
+FROM UNNEST([NUMERIC '9007199254740993', NUMERIC '0.000000001']) AS x
+|> AGGREGATE exact_sum(x) AS js_total, SUM(x) AS sql_total;
+```
+
+Both columns should contain `9007199254740993.000000001`.
+
+### Pinning and updating modules
+
+Avenger resolves ranges through `data.jsdelivr.com` and downloads exact modules from `cdn.jsdelivr.net`. The first download trusts the CDN transformation. The npm section of `avenger.lock` records requests, exact module IDs, byte counts, SHA-512 digests and static imports. A response can contain code from other packages. The graph shows only imports visible in the transformed files. A digest detects changes to the bytes that Avenger received. Reviewers must also trust the lockfile and the compiler.
+
+| Operation | Effect |
+| --- | --- |
+| `--locked` | Require pins. Allow downloads of missing, pinned modules in cache mode. |
+| `--offline` | Require pins and verified local modules. Disable dependency downloads and lock changes. |
+| `avenger update` | Resolve requests in project modules, scripts and Quarto cells again. Prune unused requests, including ad hoc pins. |
+| `avenger update npm:d3-array` | Refresh declarations for one package. Preserve the graph of other requests. |
+| `avenger vendor` | Copy all locked modules into `vendor/avenger/jsdelivr/` and report unused files for review. Use `--offline` to repair from local copies only. |
+
+Updates and vendor commands authorize dependency access without running SQL or JavaScript. An update rejects `--locked` and `--offline`. Use `--project DIR` to select a project. The flags govern managed JavaScript dependencies only.
+
+If a response changes under the same ID, restore the original from version control or a verified copy. An update reports the old and candidate digests and the available paths for comparison. After review, repeat the update with `--accept-rebuild ID=sha512-BASE64` for each changed module. Use a full update for changes shared by several requests. Review the lock diff before committing.
+
+If an earlier development build wrote `npm.packages`, save the old lock, remove only the npm section and run `avenger update`. Review the new pins. An archive digest cannot verify a jsDelivr response.
+
+### Including dependencies in the project
+
+Run `avenger vendor` with an existing lock, then add this section to `avenger.toml`. You can also set the option first and use `avenger update` to create the lock and the project copy together.
+
+```toml
+[npm]
+vendor = true
+```
+
+Commit the manifest, lock, module files, local `.gitattributes` and required licenses. Keep the files under `vendor/avenger/jsdelivr/` unchanged. Ordinary runs with this option read only the required project copies. If a copy is missing or corrupt, run `avenger vendor` explicitly. Removing the setting restores cache mode and leaves the project copies intact.
+
+For Quarto, set `AVENGER_ALLOW_JS=1` and optionally `AVENGER_LOCKED=1` or `AVENGER_OFFLINE=1`. Live pages run trusted JavaScript in the same query worker as the rest of the graph. Readers receive the bundled functions and need no lock or CDN access. Avenger preserves notices in the code it receives. Check license terms and include any separate notices the CDN omitted before distributing the page.
+
+### Native JavaScript APIs
+
+Native functions run synchronously in QuickJS. Inline code, managed libraries and `AS FILE` modules see the same globals. Published charts use the browser worker’s implementations. The native engine includes the following APIs.
+
+| API | Native support |
+| --- | --- |
+| `TextEncoder`, `TextDecoder` | LLRT text conversion, including streaming UTF-8 decoding. Pass strings to `encode` and a boolean for `stream`. Native argument coercion differs from browsers. This build omits `encodeInto`. |
+| `URL`, `URLSearchParams` | LLRT parsing and query parameters. URL handling can differ from browsers. Creating a URL grants no network access. |
+| `Intl.DateTimeFormat` | LLRT provides date formatting, `Intl.supportedValuesOf` and `Date.prototype.toLocaleString` with bundled time zone data. Locale coverage and output can differ from browsers. Specify a time zone for reproducible results. |
+| `structuredClone` | The embedded core-js-pure implementation handles cycles, shared references, typed arrays and `ArrayBuffer` transfers. |
+
+The clone implementation can invoke getters and proxy traps. Do not rely on it to reject proxies like a browser. Deeply nested values can exhaust the JavaScript stack. Clone plain data instead of host objects. For example, a native `URL` can clone to an empty object. Transfer only `ArrayBuffer` instances.
+
+Native functions have no timers, DOM, network or filesystem APIs. Dependencies that require these facilities can fail during initialization. Supplying your own bundle does not add host APIs.
+
 
 ## Commands
 

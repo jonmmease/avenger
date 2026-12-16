@@ -33,7 +33,7 @@ pub struct FileSource {
     /// The canonical path of the root on disk, for the files of a directory on disk, through
     /// which a listing finds the directories that it already reads.
     #[cfg(not(target_arch = "wasm32"))]
-    disk: Option<std::path::PathBuf>,
+    pub(crate) disk: Option<std::path::PathBuf>,
 }
 
 /// The files under a directory of a file source, as [`FileSource::list`] gives them.
@@ -245,6 +245,7 @@ impl FileSource {
         let start = match relative(directory).as_deref() {
             None => return Err(SourceError::Path(directory.into())),
             Some("") => self.root.clone(),
+            Some(path) if crate::manifest::managed(path) => return Ok(Listing::default()),
             Some(directory) => {
                 // A listing below a child manifest must agree with a walk from the root.
                 for (i, _) in directory.match_indices('/') {
@@ -286,6 +287,9 @@ impl FileSource {
                 continue;
             }
             for directory in level.common_prefixes.into_iter().filter(visible) {
+                if crate::manifest::managed(&self.path_of(&directory)) {
+                    continue;
+                }
                 let canonical = self.canonical(&directory);
                 if canonical.is_none_or(|canonical| read.insert(canonical)) {
                     pending.push_back((directory, true));
@@ -361,4 +365,110 @@ fn entry(path: &str) -> Result<String, SourceError> {
     relative(path)
         .filter(|relative| !relative.is_empty())
         .ok_or_else(|| SourceError::Path(path.into()))
+}
+
+impl crate::ProjectFiles {
+    /// Only declarations in the SQL tree can request a source read. Resolve against
+    /// this generation's project inventory before the synchronous analysis pass.
+    pub(crate) async fn resolve_js(
+        &self,
+        root: &avenger_sql_syntax::SyntaxNode,
+        catalog: &mut avenger_sql::project::ProjectCatalog,
+    ) {
+        use avenger_sql_syntax::ast::{AstNode, JsFile};
+        let paths: BTreeSet<_> = root
+            .descendants()
+            .filter_map(JsFile::cast)
+            .filter_map(|f| f.literal()?.string_value())
+            .collect();
+        self.snapshot_js(paths, catalog).await;
+    }
+
+    pub(crate) async fn snapshot_js(
+        &self,
+        paths: impl IntoIterator<Item = String>,
+        catalog: &mut avenger_sql::project::ProjectCatalog,
+    ) {
+        use avenger_sql::catalog::Catalog;
+        for path in paths {
+            let Some(key) = relative(&path) else { continue };
+            if key != path || catalog.javascript_bytes() >= avenger_js::PROJECT_LIMIT {
+                continue;
+            }
+            if !key.ends_with(".mjs") && !key.ends_with(".js")
+                || key.contains([':', '?', '#', '%'])
+                || key.split('/').any(|s| s.starts_with('.'))
+                || self.in_nested_project(&key)
+                || self.files().binary_search(&key).is_err()
+                || catalog.javascript(&path).is_some()
+            {
+                continue;
+            }
+            if let Some(source) = self.source().read_js(&key).await {
+                if catalog.javascript_bytes() + source.len() <= avenger_js::PROJECT_LIMIT {
+                    catalog.insert_javascript(path, source);
+                }
+            }
+        }
+    }
+}
+
+impl FileSource {
+    async fn read_js(&self, path: &str) -> Option<String> {
+        let limit = avenger_js::SOURCE_LIMIT;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(root) = &self.disk {
+            use std::io::Read;
+            #[cfg(unix)]
+            let file = {
+                use rustix::fs::{openat, statat, AtFlags, Mode, OFlags};
+                let mut dir = std::fs::File::open(root).ok()?;
+                let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+                let mut parts = path.split('/').peekable();
+                while let Some(part) = parts.next() {
+                    let nested = parts.peek().is_some();
+                    let mode = if nested {
+                        flags | OFlags::DIRECTORY
+                    } else {
+                        flags
+                    };
+                    dir = openat(&dir, part, mode, Mode::empty()).ok()?.into();
+                    // A manifest is a project boundary even when unreadable or a symlink.
+                    if nested
+                        && !matches!(
+                            statat(&dir, MANIFEST, AtFlags::SYMLINK_NOFOLLOW),
+                            Err(rustix::io::Errno::NOENT)
+                        )
+                    {
+                        return None;
+                    }
+                }
+                dir
+            };
+            #[cfg(not(unix))]
+            let file = {
+                let disk = root.join(path);
+                if !disk.canonicalize().ok()?.starts_with(root) {
+                    return None;
+                }
+                std::fs::File::open(disk).ok()?
+            };
+            if !file.metadata().ok()?.is_file() {
+                return None;
+            }
+            let mut text = String::new();
+            file.take(limit as u64 + 1).read_to_string(&mut text).ok()?;
+            return (text.len() <= limit).then_some(text);
+        }
+        let key = self.key(path).ok()?;
+        let result = self.store.get(&key).await.ok()?;
+        if result.meta.size > limit as u64 {
+            return None;
+        }
+        let bytes = result.bytes().await.ok()?;
+        if bytes.len() > limit {
+            return None;
+        }
+        String::from_utf8(bytes.to_vec()).ok()
+    }
 }

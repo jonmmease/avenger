@@ -29,9 +29,9 @@ pub(crate) use options::{
     parameter_options, selection_options, ColumnDef, FileStatement, FunctionOptions,
 };
 pub use options::{
-    file_option, option_format, option_literals, option_places, options_description,
-    options_values, unsupported_option, uri_kind, FileOption, OptionPlace, OptionType, OptionValue,
-    UnsupportedOption, UriKind, FILE_OPTIONS, UNSUPPORTED_OPTIONS,
+    file_option, javascript_libraries, option_format, option_literals, option_places,
+    options_description, options_values, unsupported_option, uri_kind, FileOption, OptionPlace,
+    OptionType, OptionValue, UnsupportedOption, UriKind, FILE_OPTIONS, UNSUPPORTED_OPTIONS,
 };
 pub use table::{file_table, file_urls, partition_keys, resolve_uri, FileUrl};
 

@@ -3,33 +3,41 @@
 set -euo pipefail
 
 module="${1:?usage: optimize.sh MODULE | --check}"
-wasm_opt="${WASM_OPT:-$(command -v wasm-opt || true)}"
+release=version_134.a
+cached="${XDG_CACHE_HOME:-$HOME/.cache}/avenger/binaryen/$release/bin/wasm-opt"
+wasm_opt="${WASM_OPT:-}"
 if [[ -z "$wasm_opt" ]]; then
-  for cached in "$HOME"/Library/Caches/.wasm-pack/wasm-opt-*/bin/wasm-opt \
-                "${XDG_CACHE_HOME:-$HOME/.cache}"/.wasm-pack/wasm-opt-*/bin/wasm-opt; do
-    if [[ -x "$cached" ]]; then
-      wasm_opt="$cached"
-      break
-    fi
-  done
+  if [[ -x "$cached" ]]; then
+    wasm_opt="$cached"
+  else
+    wasm_opt=wasm-opt
+  fi
 fi
-if [[ -z "$wasm_opt" ]]; then
-  echo "optimize.sh: no wasm-opt; set WASM_OPT" >&2
+version=$("$wasm_opt" --version 2>/dev/null || true)
+if [[ "$version" != "wasm-opt version 134 ($release)" ]]; then
+  echo "optimize.sh: expected Binaryen $release, found ${version:-no wasm-opt}." >&2
+  echo "Set WASM_OPT to the wasm-opt executable from https://github.com/WebAssembly/binaryen/releases/tag/$release" >&2
   exit 1
 fi
-
 if [[ "$module" == --check ]]; then
-  exec "$wasm_opt" --version
+  echo "$version"
+  exit 0
 fi
 
 build=$(mktemp -d "$module.tmp.XXXXXX")
 trap 'rm -rf "$build"' EXIT
 
-# Binaryen 117 can inline very large functions with a single caller. Limit
-# that case to reduce peak memory during browser compilation. Keep ordinary
-# inlining for frame updates, then merge similar functions to shrink the module.
-"$wasm_opt" --all-features -O3 --one-caller-inline-max-function-size=0 \
+# Tail calls let merged wrappers release their stack frames during recursive
+# plan decoding. --all-features also enables compact imports, which WebKit
+# rejects. Keep the same features in both passes.
+features=(
+  --enable-tail-call --enable-reference-types --enable-gc
+  --enable-bulk-memory --enable-multivalue --enable-sign-ext
+  --enable-nontrapping-float-to-int --enable-mutable-globals --enable-simd
+)
+# Limit single-caller inlining to reduce peak browser compilation memory.
+"$wasm_opt" "${features[@]}" -O3 --one-caller-inline-max-function-size=0 \
   "$module" -o "$build/inlined.wasm"
-"$wasm_opt" --all-features --merge-similar-functions \
+"$wasm_opt" "${features[@]}" --merge-similar-functions \
   "$build/inlined.wasm" -o "$build/merged.wasm"
 mv "$build/merged.wasm" "$module"

@@ -1,0 +1,187 @@
+---
+title: "A switch to the wing"
+---
+
+Blue attacks to the right. Watch the white ball move across the pitch. Can you see when the back line steps up? This ten-second sequence uses synthetic tracking data for ten outfield players per side.
+
+```{avenger-sql}
+#| echo: false
+DECLARE elapsed FLOAT64 DEFAULT 0.0;
+DECLARE blue BOOL DEFAULT TRUE;
+IMPORT MODULE avenger.controls.*;
+
+-- Blue attacks toward increasing x. All coordinates are pitch metres.
+CREATE FUNCTION in_target_zone(px FLOAT64, py FLOAT64)
+RETURNS BOOL LANGUAGE js
+OPTIONS (library = ['d3-polygon@3'])
+AS r"""
+  const { polygonContains } = libraries["d3-polygon"];
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+  const zone = [
+    [65, 0], [105, 0], [105, 68], [65, 68],
+    [76, 48], [90, 42], [90, 26], [76, 20]
+  ];
+  return polygonContains(zone, [px, py]);
+""";
+
+-- Each player gets a vertex rank or NULL, in the caller's row order.
+CREATE FUNCTION hull_order(px FLOAT64, py FLOAT64) OVER w
+RETURNS INT64 LANGUAGE js
+OPTIONS (library = ['d3-polygon@3'])
+AS r"""
+  const { polygonHull } = libraries["d3-polygon"];
+  const unique = new Map();
+  for (let i = 0; i < px.length; ++i) {
+    const x = px.get(i), y = py.get(i);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const key = x + "," + y;
+    if (!unique.has(key)) unique.set(key, [x, y, i]);
+  }
+  const hull = polygonHull(Array.from(unique.values()));
+  const order = Array(px.length).fill(null);
+  if (hull && hull.length >= 3) {
+    hull.forEach((point, rank) => { order[point[2]] = BigInt(rank); });
+  }
+  return order;
+""";
+
+-- Keep short partial hulls. They can form a polygon when groups merge.
+CREATE AGGREGATE FUNCTION hull_area(px FLOAT64, py FLOAT64)
+RETURNS FLOAT64 LANGUAGE js
+OPTIONS (library = ['d3-polygon@3'])
+AS r"""
+  const { polygonHull, polygonArea } = libraries["d3-polygon"];
+  function hull(points) {
+    const unique = Array.from(new Map(points.map(p => [p.join(','), p])).values());
+    return polygonHull(unique) ?? unique;
+  }
+  export function initialState() { return { vertices: [] }; }
+  export function update(state, xs, ys) {
+    const points = state.vertices.slice();
+    for (let i = 0; i < xs.length; ++i) {
+      const x = xs.get(i), y = ys.get(i);
+      if (Number.isFinite(x) && Number.isFinite(y)) points.push([x, y]);
+    }
+    state.vertices = hull(points);
+  }
+  export function merge(state, other) {
+    state.vertices = hull([...state.vertices, ...other.vertices]);
+  }
+  export function finalize(state) {
+    const points = state.vertices;
+    if (!points.length) return null;
+    return points.length < 3 ? 0 : Math.abs(polygonArea(points));
+  }
+""";
+
+CREATE EXTERNAL TABLE frames OPTIONS (format = 'CSV', uris = ['frames.csv']);
+CREATE EXTERNAL TABLE players OPTIONS (format = 'CSV', uris = ['players.csv']);
+CREATE EXTERNAL TABLE zone OPTIONS (format = 'CSV', uris = ['zone.csv']);
+
+FROM frames
+|> AGGREGATE hconcat(
+    playback(&elapsed, elapsed_s, step => 0.2, domain => [0.0, 10.0],
+             every => 200, title => 'Time (s)', width => 460),
+    checkbox(&blue, title => 'Highlight Blue (clear for Red)')
+) AS controls
+```
+
+The shaded example zone covers the wide attacking channels and the area near goal. Rings show which players on the selected team are inside. Clear Highlight Blue to see Red’s zone at the other end of the pitch.
+
+```{avenger-sql}
+#| echo: false
+FROM (
+    FROM one_row
+    |> AGGREGATE layer(
+        mark_rect(x => x(0, scale => scale(nice => FALSE), axis => FALSE),
+                  x2 => 105, y => y(0, scale => scale(nice => FALSE), axis => FALSE),
+                  y2 => 68, fill => '#edf5eb', stroke => '#608568'),
+        mark_rule(x => 52.5, y => 0, y2 => 68, stroke => '#abc3aa'),
+        mark_rect(x => -2, x2 => 0, y => 30.34, y2 => 37.66, fill => '#384c43'),
+        mark_rect(x => 105, x2 => 107, y => 30.34, y2 => 37.66, fill => '#384c43')
+    ) AS pitch
+) CROSS JOIN (
+    FROM zone
+    |> WHERE vertex NOT IN (1,2)
+    |> AGGREGATE mark_area(orient => 'horizontal',
+        x => IF(blue,x_m,105-x_m), x2 => IF(blue,105,0),
+        y => IF(blue,y_m,68-y_m), order => y_m,
+        fill => value(IF(blue,'#2c67cc','#ce402e')), fill_opacity => 0.14,
+        stroke => value(IF(blue,'#2c67cc','#ce402e')), stroke_width => 1
+    ) AS target_zone
+) CROSS JOIN (
+    FROM players
+    |> WHERE NOT is_goalkeeper AND frame_id = CAST(ROUND(elapsed * 5) AS INT64)
+    |> EXTEND hull_order(x_m,y_m) OVER (PARTITION BY team,frame_id ORDER BY player_id) AS vertex_rank,
+        in_target_zone(IF(attacks_right,x_m,105-x_m),IF(attacks_right,y_m,68-y_m)) AS in_zone,
+        IF(attacks_right,'#195cb6','#c73526') AS shade
+    |> CROSS JOIN UNNEST([FALSE,TRUE]) AS closing
+    |> WHERE NOT closing OR vertex_rank = 0
+    |> AGGREGATE layer(
+        mark_line(x => x_m, y => y_m, order => IF(closing,11,vertex_rank),
+                  detail => team, stroke => value(shade), stroke_width => 2
+                  WHERE vertex_rank IS NOT NULL),
+        mark_symbol(x => x_m, y => y_m, size => 240, fill_opacity => 0,
+                    stroke => value(shade), stroke_width => 1.6
+                    WHERE NOT closing AND in_zone AND attacks_right = blue),
+        mark_symbol(x => x_m, y => y_m, size => 95, fill => value(shade),
+                    stroke => '#ffffff', stroke_width => 1 WHERE NOT closing)
+    ) AS outfield
+) CROSS JOIN (
+    FROM frames
+    |> WHERE frame_id = CAST(ROUND(elapsed * 5) AS INT64) AND ball_x_m IS NOT NULL AND ball_y_m IS NOT NULL
+    |> AGGREGATE layer(
+        mark_text(x => 52.5, y => 64, text => IF(blue,'Blue →','← Red'), size => 14),
+        mark_symbol(x => ball_x_m,y => ball_y_m,size => 47,fill => '#ffffff',
+                    stroke => '#14232c', stroke_width => 1.8)
+    ) AS ball
+)
+|> SELECT layer(pitch,target_zone,outfield,ball,width => 654,height => 408) AS chart
+```
+
+## How the team moves
+
+Blue starts with two players in the zone. At six seconds there are five. As the defenders step up, the area inside Blue’s outline shrinks while the count stays at five. This footprint includes empty space between players. It cannot tell us who is pressing the ball or whether there are gaps between the lines.
+
+```{avenger-sql}
+#| echo: false
+FROM players
+|> WHERE NOT is_goalkeeper AND attacks_right = blue
+|> AGGREGATE
+     COUNTIF(in_target_zone(IF(attacks_right,x_m,105-x_m),
+                            IF(attacks_right,y_m,68-y_m))) AS players_in_zone,
+     hull_area(x_m,y_m) AS area_m2
+   GROUP BY team,frame_id
+|> EXTEND frame_id / 5.0 AS seconds, frame_id = CAST(ROUND(elapsed * 5) AS INT64) AS current_frame,
+          IF(blue,'#195cb6','#c73526') AS shade
+|> AGGREGATE vconcat(
+    layer(
+        mark_line(x => x(seconds, title => 'Time (s)', scale => scale(domain => [0,10])),y => y(players_in_zone, title => 'Players', scale => scale(domain => [0,6])),order => seconds,stroke => value(shade)),
+        mark_rule(x => x(seconds, title => 'Time (s)', scale => scale(domain => [0,10])),stroke => '#46565c' WHERE current_frame),
+        mark_symbol(x => x(seconds, title => 'Time (s)', scale => scale(domain => [0,10])),y => y(players_in_zone, title => 'Players', scale => scale(domain => [0,6])),fill => value(shade) WHERE current_frame),
+        title => 'Players in wide-and-box zone',width => 654,height => 105
+    ),
+    layer(
+        mark_line(x => x(seconds, title => 'Time (s)', scale => scale(domain => [0,10])),y => y(area_m2, title => 'Area (m²)', scale => scale(domain => [0,2400])),order => seconds,stroke => value(shade)),
+        mark_rule(x => x(seconds, title => 'Time (s)', scale => scale(domain => [0,10])),stroke => '#46565c' WHERE current_frame),
+        mark_symbol(x => x(seconds, title => 'Time (s)', scale => scale(domain => [0,10])),y => y(area_m2, title => 'Area (m²)', scale => scale(domain => [0,2400])),fill => value(shade) WHERE current_frame),
+        title => 'Outfield hull area (m²)',width => 654,height => 105
+    )
+) AS history
+```
+
+### d3-polygon license
+
+Copyright 2010-2026 Mike Bostock
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.

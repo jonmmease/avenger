@@ -3,6 +3,25 @@
 const version = 2;
 const sessions = new Map();
 let library;
+
+// Each graph owns its bindings. The worker reuses imported modules by URL.
+async function openGraph({ bytes, javascript }) {
+  if (!javascript) return new library.WorkerGraph(bytes);
+  const { bridge, entries } = javascript;
+  const [{ default: bind }, modules] = await Promise.all([
+    import(bridge), Promise.all(entries.map(entry => import(entry.url))),
+  ]);
+  const functions = new Map();
+  const definitions = Object.create(null);
+  for (const [i, { id, signature, definition }] of entries.entries()) {
+    const invoke = bind(signature);
+    functions.set(id, input => invoke(modules[i], input));
+    definitions[id] = definition;
+  }
+  return library.WorkerGraph.openPublished(bytes, JSON.stringify(definitions), functions);
+}
+
+let dead = false;
 let tail = Promise.resolve();
 
 self.onmessage = ({ data }) => {
@@ -17,6 +36,7 @@ function close(id) {
 }
 
 async function respond(request) {
+  if (dead) return;
   const { kind, id, sequence } = request;
   const reply = { version, kind, id, sequence, warnings: [] };
   try {
@@ -25,7 +45,7 @@ async function respond(request) {
       library = await import(request.glue);
       await library.default({ module_or_path: request.module });
     } else if (kind === "open") {
-      const graph = new library.ChartGraph(request.bytes);
+      const graph = await openGraph(request);
       const session = { graph, charts: [], revision: 0, dirty: false };
       sessions.set(id, session);
       reply.readsEvents = graph.readsEvents;
@@ -51,7 +71,13 @@ async function respond(request) {
   } catch (error) {
     // A trap can leave the entire instance unusable. Ordinary open errors and
     // invalid changes (which can partially apply) invalidate only this graph.
-    if (error instanceof WebAssembly.RuntimeError || kind === "init" || request.version !== version) {
+    if (error?.name === "AvengerJavaScriptError") {
+      dead = true;
+      self.postMessage({ fatal: "javascript" });
+      for (const key of sessions.keys()) close(key);
+      self.close?.();
+    } else if (error instanceof WebAssembly.RuntimeError || kind === "init" || request.version !== version) {
+      dead = true;
       self.postMessage({ fatal: kind });
     } else {
       close(id);
@@ -61,7 +87,7 @@ async function respond(request) {
 }
 
 function warn(reply, phase, error) {
-  if (error instanceof WebAssembly.RuntimeError) throw error;
+  if (error instanceof WebAssembly.RuntimeError || error?.name === "AvengerJavaScriptError") throw error;
   // Keep exception text (which can contain query data) out of DOM events.
   console.warn("avenger-query: graph " + phase + " failed", error);
   if (!reply.warnings.includes(phase)) reply.warnings.push(phase);

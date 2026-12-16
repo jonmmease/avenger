@@ -677,7 +677,7 @@ impl Server {
             if changed.iter().any(|path| {
                 path.ends_with(MANIFEST)
                     || matches!(watched(&root, files, path), Some(Watched::Project(relative))
-                        if files.manifest().role(&relative) == Some(ManifestRole::Stylesheet))
+                        if relative.ends_with(".mjs") || relative.ends_with(".js") || files.manifest().role(&relative) == Some(ManifestRole::Stylesheet))
             }) {
                 self.reopen(&root);
                 continue;
@@ -690,6 +690,7 @@ impl Server {
                 }
                 let state = self.projects.get_mut(&root).expect("an open project");
                 match watched(&root, &state.files, path) {
+                    Some(Watched::Lock | Watched::Vendor(_)) => {}
                     Some(Watched::Data(relative)) => data.push(relative),
                     Some(Watched::Project(relative)) => {
                         let role = state.files.manifest().role(&relative);

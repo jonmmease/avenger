@@ -25,6 +25,7 @@ pub(crate) struct ProjectImages {
     /// The files of the project, or `None` in a window whose project did not open yet.
     files: Arc<RwLock<Option<Arc<ProjectFiles>>>>,
     remote: Arc<dyn ImageFetcher>,
+    disk: Option<DiskCacheOptions>,
 }
 
 impl ProjectImages {
@@ -40,6 +41,7 @@ impl ProjectImages {
         Ok(ProjectImages {
             files: Arc::default(),
             remote: Arc::new(remote),
+            disk: crate::cache::root()?.map(|dir| DiskCacheOptions::new(dir.join("images"))),
         })
     }
 
@@ -90,7 +92,7 @@ impl ProjectImages {
     pub(crate) fn options(&self) -> ImageCacheOptions {
         ImageCacheOptions {
             fetcher: Arc::new(self.clone()),
-            disk: cache_dir().map(|dir| DiskCacheOptions::new(dir.join("images"))),
+            disk: self.disk.clone(),
             ..Default::default()
         }
     }
@@ -158,25 +160,6 @@ impl ImageFetcher for ProjectImages {
             ..Default::default()
         })
     }
-}
-
-/// The directory of the program's caches: `~/Library/Caches/avenger` on macOS,
-/// `%LOCALAPPDATA%\avenger` on Windows, and `$XDG_CACHE_HOME/avenger` or `~/.cache/avenger`
-/// elsewhere.
-fn cache_dir() -> Option<std::path::PathBuf> {
-    use std::path::PathBuf;
-    let home = || std::env::var_os("HOME").map(PathBuf::from);
-    let base = if cfg!(target_os = "macos") {
-        home()?.join("Library/Caches")
-    } else if cfg!(windows) {
-        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-    } else {
-        match std::env::var_os("XDG_CACHE_HOME") {
-            Some(dir) => PathBuf::from(dir),
-            None => home()?.join(".cache"),
-        }
-    };
-    Some(base.join("avenger"))
 }
 
 #[cfg(test)]
