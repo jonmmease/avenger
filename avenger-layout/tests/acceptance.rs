@@ -6,7 +6,8 @@ use avenger_layout::{
     Cell, Direction, Distribute, Edges, Explanation, Flow, Gap, Grid, GridSlot, GridTracks,
     HConcat, Layout, LayoutError, Leaf, MatchedParts, Measure, Measurement, NodeMeasurement,
     Overflow, Overlay, PathStep, Placement, Position, Rect, Region, RegionKind, RepresentationKind,
-    Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track, VConcat, Warning, Wrap,
+    Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track, TrackSize, VConcat, Warning,
+    Wrap,
 };
 
 type Id = &'static str;
@@ -716,6 +717,94 @@ fn share_false_separates_children_whose_own_sequences_still_share() {
     // equally, and the second keeps its tall first row.
     assert_eq!(content(&solution, "a2").y, 20.0);
     assert_eq!(content(&solution, "b2").y, 30.0);
+}
+
+fn preferred(min: f32, preferred: Option<f32>, weight: Option<f32>, max: Option<f32>) -> Track {
+    Track::sized(TrackSize::Preferred {
+        min,
+        preferred,
+        weight,
+        max,
+    })
+}
+
+#[test]
+fn preferred_tracks_reach_their_targets_before_sharing_surplus() {
+    let grid: L = Grid::new(
+        [
+            preferred(40., Some(100.), Some(1.), Some(120.)),
+            preferred(0., None, Some(1.), None),
+        ],
+        auto(2),
+    )
+    .id("grid")
+    .child(
+        GridSlot::new(0, 0),
+        leaf(10., 10.).max_content(Size::new(150., 10.)),
+    )
+    .child(GridSlot::new(1, 0), leaf(20., 10.))
+    .child(
+        GridSlot::new(1, 1),
+        leaf(10., 10.).max_content(Size::new(60., 10.)),
+    )
+    .into();
+    assert_eq!(widths(&no_canvas(grid.clone()), "grid"), [100., 60.]);
+    let mut measured = grid
+        .measure(&SolveOptions::sized(110., 20.), &mut ())
+        .unwrap();
+    for (width, expected) in [
+        (50., [40., 20.]),
+        (110., [70., 40.]),
+        (180., [110., 70.]),
+        (300., [120., 180.]),
+        (110., [70., 40.]),
+    ] {
+        let fresh = sized(grid.clone(), width, 20.);
+        let cached = measured.resize(Size::new(width, 20.)).unwrap();
+        let live = measured.remeasure(Size::new(width, 20.), &mut ()).unwrap();
+        for solution in [&fresh, &cached, live] {
+            assert_eq!(widths(solution, "grid"), expected);
+        }
+    }
+}
+
+#[test]
+fn a_zero_preference_can_waive_natural_size_but_keeps_the_content_floor() {
+    let grid = Grid::new(
+        [
+            preferred(0., Some(0.), None, None),
+            preferred(0., Some(0.), Some(0.5), None),
+            preferred(0., None, Some(1.), Some(15.)),
+        ],
+        auto(1),
+    )
+    .id("grid")
+    .child(
+        GridSlot::new(0, 0),
+        leaf(10., 10.).max_content(Size::new(80., 10.)),
+    )
+    .child(GridSlot::new(2, 0), leaf(30., 10.));
+    assert_eq!(widths(&no_canvas(grid.clone()), "grid"), [10., 0., 30.]);
+    assert_eq!(widths(&sized(grid, 100., 20.), "grid"), [10., 60., 30.]);
+}
+
+#[test]
+fn a_preferred_track_and_a_fractional_track_share_the_same_unit_at_natural_size() {
+    let grid = Grid::new(
+        [preferred(0., None, Some(1.), None), Track::fr(2.)],
+        auto(1),
+    )
+    .id("grid")
+    .child(
+        GridSlot::new(0, 0),
+        leaf(0., 10.).max_content(Size::new(50., 10.)),
+    )
+    .child(
+        GridSlot::new(1, 0),
+        leaf(0., 10.).max_content(Size::new(60., 10.)),
+    );
+    // The fr track needs a unit of 30. The preferred track starts at 50.
+    assert_eq!(widths(&no_canvas(grid), "grid"), [80., 60.]);
 }
 
 #[test]

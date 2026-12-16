@@ -1978,16 +1978,13 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             .map(|(&member, &track)| {
                 let min = f64::from(tree.nodes[member].min.along(direction));
                 let fit = self.fit_content(member, direction, min);
-                match track {
-                    TrackSize::Px(length) => (f64::from(length), f64::from(length)),
-                    TrackSize::Fr { basis, .. } => {
-                        let base = f64::from(basis).max(min);
-                        (base, fit.max(base))
-                    }
-                    TrackSize::FitContent(limit) => (min, fit.min(f64::from(limit)).max(min)),
-                    // Validation rejects Aspect tracks in a stack.
-                    TrackSize::Auto | TrackSize::Aspect { .. } => (min, fit.max(min)),
-                }
+                let base = match track {
+                    TrackSize::Px(length) => f64::from(length),
+                    TrackSize::Fr { basis, .. } => min.max(f64::from(basis)),
+                    TrackSize::Preferred { min: floor, .. } => min.max(f64::from(floor)),
+                    _ => min,
+                };
+                (base, track.growth_limit(base, fit))
             })
             .unzip()
     }
@@ -2160,7 +2157,8 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                         // what the track starts at.
                         let set_by = match size {
                             TrackSize::Px(_) => false,
-                            TrackSize::Fr { basis, .. } => min > basis,
+                            TrackSize::Fr { basis, .. }
+                            | TrackSize::Preferred { min: basis, .. } => min > basis,
                             _ => min > 0.0,
                         };
                         TrackExplanation {

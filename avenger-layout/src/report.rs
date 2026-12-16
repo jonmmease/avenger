@@ -440,6 +440,25 @@ fn track_size(size: &TrackSize) -> String {
         TrackSize::Auto => "Auto".to_string(),
         TrackSize::Px(length) => format!("{}px", number(*length)),
         TrackSize::FitContent(limit) => format!("fit-content {}", number(*limit)),
+        TrackSize::Preferred {
+            min,
+            preferred,
+            weight,
+            max,
+        } => {
+            let mut text = format!(
+                "Preferred {} (min {})",
+                preferred.map_or_else(|| "content".to_string(), number),
+                number(*min)
+            );
+            if let Some(weight) = weight {
+                text.push_str(&format!(" weight {}", number(*weight)));
+            }
+            if let Some(max) = max {
+                text.push_str(&format!(" up to {}", number(*max)));
+            }
+            text
+        }
         TrackSize::Fr { weight, basis, max } => {
             let mut text = format!("{}fr", number(*weight));
             if *basis > 0.0 {

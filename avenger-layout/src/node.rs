@@ -162,6 +162,19 @@ pub enum TrackSize {
         basis: f32,
         max: Option<f32>,
     },
+    /// Grow from the larger of `min` and the content minimum toward `preferred`
+    /// (the measured max-content size when absent). Tracks cover the same fraction
+    /// of the distance to their preferences before Auto tracks grow.
+    ///
+    /// A positive `weight` lets the track share surplus space beyond its preference,
+    /// up to an optional positive `max`. A hard content minimum always wins.
+    /// The declared sizes must satisfy `0 <= min <= preferred <= max` when present.
+    Preferred {
+        min: f32,
+        preferred: Option<f32>,
+        weight: Option<f32>,
+        max: Option<f32>,
+    },
     /// A row as tall as `column`'s final width divided by `ratio`, where `ratio` is width over
     /// height. Valid only for rows. Items larger than the row overflow it.
     Aspect { column: usize, ratio: f32 },

@@ -226,24 +226,55 @@ pub(crate) struct TrackProvenance {
     pub raised_from: Vec<Option<f64>>,
 }
 
-/// Whether a track grows toward its growth limit before Fr tracks share the rest.
+impl TrackSize {
+    /// The target for the intrinsic sizing pass. An unbounded contribution gives
+    /// the most this track can absorb from a spanning item's soft request.
+    pub(crate) fn growth_limit(self, base: f64, content: f64) -> f64 {
+        let limit = match self {
+            Self::FitContent(cap) => content.min(f64::from(cap)),
+            Self::Preferred { preferred, max, .. } => preferred
+                .map_or(content, f64::from)
+                .min(max.map_or(f64::INFINITY, f64::from)),
+            Self::Auto | Self::Fr { .. } => content,
+            Self::Px(_) | Self::Aspect { .. } => base,
+        };
+        limit.max(base)
+    }
+
+    /// Weight, starting length and upper bound for distributing surplus.
+    /// Preferred tracks start at their allocated target, Fr tracks at their basis.
+    fn share(self, target: f64) -> Option<(f64, f64, f64)> {
+        let (weight, basis, max) = match self {
+            Self::Fr { weight, basis, max } => (weight, f64::from(basis), max),
+            Self::Preferred {
+                weight: Some(weight),
+                max,
+                ..
+            } => (weight, target, max),
+            _ => return None,
+        };
+        Some((
+            f64::from(weight),
+            basis,
+            max.map_or(f64::INFINITY, f64::from),
+        ))
+    }
+}
+
+/// Whether a track takes an equal part in the maximize step.
 fn grows(size: TrackSize) -> bool {
     matches!(size, TrackSize::Auto | TrackSize::FitContent(_))
 }
 
-/// Whether a track takes its items' sizes: an Auto, fit-content or Fr track.
+/// Whether a track takes its items' sizes.
 fn intrinsic(size: TrackSize) -> bool {
-    grows(size) || matches!(size, TrackSize::Fr { .. })
+    !matches!(size, TrackSize::Px(_) | TrackSize::Aspect { .. })
 }
 
-/// The base size and growth limit of each track. Px sizes and Aspect sizes from `aspect` are
-/// both. For the other tracks, the base size is the largest minimum contribution of an item that
-/// spans only that track, no smaller than an Fr track's basis, and the growth limit the largest
-/// max-content contribution, no smaller than the base size and no larger than a fit-content
-/// track's limit or an Fr track's maximum. Each match group then takes its largest member, and
-/// items that span several tracks spread what they still need over the Auto and fit-content
-/// tracks they span, or the Fr tracks when there are none, narrowest spans first. With
-/// `explain`, the sizes also record their provenance.
+/// Each track starts at its declared floor and takes its largest single-track
+/// minimum. Resolve spanning minima before soft targets, narrowest spans first.
+/// Match groups take their largest member after each increase. With `explain`,
+/// the sizes also record their provenance.
 pub(crate) fn track_sizes(
     problem: &TrackOwnerProblem,
     gaps: &[f64],
@@ -263,6 +294,7 @@ pub(crate) fn track_sizes(
         sizes.base[index] = match track {
             TrackSize::Px(pixels) => f64::from(pixels),
             TrackSize::Aspect { .. } => aspect.get(index).copied().flatten().unwrap_or(0.0),
+            TrackSize::Preferred { min, .. } => f64::from(min),
             TrackSize::Fr { basis, .. } => f64::from(basis),
             TrackSize::Auto | TrackSize::FitContent(_) => 0.0,
         };
@@ -310,28 +342,16 @@ pub(crate) fn track_sizes(
             );
         }
     }
-    let clamp = |sizes: &mut TrackSizes| {
-        for (index, &track) in problem.tracks.iter().enumerate() {
-            let limit = match track {
-                TrackSize::FitContent(cap) => sizes.limits[index].min(f64::from(cap)),
-                TrackSize::Auto | TrackSize::Fr { .. } => sizes.limits[index],
-                _ => 0.0,
-            };
-            sizes.limits[index] = limit.max(sizes.base[index]);
-        }
-    };
-    clamp(&mut sizes);
+    for (i, &track) in problem.tracks.iter().enumerate() {
+        sizes.limits[i] = track.growth_limit(sizes.base[i], sizes.limits[i]);
+    }
     equalize_groups(problem, &mut sizes.limits, None);
     for &index in &spanning {
         let item = &problem.items[index];
-        // A fit-content track's growth limit stops at its limit, or at its base size above it.
-        let base = sizes.base.clone();
-        let cap = |track: usize| match problem.tracks[track] {
-            TrackSize::FitContent(cap) => f64::from(cap).max(base[track]),
-            _ => f64::INFINITY,
-        };
+        // Freeze a capped track during redistribution. Clamping afterward loses
+        // the part of the request that another track could have absorbed.
+        let cap = |i: usize| problem.tracks[i].growth_limit(sizes.base[i], f64::INFINITY);
         if !grow_to(problem, &mut sizes.limits, gaps, item, item.max, cap).is_empty() {
-            clamp(&mut sizes);
             equalize_groups(problem, &mut sizes.limits, None);
         }
     }
@@ -401,7 +421,7 @@ fn spread_over(problem: &TrackOwnerProblem, tracks: Range<usize>) -> Vec<usize> 
                 if auto {
                     grows(size)
                 } else {
-                    matches!(size, TrackSize::Fr { .. })
+                    matches!(size, TrackSize::Fr { .. } | TrackSize::Preferred { .. })
                 }
             })
             .collect()
@@ -461,13 +481,17 @@ pub(crate) fn max_content(tracks: &[TrackSize], sizes: &TrackSizes, gaps: &[f64]
     let lengths: Vec<f64> = tracks
         .iter()
         .enumerate()
-        .map(|(index, &track)| match track {
-            TrackSize::Fr { weight, basis, max } => (f64::from(basis)
-                + unit * f64::from(weight).max(0.0))
-            .max(sizes.limits[index])
-            .min(max.map_or(f64::INFINITY, f64::from))
-            .max(sizes.base[index]),
-            _ => sizes.limits[index],
+        .map(|(i, &track)| {
+            let target = sizes.limits[i];
+            // A weighted preferred track also receives the unit required by
+            // a neighboring Fr track. Include its share in the natural length.
+            match track.share(target) {
+                Some((weight, basis, max)) => (basis + unit * weight)
+                    .max(target)
+                    .min(max)
+                    .max(sizes.base[i]),
+                None => target,
+            }
         })
         .collect();
     extent(&lengths, gaps)
@@ -488,12 +512,10 @@ pub(crate) struct Allocation {
     pub gaps: Vec<f64>,
 }
 
-/// Sizes the tracks in `available`, as the CSS track sizing algorithm does. Auto and
-/// fit-content tracks first grow from their base sizes toward their growth limits, sharing the
-/// space equally. Fr tracks then share what is left by weight, up to their maximum and `cap`.
-/// With no Fr tracks, [`Distribute::Stretch`] grows the Auto tracks equally. Space that is still
-/// left is placed by `distribute`. When the base sizes do not fit, the tracks keep their base
-/// sizes and overflow the end.
+/// Preferred tracks first cover the same fraction of their outstanding
+/// preferences. Auto and fit-content then grow equally toward their limits.
+/// Weighted tracks divide the surplus. Distribution places any remainder.
+/// When base sizes do not fit they overflow the end.
 pub(crate) fn allocate(
     tracks: &[TrackSize],
     sizes: &TrackSizes,
@@ -506,10 +528,20 @@ pub(crate) fn allocate(
     let mut sizes = sizes.base.clone();
     let mut leftover = available - extent(&sizes, gaps);
     if leftover > 0.0 {
+        let preferred =
+            || (0..tracks.len()).filter(|&i| matches!(tracks[i], TrackSize::Preferred { .. }));
+        let total = preferred().map(|i| limits[i] - sizes[i]).sum::<f64>();
+        if total > 0.0 {
+            let fraction = (leftover / total).min(1.0);
+            for i in preferred() {
+                sizes[i] += (limits[i] - sizes[i]) * fraction;
+            }
+            leftover = (leftover - total).max(0.0);
+        }
         leftover = maximize(tracks, &mut sizes, limits, leftover);
     }
     let fr: Vec<usize> = (0..tracks.len())
-        .filter(|&track| matches!(tracks[track], TrackSize::Fr { .. }))
+        .filter(|&i| tracks[i].share(sizes[i]).is_some())
         .collect();
     if leftover > 0.0 && !fr.is_empty() {
         share_fr(tracks, &fr, &mut sizes, leftover, cap);
@@ -596,7 +628,7 @@ fn maximize(tracks: &[TrackSize], sizes: &mut [f64], limits: &[f64], mut leftove
     leftover.max(0.0)
 }
 
-/// Shares `leftover` among the Fr tracks: each takes `basis + weight × unit`, where the unit
+/// Shares `leftover` among weighted tracks: each takes `basis + weight × unit`, where the unit
 /// fills the space, but no less than its base size and no more than its maximum and `cap`.
 ///
 /// As in CSS flexbox, each round clamps every track, then freezes the tracks that the larger
@@ -604,16 +636,13 @@ fn maximize(tracks: &[TrackSize], sizes: &mut [f64], limits: &[f64], mut leftove
 /// their limit when it removed space. The unit is then found again for the rest.
 fn share_fr(tracks: &[TrackSize], fr: &[usize], sizes: &mut [f64], leftover: f64, cap: f64) {
     let base: Vec<f64> = fr.iter().map(|&track| sizes[track]).collect();
-    // Each Fr track's weight, basis and largest size.
+    // Each weighted track's weight, basis and largest size.
     let params: Vec<(f64, f64, f64)> = fr
         .iter()
         .zip(&base)
         .map(|(&track, &base)| {
-            let TrackSize::Fr { weight, basis, max } = tracks[track] else {
-                unreachable!("only Fr tracks share")
-            };
-            let limit = max.map_or(f64::INFINITY, f64::from).min(cap).max(base);
-            (f64::from(weight).max(0.0), f64::from(basis), limit)
+            let (weight, basis, max) = tracks[track].share(base).expect("weighted track");
+            (weight, basis, max.min(cap).max(base))
         })
         .collect();
     let space = leftover + base.iter().sum::<f64>();
@@ -719,6 +748,37 @@ mod tests {
             .iter()
             .map(|list| list.iter().map(|c| c.value).fold(0.0, f64::max))
             .collect()
+    }
+
+    #[test]
+    fn a_capped_preferred_track_leaves_the_rest_of_a_span_to_its_neighbor() {
+        let column = |max| TrackSize::Preferred {
+            min: 0.,
+            preferred: None,
+            weight: Some(1.),
+            max,
+        };
+        let problem = TrackOwnerProblem {
+            groups: &[],
+            tracks: vec![column(Some(30.)), column(None)],
+            grids: vec![owner(2, 0., 0.)],
+            items: vec![
+                TrackOwnerItem {
+                    max: 20.,
+                    ..item(0, 1, 0.)
+                },
+                TrackOwnerItem {
+                    max: 20.,
+                    ..item(1, 2, 0.)
+                },
+                TrackOwnerItem {
+                    max: 100.,
+                    ..item(0, 2, 0.)
+                },
+            ],
+        };
+        let sizes = track_sizes(&problem, &[0.], &[], false);
+        assert_eq!(sizes.limits, [30., 70.]);
     }
 
     #[test]
