@@ -34,7 +34,7 @@ struct Cache {
     count: usize,
 }
 struct Shared {
-    engine: Arc<Engine>,
+    engine: Engine,
     cache: Mutex<Cache>,
     wake: Condvar,
 }
@@ -82,8 +82,8 @@ impl Compiler {
             .wasm_memory64(false)
             .wasm_relaxed_simd(false)
             .wasm_extended_const(false);
-        let engine = Arc::new(Engine::new(&config).map_err(error)?);
-        let weak = Arc::downgrade(&engine);
+        let engine = Engine::new(&config).map_err(error)?;
+        let weak = engine.weak();
         std::thread::Builder::new()
             .name("avenger-wasm-epoch".into())
             .spawn(move || loop {
@@ -204,6 +204,7 @@ impl Compiler {
         let module = match self.admit(digest, &check)? {
             Admission::Hit(m) => m,
             Admission::Miss(slot) => {
+                check()?;
                 if !cold(digest) {
                     return Err(error("compilation limit exceeded"));
                 }
