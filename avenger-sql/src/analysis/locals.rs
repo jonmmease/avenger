@@ -1,4 +1,4 @@
-//! Lexical bindings for scalar WITH expressions and array lambda parameters.
+//! Lexical bindings for scalar WITH expressions and lambda parameters.
 
 use super::{
     build::subquery,
@@ -83,6 +83,7 @@ fn fits_state(actual: &library::Ty, expr: Option<&Expr>, target: &library::Ty) -
 enum LambdaResult {
     State { seeded: bool },
     Finish,
+    Apply,
     Predicate,
     Map,
 }
@@ -322,6 +323,80 @@ impl Pass<'_> {
             .any(|local| matches!(local.kind, Binding::Parameter(_)))
     }
 
+    pub(super) fn apply_lambda(
+        &mut self,
+        call: &ast::CallExpr,
+        safe: bool,
+        scope: Scope,
+    ) -> Option<Expr> {
+        use crate::types::googlesql_name as ty;
+        use datafusion::logical_expr::{expr::Lambda, ExprSchemable};
+        use library::Ty;
+        let mut args = call.arg_list()?.arguments();
+        let (Some(ast::Argument::Arg(input)), Some(ast::Argument::LambdaArg(lambda)), None) =
+            (args.next(), args.next(), args.next())
+        else {
+            self.error(
+                call.range(),
+                "APPLY takes two positional arguments, as in APPLY(value, x -> x + 1)",
+            );
+            return None;
+        };
+        if input.amp().is_some() || input.replacement_path().is_some() {
+            self.error(input.range(), "APPLY expects a value expression");
+            return None;
+        }
+        if lambda.name_ref().is_some() || lambda.names().count() != 1 {
+            self.error(
+                header(&lambda),
+                "APPLY takes a positional lambda with one parameter, as in x -> x + 1",
+            );
+            return None;
+        }
+        let mut value = self.child(input.expr(), scope)?;
+        let (_, field) = value
+            .to_field(scope.schema?)
+            .map_err(|e| self.datafusion_error(input.range(), e))
+            .ok()?;
+        let Some(t) = library::observed_type(&value, field.data_type())
+            .filter(|_| !library::array::contains_chart(&field))
+        else {
+            self.error(input.range(), "Unsupported APPLY input type");
+            return None;
+        };
+        if t == Ty::Null || matches!(&t, Ty::Array(x) if **x == Ty::Null) {
+            self.error(
+                input.range(),
+                "Cannot infer the APPLY parameter type. Use CAST(NULL AS INT64) or ARRAY<INT64>[]",
+            );
+            return None;
+        }
+        let decoded = library::array::decoded_field(&field);
+        if decoded != field {
+            value = library::cast(value, decoded.data_type().clone());
+        }
+        let input_ty = ty(decoded.data_type());
+        let (ids, body, out, _) = self.lambda_body(
+            &lambda,
+            "APPLY",
+            &[library::apply::parameter(&decoded)],
+            LambdaResult::Apply,
+            safe,
+            scope,
+        )?;
+        let output = ty(&out);
+        self.model.calls.push(model::CallForm {
+            range: call.range(),
+            index: Some(0),
+            form: format!("APPLY({input_ty}, ({input_ty}) -> {output}) -> {output}"),
+        });
+        Some(library::apply::call(
+            value,
+            Expr::Lambda(Lambda::new(ids, body)),
+            safe,
+        ))
+    }
+
     pub(super) fn array_lambda(
         &mut self,
         call: &ast::CallExpr,
@@ -541,7 +616,11 @@ impl Pass<'_> {
             aggregates: false,
             windows: false,
             marked: false,
-            clause: "an array lambda",
+            clause: if matches!(result_type, LambdaResult::Apply) {
+                "an APPLY lambda"
+            } else {
+                "an array lambda"
+            },
             ..scope
         };
         let result = (|| {
@@ -614,11 +693,11 @@ impl Pass<'_> {
                 .map_err(|e| self.datafusion_error(at, e))
                 .ok()?;
             let Some(actual) = library::observed_type(&body, out.data_type()) else {
-                self.error(at, "Unsupported array lambda result type");
+                self.error(at, "Unsupported lambda result type");
                 return None;
             };
             if library::array::contains_chart(&out) {
-                self.error(at, "An array lambda cannot return a chart");
+                self.error(at, "A lambda cannot return a chart");
                 return None;
             }
             match result_type {
@@ -653,7 +732,7 @@ impl Pass<'_> {
                         body = library::cast(body, DataType::Boolean);
                     }
                 }
-                LambdaResult::Map | LambdaResult::Finish => {
+                LambdaResult::Map | LambdaResult::Finish | LambdaResult::Apply => {
                     if actual == Ty::Null {
                         body = library::cast(body, DataType::Int64);
                     } else if matches!(result_type, LambdaResult::Map)
@@ -666,7 +745,7 @@ impl Pass<'_> {
             }
             if matches!(
                 result_type,
-                LambdaResult::State { .. } | LambdaResult::Finish
+                LambdaResult::State { .. } | LambdaResult::Finish | LambdaResult::Apply
             ) {
                 body = library::array::fold::check_arithmetic(body, scope.schema?)
                     .map_err(|e| self.datafusion_error(at, e))

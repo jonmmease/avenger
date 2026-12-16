@@ -429,3 +429,19 @@ fn chained_calls_bind_the_input_before_the_written_arguments() {
         );
     }
 }
+
+#[test]
+fn apply_lambda_is_active_after_the_receiver() {
+    for sql in [
+        "FROM one_row |> SELECT APPLY(1,$0)",
+        "FROM one_row |> SELECT (1).APPLY(x->$0)",
+    ] {
+        let help = help(sql).unwrap();
+        assert!(
+            active(&help.signatures[0])
+                .unwrap()
+                .starts_with("transform:"),
+            "{sql}"
+        );
+    }
+}

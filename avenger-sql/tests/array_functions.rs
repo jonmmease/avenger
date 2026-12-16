@@ -1675,3 +1675,70 @@ async fn chained_calls() {
         );
     }
 }
+
+#[tokio::test]
+async fn apply_lambda() {
+    check(&[
+        ("(3).APPLY(x -> x*x).APPLY(y -> y+1)", "10"),
+        ("APPLY(CAST(NULL AS INT64), x->IFNULL(x,7))", "7"),
+        ("APPLY(ARRAY<INT64>[], x->ARRAY_LENGTH(x))", "0"),
+        ("APPLY(1, x -> NULL)", "NULL"),
+        ("APPLY(1, x -> [])", "[]"),
+        ("APPLY([1,2], x -> ARRAY_CONCAT(x,x))", "[1, 2, 1, 2]"),
+        ("APPLY(STRUCT(2 AS a), x->STRUCT(x.a AS b)).b", "2"),
+        ("APPLY(1, x -> APPLY(2,x->x+1)+x)", "4"),
+        ("APPLY(2, x -> [1,2].ARRAY_TRANSFORM(y->x+y))", "[3, 4]"),
+        ("[1,2].ARRAY_TRANSFORM(y->(y).APPLY(x->x+y))", "[2, 4]"),
+        ("APPLY(RAND(), x -> x=x)", "TRUE"),
+        ("SAFE.APPLY(2, x->CAST('bad' AS INT64))", "NULL"),
+        ("SAFE.APPLY(9223372036854775807, x -> x+1)", "NULL"),
+        ("APPLY(2, x->IF(x>0,x,DIV(1,0)))", "2"),
+        ("[1,2,3].ARRAY_FILTER(x->x>1).ARRAY_TRANSFORM(x->x*10).ARRAY_SUM().APPLY(total->total*total+total)", "2550"),
+    ]).await;
+    for expr in [
+        "APPLY(DIV(1,0),x->7)",
+        "SAFE.APPLY(DIV(1,0),x->7)",
+        "APPLY(0,x->DIV(1,x))",
+    ] {
+        assert!(value(expr).await.is_err(), "{expr}");
+    }
+    let b=pass::run("FROM UNNEST([0,1,2]) AS n |> SELECT (n).(SAFE.APPLY)(x->DIV(10,x)) AS v, APPLY(1,x->x+n) AS captured |> ORDER BY captured").await.unwrap();
+    let results = b
+        .iter()
+        .flat_map(|b| (0..b.num_rows()).map(|i| (literal(b.column(0), i), literal(b.column(1), i))))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        results,
+        [
+            ("NULL".into(), "1".into()),
+            ("10".into(), "2".into()),
+            ("5".into(), "3".into())
+        ]
+    );
+}
+
+#[test]
+fn apply_lambda_diagnostics() {
+    for (args, message) in [
+        ("NULL,x->7", "Cannot infer"),
+        ("[],x->1", "Cannot infer"),
+        ("1,(x,y)->x", "one parameter"),
+        ("1,2", "positional"),
+        ("1,transform=>x->x", "positional"),
+        ("value=>1, transform=>x->x", "positional"),
+        ("1,x->SUM(x)", "not allowed"),
+        ("1,x->ROW_NUMBER() OVER ()", "not allowed"),
+        (
+            "1,x->(FROM one_row |> SELECT x)",
+            "Subqueries inside lambda",
+        ),
+        ("1,x->unknown_name", "unknown_name"),
+    ] {
+        let d =
+            pass::analysis(&format!("FROM one_row |> SELECT SAFE.APPLY({args}) AS v")).diagnostics;
+        assert!(
+            d.iter().any(|e| e.message.contains(message)),
+            "{args}: {d:?}"
+        );
+    }
+}

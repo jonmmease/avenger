@@ -431,8 +431,11 @@ fn the_forms_are_googlesqls() {
             continue;
         }
         // Check full signatures with independent type variables and
-        // named arguments in array_lambda_forms_match_google_sql.
-        if matches!(function.name.as_str(), "ARRAY_ZIP" | "ARRAY_REDUCE") {
+        // named arguments in lambda_forms_match_google_sql.
+        if matches!(
+            function.name.as_str(),
+            "ARRAY_ZIP" | "ARRAY_REDUCE" | "APPLY"
+        ) {
             continue;
         }
         let theirs = listing.remove(&function.name).unwrap_or_default();
@@ -555,7 +558,7 @@ fn the_reference_renders_each_part_of_an_entry() {
 }
 
 #[test]
-fn array_lambda_forms_match_google_sql() {
+fn lambda_forms_match_google_sql() {
     let library = Library::new();
     let mut actual = vec![];
     for name in [
@@ -681,6 +684,27 @@ fn array_lambda_forms_match_google_sql() {
         actual.push(format!(
             "ARRAY_REDUCE({}, [ignore_nulls => BOOL]) -> {}",
             parts.join(", "),
+            s.result
+        ));
+    }
+    for form in &library.get("APPLY").unwrap().forms {
+        let s = &form.signature;
+        let [input, lambda] = s.args.as_slice() else {
+            panic!()
+        };
+        assert!(s
+            .args
+            .iter()
+            .all(|a| !a.named_only && a.arity == Arity::Required));
+        let Accept::Value(t) = &input.accept else {
+            panic!()
+        };
+        let Accept::Lambda { params, result } = &lambda.accept else {
+            panic!()
+        };
+        assert_eq!(params.as_slice(), std::slice::from_ref(t));
+        actual.push(format!(
+            "APPLY({t}, FUNCTION<{t}->{result}>) -> {}",
             s.result
         ));
     }

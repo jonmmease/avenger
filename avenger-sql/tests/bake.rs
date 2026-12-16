@@ -747,6 +747,8 @@ async fn array_lambdas_require_the_sql_registry() {
     for (expr, name) in [
         ("ARRAY_TRANSFORM([x],v->v+1)", "$array_transform"),
         ("ARRAY_REDUCE([x],(s,v)->v)", "$array_reduce"),
+        ("(x).APPLY(v -> v + 1)", "$apply"),
+        ("SAFE.APPLY(x,v -> DIV(1,v))", "$safe_apply"),
     ] {
         let q = pass::analysis(&format!("FROM t |> SELECT {expr} AS mapped"))
             .planned_query(&Default::default(), &ctx, &Overrides::new())
@@ -946,6 +948,23 @@ async fn reduction_state_survives_binding_and_simplification() {
     for b in baked_rows(sql).await {
         for col in b.columns() {
             assert!(col.as_boolean().iter().all(|v| v == Some(true)), "{b:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn apply_keeps_captures_and_isolates_errors_in_a_baked_session() {
+    let sql = "DECLARE k INT64 DEFAULT 3;
+        FROM UNNEST([0,1,2]) AS n |> SELECT
+        (n).APPLY(x->[x,k]).ARRAY_SUM()=n+k AS captured,
+        (n).(SAFE.APPLY)(x->DIV(10,x)) IS NOT DISTINCT FROM SAFE.DIV(10,n) AS isolated,
+        APPLY(k,x->(n).APPLY(y->x+y))=n+k AS nested";
+    for batch in baked_rows(sql).await {
+        for col in batch.columns() {
+            assert!(
+                col.as_boolean().iter().all(|v| v == Some(true)),
+                "{batch:?}"
+            );
         }
     }
 }

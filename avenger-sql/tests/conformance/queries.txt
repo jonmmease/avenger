@@ -709,3 +709,11 @@ FROM sales
 ## chain-aggregate-modifiers
 FROM UNNEST([1, 2, 3]) AS n
 |> AGGREGATE (n).ARRAY_AGG(ORDER BY n DESC LIMIT 2).ARRAY_SUM() AS total
+## chain-apply
+FROM UNNEST([0,1,2]) AS n
+|> SELECT (n).(SAFE.APPLY)(x -> DIV(10,x)) AS ratio,
+  [1,2,3].ARRAY_FILTER(x -> x>1).ARRAY_SUM().APPLY(t -> t*t+n) AS score,
+  (n).SUM() OVER ().ABS() AS total
+## apply-null
+FROM UNNEST([0]) AS n
+|> SELECT APPLY(CAST(NULL AS INT64), x -> IFNULL(x,7)) AS from_null

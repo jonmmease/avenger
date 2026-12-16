@@ -484,3 +484,18 @@ fn reduce_lambda_names_have_independent_definitions() {
         );
     }
 }
+
+#[test]
+fn apply_lambda_names_shadow_one_another() {
+    let doc = document("FROM penguins |> SELECT (1).APPLY(num->(num).APPLY(num->num+1)+num)");
+    for (read, decl) in [(1, 0), (3, 2), (4, 0)] {
+        assert_eq!(
+            target(&doc, "num", read),
+            Some(("num", usize::from(find(&doc, "num", decl))))
+        );
+    }
+    assert_eq!(
+        doc.rename(find(&doc, "num", 2), "inner_num").unwrap().len(),
+        2
+    );
+}

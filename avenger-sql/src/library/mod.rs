@@ -24,6 +24,7 @@
 //! GoogleSQL, as `SQRT(-1)` does, which returns `NaN` where GoogleSQL fails.
 
 mod aggregate;
+pub(crate) mod apply;
 pub(crate) mod array;
 pub(crate) mod avenger;
 mod bytes;
@@ -633,6 +634,7 @@ enum Mapping {
     Lambda(array::lambda::Operation),
     Zip,
     Fold,
+    Apply,
 }
 
 /// A form of a function: its signature and its mapping.
@@ -646,7 +648,7 @@ impl Form {
     pub(crate) fn lambda(&self) -> Option<array::lambda::Operation> {
         match self.mapping {
             Mapping::Lambda(op) => Some(op),
-            Mapping::Values(_) | Mapping::Zip | Mapping::Fold => None,
+            Mapping::Values(_) | Mapping::Zip | Mapping::Fold | Mapping::Apply => None,
         }
     }
 }
@@ -1836,6 +1838,7 @@ impl Library {
         };
         for function in (aggregate::functions().into_iter())
             .chain(aggregate::window_functions())
+            .chain([apply::function()])
             .chain(array::functions())
             .chain(conditional::functions())
             .chain(error::functions())

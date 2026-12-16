@@ -1012,7 +1012,7 @@ impl Pass<'_> {
         if self.in_lambda() {
             self.error(
                 paren.syntax().text_range(),
-                "Subqueries inside array lambdas are not supported",
+                "Subqueries inside lambda bodies are not supported",
             );
             return None;
         }
@@ -3218,10 +3218,12 @@ impl Pass<'_> {
                 }
             })
         });
+        let custom_lambda = matches!(
+            function.name.as_str(),
+            "ARRAY_ZIP" | "ARRAY_REDUCE" | "APPLY"
+        );
         if let Some(arg) = &lambda {
-            if !matches!(function.name.as_str(), "ARRAY_ZIP" | "ARRAY_REDUCE")
-                && !function.forms.iter().any(|form| form.lambda().is_some())
-            {
+            if !custom_lambda && !function.forms.iter().any(|form| form.lambda().is_some()) {
                 self.unexpected_lambda(arg);
                 return None;
             }
@@ -3426,7 +3428,7 @@ impl Pass<'_> {
             }
             _ => {}
         }
-        if matches!(function.name.as_str(), "ARRAY_ZIP" | "ARRAY_REDUCE")
+        if custom_lambda
             || lambda.is_some()
             || (!function.forms.is_empty() && function.forms.iter().all(|f| f.lambda().is_some()))
         {
@@ -3436,6 +3438,9 @@ impl Pass<'_> {
             }
             if !ok {
                 return None;
+            }
+            if function.name == "APPLY" {
+                return self.apply_lambda(call, safe, scope);
             }
             if function.name == "ARRAY_ZIP" {
                 return self.array_zip(call, function, safe, scope);

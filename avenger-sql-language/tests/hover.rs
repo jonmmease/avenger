@@ -760,3 +760,9 @@ fn reduce_fields_follow_the_seed() {
         "{resolved}"
     );
 }
+
+#[test]
+fn apply_lambda_hover_uses_the_receiver_type() {
+    let doc = document("FROM penguins |> SELECT (species).APPLY(bird->bird)");
+    assert!(hover(&doc, "bird", 1).unwrap().1.contains("STRING"));
+}

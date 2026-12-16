@@ -559,7 +559,11 @@ fn spread(cs: &[ArrayRef], rows: impl Iterator<Item = usize>) -> Result<Vec<Arra
     )?)
 }
 
-fn checked(value: ColumnarValue, n: usize, ty: &DataType) -> Result<ArrayRef> {
+pub(in crate::library) fn checked(
+    value: ColumnarValue,
+    n: usize,
+    ty: &DataType,
+) -> Result<ArrayRef> {
     // A constant list returned by either body needs the same offset check
     // as a scalar seed. ScalarValue::to_array_of_size also calls Arrow take.
     let array = match &value {
@@ -575,30 +579,34 @@ fn checked(value: ColumnarValue, n: usize, ty: &DataType) -> Result<ArrayRef> {
         _ => value.into_array(n)?,
     };
     if array.len() != n || array.data_type() != ty {
-        return internal_err!("Incorrect ARRAY_REDUCE lambda result");
+        return internal_err!("Incorrect lambda result");
     }
     Ok(array)
 }
 
 // Finished batches may be out of order. Use checked Arrow extensions for
 // variable-width results, including lists nested inside structs.
-struct Results<'a> {
+pub(in crate::library) struct Results<'a> {
     ty: &'a DataType,
     parts: Vec<ArrayRef>,
     positions: Vec<Option<(usize, usize)>>,
 }
 
 impl<'a> Results<'a> {
-    fn new(n: usize, ty: &'a DataType) -> Self {
+    pub(in crate::library) fn new(n: usize, ty: &'a DataType) -> Self {
         Self {
             ty,
             parts: vec![],
             positions: vec![None; n],
         }
     }
-    fn add(&mut self, array: ArrayRef, rows: impl ExactSizeIterator<Item = usize>) -> Result<()> {
+    pub(in crate::library) fn add(
+        &mut self,
+        array: ArrayRef,
+        rows: impl ExactSizeIterator<Item = usize>,
+    ) -> Result<()> {
         if array.data_type() != self.ty || array.len() != rows.len() {
-            return internal_err!("Incorrect ARRAY_REDUCE output");
+            return internal_err!("Incorrect lambda output");
         }
         for (i, row) in rows.enumerate() {
             self.positions[row] = Some((self.parts.len(), i));
@@ -606,7 +614,7 @@ impl<'a> Results<'a> {
         self.parts.push(array);
         Ok(())
     }
-    fn finish(mut self) -> Result<ArrayRef> {
+    pub(in crate::library) fn finish(mut self) -> Result<ArrayRef> {
         let n = self.positions.len();
         if self.parts.is_empty() {
             return Ok(new_null_array(self.ty, n));
@@ -866,6 +874,26 @@ mod tests {
             ScalarUDF::new_from_impl(Count(name, UdfSignature::nullary(Volatility::Volatile)))
                 .call(vec![])
         };
+        // APPLY shares the lambda runtime. An unused input still runs once
+        // per row, and reusing the parameter doesn't evaluate it again.
+        for safe in [false, true] {
+            for body in [count("finish"), var("v") + var("v") + count("finish")] {
+                let applied =
+                    crate::library::apply::call(count("step"), lambda(&["v"], body), safe);
+                let physical = ctx.create_physical_expr(applied, &schema)?;
+                assert!(physical.evaluate(&b.slice(0, 0))?.into_array(0)?.is_empty());
+                physical.evaluate(&b)?;
+                assert_eq!(STEPS.swap(0, Ordering::SeqCst), b.num_rows());
+                assert_eq!(FINISHES.swap(0, Ordering::SeqCst), b.num_rows());
+            }
+        }
+        for name in ["resource", "execution"] {
+            let applied = crate::library::apply::call(lit(1i64), lambda(&["v"], count(name)), true);
+            assert!(ctx
+                .create_physical_expr(applied, &schema)?
+                .evaluate(&b)
+                .is_err());
+        }
         for safe in [true, false] {
             for (seeded, steps, finishes) in [(true, 3, 3), (false, 1, 2)] {
                 let expr = call(
