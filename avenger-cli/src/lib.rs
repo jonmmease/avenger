@@ -78,7 +78,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Inspect or explicitly rebuild Wasm functions.
+    /// Create a Wasm project, inspect a module or build a Rust function.
     #[command(subcommand)]
     Wasm(wasm::Action),
     /// Refresh jsDelivr releases and prune unused requests in avenger.lock.

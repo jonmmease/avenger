@@ -1,0 +1,3 @@
+[wasm.build.square]
+manifest = "guest/Cargo.toml"
+output = "function.wasm"

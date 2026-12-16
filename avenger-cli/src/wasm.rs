@@ -1,4 +1,5 @@
-//! Explicit local builds. Nothing on the analysis or execution path runs Cargo.
+//! Project templates and explicit local builds. Nothing on the analysis or execution path runs Cargo.
+mod init;
 use super::Status;
 use avenger_sql_project::{Analysis, ProjectFiles};
 use avenger_sql_syntax::ast::{AstNode, CreateFunctionStmt, WasmFile};
@@ -13,6 +14,12 @@ use std::{
 
 #[derive(clap::Subcommand)]
 pub enum Action {
+    /// Create a new C or Rust project without installing tools or building code.
+    Init {
+        #[arg(long, value_enum)]
+        language: init::Language,
+        directory: PathBuf,
+    },
     /// Inspect a local module without executing it.
     Check { path: PathBuf },
     /// Run trusted Cargo build scripts, then validate and replace one module.
@@ -38,6 +45,10 @@ fn inspect(path: &Path) -> Result<Module, Error> {
 }
 async fn checked(action: Action, offline: bool) -> Result<(), Error> {
     let (name, project) = match action {
+        Action::Init {
+            language,
+            directory,
+        } => return Ok(init::create(language, &directory)?),
         Action::Check { path } => {
             let module = inspect(&path)?;
             let (min, max) = module.memory_pages();

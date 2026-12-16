@@ -39,6 +39,15 @@ jobs:
       - name: Build
         run: |
           cargo build --release --workspace --locked
+      - name: Build and run the C and Rust Wasm starters
+        run: |
+          set -euo pipefail
+          archive=wasi-sdk-29.0-x86_64-linux
+          curl -fsSL --retry 3 "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-29/$archive.tar.gz" -o "$RUNNER_TEMP/sdk.tar.gz"
+          echo "87d1d1a2879d139cdc624b968efad3d4a97b8078cdff95e63ac88ecafd1a0171  $RUNNER_TEMP/sdk.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/sdk.tar.gz" -C "$RUNNER_TEMP"
+          rustup toolchain install 1.97.0 --profile minimal --target wasm32-unknown-unknown
+          WASI_SDK_PATH="$RUNNER_TEMP/$archive" bash avenger-cli/scripts/test-wasm-init.sh
       - name: Run tests (excluding GPU tests)
         run: |
           cargo test --release --workspace --locked --verbose --no-fail-fast \
