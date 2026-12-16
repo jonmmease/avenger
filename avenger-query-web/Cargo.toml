@@ -11,6 +11,7 @@ readme = "README.md"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+avenger-wasm={path="../avenger-wasm"}
 avenger-js = {path="../avenger-js"}
 arrow = { workspace = true }
 avenger-chart = { path = "../avenger-chart" }
