@@ -223,7 +223,7 @@ fn keywords_and_the_values_of_scales() {
     rejects(Property::Pattern, &["stripes", "\"zigzag\""]);
     accepts(Property::Align, &["true", "false", "left"]);
     accepts(Property::Display, &["none", "block", "true", "false"]);
-    rejects(Property::Display, &["flex", "inline", "contents"]);
+    rejects(Property::Display, &["grid", "inline", "contents"]);
     accepts(Property::Separator, &["\" · \""]);
 
     let Some(Value::List(families)) =

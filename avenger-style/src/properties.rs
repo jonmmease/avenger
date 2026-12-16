@@ -53,6 +53,7 @@ const ADJUSTABLE: &[Element] = &[
     Rail,
     Thumb,
     Readout,
+    Empty,
     PlotArea,
 ];
 const DISPLAYABLE: &[Element] = match ADJUSTABLE {
@@ -120,7 +121,8 @@ const LINES: &[Element] = &[Mark, Tick, Rule, Grid];
 /// The lines and the outline of a geo plot's sphere.
 const OUTLINES: &[Element] = &[Mark, Tick, Rule, Grid, Sphere];
 const PADDED: &[Element] = &[Chart, Plot, Legend, Attribution, Widget];
-const BOXES: &[Element] = &[Chart, PlotArea, Legend, Attribution, Widget];
+const BOXES: &[Element] = &[Chart, Plot, PlotArea, Legend, Attribution, Widget, Empty];
+const ITEMS: &[Element] = &[Plot, Widget, Empty];
 /// The nodes that can have keyboard focus, which draw a focus ring.
 const FOCUS: &[Element] = &[Widget, Component, Tool];
 const MARK: &[Element] = &[Mark];
@@ -228,6 +230,18 @@ properties! {
     MaxColumns = "max-columns", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", PLOT;
     MinColumnWidth = "min-column-width", false, SIZE_OR_AUTO, "auto", PLOT;
     Align = "align", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["auto", "left", "center", "right"])]), "auto", &[PlotArea, Mark];
+    FlexDirection = "flex-direction", false, Syntax::Keywords(&["row", "column"]), "row", PLOT;
+    FlexWrap = "flex-wrap", false, Syntax::Keywords(&["nowrap", "wrap"]), "nowrap", PLOT;
+    WrapMode = "-avenger-wrap-mode", false, Syntax::Keywords(&["greedy", "column"]), "greedy", PLOT;
+    AlignItems = "align-items", false, Syntax::Keywords(&["start", "center", "end", "stretch"]), "stretch", PLOT;
+    JustifyContent = "justify-content", false, Syntax::Keywords(&["normal", "start", "center", "end", "space-between", "space-around", "space-evenly", "stretch"]), "normal", PLOT;
+    AlignSelf = "align-self", false, Syntax::Keywords(&["auto", "start", "center", "end", "stretch"]), "auto", ITEMS;
+    FlexGrow = "flex-grow", false, NON_NEGATIVE, "0", ITEMS;
+    FlexShrink = "flex-shrink", false, NON_NEGATIVE, "1", ITEMS;
+    FlexBasis = "flex-basis", false, SIZE_OR_AUTO, "auto", ITEMS;
+    FlexLength = "-avenger-flex-length", false, SIZE_OR_AUTO, "auto", ITEMS;
+    MinWidth = "min-width", false, SIZE_OR_AUTO, "auto", &[PlotArea, Plot, Widget, Empty];
+    MinHeight = "min-height", false, SIZE_OR_AUTO, "auto", &[PlotArea, Plot, Widget, Empty];
     RowGap = "row-gap", false, SIZE, "0", &[Plot, Legend];
     ColumnGap = "column-gap", false, SIZE, "0", &[Plot, Legend];
 
@@ -269,10 +283,10 @@ properties! {
     FontFamily = "font-family", true, Syntax::FontFamilies, "sans-serif", FONTED;
     FontStyle = "font-style", true, Syntax::Keywords(&["normal", "italic"]), "normal", STYLED_TEXTS;
     LineHeight = "line-height", true, Syntax::Any(&[Syntax::Keywords(&["normal"]), Syntax::Number { min: Some(0.0), max: None }, SIZE]), "normal", &[Chart, Plot, Mark, Axis, Legend, Facet, Graticule, Title, Subtitle, Label];
-    MaxWidth = "max-width", false, SIZE_OR_NONE, "none", &[PlotArea, Mark, Title, Subtitle, Label];
-    MaxHeight = "max-height", false, SIZE_OR_NONE, "none", PLOT_AREA;
+    MaxWidth = "max-width", false, SIZE_OR_NONE, "none", &[PlotArea, Mark, Title, Subtitle, Label, Plot, Widget, Empty];
+    MaxHeight = "max-height", false, SIZE_OR_NONE, "none", &[PlotArea, Plot, Widget, Empty];
     MaxLines = "max-lines", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", TEXT_BOXES;
-    TextAlign = "text-align", false, Syntax::Keywords(&["start", "center", "end", "auto"]), "auto", &[Title, Label, Attribution];
+    TextAlign = "text-align", false, Syntax::Keywords(&["start", "center", "end", "auto"]), "auto", &[Title, Label, Attribution, Plot];
     VerticalAlign = "vertical-align", false, Syntax::Keywords(&["top", "middle", "bottom", "alphabetic", "auto"]), "auto", &[Label];
 
     // Guides.
@@ -305,7 +319,7 @@ properties! {
     OutlineColor = "outline-color", false, Syntax::Any(&[Syntax::Keywords(&["auto"]), Syntax::Color]), "auto", FOCUS;
     OutlineOffset = "outline-offset", false, LENGTH, "2", FOCUS;
     // Whether the node draws: `true` or `block` draws it, and `false` or `none` hides it.
-    Display = "display", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["block", "none"])]), "true", DISPLAYABLE;
+    Display = "display", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["block", "none", "flex"])]), "true", DISPLAYABLE;
     ForcedColorAdjust = "forced-color-adjust", true, Syntax::Keywords(&["auto", "none"]), "auto", ADJUSTABLE;
 
     // Scales.
@@ -353,6 +367,7 @@ pub enum Shorthand {
     Outline,
     /// One length for rows and columns, or two for rows and then columns.
     Gap,
+    Flex,
     /// `none`, or one length for the width and the height, or two for the width and then the
     /// height, that a plot counts at when nothing gives it a size.
     ContainIntrinsicSize,
@@ -367,6 +382,7 @@ impl Shorthand {
         Shorthand::Border,
         Shorthand::Outline,
         Shorthand::Gap,
+        Shorthand::Flex,
         Shorthand::ContainIntrinsicSize,
         Shorthand::All,
     ];
@@ -376,6 +392,7 @@ impl Shorthand {
             "padding" => Shorthand::Padding,
             "border" => Shorthand::Border,
             "outline" => Shorthand::Outline,
+            "flex" => Shorthand::Flex,
             "gap" => Shorthand::Gap,
             "contain-intrinsic-size" => Shorthand::ContainIntrinsicSize,
             "all" => Shorthand::All,
@@ -389,6 +406,7 @@ impl Shorthand {
             Shorthand::Border => "border",
             Shorthand::Outline => "outline",
             Shorthand::Gap => "gap",
+            Shorthand::Flex => "flex",
             Shorthand::ContainIntrinsicSize => "contain-intrinsic-size",
             Shorthand::All => "all",
         }
@@ -414,6 +432,11 @@ impl Shorthand {
                 Property::OutlineWidth,
                 Property::OutlineStyle,
                 Property::OutlineColor,
+            ],
+            Shorthand::Flex => vec![
+                Property::FlexGrow,
+                Property::FlexShrink,
+                Property::FlexBasis,
             ],
             Shorthand::Gap => vec![Property::RowGap, Property::ColumnGap],
             Shorthand::ContainIntrinsicSize => vec![
