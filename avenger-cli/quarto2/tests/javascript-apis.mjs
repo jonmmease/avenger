@@ -10,7 +10,7 @@ try {
   const dir = join(project, "vendor/avenger/jsdelivr");
   await mkdir(dir, { recursive: true });
   // A local fixture makes the test independent of the CDN.
-  const src = 'const params = new URL("https://example.org/?n=3").searchParams; export const add = x => x + Number(params.get("n"));';
+  const src = 'const params = new URL("https://example.org/?n=3").searchParams; export default async function setup() { const n = Number(params.get("n")); return x => x + n; }';
   const digest = createHash("sha512").update(src).digest();
   await writeFile(join(dir, digest.toString("hex") + ".esm"), src);
   await writeFile(join(project, "avenger.toml"), "[npm]\nvendor = true\n");
@@ -32,7 +32,8 @@ integrity = "sha512-${digest.toString("base64")}"
     "CREATE FUNCTION instant(t TIMESTAMP, b BYTES) RETURNS TIMESTAMP LANGUAGE js",
     'AS r"""if (b[0] !== 97 || t !== -1n) throw Error("input"); return t;""";',
     'CREATE AGGREGATE FUNCTION keep_js(x FLOAT64, d DATE, b BYTES, n BIGNUMERIC) RETURNS FLOAT64 LANGUAGE js AS r"""',
-    '  export function initialState() { return {}; }',
+    '  const initial = await Promise.resolve({});',
+    '  export function initialState() { return {...initial}; }',
     '  export function update(s, x, d, b, n) {',
     '    if (n.get(0) !== "9007199254740993") throw Error("precision");',
     '    Object.assign(s, {x: x.get(0), d: d.get(0), b: b.get(0)});',
@@ -44,15 +45,21 @@ integrity = "sha512-${digest.toString("base64")}"
     '  }',
     '""";',
     "CREATE FUNCTION pair_js(xs FLOAT64, enabled BOOL NOT AGGREGATE) OVER w RETURNS STRUCT<xs ARRAY<FLOAT64>> LANGUAGE js",
-    'AS r"""return xs.toArray().map(x => ({xs: [x, null, enabled ? 1 : 2]}));""";',
+    'AS r"""',
+    '  const padding = await Promise.resolve(null);',
+    '  export default (xs, enabled) => xs.toArray().map(x => ({xs: [x, padding, enabled ? 1 : 2]}));',
+    '""";',
     "CREATE FUNCTION unpack(p STRUCT<xs ARRAY<FLOAT64>>, enabled BOOL) RETURNS FLOAT64 LANGUAGE js",
     'AS r"""if (p.xs[0] !== 7 || p.xs[1] !== null || p.xs[2] !== (enabled ? 1 : 2)) throw Error("nested"); return p.xs[2];""";',
     "CREATE FUNCTION copied(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS FILE 'copy.mjs';",
     "CREATE FUNCTION checked(x FLOAT64) RETURNS FLOAT64 LANGUAGE js OPTIONS(library=['sample'])",
     'AS r"""',
-    '  const y = libraries["sample"].add(x);',
-    '  if (y !== x + 3) throw Error("URL");',
-    '  return y;',
+    '  const add = await libraries["sample"].default();',
+    '  export default function check(value) {',
+    '    const y = add(value);',
+    '    if (y !== value + 3) throw Error("URL");',
+    '    return y;',
+    '  }',
     '""";',
     "CREATE FUNCTION encoded(x FLOAT64) RETURNS FLOAT64 LANGUAGE js",
     'AS r"""',

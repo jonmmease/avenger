@@ -7,7 +7,7 @@ async fn project(ctx: SessionContext) -> LoadedProject {
         ("avenger.toml","[project]\nname = 'test'\nformat = 1"),
         ("modules/demo.av.sql","MODULE demo; CREATE PUBLIC FUNCTION from_file(x INT64) RETURNS INT64 LANGUAGE js AS FILE 'js/demo.mjs';"),
         ("js/demo.mjs", r#"
-            const factors = { meters: 1n, kilometers: 1000n };
+            const factors = await Promise.resolve({ meters: 1n, kilometers: 1000n });
             let scale;
             function configure(unit) { scale = factors[unit]; }
             configure("meters");
@@ -29,6 +29,7 @@ async fn javascript_is_checked_but_never_runs_during_analysis() {
     for (decl,query) in [
         ("CREATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js AS FILE 'js/demo.mjs'", "SELECT f(x => x) AS y"),
         ("CREATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE JS AS r'''throw Error('never');'''","SELECT f(x) AS y"),
+        ("CREATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js AS 'throw Error(); export default x => x;'","SELECT f(x) AS y"),
         ("CREATE FUNCTION f(x INT64) OVER w RETURNS INT64 LANGUAGE js AS 'return x;'","SELECT f(x) OVER (ORDER BY x) AS y"),
         ("CREATE AGGREGATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js AS '''export function initialState(){return {}} export function update(){} export function merge(){} export function finalize(){return 1n}'''","AGGREGATE f(x) AS y"),
     ]{
@@ -51,18 +52,30 @@ async fn javascript_is_checked_but_never_runs_during_analysis() {
         .unwrap_err()
         .to_string()
         .contains("JavaScript execution is disabled"));
+    let meta = project.run_chart("meta", "CREATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js AS 'return import.meta.url'; FROM UNNEST([1]) AS x |> SELECT f(x) AS y").await.unwrap_err().to_string();
+    assert!(meta.contains("import.meta is unavailable"), "{meta}");
     for body in [
         "FILE './js/demo.mjs'",
         "FILE 'js/import.mjs'",
         "FILE 'js/reassign.mjs'",
         "FILE 'js/redeclare.mjs'",
-        "'return import.meta.url'",
         "'const a = async () => 1; return a()'",
         "FILE '../demo.mjs'",
         "FILE 'https://example.org/f.js'",
         "FILE 'missing.js'",
         "'return ('",
         "'return import(x)'",
+        "'return x; export default x => x'",
+        "'export default async function f(x) { return x }'",
+        "'const f = async x => x; export { f as default }'",
+        "'async function f(x) {} export default f'",
+        "'export default x => x; export function extra() {}'",
+        "'await import(x); export default x => x'",
+        "'export default 42'",
+        "'export default async x => x'",
+        "'export default f; var f = x => x'",
+        "'export default f; const f = x => x'",
+        "'let f = x => x; const g = f; f = null; export default g'",
         "'} function hidden(){'",
     ] {
         let sql=format!("CREATE FUNCTION f(x INT64) RETURNS INT64 LANGUAGE js AS {body}; FROM UNNEST([1]) AS x |> SELECT f(x) AS y");
@@ -74,6 +87,42 @@ fn authorized() -> SessionContext {
     let config = datafusion::prelude::SessionConfig::new()
         .with_extension(std::sync::Arc::new(avenger_js_quickjs::policy()));
     SessionContext::new_with_config(config)
+}
+
+#[tokio::test]
+async fn inline_modules_initialize_before_synchronous_calls() {
+    use arrow::datatypes::Int64Type;
+    use datafusion::arrow::array::AsArray;
+
+    let p = project(authorized()).await;
+    let sql = r#"CREATE FUNCTION plus_one(x INT64) RETURNS INT64 LANGUAGE js AS r"""
+            async function setup() { return 1n; }
+            const offset = await setup();
+            export default function add(value) { return value + offset; }
+        """;
+        CREATE FUNCTION twice(xs INT64) OVER w RETURNS INT64 LANGUAGE js AS r"""
+            const scale = await Promise.resolve(2n);
+            export { apply as default };
+            const apply = column => column.toArray().map(x => x * scale);
+        """;
+        CREATE FUNCTION identity_js(x INT64) RETURNS INT64 LANGUAGE js AS r"""
+            // export default is just a comment
+            return x;
+        """;
+        FROM UNNEST([1,2]) AS x
+        |> SELECT twice(plus_one(identity_js(x))) OVER (ORDER BY x) AS y
+        |> ORDER BY y"#;
+    let batches = p
+        .run_chart("modules", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(
+        batches[0].column(0).as_primitive::<Int64Type>().values(),
+        &[4, 6]
+    );
 }
 
 #[tokio::test]
@@ -143,11 +192,32 @@ async fn interrupts_a_loop_and_discards_the_engine() {
     let config =
         datafusion::prelude::SessionConfig::new().with_extension(std::sync::Arc::new(policy));
     let p = project(SessionContext::new_with_config(config)).await;
-    for (body, ok) in [("while(true){}", false), ("return 2n", true)] {
+    for (body, failure) in [
+        ("while(true){}", Some("deadline")),
+        (
+            "await Promise.reject(); export default () => 1n",
+            Some("initialization"),
+        ),
+        (
+            "await new Promise(() => {}); export default () => 1n",
+            Some("initialization"),
+        ),
+        (
+            "while(true) await 0; export default () => 1n",
+            Some("deadline"),
+        ),
+        ("return 2n", None),
+    ] {
         let sql=format!("CREATE FUNCTION f() RETURNS INT64 LANGUAGE js AS '{body}'; FROM UNNEST([1,2]) AS x |> SELECT f() AS y");
         let query = p.run_chart("test", &sql).await.unwrap();
         let result = query.collect().await;
-        assert_eq!(result.is_ok(), ok, "{result:?}");
+        match failure {
+            Some(message) => {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(message), "{error}");
+            }
+            None => assert!(result.is_ok(), "{result:?}"),
+        }
     }
 }
 

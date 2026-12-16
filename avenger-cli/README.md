@@ -101,6 +101,25 @@ Install the pinned Rust toolchain and its `wasm32-unknown-unknown` target. Run `
 
 Other languages can supply the same [core Wasm ABI](../avenger-wasm-abi/README.md). Modules have no imports, WASI or network access. The host limits a module to 8 MiB and its linear memory to 256 MiB. Write deterministic functions. A reusable instance may survive a call or be evicted immediately. Keep aggregate state in the adapter's serialized state and avoid relying on globals. Choose the SDK's single-call mode if your code needs a fresh instance.
 
+## Inline JavaScript modules
+
+For scalar and window functions, a body such as `AS 'return x * 2n;'` is shorthand for `AS 'export default function(x) { return x * 2n; }'`. Use a module to prepare data that calls can reuse. This function builds a lookup table when the runtime evaluates the module.
+
+```sql
+CREATE FUNCTION surface(code STRING) RETURNS STRING LANGUAGE js AS r"""
+  const names = new Map([["G", "Grass"], ["T", "Turf"]]);
+  export default function lookup(value) {
+    return names.get(value) ?? null;
+  }
+""";
+
+FROM UNNEST(['G', 'T']) AS code |> SELECT surface(code) AS name;
+```
+
+A module receives SQL arguments by position. Scalar and window modules must export one synchronous default function. Aggregates keep their four named exports. All three kinds can use top-level `await` to finish setup before the first call, including calls to helpers from `OPTIONS (library = ...)`. The same setup rule applies to `AS FILE`. Await all setup work that the function needs. QuickJS can stop processing pending promises as soon as module evaluation finishes. Each SQL call must return its result synchronously.
+
+Setup runs once per module evaluation. Native execution can evaluate a module again when it switches functions. Browser graphs in one runtime share modules by URL. Keep query results independent of that reuse. Avenger checks the source without running setup during analysis. The checker cannot verify code generated at runtime, such as assignments inside `eval`.
+
 ## JavaScript function values
 
 Scalar functions receive one logical value per SQL argument for each row. A window receives each ordered partition as one column per varying argument and returns one result per row. An aggregate exports `initialState`, `update`, `merge` and `finalize`. Its `update(state, ...columns)` mutates state once per batch. A `NOT AGGREGATE` parameter stays a single value. Write functions that do not depend on batch boundaries, call order or retained module state.
@@ -162,7 +181,7 @@ Save the query as `distance.av.sql` beside `avenger.toml`. Run `avenger update` 
 
 - List up to 16 distinct lowercase names per declaration. Omit the version for a stable release or use `*`, `3`, `3.1`, `3.1.2`, `^3.1.2` or `~3.1.2`. Each function can request its own versions.
 - Use the bare name for lookup. Avenger turns `libraries["d3-array"].sum`, `libraries["pkg"].default` and `const { sum: total } = libraries["d3-array"]` into static imports. An imported function receives no namespace as its receiver. Avenger rejects computed names, writes, rest patterns and passing a whole namespace.
-- Choose synchronous, browser-compatible modules. Avenger follows exact jsDelivr `+esm` imports. A CommonJS package can work if jsDelivr converts it completely. Node built-ins, dynamic imports and asynchronous functions are unavailable. Keep results independent of earlier calls. Each bundled function has a 256 KiB limit. The publication limit is 4 MiB.
+- Choose browser-compatible modules. Avenger follows exact jsDelivr `+esm` imports. A CommonJS package can work if jsDelivr converts it completely. Use `libraries` for inline dependencies. Avenger rejects explicit imports and dynamic imports in function source. Native JavaScript has no Node built-ins, timers, network access or `WebAssembly` global. Keep results independent of earlier calls. Each bundled function has a 256 KiB limit. The publication limit is 4 MiB.
 - For private packages, TypeScript, custom transforms or independent registry verification, build a self-contained module with your own tools and use `AS FILE 'js/example.mjs'`. Omit `library` and keep the build inputs and package lock separately.
 
 ### Summing decimals in JavaScript

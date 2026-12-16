@@ -125,9 +125,10 @@ export async function createClient(options = {}) {
   let inputOrder = 0;
 
   const openBudget = options.wasmOpenTimeout ?? 60000;
+  const jsOpenBudget = options.javascriptOpenTimeout ?? 60000;
   const stepBudget = options.wasmStepTimeout ?? 30000;
-  for (const ms of [openBudget, stepBudget]) {
-    if (!Number.isFinite(ms) || ms <= 0 || ms > 2147483647) throw RangeError("invalid Wasm timeout");
+  for (const ms of [openBudget, jsOpenBudget, stepBudget]) {
+    if (!Number.isFinite(ms) || ms <= 0 || ms > 2147483647) throw RangeError("invalid worker timeout");
   }
   let frozen = false;
   function clearDeadline() {
@@ -146,7 +147,7 @@ export async function createClient(options = {}) {
       watch.end = Date.now() + delay;
       watch.elapsed = performance.now() + delay;
     }
-    if (delay <= 0) return stop("wasm-timeout");
+    if (delay <= 0) return stop(watch.phase);
     watch.timer = setTimeout(() => {
       if (current === active) armDeadline(current);
     }, Math.min(2147483647, delay));
@@ -187,9 +188,13 @@ export async function createClient(options = {}) {
     active = { group, request, order };
     try {
       worker.postMessage(request, transfers);
-      if (group?.wasm && (request.kind === "open" || request.kind === "step")) {
-        const ms = request.kind === "open" ? openBudget : stepBudget;
-        active.watch = { end: Date.now() + ms, elapsed: performance.now() + ms };
+      // An import can stay pending forever when a module awaits an unresolved promise.
+      const opening = request.kind === "open";
+      if ((opening && request.javascript?.entries.length) ||
+          (group?.wasm && (opening || request.kind === "step"))) {
+        const ms = group.wasm ? (opening ? openBudget : stepBudget) : jsOpenBudget;
+        const phase = group.wasm ? "wasm-timeout" : "javascript-timeout";
+        active.watch = { phase, end: Date.now() + ms, elapsed: performance.now() + ms };
         armDeadline(active);
       }
     } catch (cause) {
