@@ -886,7 +886,7 @@ async fn the_options_of_a_mark_are_plan_time_constants() {
         ),
         (
             "FROM penguins |> AGGREGATE mark_bar(x => species, y => body_mass_g, coord => geo(projection => 'identity'))",
-            "`coord` takes `coord => cartesian([aspect_ratio => ANY])`, not `geo(...)`",
+            "`coord` takes `coord => cartesian([aspect_ratio => ANY][, inset_x => ANY][, inset_y => ANY])`, not `geo(...)`",
         ),
     ] {
         let ctx = common::session();

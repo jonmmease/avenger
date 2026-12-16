@@ -436,7 +436,7 @@ fn a_cascaded_minimum_wins_over_a_smaller_maximum() {
     let chart = Chart::builder(Plot::cartesian([layer])).build().unwrap();
     let mut eval = avenger_chart_eval::ChartEvaluator::new(
         chart,
-        cascade_with("plot { min-width: 200; max-width: 100; }"),
+        cascade_with("plot-area { min-width: 200; max-width: 100; }"),
         engine(),
         avenger_chart_eval::Registry::new(),
     )

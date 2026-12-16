@@ -1384,7 +1384,12 @@ fn flex_shrinks_plot_preferences_and_wraps_at_their_natural_widths() {
                 .height(20.)
         })
     };
-    let row = Layout::builder().gap(6.).children(rails().into_iter().zip([2.,1.]).map(|(rail,grow)| NodeBuilder::from(rail).item(LayoutItem::builder().flex_grow(grow))));
+    let row =
+        Layout::builder()
+            .gap(6.)
+            .children(rails().into_iter().zip([2., 1.]).map(|(rail, grow)| {
+                NodeBuilder::from(rail).item(LayoutItem::builder().flex_grow(grow))
+            }));
     let chart = Chart::builder(row)
         .padding_left(0.)
         .padding_right(0.)
@@ -1403,13 +1408,57 @@ fn flex_shrinks_plot_preferences_and_wraps_at_their_natural_widths() {
             "{width}"
         );
     }
-    let chart = Chart::builder(Layout::builder().gap(6.).flex_wrap(FlexWrap::Wrap).children(rails()))
-        .padding_left(0.)
-        .padding_right(0.)
-        .build()
-        .unwrap();
+    let chart = Chart::builder(
+        Layout::builder()
+            .gap(6.)
+            .flex_wrap(FlexWrap::Wrap)
+            .children(rails()),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .build()
+    .unwrap();
     for width in [256., 255.] {
         let out = evaluate(&chart, [width, 100.]);
         assert_eq!(out.plots[0].rect[1] == out.plots[1].rect[1], width == 256.);
+    }
+}
+
+#[test]
+fn positioned_rail_uses_its_own_scale_insets_in_flex_and_grid() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let layer = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight"));
+    let rail = Plot::cartesian(
+        CartesianPlot::new([layer])
+            .options(Cartesian::builder().inset_x(7.))
+            .no_guides(),
+    )
+    .preferred_width(90.)
+    .height(20.)
+    .classes(["rail"]);
+    let field = playfield().item(LayoutItem::builder().min_width(200.).flex_grow(1.));
+    let rail = NodeBuilder::from(rail).item(
+        LayoutItem::builder()
+            .position("absolute")
+            .top("0")
+            .right("0"),
+    );
+    let mut eval = grid_eval(
+        Layout::builder().children([field, rail]),
+        ".rail > plot-area { max-width: 80px }
+         @container (width < 400px) { .dashboard { display: grid; grid-template-columns: 1fr } }",
+    );
+    for width in [500., 300., 500.] {
+        let out = eval.evaluate(&host([width, 200.])).unwrap();
+        let rail = &out.plots[1];
+        assert_eq!(rail.rect, [width - 80., 0., 80., 20.]);
+        assert_eq!(
+            rail.coords
+                .scale(0)
+                .unwrap()
+                .numeric_interval_range()
+                .unwrap(),
+            (7., 73.)
+        );
     }
 }

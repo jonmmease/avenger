@@ -976,8 +976,10 @@ FROM one_row
   a canvas's natural size. Without a preference, those sizes still take
   priority over the stylesheet's intrinsic size. Use a fixed `width` or
   `height` without a minimum or preference on that axis.
-- In a flex row or column, `flex` sizes the entire child including its guides. Use
-  `flex(child, grow => 1)` to let a child grow past its preferred size.
+- In CSS, target `plot-area` for the drawing surface. The preferred sizes map
+  to `contain-intrinsic-width` and `contain-intrinsic-height`. In a `layout`,
+  `item` sizes the entire child including its guides. For example,
+  `layout(item(rail, flex_grow => 1), label)` lets the rail use spare width.
 
 ## Drawing in canvas coordinates
 
