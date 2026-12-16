@@ -179,7 +179,7 @@ fn token_class(token: &SyntaxToken) -> Option<Highlight> {
         INTEGER | FLOAT => Highlight::Number,
         PARAM | POSITIONAL => Highlight::QueryParameter,
         EQ | NEQ | LT | LT_EQ | GT | GT_EQ | PLUS | MINUS | STAR | SLASH | CONCAT | BIT_OR
-        | AMP | CARET | TILDE | SHL | FAT_ARROW | PIPE => Highlight::Operator,
+        | AMP | CARET | TILDE | SHL | THIN_ARROW | FAT_ARROW | PIPE => Highlight::Operator,
         L_PAREN | R_PAREN | L_BRACK | R_BRACK | L_BRACE | R_BRACE | COLON | COMMA | DOT
         | SEMICOLON => Highlight::Punctuation,
         _ if kind.is_keyword() => Highlight::Keyword,
@@ -225,7 +225,7 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
     };
     if name.kind() == NAME {
         let role = match parent.kind() {
-            ALIAS | PIPE_AS | RENAME_ITEM => NameRole::Alias,
+            ALIAS | PIPE_AS | RENAME_ITEM | WITH_BINDING => NameRole::Alias,
             REPLACE_ITEM | COLUMN_DEF => NameRole::Column,
             STRUCT_FIELD => match parent.parent().map(|node| node.kind()) {
                 Some(TABLE_TYPE) => NameRole::Column,
@@ -233,7 +233,7 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
             },
             NAMED_QUERY => NameRole::Query,
             NAMED_WINDOW => NameRole::Window,
-            PARAMETER => NameRole::Parameter,
+            LAMBDA_ARG | PARAMETER => NameRole::Parameter,
             DECLARE_STMT => NameRole::Variable,
             OPTION_ENTRY => NameRole::Option,
             MEASURE => NameRole::Alias,
@@ -252,7 +252,7 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
         },
         SET_STMT => NameRole::Variable,
         PIPE_DROP | ASSIGNMENT | RENAME_ITEM | ALTER_COLUMN => NameRole::Column,
-        NAMED_ARG | NAMED_TABLE_ARG => NameRole::Parameter,
+        NAMED_ARG | NAMED_TABLE_ARG | LAMBDA_ARG => NameRole::Parameter,
         OVER_CLAUSE | WINDOW_SPEC | NAMED_WINDOW => NameRole::Window,
         INTERVAL_EXPR => NameRole::DatePart,
         PATTERN_VARIABLE => NameRole::PatternVariable,

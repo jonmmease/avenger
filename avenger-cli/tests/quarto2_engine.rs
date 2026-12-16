@@ -1488,3 +1488,82 @@ fn a_cell_draws_the_image_file_at_a_path_from_the_image_root() {
         json!(["the image 'none.png' does not draw: no file 'images/none.png' in the project"])
     );
 }
+
+#[test]
+fn scheduled_lambdas_in_a_page_read_each_new_step() {
+    check_scheduled_labels(
+        r#"```{avenger-sql}
+-- The first frame advances step to zero.
+DECLARE step INT64 DEFAULT -1;
+DECLARE commands DEFAULT [STRUCT('a' AS k,1 AS seq),STRUCT('b',3)];
+DECLARE players DEFAULT [STRUCT(1 AS x),STRUCT(2 AS x)];
+SET step = step + 1 OPTIONS(every = 'frame');
+FROM one_row
+|> EXTEND IF(step = 0, 0, step + 1) AS threshold,
+    IF(step = 0, 1, 0) AS selected_index, IF(step = 0, 5, -1) AS dx
+|> EXTEND ARRAY_TRANSFORM(players, (p,i) ->
+      IF(i = selected_index, REPLACE_FIELDS(p, p.x + dx AS x), p)) AS moved,
+    ARRAY_TRANSFORM(players, p -> REPLACE_FIELDS(p, p.x + step AS x)) AS cells,
+    ARRAY_FILTER(commands, c -> c.seq > threshold) AS pending,
+    ARRAY_FIND(commands, c -> c.seq > threshold) AS next_command,
+    ARRAY_OFFSET(commands, c -> c.seq > threshold) AS pos,
+    ARRAY_INCLUDES(commands, c -> c.seq > threshold) AS hit,
+    SAFE.ARRAY_TRANSFORM([step],x->IF(x=1,ERROR('isolated'),x)) AS safe_values
+|> EXTEND CONCAT('lambda:',CAST(step AS STRING),':',CAST(moved[OFFSET(0)].x AS STRING),',',CAST(moved[OFFSET(1)].x AS STRING),
+    ':',COALESCE(SAFE.ARRAY_FIRST(pending).k,'-'),':',COALESCE(next_command.k,'-'),':',COALESCE(CAST(pos AS STRING),'-'),':',IF(hit,'yes','no'),':',CAST(cells[OFFSET(1)].x AS STRING),
+    ':',IF(safe_values IS NULL,'caught','ok'),':end') AS label
+|> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => label, width => 400, height => 50) AS chart
+```
+"#,
+        &[
+            "lambda:0:1,7:a:a:0:yes:2:ok:end",
+            "lambda:1:0,2:b:b:1:yes:3:caught:end",
+            "lambda:2:0,2:-:-:-:no:4:ok:end",
+        ],
+    );
+}
+
+#[test]
+fn scheduled_array_groups_in_a_page() {
+    check_scheduled_labels(
+        r#"```{avenger-sql}
+DECLARE step INT64 DEFAULT -1;
+SET step = step + 1 OPTIONS(every = 'frame');
+FROM UNNEST([0,1]) AS i
+|> EXTEND IF(i=1 AND step=1, CAST(NULL AS ARRAY<INT64>),
+    ARRAY_ZIP([1,2], [step+i], transformation => (id,v) -> id+COALESCE(v,0), mode => 'PAD')) AS chunk,
+    SAFE.ARRAY_ZIP([i], [step], (x,y) -> IF(x=y,ERROR('bad'),x)) AS guarded
+|> AGGREGATE ARRAY_CONCAT_AGG(chunk ORDER BY i) AS joined, COUNT(guarded) AS valid_count
+|> EXTEND ARRAY_DISTINCT(joined) AS items
+|> EXTEND CONCAT('arrays:',FORMAT('%T',items),':', IF(ARRAY_IS_DISTINCT(joined),'unique','repeat'),':',CAST(valid_count AS STRING),':end') AS label
+|> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => label, width => 400, height => 50) AS chart
+```
+"#,
+        &[
+            "arrays:[1, 2]:repeat:1:end",
+            "arrays:[2]:repeat:1:end",
+            "arrays:[3, 2, 4]:repeat:2:end",
+        ],
+    );
+}
+
+fn check_scheduled_labels(text: &str, labels: &[&str]) {
+    use arrow::array::AsArray;
+    use std::{collections::BTreeMap, time::Duration};
+    let (_directory, root) = project();
+    let graph = graph_of(&root, text);
+    let clauses = BTreeMap::new();
+    let vars = BTreeMap::new();
+    for (i, &label) in labels.iter().enumerate() {
+        if i > 0 {
+            assert!(block(graph.tick(
+                Duration::from_millis(i as u64 * 16),
+                &clauses,
+                &vars
+            )));
+        }
+        let results = block(graph.run(&clauses, &vars, None));
+        let rows = rows_of(results[0][0].column(0).as_binary_view().value(0));
+        assert!(rows.contains(label), "{label}: {rows}");
+    }
+}

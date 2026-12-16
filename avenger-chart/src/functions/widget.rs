@@ -731,6 +731,9 @@ fn duration(values: &mut [ArrayRef], step: Option<proto::ValueRef>) -> Result<()
         return Ok(());
     };
     let slot = &mut values[step.index as usize];
+    if slot.is_null(0) {
+        return Err(ArgError::widget("requires a non-null step".to_string()).within("step"));
+    }
     let milliseconds = match slot.data_type() {
         DataType::Interval(IntervalUnit::MonthDayNano) => {
             let value = slot
@@ -745,6 +748,18 @@ fn duration(values: &mut [ArrayRef], step: Option<proto::ValueRef>) -> Result<()
                 .as_primitive::<arrow::datatypes::IntervalDayTimeType>()
                 .value(0);
             Some(i64::from(value.days) * 86_400_000 + i64::from(value.milliseconds))
+        }
+        DataType::Duration(TimeUnit::Microsecond) => {
+            let micros = slot
+                .as_primitive::<arrow::datatypes::DurationMicrosecondType>()
+                .value(0);
+            if micros % 1000 != 0 {
+                return Err(ArgError::widget(
+                    "requires a whole number of milliseconds".to_string(),
+                )
+                .within("step"));
+            }
+            Some(micros / 1000)
         }
         DataType::Interval(IntervalUnit::YearMonth) => None,
         _ => return Ok(()),

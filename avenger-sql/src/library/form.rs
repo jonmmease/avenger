@@ -43,7 +43,12 @@ pub enum Ty {
     Time,
     Datetime,
     Timestamp,
+    /// An interval with unknown or mixed units. Also the signature constraint.
     Interval,
+    /// A whole number of calendar months.
+    Calendar,
+    /// A fixed duration in microseconds.
+    Fixed,
     Array(Box<Ty>),
     Struct(Vec<(String, Ty)>),
     /// A type variable of the form.
@@ -57,6 +62,85 @@ pub enum Ty {
 }
 
 impl Ty {
+    pub(crate) fn is_interval(&self) -> bool {
+        matches!(self, Ty::Interval | Ty::Fixed | Ty::Calendar)
+    }
+
+    pub(crate) fn contains_interval(&self) -> bool {
+        match self {
+            Ty::Array(element) => element.contains_interval(),
+            Ty::Struct(fields) => fields.iter().any(|(_, ty)| ty.contains_interval()),
+            _ => self.is_interval(),
+        }
+    }
+
+    pub(crate) fn has_general(&self) -> bool {
+        match self {
+            Ty::Interval => true,
+            Ty::Array(element) => element.has_general(),
+            Ty::Struct(fields) => fields.iter().any(|(_, ty)| ty.has_general()),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn key(&self, operation: &str) -> Result<(), String> {
+        if self.has_general() {
+            return Err(format!("{operation} requires one known INTERVAL family. Cannot compare calendar months with fixed durations or use mixed or unknown units. Add both intervals to the same date to compare the resulting dates."));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn generalize(&self) -> Self {
+        self.join_intervals(&[])
+    }
+
+    /// Refine only interval leaves of a declared shape. A null provides
+    /// no evidence, while an unknown interval forces a general result.
+    pub(crate) fn join_intervals(&self, sources: &[&Ty]) -> Self {
+        match self {
+            Ty::Interval | Ty::Calendar | Ty::Fixed => {
+                let mut known = sources.iter().copied().filter(|t| t.is_interval());
+                match known.next() {
+                    Some(first) if known.all(|ty| ty == first) => first.clone(),
+                    _ => Ty::Interval,
+                }
+            }
+            Ty::Array(element) => {
+                let children = sources
+                    .iter()
+                    .filter_map(|ty| {
+                        if let Ty::Array(child) = ty {
+                            Some(child.as_ref())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                Ty::Array(Box::new(element.join_intervals(&children)))
+            }
+            Ty::Struct(fields) => Ty::Struct(
+                fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (name, ty))| {
+                        let children = sources
+                            .iter()
+                            .filter_map(|source| {
+                                if let Ty::Struct(fs) = source {
+                                    Some(&fs.get(i)?.1)
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        (name.clone(), ty.join_intervals(&children))
+                    })
+                    .collect(),
+            ),
+            _ => self.clone(),
+        }
+    }
+
     /// The type of a value of the Arrow type `ty`, or `None` for a type that GoogleSQL lacks.
     /// Integers and floats of any width are `INT64` and `FLOAT64`, and every string type is a
     /// `STRING`.
@@ -86,7 +170,9 @@ impl Ty {
             DataType::Time32(_) | DataType::Time64(_) => Ty::Time,
             DataType::Timestamp(_, None) => Ty::Datetime,
             DataType::Timestamp(_, Some(_)) => Ty::Timestamp,
-            DataType::Interval(_) | DataType::Duration(_) => Ty::Interval,
+            DataType::Interval(IntervalUnit::YearMonth) => Ty::Calendar,
+            DataType::Interval(IntervalUnit::DayTime) | DataType::Duration(_) => Ty::Fixed,
+            DataType::Interval(IntervalUnit::MonthDayNano) => Ty::Interval,
             DataType::List(field)
             | DataType::LargeList(field)
             | DataType::ListView(field)
@@ -120,6 +206,8 @@ impl Ty {
             Ty::Time => DataType::Time64(TimeUnit::Microsecond),
             Ty::Datetime => types::datetime(),
             Ty::Timestamp => types::timestamp(),
+            Ty::Calendar => DataType::Interval(IntervalUnit::YearMonth),
+            Ty::Fixed => DataType::Duration(TimeUnit::Microsecond),
             Ty::Interval => DataType::Interval(IntervalUnit::MonthDayNano),
             Ty::Array(element) => {
                 DataType::List(Arc::new(Field::new("item", element.arrow(), true)))
@@ -174,7 +262,7 @@ impl fmt::Display for Ty {
             Ty::Time => f.write_str("TIME"),
             Ty::Datetime => f.write_str("DATETIME"),
             Ty::Timestamp => f.write_str("TIMESTAMP"),
-            Ty::Interval => f.write_str("INTERVAL"),
+            Ty::Fixed | Ty::Calendar | Ty::Interval => f.write_str("INTERVAL"),
             Ty::Array(element) => write!(f, "ARRAY<{element}>"),
             Ty::Struct(fields) => {
                 let fields: Vec<String> = fields
@@ -256,6 +344,8 @@ impl PartSet {
 /// What an argument of a form takes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Accept {
+    /// The parameters and result of a lambda.
+    Lambda { params: Vec<Ty>, result: Ty },
     /// A value of the type.
     Value(Ty),
     /// A literal of the type.
@@ -333,6 +423,17 @@ impl Signature {
             .map(|(var, set)| (var.clone(), set[0].clone()))
             .collect();
         let accept = |accept: &Accept| match accept {
+            Accept::Lambda { params, result } => {
+                let mut names = params
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if params.len() != 1 {
+                    names = format!("({names})");
+                }
+                format!("FUNCTION<{names}->{result}>")
+            }
             Accept::Value(ty) => ty.substitute(&single).to_string(),
             Accept::Const(ty) => format!("CONST {}", ty.substitute(&single)),
             Accept::OneOf(values) => {
@@ -408,6 +509,8 @@ pub fn coercion(from: &Ty, literal: bool, to: &Ty) -> Option<u32> {
     }
     let cost = match (from, to) {
         (Ty::Null, _) => 1,
+        (Ty::Calendar | Ty::Fixed, Ty::Interval) => 1,
+        (Ty::Array(a), Ty::Array(b)) if a.generalize() == b.generalize() => coercion(a, false, b)?,
         (Ty::Int64, Ty::Float64) => 1,
         (Ty::Int64, Ty::Numeric) => 2,
         (Ty::Int64, Ty::BigNumeric) => 3,
@@ -454,6 +557,15 @@ pub fn supertype(observed: &[(Ty, bool)]) -> Option<Ty> {
     if candidates.is_empty() {
         return Some(Ty::Int64);
     }
+    // A combination can have a family that none of the inputs had.
+    let joined;
+    if candidates.len() > 1 && candidates.iter().any(|t| t.contains_interval()) {
+        joined = candidates
+            .iter()
+            .map(|ty| ty.join_intervals(&candidates))
+            .collect::<Vec<_>>();
+        candidates = joined.iter().collect();
+    }
     candidates
         .into_iter()
         .filter_map(|candidate| {
@@ -485,6 +597,7 @@ impl Signature {
         for (index, observed) in args {
             let arg = &self.args[*index];
             match (&arg.accept, observed) {
+                (Accept::Lambda { .. }, _) => return None,
                 (Accept::Part(_), Observed::Part(_)) => {}
                 (Accept::Part(_), _) | (_, Observed::Part(_)) => return None,
                 (Accept::OneOf(_), Observed::Value { ty, .. }) => {
@@ -505,7 +618,10 @@ impl Signature {
                 (true, None) => Ty::Int64,
                 (false, _) => {
                     let supertype = supertype(&observed)?;
-                    match set.is_empty() || set.contains(&supertype) {
+                    match set.is_empty()
+                        || set.contains(&supertype)
+                        || (supertype.is_interval() && set.contains(&Ty::Interval))
+                    {
                         true => supertype,
                         false => set
                             .iter()
@@ -529,7 +645,7 @@ impl Signature {
         match &self.args[index].accept {
             Accept::Value(ty) | Accept::Const(ty) => Some(ty.substitute(&resolution.vars)),
             Accept::OneOf(_) => Some(Ty::String),
-            Accept::Part(_) => None,
+            Accept::Lambda { .. } | Accept::Part(_) => None,
         }
     }
 

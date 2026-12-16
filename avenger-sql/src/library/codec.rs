@@ -113,8 +113,11 @@ impl State {
 }
 
 /// The library's functions without state.
-fn stateless() -> [Arc<ScalarUDF>; 21] {
+fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
     [
+        super::array::lambda::DEPENDENT.clone(),
+        super::array::concat::CONCAT.clone(),
+        super::array::concat::SORT_KEY.clone(),
         Arc::new(string_format::FORMAT.clone()),
         string::INITCAP.clone(),
         bytes::BYTES_BITWISE.clone(),
@@ -122,7 +125,11 @@ fn stateless() -> [Arc<ScalarUDF>; 21] {
         super::math::TRIG.clone(),
         like::LIKE_UNNEST.clone(),
         error::ERROR_WHEN.clone(),
-        interval::MAKE.clone(),
+        super::decimal::DECIMAL.clone(),
+        super::decimal::SAFE_DECIMAL.clone(),
+        interval::MONTHS.clone(),
+        interval::MICROS.clone(),
+        interval::MONTH_COUNT.clone(),
         interval::MULTIPLY.clone(),
         interval::DIVIDE.clone(),
         re2::CONTAINS.clone(),
@@ -137,6 +144,8 @@ fn stateless() -> [Arc<ScalarUDF>; 21] {
         subquery::CHART.clone(),
         subquery::COMPONENT.clone(),
     ]
+    .into_iter()
+    .chain(error::checked_functions())
 }
 
 /// The bytes of the state of `udf`, when it is one of the library's functions.
@@ -144,6 +153,12 @@ pub(crate) fn encode_udf(udf: &ScalarUDF) -> Option<Result<Vec<u8>>> {
     let inner = udf.inner().as_ref() as &dyn Any;
     if let Some(update) = inner.downcast_ref::<super::replace::Replace>() {
         return Some(Ok(update.paths.encode_to_vec()));
+    }
+    if let Some(zip) = inner.downcast_ref::<super::array::zip::Zip>() {
+        return Some(Ok(zip.options.encode_to_vec()));
+    }
+    if inner.is::<super::array::Kernel>() {
+        return Some(Ok(Vec::new()));
     }
     if let Some(format) = inner.downcast_ref::<datetime_format::FormatDatetime>() {
         return Some(Ok(State::bytes(
@@ -168,13 +183,20 @@ pub(crate) fn encode_udf(udf: &ScalarUDF) -> Option<Result<Vec<u8>>> {
     if let Some(decode) = inner.downcast_ref::<encoding::Decode>() {
         return Some(Ok(State::bytes(Zone::UTC, None, decode.safe)));
     }
-    (stateless().iter())
+    stateless()
         .any(|function| function.name() == udf.name())
         .then(|| Ok(Vec::new()))
 }
 
 /// The library's function named `name` with the state `bytes`, when the library has one.
 pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUDF>>> {
+    if let Some(array) = super::array::Op::decode(name) {
+        return Some(if bytes.is_empty() {
+            Ok(array)
+        } else {
+            Err(invalid(format!("the state of {name}")))
+        });
+    }
     let state = || State::decode(bytes).map_err(invalid);
     let parse = |kind: Kind| {
         let state = state()?;
@@ -182,6 +204,9 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
         Ok(Arc::new(udf))
     };
     let decoded = match name {
+        "$array_zip" => super::array::zip::Options::decode(bytes)
+            .map_err(invalid)
+            .and_then(|o| o.udf()),
         "$replace_fields" => super::replace::Paths::decode(bytes)
             .map(|paths| Arc::new(super::replace::udf(paths.paths)))
             .map_err(invalid),
@@ -205,7 +230,7 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
             let udf = encoding::decode_udf(encoding::Encoding::Base64, state()?.safe);
             Ok(Arc::new(udf))
         })(),
-        _ => return stateless().into_iter().find(|f| f.name() == name).map(Ok),
+        _ => return stateless().find(|f| f.name() == name).map(Ok),
     };
     Some(decoded)
 }
@@ -261,7 +286,25 @@ mod tests {
         functions.push(Arc::new(crate::library::replace::udf(vec![
             crate::library::replace::Path { fields: vec![1, 0] },
         ])));
+        use crate::library::array::zip::{Mode, Options};
+        let zip = Options {
+            mode: Mode::Pad as i32,
+            names: vec!["id".into(), "value".into()],
+            safe: true,
+        };
+        functions.push(zip.clone().udf().unwrap());
+        for (count, mode) in [(1, 1), (5, 1), (2, 99)] {
+            let bytes = Options {
+                names: vec!["x".into(); count],
+                mode,
+                ..zip.clone()
+            }
+            .encode_to_vec();
+            assert!(decode_udf("$array_zip", &bytes).unwrap().is_err());
+        }
         functions.extend(stateless());
+        functions.extend(crate::library::array::Op::test_functions());
+        assert!(decode_udf("$ARRAY_MIN", &[1]).unwrap().is_err());
         for function in functions {
             let bytes = encode_udf(&function).unwrap().unwrap();
             let decoded = decode_udf(function.name(), &bytes).unwrap().unwrap();

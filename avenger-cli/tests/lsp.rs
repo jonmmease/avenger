@@ -1400,3 +1400,77 @@ fn selection_set_fix_in_an_indented_quarto_cell() {
     assert_eq!(edit["newText"], "x IN (1, 2)", "{actions}");
     assert_eq!(edit["range"], json!(range));
 }
+
+#[test]
+fn interval_families_are_checked_before_execution() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let file = uri(&root, ORIGINS);
+    client.open(
+        &file,
+        "FROM UNNEST([0]) AS n\n|> SELECT INTERVAL n MONTH = INTERVAL 0 DAY AS ok",
+    );
+    client.until("interval diagnostic", |c| {
+        c.messages(&file)
+            .iter()
+            .any(|m| m.contains("calendar months"))
+    });
+    let diagnostic = &client.diagnostics[&file][0];
+    assert_eq!(diagnostic.range.start.line, 1);
+    assert!(diagnostic.range.end > diagnostic.range.start);
+}
+
+#[test]
+fn signature_help_in_an_unfinished_lambda() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let file = uri(&root, "charts/unfinished.av.sql");
+    let sql = "FROM one_row |> SELECT ARRAY_TRANSFORM([2],(x,i) -> ";
+    client.open(&file, sql);
+    client.until("an incomplete body", |c| c.diagnostics.contains_key(&file));
+    let help = client.request::<SignatureHelpRequest>(
+        json!({"textDocument":{"uri":file},"position":position(0,sql.len() as u32)}),
+    );
+    assert_eq!(help["activeSignature"], 1, "{help}");
+    assert!(help["signatures"][1]["label"]
+        .as_str()
+        .unwrap()
+        .contains("FUNCTION<(T, INT64)->U>"));
+}
+
+#[test]
+fn array_search_diagnostic_points_to_the_mode() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let file = uri(&root, "charts/search.av.sql");
+    client.open(
+        &file,
+        "FROM one_row |> SELECT ARRAY_OFFSET([1], v -> v>0,\n'last') AS pos",
+    );
+    client.until("find mode diagnostic", |c| {
+        c.messages(&file).iter().any(|m| m.contains("find mode"))
+    });
+    let diagnostic = &client.diagnostics[&file][0];
+    assert_eq!(diagnostic.range.start, lsp_types::Position::new(1, 0));
+    assert_eq!(diagnostic.range.end, lsp_types::Position::new(1, 6));
+}
+
+#[test]
+fn zip_lambda_diagnostic_points_to_the_parameters() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let file = uri(&root, "charts/zip.av.sql");
+    client.open(
+        &file,
+        "FROM one_row |> SELECT ARRAY_ZIP([1],[2], transformation =>\n(x,y,z) -> x) AS pairs",
+    );
+    client.until("zip arity diagnostic", |c| {
+        c.messages(&file)
+            .iter()
+            .any(|m| m.contains("one parameter per array"))
+    });
+    assert_eq!(
+        client.diagnostics[&file][0].range.start,
+        lsp_types::Position::new(1, 0)
+    );
+}

@@ -285,3 +285,13 @@ fn subquery_and_replacement_errors_select_the_offending_expression() {
         assert_eq!(at(&doc, diagnostics[0].range), span, "{sql}");
     }
 }
+
+#[test]
+fn predicate_search_highlights_the_find_mode() {
+    let doc = document("FROM penguins |> SELECT ARRAY_FIND([1], x -> TRUE, 'LAST')");
+    let at = find(&doc, "'LAST'", 0);
+    assert!(doc
+        .highlights()
+        .iter()
+        .any(|r| r.range.start() == at && r.highlight == Highlight::EnumValue));
+}

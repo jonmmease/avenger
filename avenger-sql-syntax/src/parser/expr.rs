@@ -689,16 +689,26 @@ impl Parser<'_> {
                 INTERVAL_EXPR
             }
             "WITH" if next == L_PAREN => {
-                // GoogleSQL's WITH expression, `WITH(a AS 1, a + 1)`.
-                let range = self.range();
-                self.error(
-                    DiagnosticCode::Unsupported,
-                    range,
-                    "avenger-sql has no WITH expressions",
-                );
                 self.bump_keyword();
-                self.skip_balanced();
-                ERROR
+                self.parens(|p| {
+                    if !p.keyword_at(1, "AS") {
+                        p.error_expected("a name followed by AS");
+                    }
+                    while p.keyword_at(1, "AS") {
+                        let binding = p.start();
+                        let named = p.name(NameRole::Alias);
+                        if !named {
+                            binding.complete(p, WITH_BINDING);
+                            break;
+                        }
+                        p.expect_keyword("AS");
+                        p.expr();
+                        p.expect(COMMA, "`,`");
+                        binding.complete(p, WITH_BINDING);
+                    }
+                    p.expr();
+                });
+                WITH_EXPR
             }
             "EXISTS" => {
                 self.bump_keyword();
@@ -842,17 +852,60 @@ impl Parser<'_> {
         }
     }
 
+    // The arrow distinguishes a parameter list from a tuple or grouped expression.
+    fn lambda_header(&self) -> bool {
+        if self.current() != L_PAREN {
+            return self.ident_at(0) && self.nth(1) == THIN_ARROW;
+        }
+        let mut i = 1;
+        if self.nth(i) != R_PAREN {
+            loop {
+                if !self.ident_at(i) {
+                    return false;
+                }
+                i += 1;
+                if self.nth(i) != COMMA {
+                    break;
+                }
+                i += 1;
+            }
+        }
+        self.nth(i) == R_PAREN && self.nth(i + 1) == THIN_ARROW
+    }
+
     /// An argument of a function call: a value, or `name => value`. Beyond GoogleSQL, the name
     /// can be a reserved word, as `range => 1`, since no expression starts with a keyword that
     /// `=>` follows.
     fn argument(&mut self) {
         self.record_name(NameRole::Parameter);
         let marker = self.start();
-        if matches!(self.current(), WORD | QUOTED_IDENT) && self.nth(1) == FAT_ARROW {
+        let named = matches!(self.current(), WORD | QUOTED_IDENT) && self.nth(1) == FAT_ARROW;
+        if named {
             let name = self.start();
             self.bump();
             name.complete(self, NAME_REF);
             self.bump();
+        }
+        if self.lambda_header() {
+            if self.eat(L_PAREN) {
+                if self.current() != R_PAREN {
+                    loop {
+                        self.name(NameRole::Parameter);
+                        if !self.eat(COMMA) {
+                            break;
+                        }
+                    }
+                }
+                self.bump();
+            } else {
+                self.name(NameRole::Parameter);
+            }
+            self.bump();
+            self.expr();
+            marker.complete(self, LAMBDA_ARG);
+            return;
+        }
+        if named {
             self.eat(AMP);
             self.expr();
             marker.complete(self, NAMED_ARG);

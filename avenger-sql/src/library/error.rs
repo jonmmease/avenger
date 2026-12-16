@@ -14,7 +14,10 @@ use datafusion::{
         array::{Array, ArrayRef, AsArray},
         datatypes::DataType,
     },
-    common::{exec_err, Result, ScalarValue},
+    common::{
+        diagnostic::DiagnosticKind, exec_datafusion_err, exec_err, DataFusionError, Diagnostic,
+        Result, ScalarValue,
+    },
     logical_expr::{
         ColumnarValue, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
     },
@@ -23,6 +26,153 @@ use datafusion::{
 use datafusion::{functions::expr_fn as f, logical_expr::lit};
 
 use super::{lit_str, null_when, Call, Function};
+
+// DataFusion's Execution carries only a string. Give SQL value failures a
+// fixed diagnostic title, separate from the message supplied by ERROR() or
+// a kernel. Display still prints the underlying execution error.
+const VALUE_ERROR: &str = "Avenger SQL value error";
+
+macro_rules! value_err {
+    ($($arg:tt)*)=>{Err($crate::library::error::value_error(format!($($arg)*)))};
+}
+pub(crate) use value_err;
+
+pub(crate) fn value_error(message: String) -> DataFusionError {
+    exec_datafusion_err!("{message}").with_diagnostic(Diagnostic::new_error(VALUE_ERROR, None))
+}
+
+/// Only SQL value errors in the lambda body can null out a SAFE call.
+pub(crate) fn is_value_error(error: &DataFusionError) -> bool {
+    use datafusion::arrow::error::ArrowError;
+    match error {
+        DataFusionError::Diagnostic(d, e)
+            if matches!(e.as_ref(), DataFusionError::Execution(_)) =>
+        {
+            d.kind == DiagnosticKind::Error && d.message == VALUE_ERROR
+        }
+        DataFusionError::ArrowError(e, _) => matches!(
+            e.as_ref(),
+            ArrowError::CastError(_)
+                | ArrowError::DivideByZero
+                | ArrowError::ArithmeticOverflow(_)
+                | ArrowError::ParseError(_)
+        ),
+        DataFusionError::Context(_, e) | DataFusionError::Diagnostic(_, e) => is_value_error(e),
+        DataFusionError::Shared(e) => is_value_error(e),
+        _ => false,
+    }
+}
+
+// These DataFusion kernels use untyped errors for value failures. Identify
+// the producing function in the plan, before the error loses its origin.
+// Never classify a generic execution or compute error at the SAFE boundary.
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+enum Domain {
+    Abs,
+    Date,
+    Timestamp,
+    Series,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Checked {
+    domain: Domain,
+    inner: Arc<ScalarUDF>,
+}
+
+type Builtin = (Arc<ScalarUDF>, Arc<ScalarUDF>);
+static CHECKED: LazyLock<[Builtin; 4]> = LazyLock::new(|| {
+    use datafusion::functions::{datetime, math};
+    [
+        (Domain::Abs, math::abs()),
+        (Domain::Date, datetime::make_date()),
+        (
+            Domain::Timestamp,
+            datetime::to_timestamp(&Default::default()),
+        ),
+        (
+            Domain::Series,
+            datafusion::functions_nested::range::gen_series_udf(),
+        ),
+    ]
+    .map(|(domain, inner)| {
+        (
+            inner.clone(),
+            Arc::new(ScalarUDF::new_from_impl(Checked { domain, inner })),
+        )
+    })
+});
+
+pub(super) fn checked_functions() -> impl Iterator<Item = Arc<ScalarUDF>> {
+    CHECKED.iter().map(|(_, checked)| checked.clone())
+}
+
+pub(crate) fn check_builtins(body: Expr) -> Result<Expr> {
+    use datafusion::common::tree_node::{Transformed, TreeNode};
+    Ok(body
+        .transform_up(|mut expr| {
+            if let Expr::ScalarFunction(f) = &mut expr {
+                if let Some((_, checked)) = CHECKED.iter().find(|(inner, _)| *inner == f.func) {
+                    f.func = checked.clone();
+                    return Ok(Transformed::yes(expr));
+                }
+            }
+            Ok(Transformed::no(expr))
+        })?
+        .data)
+}
+
+impl ScalarUDFImpl for Checked {
+    fn name(&self) -> &str {
+        match self.domain {
+            Domain::Abs => "$checked_abs",
+            Domain::Date => "$checked_date",
+            Domain::Timestamp => "$checked_timestamp",
+            Domain::Series => "$checked_series",
+        }
+    }
+
+    fn signature(&self) -> &Signature {
+        self.inner.signature()
+    }
+
+    fn return_type(&self, types: &[DataType]) -> Result<DataType> {
+        self.inner.return_type(types)
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        use datafusion::arrow::{datatypes::Int64Type, error::ArrowError};
+        // A zero step and a failed allocation are both Execution errors.
+        // Check the step on evaluated arguments, without repeating expressions.
+        if self.domain == Domain::Series {
+            let arrays = ColumnarValue::values_to_arrays(&args.args)?;
+            let [start, end, step] = arrays.as_slice() else {
+                return exec_err!("Expected GENERATE_ARRAY bounds and step");
+            };
+            let Some(step) = step.as_primitive_opt::<Int64Type>() else {
+                return exec_err!("Expected INT64 step");
+            };
+            if step
+                .iter()
+                .enumerate()
+                .any(|(i, s)| s == Some(0) && start.is_valid(i) && end.is_valid(i))
+            {
+                return value_err!("GENERATE_ARRAY step cannot be zero");
+            }
+        }
+        match (self.domain, self.inner.invoke_with_args(args)) {
+            (Domain::Abs, Err(DataFusionError::ArrowError(e, _)))
+                if matches!(e.as_ref(), ArrowError::ComputeError(_)) =>
+            {
+                value_err!("{e}")
+            }
+            (Domain::Date | Domain::Timestamp, Err(DataFusionError::Execution(msg))) => {
+                Err(value_error(msg))
+            }
+            (_, result) => result,
+        }
+    }
+}
 
 /// GoogleSQL's `ERROR`.
 pub(super) fn functions() -> Vec<Function> {
@@ -142,8 +292,27 @@ impl ScalarUDFImpl for ErrorWhen {
                 let value = text(&array, if array.len() == 1 { 0 } else { row });
                 message = message.replacen("{}", &value, 1);
             }
-            return exec_err!("{message}");
+            return value_err!("{message}");
         }
         Ok(args.args[1].clone())
+    }
+}
+
+#[test]
+fn safe_lambdas_catch_only_value_failures() {
+    let error = value_error("bad".into());
+    assert_eq!(error.strip_backtrace(), "Execution error: bad");
+    assert!(matches!(error.find_root(), DataFusionError::Execution(_)));
+    assert!(is_value_error(&error.context("body")));
+
+    for error in [
+        DataFusionError::ResourcesExhausted("limit".into()),
+        DataFusionError::Execution(VALUE_ERROR.into()),
+        DataFusionError::Execution("bad".into())
+            .with_diagnostic(Diagnostic::new_error("unrelated", None)),
+        DataFusionError::Internal("plan".into())
+            .with_diagnostic(Diagnostic::new_error(VALUE_ERROR, None)),
+    ] {
+        assert!(!is_value_error(&error));
     }
 }

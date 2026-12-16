@@ -71,6 +71,7 @@ fn an_expression_completes_the_columns_of_its_input() {
     assert_eq!(completions.items[0].kind, CompletionKind::Column);
     assert!(item(&completions, "ABS").is_some());
     assert!(item(&completions, "COUNT").is_some());
+    assert!(item(&completions, "MIN_BY").is_none());
     assert!(item(&completions, "bar").is_none());
     // A `GROUP BY` takes no aggregate.
     let (completions, _) = complete("FROM penguins |> AGGREGATE COUNT(*) AS n GROUP BY $0");
@@ -80,7 +81,9 @@ fn an_expression_completes_the_columns_of_its_input() {
 #[test]
 fn an_aggregate_completes_marks_and_a_mark_its_parameters() {
     let (completions, _) = complete("FROM penguins |> AGGREGATE $0");
-    assert!(item(&completions, "COUNT").is_some());
+    for name in ["COUNT", "MIN_BY", "MAX_BY"] {
+        assert!(item(&completions, name).is_some(), "{name}");
+    }
     let bar = item(&completions, "mark_bar").unwrap();
     assert_eq!(bar.kind, CompletionKind::Function(FunctionRole::Mark));
     assert!(bar
@@ -1251,4 +1254,93 @@ fn text_input_offers_named_outputs_but_no_column() {
         assert!(params.contains(&name), "{params:?}");
     }
     assert!(!params.contains(&"column") && !params.contains(&"domain"));
+}
+
+#[test]
+fn scalar_with_offers_only_preceding_bindings() {
+    let (items, _) = complete("FROM penguins |> SELECT WITH(dx AS 1, dy AS $0dx+1, dx+dy) AS v");
+    assert_eq!(item(&items, "dx").unwrap().detail.as_deref(), Some("INT64"));
+    assert!(item(&items, "dy").is_none());
+    let (items, _) = complete("FROM penguins |> SELECT WITH(dx AS 1, dx) + $0");
+    assert!(item(&items, "dx").is_none());
+}
+
+#[test]
+fn scalar_with_respects_aggregate_argument_scope() {
+    let (items, _) = complete("FROM penguins |> SELECT WITH(dx AS 1, SUM($0dx) OVER ()) AS v");
+    assert!(item(&items, "dx").is_none());
+    let (items, _) = complete("FROM penguins |> AGGREGATE SUM(WITH(dx AS 1, $0dx)) AS v");
+    assert!(item(&items, "dx").is_some());
+}
+
+#[test]
+fn lambda_parameters_hide_outer_names() {
+    let (items, _) =
+        complete("FROM penguins AS P |> SELECT ARRAY_TRANSFORM([STRUCT(1 AS score)], p -> p.$0)");
+    assert!(item(&items, "score").is_some(), "{items:?}");
+    assert!(item(&items, "species").is_none());
+    let (items, _) = complete("FROM penguins AS P |> SELECT ARRAY_TRANSFORM([1], p -> p.$0)");
+    assert!(item(&items, "species").is_none());
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_FILTER([1], (Species,idx) -> $0)");
+    assert_eq!(
+        item(&items, "Species").unwrap().detail.as_deref(),
+        Some("INT64")
+    );
+    assert!(item(&items, "species").is_none());
+    assert!(item(&items, "idx").is_some());
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_FILTER([1], i -> TRUE), $0");
+    assert!(item(&items, "i").is_none());
+}
+
+#[test]
+fn lambda_completions_use_the_body_and_nested_field_types() {
+    let (items, _) =
+        complete("FROM penguins |> SELECT ARRAY_FIND([STRUCT(1 AS seq)], cmd -> cmd.$0)");
+    assert!(item(&items, "seq").is_some(), "{items:?}");
+    let (items, _) =
+        complete("FROM penguins |> SELECT ARRAY_FIND([STRUCT(1 AS seq)], cmd -> cmd.$0, 'L')");
+    assert!(item(&items, "seq").is_some(), "{items:?}");
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_FIND([1], cmd -> cmd>0, $0)");
+    assert!(item(&items, "cmd").is_none());
+    let (items, _) = complete("FROM penguins AS P |> SELECT ARRAY_TRANSFORM([STRUCT(STRUCT(1 AS score) AS p)], p -> p.p.$0)");
+    assert!(item(&items, "score").is_some(), "{items:?}");
+    assert!(item(&items, "p").is_none());
+    assert!(item(&items, "species").is_none());
+    for sql in [
+        "FROM penguins |> SELECT ARRAY_TRANSFORM([1], x -> $0)",
+        "FROM penguins |> SELECT ARRAY_TRANSFORM([1], x -> r$0)",
+        "FROM penguins |> AGGREGATE ARRAY_TRANSFORM([1], x -> $0)",
+    ] {
+        let (items, _) = complete(sql);
+        assert!(item(&items, "SUM").is_none(), "{sql}");
+        assert!(item(&items, "RANK").is_none(), "{sql}");
+    }
+}
+
+#[test]
+fn zip_labels_and_modes() {
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_ZIP([1],[2],$0)");
+    assert!(item(&items, "transformation").is_some());
+    let (items, _) =
+        complete("FROM penguins |> SELECT ARRAY_ZIP([1],[2],transformation=>(x,y)->x,$0)");
+    assert!(item(&items, "transformation").is_none());
+    assert!(item(&items, "mode").is_some());
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_ZIP([1],[2],mode=>$0)");
+    for label in ["'PAD'", "'STRICT'", "'TRUNCATE'"] {
+        assert!(item(&items, label).is_some(), "{label}");
+    }
+}
+
+#[test]
+fn zip_arguments_follow_the_arrays() {
+    for args in ["", "[1],"] {
+        let (items, _) = complete(&format!("FROM penguins |> SELECT ARRAY_ZIP({args}$0)"));
+        for name in ["transformation", "mode"] {
+            assert!(item(&items, name).is_none(), "{args} {name}");
+        }
+    }
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_ZIP([1],[2],(x,y)->x,$0)");
+    assert!(item(&items, "mode").is_some());
+    assert!(item(&items, "transformation").is_none());
+    assert!(item(&items, "ABS").is_none());
 }

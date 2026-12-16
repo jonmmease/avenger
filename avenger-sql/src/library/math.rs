@@ -1,5 +1,6 @@
 //! The math functions.
 
+use crate::library::error::value_err;
 use std::sync::{Arc, LazyLock};
 
 use datafusion::{
@@ -17,6 +18,13 @@ const NUMBERS: &str = "INT64 | NUMERIC | BIGNUMERIC | FLOAT64";
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
+        Function::scalar("RANGE_BUCKET", "Returns the number of boundaries less than or equal to a point.")
+            .description("An empty array gives 0. A null argument or a NaN point gives `NULL`. A decreasing boundary, `NULL` element or NaN element raises an error. Use `SAFE.RANGE_BUCKET` to return `NULL` for those rows.")
+            .param("point","An orderable value.")
+            .param("boundaries","An array in ascending order. Equal boundaries count separately.")
+            .form("(point: T, boundaries: ARRAY<T>) -> INT64 where T: ANY", |call| super::array::Op::Bucket.plan(call))
+            .safe()
+            .example("RANGE_BUCKET(10, [0, 10, 10, 40])","3"),
         Function::scalar("GENERATE_UUID", "Returns a new lowercase random version 4 UUID for every row.")
             .form("() -> STRING", |_| Ok(f::uuid()))
             .safe(),
@@ -276,6 +284,7 @@ pub(super) fn functions() -> Vec<Function> {
             .description("Returns `NULL` when any value is `NULL`.")
             .param("values", "The values, of one type that orders.")
             .form("(values: T...) -> T where T: ANY", |call| {
+                call.key("T")?;
                 let values = call.rest();
                 Ok(null_if_any_null(&values, f::greatest(values.clone())))
             })
@@ -286,6 +295,7 @@ pub(super) fn functions() -> Vec<Function> {
             .description("Returns `NULL` when any value is `NULL`.")
             .param("values", "The values, of one type that orders.")
             .form("(values: T...) -> T where T: ANY", |call| {
+                call.key("T")?;
                 let values = call.rest();
                 Ok(null_if_any_null(&values, f::least(values.clone())))
             })
@@ -453,7 +463,7 @@ pub(super) static TRIG: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
                 let y = kernel(x);
                 if x.is_finite() && !y.is_finite() {
                     if !safe {
-                        return exec_err!("{name} argument out of range: {x}");
+                        return value_err!("{name} argument out of range: {x}");
                     }
                     output.append_null();
                 } else {

@@ -355,7 +355,23 @@ impl Pass<'_> {
                 );
                 return failed();
             };
+            if union.distinct
+                && self
+                    .interval_key(&want_ty, union.keyword, "RECURSIVE UNION DISTINCT")
+                    .is_none()
+            {
+                return failed();
+            }
             if coercion(&have_ty, false, &want_ty).is_none() {
+                if have_ty.generalize() == want_ty.generalize() {
+                    self.error(
+                        term_range,
+                        format!(
+                            "Recursive column {what} must keep the INTERVAL family of its seed"
+                        ),
+                    );
+                    return failed();
+                }
                 self.error(
                     term_range,
                     format!("Cannot coerce type ({have_ty}) of column {what} in the recursive term to type ({want_ty}) of column {what} in pipe input table"),

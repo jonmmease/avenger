@@ -1527,6 +1527,10 @@ impl super::Pass<'_> {
         let mut ok = true;
         for argument in call.arg_list().iter().flat_map(|list| list.arguments()) {
             match argument {
+                ast::Argument::LambdaArg(arg) => {
+                    self.unexpected_lambda(&arg);
+                    return None;
+                }
                 ast::Argument::Arg(arg) => {
                     let expr = arg.expr()?;
                     if position >= component.params.len() {
@@ -1798,7 +1802,11 @@ impl super::Pass<'_> {
             };
             // A target of ANY TYPE takes the type of the caller's variable, which the `SET`s of
             // the body coerce to, as a `SET` of the script does.
-            if let Some(ty) = param.ty.as_ref().filter(|ty| **ty != variable.ty) {
+            if let Some(ty) = param
+                .ty
+                .as_ref()
+                .filter(|ty| Self::refine_interval((*ty).clone(), &variable.ty) != variable.ty)
+            {
                 // A part's call names the variable by the name of its parent's scope.
                 let named = match self.instances[instance].parent {
                     Some(_) => target.clone(),
@@ -1992,7 +2000,9 @@ impl super::Pass<'_> {
                     // An argument of ANY TYPE keeps its own type.
                     match &param.ty {
                         Some(ty)
-                            if matches!(ty, datafusion::arrow::datatypes::DataType::List(_)) =>
+                            if matches!(ty, datafusion::arrow::datatypes::DataType::List(_))
+                                || crate::library::Ty::of_arrow(ty)
+                                    .is_some_and(|t| t.has_general()) =>
                         {
                             let Some(value) = self.value_of_type(planned, ty, at, scope) else {
                                 ok = false;

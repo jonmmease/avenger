@@ -1,5 +1,6 @@
 //! Struct updates. The plan carries resolved field indexes so each input is
 //! evaluated once. Unchanged Arrow arrays are shared with the result.
+use crate::library::error::value_err;
 use std::sync::Arc;
 
 use super::{CallError, Function};
@@ -8,7 +9,7 @@ use datafusion::{
         array::{Array, ArrayRef, AsArray, StructArray},
         datatypes::{DataType, FieldRef},
     },
-    common::{exec_err, plan_err, Result},
+    common::{plan_err, Result},
     logical_expr::{
         ColumnarValue, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature,
         Volatility,
@@ -116,7 +117,7 @@ fn replace(
         if nested.null_count() > 0
             && (0..nested.len()).any(|i| root.is_valid(i) && nested.is_null(i))
         {
-            return exec_err!("REPLACE_FIELDS cannot traverse null field {name}");
+            return value_err!("REPLACE_FIELDS cannot traverse null field {name}");
         }
         replace(nested, root, &path[1..], value, &format!("{name}."))?
     };

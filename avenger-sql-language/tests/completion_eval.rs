@@ -217,7 +217,8 @@ fn literal(ty: &Ty, vars: &[(String, Vec<Ty>)]) -> String {
         Ty::Time => "TIME '01:02:03'".to_string(),
         Ty::Datetime => "DATETIME '2024-01-01 00:00:00'".to_string(),
         Ty::Timestamp => "TIMESTAMP '2024-01-01 00:00:00+00'".to_string(),
-        Ty::Interval => "INTERVAL 1 DAY".to_string(),
+        Ty::Calendar => "INTERVAL 1 MONTH".to_string(),
+        Ty::Fixed | Ty::Interval => "INTERVAL 1 DAY".to_string(),
         Ty::Array(element) => format!("[{}]", literal(element, vars)),
         Ty::Struct(fields) => {
             let fields: Vec<String> = (fields.iter())
@@ -258,6 +259,17 @@ fn call_of(signature: &Signature, wrapped: bool) -> String {
         let mut value = match &arg.accept {
             Accept::Value(ty) | Accept::Const(ty) => literal(ty, &signature.vars),
             Accept::OneOf(values) => format!("'{}'", values[0]),
+            Accept::Lambda { params, .. } => match params.len() {
+                1 => "x -> TRUE".into(),
+                2 => "(x, i) -> TRUE".into(),
+                n => format!(
+                    "({}) -> TRUE",
+                    (0..n)
+                        .map(|i| format!("x{i}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            },
             Accept::Part(_) => "DAY".to_string(),
         };
         if wrap {

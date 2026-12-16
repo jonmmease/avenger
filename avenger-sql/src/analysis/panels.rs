@@ -4,6 +4,7 @@ use super::{
     component, held, initial_rows, previous_id, rows, selection, with_tables, Analysis, Every,
     Held, Pass, Rows, ScheduledRows, StatementPlan,
 };
+use avenger_datafusion_shared::transform_down_shared;
 use avenger_selection::Partition;
 use avenger_sql_syntax::TextRange;
 use datafusion::{
@@ -81,6 +82,9 @@ impl Pass<'_> {
                 return None;
             }
             let ty = input.schema().data_type(c).ok()?.clone();
+            if let Some(t) = crate::library::Ty::of_arrow(&ty) {
+                self.interval_key(&t, at, "Panel grouping")?;
+            }
             let key = slot(format!("{prefix}{index}"), ty.clone());
             let eq = Expr::BinaryExpr(BinaryExpr::new(
                 Box::new(Expr::Column(c.clone())),
@@ -159,28 +163,29 @@ impl Panel {
                 rows.schema(),
             )))
         })?;
-        Ok(plan
-            .transform_up_with_subqueries(|node| {
-                let names = NamePreserver::new(&node);
-                node.map_expressions(|expr| {
-                    let name = names.save(&expr);
-                    let bound = expr.transform_up(|expr| {
-                        let Expr::Placeholder(mut p) = expr else {
-                            return Ok(Transformed::no(expr));
-                        };
-                        if let Some(v) = self.literals.get(&p.id) {
-                            return Ok(Transformed::yes(Expr::Literal(v.clone(), None)));
-                        }
-                        if let Some(name) = self.names.get(&p.id) {
-                            p.id = name.clone();
-                            return Ok(Transformed::yes(Expr::Placeholder(p)));
-                        }
-                        Ok(Transformed::no(Expr::Placeholder(p)))
-                    })?;
-                    Ok(bound.update_data(|expr| name.restore(expr)))
-                })
-            })?
-            .data)
+        // Binding a panel changes the filter under the shared GROUP ROWS input.
+        // Keep its readers together without reusing another panel's rows.
+        Ok(transform_down_shared(plan, &mut |node| {
+            let names = NamePreserver::new(&node);
+            node.map_expressions(|expr| {
+                let name = names.save(&expr);
+                let bound = expr.transform_up(|expr| {
+                    let Expr::Placeholder(mut p) = expr else {
+                        return Ok(Transformed::no(expr));
+                    };
+                    if let Some(v) = self.literals.get(&p.id) {
+                        return Ok(Transformed::yes(Expr::Literal(v.clone(), None)));
+                    }
+                    if let Some(name) = self.names.get(&p.id) {
+                        p.id = name.clone();
+                        return Ok(Transformed::yes(Expr::Placeholder(p)));
+                    }
+                    Ok(Transformed::no(Expr::Placeholder(p)))
+                })?;
+                Ok(bound.update_data(|expr| name.restore(expr)))
+            })
+        })?
+        .data)
     }
 
     fn statement(&self, stmt: &mut StatementPlan) -> Result<()> {

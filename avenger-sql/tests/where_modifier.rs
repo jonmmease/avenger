@@ -84,13 +84,17 @@ async fn measures_select_rows_of_the_range_that_their_arguments_choose() {
   MEASURES SUM(x WHERE x > 2) AS s, ARRAY_AGG(b.x WHERE x < 5) AS bs, SUM(a.x WHERE x > 2) AS ax,
     COUNT(* WHERE x > 1) AS c, SUM(x WHERE MATCH_NUMBER() = 1) AS m,
     SUM(x WHERE CLASSIFIER() = 'b') AS k, SUM(x WHERE MATCH_ROW_NUMBER() > 3) AS r,
-    ANY_VALUE(b.x WHERE x < 5 HAVING MIN b.x) AS h, COUNTIF(a.x > 1 WHERE x < 3) AS ci
+    ANY_VALUE(b.x WHERE x < 5 HAVING MIN b.x) AS h, COUNTIF(a.x > 1 WHERE x < 3) AS ci,
+    MIN_BY(b.x,b.x WHERE x < 5) AS first_b, MAX_BY(a.x,a.x) AS last_a
   PATTERN (a+ b+)
   DEFINE a AS x < 4, b AS TRUE
 )";
     assert_eq!(
         lines(text).await,
-        ["s bs ax c m k r h ci", "12 [4] 3 4 15 9 9 4 1"]
+        [
+            "s bs ax c m k r h ci first_b last_a",
+            "12 [4] 3 4 15 9 9 4 1 4 3"
+        ]
     );
 }
 
@@ -147,20 +151,29 @@ fn errors_follow_googlesql() {
 
 /// The batches of the last query of `text`, with the Adelie penguins in the selection `brush`.
 async fn with_adelie_brush(text: &str) -> Vec<datafusion::arrow::record_batch::RecordBatch> {
-    let condition = Condition::values("species", None, Arc::new(StringArray::from(vec!["Adelie"])));
-    let state = SelectionState::new(
-        Resolution::Global,
-        vec![Clause::new("scatter").condition(condition)],
-    );
     let session = pass::session();
-    let analysis = pass::analysis(text);
-    let mut query = (analysis.planned_query(&Default::default(), &session, &Overrides::new()))
+    let mut query = pass::analysis(text)
+        .planned_query(&Default::default(), &session, &Overrides::new())
         .await
         .unwrap();
-    query.selections.insert("brush".to_string(), state);
-    (query.dataframe(&session).await.unwrap().collect())
+    query
+        .selections
+        .insert("brush".to_string(), species_brush("Adelie"));
+    query
+        .dataframe(&session)
         .await
         .unwrap()
+        .collect()
+        .await
+        .unwrap()
+}
+
+fn species_brush(species: &str) -> SelectionState {
+    let condition = Condition::values("species", None, Arc::new(StringArray::from(vec![species])));
+    SelectionState::new(
+        Resolution::Global,
+        vec![Clause::new("scatter").condition(condition)],
+    )
 }
 
 /// The charts of the column `chart` of `batches`.
@@ -306,4 +319,31 @@ async fn a_mark_with_a_condition_travels_and_runs_in_a_baked_session() {
             .collect::<Vec<_>>()
     };
     assert_eq!(rows(&ran), rows(&expected));
+}
+
+#[tokio::test]
+async fn by_only_considers_rows_in_the_selection() {
+    let text = "DECLARE brush SELECTION;
+        FROM penguins |> AGGREGATE MAX_BY(species, species WHERE brush) AS picked";
+    let session = pass::session();
+    let mut query = pass::analysis(text)
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await
+        .unwrap();
+    for species in ["Adelie", "Gentoo", "Chinstrap"] {
+        query
+            .selections
+            .insert("brush".into(), species_brush(species));
+        let selected = query
+            .dataframe(&session)
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        assert_eq!(
+            pass::values::literal(selected[0].column(0), 0),
+            format!("'{species}'")
+        );
+    }
 }

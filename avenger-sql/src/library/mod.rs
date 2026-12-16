@@ -24,7 +24,7 @@
 //! GoogleSQL, as `SQRT(-1)` does, which returns `NaN` where GoogleSQL fails.
 
 mod aggregate;
-mod array;
+pub(crate) mod array;
 pub(crate) mod avenger;
 mod bytes;
 mod cast_string;
@@ -33,6 +33,7 @@ mod conditional;
 pub mod context;
 mod datetime;
 mod datetime_format;
+pub(crate) mod decimal;
 mod encoding;
 pub(crate) mod error;
 pub mod form;
@@ -461,6 +462,17 @@ impl From<datafusion::error::DataFusionError> for CallError {
     }
 }
 
+pub(crate) fn is_by(name: &str) -> bool {
+    name.eq_ignore_ascii_case("MIN_BY") || name.eq_ignore_ascii_case("MAX_BY")
+}
+
+/// The key that selects rows for an aggregate before it reads the payload.
+#[derive(Clone, Debug)]
+pub struct Having {
+    pub max: bool,
+    pub key: Expr,
+}
+
 /// What a mapping plans a call to.
 #[derive(Clone, Debug)]
 pub enum Planned {
@@ -468,6 +480,8 @@ pub enum Planned {
     Aggregate {
         func: Arc<AggregateUDF>,
         args: Vec<Expr>,
+        /// An implicit `HAVING MIN` or `HAVING MAX` from the function signature.
+        having: Option<Having>,
         /// The rows of the group that the aggregate reads, as `COUNTIF` reads the rows of its
         /// condition.
         filter: Option<Expr>,
@@ -582,6 +596,12 @@ impl<'a> Call<'a> {
     }
 
     /// The type that the form's type variable `var` takes for the call.
+    pub(crate) fn key(&self, var: &str) -> Result<(), CallError> {
+        self.var(var)
+            .key(operator::text(&self.name))
+            .map_err(CallError::call)
+    }
+
     pub(crate) fn var(&self, var: &str) -> &Ty {
         self.resolution
             .vars
@@ -604,14 +624,30 @@ impl<'a> Call<'a> {
     }
 }
 
+type ValueMapping = Arc<dyn Fn(&Call) -> Result<Planned, CallError> + Send + Sync>;
+
 /// The mapping of a form.
-type Mapping = Arc<dyn Fn(&Call) -> Result<Planned, CallError> + Send + Sync>;
+#[derive(Clone)]
+enum Mapping {
+    Values(ValueMapping),
+    Lambda(array::lambda::Operation),
+    Zip,
+}
 
 /// A form of a function: its signature and its mapping.
 #[derive(Clone)]
 pub struct Form {
     pub signature: Signature,
     mapping: Mapping,
+}
+
+impl Form {
+    pub(crate) fn lambda(&self) -> Option<array::lambda::Operation> {
+        match self.mapping {
+            Mapping::Lambda(op) => Some(op),
+            Mapping::Values(_) | Mapping::Zip => None,
+        }
+    }
 }
 
 impl fmt::Debug for Form {
@@ -918,7 +954,7 @@ impl Function {
     ) -> Self {
         self.forms.push(Form {
             signature,
-            mapping: Arc::new(move |call| mapping(call).map(Into::into)),
+            mapping: Mapping::Values(Arc::new(move |call| mapping(call).map(Into::into))),
         });
         self
     }
@@ -1063,6 +1099,9 @@ impl Function {
         let mut failures = Vec::new();
         let mut unresolved = 0;
         for (index, form) in self.forms.iter().enumerate() {
+            if !matches!(form.mapping, Mapping::Values(_)) {
+                continue;
+            }
             let binding = match bind(&self.name, &form.signature, &args, star) {
                 Ok(binding) => binding,
                 Err(error) => {
@@ -1089,7 +1128,7 @@ impl Function {
             return Err(self.no_form(failures, unresolved, &observed));
         };
         let form = &self.forms[index];
-        let resolved = Resolved {
+        let mut resolved = Resolved {
             form: index,
             args: (binding.iter().zip(&observed))
                 .map(|(&slot, observed)| {
@@ -1112,8 +1151,17 @@ impl Function {
         };
         let mut call = self.call(form, args, &binding, resolution, star, safe, context)?;
         call.nulls = nulls;
-        let planned = (form.mapping)(&call)?;
-        Ok((self.typed(form, &call, planned)?, resolved))
+        let Mapping::Values(mapping) = &form.mapping else {
+            return Err(CallError::call("A lambda needs a body"));
+        };
+        let planned = mapping(&call)?;
+        let planned = self.typed(form, &call, planned)?;
+        if let Planned::Scalar(expr) = &planned {
+            if resolved.result == Ty::Interval {
+                resolved.result = Ty::of_arrow(&call.type_of(expr)?).unwrap_or(Ty::Interval);
+            }
+        }
+        Ok((planned, resolved))
     }
 
     /// The error of an argument named `name`, which names no parameter. The error of `order` on a
@@ -1161,6 +1209,12 @@ impl Function {
                 }
                 None => {}
                 Some(name) => {
+                    if is_by(&self.name) {
+                        return Err(CallError::arg(
+                            at,
+                            format!("{} takes positional arguments only", self.name),
+                        ));
+                    }
                     named_seen = true;
                     if self.param_named(name).is_none() {
                         return Err(CallError::arg(at, self.unknown_parameter(name)));
@@ -1252,6 +1306,12 @@ impl Function {
                                 format!("`{}` takes a literal", form_arg.param),
                             ))
                         }
+                        // The omitted find mode defaults to FIRST. An explicit NULL
+                        // must reach the array function along with the other arguments.
+                        Accept::OneOf(_)
+                            if matches!(self.name.as_str(), "ARRAY_FIND" | "ARRAY_OFFSET")
+                                && index == 2
+                                && matches!(expr, Expr::Literal(ScalarValue::Null, _)) => {}
                         // A parameter's value is checked by the function that reads it, when
                         // the query runs.
                         Accept::OneOf(_) if is_parameter(&expr) => {}
@@ -1275,7 +1335,16 @@ impl Function {
                         }
                         _ => {}
                     }
-                    let ty = signature.arg_type(index, &resolution);
+                    let mut ty = signature.arg_type(index, &resolution);
+                    // A concrete INTERVAL slot constrains the SQL type without
+                    // erasing units. A shared T has already joined its inputs.
+                    if let Accept::Value(want) = &signature.args[index].accept {
+                        if want.has_general() {
+                            if let Some(actual) = Ty::of_arrow(&expr.get_type(context.schema)?) {
+                                ty = Some(want.join_intervals(&[&actual]));
+                            }
+                        }
+                    }
                     Arg::Value(coerce(expr, ty, &context)?)
                 }
             };
@@ -1306,10 +1375,20 @@ impl Function {
     /// `planned` with the type of the form's result.
     fn typed(&self, form: &Form, call: &Call, planned: Planned) -> Result<Planned, CallError> {
         let want = form.signature.result_type(&call.resolution);
-        if want == Ty::Any {
+        // ARRAY_CONCAT_AGG collects a list of lists. Its finalizer restores
+        // the exact input array type, including field metadata and duplicate
+        // names. Casting the collection's result by name would lose both.
+        if want == Ty::Any || self.name == "ARRAY_CONCAT_AGG" {
             return Ok(planned);
         }
-        let differs = |ty: &DataType| !exact(ty, &want);
+        let differs = |ty: &DataType| {
+            if form.signature.result == Ty::Interval
+                && Ty::of_arrow(ty).is_some_and(|t| t.is_interval())
+            {
+                return false;
+            }
+            !exact(ty, &want)
+        };
         let fields = |args: &[Expr]| -> Result<Vec<FieldRef>, CallError> {
             args.iter()
                 .map(|arg| Ok(arg.to_field(call.context.schema)?.1))
@@ -1324,7 +1403,11 @@ impl Function {
                 }
             }
             Planned::Aggregate {
-                func, args, filter, ..
+                func,
+                args,
+                filter,
+                having,
+                ..
             } => {
                 let ty = func.return_field(&fields(&args)?)?.data_type().clone();
                 let result = differs(&ty).then(|| want.arrow());
@@ -1332,6 +1415,7 @@ impl Function {
                     func,
                     args,
                     filter,
+                    having,
                     result,
                 }
             }
@@ -1521,7 +1605,13 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
     if exact(&current, &ty) {
         return Ok(expr);
     }
+    if current.is_decimal() && ty == Ty::Float64 {
+        return Ok(decimal::to_float(expr));
+    }
     // A `NULL` of an array or a struct takes its type from the cast below.
+    if ty.has_general() && current != DataType::Null {
+        return Ok(structure::positional(expr, ty.arrow()));
+    }
     Ok(cast(expr, ty.arrow()))
 }
 
@@ -1561,7 +1651,11 @@ fn conform_layouts(
         for (value, current) in values.iter_mut().zip(arrows) {
             if current != arrow {
                 let taken = std::mem::replace(*value, Expr::Literal(ScalarValue::Null, None));
-                **value = cast(taken, arrow.clone());
+                **value = if ty.contains_struct() || ty.has_general() {
+                    structure::positional(taken, arrow.clone())
+                } else {
+                    cast(taken, arrow.clone())
+                };
             }
         }
     }

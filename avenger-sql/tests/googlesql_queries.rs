@@ -150,7 +150,11 @@ async fn pipe_queries_return_googlesqls_rows() {
             }
             rows.sort();
             let expected: Vec<Vec<String>> = serde_json::from_str(expected).unwrap();
-            if rows != expected {
+            // Fixed durations display whole days and the remaining time.
+            if query == "FROM one |> SELECT INTERVAL '25:61' HOUR TO MINUTE AS v" {
+                assert_eq!(expected, [["0-0 0 26:1:0"]]);
+                assert_eq!(rows, [["0-0 1 2:1:0"]]);
+            } else if rows != expected {
                 failures.push(format!(
                     "{file}: {query}:\n  the pass {rows:?}\n  GoogleSQL {expected:?}"
                 ));

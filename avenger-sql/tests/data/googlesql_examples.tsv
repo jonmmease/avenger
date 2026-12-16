@@ -158,3 +158,33 @@ SECH(1000)	0
 ATAN2(0, 1)	0
 FARM_FINGERPRINT('hello world')	"6381520714923946011"
 REPLACE_FIELDS(STRUCT(1 AS a), 2 AS a).a	"2"
+ARRAY_FIRST([4, 8])	"4"
+ARRAY_LAST([4, 8])	"8"
+ARRAY_SLICE([4, 8, 3], 1, -1)	["8", "3"]
+ARRAY_FIRST_N([4, 8, 3], 2)	["4", "8"]
+ARRAY_LAST_N([4, 8, 3], 2)	["8", "3"]
+ARRAY_REMOVE_FIRST_N([4, 8, 3], 2)	["3"]
+ARRAY_REMOVE_LAST_N([4, 8, 3], 2)	["4"]
+ARRAY_FILTER([4, NULL, 8], x -> x > 4)	["8"]
+ARRAY_TRANSFORM([4, 8], (x, i) -> x + i)	["4", "9"]
+ARRAY_INCLUDES([4, NULL], x -> x IS NULL)	true
+ARRAY_INCLUDES([4, NULL], 3)	false
+ARRAY_INCLUDES_ANY([4, 8], [8, 3])	true
+ARRAY_INCLUDES_ALL([4, 8], [8, 8])	true
+ARRAY_FIND([STRUCT(1 AS k), STRUCT(2 AS k)], s -> s.k > 1).k	"2"
+ARRAY_FIND([4, 8, 4], 4)	"4"
+ARRAY_OFFSET([4, NULL, 8], x -> x IS NULL)	"1"
+ARRAY_OFFSET([4, 8, 4], 4, 'LAST')	"2"
+ARRAY_FIND_ALL([4, NULL, 8, 4], x -> x > 3)	["4", "8", "4"]
+ARRAY_FIND_ALL([4, 8, 4], 4)	["4", "4"]
+ARRAY_OFFSETS([4, NULL, 8, 4], x -> x > 3)	["0", "2", "3"]
+ARRAY_OFFSETS([4, 8, 4], 4)	["0", "2"]
+ARRAY_MIN([4, NULL, 8])	"4"
+ARRAY_MAX([4, NULL, 8])	"8"
+ARRAY_SUM([4, NULL, 8])	"12"
+ARRAY_AVG([4, NULL, 9])	6.5
+RANGE_BUCKET(10, [0, 10, 10, 40])	"3"
+ARRAY_ZIP([1], [2] AS y)[OFFSET(0)].y	"2"
+ARRAY_ZIP([2, 4], [10], transformation => (x, y) -> x + COALESCE(y, 0), mode => 'PAD')	["12", "4"]
+ARRAY_DISTINCT([3, NULL, 1, 3, NULL])	["3", null, "1"]
+ARRAY_IS_DISTINCT([NULL, 1, NULL])	false

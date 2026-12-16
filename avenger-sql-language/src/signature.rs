@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use avenger_sql::{
     data::options_description,
-    library::{Arity, FormArg, Function},
+    library::{Accept, Arity, FormArg, Function},
 };
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt},
@@ -56,6 +56,7 @@ struct At {
     named: Vec<String>,
     /// The number of the call's positional arguments, with the one at the cursor.
     positional: usize,
+    lambda: Option<(usize, usize)>,
 }
 
 impl Document {
@@ -78,9 +79,27 @@ impl Document {
         }
         let called = called?;
         let function = called.function;
-        let resolved = (self.model().calls.iter())
+        let mut resolved = (self.model().calls.iter())
             .rfind(|form| form.range == call.text_range())
             .and_then(|form| form.index);
+        let mut at = at;
+        // A comma after the zip lambda or mode can only start the other
+        // option. The call may already resolve without that option.
+        if function.name == "ARRAY_ZIP" && at.name.is_none() {
+            if at.lambda.is_some_and(|(i, _)| at.position == Some(i + 1)) {
+                at.position = None;
+                at.positional -= 1;
+            }
+            if at.position.is_none() {
+                if at.lambda.is_none() && at.named == ["mode"] {
+                    at.name = Some("transformation".into());
+                    at.named.push("transformation".into());
+                    resolved = None;
+                } else if at.lambda.is_some() && !at.named.iter().any(|n| n == "mode") {
+                    at.name = Some("mode".into());
+                }
+            }
+        }
         let active_signature = resolved
             .or_else(|| (function.forms.iter()).position(|form| takes(&form.signature.args, &at)))
             .unwrap_or(0);
@@ -109,7 +128,12 @@ impl Document {
 /// The argument list that holds `offset`, between its parentheses, and its call, table function,
 /// or pipe `CALL`.
 pub(crate) fn call_at(root: &SyntaxNode, offset: Offset) -> Option<(ast::ArgList, SyntaxNode)> {
-    let token = root.token_at_offset(offset).left_biased()?;
+    // Trailing spaces of an unfinished call can belong to the script
+    // instead of the argument list.
+    let mut token = root.token_at_offset(offset).left_biased()?;
+    if token.kind().is_trivia() {
+        token = crate::token_before(root, offset)?;
+    }
     let list = (token.parent_ancestors())
         .filter_map(ast::ArgList::cast)
         .find(|list| {
@@ -186,6 +210,7 @@ fn at(list: &ast::ArgList, offset: Offset) -> At {
         name: None,
         named: Vec::new(),
         positional: 0,
+        lambda: None,
     };
     // The argument at the cursor is the one after the commas before it.
     let index = (list.syntax().children_with_tokens())
@@ -197,33 +222,24 @@ fn at(list: &ast::ArgList, offset: Offset) -> At {
     for (i, argument) in list.arguments().enumerate() {
         let here = i == index;
         at_cursor |= here;
-        match argument {
-            ast::Argument::NamedArg(named) => {
-                let name = (named.name_ref().and_then(|name| name.text()))
-                    .map(|name| name.to_ascii_lowercase());
-                if here {
-                    at.name = name.clone();
-                }
-                at.named.extend(name);
+        if let ast::Argument::LambdaArg(lambda) = &argument {
+            at.lambda = Some((at.positional, lambda.names().count()));
+        }
+        if let Some(label) = argument.label() {
+            let name = label.text().map(|name| name.to_ascii_lowercase());
+            if here {
+                at.name = name.clone();
             }
-            ast::Argument::NamedTableArg(named) => {
-                let name = (named.name_ref().and_then(|name| name.text()))
-                    .map(|name| name.to_ascii_lowercase());
-                if here {
-                    at.name = name.clone();
-                }
-                at.named.extend(name);
+            at.named.extend(name);
+        } else {
+            if here {
+                at.position = Some(at.positional);
             }
-            ast::Argument::Arg(_) | ast::Argument::TableArg(_) => {
-                if here {
-                    at.position = Some(at.positional);
-                }
-                at.positional += 1;
-            }
+            at.positional += 1;
         }
     }
-    // A cursor after the last argument starts a positional one.
-    if !at_cursor {
+    // A trailing comma starts another positional argument only before named arguments.
+    if !at_cursor && at.named.is_empty() {
         at.position = Some(at.positional);
         at.positional += 1;
     }
@@ -249,6 +265,22 @@ fn active(args: &[FormArg], at: &At) -> Option<usize> {
 /// Whether a form with `args` takes the call's positional arguments and its named arguments.
 fn takes(args: &[FormArg], at: &At) -> bool {
     let positional: Vec<&FormArg> = args.iter().filter(|arg| !arg.named_only).collect();
+    if at.named.iter().any(|n| n == "transformation") {
+        // The label selects the form even while editing the lambda's header.
+        if positional
+            .get(at.positional)
+            .is_none_or(|arg| arg.param != "transformation")
+        {
+            return false;
+        }
+    } else if let Some((i, n)) = at.lambda {
+        let Some(Accept::Lambda { params, .. }) = positional.get(i).map(|a| &a.accept) else {
+            return false;
+        };
+        if n != params.len() {
+            return false;
+        }
+    }
     let fits = positional.len() >= at.positional
         || positional
             .last()

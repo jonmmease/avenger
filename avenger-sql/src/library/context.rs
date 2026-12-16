@@ -140,11 +140,11 @@ pub fn argument_with<'l>(
             element,
         });
     };
-    let name = match ast::NamedArg::cast(argument.clone()) {
-        Some(named) => named.name_ref()?.text()?,
+    let name = match ast::Argument::cast(argument.clone())?.label() {
+        Some(label) => label.text()?,
         None => {
             let position = (list.arguments())
-                .filter(|other| matches!(other, ast::Argument::Arg(_)))
+                .filter(|other| other.positional_value())
                 .take_while(|other| other.syntax() != &argument)
                 .count();
             owner.function.positional_param(position)?

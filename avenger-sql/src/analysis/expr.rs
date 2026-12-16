@@ -251,6 +251,8 @@ pub(crate) struct Scope<'r> {
     /// The group expressions of the aggregate whose items the scope plans, over which `HAVING MAX`
     /// finds the greatest value, or `None` for grouping sets.
     pub groups: Option<&'r [Expr]>,
+    /// Volatile HAVING keys and filters to project before the partition windows.
+    pub having_inputs: Option<&'r std::cell::RefCell<Vec<Expr>>>,
     /// Whether the scope is in the channels of a mark call in an item of a pipe `AGGREGATE`,
     /// where windows run on the rows, even in the arguments of an aggregate or a window.
     pub marked: bool,
@@ -266,6 +268,7 @@ impl<'r> Scope<'r> {
             aggregates: false,
             windows: false,
             groups: Some(&[]),
+            having_inputs: None,
             marked: false,
         }
     }
@@ -281,6 +284,7 @@ impl<'r> Scope<'r> {
             aggregates: false,
             windows: false,
             groups: Some(&[]),
+            having_inputs: None,
             marked: false,
         }
     }
@@ -336,6 +340,13 @@ fn error_range(error: &CallError, ranges: &[TextRange], range: TextRange) -> Tex
     }
 }
 
+fn is_chart_expr(expr: &Expr, schema: Option<&DFSchema>) -> bool {
+    schema.is_some_and(|schema| {
+        expr.to_field(schema)
+            .is_ok_and(|(_, field)| crate::functions::composition::is_chart(&field))
+    })
+}
+
 fn is_null_literal(expr: &Expr) -> bool {
     matches!(expr, Expr::Literal(ScalarValue::Null, _))
 }
@@ -376,7 +387,10 @@ impl Pass<'_> {
         if library::exact(&current, ty) {
             return Some(expr);
         }
-        if ty.contains_struct() && current != DataType::Null {
+        if current.is_decimal() && *ty == Ty::Float64 {
+            return Some(library::decimal::to_float(expr));
+        }
+        if (ty.contains_struct() || ty.has_general()) && current != DataType::Null {
             return Some(library::structure::positional(expr, ty.arrow()));
         }
         Some(cast(expr, ty.arrow()))
@@ -395,6 +409,9 @@ impl Pass<'_> {
         let expr = self.coerce_to(expr, ty, scope)?;
         match self.type_of(&expr, scope) {
             Some(current) if current == *arrow => Some(expr),
+            _ if ty.contains_struct() || ty.has_general() => {
+                Some(library::structure::positional(expr, arrow.clone()))
+            }
             _ => Some(cast(expr, arrow.clone())),
         }
     }
@@ -470,6 +487,7 @@ impl Pass<'_> {
     pub(crate) fn expr(&mut self, expr: &ast::Expr, scope: Scope) -> Option<Expr> {
         let range = expr.syntax().text_range();
         match expr {
+            ast::Expr::WithExpr(w) => self.with_expr(w, scope),
             ast::Expr::Literal(literal) => self.literal(literal),
             ast::Expr::TypedLiteral(literal) => self.typed_literal(literal),
             ast::Expr::IntervalExpr(interval) => self.interval(interval, scope),
@@ -523,7 +541,16 @@ impl Pass<'_> {
             ast::Expr::BetweenExpr(between) => {
                 let operands =
                     self.operands([between.value(), between.low(), between.high()], scope)?;
-                let value = self.operator("$between", operands, range, scope)?;
+                let mut value = self.operator("$between", operands, range, scope)?;
+                // BETWEEN expands into two comparisons. Evaluate a volatile input once.
+                if let Expr::Between(test) = &mut value {
+                    if test.expr.is_volatile() {
+                        let id = format!("$between_{}", usize::from(range.start()));
+                        let var = super::locals::variable(&id, self.type_of(&test.expr, scope)?);
+                        let key = std::mem::replace(test.expr.as_mut(), var);
+                        value = super::locals::bind(id, key, value);
+                    }
+                }
                 self.negated(value, between.not_kw().is_some(), range, scope)
             }
             ast::Expr::InExpr(in_expr) => self.in_expr(in_expr, scope),
@@ -549,7 +576,7 @@ impl Pass<'_> {
             ast::Expr::ParenExpr(paren) => self.child(paren.expr(), scope),
             ast::Expr::CallExpr(call) => self.call(call, scope),
             ast::Expr::SubqueryExpr(subquery) => {
-                let (rows, read) = self.subquery_rows(subquery.paren_query()?, scope)?;
+                let (rows, read) = self.subquery_rows(subquery.paren_query()?, scope, true)?;
                 if rows.columns.len() != 1 {
                     self.error(
                         range,
@@ -562,6 +589,9 @@ impl Pass<'_> {
                 }
                 let plan = rows.plan.as_ref()?;
                 self.check_limit(plan, range)?;
+                if let Some(value) = self.with_subquery(plan, range) {
+                    return value;
+                }
                 self.check_correlation(plan, scope, range)?;
                 if !plan.all_out_ref_exprs().is_empty() && scalar_aggregate(plan).is_none() {
                     let column = Expr::Column(rows.columns[0].column.clone());
@@ -592,7 +622,7 @@ impl Pass<'_> {
                 }
             }
             ast::Expr::ExistsExpr(exists) => {
-                let (rows, read) = self.subquery_rows(exists.paren_query()?, scope)?;
+                let (rows, read) = self.subquery_rows(exists.paren_query()?, scope, false)?;
                 if let Some(read) = read {
                     return self.group_rows_exists(rows, read, range);
                 }
@@ -647,7 +677,7 @@ impl Pass<'_> {
                 Some(Expr::Exists(Exists::new(subquery, false)))
             }
             ast::Expr::ArraySubqueryExpr(array) => {
-                let (rows, read) = self.subquery_rows(array.paren_query()?, scope)?;
+                let (rows, read) = self.subquery_rows(array.paren_query()?, scope, false)?;
                 if let Some(read) = read {
                     return self.group_rows_array(rows, read, range);
                 }
@@ -657,7 +687,7 @@ impl Pass<'_> {
     }
 
     /// The plan of an optional child, which the tree lacks after a syntax error.
-    fn child(&mut self, expr: Option<ast::Expr>, scope: Scope) -> Option<Expr> {
+    pub(super) fn child(&mut self, expr: Option<ast::Expr>, scope: Scope) -> Option<Expr> {
         self.expr(&expr?, scope)
     }
 
@@ -819,30 +849,38 @@ impl Pass<'_> {
             return None;
         };
         let text = literal.value()?;
+        self.literal_as(&text, &ty, name, range, literal.syntax().to_string())
+    }
+
+    fn literal_as(
+        &mut self,
+        text: &str,
+        ty: &DataType,
+        name: &str,
+        range: TextRange,
+        written: String,
+    ) -> Option<Expr> {
         let value = match name {
             "TIMESTAMP" => {
-                let (text, zoned) = timestamp_text(&text);
+                let (text, zoned) = timestamp_text(text);
                 match zoned {
-                    true => ScalarValue::Utf8(Some(text)).cast_to(&ty),
+                    true => ScalarValue::Utf8(Some(text)).cast_to(ty),
                     // A civil time is in the default time zone.
                     false => ScalarValue::Utf8(Some(text))
                         .cast_to(&DataType::Timestamp(
                             datafusion::arrow::datatypes::TimeUnit::Microsecond,
                             Some(Arc::from(self.options.time_zone.as_str())),
                         ))
-                        .and_then(|value| value.cast_to(&ty)),
+                        .and_then(|value| value.cast_to(ty)),
                 }
             }
-            "DATETIME" => ScalarValue::Utf8(Some(text.trim().replacen(' ', "T", 1))).cast_to(&ty),
-            _ => ScalarValue::Utf8(Some(text.trim().to_string())).cast_to(&ty),
+            "DATETIME" => ScalarValue::Utf8(Some(text.trim().replacen(' ', "T", 1))).cast_to(ty),
+            _ => ScalarValue::Utf8(Some(text.trim().to_string())).cast_to(ty),
         };
         match value {
             Ok(value) if !value.is_null() => Some(Expr::Literal(value, None)),
             _ => {
-                self.error(
-                    range,
-                    format!("Invalid {name} literal: {}", literal.syntax()),
-                );
+                self.error(range, format!("Invalid {name} literal: {written}"));
                 None
             }
         }
@@ -944,7 +982,15 @@ impl Pass<'_> {
         &mut self,
         paren: ast::ParenQuery,
         scope: Scope,
+        scalar: bool,
     ) -> Option<(Rows, Option<super::group_rows::Read>)> {
+        if self.in_lambda() {
+            self.error(
+                paren.syntax().text_range(),
+                "Subqueries inside array lambdas are not supported",
+            );
+            return None;
+        }
         let query = paren.query()?;
         let mut outer = Outer::of(scope);
         outer.match_recognize = self.mr_correlated_clause();
@@ -953,6 +999,25 @@ impl Pass<'_> {
         let rows = self.query(&query);
         self.subqueries -= 1;
         let outer = self.outers.pop().expect("the outer of the subquery");
+        if !self.locals.is_empty() {
+            use datafusion::common::tree_node::TreeNode;
+            let plan = rows.plan.as_ref()?;
+            let input = match plan {
+                LogicalPlan::Projection(p) if scalar && outer.group_rows.is_none() => &p.input,
+                _ => plan,
+            };
+            if input
+                .exists(|node| Ok(node.expressions().iter().any(|e| self.reads_local(e))))
+                .unwrap_or(false)
+            {
+                self.report(
+                    paren.syntax().text_range(),
+                    "A subquery can read a WITH variable only in its final scalar projection",
+                )
+                .help("compute the value in an earlier pipe and use a column for correlation");
+                return None;
+            }
+        }
         Some((rows, outer.group_rows))
     }
 
@@ -1127,7 +1192,22 @@ impl Pass<'_> {
                 plan,
             ))));
         }
-        let (plan, skip, fetch, order) = split_limit(plan);
+        // Keep an independent literal limit below collection so discarded
+        // projections need not run. Parameters still need checked_bound after
+        // binding, since a native LIMIT treats NULL as unbounded.
+        let (plan, skip, fetch, order) = match &plan {
+            LogicalPlan::Limit(limit)
+                if limit
+                    .skip
+                    .iter()
+                    .chain(&limit.fetch)
+                    .all(|n| matches!(n.as_ref(), Expr::Literal(..)))
+                    && !correlated(&limit.input) =>
+            {
+                (plan, int(0), int(i64::MAX), Vec::new())
+            }
+            _ => split_limit(plan),
+        };
         let values = Expr::AggregateFunction(AggregateFunction::new_udf(
             datafusion::functions_aggregate::array_agg::array_agg_udaf(),
             vec![value],
@@ -1231,6 +1311,9 @@ impl Pass<'_> {
         let refs: Vec<ast::NameRef> = path.name_refs().collect();
         let names: Vec<String> = refs.iter().map(|name| name.text()).collect::<Option<_>>()?;
         let first = names.first()?.clone();
+        if let Some(value) = self.local_path(&names, &refs, scope) {
+            return value;
+        }
         // A parameter of the body of a function that the pass inlines. Inside a subquery over the
         // body's `GROUP ROWS`, an aggregate parameter is a column of the rows.
         let param = match self.group_rows_param(&first) {
@@ -1757,9 +1840,15 @@ impl Pass<'_> {
             }
             PrefixOp::Plus => {
                 match Ty::of_arrow(&self.type_of(&value, scope)?) {
-                    Some(Ty::Int64 | Ty::Float64 | Ty::Numeric | Ty::BigNumeric | Ty::Interval) => {
-                        Some(value)
-                    }
+                    Some(
+                        Ty::Int64
+                        | Ty::Float64
+                        | Ty::Numeric
+                        | Ty::BigNumeric
+                        | Ty::Calendar
+                        | Ty::Fixed
+                        | Ty::Interval,
+                    ) => Some(value),
                     _ => {
                         let name = self.type_name(&value, scope);
                         self.error(
@@ -1893,6 +1982,283 @@ impl Pass<'_> {
         }
     }
 
+    /// Only syntax can distinguish an inferred array of literals from a cast,
+    /// a parameter or a folded expression. Both operands have already been
+    /// visited. Keep the normal signature matcher for every other case.
+    fn membership_literals(
+        &mut self,
+        probe: ast::Expr,
+        array: ast::Expr,
+        operands: &mut [(Expr, TextRange)],
+        scope: Scope,
+    ) -> Option<()> {
+        let [left, right] = operands else { return None };
+        let left_type = Ty::of_arrow(&self.type_of(&left.0, scope)?)?;
+        let Some(Ty::Array(element)) = Ty::of_arrow(&self.type_of(&right.0, scope)?) else {
+            return Some(());
+        };
+        let temporal = |t: &Ty| matches!(t, Ty::Date | Ty::Time | Ty::Datetime | Ty::Timestamp);
+        let decimal = |t: &Ty| matches!(t, Ty::Numeric | Ty::BigNumeric);
+        if decimal(&element) && left_type == Ty::Float64 {
+            if let Some((literal, negative)) = number_token(probe.clone()) {
+                if let Some(token) = literal.float() {
+                    let Some(value) =
+                        library::decimal::from_token(token.text(), negative, &element)
+                    else {
+                        self.error(
+                            left.1,
+                            format!("Invalid {element} literal: {}", probe.syntax()),
+                        );
+                        return None;
+                    };
+                    left.0 = Expr::Literal(value, None);
+                }
+            }
+        }
+        if temporal(&element) && left_type == Ty::String {
+            if let ast::Expr::Literal(lit) = unparen(probe)? {
+                left.0 = self.literal_as(
+                    &lit.string_value()?,
+                    &element.arrow(),
+                    &element.to_string(),
+                    left.1,
+                    lit.syntax().to_string(),
+                )?;
+            }
+        }
+        self.array_literals(array, left_type, &element, right)
+    }
+
+    fn array_literals(
+        &mut self,
+        array: ast::Expr,
+        left_type: Ty,
+        element: &Ty,
+        right: &mut (Expr, TextRange),
+    ) -> Option<()> {
+        let temporal = |t: &Ty| matches!(t, Ty::Date | Ty::Time | Ty::Datetime | Ty::Timestamp);
+        let floats = matches!(left_type, Ty::Numeric | Ty::BigNumeric) && *element == Ty::Float64;
+        if !(floats || temporal(&left_type) && *element == Ty::String) {
+            return Some(());
+        }
+        let ast::Expr::ArrayExpr(array) = unparen(array)? else {
+            return Some(());
+        };
+        if array.ty().is_some() {
+            return Some(());
+        }
+        if floats {
+            // Infer the array's own element type first. An explicit cast or a
+            // nonliteral anywhere in the array fixes that type for the call.
+            let values = array
+                .exprs()
+                .map(|e| {
+                    let at = e.syntax().text_range();
+                    if let ast::Expr::Literal(lit) = unparen(e.clone())? {
+                        if lit.kind() == Some(LiteralKind::Null) {
+                            return Some((None, at));
+                        }
+                    }
+                    let (lit, neg) = number_token(e)?;
+                    let value = lit
+                        .float_value()
+                        .or_else(|| lit.int_value().map(|i| i as f64))?;
+                    Some((Some(if neg { -value } else { value }), at))
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(values) = values {
+                let mut converted = Vec::new();
+                for (x, at) in values {
+                    let value = match x {
+                        Some(x) => library::decimal::from_float(x, &left_type),
+                        None => ScalarValue::try_from(&left_type.arrow()).ok(),
+                    };
+                    let Some(value) = value else {
+                        self.error(at, format!("Invalid {left_type} literal in array"));
+                        return None;
+                    };
+                    converted.push(value);
+                }
+                right.0 = Expr::Literal(
+                    ScalarValue::List(ScalarValue::new_list_nullable(
+                        &converted,
+                        &left_type.arrow(),
+                    )),
+                    None,
+                );
+            }
+            return Some(());
+        }
+        let literals = array
+            .exprs()
+            .map(|e| {
+                let ast::Expr::Literal(lit) = unparen(e)? else {
+                    return None;
+                };
+                matches!(lit.kind()?, LiteralKind::Null | LiteralKind::String).then_some(lit)
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(literals) = literals else {
+            return Some(());
+        };
+        let target = left_type.arrow();
+        let values = literals
+            .into_iter()
+            .map(|lit| {
+                if lit.kind() == Some(LiteralKind::Null) {
+                    return Some(cast(Expr::Literal(ScalarValue::Null, None), target.clone()));
+                }
+                self.literal_as(
+                    &lit.string_value()?,
+                    &target,
+                    &left_type.to_string(),
+                    lit.syntax().text_range(),
+                    lit.syntax().to_string(),
+                )
+            })
+            .collect::<Option<Vec<_>>>()?;
+        right.0 = cast(make_array(values), Ty::Array(Box::new(left_type)).arrow());
+        Some(())
+    }
+
+    // The mode is a literal even when the second argument is a lambda.
+    // The inner None represents an explicit NULL, distinct from omission.
+    pub(super) fn find_mode(&mut self, mode: &ast::Expr) -> Option<Option<bool>> {
+        if let ast::Expr::Literal(l) = literal_operand(mode.clone())? {
+            if l.kind() == Some(LiteralKind::Null) {
+                return Some(None);
+            }
+            match (l.int_value(), l.string_value().as_deref()) {
+                (Some(1), _) | (_, Some("FIRST")) => return Some(Some(false)),
+                (Some(2), _) | (_, Some("LAST")) => return Some(Some(true)),
+                _ => {}
+            }
+        }
+        self.error(
+            mode.syntax().text_range(),
+            "The find mode must be a literal 'FIRST' or 'LAST' (1 or 2)",
+        );
+        None
+    }
+
+    /// Array arguments that share an element type have stricter rules than
+    /// generic T arguments. Only an inferred list of literals can widen.
+    fn array_arguments(
+        &mut self,
+        op: library::array::Op,
+        syntax: &[ast::Expr],
+        args: &mut [(Option<String>, Arg)],
+        scope: Scope,
+    ) -> Option<()> {
+        use library::array::Op::*;
+        if matches!(op, Find | Offset) && args.len() == 3 {
+            args[2].1 = Arg::Value(match self.find_mode(&syntax[2])? {
+                Some(true) => self.string_literal("LAST"),
+                Some(false) => self.string_literal("FIRST"),
+                None => library::null(),
+            });
+        }
+        let lists = match op {
+            Bucket => [false, true],
+            Any | All => [true, true],
+            Find | Offset | FindAll | Offsets | Includes => [true, false],
+            _ => return Some(()),
+        };
+        let [(_, Arg::Value(a)), (_, Arg::Value(b)), ..] = args else {
+            return Some(());
+        };
+        let at = |i: usize| syntax[i].syntax().text_range();
+        let mut operands = [(a.clone(), at(0)), (b.clone(), at(1))];
+        if lists == [true, true] {
+            for (i, j) in [(0, 1), (1, 0)] {
+                let (Some(Ty::Array(target)), Some(Ty::Array(element))) = (
+                    Ty::of_arrow(&self.type_of(&operands[j].0, scope)?),
+                    Ty::of_arrow(&self.type_of(&operands[i].0, scope)?),
+                ) else {
+                    continue;
+                };
+                self.array_literals(syntax[i].clone(), *target, &element, &mut operands[i])?;
+            }
+        } else if op == Bucket {
+            // Check chart metadata before coercion to the physical bytes type.
+            let boundaries = self.type_of(b, scope)?;
+            if is_chart_expr(a, scope.schema)
+                || library::array::element_field(&boundaries)
+                    .is_some_and(|f| crate::functions::composition::is_chart(f))
+            {
+                self.error(at(0), "RANGE_BUCKET requires orderable elements");
+                return None;
+            }
+            if boundaries == DataType::Null {
+                self.error(at(1),"The boundaries of RANGE_BUCKET must be an array. Give NULL an array type with CAST.");
+                return None;
+            }
+            self.membership_literals(syntax[0].clone(), syntax[1].clone(), &mut operands, scope)?;
+        } else {
+            operands.swap(0, 1);
+            self.membership_literals(syntax[1].clone(), syntax[0].clone(), &mut operands, scope)?;
+            operands.swap(0, 1);
+        }
+        let mut types = Vec::new();
+        for (i, (expr, _)) in operands.iter().enumerate() {
+            let (ty, value) = self.observed(expr, scope)?;
+            match (lists[i], ty) {
+                (true, Ty::Array(t)) => types.push((*t, None)),
+                (true, Ty::Null) => types.push((Ty::Null, None)),
+                (true, _) => {
+                    self.error(at(i), "Expected an array".to_string());
+                    return None;
+                }
+                (false, Ty::Array(_)) => {
+                    self.error(at(i), "Expected a single value, found an array".to_string());
+                    return None;
+                }
+                (false, t) => types.push((t, value)),
+            }
+        }
+        let Some(common) = positional_supertype(&types) else {
+            self.error(
+                at(1),
+                format!("Cannot compare {} with {}", types[0].0, types[1].0),
+            );
+            return None;
+        };
+        self.interval_key(&common, at(1), op.name())?;
+        for (i, (ty, _)) in types.iter().enumerate() {
+            if lists[i]
+                && *ty != Ty::Null
+                && !same_fields(ty, &common)
+                && !inferred_list(&syntax[i])
+            {
+                self.error(
+                    at(i),
+                    format!(
+                        "Cannot coerce ARRAY<{ty}> to ARRAY<{common}>. Cast the array explicitly."
+                    ),
+                );
+                return None;
+            }
+        }
+        // Align physical layouts too (e.g. a host List<Utf8> and a Utf8View
+        // target). Positional conversion keeps renamed struct fields in order.
+        for (i, slot) in [a, b].into_iter().enumerate() {
+            let ty = if lists[i] {
+                Ty::Array(Box::new(common.clone()))
+            } else {
+                common.clone()
+            };
+            let expr = self.coerce_to(operands[i].0.clone(), &ty, scope)?;
+            *slot = if self.type_of(&expr, scope)? == ty.arrow() {
+                expr
+            } else if ty.contains_struct() {
+                library::structure::positional(expr, ty.arrow())
+            } else {
+                cast(expr, ty.arrow())
+            };
+        }
+        Some(())
+    }
+
     fn in_expr(&mut self, in_expr: &ast::InExpr, scope: Scope) -> Option<Expr> {
         let range = in_expr.syntax().text_range();
         let value = self.operands([in_expr.expr()], scope);
@@ -1913,10 +2279,11 @@ impl Pass<'_> {
                 let array = self.operands([unnest.expr()], scope);
                 let mut operands = value?;
                 operands.extend(array?);
+                self.membership_literals(in_expr.expr()?, unnest.expr()?, &mut operands, scope)?;
                 self.operator("$in_array", operands, range, scope)?
             }
             ast::InSet::InQuery(query) => {
-                let rows = self.subquery_rows(query.paren_query()?, scope);
+                let rows = self.subquery_rows(query.paren_query()?, scope, false);
                 let (value, value_range) = value?.pop()?;
                 let rows = match rows? {
                     (_, Some(_)) => {
@@ -1952,21 +2319,29 @@ impl Pass<'_> {
                     );
                     return None;
                 };
-                if matches!(
-                    scope.clause,
-                    "pipe SELECT"
-                        | "pipe EXTEND"
-                        | "pipe SET"
-                        | "pipe ORDER BY clause"
-                        | "JOIN ON clause"
-                        | WHERE_MODIFIER
-                        | ARGUMENT
-                ) {
-                    self.report(range, "IN and NOT IN subqueries are supported only in filters")
-                        .help("use |> WHERE to filter on membership, or use IN UNNEST with an array of values");
+                self.interval_key(&ty, value_range, "IN subquery")?;
+                let projected = match scope.clause {
+                    "pipe SELECT" | "pipe EXTEND" | "pipe SET" => true,
+                    // A function body is checked again in its caller's scope.
+                    "pipe WHERE clause"
+                    | "Pipe IF condition expression"
+                    | super::script::FUNCTION_BODY => false,
+                    clause => {
+                        self.report(range, format!("Unsupported IN or NOT IN subquery in {clause}"))
+                            .help("compute membership in SELECT or EXTEND, or use IN UNNEST with an array of values");
+                        return None;
+                    }
+                };
+                let plan = rows.plan.as_ref()?;
+                let correlated = !plan.all_out_ref_exprs().is_empty();
+                if projected && correlated {
+                    self.report(
+                        range,
+                        "An IN or NOT IN subquery in a projection cannot read an outer column",
+                    )
+                    .help("put the outer value on the left and return candidates from an independent query");
                     return None;
                 }
-                let plan = rows.plan.as_ref()?;
                 self.check_limit(plan, range)?;
                 // A positive conjunct of WHERE can use a semi join. Under
                 // NOT or OR the three-valued result must survive.
@@ -1985,10 +2360,15 @@ impl Pass<'_> {
                     || in_expr.not_kw().is_some()
                     || matches!(plan, LogicalPlan::Limit(_))
                     || scalar_aggregate(plan).is_some())
-                    && !plan.all_out_ref_exprs().is_empty()
+                    && correlated
                     && scope.clause != "Pipe IF condition expression";
                 let semi_join = direct && in_expr.not_kw().is_none() && native_key(&ty);
-                let collect = grouped || (ty.contains_struct() && !semi_join);
+                // Projected membership must keep every outer row and distinguish
+                // an empty set from a miss against a set containing NULL.
+                let collect = projected
+                    || grouped
+                    || ((ty.contains_struct() || ty.is_interval() || matches!(ty, Ty::Array(_)))
+                        && !semi_join);
                 let value = if collect || ty.contains_struct() {
                     self.conform_to(value, &ty, &ty.arrow(), scope)?
                 } else {
@@ -2109,21 +2489,28 @@ impl Pass<'_> {
             Some((operand, at)) => Some((operand?, at)),
             None => None,
         };
+        let mut base = None;
         let conditions: Vec<Expr> = match operand {
             Some((operand, _)) => {
                 let mut values = vec![operand];
                 values.extend(conditions.iter().map(|(condition, _)| condition.clone()));
                 let (mut values, ty) = self.common(values, range, "The values of CASE", scope)?;
+                self.interval_key(&ty, range, "CASE")?;
                 let operand = values.remove(0);
-                (values.into_iter())
-                    .map(|value| {
-                        if ty.contains_struct() {
-                            library::subquery::struct_equal(operand.clone(), value)
-                        } else {
-                            operand.clone().eq(value)
-                        }
-                    })
-                    .collect()
+                if ty.is_interval() {
+                    base = Some(Box::new(operand));
+                    values
+                } else {
+                    (values.into_iter())
+                        .map(|value| {
+                            if ty.contains_struct() {
+                                library::subquery::struct_equal(operand.clone(), value)
+                            } else {
+                                operand.clone().eq(value)
+                            }
+                        })
+                        .collect()
+                }
             }
             None => (conditions.into_iter())
                 .map(|(condition, at)| self.boolean(condition, at, "A WHEN condition", scope))
@@ -2143,14 +2530,58 @@ impl Pass<'_> {
                 )
             }
         };
+        // Preserve branch evaluation for boolean results, as for IF.
+        // DataFusion rewrites one or two boolean WHENs into eager AND/OR.
+        // Longer cases can shrink to that size after constant folding.
+        if ty == Ty::Bool && base.is_none() {
+            use datafusion::logical_expr::{case, lit};
+            let mut result = otherwise;
+            for (condition, value) in conditions.into_iter().zip(values).rev() {
+                result = case(condition)
+                    .when(lit(true), value)
+                    .otherwise(result)
+                    .ok()?;
+            }
+            return Some(result);
+        }
         let when_then = (conditions.into_iter().zip(values))
             .map(|(when, then)| (Box::new(when), Box::new(then)))
             .collect();
         Some(Expr::Case(Case::new(
-            None,
+            base,
             when_then,
             Some(Box::new(otherwise)),
         )))
+    }
+
+    pub(super) fn check_key(
+        &mut self,
+        expr: &Expr,
+        scope: Scope,
+        at: TextRange,
+        operation: &str,
+    ) -> Option<()> {
+        if let Some(ty) = self.type_of(expr, scope).and_then(|t| Ty::of_arrow(&t)) {
+            self.interval_key(&ty, at, operation)?;
+        }
+        Some(())
+    }
+
+    pub(super) fn interval_key(&mut self, ty: &Ty, at: TextRange, operation: &str) -> Option<()> {
+        if let Err(message) = ty.key(operation) {
+            self.error(at, message);
+            return None;
+        }
+        Some(())
+    }
+
+    pub(super) fn refine_interval(target: DataType, from: &DataType) -> DataType {
+        if let (Some(ty), Some(actual)) = (Ty::of_arrow(&target), Ty::of_arrow(from)) {
+            if ty.has_general() {
+                return ty.join_intervals(&[&actual]).arrow();
+            }
+        }
+        target
     }
 
     fn cast(&mut self, cast_expr: &ast::CastExpr, scope: Scope) -> Option<Expr> {
@@ -2175,6 +2606,7 @@ impl Pass<'_> {
         };
         let value = value?;
         let from = self.type_of(&value, scope)?;
+        let target = Self::refine_interval(target, &from);
         let castable = match (Ty::of_arrow(&from), Ty::of_arrow(&target)) {
             (Some(from), Some(to)) => castable(&from, &to),
             _ => false,
@@ -2189,6 +2621,16 @@ impl Pass<'_> {
                 ),
             );
             return None;
+        }
+        if from.is_decimal() && target == DataType::Float64 {
+            return Some(library::decimal::to_float(value));
+        }
+        if from.is_floating() && target.is_decimal() {
+            return Some(library::decimal::to_decimal(
+                value,
+                &target,
+                cast_expr.safe_cast_kw().is_some(),
+            ));
         }
         // GoogleSQL writes floats, decimals, and dates and times in its own way.
         if Ty::of_arrow(&target) == Some(Ty::String) {
@@ -2278,6 +2720,15 @@ impl Pass<'_> {
         scope.schema?;
         let (elements, ty) = match declared {
             Some(ty) => {
+                let ty = if ty.has_general() {
+                    let actual = elements
+                        .iter()
+                        .map(|e| Ty::of_arrow(&self.type_of(e, scope)?))
+                        .collect::<Option<Vec<_>>>()?;
+                    ty.join_intervals(&actual.iter().collect::<Vec<_>>())
+                } else {
+                    ty
+                };
                 let elements = (elements.into_iter())
                     .map(|element| self.coerce_to(element, &ty, scope))
                     .collect::<Option<_>>()?;
@@ -2344,6 +2795,7 @@ impl Pass<'_> {
                         return None;
                     }
                 };
+                let ty = ty.join_intervals(&[&Ty::of_arrow(&self.type_of(&value, scope)?)?]);
                 value = self.coerce_to(value, &ty, scope)?;
             }
             if name.is_empty() {
@@ -2365,10 +2817,87 @@ impl Pass<'_> {
             .map(|key| {
                 let expr = self.child(key.expr(), scope)?;
                 let (asc, nulls_first) = direction(&key);
+                self.check_key(&expr, scope, key.syntax().text_range(), "ORDER BY")?;
                 Some(SortExpr::new(expr, asc, nulls_first))
             })
             .collect();
         keys.into_iter().collect()
+    }
+
+    fn having_filter(
+        &mut self,
+        having: library::Having,
+        filter: Option<Expr>,
+        scope: Scope,
+        range: TextRange,
+    ) -> Option<Expr> {
+        use datafusion::functions_aggregate::min_max::{max_udaf, min_udaf};
+        use datafusion::logical_expr::lit;
+
+        let Some(groups) = scope.groups else {
+            self.error(
+                range,
+                format!(
+                    "{} does not support HAVING MAX, HAVING MIN, MAX_BY or MIN_BY",
+                    scope.clause
+                ),
+            );
+            return None;
+        };
+        let ty = self.type_of(&having.key, scope)?;
+        self.check_key(&having.key, scope, range, "HAVING MIN/MAX")?;
+        let key = having.key;
+        // The partition window and its equality filter must see the same draw.
+        let mut once = |value: Expr| {
+            if !value.is_volatile() {
+                return Some(value);
+            }
+            let Some(inputs) = scope.having_inputs.filter(|_| !scope.marked) else {
+                self.error(range, format!("In {}, compute the volatile key or filter in a preceding |> EXTEND so each row uses one value", scope.clause));
+                return None;
+            };
+            let qualifier = self.qualifiers.fresh("__having");
+            inputs
+                .borrow_mut()
+                .push(value.alias_qualified(Some(qualifier.clone()), "value"));
+            Some(Expr::Column(datafusion::common::Column::new(
+                Some(qualifier),
+                "value",
+            )))
+        };
+        let key = once(key)?;
+        let filter = match filter {
+            Some(condition) => Some(once(condition)?),
+            None => None,
+        };
+        let partition = if scope.marked {
+            vec![lifting::mark_window(lifting::HAVING)]
+        } else {
+            groups.to_vec()
+        };
+        let window = |arg, max| {
+            let func = if max { max_udaf() } else { min_udaf() };
+            let mut w =
+                WindowFunction::new(WindowFunctionDefinition::AggregateUDF(func), vec![arg]);
+            w.params.partition_by = partition.clone();
+            w.params.window_frame = WindowFrame::new(None);
+            w.params.filter = filter.clone().map(Box::new);
+            Expr::from(w)
+        };
+        let winning = if ty.is_floating() {
+            // A NaN anywhere in the eligible rows invalidates both extrema.
+            // Adding zero gives both signs of zero the same Arrow comparison key.
+            let key = cast(key, DataType::Float64) + lit(0.0_f64);
+            let nan = datafusion::functions::expr_fn::isnan(key.clone());
+            let clean = window(nan, true).eq(lit(false));
+            clean.and(key.clone().eq(window(key, having.max)))
+        } else {
+            key.clone().eq(window(key, having.max))
+        };
+        Some(match filter {
+            Some(condition) => condition.and(winning),
+            None => winning,
+        })
     }
 
     /// A call of the library through its function's forms, with its clauses and its `OVER`.
@@ -2624,6 +3153,23 @@ impl Pass<'_> {
                 },
             );
         }
+        let lambda = call.arg_list().and_then(|list| {
+            list.arguments().find_map(|arg| {
+                if let ast::Argument::LambdaArg(arg) = arg {
+                    Some(arg)
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(arg) = &lambda {
+            if function.name != "ARRAY_ZIP"
+                && !function.forms.iter().any(|form| form.lambda().is_some())
+            {
+                self.unexpected_lambda(arg);
+                return None;
+            }
+        }
         if function.name == "REPLACE_FIELDS" {
             if safe {
                 let prefix = TextRange::new(path_range.start(), name_range.start());
@@ -2647,6 +3193,7 @@ impl Pass<'_> {
             return None;
         }
         let (fname, clauses) = (&function.name, function.clauses);
+        let concat_arrays = fname == "ARRAY_CONCAT_AGG";
         if !self.mr_call_allowed(fname, call, scope, safe) {
             return None;
         }
@@ -2715,6 +3262,22 @@ impl Pass<'_> {
             ok = false;
         }
         if let Some(list) = &list {
+            if concat_arrays && over.is_some() {
+                if let Some(order) = list.order_by() {
+                    self.error(
+                        order.range(),
+                        "ORDER BY in ARRAY_CONCAT_AGG arguments is not allowed with OVER",
+                    );
+                    ok = false;
+                }
+                if let Some(limit) = list.call_limit() {
+                    self.error(
+                        limit.range(),
+                        "LIMIT in ARRAY_CONCAT_AGG arguments is not allowed with OVER",
+                    );
+                    ok = false;
+                }
+            }
             if list.order_by().is_some() && !clauses.order_by {
                 self.error(
                     range,
@@ -2795,6 +3358,22 @@ impl Pass<'_> {
                 ok = false;
             }
             _ => {}
+        }
+        if function.name == "ARRAY_ZIP"
+            || lambda.is_some()
+            || (!function.forms.is_empty() && function.forms.iter().all(|f| f.lambda().is_some()))
+        {
+            if star {
+                self.error(range, format!("{fname} takes no `*`"));
+                return None;
+            }
+            if !ok {
+                return None;
+            }
+            if function.name == "ARRAY_ZIP" {
+                return self.array_zip(call, function, safe, scope);
+            }
+            return self.array_lambda(call, function, safe, scope);
         }
         // The arguments, each by the kind of its parameter.
         let mut args = Vec::new();
@@ -2885,12 +3464,6 @@ impl Pass<'_> {
                 .filter(|builtin| builtin.is_tool())
                 .map(|_| names.join("."))
         };
-        let is_chart_expr = |expr: &Expr, schema: Option<&DFSchema>| -> bool {
-            schema.is_some_and(|schema| {
-                expr.to_field(schema)
-                    .is_ok_and(|(_, field)| crate::functions::composition::is_chart(&field))
-            })
-        };
         for (position, argument) in list.iter().flat_map(|list| list.arguments()).enumerate() {
             // An error of a target is at the target, without its marker.
             let arg_range = match &argument {
@@ -2907,6 +3480,11 @@ impl Pass<'_> {
                     arg.expr(),
                     arg.amp(),
                 ),
+                ast::Argument::LambdaArg(arg) => {
+                    self.unexpected_lambda(arg);
+                    ok = false;
+                    continue;
+                }
                 ast::Argument::TableArg(_) | ast::Argument::NamedTableArg(_) => {
                     self.error(
                         argument.syntax().text_range(),
@@ -3560,10 +4138,21 @@ impl Pass<'_> {
             None => Some(Vec::new()),
         };
         let over = match &over {
-            Some(over) => self.over(over, fname, clauses.over, window_scope).map(Some),
+            Some(over) => {
+                // Check the resolved window before applying the implicit frame.
+                let allowed = if concat_arrays && distinct {
+                    Over::Optional {
+                        order_by: Need::Forbidden,
+                        frame: false,
+                    }
+                } else {
+                    clauses.over
+                };
+                self.over(over, fname, allowed, window_scope).map(Some)
+            }
             None => Some(None),
         };
-        let (order_by, over) = (order_by?, over?);
+        let (mut order_by, over) = (order_by?, over?);
         if !ok {
             return None;
         }
@@ -3575,6 +4164,74 @@ impl Pass<'_> {
             self.mr_modifier(condition);
         }
         let schema = scope.schema?;
+        if let Some(op) = library::array::Op::named(fname) {
+            if let Some(i) = args.iter().position(|(name, _)| name.is_some()) {
+                self.error(
+                    ranges[i],
+                    format!("{fname} takes positional arguments only"),
+                );
+                return None;
+            }
+            let syntax: Vec<_> = list
+                .iter()
+                .flat_map(|l| l.arguments())
+                .filter_map(|a| match a {
+                    ast::Argument::Arg(a) => a.expr(),
+                    _ => None,
+                })
+                .collect();
+            if syntax.len() == args.len() {
+                self.array_arguments(op, &syntax, &mut args, arg_scope)?;
+            }
+        }
+        if concat_arrays {
+            if let [(_, Arg::Value(value))] = args.as_slice() {
+                if self.type_of(value, arg_scope)? == DataType::Null {
+                    self.error(
+                        ranges[0],
+                        "ARRAY_CONCAT_AGG requires an array. Use CAST(NULL AS ARRAY<INT64>) for a null array",
+                    );
+                    return None;
+                }
+                if let Some(order) = list.as_ref().and_then(|list| list.order_by()) {
+                    for (syntax, key) in order.order_keys().zip(&mut order_by) {
+                        if distinct && key.expr != *value {
+                            self.error(
+                                syntax.range(),
+                                "ARRAY_CONCAT_AGG with DISTINCT can order only by the input array",
+                            );
+                            return None;
+                        }
+                        let raw = self.type_of(&key.expr, arg_scope)?;
+                        if is_chart_expr(&key.expr, arg_scope.schema)
+                            || library::array::element_field(&raw)
+                                .is_some_and(|f| library::array::contains_chart(f))
+                        {
+                            self.error(
+                                syntax.range(),
+                                "ARRAY_CONCAT_AGG cannot order by chart values",
+                            );
+                            return None;
+                        }
+                        let mut ty = &raw;
+                        while let Some(item) = library::array::element_field(ty) {
+                            ty = item.data_type();
+                        }
+                        if matches!(Ty::of_arrow(ty), Some(Ty::Struct(_))) {
+                            self.error(
+                                syntax.range(),
+                                "ARRAY_CONCAT_AGG cannot order by STRUCT values",
+                            );
+                            return None;
+                        }
+                        if ty != &raw || Ty::of_arrow(ty) == Some(Ty::Float64) {
+                            key.expr =
+                                library::array::concat::SORT_KEY.call(vec![key.expr.clone()]);
+                        }
+                    }
+                }
+            }
+        }
         let (planned, resolved) =
             match function.plan_resolved(args, star, safe, null_treatment, self.context(schema)) {
                 Ok(planned) => planned,
@@ -3600,6 +4257,13 @@ impl Pass<'_> {
             Some(ty) => cast(expr, ty),
             None => expr,
         };
+        if distinct {
+            if let Planned::Aggregate { args, .. } = &planned {
+                for arg in args {
+                    self.check_key(arg, scope, range, "DISTINCT")?;
+                }
+            }
+        }
         // A call that plans no aggregate takes no `WHERE` modifier.
         if condition.is_some() && !matches!(planned, Planned::Aggregate { .. }) {
             self.error(
@@ -3624,6 +4288,7 @@ impl Pass<'_> {
                 func,
                 args,
                 filter,
+                having: implicit,
                 result,
             } => match over {
                 Some(over) => {
@@ -3649,8 +4314,11 @@ impl Pass<'_> {
                             );
                             return None;
                         }
-                        function.params.distinct = distinct;
+                        function.params.distinct = distinct && !concat_arrays;
                         function.params.filter = selected(filter).map(Box::new);
+                    }
+                    if concat_arrays {
+                        window = library::array::concat::finish(window, distinct, None);
                     }
                     Some(typed(window, result))
                 }
@@ -3663,41 +4331,21 @@ impl Pass<'_> {
                         self.error(range, message);
                         return None;
                     }
-                    let mut filter = selected(filter);
-                    if let Some((max, value)) = having {
-                        let value = value?;
-                        let Some(groups) = scope.groups else {
-                            self.error(
-                                range,
-                                "The keep of lump doesn't take HAVING MAX or HAVING MIN",
-                            );
+                    let having = match (implicit, having) {
+                        (Some(having), None) => Some(having),
+                        (None, Some((max, key))) => Some(library::Having { max, key: key? }),
+                        (None, None) => None,
+                        (Some(_), Some(_)) => {
+                            self.error(range, format!("{fname} already selects an extreme key"));
                             return None;
-                        };
-                        // The rows of the greatest or the least value of the rows of the group that
-                        // the `WHERE` modifier selects.
-                        let extreme = match max {
-                            true => datafusion::functions_aggregate::min_max::max_udaf(),
-                            false => datafusion::functions_aggregate::min_max::min_udaf(),
-                        };
-                        let mut extreme = Window {
-                            partition: groups.to_vec(),
-                            order: Vec::new(),
-                            frame: WindowFrame::new(None),
                         }
-                        .window(
-                            WindowFunctionDefinition::AggregateUDF(extreme),
-                            vec![value.clone()],
-                            None,
-                        );
-                        if let Expr::WindowFunction(window) = &mut extreme {
-                            window.params.filter = condition.clone().map(Box::new);
+                    };
+                    let filter = match having {
+                        Some(having) => {
+                            Some(self.having_filter(having, selected(filter), scope, range)?)
                         }
-                        let condition = value.eq(extreme);
-                        filter = Some(match filter {
-                            Some(filter) => filter.and(condition),
-                            None => condition,
-                        });
-                    }
+                        None => selected(filter),
+                    };
                     let (order_by, null_treatment) = self.mr_aggregate_order(
                         fname,
                         clauses.order_by,
@@ -3726,14 +4374,26 @@ impl Pass<'_> {
                     let aggregate = AggregateFunction::new_udf(
                         func,
                         args,
-                        distinct,
+                        distinct && !concat_arrays,
                         filter.map(Box::new),
                         order_by,
                         null_treatment,
                     );
-                    let aggregate = match limit {
-                        Some(limit) => limited(fname, aggregate, limit?),
-                        None => Expr::AggregateFunction(aggregate),
+                    let aggregate = if concat_arrays {
+                        let limit = match limit {
+                            Some(n) => Some(n?),
+                            None => None,
+                        };
+                        library::array::concat::finish(
+                            Expr::AggregateFunction(aggregate),
+                            distinct,
+                            limit,
+                        )
+                    } else {
+                        match limit {
+                            Some(limit) => limited(fname, aggregate, limit?),
+                            None => Expr::AggregateFunction(aggregate),
+                        }
                     };
                     if marked {
                         let order: Vec<SortExpr> = match &aggregate {
@@ -3793,6 +4453,7 @@ impl Pass<'_> {
                         Some(DefaultWindow::Whole) | None => Vec::new(),
                     },
                     order: Vec::new(),
+                    interval_order: false,
                     frame: WindowFrame::new(None),
                 });
                 Some(typed(over.window(func, args, null_treatment), result))
@@ -3916,10 +4577,7 @@ impl Pass<'_> {
         // `POW(10, 6)` in an explicit domain.
         let names: Vec<Option<String>> = (call.arg_list().iter())
             .flat_map(|list| list.arguments())
-            .map(|argument| match argument {
-                ast::Argument::NamedArg(named) => named.name_ref().and_then(|name| name.text()),
-                _ => None,
-            })
+            .map(|argument| argument.label()?.text())
             .collect();
         if library
             .get(name)
@@ -4084,10 +4742,26 @@ impl Pass<'_> {
             None => None,
         };
         let mut partition: Vec<Expr> = partition.into_iter().collect::<Option<_>>()?;
+        for key in &partition {
+            self.check_key(key, scope, range, "PARTITION BY")?;
+        }
         if let Some(name) = &named {
             partition = vec![lifting::mark_window(name)];
         }
-        let order = order?;
+        let mut order = order?;
+        // DataFusion requires numeric keys for its ordered window frames.
+        // Keep the SQL constraint when a caller supplies a frame later.
+        let mut interval_order = false;
+        for key in &mut order {
+            key.expr = match self.type_of(&key.expr, scope) {
+                Some(DataType::Duration(_)) => cast(key.expr.clone(), DataType::Int64),
+                Some(DataType::Interval(datafusion::arrow::datatypes::IntervalUnit::YearMonth)) => {
+                    library::interval::MONTH_COUNT.call(vec![key.expr.clone()])
+                }
+                _ => continue,
+            };
+            interval_order = true;
+        }
         match order_need {
             // A window over a window of a mark call takes its default order.
             Need::Required if order.is_empty() && named.is_none() => {
@@ -4107,11 +4781,33 @@ impl Pass<'_> {
             _ => {}
         }
         let frame = frame.unwrap_or_else(|| WindowFrame::new((!order.is_empty()).then_some(false)));
+        self.check_frame(&frame, interval_order, range)?;
         Some(Window {
+            interval_order,
             partition,
             order,
             frame,
         })
+    }
+
+    fn check_frame(
+        &mut self,
+        frame: &WindowFrame,
+        interval_order: bool,
+        range: TextRange,
+    ) -> Option<()> {
+        let offset = |bound: &WindowFrameBound| matches!(bound, WindowFrameBound::Preceding(v) | WindowFrameBound::Following(v) if !v.is_null());
+        if interval_order
+            && frame.units == WindowFrameUnits::Range
+            && (offset(&frame.start_bound) || offset(&frame.end_bound))
+        {
+            self.error(
+                range,
+                "An offset RANGE frame requires a numeric ORDER BY key",
+            );
+            return None;
+        }
+        Some(())
     }
 
     /// The window of an `OVER` clause in the body of a window function, which reads the window of
@@ -4203,7 +4899,9 @@ impl Pass<'_> {
             }
             _ => {}
         }
+        self.check_frame(&frame, caller.interval_order, range)?;
         Some(Window {
+            interval_order: caller.interval_order,
             partition: caller.partition.clone(),
             order: caller.order.clone(),
             frame,
@@ -4466,11 +5164,10 @@ fn limited(name: &str, aggregate: AggregateFunction, n: Expr) -> Expr {
     array_to_string(array_slice(values, one, n, None), delimiter)
 }
 
-/// Arrow keys distinguish signed zeros and compare interval components.
-/// These need the SQL comparator, even inside a nested struct.
+/// Arrow keys distinguish signed zeros, even inside a nested struct.
 fn native_key(ty: &Ty) -> bool {
     match ty {
-        Ty::Float64 | Ty::Interval => false,
+        Ty::Float64 => false,
         Ty::Array(element) => native_key(element),
         Ty::Struct(fields) => fields.iter().all(|(_, field)| native_key(field)),
         _ => true,
@@ -4603,6 +5300,7 @@ fn outer_reference(expr: Expr, schema: Option<&DFSchema>) -> Option<Expr> {
 pub(crate) struct Window {
     pub partition: Vec<Expr>,
     pub order: Vec<SortExpr>,
+    pub interval_order: bool,
     frame: WindowFrame,
 }
 
@@ -4745,9 +5443,63 @@ fn string_literals(expr: &ast::Expr) -> Vec<TextRange> {
     }
 }
 
-/// Whether `expr` is the string literal `'typst'`, the syntax of `TEXT_SYNTAX_TYPST`, which
-/// reads a text as Typst markup. A syntax that is not a literal reads it as no syntax that the
-/// analysis knows, so no string of its call is markup.
+// Unary plus preserves a numeric literal, just like parentheses.
+pub(super) fn literal_operand(mut expr: ast::Expr) -> Option<ast::Expr> {
+    loop {
+        match unparen(expr)? {
+            ast::Expr::PrefixExpr(p) if p.operator()? == PrefixOp::Plus => expr = p.expr()?,
+            other => return Some(other),
+        }
+    }
+}
+
+fn number_token(expr: ast::Expr) -> Option<(ast::Literal, bool)> {
+    let (expr, negative) = match literal_operand(expr)? {
+        // A minus belongs to the token only when applied directly to a number.
+        ast::Expr::PrefixExpr(p) if p.operator()? == PrefixOp::Neg => (p.expr()?, true),
+        e => (e, false),
+    };
+    let ast::Expr::Literal(lit) = expr else {
+        return None;
+    };
+    matches!(lit.kind()?, LiteralKind::Float | LiteralKind::Int).then_some((lit, negative))
+}
+
+fn inferred_list(expr: &ast::Expr) -> bool {
+    fn literal(expr: ast::Expr) -> bool {
+        match unparen(expr) {
+            // Typed literals fix the element type even without ARRAY<T>.
+            Some(ast::Expr::Literal(_)) => true,
+            Some(ast::Expr::TupleExpr(t)) => t.exprs().all(literal),
+            Some(ast::Expr::ArrayExpr(a)) => a.ty().is_none() && a.exprs().all(literal),
+            Some(ast::Expr::StructExpr(s)) => {
+                s.struct_fields().next().is_none()
+                    && s.aliased_exprs().all(|e| e.expr().is_some_and(literal))
+            }
+            Some(expr) => number_token(expr).is_some(),
+            None => false,
+        }
+    }
+    matches!(unparen(expr.clone()),Some(ast::Expr::ArrayExpr(a)) if a.ty().is_none() && a.exprs().all(literal))
+}
+
+fn same_fields(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Struct(a), Ty::Struct(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|((_, x), (_, y))| same_fields(x, y))
+        }
+        (Ty::Array(a), Ty::Array(b)) => same_fields(a, b),
+        _ => a == b,
+    }
+}
+
+fn unparen(mut expr: ast::Expr) -> Option<ast::Expr> {
+    while let ast::Expr::ParenExpr(p) = expr {
+        expr = p.expr()?;
+    }
+    Some(expr)
+}
+
 /// The value of `expr` when it is a string literal.
 pub(super) fn literal_string(expr: &ast::Expr) -> Option<String> {
     match expr {

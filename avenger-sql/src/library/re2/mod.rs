@@ -13,6 +13,7 @@
 //! The functions compile each distinct pattern once, so a pattern from a column, which differs
 //! from row to row, runs as a literal does.
 
+use crate::library::error::value_err;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
@@ -22,7 +23,7 @@ use datafusion::{
         compute::cast,
         datatypes::DataType,
     },
-    common::{exec_err, Result},
+    common::Result,
     logical_expr::{
         ColumnarValue, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
     },
@@ -113,7 +114,7 @@ impl Patterns {
                 self.0.insert(pattern.to_string(), compiled.clone());
                 Ok(compiled)
             }
-            Err(error) => exec_err!("the pattern `{pattern}` doesn't compile: {error}"),
+            Err(error) => value_err!("the pattern `{pattern}` doesn't compile: {error}"),
         }
     }
 }
@@ -218,7 +219,7 @@ impl ScalarUDFImpl for Re2Function {
                     }
                     let re2 = patterns.get(regexps.value(row))?;
                     if re2.groups > 1 {
-                        return exec_err!(
+                        return value_err!(
                             "the pattern of REGEXP_EXTRACT has at most one capturing group"
                         );
                     }
@@ -241,7 +242,7 @@ impl ScalarUDFImpl for Re2Function {
                     let re2 = patterns.get(regexps.value(row))?;
                     let pieces = match pieces(rewrites.value(row), re2.groups) {
                         Ok(pieces) => pieces,
-                        Err(error) => return exec_err!("{error}"),
+                        Err(error) => return value_err!("{error}"),
                     };
                     let replaced =
                         re2.regex

@@ -680,3 +680,55 @@ fn hover_on_a_replacement_path_shows_the_input_field_type() {
     let (_, call) = hover(&doc, "REPLACE_FIELDS", 0).unwrap();
     assert!(call.contains("field.path"), "{call}");
 }
+
+#[test]
+fn by_functions_explain_which_row_supplies_the_value() {
+    for (name, extreme) in [("MIN_BY", "MIN"), ("MAX_BY", "MAX")] {
+        let document = document(&format!(
+            "FROM penguins |> AGGREGATE {name}(species, body_mass_g) AS picked"
+        ));
+        let (_, markdown) = hover(&document, name, 0).unwrap();
+        assert!(
+            markdown.contains(&format!("ANY_VALUE(value HAVING {extreme} key)")),
+            "{markdown}"
+        );
+    }
+}
+
+#[test]
+fn lambda_element_and_index_types() {
+    let doc =
+        document("FROM penguins |> SELECT ARRAY_FIND([STRUCT(1 AS seq)], cmd -> cmd.seq=1,'LAST')");
+    assert!(hover(&doc, "cmd", 1).unwrap().1.contains("seq"));
+    let mode = hover(&doc, "'LAST'", 0).unwrap().1;
+    assert!(
+        mode.contains("find_mode") && mode.contains("'FIRST'"),
+        "{mode}"
+    );
+    let doc =
+        document("FROM penguins |> SELECT ARRAY_FIND([STRUCT(1 AS seq)], cmd -> cmd.seq=1,'L')");
+    assert!(hover(&doc, "cmd", 1).unwrap().1.contains("seq"));
+    let doc =
+        document("FROM penguins |> SELECT ARRAY_TRANSFORM(['a'],(value,idx)->IF(idx=0,value,''))");
+    assert!(hover(&doc, "value", 1).unwrap().1.contains("STRING"));
+    assert!(hover(&doc, "idx", 1).unwrap().1.contains("INT64"));
+}
+
+#[test]
+fn zip_label_and_body() {
+    let doc = document("FROM penguins |> SELECT ARRAY_ZIP([1],['a'],transformation=>(dx,dy)->dy)");
+    assert!(hover(&doc, "transformation", 0)
+        .unwrap()
+        .1
+        .contains("one parameter per array"));
+    assert!(hover(&doc, "dy", 1).unwrap().1.contains("STRING"));
+    let resolved = hover(&doc, "ARRAY_ZIP", 0).unwrap().1;
+    assert!(
+        resolved.contains("FUNCTION<(INT64, STRING)->STRING>) -> ARRAY<STRING>"),
+        "{resolved}"
+    );
+    let doc = document("FROM penguins |> SELECT ARRAY_ZIP([1],['a'],(dx,dy)->dy,mode=>)");
+    assert!(hover(&doc, "dy", 1).unwrap().1.contains("STRING"));
+    let doc = document("FROM penguins |> SELECT ARRAY_ZIP([1],['a'],(dx,dy)->dy,mode=>'P')");
+    assert!(hover(&doc, "dy", 1).unwrap().1.contains("STRING"));
+}

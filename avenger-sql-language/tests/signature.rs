@@ -314,3 +314,76 @@ fn text_input_signature_marks_both_writable_arguments() {
         signature.label
     );
 }
+
+#[test]
+fn by_functions_take_independent_value_and_key_types() {
+    for name in ["MIN_BY", "MAX_BY"] {
+        let help = help(&format!(
+            "FROM penguins |> AGGREGATE {name}(species, $0body_mass_g)"
+        ))
+        .unwrap();
+        let signature = &help.signatures[help.active_signature];
+        assert_eq!(active(signature), Some("key: K"));
+        assert!(signature.label.contains("value: T"));
+    }
+}
+
+#[test]
+fn lambda_signatures() {
+    for (call, index) in [
+        ("ARRAY_FIND([1],$01)", 0),
+        ("ARRAY_OFFSETS([1], x -> $0)", 1),
+        ("ARRAY_FIND_ALL([1], x -> x=$01)", 1),
+        ("ARRAY_INCLUDES([1],$01)", 0),
+        ("ARRAY_INCLUDES([1], x -> $0)", 1),
+        ("ARRAY_TRANSFORM([2],(x,i) -> $0", 1),
+        ("ARRAY_TRANSFORM([1], (x,$0 i) -> x+i)", 1),
+        ("ARRAY_FILTER([1],(x,i) $0-> )", 1),
+        ("ARRAY_FILTER([1],x->$0x=1)", 0),
+    ] {
+        let help = help(&format!("FROM penguins |> SELECT {call}")).unwrap();
+        assert_eq!(help.signatures.len(), 2);
+        assert_eq!(help.active_signature, index, "{call}");
+        assert_eq!(help.signatures[index].active_parameter, Some(1));
+    }
+}
+
+#[test]
+fn find_mode_follows_a_value_or_a_predicate() {
+    for (arg, expected) in [("1", 0), ("x -> x=1", 1)] {
+        let help = help(&format!(
+            "FROM penguins |> SELECT ARRAY_OFFSET([1], {arg}, $0'LAST')"
+        ))
+        .unwrap();
+        assert_eq!(help.active_signature, expected);
+        assert!(active(&help.signatures[expected])
+            .unwrap()
+            .starts_with("find_mode"));
+    }
+}
+
+#[test]
+fn zip_with_named_transformation() {
+    for (args, active) in [
+        ("mode=>'PAD', $0", 2),
+        ("transformation=>(a,b)->a, $0", 3),
+        ("(a,b)->a, $0", 3),
+        ("transformation=>(a)->$0", 2),
+        ("mode=>'PAD', transformation=>(a,b)->$0b", 2),
+        ("transformation=>(a,b)->a+b, mode=>$0'PAD'", 3),
+    ] {
+        let h = help(&format!(
+            "FROM penguins |> SELECT ARRAY_ZIP([1],[2],{args})"
+        ))
+        .unwrap();
+        assert_eq!(h.active_signature, 3);
+        assert_eq!(h.signatures[3].active_parameter, Some(active));
+    }
+}
+
+#[test]
+fn zip_after_mode_uses_the_input_count() {
+    let h = help("FROM penguins |> SELECT ARRAY_ZIP([1],[2],[3],mode=>'PAD',$0)").unwrap();
+    assert_eq!(h.active_signature, 4);
+    assert_eq!(h.signatures[4].active_parameter, Some(3));
+}

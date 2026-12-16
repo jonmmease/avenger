@@ -25,7 +25,9 @@ use datafusion::{
         rank::{dense_rank_udwf, percent_rank_udwf, rank_udwf},
         row_number::row_number_udwf,
     },
-    logical_expr::{expr::NullTreatment, AggregateUDF, Expr, WindowFunctionDefinition, WindowUDF},
+    logical_expr::{
+        expr::NullTreatment, AggregateUDF, Expr, ExprSchemable, WindowFunctionDefinition, WindowUDF,
+    },
 };
 
 use super::{
@@ -73,6 +75,7 @@ pub(super) fn functions() -> Vec<Function> {
             .param("condition", "The condition of each row. `FALSE` and `NULL` don't count.")
             .form("(condition: BOOL) -> INT64", |call| {
                 Ok(Planned::Aggregate {
+                    having: None,
                     func: count_udaf(),
                     args: vec![lit_i64(1)],
                     filter: Some(call.arg(0)),
@@ -123,9 +126,31 @@ pub(super) fn functions() -> Vec<Function> {
         spread("VAR_POP", "Returns the population variance of the values that are not `NULL`.", var_pop_udaf)
             .worded(Wording::Words("Variance of"))
             .example(&format!("{SPREAD} |> AGGREGATE VAR_POP(x) AS variance"), "variance\n2.6666666666666665"),
+        by("MIN_BY", false),
+        by("MAX_BY", true),
         unary("ANY_VALUE", "Returns a value of the group, which can be any of them.", "(value: T) -> T where T: ANY", any_value_udaf)
             .keeps_scale()
             .example("FROM UNNEST([7, 7]) AS x |> AGGREGATE ANY_VALUE(x) AS one", "one\n7"),
+        Function::aggregate("ARRAY_CONCAT_AGG", "Concatenates arrays across a group or window.")
+            .description("Null arrays are skipped. Null elements are kept. With no contributing arrays the result is null. `ORDER BY` orders the arrays. `DISTINCT` removes repeated whole arrays. `LIMIT` counts arrays, including empty ones.")
+            .param("array", "The array from each row.")
+            .form("(array: ARRAY<T>) -> ARRAY<T> where T: ANY", |call| {
+                let mut array = call.arg(0);
+                let ty = call.type_of(&array)?;
+                let item = super::array::element_field(&ty)
+                    .ok_or_else(|| call.error_at(0, "Expected an array"))?;
+                if super::array::contains_chart(item) {
+                    return Err(call.error_at(0, "ARRAY_CONCAT_AGG cannot concatenate chart values"));
+                }
+                let target = DataType::List(super::array::decoded_field(item));
+                if ty != target {
+                    array = cast(array, target);
+                }
+                Ok(aggregate(array_agg_udaf(), vec![array]))
+            })
+            .distinct().order_by().limit().safe()
+            .note("The implementation collects the group or window frame before applying the limit.")
+            .example("FROM UNNEST([1, 2, 3]) AS x |> AGGREGATE ARRAY_CONCAT_AGG([x, x] ORDER BY x LIMIT 2) AS items", "items\n[1, 1, 2, 2]"),
         unary("ARRAY_AGG", "Returns an array of the values of the group.", "(value: T) -> ARRAY<T> where T: ANY", array_agg_udaf)
             .description("`ORDER BY` orders the elements, and `IGNORE NULLS` leaves out the `NULL` values.")
             .distinct()
@@ -158,6 +183,7 @@ pub(super) fn functions() -> Vec<Function> {
             .param("value", "The value of each row.")
             .param("percentile", PERCENTILE)
             .form("(value: T, percentile: FLOAT64) -> T where T: ANY", |call| {
+                call.key("T")?;
                 let percentile = percentile_arg(call, "PERCENTILE_DISC")?;
                 let udaf = percentile::udaf(Kind::Disc, respects_nulls(call));
                 Ok(aggregate(udaf, vec![call.arg(0), percentile]))
@@ -307,10 +333,12 @@ fn percentile_arg(call: &Call, function: &str) -> Result<Expr, CallError> {
     let value = one_value(call, 1, function)?;
     // A decimal percentile, which the form casts to a float.
     if let Expr::Cast(cast) = &value {
-        if matches!(
-            call.type_of(&cast.expr)?,
-            DataType::Decimal128(..) | DataType::Decimal256(..)
-        ) {
+        // decimal::to_float goes through text to avoid double rounding.
+        let source = match cast.expr.as_ref() {
+            Expr::Cast(inner) if inner.field.data_type() == &DataType::Utf8 => &inner.expr,
+            _ => &cast.expr,
+        };
+        if call.type_of(source)?.is_decimal() {
             return Err(call.error_at(
                 1,
                 format!("{function} takes a FLOAT64 percentile, not a NUMERIC or BIGNUMERIC percentile: write it as a FLOAT64"),
@@ -371,8 +399,41 @@ fn lag_lead(
         )
 }
 
+fn by(name: &str, max: bool) -> Function {
+    let (direction, extreme, example) = if max {
+        ("largest", "MAX", "last")
+    } else {
+        ("smallest", "MIN", "first")
+    };
+    Function::aggregate(name, &format!("Returns a value from a row with the {direction} key."))
+        .param("value", "The value to return from the selected row.")
+        .param("key", "An orderable value that selects the row.")
+        .form("(value: T, key: K) -> T where T: ANY, K: ANY", move |call| {
+            call.key("K")?;
+            let key = call.arg(1);
+            let (_, field) = key.to_field(call.context.schema)?;
+            if crate::functions::composition::is_chart(&field)
+                || matches!(super::Ty::of_arrow(field.data_type()), Some(super::Ty::Struct(_) | super::Ty::Array(_)))
+            {
+                return Err(call.error_at(1, "The key must be an orderable scalar"));
+            }
+            Ok(Planned::Aggregate {
+                func: any_value_udaf(),
+                args: vec![call.arg(0)],
+                having: Some(super::Having { max, key }),
+                filter: None,
+                result: None,
+            })
+        })
+        .without_window()
+        .keeps_scale()
+        .description(&format!("Equivalent to `ANY_VALUE(value HAVING {extreme} key)`. Avenger applies an optional `WHERE` condition before comparing keys. Null keys do not participate. An empty group, all-null keys or a NaN key gives `NULL`. Ties can return any non-null value among the winning rows, or `NULL` if all their values are null."))
+        .example(&format!("FROM UNNEST([STRUCT('first' AS k, 1 AS seq), STRUCT('last', 2)]) AS cmd |> AGGREGATE {name}(cmd.k, cmd.seq) AS event"), &format!("event\n'{example}'"))
+}
+
 fn aggregate(func: Arc<AggregateUDF>, args: Vec<Expr>) -> Planned {
     Planned::Aggregate {
+        having: None,
         func,
         args,
         filter: None,
@@ -413,9 +474,13 @@ fn unary(
     declaration: &str,
     udaf: fn() -> Arc<AggregateUDF>,
 ) -> Function {
+    let extreme = matches!(name, "MIN" | "MAX");
     Function::aggregate(name, summary)
         .param("value", "The value of each row.")
         .form(declaration, move |call| {
+            if extreme {
+                call.key("T")?;
+            }
             Ok(aggregate(udaf(), vec![call.arg(0)]))
         })
 }

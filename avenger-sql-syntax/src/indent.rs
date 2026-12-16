@@ -396,8 +396,9 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
                 | K::R_BRACK
         ),
     };
-    let trailing = is_operator(text, prev)
-        && (prev.kind != K::STAR || before.len() >= 2 && operand(before[before.len() - 2]));
+    let trailing = prev.kind == K::THIN_ARROW
+        || is_operator(text, prev)
+            && (prev.kind != K::STAR || before.len() >= 2 && operand(before[before.len() - 2]));
     let starts_operator = first.is_some_and(|first| is_operator(text, first));
     if (starts_operator || trailing) && !item {
         let start = lines.start(usize::from(prev.range.start()));

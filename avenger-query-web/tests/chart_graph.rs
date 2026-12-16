@@ -829,3 +829,28 @@ async fn a_linked_reader_keeps_sibling_filters_in_a_browser() {
         }
     }
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+async fn interval_families_survive_ticks() {
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let bytes =
+        include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/intervals.graph");
+    let graph = ChartGraph::decode(bytes, &session.state()).unwrap();
+    let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
+    for n in 0..=2 {
+        graph
+            .tick(Duration::from_secs(n), &clauses, &values)
+            .await
+            .unwrap();
+        graph.run(&clauses, &values, None).await.unwrap();
+    }
+    assert_eq!(
+        graph.scheduled_values()["d"],
+        ScalarValue::DurationMicrosecond(Some(259_200_000_000))
+    );
+    assert_eq!(
+        graph.scheduled_values()["m"],
+        ScalarValue::IntervalYearMonth(Some(2))
+    );
+}

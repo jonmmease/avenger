@@ -327,3 +327,40 @@ fn a_partition_requires_distinct_named_scalar_columns() {
     assert!(Partition::try_from_arrays([("x".into(), numbers(&[]))]).is_err());
     assert!(Partition::try_from_arrays([("x".into(), numbers(&[1., 2.]))]).is_err());
 }
+
+#[test]
+fn zero_months_and_zero_days_have_different_writers() {
+    use arrow::array::{DurationMicrosecondArray, IntervalYearMonthArray};
+    let partition = |value: ArrayRef| Partition::try_from_arrays([("span".into(), value)]).unwrap();
+    let month = partition(Arc::new(IntervalYearMonthArray::from(vec![0])));
+    let day = partition(Arc::new(DurationMicrosecondArray::from(vec![0])));
+    assert!(!month.matches(&day.arrays().collect()));
+    assert_eq!(std::collections::HashSet::from([month, day]).len(), 2);
+}
+
+#[test]
+fn a_dictionary_partition_cannot_cast_months_to_a_duration() {
+    use arrow::array::{DurationMicrosecondArray, Int32Array, IntervalYearMonthArray};
+    let values = Arc::new(DurationMicrosecondArray::from(vec![0])) as ArrayRef;
+    let keys =
+        DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![0]), values.clone()).unwrap();
+    let batch =
+        RecordBatch::try_from_iter([("span", Arc::new(keys) as ArrayRef), ("x", numbers(&[1.]))])
+            .unwrap();
+    let options = SelectedOptions {
+        exclude_own: vec!["panels".into()],
+        faceted: true,
+        ..Default::default()
+    };
+    let mask = |key: ArrayRef| {
+        let mut clause = Clause::new("panels").condition(range("x", 0., 2.));
+        clause.partition = Partition::try_from_arrays([("span".into(), key)]).unwrap();
+        SelectionState::new(Resolution::Union, vec![clause]).mask(&options, &batch)
+    };
+    mask(values).unwrap();
+    let error = mask(Arc::new(IntervalYearMonthArray::from(vec![0]))).unwrap_err();
+    assert!(
+        error.to_string().contains("incompatible INTERVAL"),
+        "{error}"
+    );
+}

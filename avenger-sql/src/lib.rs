@@ -190,6 +190,7 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
         .with_optimizer_rules(rules)
         .with_physical_optimizer_rules(physical)
         .build();
+    library::array::lambda::register(&mut *state)?;
     // `selected`, which a read of a selection plans, and the rewrite that names a selection that
     // a run did not bind.
     if !state.scalar_functions().contains_key("selected") {

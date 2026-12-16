@@ -116,6 +116,7 @@
   "<<"
   ">>"
   "=>"
+  "->"
   "|>"
   "$"
   ".*"
@@ -150,6 +151,9 @@
 ; The names that nodes define
 
 (alias
+  (name) @variable)
+
+(with_binding
   (name) @variable)
 
 (pipe_as
@@ -201,6 +205,9 @@
 (parameter
   (name) @variable.parameter)
 
+(lambda_arg
+  (name) @variable.parameter)
+
 (option_entry
   (name) @property)
 
@@ -228,6 +235,9 @@
 
 (rename_item
   (name_ref) @variable)
+
+(lambda_arg
+  name: (name_ref) @variable.parameter)
 
 (named_arg
   (name_ref) @variable.parameter)
@@ -371,6 +381,7 @@
   (interval_expr (path_expr (path . (name_ref) @variable)))
   (is_distinct_expr (path_expr (path . (name_ref) @variable)))
   (is_expr (path_expr (path . (name_ref) @variable)))
+  (lambda_arg (path_expr (path . (name_ref) @variable)))
   (like_expr (path_expr (path . (name_ref) @variable)))
   (limit_offset (path_expr (path . (name_ref) @variable)))
   (measure (path_expr (path . (name_ref) @variable)))
@@ -399,6 +410,8 @@
   (time_zone (path_expr (path . (name_ref) @variable)))
   (tuple_expr (path_expr (path . (name_ref) @variable)))
   (when_clause (path_expr (path . (name_ref) @variable)))
+  (with_binding (path_expr (path . (name_ref) @variable)))
+  (with_expr (path_expr (path . (name_ref) @variable)))
 ]
 ; end generated
 

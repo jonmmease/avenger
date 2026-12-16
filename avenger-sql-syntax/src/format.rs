@@ -275,6 +275,7 @@ fn spaced(prev: &SyntaxToken, next: &SyntaxToken) -> bool {
     }
     match n {
         // The columns of a table follow its name after a space, unlike a call's arguments.
+        K::L_PAREN if np == Some(K::WITH_EXPR) => false,
         K::L_PAREN if np == Some(K::COLUMN_LIST) => true,
         // The term of a recursive union follows the alias of its depth after a space.
         K::L_PAREN if parent_kind_of(next, 2) == Some(K::PIPE_RECURSIVE_UNION) => true,
@@ -585,6 +586,18 @@ impl Formatter {
             K::PAREN_QUERY => self.parenthesized(node),
             K::SUBPIPELINE => self.subpipeline(node),
             K::ARG_LIST => self.arguments(node),
+            K::LAMBDA_ARG => {
+                let children = solid_children(node);
+                let Some(arrow) = children.iter().position(|c| c.kind() == K::THIN_ARROW) else {
+                    return self.row(&children);
+                };
+                let header = self.row(&children[..=arrow]);
+                let body = self.nested(|| self.row(&children[arrow + 1..]));
+                Doc::group(Doc::concat([
+                    header,
+                    Doc::nest(self.step(), Doc::concat([Doc::Line, body])),
+                ]))
+            }
             K::ARRAY_EXPR
             | K::STRUCT_EXPR
             | K::TUPLE_EXPR

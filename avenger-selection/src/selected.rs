@@ -420,7 +420,31 @@ where
 /// DISTINCT FROM` compares them, with `value` cast to the column's type. A dictionary column
 /// compares its dictionary's values once.
 fn not_distinct_from(column: &ArrayRef, value: &ArrayRef) -> Result<BooleanBuffer> {
+    fn contains_interval(ty: &DataType) -> bool {
+        match ty {
+            DataType::Duration(_) | DataType::Interval(_) => true,
+            DataType::Dictionary(_, v) => contains_interval(v),
+            DataType::Struct(fields) => fields.iter().any(|f| contains_interval(f.data_type())),
+            DataType::List(f)
+            | DataType::LargeList(f)
+            | DataType::FixedSizeList(f, _)
+            | DataType::ListView(f)
+            | DataType::LargeListView(f) => contains_interval(f.data_type()),
+            _ => false,
+        }
+    }
     let DataType::Dictionary(_, _) = column.data_type() else {
+        if column.data_type() != value.data_type()
+            && [column.data_type(), value.data_type()]
+                .iter()
+                .any(|t| contains_interval(t))
+        {
+            return Err(SelectionError::Condition(format!(
+                "Selection partition has incompatible INTERVAL types {} and {}",
+                column.data_type(),
+                value.data_type()
+            )));
+        }
         let value = cast_to(value, column.data_type())?;
         return Ok(not_distinct(column, &Scalar::new(value))?.values().clone());
     };

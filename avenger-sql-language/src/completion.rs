@@ -166,12 +166,26 @@ const TYPES: &[&str] = &[
 ];
 
 /// The items of a completion, without repeats of a label and a kind.
-struct Items(Vec<CompletionItem>, HashSet<(String, CompletionKind)>);
+#[derive(Default)]
+struct Items {
+    entries: Vec<CompletionItem>,
+    seen: HashSet<(String, CompletionKind)>,
+    locals: HashSet<String>,
+}
 
 impl Items {
     fn push(&mut self, item: CompletionItem) {
-        if self.1.insert((item.label.clone(), item.kind)) {
-            self.0.push(item);
+        if !self.locals.is_empty()
+            && matches!(
+                item.kind,
+                CompletionKind::RangeVariable | CompletionKind::Column | CompletionKind::Variable
+            )
+            && self.locals.contains(&item.label.to_ascii_lowercase())
+        {
+            return;
+        }
+        if self.seen.insert((item.label.clone(), item.kind)) {
+            self.entries.push(item);
         }
     }
 
@@ -209,7 +223,7 @@ impl Document {
     pub fn completions(&self, offset: Offset) -> Completions {
         let offset = self.clamp(offset);
         let root = self.root();
-        let mut items = Items(Vec::new(), HashSet::new());
+        let mut items = Items::default();
 
         // In a string literal, the values of the set that its parameter takes, if any, and in
         // the options of a statement of files or of a module's statement, the values of the
@@ -516,6 +530,16 @@ impl Document {
             // The values and the constructors of the argument's parameter come first, and the
             // items of the place after them.
             if let Some(before) = &before {
+                if !tables || names {
+                    for column in self.lexical_columns(before, start) {
+                        items.push(column_item(
+                            column,
+                            rank::COLUMN,
+                            place.and_then(|p| p.expected.as_ref()),
+                        ));
+                        items.locals.insert(column.name.to_ascii_lowercase());
+                    }
+                }
                 self.argument_values(&root, start, place, before, calls, &mut items);
             }
             if let Some(scope) = scope.filter(|_| place.is_none_or(Place::takes_columns)) {
@@ -575,7 +599,7 @@ impl Document {
             true => string.text_range().end() - Offset::from(delimiter as u32),
             false => offset,
         };
-        let mut items = Items(Vec::new(), HashSet::new());
+        let mut items = Items::default();
         // After the closing quote, the cursor is outside the URI.
         if offset > end {
             return finish(
@@ -696,14 +720,87 @@ impl Document {
         }
     }
 
+    // Declarations in scope at the cursor, nearest first. A parameter can
+    // hide a column, a range variable, or an earlier lexical binding.
+    fn lexical_columns(&self, token: &SyntaxToken, start: Offset) -> Vec<&Column> {
+        let mut locals = Vec::new();
+        let mut seen = HashSet::new();
+        for node in token.parent_ancestors() {
+            match node.kind() {
+                SyntaxKind::PIPE_WHERE | SyntaxKind::TABLE_SOURCE | SyntaxKind::WINDOW_SPEC => {
+                    break
+                }
+                SyntaxKind::CALL_EXPR
+                    if self.called(&node).is_some_and(|c| {
+                        matches!(
+                            c.function.kind,
+                            FunctionKind::Aggregate | FunctionKind::Window
+                        )
+                    }) =>
+                {
+                    break
+                }
+                _ => {}
+            }
+            let names: Vec<_> = if let Some(lambda) = ast::LambdaArg::cast(node.clone()) {
+                if lambda
+                    .thin_arrow()
+                    .is_none_or(|t| t.text_range().end() > start)
+                {
+                    continue;
+                }
+                lambda.names().collect()
+            } else if let Some(local) = ast::WithExpr::cast(node) {
+                local
+                    .with_bindings()
+                    .take_while(|b| b.syntax().text_range().end() <= start)
+                    .filter_map(|b| b.name())
+                    .collect()
+            } else {
+                continue;
+            };
+            for name in names {
+                if let Some(Definition::Column(column)) = self
+                    .model()
+                    .name_at(name.syntax().text_range().start())
+                    .map(|usage| &usage.definition)
+                {
+                    if seen.insert(column.name.to_ascii_lowercase()) {
+                        locals.push(column);
+                    }
+                }
+            }
+        }
+        locals
+    }
+
     /// After `name.`, the columns of the range variable `name`, or the fields of the struct
     /// column `name`.
     fn fields(&self, dot: &SyntaxToken, scope: Option<&OperatorScope>, items: &mut Items) {
+        let name = dot.prev_token().filter(|t| !t.kind().is_trivia());
+        // In p.p. the second p is a field, never a new lexical lookup.
+        let nested = name
+            .as_ref()
+            .and_then(SyntaxToken::prev_token)
+            .is_some_and(|t| t.kind() == SyntaxKind::DOT);
+        let qualifier = name.as_ref().map(|token| unquote(token.text()));
+        if let Some(name) = qualifier.as_deref().filter(|_| !nested) {
+            if let Some(column) = self
+                .lexical_columns(dot, dot.text_range().start())
+                .into_iter()
+                .find(|col| col.name.eq_ignore_ascii_case(name))
+            {
+                if let Some(fields) = column.ty.as_ref().and_then(struct_fields) {
+                    push_fields(fields, items);
+                }
+                return;
+            }
+        }
         if let Some(marks) = self.event_marks(dot) {
             push_fields(marks, items);
             return;
         }
-        let Some(scope) = scope else {
+        let Some(scope) = scope.filter(|_| !nested) else {
             if let Some(fields) =
                 (self.model().field_base_at(dot.text_range().start())).and_then(struct_fields)
             {
@@ -711,10 +808,9 @@ impl Document {
             }
             return;
         };
-        let Some(qualifier) = dot.prev_token().filter(|token| !token.kind().is_trivia()) else {
+        let Some(qualifier) = qualifier else {
             return;
         };
-        let qualifier = unquote(qualifier.text());
         // The range variable of the operator, or else of an enclosing query.
         if let Some(range_variable) = (scope.range_variables.iter())
             .chain(&scope.outer_range_variables)
@@ -1211,8 +1307,22 @@ impl Document {
             return;
         };
         let named = named_before(&list, end);
+        if function.name == "ARRAY_ZIP"
+            && list
+                .arguments()
+                .filter(|a| matches!(a, ast::Argument::Arg(_)) && a.range().end() <= end)
+                .count()
+                < 2
+        {
+            return;
+        }
         for param in &function.params {
             let nameable = function.family != Family::GoogleSql
+                || (function.name == "ARRAY_ZIP"
+                    && param.name == "transformation"
+                    && !list.arguments().any(|a| {
+                        matches!(a, ast::Argument::LambdaArg(_)) && a.range().end() <= end
+                    }))
                 || (function.forms.iter())
                     .flat_map(|form| &form.signature.args)
                     .any(|arg| arg.named_only && arg.param.eq_ignore_ascii_case(&param.name));
@@ -1255,7 +1365,10 @@ impl Document {
         let earlier: Vec<ast::Argument> = (list.arguments())
             .filter(|argument| argument.syntax().text_range().end() <= end)
             .collect();
-        if (earlier.iter()).any(|argument| matches!(argument, ast::Argument::NamedArg(_))) {
+        if earlier.iter().any(|arg| {
+            arg.label().is_some()
+                || (function.name == "ARRAY_ZIP" && matches!(arg, ast::Argument::LambdaArg(_)))
+        }) {
             return true;
         }
         let positional = earlier.len();
@@ -1338,12 +1451,12 @@ impl Document {
         };
         let param = match before.kind() {
             SyntaxKind::FAT_ARROW => (before.parent())
-                .and_then(ast::NamedArg::cast)
-                .and_then(|named| named.name_ref()?.text()),
+                .and_then(ast::Argument::cast)
+                .and_then(|named| named.label()?.text()),
             _ => {
                 let end = before.text_range().end();
                 let position = (list.arguments())
-                    .filter(|argument| matches!(argument, ast::Argument::Arg(_)))
+                    .filter(|argument| argument.positional_value())
                     .filter(|argument| argument.syntax().text_range().end() <= end)
                     .count();
                 positional_param(function, position)
@@ -1507,7 +1620,7 @@ impl Document {
             Some(named) => named.name_ref().and_then(|name| name.text()),
             None => {
                 let position = (list.arguments())
-                    .filter(|argument| matches!(argument, ast::Argument::Arg(_)))
+                    .filter(|argument| argument.positional_value())
                     .take_while(|other| other.syntax() != &argument)
                     .count();
                 positional_param(function, position)
@@ -1564,7 +1677,7 @@ impl Document {
             _ => {
                 let end = before.text_range().end();
                 let position = (list.arguments())
-                    .filter(|argument| matches!(argument, ast::Argument::Arg(_)))
+                    .filter(|argument| argument.positional_value())
                     .filter(|argument| argument.syntax().text_range().end() <= end)
                     .count();
                 parameters.nth(position)
@@ -1601,11 +1714,7 @@ pub(crate) fn argument_list(before: &SyntaxToken) -> Option<ast::ArgList> {
 fn named_before(list: &ast::ArgList, end: Offset) -> HashSet<String> {
     (list.arguments())
         .filter(|argument| argument.syntax().text_range().start() < end)
-        .filter_map(|argument| match argument {
-            ast::Argument::NamedArg(named) => named.name_ref()?.text(),
-            ast::Argument::NamedTableArg(named) => named.name_ref()?.text(),
-            _ => None,
-        })
+        .filter_map(|argument| argument.label()?.text())
         .map(|name| name.to_ascii_lowercase())
         .collect()
 }
@@ -2104,7 +2213,7 @@ fn word_end(text: &str, offset: Offset) -> Offset {
 /// names, which insert without their backticks, and with the closing backtick that the name
 /// lacks.
 fn finish(range: TextRange, replace: TextRange, items: Items, quote: Option<bool>) -> Completions {
-    let mut items = items.0;
+    let mut items = items.entries;
     if let Some(closed) = quote {
         items.retain(|item| {
             !matches!(

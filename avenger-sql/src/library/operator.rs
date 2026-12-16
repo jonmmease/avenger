@@ -15,7 +15,7 @@
 //! - The bitwise operators of `BYTES`, and `INTERVAL * FLOAT64`, are errors.
 
 use datafusion::{
-    arrow::datatypes::{DataType, IntervalUnit},
+    arrow::datatypes::{DataType, TimeUnit},
     logical_expr::{binary_expr, when, Expr, Operator},
 };
 
@@ -33,7 +33,13 @@ pub(super) fn operators() -> Vec<Function> {
         divide(),
         Function::scalar("$unary_minus", "-x").form(
             &format!("(x: T) -> T where T: {NUMBERS} | INTERVAL"),
-            |call| Ok(Expr::Negative(Box::new(call.arg(0)))),
+            |call| {
+                if call.var("T").is_interval() {
+                    Ok(interval::negate(call.arg(0)))
+                } else {
+                    Ok(Expr::Negative(Box::new(call.arg(0))))
+                }
+            },
         ),
         comparison("$equal", Operator::Eq),
         comparison("$not_equal", Operator::NotEq),
@@ -63,14 +69,18 @@ pub(super) fn operators() -> Vec<Function> {
         like_unnest("$like_all_unnest", true, false),
         like_unnest("$not_like_any_unnest", false, true),
         like_unnest("$not_like_all_unnest", true, true),
-        Function::scalar("$between", "x BETWEEN low AND high")
-            .form("(x: T, low: T, high: T) -> BOOL where T: ANY", |call| {
+        Function::scalar("$between", "x BETWEEN low AND high").form(
+            "(x: T, low: T, high: T) -> BOOL where T: ANY",
+            |call| {
+                call.key("T")?;
                 Ok(call.arg(0).between(call.arg(1), call.arg(2)))
-            }),
+            },
+        ),
         Function::scalar("$in", "x IN (values)").form(
             "(x: T, values: T...) -> BOOL where T: ANY",
             |call| {
-                if call.var("T").contains_struct() {
+                call.key("T")?;
+                if matches!(call.var("T"), Ty::Struct(_) | Ty::Array(_)) {
                     let list = datafusion::functions_nested::expr_fn::make_array(call.rest());
                     return Ok(super::subquery::read_rows(
                         list,
@@ -85,6 +95,7 @@ pub(super) fn operators() -> Vec<Function> {
         Function::scalar("$in_array", "x IN UNNEST(array)").form(
             "(x: T, array: ARRAY<T>) -> BOOL where T: ANY",
             |call| {
+                call.key("T")?;
                 // A host column and an array literal can use different Arrow
                 // layouts for the same SQL type. Compare like with like.
                 let ty = call.var("T");
@@ -251,7 +262,7 @@ fn add() -> Function {
         .form("(x: INTERVAL, y: TIMESTAMP) -> TIMESTAMP", |call| {
             Ok(call.arg(1) + call.arg(0))
         })
-        .form("(x: INTERVAL, y: INTERVAL) -> INTERVAL", |call| {
+        .form("(x: T, y: T) -> T where T: INTERVAL", |call| {
             Ok(call.arg(0) + call.arg(1))
         })
 }
@@ -272,21 +283,24 @@ fn subtract() -> Function {
             Ok(cast(call.arg(0), types::datetime()) - call.arg(1))
         })
         .form("(x: DATETIME, y: DATETIME) -> INTERVAL", |call| {
-            Ok(cast(call.arg(0) - call.arg(1), interval_type()))
+            Ok(call.arg(0) - call.arg(1))
         })
         .form("(x: DATETIME, y: INTERVAL) -> DATETIME", |call| {
             Ok(call.arg(0) - call.arg(1))
         })
         .form("(x: TIMESTAMP, y: TIMESTAMP) -> INTERVAL", |call| {
-            Ok(cast(call.arg(0) - call.arg(1), interval_type()))
+            Ok(call.arg(0) - call.arg(1))
         })
         .form("(x: TIMESTAMP, y: INTERVAL) -> TIMESTAMP", |call| {
             Ok(call.arg(0) - call.arg(1))
         })
         .form("(x: TIME, y: TIME) -> INTERVAL", |call| {
-            Ok(call.arg(0) - call.arg(1))
+            Ok(cast(
+                call.arg(0) - call.arg(1),
+                DataType::Duration(TimeUnit::Microsecond),
+            ))
         })
-        .form("(x: INTERVAL, y: INTERVAL) -> INTERVAL", |call| {
+        .form("(x: T, y: T) -> T where T: INTERVAL", |call| {
             Ok(call.arg(0) - call.arg(1))
         })
 }
@@ -318,7 +332,8 @@ fn divide() -> Function {
 
 fn comparison(name: &str, op: Operator) -> Function {
     Function::scalar(name, "x op y").form("(x: T, y: T) -> BOOL where T: ANY", move |call| {
-        if call.var("T").contains_struct() {
+        call.key("T")?;
+        if matches!(call.var("T"), Ty::Struct(_) | Ty::Array(_)) {
             let equal = match op {
                 Operator::Eq | Operator::NotEq => {
                     super::subquery::struct_equal(call.arg(0), call.arg(1))
@@ -423,8 +438,4 @@ fn shift(name: &str, op: Operator, symbol: &'static str) -> Function {
 fn add_days(date: Expr, days: Expr) -> Expr {
     let days = cast(cast(date, DataType::Int32), DataType::Int64) + days;
     cast(cast(days, DataType::Int32), DataType::Date32)
-}
-
-fn interval_type() -> DataType {
-    DataType::Interval(IntervalUnit::MonthDayNano)
 }

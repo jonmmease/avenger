@@ -259,3 +259,26 @@ fn replacement_paths_format_like_fields() {
     check(sql, Role::Script);
     assert!(format(sql, Role::Script).contains("1 AS parent.child"));
 }
+
+#[test]
+fn scalar_with_formats_like_a_call() {
+    let text = format(
+        "from t |> select with (dx as x-2, dx*dx) as v",
+        Role::Script,
+    );
+    assert!(text.contains("WITH(dx AS x - 2, dx * dx)"), "{text}");
+}
+
+#[test]
+fn lambda_formatting() {
+    for sql in [
+        "from t |> select ARRAY_ZIP(a,b,transformation=>(x,y)->x+y,mode=>'PAD')",
+        "from t |> select ARRAY_FILTER(a,(x,i)->x>i)",
+        "from t |> select ARRAY_TRANSFORM(players, (player, /*position*/ i) -> IF(i = selected_index, REPLACE_FIELDS(player, player.x + dx AS x), player))",
+        "from t |> select ARRAY_FILTER(a, x -> -- keep\n x is not null)"
+    ] {check(sql, Role::Script);}
+    assert!(
+        format("from t |> select ARRAY_FILTER(a,(x,i)->x>i)", Role::Script)
+            .contains("(x, i) -> x > i")
+    );
+}

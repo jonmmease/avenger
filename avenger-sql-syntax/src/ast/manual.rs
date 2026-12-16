@@ -386,3 +386,19 @@ impl crate::Parse {
         Module::cast(self.syntax())
     }
 }
+
+impl Argument {
+    /// The label before `=>`, separate from a lambda's parameter declarations.
+    pub fn label(&self) -> Option<NameRef> {
+        match self {
+            Self::LambdaArg(a) => a.name_ref(),
+            Self::NamedArg(a) => a.name_ref(),
+            Self::NamedTableArg(a) => a.name_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn positional_value(&self) -> bool {
+        matches!(self, Self::Arg(_) | Self::LambdaArg(_)) && self.label().is_none()
+    }
+}

@@ -139,6 +139,18 @@ impl Pass<'_> {
             if compatible(ty, column) || exact_literal(operand, column) {
                 continue;
             }
+            if matches!(
+                plain_type(ty),
+                DataType::Interval(_) | DataType::Duration(_)
+            ) && matches!(
+                plain_type(column),
+                DataType::Interval(_) | DataType::Duration(_)
+            ) {
+                let (at, message) = self.check_span(instance, range, format!(
+                    "Selection `{selection}` requires one INTERVAL family for `{}`. Calendar months, fixed durations and mixed or unknown units cannot be compared.", c.field));
+                self.error(at, message);
+                break;
+            }
             let expected = crate::types::googlesql_name(column);
             let found = crate::types::googlesql_name(ty);
             let (at, message) = self.check_span(
@@ -219,6 +231,9 @@ impl Pass<'_> {
                     Some(field.data_type().clone())
                 }
             });
+            if let Some(ty) = data_type.as_ref().and_then(crate::library::Ty::of_arrow) {
+                self.interval_key(&ty, range, "Mark keys");
+            }
             let held = match &data_type {
                 Some(data_type) if avenger_chart::lump::is_lump(data_type) => Some("lumps"),
                 Some(data_type) if avenger_chart::span::is_span(data_type) => Some("bins"),
@@ -811,7 +826,7 @@ impl Pass<'_> {
                         if c.data_type.is_some() && name != &c.field {
                             let field = &c.field;
                             let selection = &read.selection;
-                            let (at,msg)=self.check_span(read.instance,read.range, format!(
+                            let (at, msg) = self.check_span(read.instance, read.range, format!(
                                 "Selection `{selection}` needs the same column spelling in every reader. Alias `{name}` as `{field}`"
                             ));
                             self.error(at, msg);
@@ -956,7 +971,11 @@ impl Pass<'_> {
                         let (at, msg) = self.check_span(
                             instance,
                             c.range,
-                            format!("Incompatible bounds for selection field `{field}`"),
+                            if operands.iter().all(|(ty,_)| matches!(plain_type(ty), DataType::Interval(_) | DataType::Duration(_))) {
+                                format!("Incompatible INTERVAL bounds for selection field `{field}`. Cannot compare calendar months with fixed durations.")
+                            } else {
+                                format!("Incompatible bounds for selection field `{field}`")
+                            },
                         );
                         self.error(at, msg);
                         DataType::Null

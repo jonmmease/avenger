@@ -729,3 +729,68 @@ fn check_explains_input_driven_and_initial_only_assignments() {
     assert!(out.contains("x runs when its inputs change"), "{out}");
     assert!(out.contains("y runs once at startup"), "{out}");
 }
+
+#[test]
+fn check_reports_interval_families() {
+    let (_dir, root) = project();
+    let path = "charts/units.av.sql";
+    for (unit, status) in [("MONTH", 0), ("DAY", 1)] {
+        std::fs::write(
+            root.join(path),
+            format!("FROM UNNEST([0]) AS n |> SELECT INTERVAL n MONTH = INTERVAL 0 {unit} AS ok"),
+        )
+        .unwrap();
+        let (code, out, err) = avenger(&root, &["check", path, "--json"]);
+        assert_eq!(code, status, "{out} {err}");
+        if status != 0 {
+            let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let d = &value["diagnostics"][0];
+            assert_eq!(d["source"], "analysis");
+            assert!(d["message"].as_str().unwrap().contains("calendar months"));
+            assert!(d["range"]["bytes"][0].as_u64().unwrap() > 20);
+        }
+    }
+}
+
+#[test]
+fn check_locates_array_search_errors() {
+    let (_dir, root) = project();
+    let path = "charts/search.av.sql";
+    for (args, token, message) in [
+        ("(v,i)->i=0", "(v,i)", "one parameter"),
+        ("v->v+1", "v+1", "BOOL"),
+        ("v->TRUE,'last'", "'last'", "find mode"),
+    ] {
+        let sql = format!("FROM one_row |> SELECT ARRAY_FIND([1],{args}) AS hit");
+        std::fs::write(root.join(path), &sql).unwrap();
+        let (code, out, err) = avenger(&root, &["check", path, "--json"]);
+        assert_eq!(code, 1, "{out} {err}");
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let d = &value["diagnostics"][0];
+        assert!(d["message"].as_str().unwrap().contains(message), "{d}");
+        assert_eq!(d["range"]["bytes"][0], sql.find(token).unwrap());
+    }
+}
+
+#[test]
+fn check_locates_zip_errors() {
+    let (_dir, root) = project();
+    let path = "charts/zip.av.sql";
+    for (args, token, message) in [
+        (
+            "transformation=>(x,y,z)->x",
+            "(x,y,z)",
+            "one parameter per array",
+        ),
+        ("mode=>'pad'", "'pad'", "ARRAY_ZIP mode"),
+    ] {
+        let sql = format!("FROM one_row |> SELECT ARRAY_ZIP([1],[2],{args}) AS pairs");
+        std::fs::write(root.join(path), &sql).unwrap();
+        let (code, out, err) = avenger(&root, &["check", path, "--json"]);
+        assert_eq!(code, 1, "{out} {err}");
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let d = &value["diagnostics"][0];
+        assert!(d["message"].as_str().unwrap().contains(message), "{d}");
+        assert_eq!(d["range"]["bytes"][0], sql.find(token).unwrap());
+    }
+}

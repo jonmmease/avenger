@@ -7,6 +7,7 @@
 //! A literal pattern is checked when the call lowers, with each error at its argument; a pattern
 //! from a column is checked when it runs, once for each distinct pattern of a batch.
 
+use crate::library::error::value_err;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
@@ -307,11 +308,11 @@ fn print(steps: &[Step], values: &[ArrayRef], row: usize) -> Result<Option<Strin
             return Ok(None);
         };
         if width.is_some_and(|width| width.unsigned_abs() > MAX_WIDTH) {
-            return exec_err!("{}", too_long());
+            return value_err!("{}", too_long());
         }
         if let Some(written) = precision.filter(|&precision| precision >= 0) {
             if let Err(message) = check_precision(written as u64, element.specifier) {
-                return exec_err!("{message}");
+                return value_err!("{message}");
             }
         }
         // A larger precision of `%g` prints as 1074 does.
@@ -353,7 +354,7 @@ fn print(steps: &[Step], values: &[ArrayRef], row: usize) -> Result<Option<Strin
         };
         out.push_str(&text);
         if out.len() as u64 > MAX_WIDTH {
-            return exec_err!("{}", too_long());
+            return value_err!("{}", too_long());
         }
     }
     Ok(Some(out))
@@ -401,6 +402,7 @@ fn text(array: &ArrayRef, row: usize) -> Result<String> {
         DataType::Decimal128(..)
         | DataType::Decimal256(..)
         | DataType::Timestamp(..)
+        | DataType::Duration(_)
         | DataType::Interval(_) => cast_string::text(array, row, Zone::UTC)?,
         DataType::List(_) | DataType::LargeList(_) => {
             let elements = list(array, row);
@@ -447,6 +449,14 @@ fn literal(array: &ArrayRef, row: usize) -> Result<String> {
         DataType::Time64(_) => typed("TIME")?,
         DataType::Timestamp(_, None) => typed("DATETIME")?,
         DataType::Timestamp(_, Some(_)) => typed("TIMESTAMP")?,
+        DataType::Duration(_) => format!(
+            "INTERVAL \"{}\" DAY TO SECOND",
+            text(array, row)?.trim_start_matches("0-0 ")
+        ),
+        DataType::Interval(datafusion::arrow::datatypes::IntervalUnit::YearMonth) => format!(
+            "INTERVAL \"{}\" YEAR TO MONTH",
+            text(array, row)?.trim_end_matches(" 0 0:0:0")
+        ),
         DataType::Interval(_) => format!("{} YEAR TO SECOND", typed("INTERVAL")?),
         DataType::List(_) | DataType::LargeList(_) => {
             let elements = list(array, row);
@@ -505,7 +515,7 @@ fn date_text(days: i32) -> Result<String> {
     let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("the epoch");
     match epoch.checked_add_signed(chrono::Duration::days(i64::from(days))) {
         Some(date) => Ok(date.format("%Y-%m-%d").to_string()),
-        None => exec_err!("a date out of range"),
+        None => value_err!("a date out of range"),
     }
 }
 
@@ -627,7 +637,7 @@ impl ScalarUDFImpl for StringFormat {
                 Some(steps) => steps.clone(),
                 None => match plan(pattern, &types) {
                     Ok(steps) => plans.entry(pattern).or_insert(Arc::new(steps)).clone(),
-                    Err(failure) => return exec_err!("{}", failure.message),
+                    Err(failure) => return value_err!("{}", failure.message),
                 },
             };
             match print(&steps, values, row)? {

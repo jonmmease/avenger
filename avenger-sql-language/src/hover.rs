@@ -260,15 +260,15 @@ impl Document {
     fn argument_name(&self, root: &SyntaxNode, offset: Offset) -> Option<Hover> {
         // The named argument whose name holds the offset, not an argument whose value holds the
         // call of the name, as at the start of `title` in `x => x(a, title => ...)`.
-        let holds = |named: &ast::NamedArg| {
-            (named.name_ref())
+        let holds = |named: &ast::Argument| {
+            (named.label())
                 .is_some_and(|name| name.syntax().text_range().contains_inclusive(offset))
         };
         let named = (root.token_at_offset(offset))
             .flat_map(|token| token.parent_ancestors())
-            .filter_map(ast::NamedArg::cast)
+            .filter_map(ast::Argument::cast)
             .find(holds)?;
-        let name_ref = named.name_ref()?;
+        let name_ref = named.label()?;
         let range = name_ref.syntax().text_range();
         let param = name_ref.text()?;
         let call = named.syntax().parent()?.parent()?;

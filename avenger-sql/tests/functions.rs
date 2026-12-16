@@ -194,6 +194,11 @@ async fn chart_examples_build_their_charts() {
 /// optional argument present and absent, a repeated argument as `X...`, and `DOUBLE` as
 /// `FLOAT64`, or none for a form of a type or an argument that avenger-sql doesn't have.
 fn listed(form: &str) -> Option<Vec<Vec<String>>> {
+    // Lambda arguments are outside the value overloads. The arrow in
+    // FUNCTION<T1->BOOL> is not the end of the generic argument list.
+    if form.contains("FUNCTION<") {
+        return None;
+    }
     let open = form.find('(')?;
     let inner = &form[open + 1..form.rfind(')')?];
     let mut parts = Vec::new();
@@ -217,7 +222,7 @@ fn listed(form: &str) -> Option<Vec<Vec<String>>> {
     let mut optional = Vec::new();
     for part in parts {
         let tokens: Vec<&str> = part
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '=' && c != '>')
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '=')
             .collect();
         if tokens.iter().any(|token| unsupported.contains(token)) || part.contains("=>") {
             return None;
@@ -298,7 +303,14 @@ fn ours(name: &str, form: &Form) -> Vec<Vec<String>> {
             }
             let text = match &arg.accept {
                 Accept::Value(ty) | Accept::Const(ty) => show(ty),
+                Accept::OneOf(_)
+                    if matches!(name, "ARRAY_FIND" | "ARRAY_OFFSET")
+                        && arg.param == "find_mode" =>
+                {
+                    "ARRAY_FIND_MODE".to_string()
+                }
                 Accept::OneOf(_) => "STRING".to_string(),
+                Accept::Lambda { .. } => return vec![], // Compared with the full result signature below.
                 Accept::Part(_) => "DATE_TIME_PART".to_string(),
             };
             match arg.arity {
@@ -399,6 +411,16 @@ fn the_forms_are_googlesqls() {
         if is_avenger(&function.name) {
             continue;
         }
+        // BigQuery exposes these aliases. The GoogleSQL evaluator lists only ANY_VALUE.
+        if matches!(function.name.as_str(), "MIN_BY" | "MAX_BY") {
+            assert_eq!(function.forms.len(), 1);
+            let signature = &function.forms[0].signature;
+            assert_eq!(signature.args.len(), 2);
+            assert_eq!(signature.args[0].accept, Accept::Value(Ty::Var("T".into())));
+            assert_eq!(signature.args[1].accept, Accept::Value(Ty::Var("K".into())));
+            assert_eq!(signature.result, Ty::Var("T".into()));
+            continue;
+        }
         // REPLACE_FIELDS has a grammar production for AS paths and no
         // ordinary function signature in Google's function catalog.
         if function.name == "REPLACE_FIELDS" {
@@ -406,6 +428,11 @@ fn the_forms_are_googlesqls() {
                 function.signatures()[0].text,
                 "REPLACE_FIELDS(input: STRUCT, value AS field.path, ...) -> STRUCT"
             );
+            continue;
+        }
+        // The zip forms have independent types and named arguments. Compare
+        // all six together in array_lambda_forms_match_google_sql.
+        if function.name == "ARRAY_ZIP" {
             continue;
         }
         let theirs = listing.remove(&function.name).unwrap_or_default();
@@ -421,6 +448,10 @@ fn the_forms_are_googlesqls() {
                 }
                 mine.insert(list);
             }
+        }
+        // The generic form also covers Google's DOUBLE specialization.
+        if function.name == "ARRAY_MAX" && mine.contains(&vec!["ARRAY<T1>".to_string()]) {
+            mine.insert(vec!["ARRAY<FLOAT64>".to_string()]);
         }
         for list in theirs.difference(&mine) {
             let omitted = OMITTED.iter().position(|(name, ty, _)| {
@@ -461,6 +492,7 @@ fn the_forms_are_googlesqls() {
 async fn resolution_picks_googlesqls_form() {
     // GoogleSQL's types of these calls, from `execute_query --mode=analyze`.
     let cases = [
+        ("ARRAY_MAX([1.0])", "FLOAT64"),
         ("SQRT(4)", "FLOAT64"),
         ("ROUND(4)", "FLOAT64"),
         ("ROUND(NUMERIC '4.5', 1)", "NUMERIC"),
@@ -520,4 +552,107 @@ fn the_reference_renders_each_part_of_an_entry() {
             written.display()
         );
     }
+}
+
+#[test]
+fn array_lambda_forms_match_google_sql() {
+    let library = Library::new();
+    let mut actual = vec![];
+    for name in [
+        "ARRAY_FILTER",
+        "ARRAY_TRANSFORM",
+        "ARRAY_INCLUDES",
+        "ARRAY_FIND",
+        "ARRAY_OFFSET",
+        "ARRAY_FIND_ALL",
+        "ARRAY_OFFSETS",
+    ] {
+        let f = library.get(name).unwrap();
+        for form in &f.forms {
+            let [array, body, tail @ ..] = form.signature.args.as_slice() else {
+                panic!()
+            };
+            let Accept::Lambda { params, result } = &body.accept else {
+                continue;
+            };
+            assert_eq!(
+                array.accept,
+                Accept::Value(Ty::Array(Box::new(Ty::Var("T".into()))))
+            );
+            let params = if params.len() == 2 {
+                "(T1, INT64)"
+            } else {
+                "T1"
+            };
+            let mode = match tail {
+                [] => "",
+                [arg] => {
+                    assert_eq!(arg.arity, Arity::Optional);
+                    assert_eq!(
+                        arg.accept,
+                        Accept::OneOf(vec!["FIRST".into(), "LAST".into()])
+                    );
+                    ", [ARRAY_FIND_MODE]"
+                }
+                _ => panic!("Unexpected arguments to {name}"),
+            };
+            let signature = format!(
+                "{name}(ARRAY<T1>, FUNCTION<{params}->{result}>{mode}) -> {}",
+                form.signature.result
+            );
+            actual.push(
+                signature
+                    .replace("<T>", "<T1>")
+                    .replace("<U>", "<T2>")
+                    .replace("->U>", "->T2>")
+                    .replace(" -> T", " -> T1"),
+            );
+        }
+    }
+    for form in &library.get("ARRAY_ZIP").unwrap().forms {
+        let s = &form.signature;
+        let (mode, args) = s.args.split_last().unwrap();
+        assert!(mode.named_only && mode.arity == Arity::Optional);
+        assert_eq!(mode.param, "mode");
+        assert_eq!(
+            mode.accept,
+            Accept::OneOf(vec!["STRICT".into(), "TRUNCATE".into(), "PAD".into()])
+        );
+        let mut parts = Vec::new();
+        let mut elements = vec![];
+        for arg in args {
+            assert!(!arg.named_only && arg.arity == Arity::Required);
+            match &arg.accept {
+                Accept::Value(Ty::Array(t)) => {
+                    elements.push(t.to_string());
+                    parts.push(format!("ARRAY<{t}>"));
+                }
+                Accept::Lambda { params, result } => {
+                    assert_eq!(arg.param, "transformation");
+                    assert_eq!(
+                        params.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                        elements
+                    );
+                    parts.push(format!(
+                        "[transformation=>]FUNCTION<({})->{result}>",
+                        elements.join(", ")
+                    ));
+                }
+                _ => panic!("Unexpected zip argument"),
+            }
+        }
+        actual.push(
+            format!(
+                "ARRAY_ZIP({}, [mode => ARRAY_ZIP_MODE]) -> {}",
+                parts.join(", "),
+                s.result
+            )
+            .replace("->R>", &format!("->T{}>", elements.len() + 1))
+            .replace("<R>", &format!("<T{}>", elements.len() + 1)),
+        );
+    }
+    let expected = include_str!("data/googlesql_lambda_forms.txt")
+        .lines()
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
 }

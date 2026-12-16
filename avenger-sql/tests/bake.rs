@@ -483,17 +483,18 @@ async fn replacing_two_fields_evaluates_a_volatile_input_once() {
     assert_eq!(calls, 1, "{sent:?}");
 }
 
-#[tokio::test]
-async fn baked_membership_and_struct_equality_keep_sql_results() {
-    let text = "FROM UNNEST([1, 2]) AS x |> ORDER BY x
-        |> SELECT x NOT IN UNNEST([1, NULL]) AS excluded,
-            STRUCT(1 AS a, 2 AS b) = STRUCT(x AS b, 2 AS a) AS same";
+async fn baked_rows(text: &str) -> Vec<datafusion::arrow::record_batch::RecordBatch> {
     let session = pass::session();
     let query = pass::analysis(text)
         .planned_query(&Default::default(), &session, &Overrides::new())
         .await
         .unwrap();
-    let sent = bake_plan(query.plan, &Default::default(), &session.state()).unwrap();
+    let constants = query
+        .variables
+        .into_iter()
+        .map(|v| (v.id, avenger_sql::bake::Bound::Value(v.value)))
+        .collect();
+    let sent = bake_plan(query.plan, &constants, &session.state()).unwrap();
     let sources = tables(&sent);
     let codec = PlanCodec::new(Hosts::of(session.state().config()), sources.clone());
     let bytes = codec.encode(&sent).unwrap();
@@ -501,10 +502,60 @@ async fn baked_membership_and_struct_equality_keep_sql_results() {
     let decoded = PlanCodec::new(Hosts::of(runner.state().config()), sources)
         .decode(&bytes, &runner.task_ctx())
         .unwrap();
-    let batches = DataFrame::new(runner.state(), decoded)
+    DataFrame::new(runner.state(), decoded)
         .collect()
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn baked_recursive_distinct_keeps_the_original_calendar_interval() {
+    let batches = baked_rows(
+        "FROM UNNEST([INTERVAL 1 MONTH]) AS d |> SELECT d
+         |> RECURSIVE UNION DISTINCT (|> SELECT INTERVAL 1 MONTH AS d)
+         |> SELECT CAST(DATE '2024-02-01' + d AS DATE) = DATE '2024-03-01' AS first_month",
+    )
+    .await;
+    let values: Vec<_> = batches
+        .iter()
+        .flat_map(|b| b.column(0).as_boolean().iter())
+        .collect();
+    assert_eq!(values, [Some(true)]);
+}
+
+#[tokio::test]
+async fn baked_projected_membership_preserves_nulls() {
+    let text = "FROM UNNEST([1, 2, 3]) AS x |> ORDER BY x
+        |> SELECT STRUCT(x AS a) NOT IN (
+            FROM UNNEST([1, NULL]) AS k |> SELECT STRUCT(k AS b)
+        ) AS missed,
+        x IN (FROM u |> WHERE x=2 |> SELECT x) AS hit";
+    let batches = baked_rows(text).await;
+    for (column, expected) in [
+        (0, [Some(false), None, None]),
+        (1, [Some(false), Some(true), Some(false)]),
+    ] {
+        let actual: Vec<_> = batches
+            .iter()
+            .flat_map(|b| b.column(column).as_boolean().iter())
+            .collect();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[tokio::test]
+async fn baked_membership_and_struct_equality_keep_sql_results() {
+    let text = "FROM UNNEST([1, 2]) AS x |> ORDER BY x
+        |> SELECT x NOT IN UNNEST([1, NULL]) AS excluded,
+            STRUCT(1 AS a, 2 AS b) = STRUCT(x AS b, 2 AS a) AS same,
+            WITH(a AS x + 1, b AS a + 1, a + b = 5) AS local_value,
+            INTERVAL 1 YEAR = INTERVAL 12 MONTH AS same_duration,
+            CAST(CAST(x AS FLOAT64) AS NUMERIC) = NUMERIC '1' AS cast_value,
+            MIN(IF(x=1, INTERVAL 720 HOUR, INTERVAL 31 DAY)) OVER () = INTERVAL 30 DAY AS elapsed,
+            WITH(a AS x+1, (FROM UNNEST([1]) AS j |> SELECT a+j=3)) AS captured,
+            ARRAY_LENGTH(ARRAY_AGG(DISTINCT IF(x=1, INTERVAL 720 HOUR, INTERVAL 30 DAY)) OVER ())=1 AS dedup,
+            SAFE_CAST(1e40 * x AS NUMERIC) IS NULL AS safe_conversion";
+    let batches = baked_rows(text).await;
     let values: Vec<_> = batches
         .iter()
         .flat_map(|b| b.column(0).as_boolean().iter())
@@ -515,4 +566,334 @@ async fn baked_membership_and_struct_equality_keep_sql_results() {
         .flat_map(|b| b.column(1).as_boolean().iter())
         .collect();
     assert_eq!(same, [Some(true), Some(false)]);
+    for (column, expected) in [
+        (2, [true, false]),
+        (3, [true, true]),
+        (4, [true, false]),
+        (5, [true, true]),
+        (6, [true, false]),
+        (7, [true, true]),
+        (8, [true, true]),
+    ] {
+        let actual: Vec<_> = batches
+            .iter()
+            .flat_map(|b| b.column(column).as_boolean().iter())
+            .collect();
+        assert_eq!(actual, expected.map(Some));
+    }
+}
+
+#[tokio::test]
+async fn optimization_keeps_each_volatile_operand_once() {
+    use datafusion::{common::tree_node::TreeNode, logical_expr::Expr};
+    let session = pass::session();
+    let intervals = [
+        "CASE v WHEN INTERVAL 1 DAY THEN 1 WHEN INTERVAL 2 DAY THEN 2 ELSE 0 END",
+        "v BETWEEN INTERVAL 0 DAY AND INTERVAL 1 DAY",
+        "NULLIF(v, INTERVAL 1 DAY)",
+        "MIN(v) OVER ()",
+        "ARRAY_LAST([v])",
+        "ARRAY_FIND([v],INTERVAL 1 DAY)",
+        "ARRAY_MAX([v,INTERVAL 1 DAY])",
+        "RANGE_BUCKET(v,[INTERVAL 1 DAY])",
+        "RANGE_BUCKET(INTERVAL 1 DAY,[v])",
+        "WITH(x AS v, x = INTERVAL 1 DAY OR x = INTERVAL 2 DAY)",
+    ]
+    .map(|expr| {
+        let source = expr.replace('v', "(INTERVAL CAST(RAND()*3 AS INT64) DAY)");
+        (format!("SELECT {source}"), 1)
+    });
+    let aggregates = [
+        ("AGGREGATE MIN_BY(n,RAND() WHERE RAND()<1)".to_string(), 2),
+        ("AGGREGATE ANY_VALUE(n HAVING MAX RAND())".to_string(), 1),
+        (
+            "AGGREGATE MIN_BY(n,RAND()) + MIN_BY(n,RAND())".to_string(),
+            2,
+        ),
+    ];
+    for (op, expected) in intervals.into_iter().chain(aggregates) {
+        let text = format!("FROM UNNEST([1,2]) AS n |> {op} AS value");
+        let query = pass::analysis(&text)
+            .planned_query(&Default::default(), &session, &Overrides::new())
+            .await
+            .unwrap();
+        let plan = session.state().optimize(&query.plan).unwrap();
+        let mut calls = 0;
+        plan.apply_with_subqueries(|node| {
+            for expr in node.expressions() {
+                expr.apply(|e| {
+                    if matches!(e, Expr::ScalarFunction(call) if call.name() == "random") {
+                        calls += 1;
+                    }
+                    Ok(TreeNodeRecursion::Continue)
+                })?;
+            }
+            Ok(TreeNodeRecursion::Continue)
+        })
+        .unwrap();
+        assert_eq!(calls, expected, "{text}: {plan:?}");
+    }
+}
+
+#[tokio::test]
+async fn baked_arrays_keep_offsets_values_and_safe_errors() {
+    let batches = baked_rows(
+        "FROM UNNEST([1,2]) AS x
+         |> EXTEND [x,x+1,x] AS a
+         |> SELECT ARRAY_FIRST(ARRAY_LAST_N(a,2))=x+1 AS head,
+            ARRAY_LAST(ARRAY_FIRST_N(a,2))=x+1 AS tail,
+            ARRAY_LENGTH(ARRAY_SLICE(a,1,-1))=2 AS size,
+            ARRAY_MIN(ARRAY_REMOVE_FIRST_N(a,1))=x AS lo,
+            ARRAY_MAX(ARRAY_REMOVE_LAST_N(a,1))=x+1 AS hi,
+            ARRAY_FIND(a,x)=x AS found, ARRAY_OFFSET(a,x,'LAST')=2 AS pos,
+            ARRAY_SUM(ARRAY_FIND_ALL(a,x))=2*x AS total,
+            ARRAY_AVG(ARRAY_OFFSETS(a,x))=1 AS mean,
+            ARRAY_INCLUDES(a,x) AND ARRAY_INCLUDES_ANY(a,[1,2]) AND ARRAY_INCLUDES_ALL(a,[x,x+1]) AS hits,
+            SAFE.ARRAY_FIRST(SAFE.ARRAY_FIRST_N(a,x-2)) IS NULL AS safe_head",
+    ).await;
+    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+    for b in batches {
+        for c in b.columns() {
+            assert!(c.as_boolean().iter().all(|v| v == Some(true)), "{c:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn baked_buckets_validate_each_list() {
+    let batches = baked_rows(
+        "FROM UNNEST([1,2,3]) AS x |> ORDER BY x
+        |> SELECT RANGE_BUCKET(x,[1,2,2]) AS fixed,
+        SAFE.RANGE_BUCKET(x,IF(x=2,[2,1],[1,x])) AS varying",
+    )
+    .await;
+    let values: Vec<_> = batches
+        .iter()
+        .flat_map(|b| {
+            (0..b.num_rows()).map(move |i| {
+                (
+                    pass::values::literal(b.column(0), i),
+                    pass::values::literal(b.column(1), i),
+                )
+            })
+        })
+        .collect();
+    assert_eq!(
+        values,
+        [
+            ("1".into(), "2".into()),
+            ("3".into(), "NULL".into()),
+            ("3".into(), "2".into())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn by_keeps_the_payload_and_eligibility_in_a_baked_plan() {
+    let batches = baked_rows(
+        "FROM UNNEST([STRUCT(1 AS seq,'a' AS k),STRUCT(2,'b')]) AS cmd
+    |> AGGREGATE MIN_BY(cmd,seq WHERE seq>1) AS tap, MAX_BY(k,INTERVAL seq DAY) AS latest,
+        MIN_BY(seq,RAND()) AS sampled, MAX_BY(seq,CAST('NaN' AS FLOAT64)) AS missing
+    |> SELECT tap.k='b' AND latest='b' AND sampled IN (1,2) AND missing IS NULL AS correct",
+    )
+    .await;
+    assert_eq!(
+        batches[0].column(0).as_boolean().iter().collect::<Vec<_>>(),
+        [Some(true)]
+    );
+}
+
+#[tokio::test]
+async fn baked_array_lambdas_capture_the_current_row() {
+    let sql="FROM UNNEST([0,2,3]) AS threshold
+        |> EXTEND [STRUCT('a' AS k,1 AS seq),STRUCT('b',3)] AS commands,
+            [STRUCT(1 AS x),STRUCT(2 AS x)] AS players
+        |> SELECT
+           ARRAY_ZIP([threshold] AS a,[1] AS b)[OFFSET(0)].a=threshold AS alias_a,
+           ARRAY_ZIP([threshold] AS b,[1] AS a)[OFFSET(0)].a=1 AS alias_b,
+           ARRAY_ZIP(players,commands,transformation=>(p,c)->p.x+c.seq+threshold)[OFFSET(0)]=2+threshold AS zipped,
+           (SAFE.ARRAY_ZIP([1],[2],(x,y)->IF(threshold=y,ERROR('bad'),x)) IS NULL)=(threshold=2) AS isolated_zip,
+           ARRAY_LENGTH(ARRAY_DISTINCT([threshold,threshold,NULL]))=2 AND ARRAY_IS_DISTINCT([threshold,NULL]) AS unique_items,
+           ARRAY_INCLUDES(commands,c -> c.seq>threshold)=(threshold<3) AS present,
+           ARRAY_FIND(commands,c -> c.seq>threshold).k IS NOT DISTINCT FROM SAFE.ARRAY_FIRST(ARRAY_FILTER(commands,c -> c.seq>threshold)).k AS found,
+           SAFE.ARRAY_FIND([NULL,threshold], x->TRUE) IS NULL AS matched_null,
+           ARRAY_OFFSET(commands,c->c.seq>threshold,'LAST') IS NOT DISTINCT FROM IF(threshold<3,1,NULL) AS last_pos,
+           SAFE.ARRAY_OFFSET(commands,c->ERROR('skip'),NULL) IS NULL AS skipped,
+           ARRAY_LENGTH(ARRAY_OFFSETS(commands,c->c.seq>threshold)) = ARRAY_LENGTH(ARRAY_FIND_ALL(commands,c->c.seq>threshold)) AS positions,
+           (SAFE.ARRAY_OFFSETS([1,2],x->IF(x=threshold,ERROR('bad'),TRUE)) IS NULL)=(threshold=2) AS isolated,
+           COALESCE(SAFE.ARRAY_FIRST(ARRAY_FILTER(commands,c -> c.seq>threshold)).k,'-')=CASE threshold WHEN 0 THEN 'a' WHEN 2 THEN 'b' ELSE '-' END AS oldest,
+           ARRAY_TRANSFORM(players,(p,i)->IF(i=1, REPLACE_FIELDS(p,p.x+threshold AS x),p))[OFFSET(1)].x=2+threshold AS updated,
+           ARRAY_INCLUDES([0,2,3,4], x -> IF(x>threshold,ERROR('late'), x=threshold)) AS before_error,
+           SAFE.ARRAY_INCLUDES([threshold,4], x -> IF(x<4,TRUE,ERROR('late'))) AS early,
+           (SAFE.ARRAY_TRANSFORM([threshold], x->DATE(2020,2,x)) IS NULL) = (threshold=0) AS invalid_day,
+           ARRAY_LENGTH(SAFE.ARRAY_FILTER([threshold,2], (x,i) -> i=0))=1 AS kept,
+           SAFE.ARRAY_TRANSFORM([threshold],x->IF(x=2,CAST('bad' AS INT64),x))[SAFE_OFFSET(0)] IS NOT DISTINCT FROM NULLIF(threshold,2) AS guarded,
+           WITH(a AS threshold, ARRAY_INCLUDES([a],x->ARRAY_INCLUDES([x], y->y=a))) AS nested";
+    for batches in [pass::run(sql).await.unwrap(), baked_rows(sql).await] {
+        assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
+        for batch in batches {
+            for c in batch.columns() {
+                assert!(c.as_boolean().iter().all(|x| x == Some(true)), "{batch:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn array_lambdas_require_the_sql_registry() {
+    use datafusion::prelude::SessionContext;
+    let ctx = pass::session();
+    avenger_sql::register(&ctx).unwrap();
+    let q = pass::analysis("FROM t |> SELECT ARRAY_TRANSFORM([x],v->v+1) AS mapped")
+        .planned_query(&Default::default(), &ctx, &Overrides::new())
+        .await
+        .unwrap();
+    let sent = bake_plan(q.plan, &Default::default(), &ctx.state()).unwrap();
+    let codec = PlanCodec::new(Hosts::of(ctx.state().config()), tables(&sent));
+    let bytes = codec.encode(&sent).unwrap();
+    let bare = SessionContext::new();
+    let error = codec.decode(&bytes, &bare.task_ctx()).unwrap_err();
+    assert!(error.to_string().contains("$array_transform"), "{error}");
+    let sql = baked_session().unwrap();
+    avenger_sql::register(&sql).unwrap();
+    codec.decode(&bytes, &sql.task_ctx()).unwrap();
+}
+
+#[tokio::test]
+async fn bound_lambda_arrays_and_casts_survive_simplification() {
+    let batches = baked_rows(
+        "DECLARE players ARRAY<STRUCT<score INT64>> DEFAULT [STRUCT(1 AS score)];
+         DECLARE fail BOOL DEFAULT TRUE;
+         FROM UNNEST([1]) AS n |> SELECT
+            ARRAY_TRANSFORM(players,p -> p.score+n)=[2] AS captured,
+            SAFE.ARRAY_TRANSFORM(players,p -> CAST(IF(fail,'bad',CAST(p.score AS STRING)) AS INT64)) IS NULL AS caught,
+            ARRAY_LENGTH(ARRAY_TRANSFORM(ARRAY<INT64>[],x -> CAST(IF(fail,'bad',CAST(x AS STRING)) AS INT64)))=0 AS skipped",
+    ).await;
+    assert_eq!(batches.len(), 1);
+    for c in batches[0].columns() {
+        assert_eq!(c.as_boolean().iter().collect::<Vec<_>>(), [Some(true)]);
+    }
+}
+
+#[tokio::test]
+async fn concatenated_groups_and_frames_survive_baking() {
+    let sql = "FROM UNNEST([0,1,2,3,4]) AS i
+ |> EXTEND CASE i
+        WHEN 0 THEN CAST(NULL AS ARRAY<INT64>)
+        WHEN 1 THEN []
+        WHEN 4 THEN [2,NULL]
+        ELSE [i,NULL]
+    END AS a
+ |> EXTEND ARRAY_CONCAT_AGG(a) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS joined,
+ ARRAY_LENGTH(ARRAY_CONCAT_AGG(DISTINCT a) OVER ()) AS count_items,
+ ARRAY_CONCAT_AGG(a WHERE i>=2) OVER (PARTITION BY MOD(i,2) ORDER BY i) AS part,
+ ARRAY_CONCAT_AGG(a) OVER (ORDER BY i ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) AS prev
+ |> ORDER BY i |> SELECT joined,count_items,part,prev";
+    for batches in [pass::run(sql).await.unwrap(), baked_rows(sql).await] {
+        let column = |index| {
+            batches
+                .iter()
+                .flat_map(|batch| {
+                    (0..batch.num_rows())
+                        .map(move |i| pass::values::literal(batch.column(index), i))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            column(0),
+            [
+                "NULL",
+                "[]",
+                "[2, NULL]",
+                "[2, NULL, 3, NULL]",
+                "[3, NULL, 2, NULL]"
+            ]
+        );
+        assert_eq!(column(1), ["4"; 5]);
+        assert_eq!(
+            column(2),
+            [
+                "NULL",
+                "NULL",
+                "[2, NULL]",
+                "[3, NULL]",
+                "[2, NULL, 2, NULL]"
+            ]
+        );
+        assert_eq!(
+            column(3),
+            ["NULL", "NULL", "[]", "[2, NULL]", "[2, NULL, 3, NULL]"]
+        );
+    }
+    let grouped = "FROM UNNEST([0,1,2,3]) AS i
+        |> AGGREGATE ARRAY_CONCAT_AGG([i] ORDER BY [i] LIMIT 1) AS a,
+                     ARRAY_CONCAT_AGG([i] ORDER BY [i] LIMIT 2) AS b
+           GROUP BY MOD(i,2) AS g
+        |> ORDER BY g |> SELECT a,b";
+    for batches in [pass::run(grouped).await.unwrap(), baked_rows(grouped).await] {
+        let rows = batches
+            .iter()
+            .flat_map(|b| {
+                (0..b.num_rows()).map(|i| {
+                    (
+                        pass::values::literal(b.column(0), i),
+                        pass::values::literal(b.column(1), i),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            vec![
+                ("[0]".to_string(), "[0, 2]".to_string()),
+                ("[1]".to_string(), "[1, 3]".to_string())
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn bound_concat_limits_are_checked_after_binding() {
+    use datafusion::common::{ParamValues, ScalarValue};
+    let sql = "FROM UNNEST([1,2]) AS i
+        |> AGGREGATE SAFE.ARRAY_CONCAT_AGG([i,i] ORDER BY i LIMIT @n) AS v";
+    let session = pass::session();
+    let q = pass::analysis(sql)
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await
+        .unwrap();
+    let run = |n: Option<i64>| {
+        let params = ParamValues::from(vec![("n", ScalarValue::Int64(n))]);
+        let plan = q.plan.clone().with_param_values(params).unwrap();
+        DataFrame::new(session.state(), plan).collect()
+    };
+    for n in [None, Some(-1)] {
+        let error = run(n).await.unwrap_err().to_string();
+        assert!(error.contains("LIMIT"), "{error}");
+    }
+    for (n, expected) in [(0, "NULL"), (1, "[1, 1]"), (2, "[1, 1, 2, 2]")] {
+        let result = run(Some(n)).await.unwrap();
+        assert_eq!(pass::values::literal(result[0].column(0), 0), expected);
+    }
+}
+
+#[tokio::test]
+async fn concatenating_zipped_rows_preserves_duplicate_fields_by_position() {
+    for clause in [
+        "AGGREGATE ARRAY_CONCAT_AGG(z)",
+        "SELECT ARRAY_CONCAT_AGG(z) OVER ()",
+    ] {
+        let sql = format!(
+            "FROM UNNEST([1]) AS n
+             |> EXTEND ARRAY_ZIP(['a'] AS x, [n] AS x) AS z
+             |> {clause} AS pairs"
+        );
+        for rows in [pass::run(&sql).await.unwrap(), baked_rows(&sql).await] {
+            let list = rows[0].column(0).as_list::<i32>();
+            let pair = list.values().as_struct();
+            assert_eq!(pair.column_names(), ["x", "x"]);
+            assert_eq!(pass::values::literal(pair.column(0), 0), "'a'");
+            assert_eq!(pass::values::literal(pair.column(1), 0), "1");
+        }
+    }
 }
