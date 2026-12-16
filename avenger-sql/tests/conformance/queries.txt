@@ -717,3 +717,16 @@ FROM UNNEST([0,1,2]) AS n
 ## apply-null
 FROM UNNEST([0]) AS n
 |> SELECT APPLY(CAST(NULL AS INT64), x -> IFNULL(x,7)) AS from_null
+## pair-statistics
+FROM UNNEST([1,3]) AS n
+|> AGGREGATE COVAR_POP(n,n) AS p, COVAR_SAMP(n,n) AS s
+## ordered-nth
+FROM UNNEST([1,2,3]) AS n
+|> EXTEND NTH_VALUE(NULLIF(n,1),2 IGNORE NULLS) OVER (ORDER BY n) AS v
+## numeric-controls
+FROM UNNEST([1,2,3]) AS x
+|> SELECT IS_INF(IEEE_DIVIDE(1,x-2)) AS singular, SAFE_ADD(x,9223372036854775806) AS score, SAFE_NEGATE(x) AS neg
+## integer-masks
+FROM UNNEST([1,1,3,NULL]) AS mask
+|> AGGREGATE BIT_AND(mask) AS a, BIT_OR(mask) AS o, BIT_XOR(DISTINCT mask) AS x
+|> EXTEND BIT_COUNT(o) AS bits

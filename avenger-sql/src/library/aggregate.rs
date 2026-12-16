@@ -108,6 +108,21 @@ pub(super) fn functions() -> Vec<Function> {
             .keeps_scale()
             .distinct()
             .example(&format!("{NUMBERS} |> AGGREGATE MAX(x) AS greatest"), "greatest\n3"),
+        masks("BIT_AND","Returns the bits set in every non-null mask.",super::bitwise::Op::And)
+            .example(&format!("{NUMBERS} |> AGGREGATE BIT_AND(x) AS common"), "common\n0"),
+        masks("BIT_OR","Returns the bits set in any non-null mask.",super::bitwise::Op::Or)
+            .example(&format!("{NUMBERS} |> AGGREGATE BIT_OR(x) AS seen"), "seen\n3"),
+        masks("BIT_XOR","Returns the bits set in an odd number of non-null masks.",super::bitwise::Op::Xor)
+            .example(&format!("{NUMBERS} |> AGGREGATE BIT_XOR(x) AS parity, BIT_XOR(DISTINCT x) AS unique_parity"), "parity | unique_parity\n2 | 0"),
+        paired("CORR", "Returns the Pearson correlation of two values.", super::statistics::Statistic::Correlation)
+            .description("Ignores a row if either value is `NULL`. Returns `NULL` for fewer than two pairs and NaN for a constant input or a nonfinite pair among two or more pairs.")
+            .example("FROM UNNEST([1, 2]) AS x |> AGGREGATE CORR(x, -x) AS r", "r\n-1.0"),
+        paired("COVAR_POP", "Returns the population covariance of two values.", super::statistics::Statistic::Population)
+            .description("Skips pairs with a `NULL`. Returns `NULL` for no pairs, zero for one finite pair and NaN for a nonfinite pair.")
+            .example("FROM UNNEST([1, 3]) AS x |> AGGREGATE COVAR_POP(x, x) AS c", "c\n1.0"),
+        paired("COVAR_SAMP", "Returns the sample covariance of two values.", super::statistics::Statistic::Sample)
+            .description("Skips pairs with a `NULL`. Returns `NULL` for fewer than two pairs and NaN for a nonfinite pair among two or more pairs.")
+            .example("FROM UNNEST([1, 3]) AS x |> AGGREGATE COVAR_SAMP(x, x) AS c", "c\n2.0"),
         spread("STDDEV_SAMP", "Returns the sample standard deviation of the values that are not `NULL`.", stddev_udaf)
             .worded(Wording::Words("Standard deviation of"))
             .example(&format!("{SPREAD} |> AGGREGATE STDDEV_SAMP(x) AS deviation"), "deviation\n2.0"),
@@ -261,6 +276,22 @@ pub(super) fn window_functions() -> Vec<Function> {
             .form("(value: T) -> T where T: ANY", |call| Ok(window(first_value_udwf(), vec![call.arg(0)])))
             .null_treatment()
             .example(&format!("{DISTINCT} |> EXTEND FIRST_VALUE(x) OVER (ORDER BY x) AS first"), "x | first\n1 | 1\n2 | 1\n3 | 1\n4 | 1"),
+        Function::window("NTH_VALUE", "Returns the value at a given position in the ordered frame.", Need::Required, true)
+            .keeps_scale()
+            .description("Positions start at 1. Counts `NULL` values unless you write `IGNORE NULLS`. A frame with too few values gives `NULL`.")
+            .param("value", "The value of each row.")
+            .param("position", "A positive integer literal or a bound value shared by all rows.")
+            .form("(value: T, position: INT64) -> T where T: ANY", |call| {
+                let position=call.arg(1);
+                match &position{
+                    Expr::Literal(ScalarValue::Int64(None),_)=>return Err(call.error_at(1,"Argument 2 to NTH_VALUE must be non-NULL")),
+                    Expr::Literal(ScalarValue::Int64(Some(n)),_) if *n<=0=>return Err(call.error_at(1,"Argument 2 to NTH_VALUE must be at least 1")),
+                    _=>{}
+                }
+                Ok(window(super::nth::function(), vec![call.arg(0),position]))
+            })
+            .safe().null_treatment()
+            .example(&format!("{DISTINCT} |> EXTEND NTH_VALUE(x, 2) OVER (ORDER BY x) AS second"), "x | second\n1 | NULL\n2 | 2\n3 | 2\n4 | 2"),
         Function::window("LAST_VALUE", "Returns the value of the last row of each row's window frame.", Need::Required, true)
             .keeps_scale()
             .description("With an `ORDER BY` and no frame, the frame ends at the row and its ties, so the last value is the row's own. `IGNORE NULLS` returns the last value that isn't `NULL`.")
@@ -447,6 +478,39 @@ fn window(func: Arc<WindowUDF>, args: Vec<Expr>) -> Planned {
         args,
         result: None,
     }
+}
+
+fn masks(name: &str, summary: &str, op: super::bitwise::Op) -> Function {
+    Function::aggregate(name, summary)
+        .description(
+            "Returns `NULL` for no non-null values. `DISTINCT` counts each input mask once.",
+        )
+        .param("value", "A signed 64-bit mask or a byte string.")
+        .param("mode", "For byte strings, 'STRICT' (the default) requires equal lengths. 'PAD' pads shorter inputs on the right with zeros.")
+        .form("(value: INT64) -> INT64", move |call| {
+            Ok(aggregate(op.integer(), vec![call.arg(0)]))
+        })
+        .form("(value: BYTES[, mode => ONEOF('STRICT', 'PAD')]) -> BYTES",move |call| {
+            Ok(aggregate(super::bitwise::bytes::udaf(op),vec![call.arg(0)]))
+        })
+        .distinct()
+        .safe()
+}
+
+fn paired(name: &str, summary: &str, kind: super::statistics::Statistic) -> Function {
+    Function::aggregate(name, summary)
+        .param("x", "The first number of each pair.")
+        .param("y", "The second number of each pair.")
+        .form(
+            "(x: T, y: T) -> FLOAT64 where T: FLOAT64 | NUMERIC | BIGNUMERIC",
+            move |call| {
+                Ok(aggregate(
+                    kind.udaf(call.safe),
+                    vec![call.arg(0), call.arg(1)],
+                ))
+            },
+        )
+        .safe()
 }
 
 /// An aggregate of the spread of the values of a group, a `FLOAT64` of numbers of any type, which

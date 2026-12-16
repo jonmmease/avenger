@@ -753,6 +753,10 @@ async fn windows_over_a_panel_and_over_a_series() {
             "SUM(`COUNT(*)`) OVER (PARTITION BY island ORDER BY species ROWS UNBOUNDED PRECEDING)",
         ),
         (
+            "NTH_VALUE(COUNT(*), 2) OVER series",
+            "NTH_VALUE(`COUNT(*)`, 2) OVER (PARTITION BY island ORDER BY species)",
+        ),
+        (
             "LAG(COUNT(*)) OVER series",
             "LAG(`COUNT(*)`) OVER (PARTITION BY island ORDER BY species)",
         ),

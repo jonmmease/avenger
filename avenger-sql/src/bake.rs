@@ -85,10 +85,20 @@ impl HostCodec for Host {
     }
 
     fn encode_udwf(&self, udwf: &WindowUDF) -> Option<Result<Vec<u8>>> {
+        if udwf.name() == crate::library::nth::NAME {
+            return Some(Ok(vec![]));
+        }
         transforms::encode_udwf(udwf)
     }
 
     fn decode_udwf(&self, name: &str, bytes: &[u8]) -> Option<Result<Arc<WindowUDF>>> {
+        if name == crate::library::nth::NAME {
+            return Some(if bytes.is_empty() {
+                Ok(crate::library::nth::function())
+            } else {
+                Err(exec_datafusion_err!("Invalid NTH_VALUE state"))
+            });
+        }
         transforms::decode_udwf(name, bytes)
     }
 

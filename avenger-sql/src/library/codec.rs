@@ -122,6 +122,9 @@ fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
         string::INITCAP.clone(),
         bytes::BYTES_BITWISE.clone(),
         bytes::FINGERPRINT.clone(),
+        super::bitwise::COUNT.clone(),
+        super::bitwise::bytes::FINISH.clone(),
+        super::bitwise::bytes::SAFE_FINISH.clone(),
         super::math::TRIG.clone(),
         like::LIKE_UNNEST.clone(),
         error::ERROR_WHEN.clone(),
@@ -145,6 +148,9 @@ fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
         subquery::COMPONENT.clone(),
     ]
     .into_iter()
+    .chain(super::generate::functions())
+    .chain(super::numeric::functions())
+    .chain([true, false].map(super::bucket::udf))
     .chain(error::checked_functions())
     .chain(super::array::fold::checked_functions())
 }
@@ -154,6 +160,9 @@ pub(crate) fn encode_udf(udf: &ScalarUDF) -> Option<Result<Vec<u8>>> {
     let inner = udf.inner().as_ref() as &dyn Any;
     if let Some(update) = inner.downcast_ref::<super::replace::Replace>() {
         return Some(Ok(update.paths.encode_to_vec()));
+    }
+    if let Some(sort) = inner.downcast_ref::<super::array::sort::Sort>() {
+        return Some(Ok(sort.options.encode_to_vec()));
     }
     if let Some(zip) = inner.downcast_ref::<super::array::zip::Zip>() {
         return Some(Ok(zip.options.encode_to_vec()));
@@ -205,6 +214,9 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
         Ok(Arc::new(udf))
     };
     let decoded = match name {
+        "$array_sort" => super::array::sort::Options::decode(bytes)
+            .map_err(invalid)
+            .and_then(|o| o.udf()),
         "$array_zip" => super::array::zip::Options::decode(bytes)
             .map_err(invalid)
             .and_then(|o| o.udf()),
@@ -231,21 +243,48 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
             let udf = encoding::decode_udf(encoding::Encoding::Base64, state()?.safe);
             Ok(Arc::new(udf))
         })(),
-        _ => return stateless().find(|f| f.name() == name).map(Ok),
+        _ => {
+            let fun = stateless().find(|f| f.name() == name)?;
+            if !bytes.is_empty() {
+                return Some(Err(invalid(format!("the state of {name}"))));
+            }
+            return Some(Ok(fun));
+        }
     };
     Some(decoded)
 }
 
-/// The bytes of the state of `udaf`, when it is one of the library's aggregates: whether a
-/// percentile respects the `NULL`s.
+/// Encode the options of a library aggregate independently of its running state.
 pub(crate) fn encode_udaf(udaf: &AggregateUDF) -> Option<Result<Vec<u8>>> {
     let inner = udaf.inner().as_ref() as &dyn Any;
+    if inner.is::<super::statistics::Pairs>() {
+        return Some(Ok(vec![]));
+    }
+    if inner.is::<super::bitwise::Masks>() || inner.is::<super::bitwise::bytes::Bytes>() {
+        return Some(Ok(vec![]));
+    }
     let percentile = inner.downcast_ref::<percentile::Percentile>()?;
     Some(Ok(vec![u8::from(percentile.respect_nulls)]))
 }
 
 /// The library's aggregate named `name` with the state `bytes`, when the library has one.
 pub(crate) fn decode_udaf(name: &str, bytes: &[u8]) -> Option<Result<Arc<AggregateUDF>>> {
+    if let Some(stat) = super::statistics::Statistic::named(name) {
+        return Some(match bytes {
+            [] => Ok(stat),
+            _ => Err(invalid(format!("the state of {name}"))),
+        });
+    }
+    if let Some(udaf) = super::bitwise::Op::named(name)
+        .map(|op| op.integer())
+        .or_else(|| super::bitwise::bytes::named(name))
+    {
+        return Some(if bytes.is_empty() {
+            Ok(udaf)
+        } else {
+            Err(invalid(format!("the state of {name}")))
+        });
+    }
     let kind = percentile::Kind::of(name)?;
     Some(match bytes {
         [respect_nulls @ (0 | 1)] => Ok(percentile::udaf(kind, *respect_nulls == 1)),
@@ -256,6 +295,31 @@ pub(crate) fn decode_udaf(name: &str, bytes: &[u8]) -> Option<Result<Arc<Aggrega
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_statistics_are_identified_by_name() {
+        for name in ["$corr", "$safe_corr", "$covar_pop", "$safe_covar_samp"] {
+            let udf = decode_udaf(name, &[]).unwrap().unwrap();
+            assert_eq!(udf.name(), name);
+            assert_eq!(encode_udaf(&udf).unwrap().unwrap(), Vec::<u8>::new());
+            assert!(decode_udaf(name, &[2]).unwrap().is_err());
+        }
+    }
+
+    #[test]
+    fn stateless_functions_reject_unexpected_state() {
+        assert!(decode_udf("$safe_add", &[1]).unwrap().is_err());
+    }
+
+    #[test]
+    fn mask_descriptors_reject_unknown_state() {
+        for name in ["$bit_and", "$bit_xor_bytes", "$bit_or_bytes"] {
+            let udf = decode_udaf(name, &[]).unwrap().unwrap();
+            assert_eq!(udf.name(), name);
+            assert!(decode_udaf(name, &[1]).unwrap().is_err());
+        }
+        assert!(decode_udaf("$bit_and_bad", &[]).is_none());
+    }
 
     /// Each function of the library decodes from its name and bytes into the function that
     /// encoded them.
@@ -287,6 +351,32 @@ mod tests {
         functions.push(Arc::new(crate::library::replace::udf(vec![
             crate::library::replace::Path { fields: vec![1, 0] },
         ])));
+        use crate::library::array::sort;
+        let sort = sort::Options {
+            keys: vec![sort::Key::default(); 2],
+            payload: Some(sort::Payload {
+                name: "position".into(),
+                nullable: false,
+                metadata: [("unit".into(), "px".into())].into(),
+            }),
+            null_flag: false,
+        };
+        functions.push(sort.clone().udf().unwrap());
+        for invalid in [
+            sort::Options::default(),
+            sort::Options {
+                payload: None,
+                ..sort.clone()
+            },
+            sort::Options {
+                null_flag: true,
+                ..sort
+            },
+        ] {
+            assert!(decode_udf("$array_sort", &invalid.encode_to_vec())
+                .unwrap()
+                .is_err());
+        }
         use crate::library::array::zip::{Mode, Options};
         let zip = Options {
             mode: Mode::Pad as i32,

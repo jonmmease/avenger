@@ -68,18 +68,7 @@ pub(super) fn reduce(list: &ListArray, avg: bool, safe: bool, ty: &DataType) -> 
                     sum += rem.signum();
                 }
             }
-            if sum.bits() > 253 {
-                return None;
-            }
-            let mut bytes = if sum.is_negative() {
-                [255; 32]
-            } else {
-                [0; 32]
-            };
-            let v = sum.to_signed_bytes_le();
-            bytes[..v.len()].copy_from_slice(&v);
-            let n = i256::from_le_bytes(bytes);
-            (n.wrapping_abs() < i256::from_i128(10).checked_pow(76)?).then_some(n)
+            super::super::numeric::to_bignumeric(sum)
         })?,
         DataType::Interval(IntervalUnit::YearMonth) if avg => rows
             .map::<IntervalYearMonthType, IntervalMonthDayNanoType>(|it| {

@@ -194,6 +194,7 @@ async fn chart_examples_build_their_charts() {
 /// optional argument present and absent, a repeated argument as `X...`, and `DOUBLE` as
 /// `FLOAT64`, or none for a form of a type or an argument that avenger-sql doesn't have.
 fn listed(form: &str) -> Option<Vec<Vec<String>>> {
+    let form = form.replace("[mode => BITWISE_AGG_MODE]", "[BITWISE_AGG_MODE]");
     // Lambda arguments are outside the value overloads. The arrow in
     // FUNCTION<T1->BOOL> is not the end of the generic argument list.
     if form.contains("FUNCTION<") {
@@ -276,7 +277,9 @@ fn ours(name: &str, form: &Form) -> Vec<Vec<String>> {
             })
             .collect();
     }
-    let shift = name.ends_with("_ADD") || name.ends_with("_SUB");
+    let shift = name.ends_with("_ADD")
+        || name.ends_with("_SUB")
+        || matches!(name, "GENERATE_DATE_ARRAY" | "GENERATE_TIMESTAMP_ARRAY");
     let mut lists = Vec::new();
     for vars in assignments {
         let show = |ty: &Ty| {
@@ -302,6 +305,9 @@ fn ours(name: &str, form: &Form) -> Vec<Vec<String>> {
                 continue;
             }
             let text = match &arg.accept {
+                _ if matches!(name, "BIT_AND" | "BIT_OR" | "BIT_XOR") && arg.param == "mode" => {
+                    "BITWISE_AGG_MODE".into()
+                }
                 Accept::Value(ty) | Accept::Const(ty) => show(ty),
                 Accept::OneOf(_)
                     if matches!(name, "ARRAY_FIND" | "ARRAY_OFFSET")
@@ -309,6 +315,7 @@ fn ours(name: &str, form: &Form) -> Vec<Vec<String>> {
                 {
                     "ARRAY_FIND_MODE".to_string()
                 }
+                Accept::OneOf(_) if name == "ARRAY_SORT" => arg.param.to_ascii_uppercase(),
                 Accept::OneOf(_) => "STRING".to_string(),
                 Accept::Lambda { .. } => return vec![], // Compared with the full result signature below.
                 Accept::Part(_) => "DATE_TIME_PART".to_string(),

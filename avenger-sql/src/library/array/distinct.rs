@@ -52,12 +52,35 @@ fn normalize(a: &ArrayRef) -> Result<ArrayRef> {
     })
 }
 
-pub(super) fn encode(mut values: ArrayRef) -> Result<Rows> {
+fn prepare(mut values: ArrayRef) -> Result<ArrayRef> {
     if let Some(ty) = interval::canonical(values.data_type()) {
         values = structure::convert(&values, &ty)?;
     }
+    normalize(&values)
+}
+pub(super) fn encode(values: ArrayRef) -> Result<Rows> {
+    encode_key(prepare(values)?)
+}
+fn encode_key(values: ArrayRef) -> Result<Rows> {
     let converter = RowConverter::new(vec![SortField::new(values.data_type().clone())])?;
-    Ok(converter.convert_columns(&[normalize(&values)?])?)
+    Ok(converter.convert_columns(&[values])?)
+}
+
+pub(super) fn list_keys(list: &ListArray, column: &ArrayRef) -> Result<ArrayRef> {
+    let offsets = list.value_offsets();
+    let base = offsets[0] as usize;
+    let len = offsets[list.len()] as usize - base;
+    let mut values = column.slice(base, len);
+    // A null list can have hidden children. Keep their positions for
+    // gather indices, but never try to convert a hidden interval value.
+    if list.null_count() > 0 && interval::canonical(values.data_type()).is_some() {
+        let hidden = BooleanArray::from_iter(
+            (0..list.len())
+                .flat_map(|i| std::iter::repeat_n(Some(list.is_null(i)), range(list, i).len())),
+        );
+        values = datafusion::arrow::compute::nullif(&values, &hidden)?;
+    }
+    prepare(values)
 }
 
 pub(super) struct Keys {
@@ -67,20 +90,8 @@ pub(super) struct Keys {
 
 impl Keys {
     pub(super) fn new(list: &ListArray) -> Result<Self> {
-        let offsets = list.value_offsets();
-        let base = offsets[0] as usize;
-        let len = offsets[list.len()] as usize - base;
-        let mut values = list.values().slice(base, len);
-        // A null list can have hidden children. Keep their positions for
-        // gather indices, but never try to convert a hidden interval value.
-        if list.null_count() > 0 && interval::canonical(values.data_type()).is_some() {
-            let hidden =
-                BooleanArray::from_iter((0..list.len()).flat_map(|i| {
-                    std::iter::repeat_n(Some(list.is_null(i)), range(list, i).len())
-                }));
-            values = datafusion::arrow::compute::nullif(&values, &hidden)?;
-        }
-        let rows = encode(values)?;
+        let base = list.value_offsets()[0] as usize;
+        let rows = encode_key(list_keys(list, list.values())?)?;
         Ok(Self { base, rows })
     }
 

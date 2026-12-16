@@ -499,3 +499,18 @@ fn apply_lambda_names_shadow_one_another() {
         2
     );
 }
+
+#[test]
+fn array_sort_alias_is_local_to_the_ordering() {
+    let doc=document("FROM penguins |> SELECT ARRAY_SORT([STRUCT(1 AS points)] AS player ORDER BY player.points, points)");
+    assert_eq!(
+        target(&doc, "player", 1),
+        Some(("player", usize::from(find(&doc, "player", 0))))
+    );
+    assert_eq!(
+        doc.rename(find(&doc, "player", 1), "row_value")
+            .unwrap()
+            .len(),
+        2
+    );
+}

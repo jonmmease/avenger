@@ -366,3 +366,17 @@ fn reduce_accepts_two_lambdas_and_a_named_flag() {
     assert!(parsed.ok(), "{:?}", parsed.diagnostics());
     assert_eq!(parsed.syntax().to_string(), sql);
 }
+
+#[test]
+fn array_sort_element_alias() {
+    assert!(parse("FROM t |> SELECT SAFE.ARRAY_SORT(a AS p ORDER BY p.id DESC, p.name)").ok());
+    assert!(parse("FROM t |> SELECT (a).ARRAY_SORT(ORDER BY a)").ok());
+    let bad = parse("FROM t |> SELECT ARRAY_SORT(a AS p.id ORDER BY p)");
+    assert_eq!(
+        bad.diagnostics()
+            .iter()
+            .filter(|d| d.message.contains("single element name"))
+            .count(),
+        1
+    );
+}

@@ -13,6 +13,7 @@ pub(crate) mod fold;
 mod kernel;
 pub(crate) mod lambda;
 mod reduce;
+pub(crate) mod sort;
 pub(crate) mod zip;
 pub(super) use kernel::Kernel;
 pub(crate) use kernel::{decoded_field, element_field, Op};
@@ -87,6 +88,7 @@ impl Function {
 pub(super) fn functions() -> Vec<Function> {
     vec![
         fold::function(),
+        sort::function(),
         zip::function(),
         Function::scalar("ARRAY_DISTINCT", "Keeps the first occurrence of each value in the original order.")
             .description("Null elements form one group, as do NaNs and the two signs of zero. A null array gives null. Interval keys must belong to one interval family.")

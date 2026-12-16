@@ -445,3 +445,47 @@ fn apply_lambda_is_active_after_the_receiver() {
         );
     }
 }
+
+#[test]
+fn array_sort_flags_and_receiver() {
+    let (doc, _) = at_cursor("FROM penguins |> SELECT ARRAY_SORT([1] AS p ORDER BY $0)");
+    let diagnostics = doc.diagnostics();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.message.contains("expected an expression")),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|d| !d.message.contains("Invalid ARRAY_SORT options")),
+        "{diagnostics:?}"
+    );
+    for (call, form, pos) in [
+        ("ARRAY_SORT([1],'NULLS_$0LAST')", 2, 1),
+        ("([1]).ARRAY_SORT('DESC',$0)", 3, 2),
+        ("([1]).ARRAY_SORT(ORDER BY $0)", 0, 0),
+    ] {
+        let h = help(&format!("FROM penguins |> SELECT {call}")).unwrap();
+        assert_eq!(h.active_signature, form, "{call}");
+        assert_eq!(h.signatures[form].active_parameter, Some(pos), "{call}");
+    }
+}
+
+#[test]
+fn byte_mask_option_is_named() {
+    for expr in ["BIT_OR(b'a',$0)", "(b'a').BIT_XOR($0)"] {
+        let h = help(&format!("FROM penguins |> AGGREGATE {expr} AS x")).unwrap();
+        assert_eq!(h.active_signature, 1, "{expr}");
+        assert!(active(&h.signatures[1]).unwrap().contains("mode"));
+    }
+}
+
+#[test]
+fn byte_column_in_an_incomplete_aggregate() {
+    let sql = "FROM UNNEST([b'a']) AS b |> AGGREGATE BIT_OR(b, m$0) AS x";
+    let h = help(sql).unwrap();
+    assert_eq!(h.active_signature, 1);
+    assert!(active(&h.signatures[1]).unwrap().contains("mode"));
+}

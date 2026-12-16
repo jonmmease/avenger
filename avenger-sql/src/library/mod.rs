@@ -27,6 +27,8 @@ mod aggregate;
 pub(crate) mod apply;
 pub(crate) mod array;
 pub(crate) mod avenger;
+pub(crate) mod bitwise;
+pub(crate) mod bucket;
 mod bytes;
 mod cast_string;
 pub(crate) mod codec;
@@ -38,10 +40,13 @@ pub(crate) mod decimal;
 mod encoding;
 pub(crate) mod error;
 pub mod form;
+pub(crate) mod generate;
 pub(crate) mod interval;
 mod like;
 pub(crate) mod match_recognize;
 mod math;
+pub(crate) mod nth;
+mod numeric;
 pub(crate) mod operator;
 pub(crate) mod percentile;
 pub(crate) mod random;
@@ -50,6 +55,7 @@ mod reference;
 pub(crate) mod replace;
 pub mod search;
 pub mod standard;
+mod statistics;
 mod string;
 mod string_format;
 pub(crate) mod structure;
@@ -632,6 +638,7 @@ type ValueMapping = Arc<dyn Fn(&Call) -> Result<Planned, CallError> + Send + Syn
 enum Mapping {
     Values(ValueMapping),
     Lambda(array::lambda::Operation),
+    Syntax,
     Zip,
     Fold,
     Apply,
@@ -648,7 +655,11 @@ impl Form {
     pub(crate) fn lambda(&self) -> Option<array::lambda::Operation> {
         match self.mapping {
             Mapping::Lambda(op) => Some(op),
-            Mapping::Values(_) | Mapping::Zip | Mapping::Fold | Mapping::Apply => None,
+            Mapping::Syntax
+            | Mapping::Values(_)
+            | Mapping::Zip
+            | Mapping::Fold
+            | Mapping::Apply => None,
         }
     }
 }
@@ -1001,6 +1012,17 @@ impl Function {
         self.with_signature(signature, mapping)
     }
 
+    /// A signature whose binder needs the original argument syntax.
+    pub(crate) fn syntax_form(mut self, declaration: &str) -> Self {
+        let signature =
+            Signature::parse(declaration).unwrap_or_else(|error| panic!("{}: {error}", self.name));
+        self.forms.push(Form {
+            signature,
+            mapping: Mapping::Syntax,
+        });
+        self
+    }
+
     /// Adds the form of `signature`, with its mapping.
     pub(crate) fn with_signature<R: Into<Planned>>(
         mut self,
@@ -1264,7 +1286,31 @@ impl Function {
                 }
                 None => {}
                 Some(name) => {
-                    if is_by(&self.name) {
+                    if matches!(self.name.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR")
+                        && name.eq_ignore_ascii_case("value")
+                    {
+                        return Err(CallError::arg(
+                            at,
+                            format!("{} takes its mask as a positional argument", self.name),
+                        ));
+                    }
+                    if is_by(&self.name)
+                        || matches!(
+                            self.name.as_str(),
+                            "CORR"
+                                | "COVAR_POP"
+                                | "COVAR_SAMP"
+                                | "NTH_VALUE"
+                                | "IEEE_DIVIDE"
+                                | "IS_INF"
+                                | "CBRT"
+                                | "SAFE_ADD"
+                                | "SAFE_SUBTRACT"
+                                | "SAFE_MULTIPLY"
+                                | "SAFE_NEGATE"
+                                | "BIT_COUNT"
+                        )
+                    {
                         return Err(CallError::arg(
                             at,
                             format!("{} takes positional arguments only", self.name),
@@ -1361,8 +1407,7 @@ impl Function {
                                 format!("`{}` takes a literal", form_arg.param),
                             ))
                         }
-                        // The omitted find mode defaults to FIRST. An explicit NULL
-                        // must reach the array function along with the other arguments.
+                        // An explicit NULL must reach the array function.
                         Accept::OneOf(_)
                             if matches!(self.name.as_str(), "ARRAY_FIND" | "ARRAY_OFFSET")
                                 && index == 2
@@ -2078,4 +2123,34 @@ pub(crate) fn is_parameter(expr: &Expr) -> bool {
         Expr::Cast(cast) => is_parameter(&cast.expr),
         _ => false,
     }
+}
+
+#[cfg(test)]
+fn check_empty_batch(
+    udf: &datafusion::logical_expr::ScalarUDF,
+    values: Vec<datafusion::common::ScalarValue>,
+) {
+    use datafusion::{
+        arrow::datatypes::Field,
+        logical_expr::{ColumnarValue, ScalarFunctionArgs},
+    };
+    let types = values.iter().map(|v| v.data_type()).collect::<Vec<_>>();
+    let expected = udf.return_type(&types).unwrap();
+    let result = udf
+        .invoke_with_args(ScalarFunctionArgs {
+            args: values.into_iter().map(ColumnarValue::Scalar).collect(),
+            arg_fields: types
+                .into_iter()
+                .map(|ty| Arc::new(Field::new("", ty, true)))
+                .collect(),
+            number_rows: 0,
+            return_field: Arc::new(Field::new("", expected.clone(), true)),
+            config_options: Default::default(),
+        })
+        .unwrap();
+    let ColumnarValue::Array(output) = result else {
+        panic!("expected an empty array")
+    };
+    assert_eq!(output.data_type(), &expected);
+    assert!(output.is_empty());
 }

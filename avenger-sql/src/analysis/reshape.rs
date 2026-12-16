@@ -164,9 +164,11 @@ impl Pass<'_> {
         for (expr, _, at) in &aggregates {
             let inner = match expr {
                 Some(Expr::Cast(cast)) => Some(cast.expr.as_ref()),
-                // ARRAY_CONCAT_AGG flattens each group after collection.
+                // These aggregates apply a scalar function to the completed group.
                 Some(Expr::ScalarFunction(f))
-                    if f.func == *crate::library::array::concat::CONCAT =>
+                    if f.func == *crate::library::array::concat::CONCAT
+                        || f.func == *crate::library::bitwise::bytes::FINISH
+                        || f.func == *crate::library::bitwise::bytes::SAFE_FINISH =>
                 {
                     f.args.first()
                 }

@@ -1,5 +1,7 @@
 //! Lexical bindings for scalar WITH expressions and lambda parameters.
 
+mod sort;
+
 use super::{
     build::subquery,
     expr::Scope,
@@ -299,7 +301,12 @@ impl Pass<'_> {
             .count()
             > 1
         {
-            self.error(at, format!("WITH variable {first} is ambiguous"));
+            let noun = if matches!(local.kind, Binding::Parameter(_)) {
+                "Array element field"
+            } else {
+                "WITH variable"
+            };
+            self.error(at, format!("{noun} {first} is ambiguous"));
             return Some(None);
         }
         let expr = local.expr()?;

@@ -885,6 +885,15 @@ impl Pass<'_> {
         range: TextRange,
         written: String,
     ) -> Option<Expr> {
+        if ty.is_decimal() && text.contains(['e', 'E']) {
+            if let Some(value) =
+                library::decimal::scientific_literal(text.trim(), &Ty::of_arrow(ty)?)
+            {
+                return Some(Expr::Literal(value, None));
+            }
+            self.error(range, format!("Invalid {name} literal: {written}"));
+            return None;
+        }
         let value = match name {
             "TIMESTAMP" => {
                 let (text, zoned) = timestamp_text(text);
@@ -909,6 +918,236 @@ impl Pass<'_> {
                 None
             }
         }
+    }
+
+    fn positional_values(&mut self, call: &ast::CallExpr, name: &str) -> Option<Vec<ast::Expr>> {
+        let list = call.arg_list()?;
+        if let Some(star) = list.star_arg() {
+            self.error(star.range(), format!("{name} takes no `*`"));
+            return None;
+        }
+        list.arguments()
+            .map(|arg| {
+                if let ast::Argument::Arg(a) = &arg {
+                    if a.amp().is_none() && a.replacement_path().is_none() {
+                        return a.expr();
+                    }
+                }
+                self.error(
+                    arg.range(),
+                    format!("{name} takes positional arguments only"),
+                );
+                None
+            })
+            .collect()
+    }
+
+    fn temporal_argument(
+        &mut self,
+        syntax: ast::Expr,
+        mut value: Expr,
+        target: &Ty,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let at = syntax.syntax().text_range();
+        let actual = Ty::of_arrow(&self.type_of(&value, scope)?);
+        if actual == Some(Ty::String) {
+            self.contextual_literal(syntax, &Ty::String, target, &mut value, at)?;
+        }
+        let actual = Ty::of_arrow(&self.type_of(&value, scope)?);
+        if !(actual == Some(Ty::Null)
+            || actual.as_ref() == Some(target)
+            || (*target == Ty::Datetime && actual == Some(Ty::Date)))
+        {
+            self.error(
+                at,
+                format!("Expected {target}, found {}", self.type_name(&value, scope)),
+            );
+            return None;
+        }
+        self.coerce_to(value, target, scope)
+    }
+
+    fn temporal_bucket(
+        &mut self,
+        call: &ast::CallExpr,
+        function: &Function,
+        safe: bool,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let name = &function.name;
+        let args = self.positional_values(call, name)?;
+        if !(2..=3).contains(&args.len()) {
+            self.error(
+                call.range(),
+                format!("Expected {name}(value, width[, origin])"),
+            );
+            return None;
+        }
+        let value = self.expr(&args[0], scope)?;
+        let width = self.expr(&args[1], scope)?;
+        let width_ty = self.type_of(&width, scope)?;
+        if width_ty != DataType::Null && !Ty::of_arrow(&width_ty).is_some_and(|t| t.is_interval()) {
+            self.error(
+                args[1].syntax().text_range(),
+                format!("{name} requires an INTERVAL width"),
+            );
+            return None;
+        }
+        let width = self.coerce_to(width, &Ty::Interval, scope)?;
+        let origin = if let Some(arg) = args.get(2) {
+            Some(self.expr(arg, scope)?)
+        } else {
+            None
+        };
+        let mut observed = |v: &Expr, syntax: &ast::Expr| {
+            let ty = self.type_of(v, scope)?;
+            Ty::of_arrow(&ty).or_else(|| {
+                self.error(
+                    syntax.syntax().text_range(),
+                    format!("{name} requires a DATE, DATETIME or TIMESTAMP"),
+                );
+                None
+            })
+        };
+        let value_type = observed(&value, &args[0])?;
+        let origin_type = match &origin {
+            Some(v) => observed(v, &args[2])?,
+            None => Ty::Null,
+        };
+        // Only the primary overload can infer a temporal type from text.
+        // An exact type beats widening DATE to DATETIME.
+        let selected = function
+            .forms
+            .iter()
+            .enumerate()
+            .filter_map(|(index, form)| {
+                let ty = &form.signature.result;
+                let cost = |input: &Ty| library::form::coercion(input, index == 0, ty);
+                Some((index, ty, cost(&value_type)? + cost(&origin_type)?))
+            })
+            .min_by_key(|t| t.2);
+        let Some((index, ty, _)) = selected else {
+            self.report(
+                call.range(),
+                format!("{name} needs a DATE, DATETIME or TIMESTAMP and a compatible origin"),
+            )
+            .help("Cast string literals explicitly when using a different temporal type");
+            return None;
+        };
+        let value = self.temporal_argument(args[0].clone(), value, ty, scope)?;
+        let origin = if let Some(origin) = origin {
+            self.temporal_argument(args[2].clone(), origin, ty, scope)?
+        } else {
+            let text = if *ty == Ty::Date {
+                "1950-01-01"
+            } else {
+                "1950-01-01 00:00:00"
+            };
+            self.literal_as(
+                text,
+                &ty.arrow(),
+                &ty.to_string(),
+                call.range(),
+                text.into(),
+            )?
+        };
+        self.model.calls.push(CallForm {
+            range: call.range(),
+            index: Some(index),
+            form: function.signatures()[index].text.clone(),
+        });
+        Some(library::bucket::udf(safe).call(vec![value, width, origin]))
+    }
+
+    fn generate_temporal(
+        &mut self,
+        call: &ast::CallExpr,
+        function: &Function,
+        safe: bool,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let name = &function.name;
+        let date = name == "GENERATE_DATE_ARRAY";
+        let args = self.positional_values(call, name)?;
+        if !(args.len() == 3 || (date && args.len() == 2)) {
+            let form = &function.signatures()[0].text;
+            self.error(call.range(), format!("Expected {form}"));
+            return None;
+        }
+        let ty = if date { Ty::Date } else { Ty::Timestamp };
+        let mut bound = |syntax: &ast::Expr| {
+            let value = self.expr(syntax, scope)?;
+            self.temporal_argument(syntax.clone(), value, &ty, scope)
+        };
+        let start = bound(&args[0])?;
+        let end = bound(&args[1])?;
+        let (step, count, scale) = if let Some(step) = args.get(2) {
+            let at = step.syntax().text_range();
+            let Some(ast::Expr::IntervalExpr(interval)) = unparen(step.clone()) else {
+                self.error(
+                    at,
+                    format!("{name} expects INTERVAL count unit, as in INTERVAL 1 DAY"),
+                );
+                return None;
+            };
+            if interval.to().is_some() {
+                self.error(at, format!("{name} requires a single interval unit"));
+                return None;
+            }
+            let unit = interval.from()?;
+            let Some((step, scale)) = DatePart::parse(&unit.text()?, None)
+                .and_then(|p| library::generate::Step::of(p, date))
+            else {
+                let help = if date {
+                    "Use DAY, WEEK, MONTH, QUARTER or YEAR"
+                } else {
+                    "Use MICROSECOND, MILLISECOND, SECOND, MINUTE, HOUR or DAY. For one week use INTERVAL 7 DAY"
+                };
+                self.report(
+                    unit.syntax().text_range(),
+                    format!("Unsupported unit for {name}"),
+                )
+                .help(help);
+                return None;
+            };
+            let syntax = interval.expr()?;
+            let count = self.expr(&syntax, scope)?;
+            // GoogleSQL folds a literal cast to STRING before interpreting a
+            // step. An arbitrary string expression is still not a count.
+            let count = match count {
+                Expr::Cast(c)
+                    if Ty::of_arrow(c.field.data_type()) == Some(Ty::String)
+                        && matches!(
+                            c.expr.as_ref(),
+                            Expr::Literal(
+                                ScalarValue::Int64(_)
+                                    | ScalarValue::Utf8(_)
+                                    | ScalarValue::Utf8View(_)
+                                    | ScalarValue::Null,
+                                _
+                            )
+                        ) =>
+                {
+                    *c.expr
+                }
+                other => other,
+            };
+            let count = if self.type_of(&count, scope)? == DataType::Null {
+                cast(count, DataType::Int64)
+            } else {
+                self.interval_count(count, syntax.syntax().text_range(), scope)?
+            };
+            (step, count, scale)
+        } else {
+            (library::generate::Step::Days, int(1), 1)
+        };
+        self.model.calls.push(CallForm {
+            range: call.range(),
+            index: Some(0),
+            form: function.signatures()[0].text.clone(),
+        });
+        Some(step.call(safe, start, end, count, scale))
     }
 
     /// `INTERVAL count part`, whose count is an `INT64`.
@@ -958,7 +1197,16 @@ impl Pass<'_> {
             );
             return None;
         };
-        let mut count = planned?;
+        let count = self.interval_count(planned?, count_range, scope)?;
+        Some(library::interval::of_part(count, part).expect("a part of an interval"))
+    }
+
+    fn interval_count(
+        &mut self,
+        mut count: Expr,
+        count_range: TextRange,
+        scope: Scope,
+    ) -> Option<Expr> {
         // A string literal of an integer is a count, as in `INTERVAL '5' DAY`.
         if let Expr::Literal(value, _) = &count {
             if let Some(Some(text)) = value.try_as_str() {
@@ -982,8 +1230,7 @@ impl Pass<'_> {
                 return None;
             }
         }
-        let count = self.coerce_to(count, &Ty::Int64, scope)?;
-        Some(library::interval::of_part(count, part).expect("a part of an interval"))
+        self.coerce_to(count, &Ty::Int64, scope)
     }
 
     fn param(&mut self, param: &ast::ParamExpr) -> Option<Expr> {
@@ -1010,10 +1257,12 @@ impl Pass<'_> {
         scalar: bool,
     ) -> Option<(Rows, Option<super::group_rows::Read>)> {
         if self.in_lambda() {
-            self.error(
-                paren.syntax().text_range(),
-                "Subqueries inside lambda bodies are not supported",
-            );
+            let message = if scope.clause == "ARRAY_SORT ORDER BY" {
+                "Subqueries inside ARRAY_SORT ordering keys are not supported"
+            } else {
+                "Subqueries inside lambda bodies are not supported"
+            };
+            self.error(paren.syntax().text_range(), message);
             return None;
         }
         let query = paren.query()?;
@@ -3223,6 +3472,13 @@ impl Pass<'_> {
             "ARRAY_ZIP" | "ARRAY_REDUCE" | "APPLY"
         );
         if let Some(arg) = &lambda {
+            if function.name == "ARRAY_SORT" {
+                self.error(
+                    arg.range(),
+                    "Use ARRAY_SORT(xs AS x ORDER BY x) instead of a comparator lambda",
+                );
+                return None;
+            }
             if !custom_lambda && !function.forms.iter().any(|form| form.lambda().is_some()) {
                 self.unexpected_lambda(arg);
                 return None;
@@ -3364,7 +3620,11 @@ impl Pass<'_> {
             if list.call_limit().is_some() && !clauses.limit {
                 self.error(
                     range,
-                    format!("Aggregate function {fname} does not support LIMIT in arguments"),
+                    if function.kind == library::FunctionKind::Scalar {
+                        format!("{fname} does not support LIMIT in arguments")
+                    } else {
+                        format!("Aggregate function {fname} does not support LIMIT in arguments")
+                    },
                 );
                 ok = false;
             }
@@ -3427,6 +3687,30 @@ impl Pass<'_> {
                 ok = false;
             }
             _ => {}
+        }
+        if matches!(
+            fname.as_str(),
+            "GENERATE_DATE_ARRAY" | "GENERATE_TIMESTAMP_ARRAY"
+        ) {
+            if !ok {
+                return None;
+            }
+            return self.generate_temporal(call, function, safe, arg_scope);
+        }
+        if matches!(
+            fname.as_str(),
+            "DATE_BUCKET" | "DATETIME_BUCKET" | "TIMESTAMP_BUCKET"
+        ) {
+            if !ok {
+                return None;
+            }
+            return self.temporal_bucket(call, function, safe, arg_scope);
+        }
+        if fname == "ARRAY_SORT" {
+            if !ok {
+                return None;
+            }
+            return self.array_sort(call, function, safe, arg_scope);
         }
         if custom_lambda
             || lambda.is_some()
@@ -3539,6 +3823,7 @@ impl Pass<'_> {
                 .filter(|builtin| builtin.is_tool())
                 .map(|_| names.join("."))
         };
+        let bit_aggregate = matches!(fname.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR");
         for (position, argument) in list.iter().flat_map(|list| list.arguments()).enumerate() {
             // An error of a target is at the target, without its marker.
             let arg_range = match &argument {
@@ -4013,6 +4298,8 @@ impl Pass<'_> {
                             ExprSimplifier, SimplifyContext,
                         };
                         if !expr.any_column_refs() {
+                            // An invalid ordinary cast is a run-time argument error.
+                            // GoogleSQL skips it on an empty partition.
                             if let Ok(folded @ Expr::Literal(..)) =
                                 ExprSimplifier::new(SimplifyContext::default())
                                     .simplify(expr.clone())
@@ -4076,6 +4363,25 @@ impl Pass<'_> {
                         text_type = self.type_of(&expr, arg_scope);
                         widget_column = Some(expr.clone());
                         widget_selection_field = self.widget_selection_field(&value, arg_scope);
+                    }
+                    if position == 0 && (bit_aggregate || fname == "BIT_COUNT") {
+                        if let Some(ast::Expr::Literal(lit)) = unparen(value.clone()) {
+                            if let Some(s) = lit.string_value().filter(|s| s.is_ascii()) {
+                                expr = Expr::Literal(
+                                    ScalarValue::Binary(Some(s.as_bytes().to_vec())),
+                                    None,
+                                );
+                            }
+                        }
+                        if bit_aggregate
+                            && self
+                                .type_of(&expr, arg_scope)
+                                .and_then(|ty| Ty::of_arrow(&ty))
+                                .is_some_and(|ty| matches!(ty, Ty::Bytes | Ty::Null))
+                        {
+                            // Keep parameter help available if a later argument is incomplete.
+                            self.model.byte_masks.push(range);
+                        }
                     }
                     args.push((named, Arg::Value(expr)));
                     ranges.push(arg_range);
@@ -4215,9 +4521,15 @@ impl Pass<'_> {
         let over = match &over {
             Some(over) => {
                 // Check the resolved window before applying the implicit frame.
-                let allowed = if concat_arrays && distinct {
+                let allowed = if (concat_arrays || bit_aggregate) && distinct {
                     Over::Optional {
-                        order_by: Need::Forbidden,
+                        // Let the shared DISTINCT guard issue its specific
+                        // ORDER BY diagnostic for bitwise aggregates.
+                        order_by: if bit_aggregate {
+                            Need::Allowed
+                        } else {
+                            Need::Forbidden
+                        },
                         frame: false,
                     }
                 } else {
@@ -4307,6 +4619,122 @@ impl Pass<'_> {
                 }
             }
         }
+        // ArgList::arguments includes the receiver of a chained call.
+        if matches!(
+            fname.as_str(),
+            "CORR" | "COVAR_POP" | "COVAR_SAMP" | "SAFE_ADD" | "SAFE_SUBTRACT" | "SAFE_MULTIPLY"
+        ) {
+            if let [(None, Arg::Value(x)), (None, Arg::Value(y))] = args.as_mut_slice() {
+                let (tx, _) = self.observed(x, arg_scope)?;
+                let (ty, _) = self.observed(y, arg_scope)?;
+                let mut syntax =
+                    list.iter()
+                        .flat_map(|l| l.arguments())
+                        .filter_map(|arg| match arg {
+                            ast::Argument::Arg(a) => a.expr(),
+                            _ => None,
+                        });
+                if let (Some(a), Some(b)) = (syntax.next(), syntax.next()) {
+                    self.contextual_literal(a, &tx, &ty, x, ranges[0])?;
+                    self.contextual_literal(b, &ty, &tx, y, ranges[1])?;
+                }
+            }
+        }
+        if fname == "NTH_VALUE" {
+            if let [(_, _), (None, Arg::Value(position))] = args.as_mut_slice() {
+                use datafusion::optimizer::simplify_expressions::{
+                    ExprSimplifier, SimplifyContext,
+                };
+                let ast::Argument::Arg(arg) = list.as_ref()?.arguments().nth(1)? else {
+                    return None;
+                };
+                let mut syntax = unparen(arg.expr()?)?;
+                while let ast::Expr::CastExpr(cast) = syntax {
+                    syntax = unparen(cast.expr()?)?;
+                }
+                // Check the source before folding. CAST of a float introduces
+                // an implicit round, but a user-written ROUND is not a literal.
+                if matches!(syntax, ast::Expr::Literal(_) | ast::Expr::TypedLiteral(_))
+                    || number_token(syntax.clone()).is_some()
+                {
+                    if let Ok(folded @ Expr::Literal(..)) =
+                        ExprSimplifier::new(SimplifyContext::default()).simplify(position.clone())
+                    {
+                        *position = folded;
+                    }
+                } else if !(matches!(position, Expr::Literal(..))
+                    || (matches!(syntax, ast::Expr::ParamExpr(_) | ast::Expr::PathExpr(_))
+                        && nth_parameter(position)))
+                {
+                    self.error(
+                        ranges[1],
+                        "Argument 2 to NTH_VALUE must be a literal or a bound parameter",
+                    );
+                    return None;
+                }
+                if matches!(position, Expr::Literal(ScalarValue::Null, _)) {
+                    self.error(ranges[1], "Argument 2 to NTH_VALUE must be non-NULL");
+                    return None;
+                }
+            }
+        }
+        // The byte mode is an enum option of the output projection. Bind
+        // it separately so integer enum aliases do not add a public overload
+        // and DISTINCT always sees only the mask.
+        let mut mask_mode = None;
+        if bit_aggregate {
+            if let [(None, Arg::Value(mask)), (Some(key), Arg::Value(mode))] = args.as_mut_slice() {
+                if key.eq_ignore_ascii_case("mode") {
+                    let syntax = list
+                        .as_ref()
+                        .and_then(|l| l.arguments().nth(1))
+                        .and_then(|a| match a {
+                            ast::Argument::NamedArg(a) => a.expr().and_then(literal_operand),
+                            _ => None,
+                        });
+                    if !matches!(
+                        syntax,
+                        Some(
+                            ast::Expr::Literal(_)
+                                | ast::Expr::ParamExpr(_)
+                                | ast::Expr::PathExpr(_)
+                        )
+                    ) {
+                        self.error(
+                            ranges[1],
+                            "Bitwise mode must be a literal or a bound parameter",
+                        );
+                        return None;
+                    }
+                    let ty = self.type_of(mode, arg_scope)?;
+                    match library::bitwise::bytes::mode(mode, &ty) {
+                        Some(expr) => mask_mode = Some(expr),
+                        None => {
+                            self.error(ranges[1],"Bitwise mode takes 'STRICT' or 'PAD' as a literal or bound parameter");
+                            return None;
+                        }
+                    }
+                    match Ty::of_arrow(&self.type_of(mask, arg_scope)?) {
+                        Some(Ty::Null) => *mask = Expr::Literal(ScalarValue::Binary(None), None),
+                        Some(Ty::Bytes) => (),
+                        _ => {
+                            self.error(
+                                ranges[1],
+                                format!("{fname} takes a mode only for BYTES masks"),
+                            );
+                            return None;
+                        }
+                    }
+                    if let Some(range) = strings[1] {
+                        self.model.enum_values.push(EnumValue {
+                            range,
+                            param: "mode".into(),
+                        });
+                    }
+                    args.pop();
+                }
+            }
+        }
         let (planned, resolved) =
             match function.plan_resolved(args, star, safe, null_treatment, self.context(schema)) {
                 Ok(planned) => planned,
@@ -4328,7 +4756,9 @@ impl Pass<'_> {
                 });
             }
         }
+        let byte_mask = bit_aggregate && resolved.result == Ty::Bytes;
         let typed = |expr: Expr, result: Option<DataType>| match result {
+            _ if byte_mask => library::bitwise::bytes::finish(expr, mask_mode.clone(), safe),
             Some(ty) => cast(expr, ty),
             None => expr,
         };
@@ -4809,7 +5239,11 @@ impl Pass<'_> {
             Some(frame) if !frame_allowed => {
                 self.error(
                     frame.syntax().text_range(),
-                    format!("Window framing clause is not allowed for analytic function {name}"),
+                    if matches!(name,"BIT_AND"|"BIT_OR"|"BIT_XOR") {
+                        format!("Window framing clause is not allowed if DISTINCT is specified for {name}")
+                    } else {
+                        format!("Window framing clause is not allowed for analytic function {name}")
+                    },
                 );
                 return None;
             }
@@ -4855,7 +5289,9 @@ impl Pass<'_> {
             }
             _ => {}
         }
-        let frame = frame.unwrap_or_else(|| WindowFrame::new((!order.is_empty()).then_some(false)));
+        // A mark supplies the order later, when it lifts the channel.
+        let ordered = !order.is_empty() || (named.is_some() && name == "NTH_VALUE");
+        let frame = frame.unwrap_or_else(|| WindowFrame::new(ordered.then_some(false)));
         self.check_frame(&frame, interval_order, range)?;
         Some(Window {
             interval_order,
@@ -4940,7 +5376,11 @@ impl Pass<'_> {
             Some(frame) if !frame_allowed => {
                 self.error(
                     frame.syntax().text_range(),
-                    format!("Window framing clause is not allowed for analytic function {name}"),
+                    if matches!(name,"BIT_AND"|"BIT_OR"|"BIT_XOR") {
+                        format!("Window framing clause is not allowed if DISTINCT is specified for {name}")
+                    } else {
+                        format!("Window framing clause is not allowed for analytic function {name}")
+                    },
                 );
                 return None;
             }
@@ -5152,15 +5592,20 @@ impl Pass<'_> {
             Some(_) => WindowFrameUnits::Rows,
             None => WindowFrameUnits::Range,
         };
-        let start = self.frame_bound(frame.start()?, scope)?;
+        let start = self.frame_bound(frame.start()?, scope, units)?;
         let end = match frame.end() {
-            Some(end) => self.frame_bound(end, scope)?,
+            Some(end) => self.frame_bound(end, scope, units)?,
             None => WindowFrameBound::CurrentRow,
         };
         Some(WindowFrame::new_bounds(units, start, end))
     }
 
-    fn frame_bound(&mut self, bound: ast::FrameBound, scope: Scope) -> Option<WindowFrameBound> {
+    fn frame_bound(
+        &mut self,
+        bound: ast::FrameBound,
+        scope: Scope,
+        units: WindowFrameUnits,
+    ) -> Option<WindowFrameBound> {
         let preceding = bound.preceding_kw().is_some();
         if bound.current_kw().is_some() {
             return Some(WindowFrameBound::CurrentRow);
@@ -5194,7 +5639,14 @@ impl Pass<'_> {
             self.error(range, "Window frame offset must be non-negative");
             return None;
         }
-        let value = ScalarValue::UInt64(Some(n as u64));
+        // DataFusion coerces string bounds to the ORDER BY key's type. A
+        // UInt64 RANGE offset against a signed key looks like overflow
+        // and silently makes the frame unbounded.
+        let value = if units == WindowFrameUnits::Range {
+            ScalarValue::Utf8(Some(n.to_string()))
+        } else {
+            ScalarValue::UInt64(Some(n as u64))
+        };
         Some(match preceding {
             true => WindowFrameBound::Preceding(value),
             false => WindowFrameBound::Following(value),
@@ -5518,6 +5970,20 @@ fn string_literals(expr: &ast::Expr) -> Vec<TextRange> {
     }
 }
 
+// The source check in the caller excludes an explicit ROUND. The cast
+// planner inserts a round before converting floating parameters to INT64.
+fn nth_parameter(expr: &Expr) -> bool {
+    match expr {
+        Expr::Placeholder(_) => true,
+        Expr::Cast(c) => nth_parameter(&c.expr),
+        Expr::TryCast(c) => nth_parameter(&c.expr),
+        Expr::ScalarFunction(f) if f.name() == "round" && f.args.len() == 1 => {
+            nth_parameter(&f.args[0])
+        }
+        _ => false,
+    }
+}
+
 // Unary plus preserves a numeric literal, just like parentheses.
 pub(super) fn literal_operand(mut expr: ast::Expr) -> Option<ast::Expr> {
     loop {
@@ -5528,7 +5994,7 @@ pub(super) fn literal_operand(mut expr: ast::Expr) -> Option<ast::Expr> {
     }
 }
 
-fn number_token(expr: ast::Expr) -> Option<(ast::Literal, bool)> {
+pub(super) fn number_token(expr: ast::Expr) -> Option<(ast::Literal, bool)> {
     let (expr, negative) = match literal_operand(expr)? {
         // A minus belongs to the token only when applied directly to a number.
         ast::Expr::PrefixExpr(p) if p.operator()? == PrefixOp::Neg => (p.expr()?, true),
@@ -5568,7 +6034,7 @@ fn same_fields(a: &Ty, b: &Ty) -> bool {
     }
 }
 
-fn unparen(mut expr: ast::Expr) -> Option<ast::Expr> {
+pub(super) fn unparen(mut expr: ast::Expr) -> Option<ast::Expr> {
     while let ast::Expr::ParenExpr(p) = expr {
         expr = p.expr()?;
     }

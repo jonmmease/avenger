@@ -484,8 +484,27 @@ async fn replacing_two_fields_evaluates_a_volatile_input_once() {
 }
 
 async fn baked_rows(text: &str) -> Vec<datafusion::arrow::record_batch::RecordBatch> {
+    baked_with_options(text, Default::default()).await
+}
+
+async fn baked_with_options(
+    text: &str,
+    options: avenger_sql::analysis::Options,
+) -> Vec<datafusion::arrow::record_batch::RecordBatch> {
     let session = pass::session();
-    let query = pass::analysis(text)
+    let syntax = avenger_sql_syntax::parse(text);
+    let analysis = avenger_sql::analysis::analyze(
+        &syntax.syntax(),
+        &pass::catalog(),
+        &avenger_sql::library::Library::new(),
+        &options,
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let query = analysis
         .planned_query(&Default::default(), &session, &Overrides::new())
         .await
         .unwrap();
@@ -965,6 +984,171 @@ async fn apply_keeps_captures_and_isolates_errors_in_a_baked_session() {
                 col.as_boolean().iter().all(|v| v == Some(true)),
                 "{batch:?}"
             );
+        }
+    }
+}
+
+#[tokio::test]
+async fn temporal_generators_keep_dynamic_steps() {
+    let sql = "FROM UNNEST([1,2]) AS n |> SELECT
+        ARRAY_LENGTH(GENERATE_DATE_ARRAY('2024-01-01','2024-03-01', INTERVAL n MONTH))=4-n AS months,
+        ARRAY_LENGTH(GENERATE_TIMESTAMP_ARRAY(TIMESTAMP_MICROS(0), TIMESTAMP_MICROS(4), INTERVAL (n+1) MICROSECOND))=4-n AS instants,
+        (SAFE.GENERATE_DATE_ARRAY('2024-01-01','2024-01-01',INTERVAL (n-1) DAY) IS NULL)=(n=1) AS skipped";
+    for batch in baked_rows(sql).await {
+        for col in batch.columns() {
+            assert!(
+                col.as_boolean().iter().all(|v| v == Some(true)),
+                "{batch:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn buckets_bake_the_session_origin() {
+    let sql = "FROM UNNEST([1,2]) AS n
+ |> EXTEND TIMESTAMP_MICROS(n) AS t, INTERVAL n DAY AS days
+ |> SELECT TIMESTAMP_BUCKET(t, INTERVAL 1 DAY)=TIMESTAMP '1969-12-31 08:00:00+00' AS local,
+           DATE_BUCKET(t, INTERVAL 1 DAY)=TIMESTAMP_BUCKET(t, INTERVAL 1 DAY, TIMESTAMP '1950-01-01 08:00:00+00') AS overloaded,
+           TIMESTAMP_BUCKET(t,days+INTERVAL 1 HOUR)=TIMESTAMP_BUCKET(t,INTERVAL (24*n+1) HOUR) AS fixed,
+           DATE_BUCKET(DATE '2024-03-12',INTERVAL 1 MONTH+days-INTERVAL (24*n) HOUR)=DATE '2024-03-01' AS calendar,
+           DATE_BUCKET(DATE '2024-03-12',INTERVAL 0 MONTH+days+INTERVAL 1 DAY-INTERVAL 24 HOUR)=DATE_BUCKET(DATE '2024-03-12',days) AS net,
+           (SAFE.DATE_BUCKET(DATE '2024-03-01',INTERVAL (n-1) DAY) IS NULL)=(n=1) AS isolated";
+    let options = avenger_sql::analysis::Options {
+        time_zone: "America/Los_Angeles".into(),
+        ..Default::default()
+    };
+    for b in baked_with_options(sql, options).await {
+        for col in b.columns() {
+            assert!(col.as_boolean().iter().all(|v| v == Some(true)), "{b:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn array_sort_captured_keys_and_failures() {
+    let sql = "FROM UNNEST([1,2]) AS n |> SELECT
+        ARRAY_SORT([2,1] AS e ORDER BY ABS(e-n),e DESC NULLS FIRST)[OFFSET(0)]=n AS picked,
+        ARRAY_SORT([n,3],'DESC')[OFFSET(0)]=3 AS biggest,
+        (SAFE.ARRAY_SORT([n] AS x ORDER BY CAST(IF(x=2,'bad','1') AS INT64)) IS NULL)=(n=2) AS isolated";
+    for batch in baked_rows(sql).await {
+        for col in batch.columns() {
+            assert!(
+                col.as_boolean().iter().all(|v| v == Some(true)),
+                "{batch:?}"
+            );
+        }
+    }
+}
+
+/// Send a plan with one changeable variable to a fresh session.
+async fn baked_variable(text: &str) -> (datafusion::prelude::SessionContext, LogicalPlan) {
+    use avenger_sql::{analysis::variable_placeholder, bake::Bound};
+    let session = pass::session();
+    let analysis = pass::analysis(text);
+    assert!(analysis.diagnostics.is_empty(), "{:?}", pass::errors(text));
+    let query = analysis
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await
+        .unwrap();
+    let variables = [(
+        "$__var_k".to_string(),
+        Bound::Placeholder(variable_placeholder("k")),
+    )]
+    .into_iter()
+    .collect();
+    let sent = bake_plan(query.plan, &variables, &session.state()).unwrap();
+    let tables = tables(&sent);
+    let bytes = PlanCodec::new(Hosts::of(session.state().config()), tables.clone())
+        .encode(&sent)
+        .unwrap();
+    let runner = baked_session().unwrap();
+    let decoded = PlanCodec::new(Hosts::of(runner.state().config()), tables)
+        .decode(&bytes, &runner.task_ctx())
+        .unwrap();
+    (runner, decoded)
+}
+
+#[tokio::test]
+async fn statistics_rebind_the_position() {
+    use datafusion::common::{ParamValues, ScalarValue};
+    let (runner,plan)=baked_variable("DECLARE k INT64 DEFAULT 1; FROM UNNEST([1,2,3]) AS x |> EXTEND SAFE.NTH_VALUE(x,k) OVER (ORDER BY x) AS v, CORR(x,x) OVER () AS r, COVAR_SAMP(x,x) OVER () AS c |> WHERE x=3 |> SELECT v,r,c").await;
+    for (n, want) in [
+        (Some(2), Some("2")),
+        (Some(0), None),
+        (None, None),
+        (Some(4294967297), Some("NULL")),
+        (Some(i64::MAX), Some("NULL")),
+        (Some(1), Some("1")),
+    ] {
+        let p = plan
+            .clone()
+            .with_param_values(ParamValues::from(vec![("__var_k", ScalarValue::Int64(n))]))
+            .unwrap();
+        let result = DataFrame::new(runner.state(), p).collect().await;
+        if let Some(want) = want {
+            let b = &result.unwrap()[0];
+            assert_eq!(pass::values::literal(b.column(0), 0), want);
+            for i in [1, 2] {
+                assert!(
+                    (b.column(i)
+                        .as_primitive::<datafusion::arrow::datatypes::Float64Type>()
+                        .value(0)
+                        - 1.)
+                        .abs()
+                        < 1e-12
+                )
+            }
+        } else {
+            assert!(result.unwrap_err().to_string().contains("NTH_VALUE"))
+        }
+    }
+}
+
+#[tokio::test]
+async fn baked_safe_arithmetic_and_cube_roots() {
+    let sql = "FROM UNNEST([1,2]) AS n |> SELECT
+      IS_INF(IEEE_DIVIDE(n,n-1))=(n=1) AS singular,
+      (SAFE_ADD(9223372036854775806,n) IS NULL)=(n=2) AS overflow,
+      SAFE_NEGATE(n)=-n AS neg,
+      SAFE_SUBTRACT(n,n)=0 AS zero,
+      CBRT(SAFE_MULTIPLY(NUMERIC '1',n*n*n))=n AS root";
+    let rows = baked_rows(sql).await;
+    for b in rows {
+        for col in b.columns() {
+            assert!(col.as_boolean().iter().all(|v| v == Some(true)), "{b:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn baked_masks_validate_the_mode_at_each_execution() {
+    use datafusion::common::{ParamValues, ScalarValue};
+    for filter in ["", " |> WHERE FALSE"] {
+        let (runner,plan)=baked_variable(&format!("DECLARE k STRING DEFAULT 'STRICT'; FROM UNNEST([b'a',b'ab',b'a']) AS b{filter} |> AGGREGATE SAFE.BIT_XOR(DISTINCT b,mode=>k) AS x, BIT_OR(BIT_COUNT(b)) AS o")).await;
+        for (mode, want) in [
+            (Some("STRICT"), Some("NULL")),
+            (Some("bad"), None),
+            (None, Some("NULL")),
+            (Some("PAD"), Some(r"b'\x00b'")),
+        ] {
+            let p = plan
+                .clone()
+                .with_param_values(ParamValues::from(vec![(
+                    "__var_k",
+                    ScalarValue::Utf8(mode.map(String::from)),
+                )]))
+                .unwrap();
+            let result = DataFrame::new(runner.state(), p).collect().await;
+            if let Some(want) = want {
+                let rows = result.unwrap();
+                assert_eq!(
+                    pass::values::literal(rows[0].column(0), 0),
+                    if filter.is_empty() { want } else { "NULL" }
+                );
+            } else {
+                assert!(result.unwrap_err().to_string().contains("mode"));
+            }
         }
     }
 }

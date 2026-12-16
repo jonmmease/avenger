@@ -766,3 +766,14 @@ fn apply_lambda_hover_uses_the_receiver_type() {
     let doc = document("FROM penguins |> SELECT (species).APPLY(bird->bird)");
     assert!(hover(&doc, "bird", 1).unwrap().1.contains("STRING"));
 }
+
+#[test]
+fn array_sort_element_and_flag_types() {
+    let doc=document("FROM penguins |> SELECT ARRAY_SORT([STRUCT(1 AS points)] AS player ORDER BY player.points)");
+    assert!(hover(&doc, "player", 1).unwrap().1.contains("points"));
+    let doc = document("FROM penguins |> SELECT ARRAY_SORT([1], 'NULLS_LAST')");
+    assert!(hover(&doc, "'NULLS_LAST'", 0)
+        .unwrap()
+        .1
+        .contains("null_order"));
+}

@@ -274,6 +274,10 @@ async fn a_chart_of_rows_and_an_aggregate_without_states_run_their_direct_plans(
             DirectReason::UnsupportedAggregate,
         ),
         (
+            "mark_bar(x => species, y => CORR(bill_length_mm, body_mass_g))",
+            DirectReason::UnsupportedAggregate,
+        ),
+        (
             "mark_bar(x => species, y => COUNT(DISTINCT island))",
             DirectReason::UnsupportedAggregate,
         ),

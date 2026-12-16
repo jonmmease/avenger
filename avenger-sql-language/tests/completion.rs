@@ -1384,3 +1384,74 @@ fn chained_calls_complete_after_an_expression_but_not_a_bare_column() {
     let (items, _) = complete("FROM penguins |> SELECT (1).(SAFE.$0");
     assert!(item(&items, "SQRT").is_some());
 }
+
+#[test]
+fn array_sort_local_names_and_flags() {
+    for key in ["$0", "player.$0", "points, $0"] {
+        let (items, _) = complete(&format!(
+            "FROM penguins |> SELECT ARRAY_SORT([STRUCT(1 AS points)] AS player ORDER BY {key})"
+        ));
+        assert!(item(&items, "points").is_some(), "{key}");
+        for flag in ["'ASC'", "'DESC'", "'NULLS_FIRST'", "'NULLS_LAST'"] {
+            assert!(item(&items, flag).is_none(), "{key}: {flag}");
+        }
+        if !key.contains('.') {
+            assert!(item(&items, "player").is_some(), "{key}");
+        }
+    }
+    for (flags, both) in [("$0", true), ("'$0'", true), ("'DESC', $0", false)] {
+        let (items, _) = complete(&format!(
+            "FROM penguins |> SELECT ([1]).ARRAY_SORT({flags})"
+        ));
+        assert!(item(&items, "'NULLS_FIRST'").is_some(), "{flags}");
+        assert_eq!(item(&items, "'ASC'").is_some(), both, "{flags}");
+        assert!(item(&items, "sort_order").is_none());
+    }
+}
+
+#[test]
+fn temporal_functions_take_positional_arguments() {
+    for (name, param) in [
+        ("DATE_BUCKET", "width"),
+        ("DATETIME_BUCKET", "width"),
+        ("TIMESTAMP_BUCKET", "width"),
+        ("GENERATE_DATE_ARRAY", "step"),
+        ("GENERATE_TIMESTAMP_ARRAY", "step"),
+    ] {
+        let (items, _) = complete(&format!("FROM penguins |> SELECT {name}($0)"));
+        assert!(
+            !items
+                .items
+                .iter()
+                .any(|i| i.insert.starts_with(&format!("{param} =>"))),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn bitwise_mode_follows_only_byte_masks() {
+    for (expr, expected) in [
+        ("BIT_OR($0)", false),
+        ("BIT_AND(1,$0)", false),
+        ("BIT_OR(b'a',$0)", true),
+        ("(b'a').BIT_OR($0)", true),
+        ("BIT_XOR(NULL,$0)", true),
+    ] {
+        let (items, _) = complete(&format!("FROM penguins |> AGGREGATE {expr} AS x"));
+        let params = labels(&items, CompletionKind::Parameter);
+        assert_eq!(params.contains(&"mode"), expected, "{expr}");
+        assert!(!params.contains(&"value"));
+    }
+    let (items, _) = complete("FROM penguins |> AGGREGATE BIT_AND(b'a',mode=>$0) AS x");
+    for name in ["'PAD'", "'STRICT'"] {
+        assert!(item(&items, name).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn byte_column_in_an_incomplete_aggregate() {
+    let sql = "FROM UNNEST([b'a']) AS b |> AGGREGATE BIT_OR(b, m$0) AS x";
+    let (items, _) = complete(sql);
+    assert!(labels(&items, CompletionKind::Parameter).contains(&"mode"));
+}

@@ -404,7 +404,9 @@ fn defining_name(root: &SyntaxNode, range: TextRange) -> bool {
             .is_some_and(|parent| {
                 matches!(
                     parent.kind(),
-                    SyntaxKind::CREATE_TABLE_STMT
+                    // Only a bound element alias has a definition at this path.
+                    SyntaxKind::REPLACEMENT_PATH
+                        | SyntaxKind::CREATE_TABLE_STMT
                         | SyntaxKind::CREATE_VIEW_STMT
                         | SyntaxKind::CREATE_FUNCTION_STMT
                         | SyntaxKind::CREATE_COMPONENT_STMT
