@@ -1439,6 +1439,7 @@ dependencies = [
  "avenger-datafusion-recursive",
  "avenger-datafusion-shared",
  "avenger-datafusion-transforms",
+ "avenger-functions",
  "avenger-js",
  "avenger-scales",
  "avenger-selection",

@@ -42,6 +42,7 @@ message ChartGraphFile {
   repeated WriterFile writers = 11;
   // Sorted SHA-256 identities of required module descriptors.
   repeated string javascript = 12;
+  repeated string wasm = 13;
 }
 
 // A table that the plans scan.

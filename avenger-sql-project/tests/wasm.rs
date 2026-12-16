@@ -85,3 +85,83 @@ async fn analyze_and_execute() {
         assert!(p.run_chart("bad", &sql).await.is_err(), "{sql}");
     }
 }
+
+#[tokio::test]
+async fn mixed_graph_requires_two_exact_grants() {
+    use avenger_query_graph::{chart_graph::ChartGraph, javascript, proto::ChartGraphFile, wasm};
+    use std::collections::BTreeMap;
+    let p = project(true, true).await;
+    let sql = format!(
+        r#"DECLARE factor INT64 DEFAULT 2;
+    IMPORT MODULE avenger.controls.slider;
+    {SCALAR}
+    CREATE FUNCTION inc(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'return x+1';
+    FROM UNNEST([1,2,3]) AS x
+    |> EXTEND inc(sq(CAST(x*factor AS FLOAT64))) AS y
+    |> AGGREGATE layer(mark_symbol(x=>x,y=>y),
+        controls=>[slider(&factor, domain=>[1,5],step=>1)]) AS chart"#
+    );
+    let live = p
+        .run_chart("mixed", &sql)
+        .await
+        .unwrap()
+        .chart_graph()
+        .unwrap();
+    let ctx = avenger_sql::bake::baked_session().unwrap();
+    let mut baked = live.bake(&ctx.state()).await.unwrap();
+    let js = baked
+        .authorize_export(avenger_js_quickjs::policy())
+        .unwrap();
+    assert_eq!(js.len(), 1);
+    assert!(baked.encode().await.is_err());
+    let modules = baked.authorize_wasm_export(policy()).unwrap();
+    assert_eq!(modules.len(), 1);
+    let file = baked.encode().await.unwrap();
+    let parsed = ChartGraphFile::from_bytes(&file.bytes).unwrap();
+    assert!(parsed.wasm.iter().eq(modules.keys()));
+    assert!(parsed.javascript.iter().eq(js.keys()));
+    assert!(!String::from_utf8_lossy(&file.bytes).contains("square.wasm"));
+    let digest = javascript::digest(&file.bytes);
+    let mut state = ctx.state();
+    javascript::install(
+        &mut state,
+        js,
+        Some(digest.clone()),
+        avenger_js_quickjs::policy(),
+    )
+    .unwrap();
+    assert!(ChartGraph::decode(&file.bytes, &state).is_err());
+    wasm::install(&mut state, modules, Some(digest), policy()).unwrap();
+    let decoded = ChartGraph::decode(&file.bytes, &state).unwrap();
+    let params = BTreeMap::from([(
+        "factor".to_owned(),
+        datafusion::common::ScalarValue::from(4i64),
+    )]);
+    let clone = decoded.clone();
+    drop(decoded);
+    let run = clone.run(&BTreeMap::new(), &params, None).await.unwrap();
+    assert_eq!(run.len(), 1);
+    clone.close_wasm();
+    let reopened = ChartGraph::decode(&file.bytes, &state).unwrap();
+    reopened.run(&BTreeMap::new(), &params, None).await.unwrap();
+    let mut stale = file.bytes;
+    stale.extend([120, 1]);
+    assert!(ChartGraph::decode(&stale, &state).is_err());
+}
+
+#[tokio::test]
+async fn a_baked_result_needs_no_module() {
+    let p = project(true, false).await;
+    let sql=format!("{SCALAR} FROM UNNEST([1.0,2.0]) AS x |> EXTEND sq(x) AS y |> AGGREGATE mark_symbol(x=>x,y=>y) AS chart");
+    let graph = p
+        .run_chart("baked", &sql)
+        .await
+        .unwrap()
+        .chart_graph()
+        .unwrap();
+    let ctx = avenger_sql::bake::baked_session().unwrap();
+    let baked = graph.bake(&ctx.state()).await.unwrap();
+    assert!(!baked.has_wasm());
+    let file = baked.encode().await.unwrap();
+    avenger_query_graph::chart_graph::ChartGraph::decode(&file.bytes, &ctx.state()).unwrap();
+}
