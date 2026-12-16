@@ -120,6 +120,11 @@ impl Shape {
             Type::Enum => Shape::Enum(field.type_name().to_string()),
             Type::Message => match field.type_name().rsplit('.').next() {
                 Some("ValueRef") => Shape::Value,
+                // The presence wrapper is transparent to SQL. The Layout
+                // builder accepts the same array as a concat's tracks.
+                Some("GridTemplate") => {
+                    Shape::Repeated(Box::new(Shape::Message(format!("{PACKAGE}.Track"))))
+                }
                 Some("TableRef" | "Table" | "Encoding") => return None,
                 _ => Shape::Message(field.type_name().to_string()),
             },

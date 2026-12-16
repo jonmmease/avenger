@@ -273,16 +273,6 @@ impl Composition {
     }
 
     fn layout(&self, options: &[Option<Arg>]) -> Result<proto::LayoutBuilder, ArgError> {
-        for (param, arg) in self.params.iter().zip(options) {
-            if matches!(param.name, "grid_template_columns" | "grid_template_rows")
-                && matches!(arg, Some(Arg::List(tracks)) if tracks.is_empty())
-            {
-                return Err(ArgError::composition(format!(
-                    "{} must contain at least one track",
-                    param.name
-                )));
-            }
-        }
         let layout = generated::apply_all_layout(proto::Layout::builder(), options)?;
         layout
             .message

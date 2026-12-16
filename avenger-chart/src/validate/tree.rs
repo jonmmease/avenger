@@ -1175,7 +1175,7 @@ impl proto::Layout {
     /// active direction and wrapping combination depends on the cascade.
     pub(crate) fn check_options(&self, path: &str) -> Result<()> {
         if let Some(n) = self.columns {
-            if !self.grid_template_columns.is_empty() {
+            if self.grid_template_columns.is_some() {
                 return Err(fail(path, "choose columns or grid_template_columns"));
             }
             if n == 0 || n as usize > crate::grid::MAX_TRACKS {
@@ -1185,10 +1185,18 @@ impl proto::Layout {
                 ));
             }
         }
-        for (name, tracks) in [
+        for (name, template) in [
             ("grid_template_columns", &self.grid_template_columns),
             ("grid_template_rows", &self.grid_template_rows),
         ] {
+            let Some(template) = template else { continue };
+            let tracks = &template.tracks;
+            if tracks.is_empty() {
+                return Err(fail(
+                    path,
+                    format!("{name} must contain at least one track"),
+                ));
+            }
             if tracks.len() > crate::grid::MAX_TRACKS {
                 return Err(fail(path, format!("{name} exceeds the grid track limit")));
             }

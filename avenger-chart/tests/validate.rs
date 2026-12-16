@@ -2550,3 +2550,18 @@ fn only_the_title_of_a_node_has_a_subtitle() {
         "only the title of a plot",
     );
 }
+
+#[test]
+fn an_empty_grid_template_is_distinct_from_an_omitted_template() {
+    use avenger_chart::proto::{Layout, TextBox};
+    let layout = || Layout::builder().children([TextBox::new("tile")]);
+    assert!(Chart::builder(layout()).build().is_ok());
+    for template in [
+        layout().grid_template_rows([]),
+        layout().grid_template_columns([]),
+        layout().columns(2).grid_template_columns([]),
+    ] {
+        let err = Chart::builder(template).build().unwrap_err();
+        assert!(err.to_string().contains("grid_template"), "{err}");
+    }
+}

@@ -561,10 +561,14 @@ pub(crate) fn validate_layouts(
     host: &avenger_style::HostInputs,
 ) -> Result<Grids, crate::EvalError> {
     let mut grids = Grids::new();
-    for (path, node) in &nodes.nodes {
-        if !path.ends_with(".layout") {
-            continue;
-        }
+    // Report the first invalid layout in style-tree order.
+    let mut layouts = nodes
+        .nodes
+        .iter()
+        .filter(|(path, _)| path.ends_with(".layout"))
+        .collect::<Vec<_>>();
+    layouts.sort_unstable_by_key(|(_, node)| node.plot);
+    for (path, node) in layouts {
         if std::iter::successors(Some(node.plot), |&n| tree.parent(n))
             .any(|n| styles[n].is_hidden())
         {

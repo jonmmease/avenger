@@ -1184,6 +1184,7 @@ fn invalid_shorthand(shorthand: Shorthand, text: &str) -> Problem {
         return Problem::new(message).with_help(CONTAINER_UNIT_HELP);
     }
     match shorthand {
+        Shorthand::GridColumn | Shorthand::GridRow => Problem::new(message).with_help("Use auto, a positive start, span n, or a start followed by / auto or / span n. For example, 1 / span 2."),
         Shorthand::Flex => Problem::new(message).with_help("Use auto, none, or a grow factor, shrink factor and basis. For a grow factor alone, use flex-grow."),
         Shorthand::Gap => Problem::new(format!("{message}; use one length or two")),
         Shorthand::Padding => Problem::new(format!("{message}; use one to four lengths")),

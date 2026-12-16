@@ -569,6 +569,11 @@ enum JustifyContent {
   JUSTIFY_CONTENT_STRETCH = 8;
 }
 
+// Presence distinguishes an omitted template from an invalid empty template.
+message GridTemplate {
+  repeated Track tracks = 1 [(avenger.chart.v1.element) = "track"];
+}
+
 // Independent children in source order. Omitted layout properties come from the cascade.
 message Layout {
   repeated Node children = 1;
@@ -616,9 +621,9 @@ message Layout {
   // Number of automatic columns. Choose this or grid_template_columns. Requires display grid to take effect.
   optional uint32 columns = 24;
   // Grid columns, e.g. [track(240), track(fr => 1)]. Set display to grid in SQL or CSS to use them.
-  repeated Track grid_template_columns = 25 [(avenger.chart.v1.element) = "track"];
+  GridTemplate grid_template_columns = 25 [(avenger.chart.v1.element) = "track"];
   // Grid rows. Omit to grow automatic rows as needed. Requires display grid to take effect.
-  repeated Track grid_template_rows = 26 [(avenger.chart.v1.element) = "track"];
+  GridTemplate grid_template_rows = 26 [(avenger.chart.v1.element) = "track"];
   // Horizontal alignment within grid cells. Defaults to stretch.
   CrossAlignment justify_items = 27;
 }

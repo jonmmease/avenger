@@ -1269,11 +1269,12 @@ pub(crate) fn layout(tree: &mut Styled, node: NodeId, p: &proto::Layout) {
             Value::Sequence(vec![Value::Keyword("auto"); n as usize]),
         );
     }
-    for (prop, tracks) in [
+    for (prop, template) in [
         (Property::GridTemplateColumns, &p.grid_template_columns),
         (Property::GridTemplateRows, &p.grid_template_rows),
     ] {
-        if !tracks.is_empty() {
+        if let Some(template) = template {
+            let tracks = &template.tracks;
             tree.set_inline(
                 node,
                 prop,

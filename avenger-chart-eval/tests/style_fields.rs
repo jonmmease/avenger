@@ -110,6 +110,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "role",
         ],
     ),
+    ("GridTemplate", &["tracks"]),
     ("Track", &["length", "fr", "max"]),
     (
         "Layout",

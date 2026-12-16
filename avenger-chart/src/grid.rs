@@ -1,5 +1,19 @@
 //! Sparse, row-major placement shared by chart layout consumers.
 
+use crate::proto::{GridTemplate, GridTemplateBuilder, TrackBuilder};
+
+impl From<Vec<TrackBuilder>> for GridTemplateBuilder {
+    fn from(tracks: Vec<TrackBuilder>) -> Self {
+        GridTemplate::builder().tracks(tracks)
+    }
+}
+
+impl<const N: usize> From<[TrackBuilder; N]> for GridTemplateBuilder {
+    fn from(tracks: [TrackBuilder; N]) -> Self {
+        GridTemplate::builder().tracks(tracks)
+    }
+}
+
 /// Bound both narrow grids and dense occupancy before expanding any rows.
 pub const MAX_TRACKS: usize = 4096;
 const MAX_CELLS: usize = 1 << 20;
@@ -37,10 +51,16 @@ pub fn place(
         ));
     }
     let limit = MAX_TRACKS.min(MAX_CELLS / columns);
-    if rows.is_some_and(|n| !(1..=limit).contains(&n)) || items.len() > MAX_CELLS {
+    if rows == Some(0) {
+        return Err("grid-template-rows needs at least one track".into());
+    }
+    if rows.is_some_and(|n| n > limit) {
         return Err(format!(
             "grid-template-rows exceeds the grid budget ({limit} rows at {columns} columns)"
         ));
+    }
+    if items.len() > MAX_CELLS {
+        return Err(format!("more grid items than the {MAX_CELLS} cell limit"));
     }
     let mut occupied = Vec::new();
     let mut result = vec![None; items.len()];
@@ -66,15 +86,17 @@ pub fn place(
                 )
             };
             let mut pos = match (row, column) {
-                (Some(r), Some(c)) if (1..=limit).contains(&r) && (1..=columns).contains(&c) => {
+                (None, None) => cursor,
+                (Some(r), Some(c)) => {
+                    if !(1..=columns).contains(&c) {
+                        return Err(invalid("column start is outside the grid"));
+                    }
+                    if !(1..=rows.unwrap_or(limit)).contains(&r) {
+                        return Err(invalid("row start is outside the grid"));
+                    }
                     (r - 1) * columns + c - 1
                 }
-                (None, None) => cursor,
-                _ => {
-                    return Err(invalid(
-                        "supply both positive starts within the grid or neither",
-                    ))
-                }
+                _ => return Err(invalid("supply row and column together")),
             };
             if !(1..=columns).contains(&width) || height == 0 {
                 return Err(invalid("invalid span"));

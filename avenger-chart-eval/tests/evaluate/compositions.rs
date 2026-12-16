@@ -682,8 +682,13 @@ fn check_nested_concat(grid: bool) {
             .display(avenger_chart::proto::LayoutDisplay::Grid)
             .grid_template_columns([Track::length(480.), Track::fr(1.)]);
     }
-    let chart = Chart::builder(layout).build().unwrap();
-    let out = evaluate(&chart, [900., 240.]);
+    let chart = Chart::builder(layout.classes(["pair"])).build().unwrap();
+    let css =
+        ".pair > plot:last-child { justify-self:end; background:aliceblue; border:1px solid navy }
+               .pair > plot:last-child > plot-area { max-width:100px }";
+    let mut eval =
+        ChartEvaluator::new(chart, cascade_with(css), engine(), Registry::new()).unwrap();
+    let out = eval.evaluate(&host([900., 240.])).unwrap();
     assert_eq!(out.plots.len(), 3);
     assert_eq!(
         scene_texts(&out.scene.marks)
@@ -695,11 +700,12 @@ fn check_nested_concat(grid: bool) {
     let rects = out.plots.iter().map(|plot| plot.rect).collect::<Vec<_>>();
     if grid {
         assert!(
-            rects[1][0] + 100. <= 480. && rects[2][0] >= 486.,
+            rects[1][0] + 100. <= 480. && rects[2][0] > 600.,
             "{rects:?}"
         );
     }
     assert!(rects.iter().all(|r| (r[2] - 100.).abs() < 0.5), "{rects:?}");
+    assert!(out.scene.marks.iter().any(|m|matches!(m,avenger_scenegraph::marks::mark::SceneMark::Rect(r) if r.name.ends_with("/item"))));
     assert!(
         rects.windows(2).all(|pair| pair[0][0] + 100. < pair[1][0]),
         "{rects:?}"
@@ -984,8 +990,9 @@ fn grid_templates_from_sql_and_css_give_the_same_slots() {
         .grid_template_columns([Track::length(240.), Track::fr(1.)])
         .gap(16.)
         .padding(8.);
-    let mut sql=grid_eval(template,
-        ".dashboard { display:flex } @container (width < 600px) { .dashboard {display:flex !important} }");
+    let override_css = ".dashboard { display:flex }
+        @container (width < 600px) { .dashboard {display:flex !important} }";
+    let mut sql = grid_eval(template, override_css);
     let mut css = grid_eval(
         row(),
         ".dashboard {display:grid;grid-template-columns:240px 1fr;gap:16px;padding:8px}",
@@ -1006,6 +1013,12 @@ fn grid_templates_from_sql_and_css_give_the_same_slots() {
         assert_eq!(rects(e, 800.)[1][2], 528.);
     }
     assert_eq!(rects(&mut sql, 599.)[1][0], 32.);
+    let mut natural = grid_eval(
+        row(),
+        ".dashboard{display:grid;grid-template-columns:100px auto;gap:10px}",
+    );
+    let out = natural.evaluate(&HostInputs::default()).unwrap();
+    assert_eq!(out.boxes[1].rect, [110., 0., 8., 8.]);
     let mut dormant = grid_eval(
         row().columns(3),
         "@container (width >= 600px) { .dashboard {display:grid} }",
@@ -1111,4 +1124,29 @@ fn grid_auto_placement_follows_the_active_template_and_keeps_reserved_spans() {
             .collect::<Vec<_>>();
         assert_eq!(actual, origins, "width {width}");
     }
+}
+
+#[test]
+fn grid_reports_invalid_nested_layouts_in_source_order() {
+    use avenger_chart::proto::{Layout, LayoutItem};
+    let invalid = |id| {
+        Node::layout(
+            Layout::builder()
+                .classes(["inner"])
+                .children([grid_tile(id).item(LayoutItem::builder().row(1).column(2))]),
+        )
+    };
+    let mut eval = grid_eval(
+        Layout::builder().children([invalid("a"), invalid("b")]),
+        ".inner {display:grid}",
+    );
+    let err = eval
+        .evaluate(&host([500., 200.]))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.contains("root.layout.children[0].layout") && err.contains("column start is outside"),
+        "{err}"
+    );
 }
