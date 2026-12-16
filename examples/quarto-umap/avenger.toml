@@ -1,0 +1,6 @@
+[project]
+name = "Palmer penguins"
+
+[wasm.build.umap]
+manifest = "guest/Cargo.toml"
+output = "functions/umap.wasm"

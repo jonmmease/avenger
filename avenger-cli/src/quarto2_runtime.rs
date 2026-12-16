@@ -49,7 +49,22 @@ const FILES: &[(&str, &[u8])] = &[
 
 pub(crate) enum Library {
     Chart,
-    Query(Modules),
+    Query {
+        graph: String,
+        javascript: Modules,
+        wasm: avenger_query_graph::wasm::Modules,
+    },
+}
+
+impl Library {
+    pub(crate) fn has_functions(&self) -> bool {
+        match self {
+            Self::Chart => false,
+            Self::Query {
+                javascript, wasm, ..
+            } => !javascript.is_empty() || !wasm.is_empty(),
+        }
+    }
 }
 
 const LOADER: &str = include_str!("../quarto2/loader.js");
@@ -95,7 +110,7 @@ pub(crate) fn header(
     };
     let (glue, wasm) = match library {
         Library::Chart => ("avenger_chart_web.js", "avenger_chart_web_bg.wasm.gz"),
-        Library::Query(_) => ("avenger_query_web.js", "avenger_query_web_bg.wasm.gz"),
+        Library::Query { .. } => ("avenger_query_web.js", "avenger_query_web_bg.wasm.gz"),
     };
     let mut fonts = Vec::new();
     for (_, face) in avenger_fonts::FACES {
@@ -121,7 +136,12 @@ pub(crate) fn header(
             ColorScheme::Light=>"light", ColorScheme::Dark=>"dark",
         }).collect::<Vec<_>>(),
     });
-    if let Library::Query(modules) = library {
+    if let Library::Query {
+        graph,
+        javascript: modules,
+        wasm,
+    } = library
+    {
         config["graphs"] = json!(format!("{base}/graphs/"));
         config["runtime"] = json!(asset("avenger-query.js")?);
         config["worker"] = json!(asset("avenger-query-worker.js")?);
@@ -146,6 +166,42 @@ pub(crate) fn header(
                 return Err("JavaScript configuration exceeds 1 MiB".into());
             }
             config["javascript"] = javascript;
+        }
+        if !wasm.is_empty() {
+            if crate::WASM.get().is_none() {
+                return Err("Publishing Wasm requires AVENGER_ALLOW_WASM=1".into());
+            }
+            let mut functions = BTreeMap::new();
+            let mut urls = BTreeMap::new();
+            for (id, def) in wasm {
+                let module = def.checked().map_err(|e| e.to_string())?;
+                let url = match urls.entry(module.digest()) {
+                    std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        let mut encoder = flate2::GzBuilder::new()
+                            .mtime(0)
+                            .operating_system(255)
+                            .write(Vec::new(), flate2::Compression::best());
+                        encoder
+                            .write_all(module.bytes())
+                            .map_err(|e| e.to_string())?;
+                        e.insert(write(
+                            "functions",
+                            "wasm.gz",
+                            &encoder.finish().map_err(|e| e.to_string())?,
+                        )?)
+                    }
+                };
+                functions.insert(id, json!({"url":url,"definition":def}));
+            }
+            let mut binding = json!({"wasm":{"functions":functions}});
+            if let Some(js) = config.as_object_mut().unwrap().remove("javascript") {
+                binding["javascript"] = js;
+            }
+            if binding.to_string().len() > 1 << 20 {
+                return Err("Graph function configuration exceeds 1 MiB".into());
+            }
+            config["graphBindings"] = json!({(graph):binding});
         }
     }
     let loader = write("assets", "js", LOADER.as_bytes())?;

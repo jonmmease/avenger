@@ -173,7 +173,7 @@ impl Frame {
     }
     pub fn relocate(&mut self, address: u32) -> Result<&[u8]> {
         if address == 0
-            || address % 16 != 0
+            || !address.is_multiple_of(16)
             || address as u64 + self.bytes.len() as u64 > abi::MEMORY_PAGES * 65536
         {
             return Err(invalid());
@@ -337,7 +337,7 @@ impl<M: Memory> Reader<'_, M> {
     fn read(&mut self, pos: usize, n: usize, align: usize) -> Result<Vec<u8>> {
         self.left = self.left.checked_sub(n).ok_or_else(invalid)?;
         if (n == 0) != (pos == 0)
-            || pos % align != 0
+            || !pos.is_multiple_of(align)
             || pos
                 .checked_add(n)
                 .is_none_or(|end| end > self.memory.size())

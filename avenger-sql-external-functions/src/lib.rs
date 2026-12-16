@@ -170,24 +170,13 @@ pub use options::*;
 pub mod visit;
 use std::sync::atomic::{AtomicUsize, Ordering};
 /// One operation spans all guest calls, partitions and aggregation stages.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Budget {
     pub state_bytes: Arc<std::sync::atomic::AtomicUsize>,
     pub cancelled: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     pub start: Arc<std::sync::OnceLock<std::time::Instant>>,
 }
-impl Default for Budget {
-    fn default() -> Self {
-        Self {
-            state_bytes: Default::default(),
-            cancelled: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            start: Default::default(),
-        }
-    }
-}
-
 /// All accumulators of an operation share this budget. Keep the charge
 /// with the bytes through staging, rollback, partial emission and drop.
 #[derive(Debug)]
