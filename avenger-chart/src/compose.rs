@@ -369,14 +369,23 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
             }
         };
     }
-    inherit_size!(width);
-    inherit_size!(height);
-    inherit_size!(max_width);
-    inherit_size!(max_height);
-    inherit_size!(min_width);
-    inherit_size!(min_height);
-    inherit_size!(preferred_width);
-    inherit_size!(preferred_height);
+    // An outer fixed size replaces flexible hints on that axis, and an
+    // outer minimum or preference replaces a child's fixed size. Otherwise
+    // merge the hints independently so different layers can supply bounds.
+    macro_rules! inherit_axis {
+        ($length:ident, $min:ident, $preferred:ident, $max:ident) => {
+            if plot.$length.is_none() {
+                if plot.$min.is_none() && plot.$preferred.is_none() {
+                    inherit_size!($length);
+                }
+                inherit_size!($min);
+                inherit_size!($preferred);
+            }
+            inherit_size!($max);
+        };
+    }
+    inherit_axis!(width, min_width, preferred_width, max_width);
+    inherit_axis!(height, min_height, preferred_height, max_height);
     // The plot's own sharing of a channel wins, and the overlaid plots' sharings of a channel
     // that the plot leaves unset must agree.
     let mut resolve = plot.resolve.take().unwrap_or_default();

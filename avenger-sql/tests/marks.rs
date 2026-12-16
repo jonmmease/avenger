@@ -788,6 +788,24 @@ async fn a_canvas_selects_by_keys_only() {
 }
 
 #[tokio::test]
+async fn layer_can_replace_a_flexible_width_and_a_fixed_height() {
+    let result = chart(
+        "FROM t |> AGGREGATE layer(
+         mark_symbol(x => a, min_width => 60, preferred_width => 160, height => 40),
+         width => 240, preferred_height => 80) AS chart",
+    )
+    .await;
+    let Some(node::Node::Plot(plot)) = &result.root().node else {
+        panic!()
+    };
+    assert_eq!(
+        (plot.width, plot.min_width, plot.preferred_width),
+        (Some(240.), None, None)
+    );
+    assert_eq!((plot.height, plot.preferred_height), (None, Some(80.)));
+}
+
+#[tokio::test]
 async fn cartesian_layers_share_range_and_plot_size_options() {
     let result = chart(
         "FROM t |> AGGREGATE layer(
