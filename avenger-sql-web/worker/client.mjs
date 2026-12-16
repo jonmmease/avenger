@@ -18,7 +18,7 @@ export async function openProject(name, initial, { onSchemas = () => {}, onError
 
   function openLanguage() {
     const text = Object.fromEntries(Object.keys(files).map(path => [
-      path, /(?:^|\/)avenger\.toml$|\.av\.(sql|qmd)$|\.(css|m?js)$/.test(path) ? files[path] : "",
+      path, /(?:^|\/)avenger\.toml$|\.av\.(sql|qmd)$|\.(css|m?js|wasm)$/.test(path) ? files[path] : "",
     ]));
     const worker = session("language", assets, { name, files: text, schemas }, onError);
     language = worker;

@@ -9,6 +9,9 @@ fn malformed(e: impl std::fmt::Display) -> DataFusionError {
 }
 
 pub fn validate(bytes: &[u8]) -> Result<Metadata> {
+    inspect(bytes).map(|(m, _)| m)
+}
+pub(crate) fn inspect(bytes: &[u8]) -> Result<(Metadata, (u64, u64))> {
     if bytes.len() > abi::MODULE_LIMIT {
         return Err(malformed("file exceeds 8 MiB"));
     }
@@ -102,7 +105,7 @@ pub fn validate(bytes: &[u8]) -> Result<Metadata> {
             _ => return Err(malformed(format!("missing or mistyped export {name}"))),
         }
     }
-    Ok(m)
+    Ok((m, (mem.initial, mem.maximum.unwrap())))
 }
 
 fn segment(expr: ConstExpr<'_>, len: u64, bound: u64) -> Result<()> {

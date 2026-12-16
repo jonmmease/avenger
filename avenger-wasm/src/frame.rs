@@ -35,8 +35,18 @@ fn word(bytes: &[u8], index: usize) -> usize {
     u32::from_le_bytes(bytes[index * 4..][..4].try_into().unwrap()) as usize
 }
 
+pub(crate) enum Rows<'a> {
+    Exact,
+    Selected(&'a [usize]),
+    Broadcast(&'a [bool]),
+}
 impl Frame {
     pub fn build(m: &Metadata, r: Request<'_>) -> Result<Self> {
+        Self::gather(m, r, Rows::Exact)
+    }
+    // Gather directly from original Arrow storage. In particular, a repeated
+    // scalar or dictionary key can expand beyond the transfer budget.
+    pub(crate) fn gather(m: &Metadata, r: Request<'_>, selection: Rows<'_>) -> Result<Self> {
         let mut left = 1024;
         m.output.validate(1, &mut left)?;
         for arg in &m.inputs {
@@ -102,7 +112,16 @@ impl Frame {
             }
             let a = cols.next().ok_or_else(invalid)?;
             let len = if p.constant { 1 } else { r.rows };
-            if a.len() != len {
+            let repeat;
+            let rows = match &selection {
+                Rows::Selected(rows) if !p.constant => Some(*rows),
+                Rows::Broadcast(flags) if !p.constant && flags[i] => {
+                    repeat = vec![0; len];
+                    Some(repeat.as_slice())
+                }
+                _ => None,
+            };
+            if rows.map_or(a.len(), |v| v.len()) != len {
                 return Err(invalid());
             }
             let mut tree = Tree {
@@ -116,7 +135,7 @@ impl Frame {
                 &Selection {
                     start: 0,
                     len,
-                    rows: None,
+                    rows,
                 },
             )?;
             let d = f.column(&p.ty, &mut tree.buffers.into_iter())?;

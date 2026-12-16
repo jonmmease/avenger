@@ -81,8 +81,11 @@ fn failure_and_growth_discard_the_store() {
         }
         assert_eq!(engine.stats().idle, 0);
     }
-    let mut budget = Budget::default();
-    budget.start -= Duration::from_secs(31);
+    let budget = Budget::default();
+    budget
+        .start
+        .set(std::time::Instant::now() - Duration::from_secs(31))
+        .unwrap();
     assert!(scalar(&owner.lease(), &m, "id", 1., &budget).is_err());
     assert_eq!(engine.stats().created, 4);
 }

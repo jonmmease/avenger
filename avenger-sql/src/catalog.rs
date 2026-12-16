@@ -181,6 +181,10 @@ pub fn column_options<'c>(columns: &'c [ColumnOptions], name: &str) -> Option<&'
 
 /// Tables, module sources and host mounts available during analysis.
 pub trait Catalog {
+    /// A validated binary snapshot or its load error, keyed by project path.
+    fn wasm(&self, _path: &str) -> Option<std::result::Result<Arc<avenger_wasm::Module>, String>> {
+        None
+    }
     /// A project-relative ESM source snapshot. SQL-only hosts have no file resolver.
     fn javascript(&self, _path: &str) -> Option<&str> {
         None
