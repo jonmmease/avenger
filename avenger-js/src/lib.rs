@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use std::{fmt, sync::Arc};
 
 pub const SOURCE_LIMIT: usize = 256 * 1024;
+pub const MODULE_LIMIT: usize = 2 * 1024 * 1024;
 pub const PROJECT_LIMIT: usize = 4 * 1024 * 1024;
 pub const EXPORTS: [&str; 4] = ["initialState", "update", "merge", "finalize"];
 
@@ -33,6 +34,16 @@ pub enum Source {
     #[serde(skip)]
     Pending(Vec<String>),
     Bundle,
+}
+
+impl Source {
+    /// Bundles and external files can include encoded WebAssembly.
+    pub fn limit(&self) -> usize {
+        match self {
+            Self::Inline | Self::Pending(_) => SOURCE_LIMIT,
+            Self::File(_) | Self::Bundle => MODULE_LIMIT,
+        }
+    }
 }
 
 /// The publisher emits the executable module once. The worker needs only
@@ -94,6 +105,12 @@ impl fmt::Debug for Definition {
 
 impl Definition {
     pub fn validate(&self) -> Result<()> {
+        if self.source.byte_len() > self.origin.limit() {
+            return exec_err!(
+                "JavaScript source exceeds {} KiB",
+                self.origin.limit() / 1024
+            );
+        }
         let mut left = 1024;
         self.output.validate(1, &mut left)?;
         for p in &self.params {
@@ -376,6 +393,32 @@ impl PartitionEvaluator for Call {
 #[cfg(test)]
 mod signature_tests {
     use super::*;
+    #[test]
+    fn source_limits_survive_publication() {
+        for origin in [
+            Source::Inline,
+            Source::File("pkg.mjs".into()),
+            Source::Bundle,
+        ] {
+            let mut def = Definition {
+                name: "probe".into(),
+                module: None,
+                kind: Kind::Scalar,
+                params: vec![],
+                output: ValueType::String,
+                source: " ".repeat(origin.limit()).into(),
+                origin,
+                order_required: None,
+            };
+            def.validate().unwrap();
+            let published = def.published();
+            published.validate().unwrap();
+            assert_eq!(published.id(), def.id());
+            def.source = " ".repeat(def.origin.limit() + 1).into();
+            assert!(def.validate().is_err());
+            assert!(def.published().validate().is_err());
+        }
+    }
     #[test]
     fn nested_signature_controls_identity_and_validation() {
         let mut def = Definition {

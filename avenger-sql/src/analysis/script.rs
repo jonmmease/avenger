@@ -2582,8 +2582,16 @@ impl Pass<'_> {
             },
             None => decoded.text.clone(),
         };
-        if source.len() > avenger_js::SOURCE_LIMIT {
-            self.error(at, "JavaScript source exceeds 256 KiB");
+        let origin = match file {
+            Some(path) => avenger_js::Source::File(path),
+            None if function.libraries.is_empty() => avenger_js::Source::Inline,
+            None => avenger_js::Source::Pending(function.libraries.clone()),
+        };
+        if source.len() > origin.limit() {
+            self.error(
+                at,
+                format!("JavaScript source exceeds {} KiB", origin.limit() / 1024),
+            );
             return None;
         }
         let def = Definition {
@@ -2591,11 +2599,7 @@ impl Pass<'_> {
             module: function.module.clone(),
             params,
             output,
-            origin: match file {
-                Some(path) => avenger_js::Source::File(path),
-                None if function.libraries.is_empty() => avenger_js::Source::Inline,
-                None => avenger_js::Source::Pending(function.libraries.clone()),
-            },
+            origin,
             source: source.into(),
             kind: match function.kind {
                 Kind::Window => avenger_js::Kind::Window,

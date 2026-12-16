@@ -200,9 +200,9 @@ async fn generate(graph: Arc<Resolved>, def: &Definition) -> Result<Definition> 
     }
     source.push_str(std::str::from_utf8(result.assets[0].content_as_bytes())?);
     ensure!(
-        source.len() <= avenger_js::SOURCE_LIMIT,
+        source.len() <= Source::Bundle.limit(),
         "Bundled JavaScript exceeds {} KiB",
-        avenger_js::SOURCE_LIMIT / 1024
+        Source::Bundle.limit() / 1024
     );
     let module = Definition {
         source: source.into(),

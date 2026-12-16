@@ -443,7 +443,7 @@ impl crate::ProjectFiles {
             }
             if let Some(source) = self
                 .source()
-                .read_function(&key, avenger_js::SOURCE_LIMIT)
+                .read_function(&key, avenger_js::MODULE_LIMIT)
                 .await
                 .and_then(|bytes| String::from_utf8(bytes).ok())
             {
