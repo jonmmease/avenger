@@ -139,6 +139,9 @@ impl Compiler {
         let mut c = self.0.cache.lock().unwrap_or_else(|e| e.into_inner());
         check()?;
         c.count += 1;
+        if bytes > 64 << 20 || mapped > 128 << 20 {
+            return Ok(module);
+        }
         c.code.push_back(Code {
             digest: slot.digest,
             module: module.clone(),

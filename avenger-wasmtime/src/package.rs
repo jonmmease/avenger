@@ -8,11 +8,23 @@ pub(super) fn inspect(bytes: &[u8]) -> Option<Vec<u32>> {
         return None;
     }
     let mut indices = vec![];
+    let mut operators = 0;
+    let mut branches = 0;
     for part in Parser::new(0).parse_all(bytes) {
         match part.ok()? {
             Payload::StartSection { .. } => return None,
             Payload::ImportSection(s) if s.count() != 0 => return None,
-            Payload::TypeSection(s) if s.count() > 1024 => return None,
+            Payload::TypeSection(s) => {
+                if s.count() > 1024 {
+                    return None;
+                }
+                for ty in s.into_iter_err_on_gc_types() {
+                    let ty = ty.ok()?;
+                    if ty.params().len() > 128 || ty.results().len() > 32 {
+                        return None;
+                    }
+                }
+            }
             Payload::FunctionSection(s) if s.count() > 4096 => return None,
             Payload::GlobalSection(s) if s.count() > 1024 => return None,
             Payload::ElementSection(s) if s.count() > 1024 => return None,
@@ -38,7 +50,17 @@ pub(super) fn inspect(bytes: &[u8]) -> Option<Vec<u32>> {
                 }
                 let mut depth = 0i32;
                 for op in body.get_operators_reader().ok()? {
+                    operators += 1;
+                    if operators > 1_000_000 {
+                        return None;
+                    }
                     match op.ok()? {
+                        Operator::BrTable { targets } => {
+                            branches += targets.len();
+                            if branches > 65_536 {
+                                return None;
+                            }
+                        }
                         Operator::Block { .. } | Operator::Loop { .. } | Operator::If { .. } => {
                             depth += 1;
                             if depth > 512 {
