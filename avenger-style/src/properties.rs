@@ -233,6 +233,14 @@ properties! {
     FlexDirection = "flex-direction", false, Syntax::Keywords(&["row", "column"]), "row", PLOT;
     FlexWrap = "flex-wrap", false, Syntax::Keywords(&["nowrap", "wrap"]), "nowrap", PLOT;
     WrapMode = "-avenger-wrap-mode", false, Syntax::Keywords(&["greedy", "column"]), "greedy", PLOT;
+    GridTemplateColumns = "grid-template-columns", false, Syntax::GridTemplate, "none", PLOT;
+    GridTemplateRows = "grid-template-rows", false, Syntax::GridTemplate, "none", PLOT;
+    GridColumnStart = "grid-column-start", false, Syntax::GridStart, "auto", ITEMS;
+    GridColumnEnd = "grid-column-end", false, Syntax::GridEnd, "auto", ITEMS;
+    GridRowStart = "grid-row-start", false, Syntax::GridStart, "auto", ITEMS;
+    GridRowEnd = "grid-row-end", false, Syntax::GridEnd, "auto", ITEMS;
+    JustifyItems = "justify-items", false, Syntax::Keywords(&["start", "center", "end", "stretch"]), "stretch", PLOT;
+    JustifySelf = "justify-self", false, Syntax::Keywords(&["auto", "start", "center", "end", "stretch"]), "auto", ITEMS;
     AlignItems = "align-items", false, Syntax::Keywords(&["start", "center", "end", "stretch"]), "stretch", PLOT;
     JustifyContent = "justify-content", false, Syntax::Keywords(&["normal", "start", "center", "end", "space-between", "space-around", "space-evenly", "stretch"]), "normal", PLOT;
     AlignSelf = "align-self", false, Syntax::Keywords(&["auto", "start", "center", "end", "stretch"]), "auto", ITEMS;
@@ -319,7 +327,7 @@ properties! {
     OutlineColor = "outline-color", false, Syntax::Any(&[Syntax::Keywords(&["auto"]), Syntax::Color]), "auto", FOCUS;
     OutlineOffset = "outline-offset", false, LENGTH, "2", FOCUS;
     // Whether the node draws: `true` or `block` draws it, and `false` or `none` hides it.
-    Display = "display", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["block", "none", "flex"])]), "true", DISPLAYABLE;
+    Display = "display", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["block", "none", "flex", "grid"])]), "true", DISPLAYABLE;
     ForcedColorAdjust = "forced-color-adjust", true, Syntax::Keywords(&["auto", "none"]), "auto", ADJUSTABLE;
 
     // Scales.
@@ -368,6 +376,8 @@ pub enum Shorthand {
     /// One length for rows and columns, or two for rows and then columns.
     Gap,
     Flex,
+    GridColumn,
+    GridRow,
     /// `none`, or one length for the width and the height, or two for the width and then the
     /// height, that a plot counts at when nothing gives it a size.
     ContainIntrinsicSize,
@@ -383,6 +393,8 @@ impl Shorthand {
         Shorthand::Outline,
         Shorthand::Gap,
         Shorthand::Flex,
+        Shorthand::GridColumn,
+        Shorthand::GridRow,
         Shorthand::ContainIntrinsicSize,
         Shorthand::All,
     ];
@@ -392,6 +404,8 @@ impl Shorthand {
             "padding" => Shorthand::Padding,
             "border" => Shorthand::Border,
             "outline" => Shorthand::Outline,
+            "grid-column" => Shorthand::GridColumn,
+            "grid-row" => Shorthand::GridRow,
             "flex" => Shorthand::Flex,
             "gap" => Shorthand::Gap,
             "contain-intrinsic-size" => Shorthand::ContainIntrinsicSize,
@@ -406,6 +420,8 @@ impl Shorthand {
             Shorthand::Border => "border",
             Shorthand::Outline => "outline",
             Shorthand::Gap => "gap",
+            Shorthand::GridColumn => "grid-column",
+            Shorthand::GridRow => "grid-row",
             Shorthand::Flex => "flex",
             Shorthand::ContainIntrinsicSize => "contain-intrinsic-size",
             Shorthand::All => "all",
@@ -433,6 +449,8 @@ impl Shorthand {
                 Property::OutlineStyle,
                 Property::OutlineColor,
             ],
+            Shorthand::GridColumn => vec![Property::GridColumnStart, Property::GridColumnEnd],
+            Shorthand::GridRow => vec![Property::GridRowStart, Property::GridRowEnd],
             Shorthand::Flex => vec![
                 Property::FlexGrow,
                 Property::FlexShrink,

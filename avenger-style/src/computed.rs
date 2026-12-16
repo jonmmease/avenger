@@ -16,6 +16,7 @@ pub enum Computed {
     /// A percentage, as a fraction.
     Percentage(f32),
     Integer(i64),
+    Fraction(f32),
     Color([f32; 4]),
     /// A color that reads `currentColor`, such as `currentColor` itself or a `color-mix()` of
     /// it, resolved against the node's `color`, with its specified form. A node that inherits it

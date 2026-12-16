@@ -1010,6 +1010,26 @@ pub(crate) fn expand(shorthand: Shorthand, text: &str) -> Option<Vec<(Property, 
             }
             expanded
         }
+        Shorthand::GridColumn | Shorthand::GridRow => {
+            let auto = Value::Keyword("auto");
+            let (start, end) =
+                if let Ok(start) = parser.try_parse(|p| values::parse(&Syntax::GridStart, p)) {
+                    let end = if parser.is_exhausted() {
+                        auto
+                    } else {
+                        parser.expect_delim('/').ok()?;
+                        parse_all(&Syntax::GridEnd, &mut parser).ok()?
+                    };
+                    (start, end)
+                } else {
+                    (auto, parse_all(&Syntax::GridEnd, &mut parser).ok()?)
+                };
+            shorthand
+                .longhands()
+                .into_iter()
+                .zip([start, end].map(Declared::Value))
+                .collect()
+        }
         Shorthand::Flex => {
             let [grow, shrink, basis] = match parser.try_parse(|p| p.expect_ident_cloned()).ok() {
                 Some(word) if word.eq_ignore_ascii_case("auto") => ["1", "1", "auto"],

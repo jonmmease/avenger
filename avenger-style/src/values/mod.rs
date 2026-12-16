@@ -19,6 +19,8 @@ pub enum Value {
     /// A number, a length, an angle, or a percentage, alone or in `calc()`.
     Numeric(Calc),
     Integer(i64),
+    /// The factor of a fractional grid track.
+    Fraction(f32),
     Color(Color),
     /// A keyword of the property's grammar.
     Keyword(&'static str),
@@ -61,6 +63,9 @@ impl Wide {
 /// The grammar of a property's value.
 #[derive(Clone, Copy, Debug)]
 pub enum Syntax {
+    GridTemplate,
+    GridStart,
+    GridEnd,
     /// A length, where a number without a unit is a number of pixels.
     Length {
         min: Option<f32>,
@@ -122,6 +127,9 @@ impl Syntax {
             }
         }
         match self {
+            Syntax::GridTemplate => "none | [ auto | <length [0,∞]> | <positive-fr> ]+".into(),
+            Syntax::GridStart => "auto | <positive-integer>".into(),
+            Syntax::GridEnd => "auto | span <positive-integer>".into(),
             Syntax::Length { min } => format!("<length{}>", bound(*min, None)),
             Syntax::Number { min, max } => format!("<number{}>", bound(*min, *max)),
             Syntax::Integer { min } => format!("<integer [{min},∞]>"),
@@ -172,6 +180,7 @@ impl Syntax {
     /// category.
     pub(crate) fn range(&self, category: Category) -> Option<Range> {
         match (self, category) {
+            (Syntax::GridTemplate, Category::Length | Category::Number) => Some((Some(0.), None)),
             (Syntax::Length { min }, Category::Length | Category::Number) => Some((*min, None)),
             (Syntax::Number { min, max }, Category::Number) => Some((*min, *max)),
             (Syntax::Integer { min }, Category::Number) => Some((Some(*min as f32), None)),
@@ -191,6 +200,43 @@ const LINE_STYLES: &[&str] = &["none", "solid", "dashed", "dotted"];
 /// Parses a value of `syntax` from `input`, without the end of the input.
 pub(crate) fn parse(syntax: &Syntax, input: &mut Parser<'_>) -> Result<Value, ()> {
     match syntax {
+        Syntax::GridStart | Syntax::GridEnd => {
+            if let Ok(auto) = input.try_parse(|p| keyword(p, &["auto"])) {
+                return Ok(auto);
+            }
+            if matches!(syntax, Syntax::GridEnd) {
+                input.expect_ident_matching("span").map_err(|_| ())?;
+            }
+            parse(&Syntax::Integer { min: 1 }, input)
+        }
+        Syntax::GridTemplate => {
+            if let Ok(none) = input.try_parse(|p| keyword(p, &["none"])) {
+                return Ok(none);
+            }
+            let mut tracks = Vec::new();
+            loop {
+                let track = input
+                    .try_parse(|p| keyword(p, &["auto"]))
+                    .or_else(|_| {
+                        input.try_parse(|p| match p.next().map_err(|_| ())? {
+                            Token::Dimension { value, unit, .. }
+                                if unit.eq_ignore_ascii_case("fr")
+                                    && value.is_finite()
+                                    && *value > 0. =>
+                            {
+                                Ok(Value::Fraction(*value))
+                            }
+                            _ => Err(()),
+                        })
+                    })
+                    .or_else(|_| parse(&Syntax::Length { min: Some(0.) }, input))?;
+                tracks.push(track);
+                if input.is_exhausted() {
+                    break;
+                }
+            }
+            Ok(Value::Sequence(tracks))
+        }
         Syntax::Length { min } => numeric(input, &[Category::Length, Category::Number], *min, None),
         Syntax::Number { min, max } => numeric(input, &[Category::Number], *min, *max),
         Syntax::Percentage => numeric(input, &[Category::Percentage], None, None),

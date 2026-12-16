@@ -206,6 +206,14 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `flex-direction` | `row \| column` | `row` | no | `plot` |
 | `flex-wrap` | `nowrap \| wrap` | `nowrap` | no | `plot` |
 | `-avenger-wrap-mode` | `greedy \| column` | `greedy` | no | `plot` |
+| `grid-template-columns` | `none \| [ auto \| <length [0,∞]> \| <positive-fr> ]+` | `none` | no | `plot` |
+| `grid-template-rows` | `none \| [ auto \| <length [0,∞]> \| <positive-fr> ]+` | `none` | no | `plot` |
+| `grid-column-start` | `auto \| <positive-integer>` | `auto` | no | `plot`, `widget`, `empty` |
+| `grid-column-end` | `auto \| span <positive-integer>` | `auto` | no | `plot`, `widget`, `empty` |
+| `grid-row-start` | `auto \| <positive-integer>` | `auto` | no | `plot`, `widget`, `empty` |
+| `grid-row-end` | `auto \| span <positive-integer>` | `auto` | no | `plot`, `widget`, `empty` |
+| `justify-items` | `start \| center \| end \| stretch` | `stretch` | no | `plot` |
+| `justify-self` | `auto \| start \| center \| end \| stretch` | `auto` | no | `plot`, `widget`, `empty` |
 | `align-items` | `start \| center \| end \| stretch` | `stretch` | no | `plot` |
 | `justify-content` | `normal \| start \| center \| end \| space-between \| space-around \| space-evenly \| stretch` | `normal` | no | `plot` |
 | `align-self` | `auto \| start \| center \| end \| stretch` | `auto` | no | `plot`, `widget`, `empty` |
@@ -281,7 +289,7 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `outline-style` | `auto \| none \| solid` | `auto` | no | `widget`, `component`, `tool` |
 | `outline-color` | `auto \| <color>` | `auto` | no | `widget`, `component`, `tool` |
 | `outline-offset` | `<length>` | `2` | no | `widget`, `component`, `tool` |
-| `display` | `true \| false \| block \| none \| flex` | `true` | no | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty` |
+| `display` | `true \| false \| block \| none \| flex \| grid` | `true` | no | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty` |
 | `forced-color-adjust` | `auto \| none` | `auto` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout`, `empty`, `plot-area` |
 | `scheme` | `auto \| <palette-name> <integer>? reverse?` | `auto` | no | `scale` |
 | `range` | `auto \| <output>#` | `auto` | no | `scale` |
