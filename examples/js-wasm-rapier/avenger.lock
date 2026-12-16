@@ -1,0 +1,8 @@
+version = 0
+
+[npm.specifiers]
+"@dimforge/rapier2d-compat@0.17.3" = "@dimforge/rapier2d-compat@0.17.3"
+
+[npm.modules."@dimforge/rapier2d-compat@0.17.3"]
+integrity = "sha512-eeCKkr0Iu0PIMNmOtnpT7G5zz/nnrdCHc0Dl+aX6AlUxLENruCsi4/VMWTSfiM81yJAsBadmVwhVHkZb7FzJwg=="
+size = 1839082

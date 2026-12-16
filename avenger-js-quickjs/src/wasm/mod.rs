@@ -42,6 +42,8 @@ pub(crate) struct Owner {
     images: Rc<RefCell<Vec<Weak<Image>>>>,
     ledger: limits::Ledger,
     broker: Rc<broker::Broker>,
+    tables: Rc<Cell<usize>>,
+    evict: Rc<dyn Fn()>,
 }
 impl Owner {
     pub fn new(compiler: Compiler) -> Self {
@@ -50,7 +52,13 @@ impl Owner {
             images: Default::default(),
             ledger: Default::default(),
             broker: Default::default(),
+            tables: Default::default(),
+            evict: Rc::new(|| {}),
         }
+    }
+    pub fn on_pressure(mut self, evict: impl Fn() + 'static) -> Self {
+        self.evict = Rc::new(evict);
+        self
     }
     fn pin(&self, package: &Package) -> Option<Rc<Image>> {
         let range = package.module.image_range();
@@ -102,8 +110,12 @@ impl Realm {
         self.cold.borrow_mut().clear();
         self.clock.replace(Some(Clock { cancel, deadline }));
     }
+    pub fn can_park(&self) -> bool {
+        self.instances.get() <= 1
+    }
     pub fn finish(&self) -> (bool, Option<&'static str>) {
         self.clock.take();
+        self.owner.broker.finish();
         (self.used.get(), self.fatal.get())
     }
     fn fail(&self, ctx: &Ctx<'_>, reason: &'static str) -> rquickjs::Error {
@@ -129,12 +141,17 @@ impl Realm {
         if count.get() >= limit {
             return Err(self.fail(ctx, "WebAssembly handle limit exceeded"));
         }
-        count.set(count.get() + 1);
-        Ok(Permit(count.clone()))
+        Ok(Permit::new(count))
     }
 }
 
 struct Permit(Rc<Cell<usize>>);
+impl Permit {
+    fn new(count: &Rc<Cell<usize>>) -> Self {
+        count.set(count.get() + 1);
+        Self(count.clone())
+    }
+}
 impl Drop for Permit {
     fn drop(&mut self) {
         self.0.set(self.0.get() - 1)
@@ -193,6 +210,7 @@ pub(crate) fn register<'js>(
                 .pin(&package)
                 .or_else(|| {
                     ctx.run_gc();
+                    (realm.owner.evict)();
                     realm.owner.pin(&package)
                 })
                 .ok_or_else(|| realm.fail(&ctx, "WebAssembly image limit exceeded"))?;
@@ -270,12 +288,19 @@ fn instantiate<'js>(
     returns: Rc<Vec<Option<ValType>>>,
 ) -> Result<Option<Function<'js>>> {
     let clock = realm.check(&ctx)?;
+    // Two stores can each grow to 16 MiB, but one table can consume
+    // the entire table budget. Even a zero-length table can grow later.
+    let table = module.resources_required().max_initial_table_size.is_some();
+    if realm.instances.get() > 0 || (table && realm.owner.tables.get() > 0) {
+        (realm.owner.evict)();
+    }
     let instance = realm.charge(&ctx, &realm.instances, 4)?;
     let result = Guest::new(module, realm.owner.ledger.store(), clock);
     realm.check(&ctx)?;
     let Ok(guest) = result else {
         return Ok(None);
     };
+    let table = table.then(|| Permit::new(&realm.owner.tables));
     let exports = guest.exports.clone();
     let (direct, remote) = if returns.is_empty() {
         (Some(RefCell::new(guest)), None)
@@ -292,7 +317,7 @@ fn instantiate<'js>(
     Function::new(
         ctx,
         move |ctx: Ctx<'js>, state: Object<'js>, i: usize, op: String, args: Object<'js>| {
-            let _ = (&instance, &image);
+            let _ = (&instance, &table, &image);
             let clock = realm.check(&ctx)?;
             let action = match (&signatures[i], &*op) {
                 (Signature::Function(params, n), "call") => {

@@ -85,22 +85,29 @@ impl Executor for Native {
                     .name("avenger-js".into())
                     .stack_size(4 << 20)
                     .spawn(move || {
+                        let mut cache = Cache::default();
                         #[cfg(feature = "wasm")]
-                        let owner = compiler.map(crate::wasm::Owner::new);
-                        let mut engine = None;
+                        let owner = compiler.map(|compiler| {
+                            let idle = std::rc::Rc::downgrade(&cache.idle);
+                            crate::wasm::Owner::new(compiler).on_pressure(move || {
+                                if let Some(idle) = idle.upgrade() {
+                                    idle.take();
+                                }
+                            })
+                        });
                         for job in jobs {
                             let result = if job.expired() {
                                 Err(job.timeout())
                             } else {
                                 run(
                                     &job,
-                                    &mut engine,
+                                    &mut cache,
                                     #[cfg(feature = "wasm")]
                                     owner.as_ref(),
                                 )
                             };
                             if result.is_err() {
-                                engine = None
+                                cache.active = None
                             }
                             let _ = job.reply.send(result);
                         }
@@ -155,6 +162,47 @@ impl Executor for Native {
     }
 }
 
+const HEAP: usize = 128 << 20;
+#[derive(Default)]
+struct Cache {
+    active: Option<Engine>,
+    #[cfg(feature = "wasm")]
+    idle: std::rc::Rc<std::cell::RefCell<Option<Engine>>>,
+}
+
+#[cfg(feature = "wasm")]
+impl Cache {
+    // Reuse the previous definition only when both runtimes fit the same
+    // heap budget. Each retained store also needs room for future growth.
+    fn select(&mut self, id: &str) -> usize {
+        if let Some(engine) = self.active.as_ref().filter(|engine| engine.id == id) {
+            if self.idle.borrow().is_none() {
+                engine.runtime.set_memory_limit(HEAP);
+            }
+            // Only a newly created runtime needs the returned initial limit.
+            return HEAP;
+        }
+        let prior = self.idle.take().filter(|engine| engine.id == id);
+        let mut limit = HEAP;
+        if let Some(previous) = self.active.take() {
+            previous.runtime.run_gc();
+            // Limit the cost of reuse to one eighth of the heap. The other
+            // runtime is either new or was itself parked under this bound.
+            let used = previous.runtime.memory_usage().malloc_size;
+            if (0..=(HEAP / 8) as i64).contains(&used)
+                && previous.realm.as_ref().is_none_or(|realm| realm.can_park())
+            {
+                limit -= used as usize;
+                self.idle.replace(Some(previous));
+            }
+        }
+        self.active = prior;
+        if let Some(engine) = &self.active {
+            engine.runtime.set_memory_limit(limit);
+        }
+        limit
+    }
+}
 struct Engine {
     // Rust drops fields in declaration order. Release the root before its runtime.
     entry: Option<Persistent<Function<'static>>>,
@@ -166,7 +214,7 @@ struct Engine {
 }
 fn run(
     job: &Job,
-    slot: &mut Option<Engine>,
+    cache: &mut Cache,
     #[cfg(feature = "wasm")] owner: Option<&crate::wasm::Owner>,
 ) -> Reply {
     if matches!(job.def.origin, avenger_js::Source::Pending(_)) {
@@ -181,11 +229,20 @@ fn run(
         job.def
             .failure("execution", "engine exception or resource limit exceeded")
     };
+    #[cfg(feature = "wasm")]
+    let limit = if owner.is_some() {
+        cache.select(&id)
+    } else {
+        HEAP
+    };
+    #[cfg(not(feature = "wasm"))]
+    let limit = HEAP;
+    let slot = &mut cache.active;
     let source = if slot.as_ref().is_none_or(|e| e.id != id) {
         let source = avenger_js_analysis::entry(&job.def).map_err(|_| compile())?;
         *slot = None;
         let runtime = Runtime::new().map_err(|_| compile())?;
-        runtime.set_memory_limit(128 * 1024 * 1024);
+        runtime.set_memory_limit(limit);
         runtime.set_max_stack_size(512 * 1024);
         let context = Context::full(&runtime).map_err(|_| compile())?;
         *slot = Some(Engine {
@@ -291,5 +348,59 @@ fn run(
         Err(job.timeout())
     } else {
         result
+    }
+}
+
+#[cfg(all(test, feature = "wasm"))]
+mod tests {
+    use super::*;
+    fn test_engine(id: &str) -> Engine {
+        let runtime = Runtime::new().unwrap();
+        let context = Context::full(&runtime).unwrap();
+        Engine {
+            id: id.into(),
+            entry: None,
+            realm: None,
+            context,
+            runtime,
+        }
+    }
+    #[test]
+    fn alternate_retain_and_evict() {
+        let mut cache = Cache {
+            active: Some(test_engine("a")),
+            ..Cache::default()
+        };
+        cache
+            .active
+            .as_ref()
+            .unwrap()
+            .context
+            .with(|ctx| ctx.eval::<(), _>("globalThis.marker=42").unwrap());
+        let heap = cache.select("b");
+        assert!((112 << 20..HEAP).contains(&heap));
+        cache.active = Some(test_engine("b"));
+        cache.select("a");
+        assert_eq!(
+            cache
+                .active
+                .as_ref()
+                .unwrap()
+                .context
+                .with(|ctx| ctx.eval::<i32, _>("marker").unwrap()),
+            42
+        );
+        cache.select("c");
+        cache.active = Some(test_engine("c"));
+        cache.select("b");
+        assert!(cache.active.is_none());
+        assert_eq!(cache.idle.borrow().as_ref().unwrap().id, "c");
+        cache.select("c");
+        cache.active.as_ref().unwrap().context.with(|ctx| {
+            ctx.eval::<(), _>("globalThis.large = new ArrayBuffer(17 << 20)")
+                .unwrap();
+        });
+        assert_eq!(cache.select("a"), HEAP);
+        assert!(cache.idle.borrow().is_none());
     }
 }

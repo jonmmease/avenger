@@ -80,6 +80,9 @@ impl Drop for Frame<'_> {
     }
 }
 impl Broker {
+    pub fn finish(&self) {
+        self.scratch.take();
+    }
     pub fn active(&self) -> bool {
         self.depth.get() != 0
     }
@@ -140,8 +143,6 @@ impl Broker {
     ) -> Result<()> {
         if data.observed {
             refresh(ctx, state, state.get("buffer")?, &data.bytes, replace)?;
-        }
-        if data.observed {
             self.scratch.replace(data);
         }
         Ok(())
