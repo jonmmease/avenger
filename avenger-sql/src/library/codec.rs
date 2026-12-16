@@ -146,6 +146,7 @@ fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
     ]
     .into_iter()
     .chain(error::checked_functions())
+    .chain(super::array::fold::checked_functions())
 }
 
 /// The bytes of the state of `udf`, when it is one of the library's functions.

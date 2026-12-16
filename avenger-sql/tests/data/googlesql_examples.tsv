@@ -188,3 +188,7 @@ ARRAY_ZIP([1], [2] AS y)[OFFSET(0)].y	"2"
 ARRAY_ZIP([2, 4], [10], transformation => (x, y) -> x + COALESCE(y, 0), mode => 'PAD')	["12", "4"]
 ARRAY_DISTINCT([3, NULL, 1, 3, NULL])	["3", null, "1"]
 ARRAY_IS_DISTINCT([NULL, 1, NULL])	false
+ARRAY_REDUCE([1, 2, 3], 0, (s, x) -> s * 10 + x)	"123"
+ARRAY_REDUCE([5, -2], STRUCT(4 AS x), (s, dx) -> REPLACE_FIELDS(s, LEAST(6, s.x + dx) AS x), s -> s.x)	"4"
+ARRAY_REDUCE([10, 3, 2], (s, x) -> s - x)	"5"
+ARRAY_REDUCE([NULL, 4, NULL, 8], 0, (s, x, i) -> s + i, s -> s * 2, ignore_nulls => TRUE)	"8"

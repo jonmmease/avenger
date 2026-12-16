@@ -632,6 +632,7 @@ enum Mapping {
     Values(ValueMapping),
     Lambda(array::lambda::Operation),
     Zip,
+    Fold,
 }
 
 /// A form of a function: its signature and its mapping.
@@ -645,7 +646,7 @@ impl Form {
     pub(crate) fn lambda(&self) -> Option<array::lambda::Operation> {
         match self.mapping {
             Mapping::Lambda(op) => Some(op),
-            Mapping::Values(_) | Mapping::Zip => None,
+            Mapping::Values(_) | Mapping::Zip | Mapping::Fold => None,
         }
     }
 }

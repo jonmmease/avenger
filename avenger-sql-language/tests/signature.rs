@@ -387,3 +387,21 @@ fn zip_after_mode_uses_the_input_count() {
     assert_eq!(h.active_signature, 4);
     assert_eq!(h.signatures[4].active_parameter, Some(3));
 }
+
+#[test]
+fn reduction_signatures_keep_both_lambda_arities() {
+    for (args, form, param) in [
+        ("[1],(s,x)->$0", 4, 1),
+        ("[1],0,(s,x,i)->$0", 1, 2),
+        ("[1],(s,x,i)->s+x+i,s->$0", 7, 2),
+        ("[1],0,(s,x,i)->s+$0x+i,s->s*2", 3, 2),
+        ("[1],(s,x)->s+x,$0", 6, 2),
+        ("[1],0,(s,x)->s+x,s->s,$0", 2, 4),
+        ("[1],(s,x,i)->s+x+i,s->s,ignore_nulls=>$0TRUE", 7, 3),
+    ] {
+        let h = help(&format!("FROM penguins |> SELECT ARRAY_REDUCE({args})")).unwrap();
+        assert_eq!(h.signatures.len(), 8);
+        assert_eq!(h.active_signature, form, "{args}");
+        assert_eq!(h.signatures[form].active_parameter, Some(param), "{args}");
+    }
+}

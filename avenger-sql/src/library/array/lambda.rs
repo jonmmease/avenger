@@ -87,16 +87,16 @@ impl Operation {
 // Logical plans encode higher-order functions by name. Install them in the
 // planning session and every fresh SQL session that reads a baked graph.
 pub(crate) fn register(state: &mut impl FunctionRegistry) -> Result<()> {
-    for op in [Transform, Filter, Includes, Find, Offset, Offsets] {
-        for safe in [false, true] {
-            let udf = op.udf(safe);
-            if let Ok(found) = state.higher_order_function(udf.name()) {
-                if found != udf {
-                    return plan_err!("Conflicting registration of {}", udf.name());
-                }
-            } else {
-                state.register_higher_order_function(udf)?;
+    let arrays = [Transform, Filter, Includes, Find, Offset, Offsets]
+        .into_iter()
+        .flat_map(|op| [op.udf(false), op.udf(true)]);
+    for udf in arrays.chain(super::fold::functions()) {
+        if let Ok(found) = state.higher_order_function(udf.name()) {
+            if found != udf {
+                return plan_err!("Conflicting registration of {}", udf.name());
             }
+        } else {
+            state.register_higher_order_function(udf)?;
         }
     }
     Ok(())
@@ -595,9 +595,15 @@ pub(crate) fn defer_casts(body: Expr, params: &[String], element: Expr) -> Resul
                 // Nested array lambdas already protect their own bodies. A WITH
                 // expression also uses a lambda, but belongs to this invocation.
                 if let Expr::HigherOrderFunction(mut f) = expr {
-                    if (f.func.inner().as_ref() as &dyn std::any::Any).is::<ArrayLambda>() {
-                        let input = std::mem::take(&mut f.args[0]);
-                        f.args[0] = defer_casts(input, params, element.clone())?;
+                    let inner = f.func.inner().as_ref() as &dyn std::any::Any;
+                    if inner.is::<ArrayLambda>() || inner.is::<super::fold::Fold>() {
+                        for input in &mut f.args {
+                            if !matches!(input, Expr::Lambda(_)) {
+                                *input = defer_casts(
+                                    std::mem::take(input), params, element.clone(),
+                                )?;
+                            }
+                        }
                         return Ok(Transformed::new(
                             Expr::HigherOrderFunction(f),
                             true,

@@ -3163,7 +3163,7 @@ impl Pass<'_> {
             })
         });
         if let Some(arg) = &lambda {
-            if function.name != "ARRAY_ZIP"
+            if !matches!(function.name.as_str(), "ARRAY_ZIP" | "ARRAY_REDUCE")
                 && !function.forms.iter().any(|form| form.lambda().is_some())
             {
                 self.unexpected_lambda(arg);
@@ -3359,7 +3359,7 @@ impl Pass<'_> {
             }
             _ => {}
         }
-        if function.name == "ARRAY_ZIP"
+        if matches!(function.name.as_str(), "ARRAY_ZIP" | "ARRAY_REDUCE")
             || lambda.is_some()
             || (!function.forms.is_empty() && function.forms.iter().all(|f| f.lambda().is_some()))
         {
@@ -3372,6 +3372,9 @@ impl Pass<'_> {
             }
             if function.name == "ARRAY_ZIP" {
                 return self.array_zip(call, function, safe, scope);
+            }
+            if function.name == "ARRAY_REDUCE" {
+                return self.array_reduce(call, function, safe, scope);
             }
             return self.array_lambda(call, function, safe, scope);
         }

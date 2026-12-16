@@ -430,9 +430,9 @@ fn the_forms_are_googlesqls() {
             );
             continue;
         }
-        // The zip forms have independent types and named arguments. Compare
-        // all six together in array_lambda_forms_match_google_sql.
-        if function.name == "ARRAY_ZIP" {
+        // Check full signatures with independent type variables and
+        // named arguments in array_lambda_forms_match_google_sql.
+        if matches!(function.name.as_str(), "ARRAY_ZIP" | "ARRAY_REDUCE") {
             continue;
         }
         let theirs = listing.remove(&function.name).unwrap_or_default();
@@ -650,6 +650,39 @@ fn array_lambda_forms_match_google_sql() {
             .replace("->R>", &format!("->T{}>", elements.len() + 1))
             .replace("<R>", &format!("<T{}>", elements.len() + 1)),
         );
+    }
+    for form in &library.get("ARRAY_REDUCE").unwrap().forms {
+        let s = &form.signature;
+        let (flag, params) = s.args.split_last().unwrap();
+        assert_eq!(flag.param, "ignore_nulls");
+        assert_eq!(flag.accept, Accept::Value(Ty::Bool));
+        assert!(flag.named_only && flag.arity == Arity::Optional);
+        let parts = params
+            .iter()
+            .map(|arg| {
+                assert!(!arg.named_only && arg.arity == Arity::Required);
+                match &arg.accept {
+                    Accept::Value(ty) => ty.to_string(),
+                    Accept::Lambda { params, result } => {
+                        let mut names = params
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        if params.len() != 1 {
+                            names = format!("({names})");
+                        }
+                        format!("FUNCTION<{names}->{result}>")
+                    }
+                    _ => panic!("Unexpected reduce argument"),
+                }
+            })
+            .collect::<Vec<_>>();
+        actual.push(format!(
+            "ARRAY_REDUCE({}, [ignore_nulls => BOOL]) -> {}",
+            parts.join(", "),
+            s.result
+        ));
     }
     let expected = include_str!("data/googlesql_lambda_forms.txt")
         .lines()

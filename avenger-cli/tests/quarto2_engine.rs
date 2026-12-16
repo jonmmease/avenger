@@ -1567,3 +1567,27 @@ fn check_scheduled_labels(text: &str, labels: &[&str]) {
         assert!(rows.contains(label), "{label}: {rows}");
     }
 }
+
+#[test]
+fn scheduled_reduction_applies_only_this_frames_commands() {
+    check_scheduled_labels(
+        r#"```{avenger-sql}
+DECLARE step INT64 DEFAULT -1;
+DECLARE player DEFAULT STRUCT(4 AS x, 0 AS moves);
+SET step = step + 1 OPTIONS(every = 'frame');
+SET player = ARRAY_REDUCE(
+    CASE step WHEN 0 THEN [5, -2] WHEN 1 THEN ARRAY<INT64>[] ELSE [1] END,
+    player,
+    (s, dx) -> REPLACE_FIELDS(s, LEAST(6, s.x + dx) AS x, s.moves + 1 AS moves)
+) OPTIONS(every = 'frame');
+FROM one_row
+|> EXTEND ARRAY_REDUCE([step, NULL, 1], 0, (acc, v, i) -> acc + v + i,
+    acc -> acc + player.moves, ignore_nulls => TRUE) AS score
+|> EXTEND CONCAT('fold:', CAST(step AS STRING), ':', CAST(player.x AS STRING),
+    ':', CAST(player.moves AS STRING), ':', CAST(score AS STRING), ':end') AS label
+|> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => label, width => 400, height => 50) AS chart
+```
+"#,
+        &["fold:0:4:2:5:end", "fold:1:4:2:6:end", "fold:2:5:3:8:end"],
+    );
+}

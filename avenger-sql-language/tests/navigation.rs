@@ -467,3 +467,20 @@ fn zip_parameters_have_separate_definitions() {
         assert_eq!(doc.rename(find(&doc, name, 0), "v").unwrap().len(), 2);
     }
 }
+
+#[test]
+fn reduce_lambda_names_have_independent_definitions() {
+    let doc = document("FROM penguins |> SELECT ARRAY_REDUCE([1],(acc,v)->acc+v,acc->acc+1)");
+    for (read, decl) in [(1, 0), (3, 2)] {
+        assert_eq!(
+            target(&doc, "acc", read),
+            Some(("acc", usize::from(find(&doc, "acc", decl))))
+        );
+        assert_eq!(
+            doc.rename(find(&doc, "acc", decl), "new_acc")
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}

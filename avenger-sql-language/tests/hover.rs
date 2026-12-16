@@ -732,3 +732,22 @@ fn zip_label_and_body() {
     let doc = document("FROM penguins |> SELECT ARRAY_ZIP([1],['a'],(dx,dy)->dy,mode=>'P')");
     assert!(hover(&doc, "dy", 1).unwrap().1.contains("STRING"));
 }
+
+#[test]
+fn reduce_fields_follow_the_seed() {
+    let doc=document("FROM penguins |> SELECT ARRAY_REDUCE(['a'],0,(acc,txt,idx)->acc+LENGTH(txt)+idx,total->total>0)");
+    for (name, ty) in [
+        ("acc", "INT64"),
+        ("txt", "STRING"),
+        ("idx", "INT64"),
+        ("total", "INT64"),
+    ] {
+        assert!(hover(&doc, name, 1).unwrap().1.contains(ty), "{name}");
+    }
+    let resolved = hover(&doc, "ARRAY_REDUCE", 0).unwrap().1;
+    assert!(
+        resolved
+            .contains("FUNCTION<(INT64, STRING, INT64)->INT64>, FUNCTION<INT64->BOOL>) -> BOOL"),
+        "{resolved}"
+    );
+}

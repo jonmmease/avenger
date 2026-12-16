@@ -40,7 +40,46 @@ pub(super) fn bind(id: String, value: Expr, body: Expr) -> Expr {
     )
 }
 
+fn header(lambda: &ast::LambdaArg) -> TextRange {
+    match (lambda.l_paren(), lambda.r_paren()) {
+        (Some(left), Some(right)) => left.text_range().cover(right.text_range()),
+        _ => lambda.names().next().map_or(lambda.range(), |n| n.range()),
+    }
+}
+
+// The seed fixes every field by position. A struct constructor may use
+// literal coercions in individual fields. Array element types must match
+// exactly, except for struct field names and Avenger's interval promotion.
+fn fits_state(actual: &library::Ty, expr: Option<&Expr>, target: &library::Ty) -> bool {
+    use library::Ty;
+    match (actual, target) {
+        (Ty::Struct(from), Ty::Struct(to)) => {
+            from.len() == to.len()
+                && from
+                    .iter()
+                    .zip(to)
+                    .enumerate()
+                    .all(|(i, ((_, a), (_, b)))| {
+                        let field = match expr {
+                            Some(Expr::ScalarFunction(f)) if f.name() == "named_struct" => {
+                                f.args.get(2 * i + 1)
+                            }
+                            _ => None,
+                        };
+                        fits_state(a, field, b)
+                    })
+        }
+        (Ty::Array(a), Ty::Array(b)) if a.contains_struct() && b.contains_struct() => {
+            a.arrow().equals_datatype(&b.arrow())
+        }
+        _ => library::form::coercion(actual, matches!(expr, Some(Expr::Literal(..))), target)
+            .is_some(),
+    }
+}
+
 enum LambdaResult {
+    State { seeded: bool },
+    Finish,
     Predicate,
     Map,
 }
@@ -571,35 +610,58 @@ impl Pass<'_> {
                 .to_field(scope.schema?)
                 .map_err(|e| self.datafusion_error(at, e))
                 .ok()?;
-            let mapped = matches!(result_type, LambdaResult::Map);
-            if out.data_type() == &DataType::Null {
-                body = library::cast(
-                    body,
-                    if mapped {
-                        DataType::Int64
-                    } else {
-                        DataType::Boolean
-                    },
-                );
-            } else if !mapped && Ty::of_arrow(out.data_type()) != Some(Ty::Bool) {
-                self.error(at, format!("{} requires a BOOL predicate", function));
-                return None;
-            } else if !mapped && out.data_type() != &DataType::Boolean {
-                body = library::cast(body, DataType::Boolean);
-            } else if element_field(out.data_type()).is_some() {
-                self.error(
-                    at,
-                    format!(
-                        "{function} cannot produce an array of arrays. Wrap the array in a STRUCT"
-                    ),
-                );
-                return None;
-            } else if library::array::contains_chart(&out) {
-                self.error(at, "An array lambda cannot return a chart");
-                return None;
-            } else if Ty::of_arrow(out.data_type()).is_none() {
+            let Some(actual) = library::observed_type(&body, out.data_type()) else {
                 self.error(at, "Unsupported array lambda result type");
                 return None;
+            };
+            if library::array::contains_chart(&out) {
+                self.error(at, "An array lambda cannot return a chart");
+                return None;
+            }
+            match result_type {
+                LambdaResult::State { seeded } => {
+                    let target = Ty::of_arrow(field.data_type())?;
+                    if !fits_state(&actual, Some(&body), &target) {
+                        let source = if seeded {
+                            "initial value"
+                        } else {
+                            "array element"
+                        };
+                        self.error(
+                            at,
+                            format!("ARRAY_REDUCE reducer returns {actual}, but the {source} sets the state type to {target}. Use a compatible initial value or cast the result"),
+                        );
+                        return None;
+                    }
+                    body = self.conform_to(body, &target, field.data_type(), body_scope)?;
+                }
+                LambdaResult::Predicate => {
+                    if !matches!(actual, Ty::Bool | Ty::Null) {
+                        self.error(at, format!("{function} requires a BOOL predicate"));
+                        return None;
+                    }
+                    if out.data_type() != &DataType::Boolean {
+                        body = library::cast(body, DataType::Boolean);
+                    }
+                }
+                LambdaResult::Map | LambdaResult::Finish => {
+                    if actual == Ty::Null {
+                        body = library::cast(body, DataType::Int64);
+                    } else if matches!(result_type, LambdaResult::Map)
+                        && element_field(out.data_type()).is_some()
+                    {
+                        self.error(at,format!("{function} cannot produce an array of arrays. Wrap the array in a STRUCT"));
+                        return None;
+                    }
+                }
+            }
+            if matches!(
+                result_type,
+                LambdaResult::State { .. } | LambdaResult::Finish
+            ) {
+                body = library::array::fold::check_arithmetic(body, scope.schema?)
+                    .map_err(|e| self.datafusion_error(at, e))
+                    .ok()?;
             }
             let body_ty = self.type_of(&body, body_scope)?;
             if safe {
@@ -615,6 +677,224 @@ impl Pass<'_> {
         self.locals.truncate(frame);
 
         result
+    }
+
+    pub(super) fn array_reduce(
+        &mut self,
+        call: &ast::CallExpr,
+        function: &library::Function,
+        safe: bool,
+        scope: Scope,
+    ) -> Option<Expr> {
+        use crate::types::googlesql_name as ty;
+        use datafusion::logical_expr::{expr::Lambda, lit, ExprSchemable};
+        use library::{array::fold, Accept, Ty};
+        let mut args = Vec::new();
+        let mut flag = None;
+        for arg in call.arg_list()?.arguments() {
+            if let Some(label) = arg.label() {
+                if !label.text()?.eq_ignore_ascii_case("ignore_nulls") {
+                    self.error(
+                        label.range(),
+                        "Only ignore_nulls can be named in ARRAY_REDUCE. Pass the array, initial value and lambdas positionally",
+                    );
+                    return None;
+                }
+                if flag.is_some() {
+                    self.error(
+                        label.range(),
+                        "Duplicate ARRAY_REDUCE argument ignore_nulls",
+                    );
+                    return None;
+                }
+                let ast::Argument::NamedArg(value) = arg else {
+                    self.error(arg.range(), "Expected a BOOL expression for ignore_nulls");
+                    return None;
+                };
+                if value.amp().is_some() {
+                    self.error(value.range(), "Expected a BOOL expression for ignore_nulls");
+                    return None;
+                }
+                flag = Some(value);
+            } else {
+                if flag.is_some() {
+                    self.error(
+                        arg.range(),
+                        "Positional arguments must come before ignore_nulls",
+                    );
+                    return None;
+                }
+                if let ast::Argument::Arg(a) = &arg {
+                    if a.amp().is_some() || a.replacement_path().is_some() {
+                        self.error(a.range(), "Expected a value expression in ARRAY_REDUCE");
+                        return None;
+                    }
+                }
+                args.push(arg);
+            }
+        }
+        let [ast::Argument::Arg(input), rest @ ..] = args.as_slice() else {
+            self.error(
+                call.range(),
+                "ARRAY_REDUCE expects an array and a reducer, for example ARRAY_REDUCE(items, (s, x) -> s + x)",
+            );
+            return None;
+        };
+        let (initial, rest) = match rest {
+            [ast::Argument::Arg(seed), tail @ ..] => (Some(seed), tail),
+            _ => (None, rest),
+        };
+        let [ast::Argument::LambdaArg(step), tail @ ..] = rest else {
+            self.error(
+                rest.first().map_or(call.range(), |arg| arg.range()),
+                "ARRAY_REDUCE needs a reducer such as (state, element) -> state + element",
+            );
+            return None;
+        };
+        let indexed = match step.names().count() {
+            2 => false,
+            3 => true,
+            _ => {
+                self.error(
+                    header(step),
+                    "ARRAY_REDUCE expects (state, element) -> ... or (state, element, i) -> ...",
+                );
+                return None;
+            }
+        };
+        let (array, child) = self.lambda_input(input, true, scope)?;
+        let (array, seed, state) = if let Some(arg) = initial {
+            let expr = self.child(arg.expr(), scope)?;
+            let (_, field) = expr
+                .to_field(scope.schema?)
+                .map_err(|e| self.datafusion_error(arg.range(), e))
+                .ok()?;
+            let Some(t) = library::observed_type(&expr, field.data_type())
+                .filter(|_| !library::array::contains_chart(&field))
+            else {
+                self.error(arg.range(), "Unsupported ARRAY_REDUCE initial value type");
+                return None;
+            };
+            if t == Ty::Null || matches!(&t, Ty::Array(x) if **x == Ty::Null) {
+                self.error(
+                    arg.range(),
+                    "Cannot infer the ARRAY_REDUCE state type. Use a typed initial value such as CAST(NULL AS INT64) or ARRAY<INT64>[]",
+                );
+                return None;
+            }
+            let seed = self.conform_to(expr, &t, &t.arrow(), scope)?;
+            (array, Some(seed), t)
+        } else {
+            let t = Ty::of_arrow(child.data_type())?;
+            let list = Ty::Array(Box::new(t.clone()));
+            (
+                self.conform_to(array, &list, &list.arrow(), scope)?,
+                None,
+                t,
+            )
+        };
+        let state_field = FieldRef::new(Field::new("state", state.arrow(), true));
+        let element = if seed.is_some() {
+            child
+        } else {
+            state_field.clone()
+        };
+        let params = [
+            state_field.clone(),
+            element.clone(),
+            Field::new("index", DataType::Int64, false).into(),
+        ];
+        let (ids, body, _, _) = self.lambda_body(
+            step,
+            &function.name,
+            &params,
+            LambdaResult::State {
+                seeded: seed.is_some(),
+            },
+            safe,
+            scope,
+        )?;
+        let reducer = Expr::Lambda(Lambda::new(ids, body));
+        let mut types = vec![format!("ARRAY<{}>", ty(element.data_type()))];
+        if seed.is_some() {
+            types.push(state.to_string());
+        }
+        let idx = if indexed { ", INT64" } else { "" };
+        types.push(format!(
+            "FUNCTION<({state}, {}{idx})->{state}>",
+            ty(element.data_type())
+        ));
+        let finish = match tail {
+            [] => None,
+            [ast::Argument::LambdaArg(f), extra @ ..] => {
+                if f.names().count() != 1 {
+                    self.error(
+                        header(f),
+                        "ARRAY_REDUCE expects a finisher with one parameter, such as state -> state.total",
+                    );
+                    return None;
+                }
+                let (ids, body, out, _) = self.lambda_body(
+                    f,
+                    &function.name,
+                    &[state_field],
+                    LambdaResult::Finish,
+                    safe,
+                    scope,
+                )?;
+                if let Some(arg) = extra.first() {
+                    self.error(
+                        arg.range(),
+                        "Unexpected ARRAY_REDUCE argument. Use ignore_nulls => TRUE to skip null elements",
+                    );
+                    return None;
+                }
+                types.push(format!("FUNCTION<{state}->{}>", ty(&out)));
+                Some(Expr::Lambda(Lambda::new(ids, body)))
+            }
+            [arg, ..] => {
+                self.error(
+                    arg.range(),
+                    "Expected a finisher state -> result or ignore_nulls => TRUE",
+                );
+                return None;
+            }
+        };
+        let ignore = if let Some(arg) = flag {
+            let expr = self.child(arg.expr(), scope)?;
+            if !matches!(
+                Ty::of_arrow(&self.type_of(&expr, scope)?),
+                Some(Ty::Bool | Ty::Null)
+            ) {
+                self.error(
+                    arg.range(),
+                    "ARRAY_REDUCE ignore_nulls requires a BOOL expression",
+                );
+                return None;
+            }
+            types.push("ignore_nulls => BOOL".into());
+            self.conform_to(expr, &Ty::Bool, &DataType::Boolean, scope)?
+        } else {
+            lit(false)
+        };
+        let reducer_index = 1 + usize::from(seed.is_some());
+        let index = function.forms.iter().position(|form| {
+            let params = &form.signature.args;
+            params.len() == args.len() + 1
+                && matches!(&params[reducer_index].accept, Accept::Lambda { params, .. }
+                    if params.len() == step.names().count())
+        });
+        let value = fold::call(array, seed, reducer, finish, ignore, safe);
+        let out = value
+            .get_type(scope.schema?)
+            .map_err(|e| self.datafusion_error(call.range(), e))
+            .ok()?;
+        self.model.calls.push(model::CallForm {
+            range: call.range(),
+            index,
+            form: format!("ARRAY_REDUCE({}) -> {}", types.join(", "), ty(&out)),
+        });
+        Some(value)
     }
 
     pub(super) fn array_zip(
@@ -711,10 +991,7 @@ impl Pass<'_> {
         }
         let body = if let Some(lambda) = &transform {
             if lambda.names().count() != inputs.len() {
-                let at = match (lambda.l_paren(), lambda.r_paren()) {
-                    (Some(left), Some(right)) => left.text_range().cover(right.text_range()),
-                    _ => lambda.names().next().map_or(lambda.range(), |n| n.range()),
-                };
+                let at = header(lambda);
                 self.error(
                     at,
                     format!(

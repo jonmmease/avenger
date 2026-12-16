@@ -744,19 +744,24 @@ async fn array_lambdas_require_the_sql_registry() {
     use datafusion::prelude::SessionContext;
     let ctx = pass::session();
     avenger_sql::register(&ctx).unwrap();
-    let q = pass::analysis("FROM t |> SELECT ARRAY_TRANSFORM([x],v->v+1) AS mapped")
-        .planned_query(&Default::default(), &ctx, &Overrides::new())
-        .await
-        .unwrap();
-    let sent = bake_plan(q.plan, &Default::default(), &ctx.state()).unwrap();
-    let codec = PlanCodec::new(Hosts::of(ctx.state().config()), tables(&sent));
-    let bytes = codec.encode(&sent).unwrap();
-    let bare = SessionContext::new();
-    let error = codec.decode(&bytes, &bare.task_ctx()).unwrap_err();
-    assert!(error.to_string().contains("$array_transform"), "{error}");
-    let sql = baked_session().unwrap();
-    avenger_sql::register(&sql).unwrap();
-    codec.decode(&bytes, &sql.task_ctx()).unwrap();
+    for (expr, name) in [
+        ("ARRAY_TRANSFORM([x],v->v+1)", "$array_transform"),
+        ("ARRAY_REDUCE([x],(s,v)->v)", "$array_reduce"),
+    ] {
+        let q = pass::analysis(&format!("FROM t |> SELECT {expr} AS mapped"))
+            .planned_query(&Default::default(), &ctx, &Overrides::new())
+            .await
+            .unwrap();
+        let sent = bake_plan(q.plan, &Default::default(), &ctx.state()).unwrap();
+        let codec = PlanCodec::new(Hosts::of(ctx.state().config()), tables(&sent));
+        let bytes = codec.encode(&sent).unwrap();
+        let bare = SessionContext::new();
+        let error = codec.decode(&bytes, &bare.task_ctx()).unwrap_err();
+        assert!(error.to_string().contains(name), "{error}");
+        let sql = baked_session().unwrap();
+        avenger_sql::register(&sql).unwrap();
+        codec.decode(&bytes, &sql.task_ctx()).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -894,6 +899,50 @@ async fn concatenating_zipped_rows_preserves_duplicate_fields_by_position() {
             assert_eq!(pair.column_names(), ["x", "x"]);
             assert_eq!(pass::values::literal(pair.column(0), 0), "'a'");
             assert_eq!(pass::values::literal(pair.column(1), 0), "1");
+        }
+    }
+}
+
+#[tokio::test]
+async fn reduction_shapes_round_trip_with_separate_captures() {
+    let mut checks = vec![];
+    for prefix in ["", "SAFE."] {
+        for (seed, start) in [("", 1), ("x,", 0)] {
+            for (args, offset) in [("s,v", ""), ("s,v,i", "+i")] {
+                for (finish, extra) in [("", ""), (",s->s+y", "+y")] {
+                    let expected = if start == 1 { "1+2*x" } else { "4*x" };
+                    let index = if offset.is_empty() { "" } else { "+1" };
+                    checks.push(format!("{prefix}ARRAY_REDUCE([1,2],{seed}({args})->s+v*x{offset}{finish})={expected}{index}{extra} AS v{}",checks.len()));
+                }
+            }
+        }
+    }
+    let sql = format!(
+        "FROM UNNEST([1,2,3]) AS x |> EXTEND x*3 AS y |> SELECT {}",
+        checks.join(", ")
+    );
+    let batches = baked_rows(&sql).await;
+    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 3);
+    for b in batches {
+        for col in b.columns() {
+            assert!(col.as_boolean().iter().all(|v| v == Some(true)), "{b:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn reduction_state_survives_binding_and_simplification() {
+    let sql="DECLARE start_value INT64 DEFAULT 2;
+        DECLARE events DEFAULT [1,NULL,2];
+        FROM UNNEST([1,2]) AS n |> SELECT
+        ARRAY_REDUCE(events,start_value,(s,v,i)->s+v*n+i,s->[s,n],ignore_nulls=>TRUE)=[4+3*n,n] AS mapped,
+        ARRAY_REDUCE(events,STRUCT(1 AS x),(s,v)->REPLACE_FIELDS(s,v AS x),s->s.x)=2 AS updated,
+        ARRAY_REDUCE(ARRAY<INT64>[],1,(s,x)->ARRAY_REDUCE([x],CAST('bad' AS INT64),(a,y)->a+y))=1 AS skipped,
+        SAFE.ARRAY_REDUCE([1],9223372036854775807,(s,v)->s+v) IS NULL AS caught,
+        ARRAY_REDUCE(ARRAY<INT64>[],(s,x)->s+x,s->CAST('bad' AS INT64)) IS NULL AS no_finish";
+    for b in baked_rows(sql).await {
+        for col in b.columns() {
+            assert!(col.as_boolean().iter().all(|v| v == Some(true)), "{b:?}");
         }
     }
 }

@@ -1307,6 +1307,13 @@ impl Document {
             return;
         };
         let named = named_before(&list, end);
+        if function.name == "ARRAY_REDUCE"
+            && !list
+                .arguments()
+                .any(|a| matches!(a, ast::Argument::LambdaArg(_)) && a.range().end() <= end)
+        {
+            return;
+        }
         if function.name == "ARRAY_ZIP"
             && list
                 .arguments()
@@ -1369,6 +1376,15 @@ impl Document {
             arg.label().is_some()
                 || (function.name == "ARRAY_ZIP" && matches!(arg, ast::Argument::LambdaArg(_)))
         }) {
+            return true;
+        }
+        if function.name == "ARRAY_REDUCE"
+            && earlier
+                .iter()
+                .filter(|a| matches!(a, ast::Argument::LambdaArg(_)))
+                .count()
+                == 2
+        {
             return true;
         }
         let positional = earlier.len();
