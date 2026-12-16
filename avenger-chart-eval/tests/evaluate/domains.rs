@@ -200,10 +200,20 @@ fn a_summary_without_the_reach_of_the_drawn_symbols_warns() {
             .y("mpg")
             .size(400.0),
     );
-    let chart = Chart::builder(Plot::cartesian([symbols])).build().unwrap();
-
+    let chart = Chart::builder(Plot::cartesian(
+        CartesianPlot::new([symbols])
+            .options(Cartesian::builder().inset_x(7.))
+            .no_guides(),
+    ))
+    .padding_left(0.)
+    .padding_right(0.)
+    .build()
+    .unwrap();
     let evaluated = evaluate(&chart, [320.0, 240.0]);
     assert!(warns(&evaluated, "summary"), "{:?}", evaluated.warnings);
+    let collapsed = evaluate(&chart, [14., 60.]);
+    assert!(warns(&collapsed, "inset_x"));
+    assert!(!warns(&collapsed, "summary"));
 }
 
 /// A selection's range with one open end pins that end of the fit, so the axis labels the
@@ -368,6 +378,15 @@ fn inset_endpoints_resize_and_a_collapsed_rail_recovers_its_view() {
                 .unwrap(),
             (lo, f64::from(width) - lo)
         );
+        let reported = eval
+            .scales()
+            .into_iter()
+            .find(|s| Some(&s.identity) == eval.scale_identity(0, Channel::X))
+            .unwrap();
+        assert_eq!(
+            reported.scale.numeric_interval_range().unwrap(),
+            (lo, f64::from(width) - lo)
+        );
         assert_eq!(eval.scale_view_mut(0, Channel::X).is_none(), collapsed);
     }
     let (id, saved) = eval.scale_views().pop().unwrap();
@@ -376,6 +395,44 @@ fn inset_endpoints_resize_and_a_collapsed_rail_recovers_its_view() {
     assert!(eval.set_scale_view(&id, saved));
     let out = eval.evaluate(&host([100., 60.])).unwrap();
     assert_eq!(domain(&out, 0), (2000., 3000.));
+}
+
+#[test]
+fn restoring_at_collapse_waits_for_the_home_fit_to_include_mark_extents() {
+    let layer = CartesianLayer::symbol(
+        cars(),
+        SymbolMark::builder()
+            .x(Encoding::scaled_field("weight").scale(Scale::builder().zero(false).enabled(false)))
+            .shape(Encoding::direct_value("square"))
+            .size(900.),
+    );
+    let chart = Chart::builder(
+        Plot::cartesian(
+            CartesianPlot::new([layer])
+                .options(Cartesian::builder().inset_x(7.))
+                .no_guides(),
+        )
+        .id("rail"),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .build()
+    .unwrap();
+    let mut eval = evaluator(&chart);
+    let full = eval.evaluate(&host([200., 60.])).unwrap();
+    let data = (1800., 4790.);
+    assert_ne!(domain(&full, 0), data);
+    let view = eval.scale_view_mut(0, Channel::X).unwrap();
+    *view = view.clone().with_domain_interval(data);
+    let (id, saved) = eval.scale_views().pop().unwrap();
+    eval.clear_scale_views();
+    let small = eval.evaluate(&host([14., 60.])).unwrap();
+    assert_eq!(domain(&small, 0), data);
+    assert!(eval.set_scale_view(&id, saved));
+    eval.evaluate(&host([14., 60.])).unwrap();
+    let restored = eval.evaluate(&host([200., 60.])).unwrap();
+    assert_eq!(domain(&restored, 0), data);
+    assert!(eval.shows_views());
 }
 
 #[test]

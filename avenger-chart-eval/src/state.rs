@@ -174,7 +174,8 @@ pub struct ScaleNavigation {
 #[derive(Clone, Debug)]
 pub(crate) struct ScaleView {
     pub(crate) scale: ConfiguredScale,
-    pub(crate) start: ArrayRef,
+    /// Unknown until a restored view has a nonempty range to fit.
+    pub(crate) start: Option<ArrayRef>,
 }
 
 impl ScaleView {
@@ -182,7 +183,9 @@ impl ScaleView {
     /// drops a view that did not move, such as the view of a press without a drag, so the scale
     /// fits again.
     pub(crate) fn moved(&self) -> bool {
-        self.scale.domain().as_ref() != self.start.as_ref()
+        self.start
+            .as_ref()
+            .is_none_or(|start| self.scale.domain().as_ref() != start.as_ref())
     }
 }
 

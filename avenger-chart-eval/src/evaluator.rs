@@ -712,14 +712,14 @@ impl ChartEvaluator {
             let range = position.fitting.pixel_range(length);
             // Preserve the domain of a held view, including through a collapse.
             if let Some(view) = self.state.views.get_mut(&index) {
-                let shown = view
+                if view.start.is_none() && range.start < range.end {
+                    view.start = Some(position.fitting.at_pixels(length)?.scale.domain().clone());
+                }
+                view.scale = view
                     .scale
                     .clone()
                     .with_range_interval(range.directed(position.fitting.direction()));
-                if !range.collapsed {
-                    view.scale = shown.clone();
-                }
-                positions[index] = Some(shown);
+                positions[index] = Some(view.scale.clone());
                 continue;
             }
             let at = position.fitting.at_pixels(length)?;
@@ -941,8 +941,10 @@ impl ChartEvaluator {
                     }
                     plot_marks.push(drawn.mark);
                 }
-                let reach = prepared.reach[index].as_deref();
-                summary_reach(&rows, &resolved, index, reach, &layer.path, &mut warnings)?;
+                if !hidden {
+                    let reach = prepared.reach[index].as_deref();
+                    summary_reach(&rows, &resolved, index, reach, &layer.path, &mut warnings)?;
+                }
                 let coords = match (canvas_coords.as_ref(), polar_fit, geo_fit) {
                     (Some(coords), _, _) => coords.clone(),
                     (_, Some(fit), _) => fit.coords(),
@@ -1636,7 +1638,10 @@ impl ChartEvaluator {
         }
         if !self.state.views.contains_key(&group) {
             let scale = self.home_scale(plot, channel)?;
-            let start = scale.domain().clone();
+            // A zero-length fit ignores mark extents. Defer the comparison
+            // with the home domain until the plot has a usable range again.
+            let (low, high) = scale.numeric_interval_range().ok()?;
+            let start = (low != high).then(|| scale.domain().clone());
             self.state.views.insert(group, ScaleView { scale, start });
         }
         Some(&mut self.state.views.get_mut(&group)?.scale)
