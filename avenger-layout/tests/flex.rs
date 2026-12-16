@@ -226,6 +226,7 @@ fn a_large_first_item_does_not_enlarge_later_lines_or_a_fixed_grid_cell() {
     };
     for layout in [
         Layout::from(make()),
+        Flex::column().child(make()).into(),
         Grid::new([Track::px(150.)], [Track::auto()])
             .child(GridSlot::new(0, 0), make())
             .into(),
@@ -289,6 +290,78 @@ fn natural_and_minimum_sizes_are_distinct_from_the_flex_basis() {
         let measured = layout.measure(&SolveOptions::default(), &mut ()).unwrap();
         assert_eq!(measured.solution().size().width, width);
         assert_eq!(measured.min_size().unwrap().width, min);
+    }
+}
+
+#[test]
+fn an_open_row_places_natural_contributions_without_a_second_round_of_flexing() {
+    let cards = cards(FlexWrap::Greedy)
+        .solve(&SolveOptions::default())
+        .unwrap();
+    assert_eq!(cards.size().width, 320.);
+    assert_eq!(lines(&cards), 1);
+    let leaf = |id, width| FlexItem::new(Leaf::new().id(id).max_content(Size::new(width, 20.)));
+    let layout: Layout = Flex::wrap(FlexWrap::Greedy)
+        .item(leaf(0, 100.).basis(180.).shrink(0.5))
+        .item(leaf(1, 40.).basis(0.).grow(0.5))
+        .item(leaf(2, 0.).basis(50.))
+        .into();
+    let result = layout.solve(&SolveOptions::default()).unwrap();
+    assert_eq!(lines(&result), 1);
+    assert_eq!(result.size().width, 140.);
+    assert_eq!([0, 1, 2].map(|id| slot(&result, id).width), [100., 40., 0.]);
+    assert!(result.warnings().is_empty());
+}
+
+#[test]
+fn wrapped_lines_keep_their_required_height_and_clear_trailing_guides() {
+    let panel = |id| {
+        Leaf::new()
+            .id(id)
+            .min_size(Size::new(100., 20.))
+            .max_content(Size::new(100., 60.))
+    };
+    let layout: Layout = Flex::wrap(FlexWrap::Greedy)
+        .child(panel(0))
+        .child(panel(1))
+        .slab(Side::Right, Slab::new().id(2).min_width(20.))
+        .slab(Side::Bottom, Slab::new().id(3).min_height(10.))
+        .into();
+    let measured = layout
+        .measure(&SolveOptions::sized(80., 60.), &mut ())
+        .unwrap();
+    assert_eq!(measured.min_size().unwrap(), Size::new(120., 130.));
+    let result = measured.solution();
+    assert_eq!(slot(result, 1), Rect::new(0., 60., 100., 60.));
+    assert_eq!(slot(result, 2).x, 100.);
+    assert_eq!(slot(result, 3).y, 120.);
+    assert!(
+        !result
+            .warnings()
+            .iter()
+            .any(|w| matches!(w, Warning::Overlap { .. }))
+    );
+}
+
+#[test]
+fn snapping_preserves_hard_floors_after_collecting_lines() {
+    for ratio in [1., 2.] {
+        let leaf = |id| Leaf::new().id(id).min_width(10.4);
+        let layout: Layout = Flex::wrap(FlexWrap::Greedy)
+            .child(leaf(0))
+            .child(leaf(1))
+            .into();
+        let result = layout
+            .solve(&SolveOptions {
+                pixel_ratio: Some(ratio),
+                ..SolveOptions::sized(20.8, 20.)
+            })
+            .unwrap();
+        assert_eq!(lines(&result), 1);
+        assert_eq!(slot(&result, 0).right(), slot(&result, 1).x);
+        for id in 0..2 {
+            assert!(result.region(&id).unwrap().content.width >= 10.4);
+        }
     }
 }
 
@@ -369,6 +442,10 @@ fn intrinsic_measurement_is_lazy_shared_and_invalidated_with_the_content() {
     let layout: Layout = Flex::row().child(leaf).into();
     let mut measured = layout.measure(&opts, &mut label).unwrap();
     assert_eq!(label.calls, 1);
+    // No width or height answers can mask an invalidated intrinsic answer.
+    let mut absent = layout.measure(&opts, &mut ()).unwrap();
+    absent.forget(&0);
+    assert_eq!(absent.resize(Size::new(50., 40.)).unwrap().stale(), [0]);
     measured.forget(&0);
     let small = Size::new(50., 40.);
     assert_eq!(measured.resize(small).unwrap().stale(), [0]);
@@ -431,6 +508,26 @@ fn wrapped_label_remeasures_at_its_final_inner_width() {
             );
         }
     }
+}
+
+#[test]
+fn a_width_answer_can_force_a_new_line_after_measuring_height() {
+    struct Widget;
+    impl Measure<usize> for Widget {
+        fn width(&mut self, id: &usize, height: f32) -> Option<Measurement> {
+            (*id == 0 && height > 0.).then(|| Measurement::from(80.))
+        }
+    }
+    let layout: Layout = Flex::wrap(FlexWrap::Greedy)
+        .item(item(0, 50.))
+        .item(item(1, 50.))
+        .into();
+    let measured = layout
+        .measure(&SolveOptions::sized(100., 40.), &mut Widget)
+        .unwrap();
+    assert_eq!(lines(measured.solution()), 2);
+    assert_eq!(slot(measured.solution(), 1), Rect::new(0., 20., 50., 20.));
+    assert_eq!(lines(&measured.resize(Size::new(130., 40.)).unwrap()), 1);
 }
 
 #[test]
@@ -546,6 +643,16 @@ fn explanations_describe_the_final_lines_without_affecting_placement() {
 #[test]
 fn invalid_inputs_report_the_item_and_reject_malformed_measurements() {
     for bad in [
+        Flex::row().gap(-1.).row_gap(0.).column_gap(0.),
+        Flex::row().column_gap(f32::NAN),
+        Flex::row().child(Leaf::new().min_content_width(-1.)),
+        Flex::row().child(Leaf::new().span(2)),
+    ] {
+        let layout: Layout = bad.into();
+        assert!(layout.solve(&SolveOptions::default()).is_err());
+    }
+    for bad in [
+        item(0, 1.).max(f32::INFINITY),
         item(0, -1.),
         item(0, 1.).grow(f32::NAN),
         item(0, 0.).shrink(-1.),

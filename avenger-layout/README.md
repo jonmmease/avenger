@@ -137,23 +137,30 @@ Use `child(leaf)` for the defaults. The basis starts at the natural size,
 `grow` defaults to zero and `shrink` to one. The basis includes padding and
 contained guides. A flexible basis smaller than the padding starts at the
 amount of padding, as in Chrome. Line breaks use the basis within the
-item's limits before shrinking. On a single line, items absorb a deficit in proportion to their
-shrink factors times their original bases excluding padding. When a factor
-sum is below one, the line can leave spare space or overflow. With no main
-size constraint a growing, shrinkable child contributes its natural size
-within its limits, even with a zero basis.
+item's limits before shrinking. On a single line, items absorb a deficit in
+proportion to their shrink factors times their original bases excluding
+padding. When a factor sum is below one, the line can leave spare space
+or overflow.
+
+An unconstrained root places the bounded natural sizes on one line. A
+growing, shrinkable child contributes its natural size even with a zero
+basis. A bare leaf with no preferred size uses its basis. An explicit
+max-content size of zero still counts as a measurement. Once a parent
+assigns a definite slot, the flex rules apply within that slot.
 
 Supply a soft minimum with `Leaf::min_content_width` or the
 `Measure::min_content_width` callback. An explicit item minimum such as
 `min(0.0)` replaces that suggestion. The child's declared minimum, measured
 width and height, and required guides still apply. Use `length` on its own
-for a fixed slot. Content can overflow a fixed slot. Check
-`Solution::warnings` for `Warning::FlexOverflow`.
+for a fixed slot. `Solution::warnings` reports `Warning::FlexOverflow` if
+a hard minimum exceeds the fixed slot or an explicit item maximum.
+The slot stays fixed in the first case and expands in the second.
 
 The container stretches into its assigned space by default. Use
 `place(Direction::Vertical, Placement::fit(Position::Start))` to fit a row
 to its content height. `justify_content` positions items along each line
-after growth. Wrapped lines split extra height equally. `align_items` sets
+after growth. Wrapped lines keep their natural heights when space is short
+and split extra height equally when space permits. `align_items` sets
 cross-axis placement within a line and `align_self` overrides it for one
 item. The child's own placement still applies inside the resulting slot.
 A flex item keeps its guides and nested tables independent of its siblings.
@@ -488,7 +495,8 @@ cache. Choose the next operation according to what changed:
 
 A drag over a chart with axes calls `remeasure` on each frame, because an axis's labels answer
 only at the length that was asked. After `resize`, check `solution.stale()`. It identifies content that used a
-fallback measurement. Remeasure before relying on those sizes. `resize` leaves
+fallback measurement, including a forgotten intrinsic answer that was `None`.
+Remeasure before relying on those sizes. `resize` leaves
 the stored solution unchanged. Cached answers remain valid only while the content
 and measurement settings they describe remain unchanged.
 

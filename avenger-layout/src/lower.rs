@@ -101,10 +101,17 @@ pub(crate) enum NodeKind {
 pub(crate) struct FlexNode {
     pub direction: Direction,
     pub wrap: crate::FlexWrap,
-    pub gap: [f64; 2],
+    pub gap: f32,
+    pub gaps: [Option<f32>; 2],
     pub align: Placement,
     pub justify: Distribute,
     pub items: Vec<(usize, crate::node::FlexSizing)>,
+}
+
+impl FlexNode {
+    pub fn gap(&self, dir: Direction) -> f64 {
+        f64::from(self.gaps[dir.index()].unwrap_or(self.gap))
+    }
 }
 
 /// A stack of slabs on a side of `host`, which share one band.
@@ -316,7 +323,8 @@ impl<Id: Clone> Tree<Id> {
             Layout::Flex(flex) => NodeKind::Flex(Box::new(FlexNode {
                 direction: flex.direction,
                 wrap: flex.wrap,
-                gap: flex.gaps.map(|value| f64::from(value.unwrap_or(flex.gap))),
+                gap: flex.gap,
+                gaps: flex.gaps,
                 align: flex.align,
                 justify: flex.justify,
                 items: Vec::with_capacity(flex.items.len()),

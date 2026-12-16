@@ -1550,7 +1550,12 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         // cells, including those reached through a shared row or column.
         for node in self.tree.members(root) {
             if let Some(flex) = self.tree.flex(node) {
-                self.allocate_flex(node, direction, flex);
+                self.allocate_flex(
+                    node,
+                    direction,
+                    flex,
+                    node == root && available.is_none() && !self.minimums,
+                );
             } else if let Some(owner) = self.plans[direction.index()].owner_plan[node] {
                 let content = self.states[direction.index()].content[node];
                 self.allocate_owner(direction, owner, content);
@@ -1566,11 +1571,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let flex = tree.flex(node).is_some();
         let item = tree.is_flex_item(node);
         let d = direction.index();
-        let min = if flex {
-            self.flex_floor(node, direction)
-        } else {
-            self.states[d].box_min[node]
-        };
+        let min = self.placement_min(node, direction);
         let state = &mut self.states[d];
         let snap = |r| self.snap.map_or(r, |s| s.range(r));
         let range = if root && !flex { snap(slot) } else { slot };
@@ -1587,6 +1588,12 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         };
         state.slot[node] = if root || item { snap(slot) } else { slot };
         state.boxed[node] = snap(outer);
+        if (item || flex)
+            && let Some(snap) = self.snap
+        {
+            let (start, end) = &mut state.boxed[node];
+            *end = end.max(*start + snap.up(min));
+        }
         let [before, after] = state.contain[node];
         let inset = |(start, end): (f64, f64)| (start + before, (end - after).max(start + before));
         state.content[node] = if flex {

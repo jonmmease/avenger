@@ -66,8 +66,10 @@ pub struct FlexItemExplanation {
 }
 
 /// What determined the item's final length.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FlexFreeze {
+    /// The container had no main-axis constraint.
+    Natural,
     Inflexible,
     Minimum,
     Maximum,

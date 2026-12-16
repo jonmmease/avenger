@@ -249,8 +249,9 @@ pub(crate) fn validate<Id: Eq + Hash>(
         match &node.kind {
             NodeKind::Flex(flex) => {
                 check_size(path, node.min, node.max)?;
-                for gap in flex.gap {
-                    non_negative(path, "flex gap", gap as f32)?;
+                non_negative(path, "flex gap", flex.gap)?;
+                for gap in flex.gaps.into_iter().flatten() {
+                    non_negative(path, "flex gap", gap)?;
                 }
                 for &(child, sizing) in &flex.items {
                     let path = &tree.nodes[child].path;

@@ -1212,9 +1212,10 @@ pub struct Flex<Id = usize> {
 }
 
 /// How a horizontal flex container collects lines before sizing their items.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FlexWrap {
     /// Keep all items together, shrinking them when necessary.
+    #[default]
     NoWrap,
     /// Start a new line when the next bounded basis would overflow.
     Greedy,
@@ -1337,7 +1338,7 @@ impl<Id> FlexItem<Id> {
         self
     }
 
-    /// The starting length including padding, before enforcing limits.
+    /// The starting length including padding and contained guides, before enforcing limits.
     pub fn basis(mut self, basis: f32) -> Self {
         self.sizing.basis = Some(basis);
         self
