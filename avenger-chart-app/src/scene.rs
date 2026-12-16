@@ -119,6 +119,9 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 state
                     .controls
                     .set(Vec::new(), &mut state.keyboard, state.host_focused);
+                state.keyboard = None;
+                state.capture.sync_focus(&state.keyboard);
+                selections::refocus(state);
                 state.content_size = None;
                 state.min_width = None;
                 state.warnings = vec![avenger_chart_eval::EvalWarning::NotDrawn {
