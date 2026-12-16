@@ -1040,3 +1040,67 @@ async fn array_sort_captured_keys_and_failures() {
         }
     }
 }
+
+/// Send a plan with one changeable variable to a fresh session.
+async fn baked_variable(text: &str) -> (datafusion::prelude::SessionContext, LogicalPlan) {
+    use avenger_sql::{analysis::variable_placeholder, bake::Bound};
+    let session = pass::session();
+    let analysis = pass::analysis(text);
+    assert!(analysis.diagnostics.is_empty(), "{:?}", pass::errors(text));
+    let query = analysis
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await
+        .unwrap();
+    let variables = [(
+        "$__var_k".to_string(),
+        Bound::Placeholder(variable_placeholder("k")),
+    )]
+    .into_iter()
+    .collect();
+    let sent = bake_plan(query.plan, &variables, &session.state()).unwrap();
+    let tables = tables(&sent);
+    let bytes = PlanCodec::new(Hosts::of(session.state().config()), tables.clone())
+        .encode(&sent)
+        .unwrap();
+    let runner = baked_session().unwrap();
+    let decoded = PlanCodec::new(Hosts::of(runner.state().config()), tables)
+        .decode(&bytes, &runner.task_ctx())
+        .unwrap();
+    (runner, decoded)
+}
+
+#[tokio::test]
+async fn statistics_rebind_the_position() {
+    use datafusion::common::{ParamValues, ScalarValue};
+    let (runner,plan)=baked_variable("DECLARE k INT64 DEFAULT 1; FROM UNNEST([1,2,3]) AS x |> EXTEND SAFE.NTH_VALUE(x,k) OVER (ORDER BY x) AS v, CORR(x,x) OVER () AS r, COVAR_SAMP(x,x) OVER () AS c |> WHERE x=3 |> SELECT v,r,c").await;
+    for (n, want) in [
+        (Some(2), Some("2")),
+        (Some(0), None),
+        (None, None),
+        (Some(4294967297), Some("NULL")),
+        (Some(i64::MAX), Some("NULL")),
+        (Some(1), Some("1")),
+    ] {
+        let p = plan
+            .clone()
+            .with_param_values(ParamValues::from(vec![("__var_k", ScalarValue::Int64(n))]))
+            .unwrap();
+        let result = DataFrame::new(runner.state(), p).collect().await;
+        if let Some(want) = want {
+            let b = &result.unwrap()[0];
+            assert_eq!(pass::values::literal(b.column(0), 0), want);
+            for i in [1, 2] {
+                assert!(
+                    (b.column(i)
+                        .as_primitive::<datafusion::arrow::datatypes::Float64Type>()
+                        .value(0)
+                        - 1.)
+                        .abs()
+                        < 1e-12
+                )
+            }
+        } else {
+            assert!(result.unwrap_err().to_string().contains("NTH_VALUE"))
+        }
+    }
+}

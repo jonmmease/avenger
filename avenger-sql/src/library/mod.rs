@@ -44,6 +44,7 @@ pub(crate) mod interval;
 mod like;
 pub(crate) mod match_recognize;
 mod math;
+pub(crate) mod nth;
 pub(crate) mod operator;
 pub(crate) mod percentile;
 pub(crate) mod random;
@@ -52,6 +53,7 @@ mod reference;
 pub(crate) mod replace;
 pub mod search;
 pub mod standard;
+mod statistics;
 mod string;
 mod string_format;
 pub(crate) mod structure;
@@ -1282,7 +1284,12 @@ impl Function {
                 }
                 None => {}
                 Some(name) => {
-                    if is_by(&self.name) {
+                    if is_by(&self.name)
+                        || matches!(
+                            self.name.as_str(),
+                            "CORR" | "COVAR_POP" | "COVAR_SAMP" | "NTH_VALUE"
+                        )
+                    {
                         return Err(CallError::arg(
                             at,
                             format!("{} takes positional arguments only", self.name),

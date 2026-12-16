@@ -244,16 +244,24 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
     Some(decoded)
 }
 
-/// The bytes of the state of `udaf`, when it is one of the library's aggregates: whether a
-/// percentile respects the `NULL`s.
+/// Encode the options of a library aggregate independently of its running state.
 pub(crate) fn encode_udaf(udaf: &AggregateUDF) -> Option<Result<Vec<u8>>> {
     let inner = udaf.inner().as_ref() as &dyn Any;
+    if inner.is::<super::statistics::Pairs>() {
+        return Some(Ok(vec![]));
+    }
     let percentile = inner.downcast_ref::<percentile::Percentile>()?;
     Some(Ok(vec![u8::from(percentile.respect_nulls)]))
 }
 
 /// The library's aggregate named `name` with the state `bytes`, when the library has one.
 pub(crate) fn decode_udaf(name: &str, bytes: &[u8]) -> Option<Result<Arc<AggregateUDF>>> {
+    if let Some(stat) = super::statistics::Statistic::named(name) {
+        return Some(match bytes {
+            [] => Ok(stat),
+            _ => Err(invalid(format!("the state of {name}"))),
+        });
+    }
     let kind = percentile::Kind::of(name)?;
     Some(match bytes {
         [respect_nulls @ (0 | 1)] => Ok(percentile::udaf(kind, *respect_nulls == 1)),
@@ -264,6 +272,16 @@ pub(crate) fn decode_udaf(name: &str, bytes: &[u8]) -> Option<Result<Arc<Aggrega
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_statistics_are_identified_by_name() {
+        for name in ["$corr", "$safe_corr", "$covar_pop", "$safe_covar_samp"] {
+            let udf = decode_udaf(name, &[]).unwrap().unwrap();
+            assert_eq!(udf.name(), name);
+            assert_eq!(encode_udaf(&udf).unwrap().unwrap(), Vec::<u8>::new());
+            assert!(decode_udaf(name, &[2]).unwrap().is_err());
+        }
+    }
 
     /// Each function of the library decodes from its name and bytes into the function that
     /// encoded them.

@@ -787,6 +787,9 @@ impl Pass<'_> {
 /// The name of a window function in the library, the name of its UDF in lower case: a
 /// transform's options are its arguments, so its name holds none.
 fn function_name(udf: &str) -> String {
+    if udf == crate::library::nth::NAME {
+        return "nth_value".into();
+    }
     udf.to_ascii_lowercase()
 }
 

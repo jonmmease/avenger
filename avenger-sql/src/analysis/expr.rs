@@ -885,6 +885,15 @@ impl Pass<'_> {
         range: TextRange,
         written: String,
     ) -> Option<Expr> {
+        if ty.is_decimal() && text.contains(['e', 'E']) {
+            if let Some(value) =
+                library::decimal::scientific_literal(text.trim(), &Ty::of_arrow(ty)?)
+            {
+                return Some(Expr::Literal(value, None));
+            }
+            self.error(range, format!("Invalid {name} literal: {written}"));
+            return None;
+        }
         let value = match name {
             "TIMESTAMP" => {
                 let (text, zoned) = timestamp_text(text);
@@ -4288,6 +4297,8 @@ impl Pass<'_> {
                             ExprSimplifier, SimplifyContext,
                         };
                         if !expr.any_column_refs() {
+                            // An invalid ordinary cast is a run-time argument error.
+                            // GoogleSQL skips it on an empty partition.
                             if let Ok(folded @ Expr::Literal(..)) =
                                 ExprSimplifier::new(SimplifyContext::default())
                                     .simplify(expr.clone())
@@ -4579,6 +4590,57 @@ impl Pass<'_> {
                                 library::array::concat::SORT_KEY.call(vec![key.expr.clone()]);
                         }
                     }
+                }
+            }
+        }
+        // ArgList::arguments includes the receiver of a chained call.
+        if matches!(fname.as_str(), "CORR" | "COVAR_POP" | "COVAR_SAMP") {
+            if let [(None, Arg::Value(x)), (None, Arg::Value(y))] = args.as_mut_slice() {
+                let (tx, _) = self.observed(x, arg_scope)?;
+                let (ty, _) = self.observed(y, arg_scope)?;
+                let mut syntax = list.as_ref()?.arguments().filter_map(|arg| match arg {
+                    ast::Argument::Arg(a) => a.expr(),
+                    _ => None,
+                });
+                self.contextual_literal(syntax.next()?, &tx, &ty, x, ranges[0])?;
+                self.contextual_literal(syntax.next()?, &ty, &tx, y, ranges[1])?;
+            }
+        }
+        if fname == "NTH_VALUE" {
+            if let [(_, _), (None, Arg::Value(position))] = args.as_mut_slice() {
+                use datafusion::optimizer::simplify_expressions::{
+                    ExprSimplifier, SimplifyContext,
+                };
+                let ast::Argument::Arg(arg) = list.as_ref()?.arguments().nth(1)? else {
+                    return None;
+                };
+                let mut syntax = unparen(arg.expr()?)?;
+                while let ast::Expr::CastExpr(cast) = syntax {
+                    syntax = unparen(cast.expr()?)?;
+                }
+                // Check the source before folding. CAST of a float introduces
+                // an implicit round, but a user-written ROUND is not a literal.
+                if matches!(syntax, ast::Expr::Literal(_) | ast::Expr::TypedLiteral(_))
+                    || number_token(syntax.clone()).is_some()
+                {
+                    if let Ok(folded @ Expr::Literal(..)) =
+                        ExprSimplifier::new(SimplifyContext::default()).simplify(position.clone())
+                    {
+                        *position = folded;
+                    }
+                } else if !(matches!(position, Expr::Literal(..))
+                    || (matches!(syntax, ast::Expr::ParamExpr(_) | ast::Expr::PathExpr(_))
+                        && nth_parameter(position)))
+                {
+                    self.error(
+                        ranges[1],
+                        "Argument 2 to NTH_VALUE must be a literal or a bound parameter",
+                    );
+                    return None;
+                }
+                if matches!(position, Expr::Literal(ScalarValue::Null, _)) {
+                    self.error(ranges[1], "Argument 2 to NTH_VALUE must be non-NULL");
+                    return None;
                 }
             }
         }
@@ -5130,7 +5192,9 @@ impl Pass<'_> {
             }
             _ => {}
         }
-        let frame = frame.unwrap_or_else(|| WindowFrame::new((!order.is_empty()).then_some(false)));
+        // A mark supplies the order later, when it lifts the channel.
+        let ordered = !order.is_empty() || (named.is_some() && name == "NTH_VALUE");
+        let frame = frame.unwrap_or_else(|| WindowFrame::new(ordered.then_some(false)));
         self.check_frame(&frame, interval_order, range)?;
         Some(Window {
             interval_order,
@@ -5427,15 +5491,20 @@ impl Pass<'_> {
             Some(_) => WindowFrameUnits::Rows,
             None => WindowFrameUnits::Range,
         };
-        let start = self.frame_bound(frame.start()?, scope)?;
+        let start = self.frame_bound(frame.start()?, scope, units)?;
         let end = match frame.end() {
-            Some(end) => self.frame_bound(end, scope)?,
+            Some(end) => self.frame_bound(end, scope, units)?,
             None => WindowFrameBound::CurrentRow,
         };
         Some(WindowFrame::new_bounds(units, start, end))
     }
 
-    fn frame_bound(&mut self, bound: ast::FrameBound, scope: Scope) -> Option<WindowFrameBound> {
+    fn frame_bound(
+        &mut self,
+        bound: ast::FrameBound,
+        scope: Scope,
+        units: WindowFrameUnits,
+    ) -> Option<WindowFrameBound> {
         let preceding = bound.preceding_kw().is_some();
         if bound.current_kw().is_some() {
             return Some(WindowFrameBound::CurrentRow);
@@ -5469,7 +5538,14 @@ impl Pass<'_> {
             self.error(range, "Window frame offset must be non-negative");
             return None;
         }
-        let value = ScalarValue::UInt64(Some(n as u64));
+        // DataFusion coerces string bounds to the ORDER BY key's type. A
+        // UInt64 RANGE offset against a signed key looks like overflow
+        // and silently makes the frame unbounded.
+        let value = if units == WindowFrameUnits::Range {
+            ScalarValue::Utf8(Some(n.to_string()))
+        } else {
+            ScalarValue::UInt64(Some(n as u64))
+        };
         Some(match preceding {
             true => WindowFrameBound::Preceding(value),
             false => WindowFrameBound::Following(value),
@@ -5790,6 +5866,20 @@ fn string_literals(expr: &ast::Expr) -> Vec<TextRange> {
             .filter_map(|item| string_literal(&item))
             .collect(),
         expr => string_literal(expr).into_iter().collect(),
+    }
+}
+
+// The source check in the caller excludes an explicit ROUND. The cast
+// planner inserts a round before converting floating parameters to INT64.
+fn nth_parameter(expr: &Expr) -> bool {
+    match expr {
+        Expr::Placeholder(_) => true,
+        Expr::Cast(c) => nth_parameter(&c.expr),
+        Expr::TryCast(c) => nth_parameter(&c.expr),
+        Expr::ScalarFunction(f) if f.name() == "round" && f.args.len() == 1 => {
+            nth_parameter(&f.args[0])
+        }
+        _ => false,
     }
 }
 

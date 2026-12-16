@@ -68,6 +68,27 @@ pub(crate) fn from_float(x: f64, ty: &Ty) -> Option<ScalarValue> {
     decimal(if x.is_sign_negative() { -v } else { v }, ty)
 }
 
+/// Arrow's string cast cannot read every decimal exponent. A quoted
+/// decimal literal must be exactly representable, unlike a float token
+/// converted to the type of another argument.
+pub(crate) fn scientific_literal(text: &str, ty: &Ty) -> Option<ScalarValue> {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E'])?;
+    let exponent = exponent.parse::<i64>().ok()?;
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = whole.bytes().chain(fraction.bytes());
+    if mantissa.is_empty() || mantissa == "." || !digits.clone().all(|d| d.is_ascii_digit()) {
+        return None;
+    }
+    let trailing = digits.rev().take_while(|&d| d == b'0').count();
+    if trailing < whole.len() + fraction.len()
+        && exponent < fraction.len() as i64 - trailing as i64 - i64::from(scale(ty))
+    {
+        return None;
+    }
+    from_token(unsigned, text.starts_with('-'), ty)
+}
+
 /// Round a scalar token once, using the first discarded digit. Parsing a
 /// token through f64 first loses digits above the exact integer range.
 pub(crate) fn from_token(text: &str, negative: bool, ty: &Ty) -> Option<ScalarValue> {

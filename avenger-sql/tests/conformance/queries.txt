@@ -717,3 +717,9 @@ FROM UNNEST([0,1,2]) AS n
 ## apply-null
 FROM UNNEST([0]) AS n
 |> SELECT APPLY(CAST(NULL AS INT64), x -> IFNULL(x,7)) AS from_null
+## pair-statistics
+FROM UNNEST([1,3]) AS n
+|> AGGREGATE COVAR_POP(n,n) AS p, COVAR_SAMP(n,n) AS s
+## ordered-nth
+FROM UNNEST([1,2,3]) AS n
+|> EXTEND NTH_VALUE(NULLIF(n,1),2 IGNORE NULLS) OVER (ORDER BY n) AS v
