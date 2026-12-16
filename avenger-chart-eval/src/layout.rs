@@ -1289,23 +1289,23 @@ impl Lowering<'_> {
             }
             _ => None,
         };
-        let aspect = match (
+        leaf = match (
             Sector::of_plot(plot_ref.plot),
             style.get(Property::AspectRatio),
         ) {
-            (Some(sector), _) => Some(sector.aspect()),
-            (None, Computed::Ratio(ratio)) => Some(*ratio),
-            (None, Computed::Keyword("auto")) => geo.and_then(|geo| geo.aspect),
-            (None, _) => None,
+            (Some(sector), _) => leaf.aspect(sector.aspect()),
+            (None, Computed::Ratio(ratio)) => leaf.aspect(*ratio),
+            (None, Computed::Keyword("auto")) => {
+                if let Some([_, _, w, h]) = view {
+                    leaf.natural_aspect((w / h) as f32)
+                } else if let Some(ratio) = geo.and_then(|geo| geo.aspect) {
+                    leaf.aspect(ratio)
+                } else {
+                    leaf
+                }
+            }
+            _ => leaf,
         };
-        let natural_ratio = view
-            .filter(|_| matches!(style.get(Property::AspectRatio), Computed::Keyword("auto")))
-            .map(|[_, _, w, h]| (w / h) as f32);
-        if let Some(aspect) = aspect {
-            leaf = leaf.aspect(aspect);
-        } else if let Some(ratio) = natural_ratio {
-            leaf = leaf.natural_aspect(ratio);
-        }
         for (side, (guide_side, _)) in geo.into_iter().flat_map(|geo| &geo.labels).enumerate() {
             let id = ids.slab(SlabId::Graticule { plot, side });
             let key = StripKey::Graticule {
@@ -1318,18 +1318,7 @@ impl Lowering<'_> {
         // The computed `contain-intrinsic-size` is the size that the plot counts at in a chart that
         // takes its natural size, which a host's size or the chart's size stretches.
         let natural = view
-            .map(|[_, _, w, h]| {
-                let mut size = [w as f32, h as f32];
-                if let Some(ratio) = natural_ratio {
-                    if let Some(width) = style.number(Property::Width) {
-                        size[1] = width / ratio;
-                    }
-                    if let Some(height) = style.number(Property::Height) {
-                        size[0] = height * ratio;
-                    }
-                }
-                size.map(Some)
-            })
+            .map(|[_, _, w, h]| [Some(w as f32), Some(h as f32)])
             .unwrap_or(self.natural[plot]);
         let intrinsic = [
             natural[0].or(style.number(Property::ContainIntrinsicWidth)),

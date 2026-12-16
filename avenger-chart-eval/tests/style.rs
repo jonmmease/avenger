@@ -921,6 +921,16 @@ fn a_canvas_fits_its_view_box_inside_the_styled_plot_area() {
     let short = draw(plot.clone().height(40.), "");
     assert_eq!(short.plots[0].rect[2..], [80., 40.]);
 
+    for (rule, size) in [
+        ("max-width: 80px", [80., 40.]),
+        ("max-height: 40px", [80., 40.]),
+        ("width: 80px; aspect-ratio: none", [80., 60.]),
+        ("aspect-ratio: 1", [60., 60.]),
+    ] {
+        let styled = draw(plot.clone(), &format!("plot-area {{ {rule}; }}"));
+        assert_eq!(styled.plots[0].rect[2..], size, "{rule}");
+    }
+
     // Inline width wins, CSS sets the height. Only the fitted drawing accepts input.
     let square = draw(
         plot.width(160.),
