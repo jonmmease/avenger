@@ -1271,15 +1271,6 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             })
             .collect();
         TrackOwnerProblem {
-            weighted_first: tree.grid(owner_plan.node).is_some_and(|grid| {
-                matches!(
-                    grid.kind,
-                    GridKind::Grid {
-                        weighted_first: true,
-                        ..
-                    }
-                )
-            }),
             tracks,
             groups: &owner_plan.groups,
             grids,
@@ -1434,13 +1425,17 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 .collect(),
         };
         let gaps = self.states[direction.index()].owners[owner].gaps.clone();
-        let sizes = tracks::track_sizes(&problem, &gaps, &aspect, self.options.explain);
+        let fractions = match tree.grid(node).expect("owners are grids").kind {
+            GridKind::Grid { .. } => tracks::FrSizing::Grid,
+            _ => tracks::FrSizing::Proportional,
+        };
+        let sizes = tracks::track_sizes(&problem, &gaps, &aspect, fractions, self.options.explain);
         let (content, fit) = if direction == H && tree.wrap(node).is_some() {
             self.wrap_lengths(node, &sizes)
         } else {
             (
                 tracks::extent(&sizes.base, &gaps),
-                tracks::max_content(&problem.tracks, &sizes, &gaps),
+                tracks::max_content(&problem.tracks, &sizes, &gaps, &problem.items),
             )
         };
         let content = content
@@ -1987,13 +1982,16 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             .map(|(&member, &track)| {
                 let min = f64::from(tree.nodes[member].min.along(direction));
                 let fit = self.fit_content(member, direction, min);
-                let base = match track {
-                    TrackSize::Px(length) => f64::from(length),
-                    TrackSize::Fr { basis, .. } => min.max(f64::from(basis)),
-                    TrackSize::Preferred { min: floor, .. } => min.max(f64::from(floor)),
-                    _ => min,
-                };
-                (base, track.growth_limit(base, fit))
+                match track {
+                    TrackSize::Px(length) => (f64::from(length), f64::from(length)),
+                    TrackSize::Fr { basis, .. } => {
+                        let base = f64::from(basis).max(min);
+                        (base, fit.max(base))
+                    }
+                    TrackSize::FitContent(limit) => (min, fit.min(f64::from(limit)).max(min)),
+                    // Validation rejects Aspect tracks in a stack.
+                    TrackSize::Auto | TrackSize::Aspect { .. } => (min, fit.max(min)),
+                }
             })
             .unzip()
     }
@@ -2059,6 +2057,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let overflowed = between.iter().map(|&member| overflowed[member]).collect();
         let tracks: Vec<TrackSize> = line.iter().map(|&member| stack.tracks[member]).collect();
         let sizes = TrackSizes {
+            fractions: tracks::FrSizing::Proportional,
             base: line.iter().map(|&member| base[member]).collect(),
             limits: line.iter().map(|&member| limits[member]).collect(),
             provenance: None,
@@ -2166,8 +2165,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                         // what the track starts at.
                         let set_by = match size {
                             TrackSize::Px(_) => false,
-                            TrackSize::Fr { basis, .. }
-                            | TrackSize::Preferred { min: basis, .. } => min > basis,
+                            TrackSize::Fr { basis, .. } => min > basis,
                             _ => min > 0.0,
                         };
                         TrackExplanation {

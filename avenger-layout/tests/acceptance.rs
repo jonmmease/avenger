@@ -6,8 +6,7 @@ use avenger_layout::{
     Cell, Direction, Distribute, Edges, Explanation, Flow, Gap, Grid, GridSlot, GridTracks,
     HConcat, Layout, LayoutError, Leaf, MatchedParts, Measure, Measurement, NodeMeasurement,
     Overflow, Overlay, PathStep, Placement, Position, Rect, Region, RegionKind, RepresentationKind,
-    Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track, TrackSize, VConcat, Warning,
-    Wrap,
+    Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track, VConcat, Warning, Wrap,
 };
 
 type Id = &'static str;
@@ -306,6 +305,9 @@ fn auto_px_and_fr_tracks_in_a_marginal_plot() {
     .child(GridSlot::new(0, 0), leaf(0.0, 0.0).id("x-histogram"))
     .child(GridSlot::new(0, 1), leaf(0.0, 0.0).id("scatter"))
     .child(GridSlot::new(1, 1), leaf(60.0, 0.0).id("y-histogram"));
+    let start = sized(grid.clone().distribute(H, Distribute::Start), 500., 400.);
+    assert_eq!(content(&start, "y-histogram").width, 60.);
+    // With default stretch, the auto column takes what the capped track leaves.
     let solution = sized(grid, 500.0, 400.0);
     assert_eq!(
         content(&solution, "x-histogram"),
@@ -317,7 +319,7 @@ fn auto_px_and_fr_tracks_in_a_marginal_plot() {
     );
     assert_eq!(
         content(&solution, "y-histogram"),
-        Rect::new(300.0, 80.0, 60.0, 320.0)
+        Rect::new(300.0, 80.0, 200.0, 320.0)
     );
 }
 
@@ -340,9 +342,19 @@ fn matched_tracks_rise_together_while_a_legend_column_stays_auto() {
         widths(&no_canvas(panels_and_legend(true)), "grid"),
         [120.0, 120.0, 40.0]
     );
+    // At natural width both tracks use the larger panel's 120px fraction.
+    // At 210px only matching requires the first panel to keep that width.
     assert_eq!(
         widths(&no_canvas(panels_and_legend(false)), "grid"),
-        [50.0, 120.0, 40.0]
+        [120., 120., 40.]
+    );
+    assert_eq!(
+        widths(&sized(panels_and_legend(true), 210., 10.), "grid"),
+        [120., 120., 40.]
+    );
+    assert_eq!(
+        widths(&sized(panels_and_legend(false), 210., 10.), "grid"),
+        [50., 120., 40.]
     );
 }
 
@@ -719,253 +731,77 @@ fn share_false_separates_children_whose_own_sequences_still_share() {
     assert_eq!(content(&solution, "b2").y, 30.0);
 }
 
-fn preferred(min: f32, preferred: Option<f32>, weight: Option<f32>, max: Option<f32>) -> Track {
-    Track::sized(TrackSize::Preferred {
-        min,
-        preferred,
-        weight,
-        max,
-    })
-}
-
 #[test]
-fn preferred_tracks_reach_their_targets_before_sharing_surplus() {
-    let grid: L = Grid::new(
-        [
-            preferred(40., Some(100.), Some(1.), Some(120.)),
-            preferred(0., None, Some(1.), None),
-        ],
-        auto(2),
-    )
-    .id("grid")
-    .child(
-        GridSlot::new(0, 0),
-        leaf(10., 10.).max_content(Size::new(150., 10.)),
-    )
-    .child(GridSlot::new(1, 0), leaf(20., 10.))
-    .child(
-        GridSlot::new(1, 1),
-        leaf(10., 10.).max_content(Size::new(60., 10.)),
-    )
-    .into();
-    assert_eq!(widths(&no_canvas(grid.clone()), "grid"), [100., 60.]);
-    let mut measured = grid
-        .measure(&SolveOptions::sized(110., 20.), &mut ())
-        .unwrap();
-    for (width, expected) in [
-        (50., [40., 20.]),
-        (110., [70., 40.]),
-        (180., [110., 70.]),
-        (300., [120., 180.]),
-        (110., [70., 40.]),
+fn a_heading_spanning_flexible_tracks_sets_the_natural_width_but_not_the_minimum() {
+    // Chrome reference: a 300px child inside a spanning item above 80px
+    // and 120px children. The grid has no gaps and default stretch alignment.
+    let fr = Track::fr;
+    for (columns, natural, narrow, wide) in [
+        (
+            [Track::auto(), fr(1.)],
+            [80., 220.],
+            [80., 140.],
+            [80., 320.],
+        ),
+        ([fr(1.), fr(1.)], [150., 150.], [100., 120.], [200., 200.]),
+        ([fr(1.), fr(3.)], [80., 240.], [80., 140.], [100., 300.]),
+        (
+            [Track::auto(), fr(0.5)],
+            [80., 120.],
+            [100., 120.],
+            [240., 160.],
+        ),
+        ([fr(0.5), fr(0.5)], [150., 150.], [80., 120.], [200., 200.]),
+        ([fr(0.), fr(1.)], [80., 220.], [80., 140.], [80., 320.]),
     ] {
-        let fresh = sized(grid.clone(), width, 20.);
-        let cached = measured.resize(Size::new(width, 20.)).unwrap();
-        let live = measured.remeasure(Size::new(width, 20.), &mut ()).unwrap();
-        for solution in [&fresh, &cached, live] {
-            assert_eq!(widths(solution, "grid"), expected);
-        }
-    }
-}
-
-#[test]
-fn a_zero_preference_can_waive_natural_size_but_keeps_the_content_floor() {
-    let grid = Grid::new(
-        [
-            preferred(0., Some(0.), None, None),
-            preferred(0., Some(0.), Some(0.5), None),
-            preferred(0., None, Some(1.), Some(15.)),
-        ],
-        auto(1),
-    )
-    .id("grid")
-    .child(
-        GridSlot::new(0, 0),
-        leaf(10., 10.).max_content(Size::new(80., 10.)),
-    )
-    .child(GridSlot::new(2, 0), leaf(30., 10.));
-    assert_eq!(widths(&no_canvas(grid.clone()), "grid"), [10., 0., 30.]);
-    assert_eq!(widths(&sized(grid, 100., 20.), "grid"), [10., 60., 30.]);
-}
-
-#[test]
-fn a_preferred_track_and_a_fractional_track_share_the_same_unit_at_natural_size() {
-    let grid = Grid::new(
-        [preferred(0., None, Some(1.), None), Track::fr(2.)],
-        auto(1),
-    )
-    .id("grid")
-    .child(
-        GridSlot::new(0, 0),
-        leaf(0., 10.).max_content(Size::new(50., 10.)),
-    )
-    .child(
-        GridSlot::new(1, 0),
-        leaf(0., 10.).max_content(Size::new(60., 10.)),
-    );
-    // The fr track needs a unit of 30. The preferred track starts at 50.
-    assert_eq!(widths(&no_canvas(grid), "grid"), [80., 60.]);
-}
-
-#[test]
-fn a_spanning_heading_can_grow_the_control_track_before_the_labels_on_either_axis() {
-    let label = preferred(0., None, None, None);
-    let slider = |max| preferred(0., None, Some(1.), max);
-    let heading = leaf(0., 0.).max_content(Size::new(300., 300.));
-    for (second, expected) in [
-        (slider(None), [80., 220.]),
-        (slider(Some(180.)), [120., 180.]),
-        (label.clone(), [130., 170.]),
-    ] {
-        for direction in [H, V] {
-            let axis = [label.clone(), second.clone()];
-            let mut grid = match direction {
-                H => Grid::new(axis, auto(2)),
-                V => Grid::new(auto(2), axis),
-            }
-            .id("form");
-            let cell = |i, j| match direction {
-                H => GridSlot::new(i, j),
-                V => GridSlot::new(j, i),
-            };
-            let span = match direction {
-                H => cell(0, 0).span(2, 1),
-                V => cell(0, 0).span(1, 2),
-            };
-            grid = grid
-                .child(span, heading.clone())
-                .child(cell(0, 1), leaf(80., 80.))
-                .child(cell(1, 1), leaf(120., 120.));
-            let lengths = |grid| {
-                let result = no_canvas(grid);
-                match direction {
-                    H => widths(&result, "form"),
-                    V => heights(&result, "form"),
-                }
-            };
-            for grid in [grid.clone(), grid.independent_cells()] {
-                assert_eq!(lengths(grid.clone()), [130., 170.]);
-                assert_eq!(lengths(grid.grow_weighted_tracks_first()), expected);
-            }
-        }
-    }
-}
-
-#[test]
-fn spans_stop_at_soft_limits_and_count_each_interior_gap_once() {
-    let weighted = |weight, max| preferred(0., None, Some(weight), max);
-    let intrinsic = preferred(0., None, None, None);
-    let grid = |a, b, gap, minimum| {
-        Grid::new([a, b], auto(2))
-            .id("grid")
-            .grow_weighted_tracks_first()
-            .column_gap(Gap::new(gap))
+        let grid = Grid::new(columns, auto(2))
             .child(
                 GridSlot::new(0, 0).span(2, 1),
-                leaf(minimum, 10.)
-                    .max_content(Size::new(100., 10.))
-                    .id("heading"),
+                leaf(0., 10.).max_content(Size::new(300., 10.)),
             )
-            .child(GridSlot::new(0, 1), leaf(20., 10.))
-            .child(GridSlot::new(1, 1), leaf(20., 10.))
-    };
-    let capped = weighted(1., Some(30.));
-    for (a, b, gap, expected) in [
-        (capped.clone(), weighted(1., None), 10., [30., 60.]),
-        (
-            preferred(0., Some(30.), None, None),
-            intrinsic.clone(),
-            0.,
-            [30., 70.],
-        ),
-        (capped.clone(), weighted(1., Some(40.)), 0., [30., 40.]),
-        (Track::px(30.), intrinsic, 0., [30., 70.]),
-        (Track::px(30.), Track::px(40.), 0., [30., 40.]),
-    ] {
-        assert_eq!(widths(&no_canvas(grid(a, b, gap, 0.)), "grid"), expected);
-    }
-
-    // The span grows both columns equally. Only the final surplus uses weights.
-    let unequal = grid(weighted(1., None), weighted(3., None), 0., 0.);
-    assert_eq!(widths(&no_canvas(unequal.clone()), "grid"), [50., 50.]);
-    assert_eq!(widths(&sized(unequal, 180., 20.), "grid"), [70., 110.]);
-
-    let hard: L = grid(capped, weighted(1., Some(40.)), 0., 100.).into();
-    let result = hard.solve(&explained_size()).unwrap();
-    assert_eq!(widths(&result, "grid").iter().sum::<f32>(), 100.);
-    let owners = &result.explanation().sizes.as_ref().unwrap().owners;
-    let columns = owners.iter().find(|o| o.direction == H).unwrap();
-    for track in &columns.tracks {
-        assert_eq!(track.set_by, Some(path_of(&result, "heading")));
-    }
-    assert!(
-        result
-            .report()
-            .contains("Preferred content (min 0) weight 1 up to 30")
-    );
-}
-
-#[test]
-fn neighboring_spans_keep_matched_tracks_equal_and_fall_back_after_a_cap() {
-    let label = preferred(0., None, None, None).tag("label");
-    let grid = Grid::new(
-        [
-            label.clone(),
-            preferred(0., None, Some(1.), Some(60.)),
-            label,
-        ],
-        auto(2),
-    )
-    .id("grid")
-    .grow_weighted_tracks_first()
-    .match_tag("label")
-    .child(GridSlot::new(0, 0).span(2, 1), leaf(90., 10.))
-    .child(GridSlot::new(1, 1).span(2, 1), leaf(120., 10.));
-    assert_eq!(widths(&no_canvas(grid), "grid"), [60., 60., 60.]);
-}
-
-#[test]
-fn a_wrapping_label_in_a_preferred_grid_remeasures_at_its_assigned_width() {
-    let layout: L = Grid::new(
-        [Track::px(80.), preferred(0., None, Some(1.), None)],
-        auto(2),
-    )
-    .independent_cells()
-    .grow_weighted_tracks_first()
-    .column_gap(Gap::new(4.5))
-    .distribute(V, Distribute::Start)
-    .child(
-        GridSlot::new(0, 0).span(2, 1),
-        leaf(0., 0.).id("label").max_content(Size::new(200., 10.)),
-    )
-    .child(
-        GridSlot::new(1, 1),
-        leaf(20., 10.)
-            .id("control")
-            .slab(Side::Left, Slab::new().min_width(10.)),
-    )
-    .into();
-    let mut host = Measurer::heights(|id, width| {
-        (id == "label").then(|| Measurement::from(if width < 180. { 20. } else { 10. }))
-    });
-    for ratio in [1., 2.] {
-        let options = |width| SolveOptions {
-            pixel_ratio: Some(ratio),
-            ..SolveOptions::sized(width, 60.)
-        };
-        let mut measured = layout.measure(&options(150.), &mut host).unwrap();
-        for (width, y) in [(150., 20.), (240., 10.), (150., 20.)] {
-            let size = Size::new(width, 60.);
-            let fresh = layout.measure(&options(width), &mut host).unwrap();
-            let live = measured.remeasure(size, &mut host).unwrap();
-            let control = content(live, "control");
-            assert_eq!(control.y, y);
-            assert_eq!(control.right(), width);
-            assert!((control.x - 94.5).abs() <= 0.5 / ratio);
-            assert_eq!(control, content(fresh.solution(), "control"));
-            assert_eq!(control, content(&measured.resize(size).unwrap(), "control"));
+            .child(GridSlot::new(0, 1), leaf(80., 10.))
+            .child(GridSlot::new(1, 1), leaf(120., 10.))
+            .id("grid");
+        for layout in [grid.clone(), grid.independent_cells()] {
+            let layout = L::from(layout);
+            let measured = layout.measure(&SolveOptions::default(), &mut ()).unwrap();
+            assert_eq!(widths(measured.solution(), "grid"), natural);
+            assert_eq!(measured.min_size().unwrap().width, 200.);
+            for (width, expected) in [(220., narrow), (400., wide), (160., [80., 120.])] {
+                let resized = measured.resize(Size::new(width, 20.)).unwrap();
+                assert_eq!(widths(&resized, "grid"), expected);
+                assert_eq!(
+                    widths(&layout.solve(&width_only(width)).unwrap(), "grid"),
+                    expected
+                );
+            }
         }
     }
+}
+
+#[test]
+fn one_fraction_sizes_rows_inside_and_outside_a_span() {
+    let grid = Grid::new(auto(1), [Track::px(40.), Track::fr(2.), Track::fr(1.)])
+        .row_gap(Gap::new(10.))
+        .child(
+            GridSlot::new(0, 0).span(1, 2),
+            leaf(10., 0.).max_content(Size::new(10., 250.)),
+        )
+        .id("grid");
+    // Only the first gap belongs to the span. (250 - 40 - 10) / 2 = 100.
+    assert_eq!(heights(&no_canvas(grid), "grid"), [40., 200., 100.]);
+}
+
+#[test]
+fn a_grid_and_a_concat_treat_a_partial_fraction_differently() {
+    let grid = Grid::new([Track::fr(0.5)], auto(1))
+        .child(GridSlot::new(0, 0), leaf(10., 10.))
+        .id("grid");
+    let row = HConcat::new([leaf(10., 10.)])
+        .track(0, Track::fr(0.5))
+        .id("row");
+    assert_eq!(widths(&sized(grid, 200., 10.), "grid"), [100.]);
+    assert_eq!(widths(&sized(row, 200., 10.), "row"), [200.]);
 }
 
 #[test]

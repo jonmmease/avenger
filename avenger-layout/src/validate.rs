@@ -668,31 +668,6 @@ fn check_track_size(size: TrackSize, path: &[PathStep]) -> Result<(), LayoutErro
         TrackSize::Auto => Ok(()),
         TrackSize::Px(length) => non_negative(path, "px track size", length),
         TrackSize::FitContent(limit) => non_negative(path, "fit-content limit", limit),
-        TrackSize::Preferred {
-            min,
-            preferred,
-            weight,
-            max,
-        } => {
-            non_negative(path, "track minimum", min)?;
-            if let Some(target) = preferred {
-                non_negative(path, "track preference", target)?;
-            }
-            if let Some(weight) = weight {
-                positive(path, "track weight", weight)?;
-            }
-            if let Some(max) = max {
-                positive(path, "track maximum", max)?;
-            }
-            let target = preferred.unwrap_or(min);
-            if target < min || max.is_some_and(|max| max < target || weight.is_none()) {
-                return Err(LayoutError::InvalidValue {
-                    path: path.to_vec(),
-                    field: "preferred track bounds",
-                });
-            }
-            Ok(())
-        }
         TrackSize::Fr { weight, basis, max } => {
             non_negative(path, "fr weight", weight)?;
             non_negative(path, "fr basis", basis)?;

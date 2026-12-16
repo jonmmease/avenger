@@ -143,36 +143,21 @@ pub enum Extent {
 pub enum TrackSize {
     /// As large as the largest item in the track, and growing toward the largest max-content
     /// size of its items when there is room, before Fr tracks share what is left, as CSS `auto`
-    /// tracks do. Auto tracks also share leftover space when the grid has no Fr tracks and
-    /// distributes by stretching.
+    /// tracks do. With stretch alignment, Auto tracks share any space left in a grid.
     Auto,
     /// A length in layout units. Items larger than the track overflow it.
     Px(f32),
     /// An Auto track that grows toward its items' max-content size no further than the limit,
     /// as CSS `fit-content(limit)` does.
     FitContent(f32),
-    /// `basis` plus a share, by weight, of the space that the other tracks, the gaps and the Fr
-    /// bases leave, as CSS flex items with a `flex-basis` grow: no smaller than its basis or its
-    /// largest item, and no larger than `max`. With a zero basis, the track is a CSS `fr` track.
-    /// Without a canvas size, the share is large enough for every Fr track's largest
-    /// max-content item, so that a container in an Fr column, such as a Wrap, takes its
-    /// max-content size.
+    /// A fixed `basis` plus a share of the remaining space, subject to the
+    /// track's minimum and optional cap. [`Grid`] uses CSS Grid fractions.
+    /// At natural size each spanning item contributes to a common fraction.
+    /// At a fixed size, weights that sum to less than one leave space for
+    /// alignment. Concats, wraps and guide stacks use relative weights.
     Fr {
         weight: f32,
         basis: f32,
-        max: Option<f32>,
-    },
-    /// Grow from the larger of `min` and the content minimum toward `preferred`
-    /// (the measured max-content size when absent). Tracks cover the same fraction
-    /// of the distance to their preferences before Auto tracks grow.
-    ///
-    /// A positive `weight` lets the track share surplus space beyond its preference,
-    /// up to an optional positive `max`. A hard content minimum always wins.
-    /// The declared sizes must satisfy `0 <= min <= preferred <= max` when present.
-    Preferred {
-        min: f32,
-        preferred: Option<f32>,
-        weight: Option<f32>,
         max: Option<f32>,
     },
     /// A row as tall as `column`'s final width divided by `ratio`, where `ratio` is width over
@@ -277,12 +262,10 @@ impl Gap {
 }
 
 /// Where a grid puts the space left over after its tracks are sized, as CSS
-/// `justify-content` and `align-content` do. Fr tracks take the leftover space first under every
-/// setting, so only a grid without Fr tracks, or with Fr tracks at their maximums, has space to
-/// place.
+/// `justify-content` and `align-content` do. Fr tracks take their shares first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Distribute {
-    /// Grow the Auto tracks equally, when the grid has no Fr tracks.
+    /// Grow the Auto tracks equally to fill any remaining grid space.
     #[default]
     Stretch,
     Start,
@@ -873,7 +856,6 @@ pub struct Grid<Id = usize> {
     pub(crate) rules: Rules,
     pub(crate) fit_aspect: bool,
     pub(crate) independent_cells: bool,
-    pub(crate) weighted_first: bool,
 }
 
 /// The tags that a container declares rules for.
@@ -898,7 +880,6 @@ impl<Id> Grid<Id> {
             rules: Rules::default(),
             fit_aspect: false,
             independent_cells: false,
-            weighted_first: false,
         }
     }
 
@@ -910,19 +891,6 @@ impl<Id> Grid<Id> {
     /// still apply, and the grid's own guides remain visible to its parent.
     pub fn independent_cells(mut self) -> Self {
         self.independent_cells = true;
-        self
-    }
-
-    /// Give weighted [`TrackSize::Preferred`] tracks the first opportunity to
-    /// satisfy a spanning child. For example, let a wide heading grow a slider
-    /// column before it widens the labels beside it.
-    ///
-    /// Divide the missing length equally among eligible tracks, passing any
-    /// remainder to unweighted intrinsic tracks and then fractional tracks.
-    /// Weights determine the division of surplus space after measurement.
-    /// Spans without preferred tracks keep the default sizing rules.
-    pub fn grow_weighted_tracks_first(mut self) -> Self {
-        self.weighted_first = true;
         self
     }
 

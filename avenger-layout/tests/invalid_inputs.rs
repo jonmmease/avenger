@@ -1,7 +1,7 @@
 use avenger_layout::{
     Direction, Distribute, Edges, Gap, Grid, GridSlot, HConcat, Layout, LayoutError, Leaf, Measure,
     Measurement, Overflow, Overlay, Placement, Position, Side, Size, Slab, SlabStack, SolveOptions,
-    Track, TrackSize, VConcat, Wrap,
+    Track, VConcat, Wrap,
 };
 
 type L = Layout<&'static str>;
@@ -16,32 +16,6 @@ fn solve(layout: impl Into<L>) -> Result<(), LayoutError> {
 
 fn auto(count: usize) -> Vec<Track> {
     vec![Track::auto(); count]
-}
-
-#[test]
-fn preferred_tracks_validate_bounds_and_weights() {
-    for (min, preferred, weight, max) in [
-        (-1., None, None, None),
-        (0., Some(f32::NAN), None, None),
-        (0., None, Some(f32::INFINITY), None),
-        (0., None, Some(0.), None),
-        (0., None, None, Some(10.)),
-        (0., None, Some(1.), Some(0.)),
-        (10., Some(5.), None, None),
-        (10., None, Some(1.), Some(5.)),
-        (0., Some(15.), Some(1.), Some(10.)),
-    ] {
-        let size = TrackSize::Preferred {
-            min,
-            preferred,
-            weight,
-            max,
-        };
-        assert!(
-            solve(Grid::new([Track::sized(size)], auto(1))).is_err(),
-            "{size:?}"
-        );
-    }
 }
 
 #[test]

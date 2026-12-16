@@ -208,7 +208,6 @@ track in a shared table must agree.
 | Track | Behavior |
 | --- | --- |
 | `Track::fr(weight)` | Share remaining space by weight, respecting content minimums. |
-| `Track::sized(TrackSize::Preferred { … })` | Grow toward a measured or declared preference, then share surplus if weighted. |
 | `Track::auto()` | Grow from the content minimum toward its max-content size before fractional tracks take the rest. |
 | `Track::fit_content(limit)` | Like `auto`, but cap growth beyond the minimum at `limit`. |
 | `Track::px(length)` | Use a fixed length. Larger content can overflow it. |
@@ -227,50 +226,51 @@ larger. Add `clearance` to reserve space beyond the guides themselves:
 
 ### Size a grid around its content
 
-Use preferred tracks when columns need different natural widths and should
-share extra space. Two equally weighted columns with preferences of 80 and
-120 pixels take 180 and 220 pixels in a 400-pixel grid. At smaller widths,
-each column covers the same fraction of the distance from its minimum to its
-preference. Preferred tracks reach their targets before Auto tracks grow.
+Use `Track::auto()` for a label and `Track::fr(1.)` for a slider. A heading
+that spans both columns sets the natural width of the form. The label keeps
+its width as the form grows or shrinks.
 
 ```rust
-use avenger_layout::{Grid, GridSlot, Layout, Leaf, SolveOptions, Track, TrackSize};
+use avenger_layout::{Grid, GridSlot, Layout, Leaf, Size, SolveOptions, Track};
 
-let column = |weight| Track::sized(TrackSize::Preferred {
-    min: 0., preferred: None, weight, max: None,
-});
 let form: Layout<usize> = Grid::new(
-    [column(None), column(Some(1.))],
+    [Track::auto(), Track::fr(1.)],
     [Track::auto(), Track::auto()],
 )
-.grow_weighted_tracks_first()
-.child(GridSlot::new(0, 0).span(2, 1), Leaf::new().min_width(300.))
+.child(
+    GridSlot::new(0, 0).span(2, 1),
+    Leaf::new().max_content(Size::new(300., 20.)),
+)
 .child(GridSlot::new(0, 1), Leaf::new().min_width(80.))
 .child(GridSlot::new(1, 1), Leaf::new().min_width(120.).id(1))
 .into();
-let solution = form.solve(&SolveOptions::default()).unwrap();
-assert_eq!(solution.region(&1).unwrap().slot.width, 220.);
+
+let natural = form.solve(&SolveOptions::default()).unwrap();
+assert_eq!(natural.region(&1).unwrap().slot.width, 220.);
+let narrow = form.solve(&SolveOptions::sized(220., 60.)).unwrap();
+assert_eq!(narrow.region(&1).unwrap().slot.width, 140.);
 ```
 
-The 300-pixel heading needs 100 more pixels than the label and slider combined.
-`grow_weighted_tracks_first()` gives those pixels to the slider column. With a
-180-pixel cap on the slider, the label takes the remaining 40 pixels. By default
-the two preferred tracks split the extra 100 pixels equally. The option applies
-to rows and columns independently of `independent_cells()`.
+The heading requests 300 pixels through `max_content`. At 220 pixels the
+heading can wrap or overflow. Use `min_width` to require a width. The grid
+reserves that minimum even when its tracks overflow the canvas.
 
-For a spanning child, all eligible tracks in each group take equal amounts
-until one reaches its limit. Weights determine shares of the space left after
-measurement. Use `preferred: None` for measured content or `Some(0.)` to keep
-only the hard minimum as the starting target. A declared preference limits
-growth during measurement. A positive weight allows growth beyond that target.
-Only a weighted track accepts a maximum. Hard content minima can exceed both
-the preference and the maximum. Fixed pixel tracks keep their length.
+A `Grid` uses the [CSS Grid rules for flexible tracks](https://www.w3.org/TR/css-grid-2/#algo-flex-tracks)
+on each axis. At natural size, each item that crosses a flexible track
+contributes to the size of one `fr` across the grid. The calculation includes
+the gaps and fixed tracks inside each span. With a fixed canvas, tracks
+that reach their minimum keep it and the others divide the remaining space.
+If their weights total less than one, they take only that fraction of the
+space. The default `Distribute::Stretch` shares the rest among `auto` tracks.
+Concats, wraps and guide stacks use relative weights.
 
-In the example below the heading sets the natural width. Increasing the width
-from 320 to 460 pixels gives all 140 extra pixels to the slider column.
+In this three-column grid the label and readout stay at 62 and 50 pixels.
+The two gaps take 20 pixels. At widths of 260, 320 and 460 pixels, the
+slider takes 128, 188 and 328 pixels.
 
-![Settings at natural width](../avenger-layout-gallery/tests/baselines/grid_preferred_natural.png)
-![Settings at 460 pixels](../avenger-layout-gallery/tests/baselines/grid_preferred_wide.png)
+![Narrow settings grid](../avenger-layout-gallery/tests/baselines/grid_fr_narrow.png)
+![Settings grid at natural width](../avenger-layout-gallery/tests/baselines/grid_fr_natural.png)
+![Wide settings grid](../avenger-layout-gallery/tests/baselines/grid_fr_wide.png)
 
 ### Fit an aspect ratio
 

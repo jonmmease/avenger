@@ -151,7 +151,6 @@ pub(crate) enum GridKind {
     Grid {
         fit_aspect: bool,
         independent_cells: bool,
-        weighted_first: bool,
     },
     Sequence(SequenceNode),
     Wrap(WrapNode),
@@ -344,7 +343,6 @@ impl<Id: Clone> Tree<Id> {
                 kind: GridKind::Grid {
                     fit_aspect: grid.fit_aspect,
                     independent_cells: grid.independent_cells,
-                    weighted_first: grid.weighted_first,
                 },
             })),
             Layout::Wrap(wrap) => NodeKind::Grid(Box::new(GridNode {

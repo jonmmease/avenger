@@ -6,7 +6,7 @@ use avenger_layout::diagnostics::{diagnostic_layer, diagnostic_scene};
 use avenger_layout::{
     Direction, Distribute, Flex, FlexItem, FlexWrap, Gap, Grid, GridSlot, HConcat, Layout, Leaf,
     Measure, Measurement, Overflow, Overlay, Placement, Position, Side, Size, Slab, SlabStack,
-    Solution, SolveOptions, Track, TrackSize, VConcat, Wrap,
+    Solution, SolveOptions, Track, VConcat, Wrap,
 };
 use avenger_render_fixtures::raster::{assert_baseline, svg_to_png};
 use avenger_scenegraph::marks::mark::SceneMark;
@@ -197,17 +197,8 @@ fn flex_overflow() {
 }
 
 fn settings_grid() -> Grid<Id> {
-    let column = |weight| {
-        Track::sized(TrackSize::Preferred {
-            min: 0.,
-            preferred: None,
-            weight,
-            max: None,
-        })
-    };
-    let mut grid = Grid::new([column(None), column(Some(1.)), column(None)], auto(3))
+    let mut grid = Grid::new([Track::auto(), Track::fr(1.), Track::auto()], auto(3))
         .independent_cells()
-        .grow_weighted_tracks_first()
         .column_gap(Gap::new(10.))
         .row_gap(Gap::new(8.))
         .child(
@@ -229,17 +220,25 @@ fn settings_grid() -> Grid<Id> {
 }
 
 #[test]
-fn grid_preferred_natural() {
+fn grid_fr_narrow() {
     render(
-        "grid_preferred_natural",
+        "grid_fr_narrow",
+        &solve(settings_grid(), explained(Some(260.), None)),
+    );
+}
+
+#[test]
+fn grid_fr_natural() {
+    render(
+        "grid_fr_natural",
         &solve(settings_grid(), explained(None, None)),
     );
 }
 
 #[test]
-fn grid_preferred_wide() {
+fn grid_fr_wide() {
     render(
-        "grid_preferred_wide",
+        "grid_fr_wide",
         &solve(settings_grid(), explained(Some(460.), None)),
     );
 }
