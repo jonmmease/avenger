@@ -859,6 +859,7 @@ pub struct Grid<Id = usize> {
     pub(crate) distribute: [Distribute; 2],
     pub(crate) rules: Rules,
     pub(crate) fit_aspect: bool,
+    pub(crate) independent_cells: bool,
 }
 
 /// The tags that a container declares rules for.
@@ -882,7 +883,19 @@ impl<Id> Grid<Id> {
             distribute: [Distribute::Stretch; 2],
             rules: Rules::default(),
             fit_aspect: false,
+            independent_cells: false,
         }
+    }
+
+    /// Reserve space for guides inside each cell instead of aligning plot edges across cells.
+    ///
+    /// The grid still sizes its tracks, gaps and spans together. Like flex items, cells contain
+    /// overflow they would otherwise propagate. An explicit [`Overflow::Flush`] still applies.
+    /// Tag rules on the grid or its ancestors stop at the cell boundary. Rules inside a cell
+    /// still apply, and the grid's own guides remain visible to its parent.
+    pub fn independent_cells(mut self) -> Self {
+        self.independent_cells = true;
+        self
     }
 
     pub fn child(mut self, slot: GridSlot, child: impl Into<Layout<Id>>) -> Self {

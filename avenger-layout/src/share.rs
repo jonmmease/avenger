@@ -259,7 +259,9 @@ pub(crate) fn wrap_collapses<Id>(tree: &Tree<Id>, wrap: usize) -> [Vec<Tag>; 2] 
                 }
             }
         }
-        current = tree.nodes[node].parent.filter(|&p| tree.flex(p).is_none());
+        current = tree.nodes[node]
+            .parent
+            .filter(|&p| !tree.isolates_children(p));
     }
     Direction::Horizontal.sides().map(|side| {
         tags.iter()
@@ -721,8 +723,8 @@ fn is_cell<Id>(tree: &Tree<Id>, node: usize) -> bool {
 }
 
 /// Each leaf visible to this table must draw the matching slab or nothing
-/// on this side, including any enclosing nodes up to the cell. Flex containers
-/// act as leaves here because their children have independent guides.
+/// on this side, including any enclosing nodes up to the cell. Containers with
+/// independent children act as leaves here.
 fn passes<Id>(
     tree: &Tree<Id>,
     cell: usize,
@@ -733,10 +735,8 @@ fn passes<Id>(
     (0..tree.nodes.len())
         .filter(|&leaf| {
             tree.is_within(leaf, cell)
-                && matches!(
-                    tree.nodes[leaf].kind,
-                    NodeKind::Leaf { .. } | NodeKind::Flex(_)
-                )
+                && (matches!(tree.nodes[leaf].kind, NodeKind::Leaf { .. })
+                    || tree.isolates_children(leaf))
         })
         .all(|leaf| {
             let mut draws = false;

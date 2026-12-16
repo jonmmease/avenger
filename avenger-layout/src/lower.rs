@@ -148,7 +148,10 @@ pub(crate) struct GridNode {
 /// What kind of container a grid node is, with the settings of that kind.
 #[derive(Clone, Debug)]
 pub(crate) enum GridKind {
-    Grid { fit_aspect: bool },
+    Grid {
+        fit_aspect: bool,
+        independent_cells: bool,
+    },
     Sequence(SequenceNode),
     Wrap(WrapNode),
 }
@@ -339,6 +342,7 @@ impl<Id: Clone> Tree<Id> {
                 rules: grid.rules.clone(),
                 kind: GridKind::Grid {
                     fit_aspect: grid.fit_aspect,
+                    independent_cells: grid.independent_cells,
                 },
             })),
             Layout::Wrap(wrap) => NodeKind::Grid(Box::new(GridNode {
@@ -951,15 +955,36 @@ impl<Id> Tree<Id> {
             && self.band_place(node).is_none()
     }
 
-    /// Scope for sharing tracks, gaps and slabs. A flex item is an independent
-    /// subtree, as is an overlay. Slabs on the container itself remain visible.
+    /// Whether each child starts its own scope for guide layout and tag rules.
+    pub fn isolates_children(&self, node: usize) -> bool {
+        self.flex(node).is_some()
+            || self.grid(node).is_some_and(|grid| {
+                matches!(
+                    grid.kind,
+                    GridKind::Grid {
+                        independent_cells: true,
+                        ..
+                    }
+                )
+            })
+    }
+
+    /// Slabs on the container itself remain visible to its parent.
+    pub fn is_independent_item(&self, node: usize) -> bool {
+        self.nodes[node]
+            .parent
+            .is_some_and(|p| self.isolates_children(p))
+            && self.band_place(node).is_none()
+    }
+
+    /// Scope for sharing tracks, gaps and slabs.
     pub fn is_within(&self, node: usize, ancestor: usize) -> bool {
         let mut current = Some(node);
         while let Some(index) = current {
             if index == ancestor {
                 return true;
             }
-            if self.is_flex_item(index) {
+            if self.is_independent_item(index) {
                 return false;
             }
             current = self.nodes[index].parent;

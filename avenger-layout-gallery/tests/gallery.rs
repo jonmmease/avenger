@@ -196,6 +196,37 @@ fn flex_overflow() {
     );
 }
 
+fn grid_with_axes() -> Grid<Id> {
+    let plot = |id, axis, height| {
+        leaf(0., 0.)
+            .id(id)
+            .slab(Side::Bottom, Slab::new().id(axis).min_height(height))
+    };
+    Grid::new([Track::fr(1.), Track::fr(1.)], [Track::fr(1.)])
+        .column_gap(Gap::new(12.))
+        .child(GridSlot::new(0, 0), plot("Plot A", "Short axis", 24.))
+        .child(GridSlot::new(1, 0), plot("Plot B", "Tall axis", 56.))
+}
+
+#[test]
+fn grid_coordinated_cells() {
+    render(
+        "grid_coordinated_cells",
+        &solve(grid_with_axes(), explained(Some(320.), Some(180.))),
+    );
+}
+
+#[test]
+fn grid_independent_cells() {
+    render(
+        "grid_independent_cells",
+        &solve(
+            grid_with_axes().independent_cells(),
+            explained(Some(320.), Some(180.)),
+        ),
+    );
+}
+
 #[test]
 fn leaves_and_grids() {
     let grid = Grid::new(auto(3), auto(2))

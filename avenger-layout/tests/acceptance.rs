@@ -719,6 +719,58 @@ fn share_false_separates_children_whose_own_sequences_still_share() {
 }
 
 #[test]
+fn independent_grid_cells_keep_the_tracks_but_size_their_own_guides() {
+    let plot = |id, axis, height| {
+        leaf(0., 0.)
+            .id(id)
+            .slab(Side::Bottom, shared(axis, "axis", "x", height))
+    };
+    let grid = Grid::new(
+        [Track::fr(1.), Track::fr(1.)],
+        [Track::px(20.), Track::fr(1.)],
+    )
+    .column_gap(Gap::new(10.))
+    .child(GridSlot::new(0, 0).span(2, 1), leaf(0., 0.).id("header"))
+    .child(GridSlot::new(0, 1), plot("a", "ax", 20.))
+    .child(GridSlot::new(1, 1), plot("b", "bx", 40.));
+
+    let aligned = sized(grid.clone(), 310., 200.);
+    assert_eq!(content(&aligned, "a").height, 140.);
+    assert_eq!(content(&aligned, "b").height, 140.);
+
+    let independent = sized(grid.independent_cells().match_tag("axis"), 310., 200.);
+    assert_eq!(
+        content(&independent, "header"),
+        Rect::new(0., 0., 310., 20.)
+    );
+    assert_eq!(content(&independent, "a"), Rect::new(0., 20., 150., 160.));
+    assert_eq!(content(&independent, "b"), Rect::new(160., 20., 150., 140.));
+    assert_eq!(slot(&independent, "ax").height, 20.);
+    assert_eq!(slot(&independent, "bx").height, 40.);
+}
+
+#[test]
+fn independent_grid_cells_keep_local_sharing_rules_separate_from_outer_rules() {
+    let pair = |a, ax, b, bx| VConcat::new([labeled(a, ax, "x"), labeled(b, bx, "x")]);
+    let grid = Grid::new(auto(2), auto(1))
+        .independent_cells()
+        .child(
+            GridSlot::new(0, 0),
+            pair("a", "ax", "b", "bx").collapse_tag("x-labels"),
+        )
+        .child(GridSlot::new(1, 0), pair("c", "cx", "d", "dx"));
+    let solution = no_canvas(HConcat::new([grid]).merge_tag("x-labels"));
+    assert_eq!(
+        represented_by(&solution, "ax"),
+        Some(path_of(&solution, "bx"))
+    );
+    for id in ["bx", "cx", "dx"] {
+        assert_eq!(represented_by(&solution, id), None);
+        assert_eq!(slot(&solution, id).height, 10.);
+    }
+}
+
+#[test]
 fn a_sequence_in_a_grid_cell_starts_its_own_table() {
     let grid = Grid::new(auto(1), auto(2))
         .child(

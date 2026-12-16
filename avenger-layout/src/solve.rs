@@ -1041,10 +1041,10 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         }
     }
 
-    /// A node's overflow policy on `side`. A root contains what it would propagate.
+    /// Roots and independent items contain overflow they would otherwise propagate.
     fn policy(&self, node: usize, side: Side) -> Overflow {
         let policy = self.tree.nodes[node].overflow[side.index()];
-        if (self.tree.nodes[node].parent.is_none() || self.tree.is_flex_item(node))
+        if (self.tree.nodes[node].parent.is_none() || self.tree.is_independent_item(node))
             && policy == Overflow::Propagate
         {
             Overflow::Contain
@@ -2394,8 +2394,15 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let fitting: Vec<usize> = tree
             .members(root)
             .filter(|&node| {
-                tree.grid(node)
-                    .is_some_and(|grid| matches!(grid.kind, GridKind::Grid { fit_aspect: true }))
+                tree.grid(node).is_some_and(|grid| {
+                    matches!(
+                        grid.kind,
+                        GridKind::Grid {
+                            fit_aspect: true,
+                            ..
+                        }
+                    )
+                })
             })
             .collect();
         let mut caps = Vec::new();

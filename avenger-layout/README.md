@@ -71,8 +71,8 @@ beneath both `a` and `b`.
 
 Use `share(false)` when child containers need independent layouts. For example,
 `VConcat::new([row_a, row_b]).share(false)` lets the two rows choose their column
-widths separately. Each child of a `Grid`, `Wrap`, `Flow`, or `Flex` also has an
-independent layout.
+widths separately. A concat inside a `Grid`, `Wrap`, `Flow`, or `Flex` starts its
+own table.
 
 Only the outermost sequence in a shared table can set padding, a maximum size,
 placement, `distribute`, or `Overflow::Contain`. Setting these on a sequence that
@@ -83,6 +83,16 @@ A child of an `HConcat` or `VConcat` can use `span(n)` to occupy multiple tracks
 parent's direction. For a `Grid`, declare column and row tracks with `Grid::new`
 and place children with `GridSlot::new(column, row).span(columns, rows)`. Track
 indices start at zero. Empty cells are allowed.
+
+By default, a grid aligns plot edges across cells. In the first image the taller
+axis sets the bottom edge of both plots. Use `Grid::new(columns, rows).independent_cells()`
+to reserve guide space inside each cell. In the second image, plot A uses the
+extra height above its shorter axis. The grid still sizes tracks, gaps and spans
+together. Tag rules on the grid or its ancestors cannot reach into the cells.
+Each cell can still share guides among its own children.
+
+![Grid with aligned plot edges](../avenger-layout-gallery/tests/baselines/grid_coordinated_cells.png)
+![Grid with independent cells](../avenger-layout-gallery/tests/baselines/grid_independent_cells.png)
 
 For responsive facets, set a column minimum and an optional column limit:
 
@@ -314,8 +324,9 @@ is reserved:
 | `Overflow::Contain` | Reserve space inside the node's slot. Useful for a padded dashboard card. |
 | `Overflow::Flush` | Reserve no space for overflow. Content may overlap neighboring regions. |
 
-The root contains overflow that it would otherwise propagate. Node `padding`
-reserves space inside the node regardless of its overflow policy.
+The root, flex items and independent grid cells contain overflow that they would
+otherwise propagate. Node `padding` reserves space inside the node regardless of
+its overflow policy.
 `SolveOptions::padding` reserves an outer margin within the requested canvas.
 These policies allocate rectangles. Your renderer controls clipping.
 

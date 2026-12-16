@@ -598,7 +598,7 @@ fn flex_children_contain_their_own_guides_across_outer_sharing_rules() {
 }
 
 #[test]
-fn a_guide_on_the_flex_container_blocks_a_run_in_the_outer_table() {
+fn a_guide_on_an_independent_container_blocks_a_run_in_the_outer_table() {
     let panel = |id| -> Layout {
         Leaf::new()
             .min_width(40.)
@@ -612,14 +612,21 @@ fn a_guide_on_the_flex_container_blocks_a_run_in_the_outer_table() {
             )
             .into()
     };
-    let middle = Flex::row()
-        .child(Leaf::new().min_width(40.))
-        .slab(Side::Left, Slab::new().tag("axis").min_width(10.));
-    let row =
-        avenger_layout::HConcat::new([panel(0), middle.into(), panel(1)]).collapse_tag("title");
-    let result = solve(row, 200., 40.);
-    assert_eq!(slot(&result, 0).width, 12.);
-    assert_eq!(slot(&result, 1).width, 12.);
+    let axis = Slab::new().tag("axis").min_width(10.);
+    let child = Leaf::new().min_width(40.);
+    let flex = Flex::row()
+        .child(child.clone())
+        .slab(Side::Left, axis.clone());
+    let grid = Grid::new([Track::auto()], [Track::auto()])
+        .independent_cells()
+        .child(GridSlot::new(0, 0), child)
+        .slab(Side::Left, axis);
+    for middle in [Layout::from(flex), Layout::from(grid)] {
+        let row = avenger_layout::HConcat::new([panel(0), middle, panel(1)]).collapse_tag("title");
+        let result = solve(row, 200., 40.);
+        assert_eq!(slot(&result, 0).width, 12.);
+        assert_eq!(slot(&result, 1).width, 12.);
+    }
 }
 
 #[test]
