@@ -208,6 +208,7 @@ track in a shared table must agree.
 | Track | Behavior |
 | --- | --- |
 | `Track::fr(weight)` | Share remaining space by weight, respecting content minimums. |
+| `Track::sized(TrackSize::Preferred { … })` | Grow toward a measured or declared preference, then share surplus if weighted. |
 | `Track::auto()` | Grow from the content minimum toward its max-content size before fractional tracks take the rest. |
 | `Track::fit_content(limit)` | Like `auto`, but cap growth beyond the minimum at `limit`. |
 | `Track::px(length)` | Use a fixed length. Larger content can overflow it. |
@@ -223,6 +224,55 @@ that space first, so changing distribution may have no visible effect.
 larger. Add `clearance` to reserve space beyond the guides themselves:
 `Gap::new(12.0).clearance(4.0)`. Use `gap` on sequences, `Wrap`, and `Flow`, or
 `column_gap` and `row_gap` on a `Grid`.
+
+### Size a grid around its content
+
+Use preferred tracks when columns need different natural widths and should
+share extra space. Two equally weighted columns with preferences of 80 and
+120 pixels take 180 and 220 pixels in a 400-pixel grid. At smaller widths,
+each column covers the same fraction of the distance from its minimum to its
+preference. Preferred tracks reach their targets before Auto tracks grow.
+
+```rust
+use avenger_layout::{Grid, GridSlot, Layout, Leaf, SolveOptions, Track, TrackSize};
+
+let column = |weight| Track::sized(TrackSize::Preferred {
+    min: 0., preferred: None, weight, max: None,
+});
+let form: Layout<usize> = Grid::new(
+    [column(None), column(Some(1.))],
+    [Track::auto(), Track::auto()],
+)
+.grow_weighted_tracks_first()
+.child(GridSlot::new(0, 0).span(2, 1), Leaf::new().min_width(300.))
+.child(GridSlot::new(0, 1), Leaf::new().min_width(80.))
+.child(GridSlot::new(1, 1), Leaf::new().min_width(120.).id(1))
+.into();
+let solution = form.solve(&SolveOptions::default()).unwrap();
+assert_eq!(solution.region(&1).unwrap().slot.width, 220.);
+```
+
+The 300-pixel heading needs 100 more pixels than the label and slider combined.
+`grow_weighted_tracks_first()` gives those pixels to the slider column. With a
+180-pixel cap on the slider, the label takes the remaining 40 pixels. By default
+the two preferred tracks split the extra 100 pixels equally. The option applies
+to rows and columns independently of `independent_cells()`.
+
+For a spanning child, all eligible tracks in each group take equal amounts
+until one reaches its limit. Weights determine shares of the space left after
+measurement. Use `preferred: None` for measured content or `Some(0.)` to keep
+only the hard minimum as the starting target. A declared preference limits
+growth during measurement. A positive weight allows growth beyond that target.
+Only a weighted track accepts a maximum. Hard content minima can exceed both
+the preference and the maximum. Fixed pixel tracks keep their length.
+
+In the example below the heading sets the natural width. Increasing the width
+from 320 to 460 pixels gives all 140 extra pixels to the slider column.
+
+![Settings at natural width](../avenger-layout-gallery/tests/baselines/grid_preferred_natural.png)
+![Settings at 460 pixels](../avenger-layout-gallery/tests/baselines/grid_preferred_wide.png)
+
+### Fit an aspect ratio
 
 A `Leaf::aspect(ratio)` fits its content to a width-to-height ratio inside its
 allocated space. This differs from `Track::aspect`, which sizes a whole row.

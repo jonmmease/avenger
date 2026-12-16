@@ -6,7 +6,7 @@ use avenger_layout::diagnostics::{diagnostic_layer, diagnostic_scene};
 use avenger_layout::{
     Direction, Distribute, Flex, FlexItem, FlexWrap, Gap, Grid, GridSlot, HConcat, Layout, Leaf,
     Measure, Measurement, Overflow, Overlay, Placement, Position, Side, Size, Slab, SlabStack,
-    Solution, SolveOptions, Track, VConcat, Wrap,
+    Solution, SolveOptions, Track, TrackSize, VConcat, Wrap,
 };
 use avenger_render_fixtures::raster::{assert_baseline, svg_to_png};
 use avenger_scenegraph::marks::mark::SceneMark;
@@ -193,6 +193,54 @@ fn flex_overflow() {
     render(
         "flex_overflow",
         &solve(layout, explained(Some(270.), Some(160.))),
+    );
+}
+
+fn settings_grid() -> Grid<Id> {
+    let column = |weight| {
+        Track::sized(TrackSize::Preferred {
+            min: 0.,
+            preferred: None,
+            weight,
+            max: None,
+        })
+    };
+    let mut grid = Grid::new([column(None), column(Some(1.)), column(None)], auto(3))
+        .independent_cells()
+        .grow_weighted_tracks_first()
+        .column_gap(Gap::new(10.))
+        .row_gap(Gap::new(8.))
+        .child(
+            GridSlot::new(0, 0).span(3, 1),
+            leaf(0., 32.)
+                .max_content(Size::new(320., 32.))
+                .id("Playback settings"),
+        );
+    for (row, label, width, control, value) in [
+        (1, "Volume", 62., "Volume slider", "65%"),
+        (2, "Speed", 52., "Speed slider", "1.25×"),
+    ] {
+        grid = grid
+            .child(GridSlot::new(0, row), leaf(width, 30.).id(label))
+            .child(GridSlot::new(1, row), leaf(110., 30.).id(control))
+            .child(GridSlot::new(2, row), leaf(50., 30.).id(value));
+    }
+    grid
+}
+
+#[test]
+fn grid_preferred_natural() {
+    render(
+        "grid_preferred_natural",
+        &solve(settings_grid(), explained(None, None)),
+    );
+}
+
+#[test]
+fn grid_preferred_wide() {
+    render(
+        "grid_preferred_wide",
+        &solve(settings_grid(), explained(Some(460.), None)),
     );
 }
 
