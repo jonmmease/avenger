@@ -274,11 +274,12 @@ async fn verified_imports_and_notices() -> Result<()> {
         }],
         order_required: None,
         origin: Source::Pending(roots.into_iter().collect()),
-        source: r#"/*! entry */ return libraries["@s/a"].default*x + libraries["b"].bar;"#.into(),
+        source: r#"/*! entry */ const offset = await Promise.resolve(libraries["b"].bar);
+            export default x => libraries["@s/a"].default*x + offset;"#.into(),
     };
     let first = generate(graph.clone(), &def).await?;
     assert_eq!(first.id(), generate(graph.clone(), &def).await?.id());
-    let (source, _) = first.module_source().unwrap();
+    let source = avenger_js_analysis::entry(&first).unwrap();
     for notice in ["/*! notice */", "//! notice2", "/*! entry */"] {
         assert_eq!(source.matches(notice).count(), 1, "{source}");
     }

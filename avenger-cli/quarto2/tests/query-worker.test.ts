@@ -731,29 +731,33 @@ for (const inputDriven of [false, true]) {
   });
 }
 
-test("the watchdog covers only the dispatched call and reconciles a suspended page", async t => {
-  const p = await page(t, {framed:false});
-  const runtime = await p.runtime({wasmOpenTimeout:50});
-  let now=1000;
-  t.mock.method(Date, "now", () => now);
-  const wasm = {functions:{["a".repeat(64)]:{url:"f.wasm",definition:{}}}};
-  const pending=assert.rejects(runtime.openGraph(Uint8Array.of(1),{wasm}), /wasm-timeout/);
-  await turn();
-  assert.equal(p.timers.size,0);
-  await p.finish("init");
-  assert.equal(p.posts[0].kind,"open");
-  assert.equal(p.timers.size,1);
-  p.listeners.pagehide({persisted:true});
-  assert.equal(p.timers.size,0);
-  now+=100;
-  p.listeners.pageshow({persisted:true});
-  assert.equal(p.timers.size,1);
-  now+=300;
-  p.wake();
-  await pending;
-  assert.ok(p.stopped());
-  runtime.close();
-});
+for (const kind of ["wasm", "javascript"]) {
+  test(`${kind} watchdog covers only the dispatched call and reconciles a suspended page`, async t => {
+    const p = await page(t, {framed:false});
+    const runtime = await p.runtime({wasmOpenTimeout:50, javascriptOpenTimeout:50});
+    let now=1000;
+    t.mock.method(Date, "now", () => now);
+    const wasm = {functions:{["a".repeat(64)]:{url:"f.wasm",definition:{}}}};
+    const javascript = {bridge:"bridge.js", functions:{f:{url:"f.js",definition:{},signature:{}}}};
+    const options = kind === "wasm" ? {wasm} : {javascript};
+    const pending=assert.rejects(runtime.openGraph(Uint8Array.of(1),options), new RegExp(kind+"-timeout"));
+    await turn();
+    assert.equal(p.timers.size,0);
+    await p.finish("init");
+    assert.equal(p.posts[0].kind,"open");
+    assert.equal(p.timers.size,1);
+    p.listeners.pagehide({persisted:true});
+    assert.equal(p.timers.size,0);
+    now+=100;
+    p.listeners.pageshow({persisted:true});
+    assert.equal(p.timers.size,1);
+    now+=300;
+    p.wake();
+    await pending;
+    assert.ok(p.stopped());
+    runtime.close();
+  });
+}
 
 test("reject a foreign Wasm binding before dispatch", async t => {
   const p = await page(t);

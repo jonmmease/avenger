@@ -149,7 +149,6 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
     let fresh = slot.as_ref().is_none_or(|e| e.id != id);
     if fresh {
         *slot = None;
-        avenger_js_analysis::check(&job.def).map_err(|_| compile())?;
         let runtime = Runtime::new().map_err(|_| compile())?;
         runtime.set_memory_limit(128 * 1024 * 1024);
         runtime.set_max_stack_size(512 * 1024);
@@ -172,11 +171,16 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
             crate::apis::register(&ctx).map_err(|_| compile())?;
             let bind: Function = ctx.eval(BRIDGE).map_err(|_| compile())?;
             let bridge: Function = bind.call((job.def.descriptor(),)).map_err(|_| compile())?;
-            let (source, _) = job.def.module_source().ok_or_else(compile)?;
+            let source = avenger_js_analysis::entry(&job.def).map_err(|_| compile())?;
             let (module, promise) = Module::declare(ctx.clone(), "function.mjs", source)
                 .and_then(|m| m.eval())
                 .map_err(|_| compile())?;
-            promise.finish::<()>().map_err(|_| compile())?;
+            promise.finish::<()>().map_err(|_| {
+                job.def.failure(
+                    "initialization",
+                    "module evaluation failed or did not settle",
+                )
+            })?;
             let namespace = module.namespace().map_err(|_| compile())?;
             let link: Function = ctx
                 .eval("(f,m) => input => f(m,input)")

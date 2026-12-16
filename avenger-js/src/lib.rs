@@ -174,25 +174,6 @@ impl Definition {
         format!("{:x}", hash.finalize())
     }
 
-    /// The same module text is checked and evaluated. The offset maps diagnostics back
-    /// to the body of the SQL literal.
-    pub fn module_source(&self) -> Option<(String, usize)> {
-        let Body::Text(source) = &self.source else {
-            return None;
-        };
-        if matches!(self.origin, Source::File(_) | Source::Bundle) || self.kind == Kind::Aggregate {
-            return Some((source.clone(), 0));
-        }
-        let args = self
-            .params
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect::<Vec<_>>()
-            .join(",");
-        let prefix = format!("export default function({args}){{\n");
-        Some((format!("{prefix}{source}\n}}"), prefix.len()))
-    }
-
     pub fn published(&self) -> Self {
         Self {
             source: Body::Published {
@@ -414,7 +395,7 @@ mod signature_tests {
         let published = def.published();
         assert_eq!(published.id(), before);
         assert_eq!(published.source.byte_len(), def.source.byte_len());
-        assert!(published.module_source().is_none());
+        assert!(matches!(published.source, Body::Published { .. }));
         assert!(!serde_json::to_string(&published)
             .unwrap()
             .contains("return null"));

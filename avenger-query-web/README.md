@@ -42,6 +42,8 @@ Each `javascript` object supplies a `bridge` URL and a `functions` object keyed 
 
 The worker binds the functions for each graph and releases those bindings when the graph closes. Graphs that import the same module URL share its module-level state until the runtime closes.
 
+The worker waits for module setup, including top-level `await`, before it opens a graph. Set `javascriptOpenTimeout` in `createRuntime` to limit the time to open a JavaScript graph (default 60000 ms). Graphs that also use Wasm use `wasmOpenTimeout` for the entire open operation. If the deadline expires, the page stops the shared worker. Create another runtime to reopen the graphs.
+
 Only publish code you trust, including its dependencies. Functions run with the worker’s access to the site and network. A function that never returns can stall all queries in that runtime.
 
 ### Wasm functions
