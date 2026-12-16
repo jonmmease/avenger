@@ -146,6 +146,7 @@ fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
     ]
     .into_iter()
     .chain(super::generate::functions())
+    .chain([true, false].map(super::bucket::udf))
     .chain(error::checked_functions())
     .chain(super::array::fold::checked_functions())
 }

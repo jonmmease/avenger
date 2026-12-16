@@ -27,6 +27,7 @@ mod aggregate;
 pub(crate) mod apply;
 pub(crate) mod array;
 pub(crate) mod avenger;
+pub(crate) mod bucket;
 mod bytes;
 mod cast_string;
 pub(crate) mod codec;

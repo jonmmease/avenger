@@ -484,8 +484,27 @@ async fn replacing_two_fields_evaluates_a_volatile_input_once() {
 }
 
 async fn baked_rows(text: &str) -> Vec<datafusion::arrow::record_batch::RecordBatch> {
+    baked_with_options(text, Default::default()).await
+}
+
+async fn baked_with_options(
+    text: &str,
+    options: avenger_sql::analysis::Options,
+) -> Vec<datafusion::arrow::record_batch::RecordBatch> {
     let session = pass::session();
-    let query = pass::analysis(text)
+    let syntax = avenger_sql_syntax::parse(text);
+    let analysis = avenger_sql::analysis::analyze(
+        &syntax.syntax(),
+        &pass::catalog(),
+        &avenger_sql::library::Library::new(),
+        &options,
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let query = analysis
         .planned_query(&Default::default(), &session, &Overrides::new())
         .await
         .unwrap();
@@ -981,6 +1000,27 @@ async fn temporal_generators_keep_dynamic_steps() {
                 col.as_boolean().iter().all(|v| v == Some(true)),
                 "{batch:?}"
             );
+        }
+    }
+}
+
+#[tokio::test]
+async fn buckets_bake_the_session_origin() {
+    let sql = "FROM UNNEST([1,2]) AS n
+ |> EXTEND TIMESTAMP_MICROS(n) AS t, INTERVAL n DAY AS days
+ |> SELECT TIMESTAMP_BUCKET(t, INTERVAL 1 DAY)=TIMESTAMP '1969-12-31 08:00:00+00' AS local,
+           DATE_BUCKET(t, INTERVAL 1 DAY)=TIMESTAMP_BUCKET(t, INTERVAL 1 DAY, TIMESTAMP '1950-01-01 08:00:00+00') AS overloaded,
+           TIMESTAMP_BUCKET(t,days+INTERVAL 1 HOUR)=TIMESTAMP_BUCKET(t,INTERVAL (24*n+1) HOUR) AS fixed,
+           DATE_BUCKET(DATE '2024-03-12',INTERVAL 1 MONTH+days-INTERVAL (24*n) HOUR)=DATE '2024-03-01' AS calendar,
+           DATE_BUCKET(DATE '2024-03-12',INTERVAL 0 MONTH+days+INTERVAL 1 DAY-INTERVAL 24 HOUR)=DATE_BUCKET(DATE '2024-03-12',days) AS net,
+           (SAFE.DATE_BUCKET(DATE '2024-03-01',INTERVAL (n-1) DAY) IS NULL)=(n=1) AS isolated";
+    let options = avenger_sql::analysis::Options {
+        time_zone: "America/Los_Angeles".into(),
+        ..Default::default()
+    };
+    for b in baked_with_options(sql, options).await {
+        for col in b.columns() {
+            assert!(col.as_boolean().iter().all(|v| v == Some(true)), "{b:?}");
         }
     }
 }

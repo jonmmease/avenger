@@ -255,6 +255,12 @@ A typed null reaches the body, so `APPLY(CAST(NULL AS INT64), x -> IFNULL(x, 7))
 
 `GENERATE_TIMESTAMP_ARRAY(start_timestamp, end_timestamp, INTERVAL count unit)` requires a step from `MICROSECOND` through `DAY`. One day advances exactly 24 hours. In both functions the count can vary by row. A negative step counts down. A null argument produces a null array. Zero steps and results longer than 16,000 elements raise errors. With `SAFE.` the corresponding rows receive null.
 
+## Temporal buckets
+
+`DATE_BUCKET`, `DATETIME_BUCKET` and `TIMESTAMP_BUCKET` take a value, a positive interval width and an optional origin. Each returns the start of the bucket that contains the value. A typed input can select any of the three temporal overloads. An omitted origin defaults to midnight on January 1, 1950 in the session zone for timestamps. A null argument gives null. Buckets continue backward before the origin.
+
+Use a whole number of days or months for dates, a fixed duration for timestamps and either fixed time or months for civil datetimes. Unlike GoogleSQL, Avenger treats 24 hours as one day and combines day and clock fields into a single fixed duration. A nonzero month component cannot mix with fixed time. For monthly buckets, compare the input day and time to the original anchor before clamping the result day. Two month ends count as the same day. For example, February 29, 2024 starts a monthly bucket anchored on January 31 but still belongs to January's bucket for a January 30 anchor.
+
 ## Window functions
 
 A function whose parameters an `OVER` clause follows is a window function, beyond GoogleSQL. The clause names the window of each call, and the body's window calls read that window.

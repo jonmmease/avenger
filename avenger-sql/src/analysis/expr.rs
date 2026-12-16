@@ -959,6 +959,98 @@ impl Pass<'_> {
         self.coerce_to(value, target, scope)
     }
 
+    fn temporal_bucket(
+        &mut self,
+        call: &ast::CallExpr,
+        function: &Function,
+        safe: bool,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let name = &function.name;
+        let args = self.positional_values(call, name)?;
+        if !(2..=3).contains(&args.len()) {
+            self.error(
+                call.range(),
+                format!("Expected {name}(value, width[, origin])"),
+            );
+            return None;
+        }
+        let value = self.expr(&args[0], scope)?;
+        let width = self.expr(&args[1], scope)?;
+        let width_ty = self.type_of(&width, scope)?;
+        if width_ty != DataType::Null && !Ty::of_arrow(&width_ty).is_some_and(|t| t.is_interval()) {
+            self.error(
+                args[1].syntax().text_range(),
+                format!("{name} requires an INTERVAL width"),
+            );
+            return None;
+        }
+        let width = self.coerce_to(width, &Ty::Interval, scope)?;
+        let origin = if let Some(arg) = args.get(2) {
+            Some(self.expr(arg, scope)?)
+        } else {
+            None
+        };
+        let mut observed = |v: &Expr, syntax: &ast::Expr| {
+            let ty = self.type_of(v, scope)?;
+            Ty::of_arrow(&ty).or_else(|| {
+                self.error(
+                    syntax.syntax().text_range(),
+                    format!("{name} requires a DATE, DATETIME or TIMESTAMP"),
+                );
+                None
+            })
+        };
+        let value_type = observed(&value, &args[0])?;
+        let origin_type = match &origin {
+            Some(v) => observed(v, &args[2])?,
+            None => Ty::Null,
+        };
+        // Only the primary overload can infer a temporal type from text.
+        // An exact type beats widening DATE to DATETIME.
+        let selected = function
+            .forms
+            .iter()
+            .enumerate()
+            .filter_map(|(index, form)| {
+                let ty = &form.signature.result;
+                let cost = |input: &Ty| library::form::coercion(input, index == 0, ty);
+                Some((index, ty, cost(&value_type)? + cost(&origin_type)?))
+            })
+            .min_by_key(|t| t.2);
+        let Some((index, ty, _)) = selected else {
+            self.report(
+                call.range(),
+                format!("{name} needs a DATE, DATETIME or TIMESTAMP and a compatible origin"),
+            )
+            .help("Cast string literals explicitly when using a different temporal type");
+            return None;
+        };
+        let value = self.temporal_argument(args[0].clone(), value, ty, scope)?;
+        let origin = if let Some(origin) = origin {
+            self.temporal_argument(args[2].clone(), origin, ty, scope)?
+        } else {
+            let text = if *ty == Ty::Date {
+                "1950-01-01"
+            } else {
+                "1950-01-01 00:00:00"
+            };
+            self.literal_as(
+                text,
+                &ty.arrow(),
+                &ty.to_string(),
+                call.range(),
+                text.into(),
+            )?
+        };
+        self.model.calls.push(CallForm {
+            range: call.range(),
+            index: Some(index),
+            form: function.signatures()[index].text.clone(),
+        });
+        Some(library::bucket::udf(safe).call(vec![value, width, origin]))
+    }
+
     fn generate_temporal(
         &mut self,
         call: &ast::CallExpr,
@@ -3582,6 +3674,15 @@ impl Pass<'_> {
                 return None;
             }
             return self.generate_temporal(call, function, safe, arg_scope);
+        }
+        if matches!(
+            fname.as_str(),
+            "DATE_BUCKET" | "DATETIME_BUCKET" | "TIMESTAMP_BUCKET"
+        ) {
+            if !ok {
+                return None;
+            }
+            return self.temporal_bucket(call, function, safe, arg_scope);
         }
         if custom_lambda
             || lambda.is_some()
