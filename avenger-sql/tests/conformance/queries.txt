@@ -726,3 +726,7 @@ FROM UNNEST([1,2,3]) AS n
 ## numeric-controls
 FROM UNNEST([1,2,3]) AS x
 |> SELECT IS_INF(IEEE_DIVIDE(1,x-2)) AS singular, SAFE_ADD(x,9223372036854775806) AS score, SAFE_NEGATE(x) AS neg
+## integer-masks
+FROM UNNEST([1,1,3,NULL]) AS mask
+|> AGGREGATE BIT_AND(mask) AS a, BIT_OR(mask) AS o, BIT_XOR(DISTINCT mask) AS x
+|> EXTEND BIT_COUNT(o) AS bits

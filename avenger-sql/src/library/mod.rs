@@ -27,6 +27,7 @@ mod aggregate;
 pub(crate) mod apply;
 pub(crate) mod array;
 pub(crate) mod avenger;
+mod bitwise;
 pub(crate) mod bucket;
 mod bytes;
 mod cast_string;
@@ -1299,6 +1300,10 @@ impl Function {
                                 | "SAFE_SUBTRACT"
                                 | "SAFE_MULTIPLY"
                                 | "SAFE_NEGATE"
+                                | "BIT_COUNT"
+                                | "BIT_AND"
+                                | "BIT_OR"
+                                | "BIT_XOR"
                         )
                     {
                         return Err(CallError::arg(

@@ -108,6 +108,12 @@ pub(super) fn functions() -> Vec<Function> {
             .keeps_scale()
             .distinct()
             .example(&format!("{NUMBERS} |> AGGREGATE MAX(x) AS greatest"), "greatest\n3"),
+        masks("BIT_AND","Returns the bits set in every non-null mask.",super::bitwise::Op::And)
+            .example(&format!("{NUMBERS} |> AGGREGATE BIT_AND(x) AS common"), "common\n0"),
+        masks("BIT_OR","Returns the bits set in any non-null mask.",super::bitwise::Op::Or)
+            .example(&format!("{NUMBERS} |> AGGREGATE BIT_OR(x) AS seen"), "seen\n3"),
+        masks("BIT_XOR","Returns the bits set in an odd number of non-null masks.",super::bitwise::Op::Xor)
+            .example(&format!("{NUMBERS} |> AGGREGATE BIT_XOR(x) AS parity, BIT_XOR(DISTINCT x) AS unique_parity"), "parity | unique_parity\n2 | 0"),
         paired("CORR", "Returns the Pearson correlation of two values.", super::statistics::Statistic::Correlation)
             .description("Ignores a row if either value is `NULL`. Returns `NULL` for fewer than two pairs and NaN for a constant input or a nonfinite pair among two or more pairs.")
             .example("FROM UNNEST([1, 2]) AS x |> AGGREGATE CORR(x, -x) AS r", "r\n-1.0"),
@@ -472,6 +478,19 @@ fn window(func: Arc<WindowUDF>, args: Vec<Expr>) -> Planned {
         args,
         result: None,
     }
+}
+
+fn masks(name: &str, summary: &str, op: super::bitwise::Op) -> Function {
+    Function::aggregate(name, summary)
+        .description(
+            "Returns `NULL` for no non-null values. `DISTINCT` counts each input mask once.",
+        )
+        .param("value", "A signed 64-bit mask.")
+        .form("(value: INT64) -> INT64", move |call| {
+            Ok(aggregate(op.integer(), vec![call.arg(0)]))
+        })
+        .distinct()
+        .safe()
 }
 
 fn paired(name: &str, summary: &str, kind: super::statistics::Statistic) -> Function {

@@ -163,6 +163,14 @@ pub(super) fn functions() -> Vec<Function> {
             .safe()
             .example("SQRT(16)", "4.0")
             .example("SAFE.SQRT(-1)", "NULL"),
+        Function::scalar("BIT_COUNT","Counts the set bits in an integer or byte string.")
+            .description("Counts a negative integer in its 64-bit two's complement representation. An empty byte string has no set bits.")
+            .param("value","The integer or bytes to count.")
+            .form("(value: INT64) -> INT64", |call| Ok(super::bitwise::COUNT.call(vec![call.arg(0)])))
+            .form("(value: BYTES) -> INT64", |call| Ok(super::bitwise::COUNT.call(vec![call.arg(0)])))
+            .safe()
+            .example("BIT_COUNT(-1)","64")
+            .example("BIT_COUNT(b'ABC')","7"),
         Function::scalar("IS_INF","Returns whether a number is positive or negative infinity.")
             .description("Returns false for a finite number or NaN and `NULL` for a null input.")
             .param("x","The number to test.")

@@ -122,6 +122,7 @@ fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
         string::INITCAP.clone(),
         bytes::BYTES_BITWISE.clone(),
         bytes::FINGERPRINT.clone(),
+        super::bitwise::COUNT.clone(),
         super::math::TRIG.clone(),
         like::LIKE_UNNEST.clone(),
         error::ERROR_WHEN.clone(),
@@ -257,6 +258,9 @@ pub(crate) fn encode_udaf(udaf: &AggregateUDF) -> Option<Result<Vec<u8>>> {
     if inner.is::<super::statistics::Pairs>() {
         return Some(Ok(vec![]));
     }
+    if inner.is::<super::bitwise::Masks>() {
+        return Some(Ok(vec![]));
+    }
     let percentile = inner.downcast_ref::<percentile::Percentile>()?;
     Some(Ok(vec![u8::from(percentile.respect_nulls)]))
 }
@@ -267,6 +271,13 @@ pub(crate) fn decode_udaf(name: &str, bytes: &[u8]) -> Option<Result<Arc<Aggrega
         return Some(match bytes {
             [] => Ok(stat),
             _ => Err(invalid(format!("the state of {name}"))),
+        });
+    }
+    if let Some(op) = super::bitwise::Op::named(name) {
+        return Some(if bytes.is_empty() {
+            Ok(op.integer())
+        } else {
+            Err(invalid(format!("the state of {name}")))
         });
     }
     let kind = percentile::Kind::of(name)?;

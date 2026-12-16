@@ -4498,10 +4498,11 @@ impl Pass<'_> {
             Some(order) => self.sort_keys(&order, arg_scope),
             None => Some(Vec::new()),
         };
+        let bit_aggregate = matches!(fname.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR");
         let over = match &over {
             Some(over) => {
                 // Check the resolved window before applying the implicit frame.
-                let allowed = if concat_arrays && distinct {
+                let allowed = if (concat_arrays || bit_aggregate) && distinct {
                     Over::Optional {
                         order_by: Need::Forbidden,
                         frame: false,
@@ -4588,6 +4589,20 @@ impl Pass<'_> {
                         if ty != &raw || Ty::of_arrow(ty) == Some(Ty::Float64) {
                             key.expr =
                                 library::array::concat::SORT_KEY.call(vec![key.expr.clone()]);
+                        }
+                    }
+                }
+            }
+        }
+        if bit_aggregate || fname == "BIT_COUNT" {
+            if let Some((None, Arg::Value(value))) = args.first_mut() {
+                if let Some(ast::Argument::Arg(a)) = list.as_ref()?.arguments().next() {
+                    if let ast::Expr::Literal(lit) = unparen(a.expr()?)? {
+                        if let Some(s) = lit.string_value().filter(|s| s.is_ascii()) {
+                            *value = Expr::Literal(
+                                ScalarValue::Binary(Some(s.as_bytes().to_vec())),
+                                None,
+                            );
                         }
                     }
                 }
