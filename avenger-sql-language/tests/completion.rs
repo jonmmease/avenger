@@ -1428,3 +1428,30 @@ fn temporal_functions_take_positional_arguments() {
         );
     }
 }
+
+#[test]
+fn bitwise_mode_follows_only_byte_masks() {
+    for (expr, expected) in [
+        ("BIT_OR($0)", false),
+        ("BIT_AND(1,$0)", false),
+        ("BIT_OR(b'a',$0)", true),
+        ("(b'a').BIT_OR($0)", true),
+        ("BIT_XOR(NULL,$0)", true),
+    ] {
+        let (items, _) = complete(&format!("FROM penguins |> AGGREGATE {expr} AS x"));
+        let params = labels(&items, CompletionKind::Parameter);
+        assert_eq!(params.contains(&"mode"), expected, "{expr}");
+        assert!(!params.contains(&"value"));
+    }
+    let (items, _) = complete("FROM penguins |> AGGREGATE BIT_AND(b'a',mode=>$0) AS x");
+    for name in ["'PAD'", "'STRICT'"] {
+        assert!(item(&items, name).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn byte_column_in_an_incomplete_aggregate() {
+    let sql = "FROM UNNEST([b'a']) AS b |> AGGREGATE BIT_OR(b, m$0) AS x";
+    let (items, _) = complete(sql);
+    assert!(labels(&items, CompletionKind::Parameter).contains(&"mode"));
+}

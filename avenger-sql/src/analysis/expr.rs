@@ -3823,6 +3823,7 @@ impl Pass<'_> {
                 .filter(|builtin| builtin.is_tool())
                 .map(|_| names.join("."))
         };
+        let bit_aggregate = matches!(fname.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR");
         for (position, argument) in list.iter().flat_map(|list| list.arguments()).enumerate() {
             // An error of a target is at the target, without its marker.
             let arg_range = match &argument {
@@ -4363,6 +4364,25 @@ impl Pass<'_> {
                         widget_column = Some(expr.clone());
                         widget_selection_field = self.widget_selection_field(&value, arg_scope);
                     }
+                    if position == 0 && (bit_aggregate || fname == "BIT_COUNT") {
+                        if let Some(ast::Expr::Literal(lit)) = unparen(value.clone()) {
+                            if let Some(s) = lit.string_value().filter(|s| s.is_ascii()) {
+                                expr = Expr::Literal(
+                                    ScalarValue::Binary(Some(s.as_bytes().to_vec())),
+                                    None,
+                                );
+                            }
+                        }
+                        if bit_aggregate
+                            && self
+                                .type_of(&expr, arg_scope)
+                                .and_then(|ty| Ty::of_arrow(&ty))
+                                .is_some_and(|ty| matches!(ty, Ty::Bytes | Ty::Null))
+                        {
+                            // Keep parameter help available if a later argument is incomplete.
+                            self.model.byte_masks.push(range);
+                        }
+                    }
                     args.push((named, Arg::Value(expr)));
                     ranges.push(arg_range);
                     strings.push(string_literal(&value));
@@ -4498,13 +4518,18 @@ impl Pass<'_> {
             Some(order) => self.sort_keys(&order, arg_scope),
             None => Some(Vec::new()),
         };
-        let bit_aggregate = matches!(fname.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR");
         let over = match &over {
             Some(over) => {
                 // Check the resolved window before applying the implicit frame.
                 let allowed = if (concat_arrays || bit_aggregate) && distinct {
                     Over::Optional {
-                        order_by: Need::Forbidden,
+                        // Let the shared DISTINCT guard issue its specific
+                        // ORDER BY diagnostic for bitwise aggregates.
+                        order_by: if bit_aggregate {
+                            Need::Allowed
+                        } else {
+                            Need::Forbidden
+                        },
                         frame: false,
                     }
                 } else {
@@ -4594,20 +4619,6 @@ impl Pass<'_> {
                 }
             }
         }
-        if bit_aggregate || fname == "BIT_COUNT" {
-            if let Some((None, Arg::Value(value))) = args.first_mut() {
-                if let Some(ast::Argument::Arg(a)) = list.as_ref()?.arguments().next() {
-                    if let ast::Expr::Literal(lit) = unparen(a.expr()?)? {
-                        if let Some(s) = lit.string_value().filter(|s| s.is_ascii()) {
-                            *value = Expr::Literal(
-                                ScalarValue::Binary(Some(s.as_bytes().to_vec())),
-                                None,
-                            );
-                        }
-                    }
-                }
-            }
-        }
         // ArgList::arguments includes the receiver of a chained call.
         if matches!(
             fname.as_str(),
@@ -4616,12 +4627,17 @@ impl Pass<'_> {
             if let [(None, Arg::Value(x)), (None, Arg::Value(y))] = args.as_mut_slice() {
                 let (tx, _) = self.observed(x, arg_scope)?;
                 let (ty, _) = self.observed(y, arg_scope)?;
-                let mut syntax = list.as_ref()?.arguments().filter_map(|arg| match arg {
-                    ast::Argument::Arg(a) => a.expr(),
-                    _ => None,
-                });
-                self.contextual_literal(syntax.next()?, &tx, &ty, x, ranges[0])?;
-                self.contextual_literal(syntax.next()?, &ty, &tx, y, ranges[1])?;
+                let mut syntax =
+                    list.iter()
+                        .flat_map(|l| l.arguments())
+                        .filter_map(|arg| match arg {
+                            ast::Argument::Arg(a) => a.expr(),
+                            _ => None,
+                        });
+                if let (Some(a), Some(b)) = (syntax.next(), syntax.next()) {
+                    self.contextual_literal(a, &tx, &ty, x, ranges[0])?;
+                    self.contextual_literal(b, &ty, &tx, y, ranges[1])?;
+                }
             }
         }
         if fname == "NTH_VALUE" {
@@ -4662,6 +4678,63 @@ impl Pass<'_> {
                 }
             }
         }
+        // The byte mode is an enum option of the output projection. Bind
+        // it separately so integer enum aliases do not add a public overload
+        // and DISTINCT always sees only the mask.
+        let mut mask_mode = None;
+        if bit_aggregate {
+            if let [(None, Arg::Value(mask)), (Some(key), Arg::Value(mode))] = args.as_mut_slice() {
+                if key.eq_ignore_ascii_case("mode") {
+                    let syntax = list
+                        .as_ref()
+                        .and_then(|l| l.arguments().nth(1))
+                        .and_then(|a| match a {
+                            ast::Argument::NamedArg(a) => a.expr().and_then(literal_operand),
+                            _ => None,
+                        });
+                    if !matches!(
+                        syntax,
+                        Some(
+                            ast::Expr::Literal(_)
+                                | ast::Expr::ParamExpr(_)
+                                | ast::Expr::PathExpr(_)
+                        )
+                    ) {
+                        self.error(
+                            ranges[1],
+                            "Bitwise mode must be a literal or a bound parameter",
+                        );
+                        return None;
+                    }
+                    let ty = self.type_of(mode, arg_scope)?;
+                    match library::bitwise::bytes::mode(mode, &ty) {
+                        Some(expr) => mask_mode = Some(expr),
+                        None => {
+                            self.error(ranges[1],"Bitwise mode takes 'STRICT' or 'PAD' as a literal or bound parameter");
+                            return None;
+                        }
+                    }
+                    match Ty::of_arrow(&self.type_of(mask, arg_scope)?) {
+                        Some(Ty::Null) => *mask = Expr::Literal(ScalarValue::Binary(None), None),
+                        Some(Ty::Bytes) => (),
+                        _ => {
+                            self.error(
+                                ranges[1],
+                                format!("{fname} takes a mode only for BYTES masks"),
+                            );
+                            return None;
+                        }
+                    }
+                    if let Some(range) = strings[1] {
+                        self.model.enum_values.push(EnumValue {
+                            range,
+                            param: "mode".into(),
+                        });
+                    }
+                    args.pop();
+                }
+            }
+        }
         let (planned, resolved) =
             match function.plan_resolved(args, star, safe, null_treatment, self.context(schema)) {
                 Ok(planned) => planned,
@@ -4683,7 +4756,9 @@ impl Pass<'_> {
                 });
             }
         }
+        let byte_mask = bit_aggregate && resolved.result == Ty::Bytes;
         let typed = |expr: Expr, result: Option<DataType>| match result {
+            _ if byte_mask => library::bitwise::bytes::finish(expr, mask_mode.clone(), safe),
             Some(ty) => cast(expr, ty),
             None => expr,
         };
@@ -5164,7 +5239,11 @@ impl Pass<'_> {
             Some(frame) if !frame_allowed => {
                 self.error(
                     frame.syntax().text_range(),
-                    format!("Window framing clause is not allowed for analytic function {name}"),
+                    if matches!(name,"BIT_AND"|"BIT_OR"|"BIT_XOR") {
+                        format!("Window framing clause is not allowed if DISTINCT is specified for {name}")
+                    } else {
+                        format!("Window framing clause is not allowed for analytic function {name}")
+                    },
                 );
                 return None;
             }
@@ -5297,7 +5376,11 @@ impl Pass<'_> {
             Some(frame) if !frame_allowed => {
                 self.error(
                     frame.syntax().text_range(),
-                    format!("Window framing clause is not allowed for analytic function {name}"),
+                    if matches!(name,"BIT_AND"|"BIT_OR"|"BIT_XOR") {
+                        format!("Window framing clause is not allowed if DISTINCT is specified for {name}")
+                    } else {
+                        format!("Window framing clause is not allowed for analytic function {name}")
+                    },
                 );
                 return None;
             }

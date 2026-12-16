@@ -1,10 +1,10 @@
 //! GoogleSQL counts bits in a signed 64-bit value or a byte string.
 //! Aggregates skip nulls and distinguish an empty group from a zero mask.
 
+pub(crate) mod bytes;
 use datafusion::{
     arrow::{
         array::{Array, ArrayRef, AsArray, Int64Array},
-        compute::cast,
         datatypes::{DataType, Field, FieldRef, Int64Type},
     },
     common::{internal_err, utils::SingleRowListArrayBuilder, Result, ScalarValue},
@@ -19,6 +19,18 @@ use std::{
     collections::HashSet,
     sync::{Arc, LazyLock},
 };
+
+// Borrow the original slices, including non-zero offsets. Casting to Binary
+// would copy view buffers and narrow LargeBinary offsets to 32 bits.
+fn masks(input: &ArrayRef) -> Result<Box<dyn Iterator<Item = Option<&[u8]>> + '_>> {
+    Ok(match input.data_type() {
+        DataType::Binary => Box::new(input.as_binary::<i32>().iter()),
+        DataType::LargeBinary => Box::new(input.as_binary::<i64>().iter()),
+        DataType::BinaryView => Box::new(input.as_binary_view().iter()),
+        DataType::FixedSizeBinary(_) => Box::new(input.as_fixed_size_binary().iter()),
+        ty => return internal_err!("Expected a byte mask, got {ty}"),
+    })
+}
 
 pub(super) static COUNT: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
     Arc::new(ScalarUDF::new_from_impl(Count(Signature::any(
@@ -40,6 +52,11 @@ impl ScalarUDFImpl for Count {
         Ok(DataType::Int64)
     }
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        if args.number_rows == 0 {
+            return Ok(ColumnarValue::Array(
+                datafusion::arrow::array::new_empty_array(args.return_field.data_type()),
+            ));
+        }
         let input = args.args[0].to_array(1)?;
         let result = match input.data_type() {
             DataType::Int64 => Int64Array::from_iter(
@@ -49,9 +66,7 @@ impl ScalarUDFImpl for Count {
                     .map(|v| v.map(|n| i64::from(n.count_ones()))),
             ),
             _ => Int64Array::from_iter(
-                cast(&input, &DataType::Binary)?
-                    .as_binary::<i32>()
-                    .iter()
+                masks(&input)?
                     .map(|v| v.map(|bytes| bytes.iter().map(|b| i64::from(b.count_ones())).sum())),
             ),
         };
@@ -260,5 +275,13 @@ impl Accumulator for Moving {
     }
     fn size(&self) -> usize {
         size_of_val(self)
+    }
+}
+
+#[test]
+fn no_scalar_evaluation_on_empty_batches() {
+    super::check_empty_batch(&COUNT, vec![ScalarValue::from(1i64)]);
+    for f in [&bytes::FINISH, &bytes::SAFE_FINISH] {
+        super::check_empty_batch(f, vec![ScalarValue::Null, ScalarValue::from("bad")]);
     }
 }

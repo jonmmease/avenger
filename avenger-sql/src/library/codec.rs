@@ -123,6 +123,8 @@ fn stateless() -> impl Iterator<Item = Arc<ScalarUDF>> {
         bytes::BYTES_BITWISE.clone(),
         bytes::FINGERPRINT.clone(),
         super::bitwise::COUNT.clone(),
+        super::bitwise::bytes::FINISH.clone(),
+        super::bitwise::bytes::SAFE_FINISH.clone(),
         super::math::TRIG.clone(),
         like::LIKE_UNNEST.clone(),
         error::ERROR_WHEN.clone(),
@@ -258,7 +260,7 @@ pub(crate) fn encode_udaf(udaf: &AggregateUDF) -> Option<Result<Vec<u8>>> {
     if inner.is::<super::statistics::Pairs>() {
         return Some(Ok(vec![]));
     }
-    if inner.is::<super::bitwise::Masks>() {
+    if inner.is::<super::bitwise::Masks>() || inner.is::<super::bitwise::bytes::Bytes>() {
         return Some(Ok(vec![]));
     }
     let percentile = inner.downcast_ref::<percentile::Percentile>()?;
@@ -273,9 +275,12 @@ pub(crate) fn decode_udaf(name: &str, bytes: &[u8]) -> Option<Result<Arc<Aggrega
             _ => Err(invalid(format!("the state of {name}"))),
         });
     }
-    if let Some(op) = super::bitwise::Op::named(name) {
+    if let Some(udaf) = super::bitwise::Op::named(name)
+        .map(|op| op.integer())
+        .or_else(|| super::bitwise::bytes::named(name))
+    {
         return Some(if bytes.is_empty() {
-            Ok(op.integer())
+            Ok(udaf)
         } else {
             Err(invalid(format!("the state of {name}")))
         });
@@ -304,6 +309,16 @@ mod tests {
     #[test]
     fn stateless_functions_reject_unexpected_state() {
         assert!(decode_udf("$safe_add", &[1]).unwrap().is_err());
+    }
+
+    #[test]
+    fn mask_descriptors_reject_unknown_state() {
+        for name in ["$bit_and", "$bit_xor_bytes", "$bit_or_bytes"] {
+            let udf = decode_udaf(name, &[]).unwrap().unwrap();
+            assert_eq!(udf.name(), name);
+            assert!(decode_udaf(name, &[1]).unwrap().is_err());
+        }
+        assert!(decode_udaf("$bit_and_bad", &[]).is_none());
     }
 
     /// Each function of the library decodes from its name and bytes into the function that

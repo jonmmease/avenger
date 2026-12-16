@@ -485,9 +485,13 @@ fn masks(name: &str, summary: &str, op: super::bitwise::Op) -> Function {
         .description(
             "Returns `NULL` for no non-null values. `DISTINCT` counts each input mask once.",
         )
-        .param("value", "A signed 64-bit mask.")
+        .param("value", "A signed 64-bit mask or a byte string.")
+        .param("mode", "For byte strings, 'STRICT' (the default) requires equal lengths. 'PAD' pads shorter inputs on the right with zeros.")
         .form("(value: INT64) -> INT64", move |call| {
             Ok(aggregate(op.integer(), vec![call.arg(0)]))
+        })
+        .form("(value: BYTES[, mode => ONEOF('STRICT', 'PAD')]) -> BYTES",move |call| {
+            Ok(aggregate(super::bitwise::bytes::udaf(op),vec![call.arg(0)]))
         })
         .distinct()
         .safe()

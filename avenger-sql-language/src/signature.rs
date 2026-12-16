@@ -60,6 +60,18 @@ struct At {
 }
 
 impl Document {
+    // An incomplete call may not resolve yet. NULL accepts a named mode
+    // even though the one-argument overload defaults to INT64.
+    pub(crate) fn byte_mask(&self, list: &ast::ArgList, call: &SyntaxNode, end: Offset) -> bool {
+        let Some(ast::Argument::Arg(arg)) = list.arguments().next() else {
+            return false;
+        };
+        if arg.range().end() > end {
+            return false;
+        }
+        self.model().byte_masks.contains(&call.text_range())
+    }
+
     /// The forms of the function of the call, table function, or pipe `CALL` whose argument list
     /// holds `offset`, when its function is a function of the library or a temporary function.
     pub fn signature_help(&self, offset: Offset) -> Option<SignatureHelp> {
@@ -132,6 +144,15 @@ impl Document {
             } else {
                 resolved = None;
             }
+        }
+        if matches!(function.name.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR")
+            && at.position == Some(1)
+            && self.byte_mask(&list, &call, offset)
+        {
+            at.position = None;
+            at.positional = 1;
+            at.name = Some("mode".into());
+            resolved = Some(1);
         }
         let active_signature = resolved
             .or_else(|| (function.forms.iter()).position(|form| takes(&form.signature.args, &at)))

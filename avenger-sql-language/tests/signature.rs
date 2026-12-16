@@ -472,3 +472,20 @@ fn array_sort_flags_and_receiver() {
         assert_eq!(h.signatures[form].active_parameter, Some(pos), "{call}");
     }
 }
+
+#[test]
+fn byte_mask_option_is_named() {
+    for expr in ["BIT_OR(b'a',$0)", "(b'a').BIT_XOR($0)"] {
+        let h = help(&format!("FROM penguins |> AGGREGATE {expr} AS x")).unwrap();
+        assert_eq!(h.active_signature, 1, "{expr}");
+        assert!(active(&h.signatures[1]).unwrap().contains("mode"));
+    }
+}
+
+#[test]
+fn byte_column_in_an_incomplete_aggregate() {
+    let sql = "FROM UNNEST([b'a']) AS b |> AGGREGATE BIT_OR(b, m$0) AS x";
+    let h = help(sql).unwrap();
+    assert_eq!(h.active_signature, 1);
+    assert!(active(&h.signatures[1]).unwrap().contains("mode"));
+}

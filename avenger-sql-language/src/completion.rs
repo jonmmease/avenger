@@ -1395,6 +1395,12 @@ impl Document {
             return;
         };
         let named = named_before(&list, end);
+        if matches!(function.name.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR")
+            && !self.byte_mask(&list, &call, end)
+        {
+            return;
+        }
+
         if function.name == "ARRAY_REDUCE"
             && !list
                 .arguments()

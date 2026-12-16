@@ -14,6 +14,8 @@ pub struct Model {
     pub names: Vec<NameUse>,
     /// The form of each call and operator that resolved, such as `$add(DATE, INT64) -> DATE`.
     pub calls: Vec<CallForm>,
+    /// Calls that can take the byte mask mode, including unfinished calls.
+    pub byte_masks: Vec<TextRange>,
     /// Element aliases and fields visible inside an ARRAY_SORT ordering clause.
     pub sort_scopes: Vec<(TextRange, Vec<Column>)>,
     /// Each string literal that a parameter takes as one value of a set.

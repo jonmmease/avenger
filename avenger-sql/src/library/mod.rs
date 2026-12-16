@@ -27,7 +27,7 @@ mod aggregate;
 pub(crate) mod apply;
 pub(crate) mod array;
 pub(crate) mod avenger;
-mod bitwise;
+pub(crate) mod bitwise;
 pub(crate) mod bucket;
 mod bytes;
 mod cast_string;
@@ -1286,6 +1286,14 @@ impl Function {
                 }
                 None => {}
                 Some(name) => {
+                    if matches!(self.name.as_str(), "BIT_AND" | "BIT_OR" | "BIT_XOR")
+                        && name.eq_ignore_ascii_case("value")
+                    {
+                        return Err(CallError::arg(
+                            at,
+                            format!("{} takes its mask as a positional argument", self.name),
+                        ));
+                    }
                     if is_by(&self.name)
                         || matches!(
                             self.name.as_str(),
@@ -1301,9 +1309,6 @@ impl Function {
                                 | "SAFE_MULTIPLY"
                                 | "SAFE_NEGATE"
                                 | "BIT_COUNT"
-                                | "BIT_AND"
-                                | "BIT_OR"
-                                | "BIT_XOR"
                         )
                     {
                         return Err(CallError::arg(
@@ -1402,8 +1407,7 @@ impl Function {
                                 format!("`{}` takes a literal", form_arg.param),
                             ))
                         }
-                        // The omitted find mode defaults to FIRST. An explicit NULL
-                        // must reach the array function along with the other arguments.
+                        // An explicit NULL must reach the array function.
                         Accept::OneOf(_)
                             if matches!(self.name.as_str(), "ARRAY_FIND" | "ARRAY_OFFSET")
                                 && index == 2

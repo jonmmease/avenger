@@ -1120,3 +1120,35 @@ async fn baked_safe_arithmetic_and_cube_roots() {
         }
     }
 }
+
+#[tokio::test]
+async fn baked_masks_validate_the_mode_at_each_execution() {
+    use datafusion::common::{ParamValues, ScalarValue};
+    for filter in ["", " |> WHERE FALSE"] {
+        let (runner,plan)=baked_variable(&format!("DECLARE k STRING DEFAULT 'STRICT'; FROM UNNEST([b'a',b'ab',b'a']) AS b{filter} |> AGGREGATE SAFE.BIT_XOR(DISTINCT b,mode=>k) AS x, BIT_OR(BIT_COUNT(b)) AS o")).await;
+        for (mode, want) in [
+            (Some("STRICT"), Some("NULL")),
+            (Some("bad"), None),
+            (None, Some("NULL")),
+            (Some("PAD"), Some(r"b'\x00b'")),
+        ] {
+            let p = plan
+                .clone()
+                .with_param_values(ParamValues::from(vec![(
+                    "__var_k",
+                    ScalarValue::Utf8(mode.map(String::from)),
+                )]))
+                .unwrap();
+            let result = DataFrame::new(runner.state(), p).collect().await;
+            if let Some(want) = want {
+                let rows = result.unwrap();
+                assert_eq!(
+                    pass::values::literal(rows[0].column(0), 0),
+                    if filter.is_empty() { want } else { "NULL" }
+                );
+            } else {
+                assert!(result.unwrap_err().to_string().contains("mode"));
+            }
+        }
+    }
+}
