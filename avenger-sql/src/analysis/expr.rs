@@ -506,7 +506,32 @@ impl Pass<'_> {
                 }
                 let name = field.name_ref()?;
                 let text = name.text()?;
-                self.field(base?, &text, name.syntax().text_range(), scope)
+                let value = self.field(base?, &text, name.syntax().text_range(), scope);
+                // In (x).SAFE.f(), SAFE may be a legitimate field. Offer the
+                // other spelling only after field lookup actually failed.
+                if value.is_none() && text.eq_ignore_ascii_case("safe") {
+                    let next = field
+                        .syntax()
+                        .parent()
+                        .and_then(ast::Arg::cast)
+                        .and_then(|arg| arg.syntax().parent())
+                        .and_then(ast::CallExpr::cast)
+                        .and_then(|call| call.path()?.names());
+                    if let Some([f]) = next.as_deref() {
+                        if self.library.get(f).is_some_and(|f| f.safe) {
+                            if let Some(d) = self
+                                .diagnostics
+                                .last_mut()
+                                .filter(|d| d.range == name.range())
+                            {
+                                d.help(format!(
+                                    "parenthesize the function name, as in .(SAFE.{f})(...)"
+                                ));
+                            }
+                        }
+                    }
+                }
+                value
             }
             ast::Expr::SubscriptExpr(subscript) => self.subscript(subscript, scope),
             ast::Expr::PrefixExpr(prefix) => self.prefix(prefix, scope),
@@ -3058,6 +3083,21 @@ impl Pass<'_> {
                         return None;
                     }
                     let message = self.function_not_found(&names.join("."));
+                    if call.receiver().is_none()
+                        && library.get(item).is_some_and(|f| f.chainable())
+                        && (scope
+                            .columns
+                            .iter()
+                            .any(|c| c.name.eq_ignore_ascii_case(prefix))
+                            || scope
+                                .vars
+                                .iter()
+                                .any(|v| v.name.eq_ignore_ascii_case(prefix)))
+                    {
+                        self.report(path_range, message)
+                            .help(format!("put parentheses around the input of a chained call, as in ({}).{}(...)", refs[0].syntax(), refs[1].syntax()));
+                        return None;
+                    }
                     self.hidden_error(path_range, message, &names, Item::Function);
                     return None;
                 }
@@ -3181,6 +3221,14 @@ impl Pass<'_> {
                 return None;
             }
         }
+        if call.receiver().is_some() && !function.chainable() {
+            self.report(
+                path_range,
+                format!("{} does not support chained calls", function.name),
+            )
+            .help(format!("use the ordinary {}(...) syntax", function.name));
+            return None;
+        }
         if function.name == "REPLACE_FIELDS" {
             if safe {
                 let prefix = TextRange::new(path_range.start(), name_range.start());
@@ -3242,6 +3290,9 @@ impl Pass<'_> {
             (false, _) => scope,
         };
         if let (true, Some(list)) = (aggregate || window, &list) {
+            if let Some(receiver) = call.receiver() {
+                self.place(receiver.range(), PlaceKind::Argument, &arg_scope, None);
+            }
             self.place(
                 list.syntax().text_range(),
                 PlaceKind::Argument,

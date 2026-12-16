@@ -1619,3 +1619,57 @@ async fn reduce_reassembles_variable_width_results_in_input_order() {
         assert!(col.is_null(1));
     }
 }
+
+#[tokio::test]
+async fn chained_calls() {
+    check(&[
+        ("' ab '.TRIM().UPPER()", "'AB'"),
+        (
+            "[1,2,3].ARRAY_FILTER(x -> x > 1).ARRAY_TRANSFORM(x -> x*10).ARRAY_SUM()",
+            "50",
+        ),
+        (
+            "[1,2].ARRAY_ZIP([3,4], (x,y) -> x+y, mode=>'STRICT')",
+            "[4, 6]",
+        ),
+        ("[1,2].ARRAY_REDUCE(0,(s,x) -> s+x,ignore_nulls=>TRUE)", "3"),
+        ("(0).(SAFE.DIV)(0)", "NULL"),
+        ("STRUCT(-4 AS x).x.ABS()", "4"),
+        ("(TRUE).IF(5,DIV(1,0))", "5"),
+        ("STRUCT(-2 AS safe).safe.ABS()", "2"),
+    ])
+    .await;
+    for (clause, expected) in [
+        ("AGGREGATE (n).ARRAY_AGG(ORDER BY n DESC LIMIT 2)", "[3, 2]"),
+        ("AGGREGATE (n).ANY_VALUE(HAVING MAX n)", "3"),
+        ("AGGREGATE (n).COUNT(DISTINCT)", "3"),
+        ("AGGREGATE (n).SUM(WHERE n > 1).ABS()", "5"),
+        ("SELECT (n).SUM() OVER ().ABS()", "6"),
+        ("SELECT n.(ABS)()", "1"),
+    ] {
+        let b = pass::run(&format!("FROM UNNEST([1,2,3]) AS n |> {clause} AS v"))
+            .await
+            .unwrap();
+        assert_eq!(literal(b[0].column(0), 0), expected, "{clause}");
+    }
+    let b = pass::run(
+        "CREATE FUNCTION f(v INT64, k INT64) AS (v+k); FROM one_row |> SELECT (2).f(4).ABS() AS v",
+    )
+    .await
+    .unwrap();
+    assert_eq!(literal(b[0].column(0), 0), "6");
+    for (expr, hint) in [
+        ("x.ABS()", "(x).ABS"),
+        ("(x).SAFE.SQRT()", ".(SAFE.SQRT)"),
+        ("(STRUCT(x AS a)).REPLACE_FIELDS(1 AS a)", "ordinary"),
+    ] {
+        let a = pass::analysis(&format!("FROM t |> SELECT {expr} AS v"));
+        assert!(
+            a.diagnostics
+                .iter()
+                .any(|d| d.help.as_deref().is_some_and(|h| h.contains(hint))),
+            "{:?}",
+            a.diagnostics
+        );
+    }
+}

@@ -360,3 +360,22 @@ fn a_broken_lambda_leaves_the_next_statement() {
         );
     }
 }
+
+#[test]
+fn invalid_chains_retain_the_source_and_report_an_error() {
+    for sql in [
+        "FROM t |> SELECT (x).COUNT(*)",
+        "FROM t |> SELECT 1 .ABS()",
+        "FROM t |> SELECT (x).(SAFE.)()",
+        "FROM t |> SELECT (x).(f)",
+        "FROM t |> SELECT (x).f(,1)",
+    ] {
+        let parsed = parse(sql);
+        assert!(!parsed.ok(), "{sql}");
+        assert_eq!(parsed.syntax().to_string(), sql);
+    }
+    let sql = format!("FROM t |> SELECT (x){}", ".f()".repeat(300));
+    let parsed = parse(&sql);
+    assert!(!parsed.ok());
+    assert_eq!(parsed.syntax().to_string(), sql);
+}

@@ -3439,6 +3439,9 @@ impl Pass<'_> {
         // The arguments of an aggregate or a window function are a place of their own, as those of
         // the library's are, where columns stand by themselves in an item of `|> AGGREGATE`.
         if let (Kind::Aggregate | Kind::Window, Some(list)) = (function.kind, call.arg_list()) {
+            if let Some(receiver) = call.receiver() {
+                self.place(receiver.range(), PlaceKind::Argument, &arg_scope, None);
+            }
             self.place(
                 list.syntax().text_range(),
                 PlaceKind::Argument,

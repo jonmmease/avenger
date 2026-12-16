@@ -1146,7 +1146,7 @@ async fn scheduled_array_updates_capture_script_inputs() {
 async fn reduce_commands_in_order_against_prior_state() {
     let batches=pass::run("DECLARE player DEFAULT STRUCT(4 AS x,0 AS moves);
        DECLARE commands DEFAULT [5,-2];
-       SET player=ARRAY_REDUCE(commands,player,(s,dx)->REPLACE_FIELDS(s,LEAST(6,s.x+dx) AS x,s.moves+1 AS moves))
+       SET player=(commands).ARRAY_REDUCE(player,(s,dx)->REPLACE_FIELDS(s,LEAST(6,s.x+dx) AS x,s.moves+1 AS moves))
            OPTIONS(every='frame',immediate=TRUE);
        FROM one_row |> SELECT player.x AS pos,player.moves AS moves").await.unwrap();
     assert_eq!(pass::values::literal(batches[0].column(0), 0), "4");

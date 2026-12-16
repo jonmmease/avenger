@@ -275,6 +275,7 @@ fn spaced(prev: &SyntaxToken, next: &SyntaxToken) -> bool {
     }
     match n {
         // The columns of a table follow its name after a space, unlike a call's arguments.
+        K::L_PAREN if np == Some(K::ARG_LIST) && pp == Some(K::CALL_EXPR) => false,
         K::L_PAREN if np == Some(K::WITH_EXPR) => false,
         K::L_PAREN if np == Some(K::COLUMN_LIST) => true,
         // The term of a recursive union follows the alias of its depth after a space.
@@ -580,11 +581,44 @@ impl Formatter {
         Doc::Concat(docs)
     }
 
+    // Break the whole chain at the same indentation. Each argument list
+    // can then make its own decision about fitting on a line.
+    fn chained_call(&self, call: &SyntaxNode) -> Doc {
+        let mut current = call.clone();
+        let mut links = Vec::new();
+        let base = loop {
+            let parts = solid_children(&current);
+            let Some(receiver) = parts
+                .first()
+                .and_then(|p| p.as_node())
+                .filter(|n| n.kind() == K::ARG)
+            else {
+                break self.node(&current);
+            };
+            links.push(self.nested(|| self.row(&parts[1..])));
+            match receiver.first_child() {
+                Some(inner) if inner.kind() == K::CALL_EXPR => current = inner,
+                _ => break self.node(receiver),
+            }
+        };
+        let tail = links
+            .into_iter()
+            .rev()
+            .flat_map(|link| [Doc::SoftLine, link]);
+        Doc::group(Doc::concat([
+            base,
+            Doc::nest(self.step(), Doc::concat(tail)),
+        ]))
+    }
+
     fn node(&self, node: &SyntaxNode) -> Doc {
         match node.kind() {
             K::QUERY => self.query(node),
             K::PAREN_QUERY => self.parenthesized(node),
             K::SUBPIPELINE => self.subpipeline(node),
+            K::CALL_EXPR if node.first_child().is_some_and(|c| c.kind() == K::ARG) => {
+                self.chained_call(node)
+            }
             K::ARG_LIST => self.arguments(node),
             K::LAMBDA_ARG => {
                 let children = solid_children(node);
@@ -988,6 +1022,9 @@ impl Formatter {
             if let (Some(distinct), Some(first)) = (distinct, items.first_mut()) {
                 let doc = std::mem::replace(&mut first.doc, Doc::text(""));
                 first.doc = Doc::concat([self.element(distinct), Doc::text(" "), doc]);
+            }
+            if let (Some(distinct), true) = (distinct, items.is_empty()) {
+                items.push(Item::new(self.element(distinct)));
             }
             let clauses: Vec<Doc> = inner[end..].iter().map(|c| self.element(c)).collect();
             (items, trailing, clauses)

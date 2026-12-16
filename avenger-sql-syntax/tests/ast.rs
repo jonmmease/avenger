@@ -354,3 +354,24 @@ fn lambda_arguments() {
     assert_eq!(b.names().count(), 2);
     assert!(b.expr().is_some());
 }
+
+#[test]
+fn chains_keep_the_written_arguments_and_bind_the_receiver_first() {
+    let ast::Expr::CallExpr(call) = expr("t.x.(SAFE.DIV)(2)") else {
+        panic!()
+    };
+    assert_eq!(call.path().unwrap().names().unwrap(), ["SAFE", "DIV"]);
+    let list = call.arg_list().unwrap();
+    assert_eq!(list.written_arguments().count(), 1);
+    assert_eq!(
+        list.arguments()
+            .map(|a| a.syntax().to_string())
+            .collect::<Vec<_>>(),
+        ["t.x", "2"]
+    );
+    let ast::Expr::CallExpr(call) = expr("t.x.div(2)") else {
+        panic!()
+    };
+    assert!(call.receiver().is_none());
+    assert_eq!(call.path().unwrap().names().unwrap(), ["t", "x", "div"]);
+}

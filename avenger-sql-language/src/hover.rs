@@ -395,10 +395,11 @@ fn call_node(root: &SyntaxNode, range: TextRange) -> Option<SyntaxNode> {
         avenger_sql_syntax::SyntaxElement::Node(node) => node,
         avenger_sql_syntax::SyntaxElement::Token(token) => token.parent()?,
     };
-    start
-        .ancestors()
-        .filter(|node| node.kind() == SyntaxKind::ARG_LIST)
-        .find_map(|list| list.parent())
+    start.ancestors().find_map(|node| match node.kind() {
+        SyntaxKind::ARG_LIST => node.parent(),
+        SyntaxKind::ARG => node.parent().filter(|n| n.kind() == SyntaxKind::CALL_EXPR),
+        _ => None,
+    })
 }
 
 /// The hover of the constructor `function` under the name `written`, which fills `place`: its

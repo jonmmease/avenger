@@ -728,6 +728,28 @@ pub enum DefaultWindow {
 }
 
 impl Function {
+    /// Whether a call can supply its first argument before a dot.
+    pub fn chainable(&self) -> bool {
+        self.kind != FunctionKind::Table
+            && !matches!(
+                self.name.as_str(),
+                "REPLACE_FIELDS" | "GROUPING" | "selected"
+            )
+            && self.forms.iter().any(|form| {
+                form.signature
+                    .args
+                    .iter()
+                    .find(|arg| !arg.named_only)
+                    .is_some_and(|arg| {
+                        !arg.writes
+                            && matches!(
+                                arg.accept,
+                                Accept::Value(_) | Accept::Const(_) | Accept::OneOf(_)
+                            )
+                    })
+            })
+    }
+
     fn new(name: &str, kind: FunctionKind, summary: &str, clauses: Clauses) -> Self {
         Self {
             name: name.to_string(),

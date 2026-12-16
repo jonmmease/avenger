@@ -1365,3 +1365,15 @@ fn reduce_scopes_and_flag() {
         assert_eq!(item(&items, "ignore_nulls").is_some(), expected, "{args}");
     }
 }
+
+#[test]
+fn chained_calls_complete_after_an_expression_but_not_a_bare_column() {
+    let (items, _) = complete("FROM penguins |> SELECT (species).$0");
+    assert_eq!(item(&items, "UPPER").unwrap().insert, "UPPER()");
+    assert!(item(&items, "REPLACE_FIELDS").is_none());
+    assert!(item(&items, "PI").is_none());
+    let (items, _) = complete("FROM penguins |> SELECT species.$0");
+    assert!(item(&items, "UPPER").is_none());
+    let (items, _) = complete("FROM penguins |> SELECT (1).(SAFE.$0");
+    assert!(item(&items, "SQRT").is_some());
+}

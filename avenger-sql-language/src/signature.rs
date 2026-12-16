@@ -229,7 +229,7 @@ fn at(list: &ast::ArgList, offset: Offset) -> At {
         position: None,
         name: None,
         named: Vec::new(),
-        positional: 0,
+        positional: usize::from(list.receiver().is_some()),
         lambdas: Vec::new(),
     };
     // The argument at the cursor is the one after the commas before it.
@@ -239,7 +239,7 @@ fn at(list: &ast::ArgList, offset: Offset) -> At {
         })
         .count();
     let mut at_cursor = false;
-    for (i, argument) in list.arguments().enumerate() {
+    for (i, argument) in list.written_arguments().enumerate() {
         let here = i == index;
         at_cursor |= here;
         if let ast::Argument::LambdaArg(lambda) = &argument {

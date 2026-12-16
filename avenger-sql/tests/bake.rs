@@ -935,6 +935,7 @@ async fn reduction_state_survives_binding_and_simplification() {
     let sql = "DECLARE start_value INT64 DEFAULT 2;
         DECLARE events DEFAULT [1,NULL,2];
         FROM UNNEST([1,2]) AS n |> SELECT
+        (events).ARRAY_FILTER(x->x IS NOT NULL).ARRAY_SUM()=3 AS chained,
         ARRAY_REDUCE(events,start_value,(s,v,i)->s+v*n+i,s->[s,n],ignore_nulls=>TRUE)=[4+3*n,n] AS mapped,
         ARRAY_REDUCE(events,STRUCT(n AS x),(s,v)->REPLACE_FIELDS(s,v+n AS x),s->s.x)=2+n AS updated,
         ARRAY_REDUCE(ARRAY<INT64>[],n,(s,x)->ARRAY_REDUCE([x],CAST('bad' AS INT64),(a,y)->a+y))=n AS skipped,

@@ -221,6 +221,10 @@
 (field_expr
   (name_ref) @property)
 
+; A bare path before a parenthesized function name.
+(call_expr . receiver: (name_ref) @variable)
+(call_expr (name_ref) . (name_ref) @property)
+
 (name_list
   (name_ref) @variable)
 

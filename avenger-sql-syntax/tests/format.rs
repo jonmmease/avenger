@@ -283,3 +283,13 @@ fn lambda_formatting() {
             .contains("(x, i) -> x > i")
     );
 }
+
+#[test]
+fn chained_calls() {
+    for sql in [
+        "FROM t |> SELECT (n).(SAFE.SQRT)(), (s).f.g(2), a[OFFSET(0)].ABS()",
+        "FROM t |> AGGREGATE (n).COUNT(DISTINCT), (n).ARRAY_AGG(ORDER BY n LIMIT 3)",
+        "FROM t |> SELECT (n) /*here*/ .ABS().APPLY(x -> x*x), (n).SUM() OVER ().ABS()",
+        "FROM t |> SELECT (numbers).ARRAY_FILTER(x -> x > 0).ARRAY_TRANSFORM(x -> x * x).ARRAY_SUM().APPLY(x -> x + 1) AS result",
+    ] { check(sql, Role::Script); }
+}

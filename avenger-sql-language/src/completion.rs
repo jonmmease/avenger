@@ -303,6 +303,7 @@ impl Document {
                 return finish(range, replace, items, quote);
             }
             self.fields(dot, scope, &mut items);
+            self.chained_functions(dot, replace, &mut items);
             return finish(range, replace, items, quote);
         }
 
@@ -772,6 +773,51 @@ impl Document {
             }
         }
         locals
+    }
+
+    fn chained_functions(&self, dot: &SyntaxToken, replace: TextRange, items: &mut Items) {
+        let Some(parent) = dot.parent() else { return };
+        // A trailing dot on an unfinished path, such as t., is temporarily
+        // a field expression too. Keep its namespace and column suggestions.
+        let safe = match parent.kind() {
+            SyntaxKind::FIELD_EXPR => {
+                let base = ast::FieldExpr::cast(parent).and_then(|f| f.expr());
+                if matches!(base, None | Some(ast::Expr::PathExpr(_))) {
+                    return;
+                }
+                false
+            }
+            SyntaxKind::CALL_EXPR => false,
+            SyntaxKind::PATH
+                if parent
+                    .parent()
+                    .and_then(ast::CallExpr::cast)
+                    .is_some_and(|c| c.receiver().is_some())
+                    && ast::Path::cast(parent)
+                        .and_then(|path| path.name_refs().next()?.text())
+                        .is_some_and(|n| n.eq_ignore_ascii_case("safe")) =>
+            {
+                true
+            }
+            _ => return,
+        };
+        let place = self.model().place_at(dot.text_range().start());
+        let insert_parens = !safe
+            && !self.text[usize::from(replace.end())..]
+                .trim_start()
+                .starts_with('(');
+        for f in self.library.functions() {
+            if f.chainable()
+                && (!safe || f.safe)
+                && place.map_or(f.kind == FunctionKind::Scalar, |p| p.takes(f))
+            {
+                let mut item = self.function_item(f);
+                if insert_parens {
+                    item.insert.push_str("()");
+                }
+                items.push(item);
+            }
+        }
     }
 
     /// After `name.`, the columns of the range variable `name`, or the fields of the struct

@@ -27,6 +27,23 @@ fn name_text(node: &SyntaxNode) -> Option<String> {
     }
 }
 
+impl ArgList {
+    /// The first positional argument of a chained call lies before the dot,
+    /// outside this list's parentheses.
+    pub fn receiver(&self) -> Option<Arg> {
+        CallExpr::cast(self.syntax.parent()?)?.receiver()
+    }
+
+    /// Arguments in binding order. For punctuation and cursor positions
+    /// within the parentheses use written_arguments instead.
+    pub fn arguments(&self) -> impl Iterator<Item = Argument> + use<> {
+        self.receiver()
+            .map(Argument::Arg)
+            .into_iter()
+            .chain(self.written_arguments())
+    }
+}
+
 impl Name {
     /// The name, without its backticks and with its escapes decoded.
     pub fn text(&self) -> Option<String> {

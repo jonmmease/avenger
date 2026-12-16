@@ -407,3 +407,25 @@ fn reduction_signatures_keep_both_lambda_arities() {
         assert_eq!(h.signatures[form].active_parameter, Some(param), "{args}");
     }
 }
+
+#[test]
+fn chained_calls_bind_the_input_before_the_written_arguments() {
+    for (sql, expected) in [
+        (
+            "FROM penguins |> SELECT (species).SUBSTR($0)",
+            Some("position: INT64"),
+        ),
+        (
+            "FROM penguins |> SELECT (species).SUBSTR(1,$0)",
+            Some("length: INT64"),
+        ),
+        ("FROM penguins |> SELECT (species).UPPER($0)", None),
+    ] {
+        let help = help(sql).unwrap();
+        assert_eq!(
+            active(&help.signatures[help.active_signature]),
+            expected,
+            "{sql}"
+        );
+    }
+}
