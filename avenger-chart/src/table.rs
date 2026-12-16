@@ -135,11 +135,11 @@ impl Tables {
             (Some(Size::Length(a)), Some(Size::Length(b))) => {
                 known.size = Some(Size::Length(a.max(*b)))
             }
-            (Some(Size::Share(_)), Some(Size::Length(_))) => *known = track,
-            (Some(Size::Length(_)), Some(Size::Share(_))) => {}
-            (Some(Size::Share(_)), Some(Size::Share(_)))
+            (Some(Size::Fr(_)), Some(Size::Length(_))) => *known = track,
+            (Some(Size::Length(_)), Some(Size::Fr(_))) => {}
+            (Some(Size::Fr(_)), Some(Size::Fr(_)))
                 if size_key(Some(known)) == size_key(Some(&track)) => {}
-            (Some(Size::Share(_)), Some(Size::Share(_))) => {
+            (Some(Size::Fr(_)), Some(Size::Fr(_))) => {
                 return Err(ChartError::invalid(
                     path,
                     format!(
@@ -162,7 +162,7 @@ type SizeKey = (Option<f32>, (f32, Option<f32>));
 fn size_key(track: Option<&proto::Track>) -> SizeKey {
     match track.and_then(|track| track.size.as_ref()) {
         Some(track::Size::Length(length)) => (Some(*length), (0.0, None)),
-        Some(track::Size::Share(share)) => (None, (*share, track.and_then(|track| track.max))),
+        Some(track::Size::Fr(share)) => (None, (*share, track.and_then(|track| track.max))),
         None => (None, (1.0, None)),
     }
 }

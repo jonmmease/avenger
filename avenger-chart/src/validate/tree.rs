@@ -1101,16 +1101,16 @@ pub(crate) fn track_size(track: &proto::Track, path: &str) -> Result<()> {
         Some(track::Size::Length(length)) => {
             non_negative(Some(f64::from(*length)), &format!("{path}.length"))?
         }
-        Some(track::Size::Share(share)) => {
-            let name = "share";
+        Some(track::Size::Fr(share)) => {
+            let name = "fr";
             positive(Some(f64::from(*share)), &format!("{path}.{name}"))?
         }
         None => {}
     }
-    if track.max.is_some() && !matches!(track.size, Some(track::Size::Share(_))) {
+    if track.max.is_some() && !matches!(track.size, Some(track::Size::Fr(_))) {
         return Err(fail(
             format!("{path}.max"),
-            "a track has a maximum only with a share",
+            "a track has a maximum only with fr",
         ));
     }
     positive(track.max.map(f64::from), &format!("{path}.max"))

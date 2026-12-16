@@ -485,8 +485,8 @@ fn a_wrap_with_a_row_height_share_stops_its_rows_at_the_maximum() {
             .map(|plot| plot.rect[3])
             .collect()
     };
-    let shared = heights(&wrap(Some(Track::share(1.0))));
-    let capped = heights(&wrap(Some(Track::share(1.0).max(150.0))));
+    let shared = heights(&wrap(Some(Track::fr(1.0))));
+    let capped = heights(&wrap(Some(Track::fr(1.0).max(150.0))));
     assert_eq!(shared.len(), 3);
     assert_eq!(capped.len(), 3);
     for (shared, capped) in shared.iter().zip(&capped) {

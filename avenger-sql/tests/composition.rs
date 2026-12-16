@@ -117,7 +117,7 @@ async fn facet_wrap_takes_the_options_of_a_wrap() {
            chart, \
            species, \
            max_columns => 2, \
-           row_height => row_height(share => 1, max => 300), \
+           row_height => row_height(fr => 1, max => 300), \
          ) AS chart",
         scatter("species")
     ))
@@ -127,7 +127,7 @@ async fn facet_wrap_takes_the_options_of_a_wrap() {
     };
     assert_eq!(wrap.max_columns, Some(2));
     let row = wrap.row_height.as_ref().unwrap();
-    assert_eq!(row.size, Some(proto::track::Size::Share(1.0)));
+    assert_eq!(row.size, Some(proto::track::Size::Fr(1.0)));
     assert_eq!(row.max, Some(300.0));
     assert_eq!(wrap.children.len(), 3);
     // A number is the length of the row.
@@ -195,11 +195,17 @@ async fn the_tracks_of_a_concat_take_lengths_or_tracks() {
             (Some(Size::Length(400.0)), None)
         ]
     );
+    let removed = error(&format!(
+        "FROM ({}) |> SELECT hconcat(a, b, tracks => [track(share => 1), track(400)]) AS chart",
+        three()
+    ))
+    .await;
+    assert!(removed.contains("share"), "{removed}");
     let mixed = chart(&format!(
         "FROM ({}) |> SELECT hconcat(\
            a, \
            b, \
-           tracks => [track(200), track(share => 2, max => 600)], \
+           tracks => [track(200), track(fr => 2, max => 600)], \
          ) AS chart",
         three()
     ))
@@ -208,17 +214,17 @@ async fn the_tracks_of_a_concat_take_lengths_or_tracks() {
         sizes(&mixed),
         [
             (Some(Size::Length(200.0)), None),
-            (Some(Size::Share(2.0)), Some(600.0))
+            (Some(Size::Fr(2.0)), Some(600.0))
         ]
     );
     let message = error(&format!(
-        "FROM ({}) |> SELECT hconcat(a, b, tracks => [track(200, share => 2), track(400)]) \
+        "FROM ({}) |> SELECT hconcat(a, b, tracks => [track(200, fr => 2), track(400)]) \
          AS chart",
         three()
     ))
     .await;
     assert!(
-        message.contains("`share` sets the same choice as `length`"),
+        message.contains("`fr` sets the same choice as `length`"),
         "{message}"
     );
 }

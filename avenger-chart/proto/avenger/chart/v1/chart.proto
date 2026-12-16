@@ -369,7 +369,7 @@ message Concat {
   optional float gap = 5;
   // One track for each child, in the order of the children, or no tracks, which gives no track a
   // size. A track without a size gives its child's track none, so the track takes the sizes that
-  // the other concats and the plots of the table give it, or a share of weight 1 when none does.
+  // the other concats and the plots of the table give it, or 1fr when none does.
   // Nested concats place their children in one table of tracks, so a column of rows lines up the
   // children of its rows, and a child that is a concat in the same direction places its children in
   // the tracks of this concat. A child that spans more than one track along this concat, such as a
@@ -479,7 +479,7 @@ message Wrap {
   ViewScope view_scope = 15;
 }
 
-// The size of a child along the direction of its concat, or of a row of a wrap.
+// The size of a child along the direction of its concat, of a row of a wrap, or of a grid track.
 message Track {
   // When unset, the track gives no size: a track of a concat takes its size as `Concat.tracks`
   // describes, and a row of a wrap takes the height that the styles give.
@@ -487,12 +487,11 @@ message Track {
     // A fixed length, in pixels, at least 0 and finite. A number converts to a track of this
     // length.
     float length = 1 [(avenger.chart.v1.lift) = true];
-    // A share, by this weight, of the length that the fixed tracks and the gaps leave. The weight
-    // is more than 0 and finite.
-    float share = 2;
+    // A positive finite CSS Grid fractional factor. A lone 0.5fr takes half
+    // the available space, subject to the track minimum.
+    float fr = 2;
   }
-  // The largest length of a track with a share, in pixels, more than 0 and finite. When unset,
-  // the track has no maximum. A track without a share has no maximum, so it does not set it.
+  // Optional upper limit in pixels for a fractional concat or wrap track.
   optional float max = 3;
 
 }

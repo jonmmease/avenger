@@ -275,7 +275,7 @@ fn chart() -> Chart {
     // The world map's column is the wider, since the map is wider than it is tall.
     Chart::builder(
         Concat::new(Direction::Row)
-            .tracks([Track::share(1.0), Track::share(1.6)])
+            .tracks([Track::fr(1.0), Track::fr(1.6)])
             .children([globe, world]),
     )
     .number_format_syntax("d3")

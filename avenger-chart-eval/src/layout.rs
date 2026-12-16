@@ -591,8 +591,8 @@ pub(crate) fn padding(style: &ComputedStyle) -> Edges {
 fn track(track: Option<&proto::Track>) -> Track {
     match track.and_then(|track| track.size.as_ref().map(|size| (size, track.max))) {
         Some((track::Size::Length(length), _)) => Track::px(*length),
-        Some((track::Size::Share(share), Some(max))) => Track::fr_max(*share, max),
-        Some((track::Size::Share(share), None)) => Track::fr(*share),
+        Some((track::Size::Fr(share), Some(max))) => Track::fr_max(*share, max),
+        Some((track::Size::Fr(share), None)) => Track::fr(*share),
         None => Track::fr(1.0),
     }
 }

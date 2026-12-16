@@ -2165,10 +2165,10 @@ fn a_resolve_of_a_plot_sets_no_projection() {
     );
 }
 
-/// A track's share is more than 0, and a track has a maximum only with a share, in the tracks of
+/// A track's share is more than 0, and a track has a maximum only with fr, in the tracks of
 /// a concat and in the row height of a wrap.
 #[test]
-fn a_track_has_a_maximum_only_with_a_share() {
+fn a_track_has_a_maximum_only_with_fr() {
     use proto::track::Size;
     let track = |size: Option<Size>, max: Option<f32>| proto::Track { size, max };
     let concat = |track: proto::Track| {
@@ -2184,25 +2184,25 @@ fn a_track_has_a_maximum_only_with_a_share() {
         });
         parts
     };
-    read(concat(track(Some(Size::Share(2.0)), Some(600.0)))).unwrap();
+    read(concat(track(Some(Size::Fr(2.0)), Some(600.0)))).unwrap();
     read(concat(track(Some(Size::Length(200.0)), None))).unwrap();
     invalid(
         concat(track(Some(Size::Length(200.0)), Some(600.0))),
         "root.concat.tracks[0].max",
-        "a maximum only with a share",
+        "a maximum only with fr",
     );
     invalid(
         concat(track(None, Some(600.0))),
         "root.concat.tracks[0].max",
-        "a maximum only with a share",
+        "a maximum only with fr",
     );
     invalid(
-        concat(track(Some(Size::Share(0.0)), None)),
-        "root.concat.tracks[0].share",
+        concat(track(Some(Size::Fr(0.0)), None)),
+        "root.concat.tracks[0].fr",
         "more than 0",
     );
     invalid(
-        concat(track(Some(Size::Share(1.0)), Some(0.0))),
+        concat(track(Some(Size::Fr(1.0)), Some(0.0))),
         "root.concat.tracks[0].max",
         "more than 0",
     );
@@ -2223,15 +2223,15 @@ fn a_track_has_a_maximum_only_with_a_share() {
         });
         parts
     };
-    read(wrap(track(Some(Size::Share(1.0)), Some(300.0)))).unwrap();
+    read(wrap(track(Some(Size::Fr(1.0)), Some(300.0)))).unwrap();
     invalid(
         wrap(track(Some(Size::Length(200.0)), Some(300.0))),
         "root.wrap.row_height.max",
-        "a maximum only with a share",
+        "a maximum only with fr",
     );
     invalid(
-        wrap(track(Some(Size::Share(-1.0)), None)),
-        "root.wrap.row_height.share",
+        wrap(track(Some(Size::Fr(-1.0)), None)),
+        "root.wrap.row_height.fr",
         "more than 0",
     );
 }

@@ -54,10 +54,10 @@ part_rules(axis_ticks, axis_labels, axis_title, legend, facet_labels, facet_titl
   facet_labels: one of keep, collapse, merge
   facet_title: one of keep, collapse, merge
   attribution: one of keep, collapse, merge
-track(value, length, share, max)
+track(value, length, fr, max)
   value (positional): integer -> length; float -> length
   length: number
-  share: number
+  fr: number
   max: number
 resolve(x, y, theta, radius, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, projection)
   x: one of shared, independent

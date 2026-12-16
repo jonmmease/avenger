@@ -710,7 +710,7 @@ fn a_track_sizes_the_cell_of_a_leaf_and_a_wrap_of_leaves_has_a_natural_size() {
             NodeBuilder::from(WidgetNode::new(origin_boxes())),
             cars_plot().into(),
         ])
-        .tracks([Track::length(250.0), Track::share(1.0)]);
+        .tracks([Track::length(250.0), Track::fr(1.0)]);
     let chart = Chart::builder(row).selections(filter()).build().unwrap();
     let evaluated = evaluate(&chart, [600.0, 300.0]);
     assert_eq!(leaf_rect(&evaluated, "origin")[2], 250.0);
