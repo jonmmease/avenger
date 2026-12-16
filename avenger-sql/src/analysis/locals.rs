@@ -12,7 +12,7 @@ use avenger_sql_syntax::{
     TextRange,
 };
 use datafusion::{
-    arrow::datatypes::{DataType, Field},
+    arrow::datatypes::{DataType, Field, FieldRef},
     functions::core::expr_fn as core,
     functions_nested::expr_fn::make_array,
     logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder},
@@ -38,6 +38,11 @@ pub(super) fn bind(id: String, value: Expr, body: Expr) -> Expr {
         ),
         lit(1i64),
     )
+}
+
+enum LambdaResult {
+    Predicate,
+    Map,
 }
 
 enum Binding {
@@ -350,8 +355,15 @@ impl Pass<'_> {
         let result = self.lambda_body(
             lambda,
             &function.name,
-            field.clone(),
-            op == Operation::Transform,
+            &[
+                field.clone(),
+                Field::new("index", DataType::Int64, false).into(),
+            ],
+            if op == Operation::Transform {
+                LambdaResult::Map
+            } else {
+                LambdaResult::Predicate
+            },
             safe,
             scope,
         );
@@ -470,8 +482,8 @@ impl Pass<'_> {
         &mut self,
         lambda: &ast::LambdaArg,
         function: &str,
-        field: datafusion::arrow::datatypes::FieldRef,
-        mapped: bool,
+        params: &[FieldRef],
+        result_type: LambdaResult,
         safe: bool,
         scope: Scope,
     ) -> Option<(Vec<String>, Expr, DataType, TextRange)> {
@@ -480,7 +492,7 @@ impl Pass<'_> {
             array::{element_field, lambda},
             Ty,
         };
-        use std::sync::Arc;
+        let field = &params[0];
         let names = lambda.names().collect::<Vec<_>>();
         let frame = self.locals.len();
         let body_scope = Scope {
@@ -521,7 +533,7 @@ impl Pass<'_> {
                     (element_id.clone(), field.clone(), element.clone())
                 } else {
                     let id = format!("$lambda_{}_{}", usize::from(at.start()), self.locals.len());
-                    let param = Arc::new(Field::new("index", DataType::Int64, false));
+                    let param = params[i].clone();
                     ids.push(id.clone());
                     let value =
                         Expr::LambdaVariable(datafusion::logical_expr::expr::LambdaVariable::new(
@@ -559,6 +571,7 @@ impl Pass<'_> {
                 .to_field(scope.schema?)
                 .map_err(|e| self.datafusion_error(at, e))
                 .ok()?;
+            let mapped = matches!(result_type, LambdaResult::Map);
             if out.data_type() == &DataType::Null {
                 body = library::cast(
                     body,
@@ -712,7 +725,14 @@ impl Pass<'_> {
                 return None;
             }
             let field = library::array::zip::element(&names, &items);
-            Some(self.lambda_body(lambda, &function.name, field, true, safe, scope))
+            Some(self.lambda_body(
+                lambda,
+                &function.name,
+                &[field],
+                LambdaResult::Map,
+                safe,
+                scope,
+            ))
         } else {
             None
         };
