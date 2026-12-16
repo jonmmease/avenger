@@ -349,31 +349,42 @@ pub(crate) fn track_sizes(
     sizes
 }
 
-/// Overlapping spans all start from the same base sizes. Keep the largest
-/// increase per track so the order of the items cannot change their minima.
+/// Flexible tracks receive the whole spanning minimum after fixed costs.
+/// A single-track floor can then raise its own column without reducing
+/// the shares of the other tracks.
 fn grow_flexible_minima(
     problem: &TrackOwnerProblem,
     sizes: &mut TrackSizes,
     gaps: &[f64],
     flexible: Vec<usize>,
 ) {
-    let base = sizes.base.clone();
     for index in flexible {
         let item = &problem.items[index];
-        let span = item.start..item.end;
-        let missing = item.min - extent(&base[span.clone()], &gaps[item.start..item.end - 1]);
-        if missing <= 0.0 {
+        let mut space = item.min - gaps[item.start..item.end - 1].iter().sum::<f64>();
+        let mut weight_sum = 0.0;
+        let mut count = 0;
+        for i in item.start..item.end {
+            if let TrackSize::Fr { weight, basis, .. } = problem.tracks[i] {
+                weight_sum += f64::from(weight);
+                count += 1;
+                space -= f64::from(basis);
+            } else {
+                space -= sizes.base[i];
+            }
+        }
+        if space <= 0.0 {
             continue;
         }
-        let weights = span.filter_map(|i| match problem.tracks[i] {
-            TrackSize::Fr { weight, .. } => Some((i, f64::from(weight))),
-            _ => None,
-        });
-        let sum: f64 = weights.clone().map(|(_, w)| w).sum();
-        let count = weights.clone().count() as f64;
-        for (i, weight) in weights {
-            let share = if sum > 0.0 { weight / sum } else { 1.0 / count };
-            let required = base[i] + missing * share;
+        for i in item.start..item.end {
+            let TrackSize::Fr { weight, basis, .. } = problem.tracks[i] else {
+                continue;
+            };
+            let share = if weight_sum > 0.0 {
+                f64::from(weight) / weight_sum
+            } else {
+                1.0 / f64::from(count)
+            };
+            let required = f64::from(basis) + space * share;
             if required > sizes.base[i] {
                 sizes.base[i] = required;
                 if let Some(provenance) = &mut sizes.provenance {
@@ -498,7 +509,7 @@ fn equalize_groups(
 
 /// Natural size uses one fraction across the whole grid. For each spanning
 /// item, solve only the tracks it crosses, counting interior gaps once.
-/// https://www.w3.org/TR/css-grid-2/#algo-flex-tracks
+/// <https://www.w3.org/TR/css-grid-2/#algo-flex-tracks>
 pub(crate) fn max_content(
     tracks: &[TrackSize],
     sizes: &TrackSizes,

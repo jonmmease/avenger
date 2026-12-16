@@ -780,6 +780,19 @@ fn a_heading_spanning_flexible_tracks_sets_the_natural_width_but_not_the_minimum
 }
 
 #[test]
+fn a_spanning_minimum_competes_with_each_columns_own_floor() {
+    // Chrome gives 75px and 225px to the heading's explicit 300px
+    // minimum, then the first column's own 80px minimum wins.
+    let grid = Grid::new([Track::fr(1.), Track::fr(3.)], auto(2))
+        .child(GridSlot::new(0, 0).span(2, 1), leaf(300., 10.))
+        .child(GridSlot::new(0, 1), leaf(80., 10.))
+        .child(GridSlot::new(1, 1), leaf(120., 10.))
+        .id("grid");
+    assert_eq!(widths(&sized(grid.clone(), 220., 20.), "grid"), [80., 225.]);
+    assert_eq!(widths(&no_canvas(grid), "grid"), [80., 240.]);
+}
+
+#[test]
 fn one_fraction_sizes_rows_inside_and_outside_a_span() {
     let grid = Grid::new(auto(1), [Track::px(40.), Track::fr(2.), Track::fr(1.)])
         .row_gap(Gap::new(10.))
