@@ -4,6 +4,10 @@
 Copy the header beside your C source. Keep the copyright notice with your copy.
 The [Rust SDK](README.md) and this header use the same [ABI](../avenger-wasm-abi/README.md).
 
+Run `avenger wasm init --language c square-c` for a starter with a Makefile
+and a query. The [Graphviz example](../examples/quarto-graphviz) shows how
+to link a C library and return a struct for each row of a window partition.
+
 ## A batch of values
 
 Define a handler, then declare the SQL signature once in one translation unit.

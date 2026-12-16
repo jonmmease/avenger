@@ -10,7 +10,8 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { repo } from "./javascript-runtime.mjs";
 
-const project = await mkdtemp(join(tmpdir(), "avenger-wasm-"));
+const root = await mkdtemp(join(tmpdir(), "avenger-wasm-"));
+let project = join(root, "umap");
 const binary = process.env.AVENGER || join(repo, "target/release/avenger");
 const engine = process.env.ENGINE || "chromium";
 let browser, html;
@@ -44,7 +45,16 @@ const server = createServer(async (req, res) => {
   }
 });
 
-async function render(name, source, publish = true) {
+async function changed(before, target) {
+  for (let i = 0; i < 40; i++) {
+    const after = await target.screenshot();
+    if (!after.equals(before)) return after;
+    await target.page().waitForTimeout(50);
+  }
+  assert.fail("the linked chart should change");
+}
+
+async function render(name, source, { publish = true, javascript = true } = {}) {
   const document = join(project, name + ".av.qmd");
   if (source) await writeFile(document, source);
   const text = await readFile(document, "utf8");
@@ -58,6 +68,7 @@ async function render(name, source, publish = true) {
     image: { format: "svg" },
   });
   const env = { ...process.env, AVENGER_ALLOW_WASM: "1", AVENGER_ALLOW_JS: "1", AVENGER_OFFLINE: "1" };
+  if (!javascript) delete env.AVENGER_ALLOW_JS;
   const result = JSON.parse(
     execFileSync(binary, ["quarto2-engine"], { input, env, encoding: "utf8", maxBuffer: 32 << 20 }),
   );
@@ -112,9 +123,9 @@ try {
   const loop = await render("loop", example("-3.0"));
   const fixed = await render("fixed");
   assert.equal(fixed.config.graphBindings, undefined);
-  const still = await render("fixed", undefined, false);
+  const still = await render("fixed", undefined, { publish: false });
   assert(!still.header && still.cells.every((c) => c.outputs[0].data["image/svg+xml"]));
-  await assert.rejects(render("refit", undefined, false), (e) =>
+  await assert.rejects(render("refit", undefined, { publish: false }), (e) =>
     /publication directory/.test(String(e.stdout)),
   );
   const live = await render("refit");
@@ -135,12 +146,16 @@ try {
   const origin = "http://127.0.0.1:" + server.address().port;
   browser = await createRequire(import.meta.url)("playwright")[engine].launch({
     channel: engine === "chromium" ? "chrome" : undefined,
-    headless: true,
+    headless: process.env.HEADED !== "1",
+    ...(engine === "firefox" && { firefoxUserPrefs: { "dom.webgpu.enabled": true } }),
   });
   const page = await browser.newPage({ viewport: { width: 900, height: 950 } });
   page.on("console", (m) => console.log(m.text().slice(0, 200)));
   page.on("pageerror", (e) => console.error(e.message));
   await page.goto(origin);
+  const painted = () => page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
   const change = Array.from(await readFile(new URL("./javascript-disabled.bin", import.meta.url)));
   const phases = await page.evaluate(
     async ({ good, trap, loop, live, change }) => {
@@ -216,14 +231,6 @@ try {
     const workers = page.workers();
     assert.equal(workers.length, 1);
     const calls = () => workers[0].evaluate(() => globalThis.fits || 0);
-    async function changed(before, target) {
-      for (let i = 0; i < 40; i++) {
-        const after = await target.screenshot();
-        if (!after.equals(before)) return after;
-        await page.waitForTimeout(50);
-      }
-      assert.fail("the linked chart should change");
-    }
     const drag = async (target, left, right) => {
       const { x, y } = await target.boundingBox();
       await page.mouse.move(x + left, y + 75);
@@ -232,9 +239,7 @@ try {
       await page.mouse.up();
       await page.mouse.move(740, 740);
     };
-    await page.evaluate(
-      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
-    );
+    await painted();
     const initial = await map.screenshot();
     assert.equal(await calls(), 0);
     await drag(charts.first(), 44, 62);
@@ -268,8 +273,72 @@ try {
     }
     console.log("UMAP only ran on refit and reset");
   }
+  // Serve the C example from its own project with only Wasm execution enabled.
+  await page.goto(origin);
+  project = join(root, "graphviz");
+  await cp(join(repo, "examples/quarto-graphviz"), project, {
+    recursive: true,
+    filter: (path) => !path.endsWith("_avenger") && !path.endsWith("/guest"),
+  });
+  const report = await render("pipeline", undefined, { javascript: false });
+  const graph = report.config.graphBindings[report.name];
+  assert.equal(graph.javascript, undefined);
+  assert.equal(Object.keys(graph.wasm.functions).length, 1);
+  // Run the real topology change even when a headless browser has no WebGPU adapter.
+  await page.evaluate(async ({ config, name, change }) => {
+    const { createRuntime } = await import(new URL(config.runtime, location.href));
+    const runtime = await createRuntime(config);
+    const peer = await runtime.openGraph(new URL(name, new URL(config.graphs, location.href)),
+      config.graphBindings[name]);
+    try {
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(Error("no Graphviz update")), 10000);
+        let first;
+        peer.onUpdate(({ bytes }) => {
+          if (!first) first = bytes;
+          else if (first.length !== bytes.length || first.some((v, i) => v !== bytes[i])) {
+            clearTimeout(timeout);
+            resolve();
+          }
+        });
+        peer.change(Uint8Array.from(change));
+      });
+    } finally {
+      peer.close();
+    }
+  }, { config: report.config, name: report.name, change });
+  assert.equal(await page.workers()[0].evaluate(() => globalThis.fits), 1);
+  console.log("Graphviz recomputed the layout in the worker");
+  if (await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()))) {
+    html = report.html;
+    await page.goto(origin + "/report");
+    await page.waitForFunction(() => {
+      const charts = [...document.querySelectorAll("avenger-chart")];
+      return charts.length === 2 && charts.every((c) => c.view);
+    });
+    const charts = page.locator("avenger-chart");
+    const diagram = charts.nth(1);
+    await painted();
+    const workers = page.workers();
+    assert.equal(workers.length, 1);
+    const calls = () => workers[0].evaluate(() => globalThis.fits || 0);
+    const initial = await diagram.screenshot();
+    assert.equal(await calls(), 0);
+    await diagram.click({ position: { x: 220, y: 141 } });
+    await page.mouse.move(800, 800);
+    const selected = await changed(initial, diagram);
+    assert.equal(await calls(), 0);
+    await charts.first().click({ position: { x: 10, y: 11 } });
+    await page.mouse.move(800, 800);
+    await changed(selected, diagram);
+    assert.equal(await calls(), 1);
+    console.log("Graphviz ran only when the prerequisites changed");
+  } else {
+    assert.notEqual(engine, "chromium", "Chromium requires WebGPU for the report test");
+    console.warn(engine, "skipped Graphviz clicks because WebGPU is unavailable");
+  }
 } finally {
   await browser?.close();
   server.close();
-  await rm(project, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 }

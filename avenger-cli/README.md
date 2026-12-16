@@ -113,7 +113,7 @@ FROM UNNEST([1.0, 2.0]) AS x
 
 Run `avenger query --allow-wasm -f example.av.sql`. The scalar squares the inputs in a batch. The window processes the ordered partition once, returning one row per input. Both rows have `y = 2 * (1 + 4)`, so the aggregate returns 200. Moving frames are unsupported.
 
-Inspect the module with `avenger wasm check square.wasm`. Plain `avenger check` and the editor also work without execution. Use `--allow-wasm` for trusted functions in `query`, `render`, `view`, `interact` and `check --run`. This includes imports and reloads. JavaScript requires its own `--allow-js` grant. For Quarto set `AVENGER_ALLOW_WASM=1`. The [penguin reports](../examples/quarto-umap) show how to compute coordinates once or expose an explicit refit. Only live functions need code on the page. Publish the entire `_avenger` directory with the site. See [query worker hosting and recovery](../avenger-query-web/README.md#wasm-functions).
+Inspect the module with `avenger wasm check square.wasm`. Plain `avenger check` and the editor also work without execution. Use `--allow-wasm` for trusted functions in `query`, `render`, `view`, `interact` and `check --run`. This includes imports and reloads. JavaScript requires its own `--allow-js` grant. For Quarto set `AVENGER_ALLOW_WASM=1`. The [penguin reports](../examples/quarto-umap) show how to compute coordinates once or expose an explicit refit. The [Graphviz report](../examples/quarto-graphviz) uses a C window function to lay out a release pipeline. Selecting a step reuses the stored layout. Only live functions need code on the page. Publish the entire `_avenger` directory with the site. See [query worker hosting and recovery](../avenger-query-web/README.md#wasm-functions).
 
 ### Building a module
 
