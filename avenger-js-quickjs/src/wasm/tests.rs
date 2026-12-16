@@ -167,7 +167,7 @@ fn callbacks_reenter_and_preserve_exceptions() {
       if (x===-3) return other.f(1);
       if (x===-4) { try {e.f(-1)} catch(err) {throw err+1} }
       if (x===-5) return {valueOf(){e.g.value=7; e.mem.grow(1);return e.g.value}};
-      if (x===0) return true;
+      if (x===0) {e.g.value=3; return e.g.value===3;}
       return 1+e.f(x-1);
     }}}).exports;
     check(e.f(3)===4);

@@ -62,9 +62,20 @@ impl Guest {
                 wasmtime::Func::new(
                     &mut store,
                     import.ty().unwrap_func().clone(),
-                    move |mut caller, args, out| {
-                        callback(caller.as_context_mut(), index, args, out)
-                            .ok_or_else(|| wasmtime::Error::msg("JavaScript callback failed"))
+                    move |mut caller, args, out| match callback(
+                        caller.as_context_mut(),
+                        index,
+                        args,
+                        out,
+                    ) {
+                        Some(Ok(())) => Ok(()),
+                        Some(Err(())) => Err(wasmtime::Error::msg("JavaScript callback threw")),
+                        None => {
+                            if let Some(pipe) = &caller.data().route {
+                                pipe.close();
+                            }
+                            Err(wasmtime::Error::msg("WebAssembly callback interrupted"))
+                        }
                     },
                 )
                 .into()
@@ -163,7 +174,7 @@ fn callback(
     index: usize,
     args: &[Val],
     out: &mut [Val],
-) -> Option<()> {
+) -> Option<Result<(), ()>> {
     let pipe = store.data().route.clone()?;
     let depth = store.data().depth;
     pipe.send(
@@ -176,12 +187,19 @@ fn callback(
         match event {
             Event::Return(value) if d == depth => {
                 restore(&mut store, data)?;
-                if let Some(value) = value.ok()? {
-                    *out.first_mut()? = value;
-                }
-                return Some(());
+                return match value {
+                    Ok(Some(value)) => {
+                        *out.first_mut()? = value;
+                        Some(Ok(()))
+                    }
+                    Ok(None) => Some(Ok(())),
+                    Err(()) => Some(Err(())),
+                };
             }
-            Event::Call(action) if d == depth + 1 && d <= 4 => {
+            Event::Call(action)
+                if d == depth + 1
+                    && (d <= 4 || (d == 5 && !matches!(action, Action::Call(..)))) =>
+            {
                 let (result, data) = enter(store.as_context_mut(), d, action, data)?;
                 pipe.send(d, Event::Done(result, None), data)?;
             }

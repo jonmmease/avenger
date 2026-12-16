@@ -92,12 +92,22 @@ impl Broker {
                 *worker = Some(Worker::start().ok()?);
             }
             let store = remote.guest.take()?;
-            worker
+            if let Err(err) = worker
                 .as_ref()?
                 .tx
                 .as_ref()?
                 .try_send((store, pipe.clone()))
-                .ok()?;
+            {
+                let (store, _) = match err {
+                    mpsc::TrySendError::Full(data) => data,
+                    mpsc::TrySendError::Disconnected(data) => {
+                        worker.take();
+                        data
+                    }
+                };
+                remote.guest.replace(Some(store));
+                return None;
+            }
             self.active.replace(Some(pipe.clone()));
             pipe
         } else {
@@ -131,7 +141,9 @@ impl Broker {
         if data.observed {
             refresh(ctx, state, state.get("buffer")?, &data.bytes, replace)?;
         }
-        self.scratch.replace(data);
+        if data.observed {
+            self.scratch.replace(data);
+        }
         Ok(())
     }
     pub fn invoke<'js>(
@@ -149,7 +161,7 @@ impl Broker {
                 "Cross-instance WebAssembly callback",
             ));
         }
-        if self.depth.get() >= 4 {
+        if self.depth.get() >= 4 && matches!(action, Action::Call(..)) {
             return Err(Exception::throw_range(
                 ctx,
                 "WebAssembly callback nesting limit",
@@ -162,6 +174,12 @@ impl Broker {
         let result = self.exchange(realm, ctx, state, remote, action, &frame);
         if realm.fatal.get().is_some() {
             frame.pipe.close();
+            if frame.depth == 1 {
+                // The helper owns no other stores. Let the interrupted guest
+                // release its charges before the next operation can start.
+                self.worker.take();
+                self.scratch.take();
+            }
         }
         result
     }
@@ -178,7 +196,11 @@ impl Broker {
         let closed = || realm.fail(ctx, CLOSED);
         let sync = || realm.fail(ctx, SYNC);
         let grow = matches!(action, Action::Grow(_));
-        let data = self.capture(state).map_err(|_| sync())?;
+        let data = if matches!(action, Action::Get(_) | Action::Set(..)) {
+            Transfer::default()
+        } else {
+            self.capture(state).map_err(|_| sync())?
+        };
         pipe.send(frame.depth, Event::Call(action), data)
             .ok_or_else(closed)?;
         let mut thrown = None;
@@ -193,7 +215,12 @@ impl Broker {
                     let result = match callback(ctx, state, index, args, &remote.returns[index]) {
                         Ok(v) => Ok(v),
                         Err(rquickjs::Error::Exception) => {
-                            thrown = Some(ctx.catch());
+                            let value = ctx.catch();
+                            if value.is_uncatchable_error() {
+                                realm.fatal.set(Some(CLOSED));
+                                return Err(ctx.throw(value));
+                            }
+                            thrown = Some(value);
                             Err(())
                         }
                         Err(_) => return Err(closed()),
