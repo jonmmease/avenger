@@ -303,6 +303,7 @@ impl Document {
                 return finish(range, replace, items, quote);
             }
             self.fields(dot, scope, &mut items);
+            self.chained_functions(&root, dot, replace, &mut items);
             return finish(range, replace, items, quote);
         }
 
@@ -774,6 +775,63 @@ impl Document {
         locals
     }
 
+    fn chained_functions(
+        &self,
+        root: &SyntaxNode,
+        dot: &SyntaxToken,
+        replace: TextRange,
+        items: &mut Items,
+    ) {
+        let Some(parent) = dot.parent() else { return };
+        // A trailing dot on an unfinished path, such as t., is temporarily
+        // a field expression too. Keep its namespace and column suggestions.
+        let safe = match parent.kind() {
+            SyntaxKind::FIELD_EXPR => {
+                let base = ast::FieldExpr::cast(parent).and_then(|f| f.expr());
+                if matches!(base, None | Some(ast::Expr::PathExpr(_))) {
+                    return;
+                }
+                false
+            }
+            SyntaxKind::CALL_EXPR => false,
+            SyntaxKind::PATH
+                if parent
+                    .parent()
+                    .and_then(ast::CallExpr::cast)
+                    .is_some_and(|c| c.receiver().is_some())
+                    && ast::Path::cast(parent)
+                        .and_then(|path| path.name_refs().next()?.text())
+                        .is_some_and(|n| n.eq_ignore_ascii_case("safe")) =>
+            {
+                true
+            }
+            _ => return,
+        };
+        let place = self.model().place_at(dot.text_range().start());
+        let receiver = self.model().field_base_at(dot.text_range().start());
+        let insert_parens = !safe
+            && !self.text[usize::from(replace.end())..]
+                .trim_start()
+                .starts_with('(');
+        let first = items.entries.len();
+        if !safe {
+            self.local_functions(root, replace.start(), place, true, items);
+        }
+        for f in self.library.functions() {
+            if f.chainable(receiver)
+                && (!safe || f.safe)
+                && place.map_or(f.kind == FunctionKind::Scalar, |p| p.takes(f))
+            {
+                items.push(self.function_item(f));
+            }
+        }
+        if insert_parens {
+            for item in &mut items.entries[first..] {
+                item.insert.push_str("()");
+            }
+        }
+    }
+
     /// After `name.`, the columns of the range variable `name`, or the fields of the struct
     /// column `name`.
     fn fields(&self, dot: &SyntaxToken, scope: Option<&OperatorScope>, items: &mut Items) {
@@ -1068,21 +1126,7 @@ impl Document {
                 items.push(item);
             }
         }
-        let aggregates = place.is_some_and(|place| place.aggregates || place.windows);
-        let windows = place.is_some_and(|place| place.windows);
-        for create in temporary_functions(&self.text, root, start) {
-            let kind = create.function_kind();
-            let takes = match kind {
-                ast::FunctionKind::Scalar => true,
-                ast::FunctionKind::Aggregate => aggregates,
-                ast::FunctionKind::Window => windows,
-                ast::FunctionKind::Table => false,
-            };
-            let role = FunctionRole::from(kind);
-            if takes {
-                items.extend_temporary(&create, role);
-            }
-        }
+        self.local_functions(root, start, place, false, items);
         // A component of the script where an expression stands, and one that reads the rows of
         // its call where an aggregate stands, since its call takes no window. Inside `tools =>
         // [...]`, only tools (offered by `array_elements`) belong, not components.
@@ -1101,6 +1145,36 @@ impl Document {
                 if !create.is_tool() && (rows || !reads_rows(&create)) {
                     items.extend_component(&create);
                 }
+            }
+        }
+    }
+
+    fn local_functions(
+        &self,
+        root: &SyntaxNode,
+        start: Offset,
+        place: Option<&Place>,
+        chained: bool,
+        items: &mut Items,
+    ) {
+        let aggregates = place.is_some_and(|place| place.aggregates || place.windows);
+        let windows = place.is_some_and(|place| place.windows);
+        for create in temporary_functions(&self.text, root, start) {
+            let kind = create.function_kind();
+            let takes = match kind {
+                ast::FunctionKind::Scalar => true,
+                ast::FunctionKind::Aggregate => aggregates,
+                ast::FunctionKind::Window => windows,
+                ast::FunctionKind::Table => false,
+            };
+            let role = FunctionRole::from(kind);
+            if takes
+                && (!chained
+                    || create
+                        .param_list()
+                        .is_some_and(|list| list.parameters().next().is_some()))
+            {
+                items.extend_temporary(&create, role);
             }
         }
     }
@@ -1307,6 +1381,13 @@ impl Document {
             return;
         };
         let named = named_before(&list, end);
+        if function.name == "ARRAY_REDUCE"
+            && !list
+                .arguments()
+                .any(|a| matches!(a, ast::Argument::LambdaArg(_)) && a.range().end() <= end)
+        {
+            return;
+        }
         if function.name == "ARRAY_ZIP"
             && list
                 .arguments()
@@ -1369,6 +1450,15 @@ impl Document {
             arg.label().is_some()
                 || (function.name == "ARRAY_ZIP" && matches!(arg, ast::Argument::LambdaArg(_)))
         }) {
+            return true;
+        }
+        if function.name == "ARRAY_REDUCE"
+            && earlier
+                .iter()
+                .filter(|a| matches!(a, ast::Argument::LambdaArg(_)))
+                .count()
+                == 2
+        {
             return true;
         }
         let positional = earlier.len();

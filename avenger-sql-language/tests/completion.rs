@@ -1344,3 +1344,43 @@ fn zip_arguments_follow_the_arrays() {
     assert!(item(&items, "transformation").is_none());
     assert!(item(&items, "ABS").is_none());
 }
+
+#[test]
+fn reduce_scopes_and_flag() {
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_REDUCE([1],STRUCT(0 AS score),(s,x)->bad_name,total->total.$0)");
+    assert!(item(&items, "score").is_some());
+    let (items,_) = complete("FROM penguins |> SELECT ARRAY_REDUCE([1],STRUCT(0 AS score),(s,x)->s,final_state->final_state.$0)");
+    assert!(item(&items, "score").is_some());
+    let (items, _) = complete("FROM penguins |> SELECT ARRAY_REDUCE([1],0,(s,x)->s+x,total->$0)");
+    assert!(item(&items, "total").is_some());
+    assert!(item(&items, "s").is_none() && item(&items, "x").is_none());
+    for (args, expected) in [
+        ("[1],", false),
+        ("[1],0,", false),
+        ("[1],(s,x)->x,", true),
+        ("[1],0,(s,x)->s+x,s->s,", true),
+        ("[1],(s,x)->x,ignore_nulls=>TRUE,", false),
+    ] {
+        let (items, _) = complete(&format!("FROM penguins |> SELECT ARRAY_REDUCE({args}$0)"));
+        assert_eq!(item(&items, "ignore_nulls").is_some(), expected, "{args}");
+    }
+}
+
+#[test]
+fn chained_calls_complete_after_an_expression_but_not_a_bare_column() {
+    let (items, _) = complete("FROM penguins |> SELECT (species).$0");
+    assert_eq!(item(&items, "UPPER").unwrap().insert, "UPPER()");
+    assert!(item(&items, "SQRT").is_none());
+    assert!(item(&items, "REPLACE_FIELDS").is_none());
+    assert!(item(&items, "PI").is_none());
+    let (items, _) = complete("FROM penguins |> SELECT species.$0");
+    assert!(item(&items, "UPPER").is_none());
+    let (items, _) = complete(
+        "CREATE FUNCTION twice(x INT64) AS (2*x); CREATE FUNCTION zero() AS (0);
+         FROM one_row |> SELECT (1).$0",
+    );
+    assert_eq!(item(&items, "twice").unwrap().insert, "twice()");
+    assert!(item(&items, "zero").is_none());
+    let (items, _) = complete("FROM penguins |> SELECT (1).(SAFE.$0");
+    assert!(item(&items, "SQRT").is_some());
+}

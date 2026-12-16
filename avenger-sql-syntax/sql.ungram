@@ -1008,13 +1008,13 @@ ParenExpr =
 /// A function call: `path(arguments) [OVER window]`, or a function that GoogleSQL calls
 /// without parentheses, such as `CURRENT_DATE`.
 CallExpr =
-  Path ArgList? OverClause?
+  (receiver:Arg '.')? ('(' Path ')' | Path) ArgList? OverClause?
 
 // A `*` is a call's only argument: a check of the validation pass.
 /// `([DISTINCT] arguments [{IGNORE | RESPECT} NULLS] [WHERE condition] [HAVING {MAX | MIN} x]
 /// [ORDER BY ...] [LIMIT n])` of a call, or the arguments of a table function call.
 ArgList =
-  '(' 'distinct'? StarArg? (Argument (',' Argument)* ','?)? NullTreatment? CallWhere?
+  '(' 'distinct'? StarArg? (written_arguments:Argument (',' written_arguments:Argument)* ','?)? NullTreatment? CallWhere?
   HavingClause? OrderBy? CallLimit? ')'
 
 Argument =

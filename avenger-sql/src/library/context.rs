@@ -123,8 +123,13 @@ pub fn argument_with<'l>(
             _ => return None,
         }
     };
-    let list = ast::ArgList::cast(argument.parent()?)?;
-    let call = list.syntax().parent()?;
+    let parent = argument.parent()?;
+    let (list, call) = if let Some(list) = ast::ArgList::cast(parent.clone()) {
+        (list, parent.parent()?)
+    } else {
+        // A chained receiver belongs to the call directly.
+        (ast::CallExpr::cast(parent.clone())?.arg_list()?, parent)
+    };
     // An argument of a call of a function outside the library, such as a SQL function, takes the
     // channel functions.
     let Some(owner) = called_with(library, &call, resolve) else {

@@ -9,6 +9,7 @@ use datafusion::{
 use super::{cast, lit_i64, Function};
 pub(crate) mod concat;
 mod distinct;
+pub(crate) mod fold;
 mod kernel;
 pub(crate) mod lambda;
 mod reduce;
@@ -85,6 +86,7 @@ impl Function {
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
+        fold::function(),
         zip::function(),
         Function::scalar("ARRAY_DISTINCT", "Keeps the first occurrence of each value in the original order.")
             .description("Null elements form one group, as do NaNs and the two signs of zero. A null array gives null. Interval keys must belong to one interval family.")

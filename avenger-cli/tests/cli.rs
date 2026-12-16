@@ -794,3 +794,20 @@ fn check_locates_zip_errors() {
         assert_eq!(d["range"]["bytes"][0], sql.find(token).unwrap());
     }
 }
+
+#[test]
+fn check_explains_the_reducer_state_type() {
+    let (_directory, root) = project();
+    let path = "charts/fold.av.sql";
+    std::fs::write(
+        root.join(path),
+        "FROM one_row |> SELECT ARRAY_REDUCE([1.5],0,(s,x)->\ns+x) AS result",
+    )
+    .unwrap();
+    let (status, out, error) = avenger(&root, &["check", path]);
+    assert_eq!(status, 1, "{error}");
+    assert!(
+        out.contains("initial value sets the state type to INT64"),
+        "{out}"
+    );
+}

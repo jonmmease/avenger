@@ -219,6 +219,36 @@ FROM orders AS o JOIN customers AS c USING (customer_id)
 - The `WHERE` modifier of an aggregate selects the rows that it reads, after its arguments, as `SUM(v WHERE v > 1)` or `COUNT(* WHERE region = 'east')`, with `OVER` too. The condition is a `BOOL` of each row, which calls no aggregate and no window. In the `MEASURES` of a `MATCH_RECOGNIZE`, the arguments of an aggregate choose its rows, those of a pattern variable or of the match, and its condition reads the columns of those rows without a pattern variable, as `ARRAY_AGG(b.x WHERE x < 5)`. A scalar function, `selected`, a window function such as `LAG`, a SQL function, a widget, `FIRST` and `LAST` of `MATCH_RECOGNIZE`, and a `PIVOT` expression take no modifier.
 - GoogleSQL's syntax outside the subset, such as DDL and DML statements, is an error that names it as unsupported.
 
+## Chained function calls
+
+A dot passes a value to a function as the first positional argument. The following expressions both trim a name, convert it to uppercase and take its first three characters.
+
+```sql
+FROM players
+|> SELECT (name).TRIM().UPPER().LEFT(3) AS badge,
+          LEFT(UPPER(TRIM(name)), 3) AS same_badge
+```
+
+Parenthesize the input when it is a column, variable, field path or number. A bare path like `scores.normalize(x)` names a function in a module. A parenthesized function name also makes the call unambiguous, as in `x.(scores.normalize)()`. Use parentheses around a multi-part function name such as `(x).(SAFE.SQRT)()`. SAFE covers just that call.
+
+Normal argument and scope rules apply, including lambda arguments, named options, aggregates and windows. Write `(score).COUNT(DISTINCT)`, `(score).ARRAY_AGG(ORDER BY score DESC LIMIT 5)` or `(score).SUM() OVER ().ABS()`. The input must fill an ordinary value parameter. Use the original syntax for special forms such as CAST, EXTRACT and REPLACE_FIELDS, selection names in selected, and writable targets.
+
+### APPLY
+
+`APPLY(value, x -> expression)` evaluates the value once and gives it a local name. This can make a formula easier to read when several terms use the same intermediate result.
+
+```sql
+FROM players
+|> SELECT (scores)
+     .ARRAY_FILTER(x -> x > 0)
+     .ARRAY_SUM()
+     .APPLY(total -> total * total + total) AS score
+```
+
+The lambda takes one parameter. Both arguments are positional. The body can read surrounding names and return a different type, including a struct or an array. It cannot contain an aggregate, window function or subquery. The input can itself be an aggregate in an aggregate query.
+
+A typed null reaches the body, so `APPLY(CAST(NULL AS INT64), x -> IFNULL(x, 7))` returns 7. Give a bare NULL or empty array an explicit input type. `SAFE.APPLY(0, x -> DIV(1, x))` returns NULL. `SAFE.APPLY(DIV(1, 0), x -> 7)` raises an input error even though the lambda ignores its argument.
+
 ## Window functions
 
 A function whose parameters an `OVER` clause follows is a window function, beyond GoogleSQL. The clause names the window of each call, and the body's window calls read that window.

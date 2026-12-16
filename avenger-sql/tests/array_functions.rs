@@ -1357,3 +1357,388 @@ async fn concatenation_orders_array_keys_and_pivots() {
         &[0., 1., 0., 2., 0., 3.]
     );
 }
+
+#[tokio::test]
+async fn reduce_initial_state_and_original_offsets() {
+    check(&[
+        ("ARRAY_REDUCE([2,3,4],(s,x)->s*10+x)", "234"),
+        ("ARRAY_REDUCE([2,3,4],1,(s,x,i)->10*s+x+i,s->CAST(s AS STRING))","'1246'"),
+        ("ARRAY_REDUCE([NULL,4,NULL,8],(a,x,i)->100*a+10*x+i,ignore_nulls=>TRUE)","483"),
+        ("ARRAY_REDUCE([NULL,4,NULL,8],0,(a,x,i)->10*a+i,ignore_nulls=>TRUE)","13"),
+        ("ARRAY_REDUCE([NULL,3],(a,x)->IFNULL(a,10)+x)","13"),
+        ("ARRAY_REDUCE([NULL,NULL],0,(s,x)->s+1)","2"),
+        ("ARRAY_REDUCE([1,2,3],0,(s,x)->IF(x=2,NULL,IFNULL(s,10)+x),ignore_nulls=>TRUE)","13"),
+        ("ARRAY_REDUCE([1],CAST(NULL AS INT64),(s,x)->IFNULL(s,10)+x,ignore_nulls=>TRUE)","11"),
+        ("ARRAY_REDUCE(ARRAY<INT64>[NULL],(s,x)->ERROR('skip'),s->IFNULL(s,99))","99"),
+        ("ARRAY_REDUCE(ARRAY<INT64>[NULL],(s,x)->s+x,s->99,ignore_nulls=>TRUE)","NULL"),
+        ("ARRAY_REDUCE(ARRAY<INT64>[NULL],1,(s,x)->s+x,s->99,IgNoRe_NuLlS=>TRUE)","99"),
+        ("ARRAY_REDUCE(ARRAY<INT64>[],CAST(NULL AS INT64),(s,x)->s+x,s->IFNULL(s,99))","99"),
+        ("ARRAY_REDUCE(ARRAY<INT64>[],5,(s,x)->DIV(1,0),s->s*10)","50"),
+        ("ARRAY_REDUCE(ARRAY<INT64>[],(s,x)->DIV(1,0),s->CAST('bad' AS INT64))","NULL"),
+        ("ARRAY_REDUCE([5],(s,x)->CAST('bad' AS INT64),s->s*10)","50"),
+        ("ARRAY_REDUCE(CAST(NULL AS ARRAY<INT64>),5,(s,x)->DIV(1,0),s->DIV(1,0))","NULL"),
+        ("ARRAY_REDUCE([1],0,(s,x)->DIV(1,0),s->DIV(1,0),ignore_nulls=>NULL)","NULL"),
+        ("ARRAY_REDUCE([1,2],0,(s,x)->ARRAY_REDUCE([3,4],s,(b,y)->b+x*y))","21"),
+        ("ARRAY_REDUCE(ARRAY<INT64>[],1,(s,x)->ARRAY_REDUCE([x],CAST('bad' AS INT64),(a,y)->a+y))","1"),
+        ("ARRAY_REDUCE([TRUE,FALSE],TRUE,(s,x)->s AND x)","FALSE"),
+        ("ARRAY_REDUCE(['a','b','c'],(s,x)->CONCAT(x,s))","'cba'"),
+        ("ARRAY_REDUCE([b'a',b'b'],(s,x)->CONCAT(x,s))=b'ba'","TRUE"),
+        ("ARRAY_REDUCE([1],DATE '2020-01-01',(s,x)->'2020-01-02')=DATE '2020-01-02'","TRUE"),
+        ("ARRAY_REDUCE([1,2],NUMERIC '0',(s,x)->s+x)=NUMERIC '3'","TRUE"),
+    ]).await;
+}
+
+#[tokio::test]
+async fn reduce_state_and_finisher_types() {
+    use arrow::datatypes::DataType;
+    for (expr, ty) in [
+        ("ARRAY_REDUCE([1,2],0.0,(s,x)->x)", DataType::Float64),
+        ("ARRAY_REDUCE([1.0,2.0],(s,x)->1)", DataType::Float64),
+        ("ARRAY_REDUCE([1,2],(s,x)->x,s->NULL)", DataType::Int64),
+    ] {
+        assert_eq!(value(expr).await.unwrap().data_type(), &ty);
+    }
+    check(&[
+        ("ARRAY_REDUCE([2,3],ARRAY<INT64>[],(s,x)->ARRAY_CONCAT(s,[x,x*10]))","[2, 20, 3, 30]"),
+        ("ARRAY_REDUCE([1],ARRAY<STRING>[],(s,x)->[])","[]"),
+        ("ARRAY_REDUCE([1,2],(s,x)->s+x,s->[s,s+1])","[3, 4]"),
+        ("ARRAY_REDUCE([1,2],(s,x)->s+x,s->[])","[]"),
+        ("ARRAY_REDUCE([1,2],STRUCT(0 AS n),(s,x)->STRUCT(s.n+x AS m),s->s.n)","3"),
+        ("ARRAY_REDUCE([1,2],STRUCT(0.0 AS n),(s,x)->STRUCT(x AS n),s->s.n=2.0)","TRUE"),
+        ("ARRAY_REDUCE([1],[STRUCT(0 AS n)],(s,x)->[STRUCT(x AS m)],s->s[OFFSET(0)].n)","1"),
+        ("ARRAY_REDUCE([1],STRUCT(DATE '2001-01-01' AS n),(s,x)->STRUCT('2020-01-01' AS m),s->s.n=DATE '2020-01-01')","TRUE"),
+        ("ARRAY_REDUCE([1],ARRAY<STRUCT<d INTERVAL>>[],(s,x)->[STRUCT(INTERVAL 1 DAY AS d)],s->ARRAY_LENGTH(s))","1"),
+        ("ARRAY_REDUCE([1],BIGNUMERIC '0',(s,x)->0.1)=BIGNUMERIC '0.1'","TRUE"),
+        ("ARRAY_REDUCE([1],TIME '10:00:00',(s,x)->'11:00:00')=TIME '11:00:00'","TRUE"),
+        ("ARRAY_REDUCE([1],DATETIME '2020-01-01 10:00:00',(s,x)->'2020-01-02 10:00:00')=DATETIME '2020-01-02 10:00:00'","TRUE"),
+        ("ARRAY_REDUCE([1],TIMESTAMP '2020-01-01 10:00:00',(s,x)->'2020-01-02 10:00:00')=TIMESTAMP '2020-01-02 10:00:00'","TRUE"),
+        ("ARRAY_REDUCE([1],STRUCT(1 AS n),(s,x)->NULL) IS NULL","TRUE"),
+        ("ARRAY_REDUCE([1],STRUCT(1 AS n),(s,x)->STRUCT(CAST(NULL AS INT64) AS n),s->s.n IS NULL)","TRUE"),
+        ("ARRAY_REDUCE([STRUCT(1 AS n),STRUCT(2 AS n)],(s,x)->REPLACE_FIELDS(s,s.n+x.n AS n),s->s.n)","3"),
+    ]).await;
+    for sql in [
+        "CREATE FUNCTION ARRAY_REDUCE(v INT64) AS (v+1); FROM t |> SELECT ARRAY_REDUCE(x) AS folded",
+        "CREATE FUNCTION step(s INT64,x INT64) AS (s+x); FROM t |> SELECT ARRAY_REDUCE([1,2],0,(s,v)->step(s,v),s->step(s,x)) AS folded",
+        "CREATE FUNCTION total(a ARRAY<INT64>) AS (ARRAY_REDUCE(a,0,(s,v)->s+v)); FROM t |> SELECT total([x,2]) AS folded",
+        "FROM t |> AGGREGATE ARRAY_REDUCE(ARRAY_AGG(x ORDER BY x),0,(s,v)->10*s+v) AS folded"
+    ] { pass::run(sql).await.unwrap(); }
+}
+
+#[tokio::test]
+async fn reduce_safe_stops_only_the_failing_parent() {
+    check(&[
+        (
+            "SAFE.ARRAY_REDUCE([1],-9223372036854775808,(s,x)->-s)",
+            "NULL",
+        ),
+        (
+            "SAFE.ARRAY_REDUCE([1],9223372036854775807,(s,x)->s+x)",
+            "NULL",
+        ),
+        (
+            "SAFE.ARRAY_REDUCE([1],(s,x)->x,s->9223372036854775807+s)",
+            "NULL",
+        ),
+        (
+            "SAFE.ARRAY_REDUCE([0],0,(s,x)->s+ARRAY_REDUCE([x],1,(a,y)->DIV(a,y)),s->IFNULL(s,99))",
+            "NULL",
+        ),
+        (
+            "SAFE.ARRAY_REDUCE([1],0,(s,x)->SAFE.DIV(10,x-1),s->IFNULL(s,99))",
+            "99",
+        ),
+        (
+            "SAFE.ARRAY_REDUCE([1],0,(s,x)->CAST('bad' AS INT64))",
+            "NULL",
+        ),
+        (
+            "SAFE.ARRAY_REDUCE([1],(s,x)->x,s->CAST('bad' AS INT64))",
+            "NULL",
+        ),
+        (
+            "ARRAY_REDUCE([2,0],0,(s,x)->s+IFNULL(SAFE.ARRAY_REDUCE([x],4,(a,y)->DIV(a,y)),0))",
+            "2",
+        ),
+    ])
+    .await;
+    for expr in [
+        "ARRAY_REDUCE([1,-1],9223372036854775807,(s,x)->s+x)",
+        "ARRAY_REDUCE([1,0,2],10,(s,x)->DIV(s,x))",
+        "ARRAY_REDUCE([1],(s,x)->x,s->DIV(s,0))",
+        "SAFE.ARRAY_REDUCE([1,DIV(1,0)],0,(s,x)->s+x)",
+        "SAFE.ARRAY_REDUCE(CAST(NULL AS ARRAY<INT64>),DIV(1,0),(s,x)->s+x)",
+        "SAFE.ARRAY_REDUCE([1],0,(s,x)->s+x,ignore_nulls=>DIV(1,0)>0)",
+    ] {
+        assert!(value(expr).await.is_err(), "{expr}");
+    }
+    let batches=pass::run("FROM t |> ORDER BY x |> SELECT
+      SAFE.ARRAY_REDUCE([1,2],0,(s,v)->IF(x=v,ERROR('bad'),s+v),s->IFNULL(s,99)) AS a,
+      SAFE.ARRAY_REDUCE([1,2],(s,v)->s+v,s->DIV(10,s-x)) AS b,
+      ARRAY_REDUCE([1,NULL,2],x,(s,v)->s+v+x,s->s*x,ignore_nulls=>CASE x WHEN 1 THEN TRUE WHEN 2 THEN NULL ELSE FALSE END) AS c,
+      ARRAY_REDUCE([2,3],x,(x,y)->x+y,s->s+x) AS d").await.unwrap();
+    let mut rows = vec![];
+    for b in batches {
+        for i in 0..b.num_rows() {
+            rows.push(
+                b.columns()
+                    .iter()
+                    .map(|a| literal(a, i))
+                    .collect::<Vec<_>>()
+                    .join("/"),
+            );
+        }
+    }
+    assert_eq!(rows, ["NULL/5/6/7", "NULL/10/NULL/9", "3/NULL/NULL/11"]);
+}
+
+#[test]
+fn reduce_errors_point_to_the_argument() {
+    for (expr, reason, span) in [
+        (
+            "ARRAY_REDUCE([INTERVAL 1 DAY],INTERVAL 1 MONTH,(s,x)->s+x)",
+            "calendar months",
+            "s+x",
+        ),
+        (
+            "ARRAY_REDUCE([1],STRUCT(ARRAY<STRING>[] AS xs),(s,x)->STRUCT([] AS xs))",
+            "state type",
+            "STRUCT([] AS xs)",
+        ),
+        (
+            "SAFE.ARRAY_REDUCE(ARRAY<INT64>[],DATE '2020-01-01',(a,x)->'bad')",
+            "Invalid DATE literal",
+            "'bad'",
+        ),
+        (
+            "ARRAY_REDUCE([1],0,(s,x)->SUM(x))",
+            "not allowed in an array lambda",
+            "SUM(x)",
+        ),
+        (
+            "ARRAY_REDUCE([1],(s,x)->s,s->ROW_NUMBER() OVER ())",
+            "not allowed in an array lambda",
+            "ROW_NUMBER() OVER ()",
+        ),
+        (
+            "ARRAY_REDUCE([1.5],0,(s,v)->s+v)",
+            "initial value sets the state type to INT64",
+            "s+v",
+        ),
+        (
+            "ARRAY_REDUCE([1],(s,v)->'a')",
+            "array element sets the state type",
+            "'a'",
+        ),
+        (
+            "ARRAY_REDUCE([1],NULL,(s,v)->v)",
+            "typed initial value",
+            "NULL",
+        ),
+        ("ARRAY_REDUCE([1],[],(s,v)->v)", "typed initial value", "[]"),
+        ("ARRAY_REDUCE([],0,(s,v)->v)", "element type", "[]"),
+        ("ARRAY_REDUCE([1],0,v->v)", "(state, element", "v"),
+        (
+            "ARRAY_REDUCE([1],0,(s,v)->s+v,(a,b)->a)",
+            "finisher",
+            "(a,b)",
+        ),
+        (
+            "ARRAY_REDUCE([1],(s,v)->v,s->s+v)",
+            "Unrecognized name",
+            "v",
+        ),
+        ("ARRAY_REDUCE([1],(s,S)->s)", "Duplicate", "S"),
+        (
+            "ARRAY_REDUCE([1],0,(s,v)->s+v,TRUE)",
+            "ignore_nulls",
+            "TRUE",
+        ),
+        (
+            "ARRAY_REDUCE([1],(s,v)->v,ignore_nulls=>1)",
+            "BOOL",
+            "ignore_nulls=>1",
+        ),
+        (
+            "ARRAY_REDUCE([1],(s,v)->v,ignore_nulls=>TRUE,ignore_nulls=>FALSE)",
+            "Duplicate",
+            "ignore_nulls",
+        ),
+        (
+            "ARRAY_REDUCE([1],reducer=>(s,v)->v)",
+            "positionally",
+            "reducer",
+        ),
+        (
+            "ARRAY_REDUCE([1],(s,v)->v,finisher=>s->s)",
+            "positionally",
+            "finisher",
+        ),
+        (
+            "ARRAY_REDUCE([1],[STRUCT(0.1 AS a)],(s,v)->[STRUCT(v AS a)])",
+            "state type",
+            "[STRUCT(v AS a)]",
+        ),
+        (
+            "ARRAY_REDUCE([1],ARRAY<FLOAT64>[],(s,v)->[v])",
+            "state type",
+            "[v]",
+        ),
+        (
+            "ARRAY_REDUCE([1],(s,v)->(FROM t |> SELECT x))",
+            "Subqueries",
+            "(FROM t |> SELECT x)",
+        ),
+        (
+            "ARRAY_REDUCE([1],(s,v)->v,s->(FROM t |> SELECT x))",
+            "Subqueries",
+            "(FROM t |> SELECT x)",
+        ),
+    ] {
+        let errors = pass::errors(&format!("FROM t |> SELECT {expr} AS v1"));
+        assert!(
+            errors.iter().any(|(m, r)| m.contains(reason) && r == span),
+            "{expr}: {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn reduce_reassembles_variable_width_results_in_input_order() {
+    let batches = pass::run("FROM UNNEST([1,2,3]) AS x |> ORDER BY x
+        |> SELECT SAFE.ARRAY_REDUCE([x],0,(s,v)->DIV(1,v-2),s->IF(s<0,'a long string from row one','a different long string')) AS label,
+        SAFE.ARRAY_REDUCE([x],0,(s,v)->DIV(1,v-2),s->[s,x]) AS values_out,
+        SAFE.ARRAY_REDUCE([x],0,(s,v)->DIV(1,v-2),s->STRUCT(s AS n,b'data' AS payload)) AS record_out").await.unwrap();
+    let batch = &batches[0];
+    assert_eq!(batch.num_rows(), 3);
+    assert_eq!(literal(batch.column(0), 0), "'a long string from row one'");
+    assert_eq!(literal(batch.column(0), 2), "'a different long string'");
+    assert_eq!(literal(batch.column(1), 0), "[-1, 1]");
+    assert_eq!(literal(batch.column(1), 2), "[1, 3]");
+    for col in batch.columns() {
+        assert_eq!(col.null_count(), 1);
+        assert!(col.is_null(1));
+    }
+}
+
+#[tokio::test]
+async fn chained_calls() {
+    check(&[
+        ("' ab '.TRIM().UPPER()", "'AB'"),
+        (
+            "[1,2,3].ARRAY_FILTER(x -> x > 1).ARRAY_TRANSFORM(x -> x*10).ARRAY_SUM()",
+            "50",
+        ),
+        (
+            "[1,2].ARRAY_ZIP([3,4], (x,y) -> x+y, mode=>'STRICT')",
+            "[4, 6]",
+        ),
+        ("[1,2].ARRAY_REDUCE(0,(s,x) -> s+x,ignore_nulls=>TRUE)", "3"),
+        ("(0).(SAFE.DIV)(0)", "NULL"),
+        ("STRUCT(-4 AS x).x.ABS()", "4"),
+        ("(TRUE).IF(5,DIV(1,0))", "5"),
+        ("STRUCT(-2 AS safe).safe.ABS()", "2"),
+    ])
+    .await;
+    for (clause, expected) in [
+        ("AGGREGATE (n).ARRAY_AGG(ORDER BY n DESC LIMIT 2)", "[3, 2]"),
+        ("AGGREGATE (n).ANY_VALUE(HAVING MAX n)", "3"),
+        ("AGGREGATE (n).COUNT(DISTINCT)", "3"),
+        ("AGGREGATE (n).SUM(WHERE n > 1).ABS()", "5"),
+        ("SELECT (n).SUM() OVER ().ABS()", "6"),
+        ("SELECT n.(ABS)()", "1"),
+    ] {
+        let b = pass::run(&format!("FROM UNNEST([1,2,3]) AS n |> {clause} AS v"))
+            .await
+            .unwrap();
+        assert_eq!(literal(b[0].column(0), 0), expected, "{clause}");
+    }
+    let b = pass::run(
+        "CREATE FUNCTION f(v INT64, k INT64) AS (v+k); FROM one_row |> SELECT (2).f(4).ABS() AS v",
+    )
+    .await
+    .unwrap();
+    assert_eq!(literal(b[0].column(0), 0), "6");
+    let d = pass::analysis("FROM t |> SELECT (x).bad_inner().bad_outer() AS v").diagnostics;
+    assert!(d[0].message.contains("bad_inner"), "{d:?}");
+    for (expr, hint) in [
+        ("x.ABS()", "(x).ABS"),
+        ("(x).SAFE.SQRT()", ".(SAFE.SQRT)"),
+        ("(STRUCT(x AS a)).REPLACE_FIELDS(1 AS a)", "ordinary"),
+    ] {
+        let a = pass::analysis(&format!("FROM t |> SELECT {expr} AS v"));
+        assert!(
+            a.diagnostics
+                .iter()
+                .any(|d| d.help.as_deref().is_some_and(|h| h.contains(hint))),
+            "{:?}",
+            a.diagnostics
+        );
+    }
+}
+
+#[tokio::test]
+async fn apply_lambda() {
+    check(&[
+        ("(3).APPLY(x -> x*x).APPLY(y -> y+1)", "10"),
+        ("APPLY(CAST(NULL AS INT64), x->IFNULL(x,7))", "7"),
+        ("APPLY(ARRAY<INT64>[], x->ARRAY_LENGTH(x))", "0"),
+        ("APPLY(1, x -> NULL)", "NULL"),
+        ("APPLY(1, x -> [])", "[]"),
+        ("APPLY([1,2], x -> ARRAY_CONCAT(x,x))", "[1, 2, 1, 2]"),
+        ("APPLY(STRUCT(2 AS a), x->STRUCT(x.a AS b)).b", "2"),
+        ("APPLY(1, x -> APPLY(2,x->x+1)+x)", "4"),
+        ("APPLY(2, x -> [1,2].ARRAY_TRANSFORM(y->x+y))", "[3, 4]"),
+        ("[1,2].ARRAY_TRANSFORM(y->(y).APPLY(x->x+y))", "[2, 4]"),
+        ("APPLY(RAND(), x -> x=x)", "TRUE"),
+        ("SAFE.APPLY(2, x->CAST('bad' AS INT64))", "NULL"),
+        ("SAFE.APPLY(9223372036854775807, x -> x+1)", "NULL"),
+        ("APPLY(2, x->IF(x>0,x,DIV(1,0)))", "2"),
+        ("[1,2,3].ARRAY_FILTER(x->x>1).ARRAY_TRANSFORM(x->x*10).ARRAY_SUM().APPLY(total->total*total+total)", "2550"),
+    ]).await;
+    for expr in [
+        "APPLY(DIV(1,0),x->7)",
+        "SAFE.APPLY(DIV(1,0),x->7)",
+        "APPLY(0,x->DIV(1,x))",
+    ] {
+        assert!(value(expr).await.is_err(), "{expr}");
+    }
+    let b=pass::run("FROM UNNEST([0,1,2]) AS n |> SELECT (n).(SAFE.APPLY)(x->DIV(10,x)) AS v, APPLY(1,x->x+n) AS captured |> ORDER BY captured").await.unwrap();
+    let results = b
+        .iter()
+        .flat_map(|b| (0..b.num_rows()).map(|i| (literal(b.column(0), i), literal(b.column(1), i))))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        results,
+        [
+            ("NULL".into(), "1".into()),
+            ("10".into(), "2".into()),
+            ("5".into(), "3".into())
+        ]
+    );
+}
+
+#[test]
+fn apply_lambda_diagnostics() {
+    for (args, message) in [
+        ("NULL,x->7", "Cannot infer"),
+        ("[],x->1", "Cannot infer"),
+        ("1,(x,y)->x", "one parameter"),
+        ("1,2", "positional"),
+        ("1,transform=>x->x", "positional"),
+        ("value=>1, transform=>x->x", "positional"),
+        ("1,x->SUM(x)", "not allowed"),
+        ("1,x->ROW_NUMBER() OVER ()", "not allowed"),
+        (
+            "1,x->(FROM one_row |> SELECT x)",
+            "Subqueries inside lambda",
+        ),
+        ("1,x->unknown_name", "unknown_name"),
+    ] {
+        let d =
+            pass::analysis(&format!("FROM one_row |> SELECT SAFE.APPLY({args}) AS v")).diagnostics;
+        assert!(
+            d.iter().any(|e| e.message.contains(message)),
+            "{args}: {d:?}"
+        );
+    }
+}

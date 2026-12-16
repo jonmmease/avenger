@@ -24,6 +24,7 @@
 //! GoogleSQL, as `SQRT(-1)` does, which returns `NaN` where GoogleSQL fails.
 
 mod aggregate;
+pub(crate) mod apply;
 pub(crate) mod array;
 pub(crate) mod avenger;
 mod bytes;
@@ -632,6 +633,8 @@ enum Mapping {
     Values(ValueMapping),
     Lambda(array::lambda::Operation),
     Zip,
+    Fold,
+    Apply,
 }
 
 /// A form of a function: its signature and its mapping.
@@ -645,7 +648,7 @@ impl Form {
     pub(crate) fn lambda(&self) -> Option<array::lambda::Operation> {
         match self.mapping {
             Mapping::Lambda(op) => Some(op),
-            Mapping::Values(_) | Mapping::Zip => None,
+            Mapping::Values(_) | Mapping::Zip | Mapping::Fold | Mapping::Apply => None,
         }
     }
 }
@@ -727,6 +730,58 @@ pub enum DefaultWindow {
 }
 
 impl Function {
+    /// Whether a call can supply its first argument before a dot.
+    pub fn chainable(&self, receiver: Option<&DataType>) -> bool {
+        if self.kind == FunctionKind::Table
+            || matches!(
+                self.name.as_str(),
+                "REPLACE_FIELDS" | "GROUPING" | "selected"
+            )
+        {
+            return false;
+        }
+        // Completion can rule out incompatible input types. Leave generic
+        // inference, literal restrictions and the remaining slots to binding.
+        let input = receiver.and_then(Ty::of_arrow);
+        if self.name == "RANGE_BUCKET"
+            && matches!(input, Some(Ty::Struct(_) | Ty::Array(_) | Ty::Chart))
+        {
+            return false;
+        }
+        self.forms.iter().any(|form| {
+            let Some(arg) = form.signature.args.iter().find(|arg| !arg.named_only) else {
+                return false;
+            };
+            if arg.writes {
+                return false;
+            }
+            let target = match &arg.accept {
+                Accept::Value(ty) | Accept::Const(ty) => ty,
+                Accept::OneOf(_) => &Ty::String,
+                _ => return false,
+            };
+            let Some(input) = &input else {
+                return true;
+            };
+            match target {
+                Ty::Var(name) => form
+                    .signature
+                    .vars
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .is_none_or(|(_, choices)| {
+                        choices.is_empty()
+                            || choices
+                                .iter()
+                                .any(|t| form::coercion(input, true, t).is_some())
+                    }),
+                Ty::Array(_) => matches!(input, Ty::Array(_) | Ty::Null),
+                Ty::Struct(_) => matches!(input, Ty::Struct(_) | Ty::Null),
+                _ => form::coercion(input, true, target).is_some(),
+            }
+        })
+    }
+
     fn new(name: &str, kind: FunctionKind, summary: &str, clauses: Clauses) -> Self {
         Self {
             name: name.to_string(),
@@ -1783,6 +1838,7 @@ impl Library {
         };
         for function in (aggregate::functions().into_iter())
             .chain(aggregate::window_functions())
+            .chain([apply::function()])
             .chain(array::functions())
             .chain(conditional::functions())
             .chain(error::functions())

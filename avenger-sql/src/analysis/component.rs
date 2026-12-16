@@ -1522,6 +1522,19 @@ impl super::Pass<'_> {
         component: &Component,
         call: &ast::CallExpr,
     ) -> Option<Vec<Option<Argument>>> {
+        if let Some(receiver) = call.receiver() {
+            if !component
+                .params
+                .first()
+                .is_some_and(|p| p.mode == Mode::In && !p.column && !p.selection)
+            {
+                self.error(
+                    receiver.range(),
+                    "A chained call needs an ordinary IN value as its first parameter",
+                );
+                return None;
+            }
+        }
         let mut args = vec![None; component.params.len()];
         let mut position = 0;
         let mut ok = true;

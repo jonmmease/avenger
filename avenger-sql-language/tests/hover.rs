@@ -732,3 +732,37 @@ fn zip_label_and_body() {
     let doc = document("FROM penguins |> SELECT ARRAY_ZIP([1],['a'],(dx,dy)->dy,mode=>'P')");
     assert!(hover(&doc, "dy", 1).unwrap().1.contains("STRING"));
 }
+
+#[test]
+fn reduce_fields_follow_the_seed() {
+    let doc=document("FROM penguins |> SELECT ARRAY_REDUCE(['a'],0,(acc,txt,idx)->acc+LENGTH(txt)+idx,total->total>0)");
+    for (name, ty) in [
+        ("acc", "INT64"),
+        ("txt", "STRING"),
+        ("idx", "INT64"),
+        ("total", "INT64"),
+    ] {
+        assert!(hover(&doc, name, 1).unwrap().1.contains(ty), "{name}");
+    }
+    let resolved = hover(&doc, "ARRAY_REDUCE", 0).unwrap().1;
+    assert!(
+        resolved
+            .contains("FUNCTION<(INT64, STRING, INT64)->INT64>, FUNCTION<INT64->BOOL>) -> BOOL"),
+        "{resolved}"
+    );
+    assert!(!resolved.contains("T2 | T3 | T1 | T2"));
+    let doc = document(
+        "FROM penguins |> SELECT ARRAY_REDUCE([1],STRUCT(NULL AS a),(s,v)->STRUCT(v AS a))",
+    );
+    let resolved = hover(&doc, "ARRAY_REDUCE", 0).unwrap().1;
+    assert!(
+        resolved.contains("STRUCT<a INT64>") && !resolved.contains("STRUCT<a NULL>"),
+        "{resolved}"
+    );
+}
+
+#[test]
+fn apply_lambda_hover_uses_the_receiver_type() {
+    let doc = document("FROM penguins |> SELECT (species).APPLY(bird->bird)");
+    assert!(hover(&doc, "bird", 1).unwrap().1.contains("STRING"));
+}

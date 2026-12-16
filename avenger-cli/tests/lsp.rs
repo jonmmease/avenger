@@ -1474,3 +1474,22 @@ fn zip_lambda_diagnostic_points_to_the_parameters() {
         lsp_types::Position::new(1, 0)
     );
 }
+
+#[test]
+fn reduce_type_error_points_to_the_state_expression() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let file = uri(&root, "charts/fold.av.sql");
+    client.open(
+        &file,
+        "FROM one_row |> SELECT ARRAY_REDUCE([1.5],0,(s,x)->\ns+x) AS result",
+    );
+    client.until("reducer type diagnostic", |c| {
+        c.messages(&file)
+            .iter()
+            .any(|m| m.contains("initial value sets the state type to INT64"))
+    });
+    let diagnostic = &client.diagnostics[&file][0];
+    assert_eq!(diagnostic.range.start, lsp_types::Position::new(1, 0));
+    assert_eq!(diagnostic.range.end, lsp_types::Position::new(1, 3));
+}

@@ -387,3 +387,61 @@ fn zip_after_mode_uses_the_input_count() {
     assert_eq!(h.active_signature, 4);
     assert_eq!(h.signatures[4].active_parameter, Some(3));
 }
+
+#[test]
+fn reduction_signatures_keep_both_lambda_arities() {
+    for (args, form, param) in [
+        ("[1],(s,x)->$0", 4, 1),
+        ("[1],0,(s,x,i)->$0", 1, 2),
+        ("[1],0,(s)->$0", 0, 2),
+        ("[1],0,s->$0", 0, 2),
+        ("[1],(s,x,i)->s+x+i,s->$0", 7, 2),
+        ("[1],0,(s,x,i)->s+$0x+i,s->s*2", 3, 2),
+        ("[1],(s,x)->s+x,$0", 6, 2),
+        ("[1],0,(s,x)->s+x,s->s,$0", 2, 4),
+        ("[1],(s,x,i)->s+x+i,s->s,ignore_nulls=>$0TRUE", 7, 3),
+    ] {
+        let h = help(&format!("FROM penguins |> SELECT ARRAY_REDUCE({args})")).unwrap();
+        assert_eq!(h.signatures.len(), 8);
+        assert_eq!(h.active_signature, form, "{args}");
+        assert_eq!(h.signatures[form].active_parameter, Some(param), "{args}");
+    }
+}
+
+#[test]
+fn chained_calls_bind_the_input_before_the_written_arguments() {
+    for (sql, expected) in [
+        (
+            "FROM penguins |> SELECT (species).SUBSTR($0)",
+            Some("position: INT64"),
+        ),
+        (
+            "FROM penguins |> SELECT (species).SUBSTR(1,$0)",
+            Some("length: INT64"),
+        ),
+        ("FROM penguins |> SELECT (species).UPPER($0)", None),
+    ] {
+        let help = help(sql).unwrap();
+        assert_eq!(
+            active(&help.signatures[help.active_signature]),
+            expected,
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn apply_lambda_is_active_after_the_receiver() {
+    for sql in [
+        "FROM one_row |> SELECT APPLY(1,$0)",
+        "FROM one_row |> SELECT (1).APPLY(x->$0)",
+    ] {
+        let help = help(sql).unwrap();
+        assert!(
+            active(&help.signatures[0])
+                .unwrap()
+                .starts_with("transform:"),
+            "{sql}"
+        );
+    }
+}

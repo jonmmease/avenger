@@ -56,7 +56,7 @@ struct At {
     named: Vec<String>,
     /// The number of the call's positional arguments, with the one at the cursor.
     positional: usize,
-    lambda: Option<(usize, usize)>,
+    lambdas: Vec<(usize, usize)>,
 }
 
 impl Document {
@@ -86,18 +86,38 @@ impl Document {
         // A comma after the zip lambda or mode can only start the other
         // option. The call may already resolve without that option.
         if function.name == "ARRAY_ZIP" && at.name.is_none() {
-            if at.lambda.is_some_and(|(i, _)| at.position == Some(i + 1)) {
+            if at
+                .lambdas
+                .first()
+                .is_some_and(|(i, _)| at.position == Some(i + 1))
+            {
                 at.position = None;
                 at.positional -= 1;
             }
             if at.position.is_none() {
-                if at.lambda.is_none() && at.named == ["mode"] {
+                if at.lambdas.is_empty() && at.named == ["mode"] {
                     at.name = Some("transformation".into());
                     at.named.push("transformation".into());
                     resolved = None;
-                } else if at.lambda.is_some() && !at.named.iter().any(|n| n == "mode") {
+                } else if !at.lambdas.is_empty() && !at.named.iter().any(|n| n == "mode") {
                     at.name = Some("mode".into());
                 }
+            }
+        }
+        if function.name == "ARRAY_REDUCE"
+            && at
+                .lambdas
+                .last()
+                .is_some_and(|(i, _)| at.position == Some(i + 1))
+        {
+            // A comma after the reducer can introduce a finisher. After
+            // the finisher the only remaining argument is named.
+            if at.lambdas.len() == 2 {
+                at.position = None;
+                at.positional -= 1;
+                at.name = Some("ignore_nulls".into());
+            } else {
+                resolved = None;
             }
         }
         let active_signature = resolved
@@ -209,8 +229,8 @@ fn at(list: &ast::ArgList, offset: Offset) -> At {
         position: None,
         name: None,
         named: Vec::new(),
-        positional: 0,
-        lambda: None,
+        positional: usize::from(list.receiver().is_some()),
+        lambdas: Vec::new(),
     };
     // The argument at the cursor is the one after the commas before it.
     let index = (list.syntax().children_with_tokens())
@@ -219,11 +239,11 @@ fn at(list: &ast::ArgList, offset: Offset) -> At {
         })
         .count();
     let mut at_cursor = false;
-    for (i, argument) in list.arguments().enumerate() {
+    for (i, argument) in list.written_arguments().enumerate() {
         let here = i == index;
         at_cursor |= here;
         if let ast::Argument::LambdaArg(lambda) = &argument {
-            at.lambda = Some((at.positional, lambda.names().count()));
+            at.lambdas.push((at.positional, lambda.names().count()));
         }
         if let Some(label) = argument.label() {
             let name = label.text().map(|name| name.to_ascii_lowercase());
@@ -273,12 +293,24 @@ fn takes(args: &[FormArg], at: &At) -> bool {
         {
             return false;
         }
-    } else if let Some((i, n)) = at.lambda {
-        let Some(Accept::Lambda { params, .. }) = positional.get(i).map(|a| &a.accept) else {
-            return false;
-        };
-        if n != params.len() {
-            return false;
+    } else {
+        // An earlier value cannot fill a lambda slot. For instance, in
+        // ARRAY_REDUCE(xs, 0, s -> ...) the 0 rules out an unseeded fold.
+        for (i, arg) in positional.iter().take(at.positional).enumerate() {
+            if Some(i) != at.position
+                && matches!(arg.accept, Accept::Lambda { .. })
+                && !at.lambdas.iter().any(|&(index, _)| index == i)
+            {
+                return false;
+            }
+        }
+        for &(i, n) in &at.lambdas {
+            let Some(Accept::Lambda { params, .. }) = positional.get(i).map(|a| &a.accept) else {
+                return false;
+            };
+            if n != params.len() {
+                return false;
+            }
         }
     }
     let fits = positional.len() >= at.positional

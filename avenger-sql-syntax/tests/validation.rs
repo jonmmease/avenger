@@ -358,3 +358,11 @@ fn zip_alias_is_a_single_field() {
         .iter()
         .any(|d| d.message.contains("single field name")));
 }
+
+#[test]
+fn reduce_accepts_two_lambdas_and_a_named_flag() {
+    let sql="FROM t |> SELECT SAFE.ARRAY_REDUCE(a, 0, (s,x,i) -> s+x*i, s -> s>0, ignore_nulls => TRUE)";
+    let parsed = parse(sql);
+    assert!(parsed.ok(), "{:?}", parsed.diagnostics());
+    assert_eq!(parsed.syntax().to_string(), sql);
+}

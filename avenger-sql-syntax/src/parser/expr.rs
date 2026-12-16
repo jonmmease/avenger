@@ -186,15 +186,14 @@ impl Parser<'_> {
         true
     }
 
-    /// The call of a function whose name is a reserved word, as `IF(...)`, from the word: its
-    /// path and its arguments.
-    fn reserved_call(&mut self) {
+    /// A call with a single name, including reserved words such as `IF`.
+    fn single_name_call(&mut self, chained: bool) {
         let path = self.start();
         let name = self.start();
         self.bump();
         name.complete(self, NAME_REF);
         path.complete(self, PATH);
-        self.call_arguments();
+        self.call_arguments(chained);
     }
 
     /// Whether a date part follows the group in parentheses that starts at token `n`, as `DAY`
@@ -529,6 +528,7 @@ impl Parser<'_> {
         }
         let start = self.position;
         let mut expr = self.primary()?;
+        let mut links = 0;
         loop {
             // `.*` after the whole expression of an item is a wildcard of its struct, for the item
             // to read. Elsewhere, as in `1 + s.*`, the `*` is an error after the `.`.
@@ -536,6 +536,64 @@ impl Parser<'_> {
                 return Some(expr);
             }
             if self.current() == DOT {
+                // name_or_call already consumed an ordinary qualified call.
+                // A parenthesized callee can follow even a bare path.
+                let qualified = self.nth(1) == L_PAREN;
+                if qualified
+                    || (self.nth(2) == L_PAREN
+                        && (self.ident_at(1)
+                            || (self.nth(1) == WORD
+                                && RESERVED_FUNCTIONS
+                                    .iter()
+                                    .chain(["INTERVAL"].iter())
+                                    .any(|name| self.keyword_at(1, name)))))
+                {
+                    // Iterative postfix parsing also builds nested calls.
+                    links += 1;
+                    if links + self.depth > super::MAX_DEPTH {
+                        self.error(
+                            DiagnosticCode::TooDeep,
+                            self.range(),
+                            "too many chained calls",
+                        );
+                        self.skip_until(|p| p.current() == SEMICOLON);
+                        return Some(expr);
+                    }
+                    if expr.kind() == LITERAL
+                        && matches!(self.previous_kind(), Some(INTEGER | FLOAT))
+                    {
+                        self.error(
+                            DiagnosticCode::Expected,
+                            self.node_range(expr),
+                            "put parentheses around a number before a chained call",
+                        );
+                    }
+                    let receiver = expr.precede(self).complete(self, ARG);
+                    let call = receiver.precede(self);
+                    self.bump();
+                    if qualified {
+                        self.parens(|p| {
+                            // A trailing dot belongs to the unfinished function path.
+                            let path = p.start();
+                            p.name_ref(NameRole::Function(crate::FunctionRole::Unresolved));
+                            while p.eat(DOT) {
+                                if !p.field_name_ref() {
+                                    break;
+                                }
+                            }
+                            path.complete(p, PATH);
+                        });
+                        if self.current() == L_PAREN {
+                            self.call_arguments(true);
+                        } else {
+                            self.error_expected("a parenthesized argument list");
+                        }
+                    } else {
+                        self.single_name_call(true);
+                    }
+                    expr = call.complete(self, CALL_EXPR);
+                    continue;
+                }
                 // A reserved word follows a `.` only after a name, as in `t.select`.
                 let after_name = matches!(self.previous_kind(), Some(WORD | QUOTED_IDENT));
                 let marker = expr.precede(self);
@@ -674,7 +732,7 @@ impl Parser<'_> {
             // `interval(...)` of avenger's charts, beyond GoogleSQL: a group in parentheses that no
             // date part follows, as `INTERVAL (x) DAY` is an interval literal.
             "INTERVAL" if next == L_PAREN && !self.date_part_after_group(1) => {
-                self.reserved_call();
+                self.single_name_call(false);
                 CALL_EXPR
             }
             "INTERVAL" => {
@@ -747,7 +805,7 @@ impl Parser<'_> {
                 TYPED_LITERAL
             }
             _ if RESERVED_FUNCTIONS.contains(&word.as_str()) && next == L_PAREN => {
-                self.reserved_call();
+                self.single_name_call(false);
                 CALL_EXPR
             }
             "SELECT" => {
@@ -775,14 +833,14 @@ impl Parser<'_> {
         let (path, _) = self.path(NameRole::Column)?;
         let marker = path.precede(self);
         if self.current() == L_PAREN {
-            self.call_arguments();
+            self.call_arguments(false);
             return Some(marker.complete(self, CALL_EXPR));
         }
         Some(marker.complete(self, if bare { CALL_EXPR } else { PATH_EXPR }))
     }
 
     /// The arguments and clauses of a call, from `(`, and its `OVER`.
-    fn call_arguments(&mut self) {
+    fn call_arguments(&mut self, chained: bool) {
         let list = self.start();
         self.parens(|p| {
             p.eat_keyword("DISTINCT");
@@ -796,12 +854,15 @@ impl Parser<'_> {
             } else if p.current() != R_PAREN {
                 // A trailing comma can come before the clauses of an aggregate call. A keyword that
                 // `=>` follows names an argument, as in `order => k`, and starts no clause.
-                p.comma_list_until(Self::argument, |p| {
+                let modifier = |p: &Self| {
                     p.nth(1) != FAT_ARROW
                         && ["IGNORE", "RESPECT", "WHERE", "HAVING", "ORDER", "LIMIT"]
                             .iter()
                             .any(|keyword| p.keyword_at(0, keyword))
-                });
+                };
+                if !chained || !modifier(p) {
+                    p.comma_list_until(Self::argument, modifier);
+                }
             }
             if p.at_keyword("IGNORE") || p.at_keyword("RESPECT") {
                 let treatment = p.start();

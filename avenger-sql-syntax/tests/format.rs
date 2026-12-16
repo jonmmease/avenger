@@ -272,6 +272,7 @@ fn scalar_with_formats_like_a_call() {
 #[test]
 fn lambda_formatting() {
     for sql in [
+        "from t |> select ARRAY_REDUCE(a, 0,\n(s,x,i)->s+x*i, s->s>0, ignore_nulls=>true)",
         "from t |> select ARRAY_ZIP(a,b,transformation=>(x,y)->x+y,mode=>'PAD')",
         "from t |> select ARRAY_FILTER(a,(x,i)->x>i)",
         "from t |> select ARRAY_TRANSFORM(players, (player, /*position*/ i) -> IF(i = selected_index, REPLACE_FIELDS(player, player.x + dx AS x), player))",
@@ -281,4 +282,14 @@ fn lambda_formatting() {
         format("from t |> select ARRAY_FILTER(a,(x,i)->x>i)", Role::Script)
             .contains("(x, i) -> x > i")
     );
+}
+
+#[test]
+fn chained_calls() {
+    for sql in [
+        "FROM t |> SELECT (n).(SAFE.SQRT)(), (s).f.g(2), a[OFFSET(0)].ABS()",
+        "FROM t |> AGGREGATE (n).COUNT(DISTINCT), (n).ARRAY_AGG(ORDER BY n LIMIT 3)",
+        "FROM t |> SELECT (n) /*here*/ .ABS().APPLY(x -> x*x), (n).SUM() OVER ().ABS()",
+        "FROM t |> SELECT (numbers).ARRAY_FILTER(x -> x > 0).ARRAY_TRANSFORM(x -> x * x).ARRAY_SUM().APPLY(x -> x + 1) AS result",
+    ] { check(sql, Role::Script); }
 }

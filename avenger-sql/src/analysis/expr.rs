@@ -506,7 +506,32 @@ impl Pass<'_> {
                 }
                 let name = field.name_ref()?;
                 let text = name.text()?;
-                self.field(base?, &text, name.syntax().text_range(), scope)
+                let value = self.field(base?, &text, name.syntax().text_range(), scope);
+                // In (x).SAFE.f(), SAFE may be a legitimate field. Offer the
+                // other spelling only after field lookup actually failed.
+                if value.is_none() && text.eq_ignore_ascii_case("safe") {
+                    let next = field
+                        .syntax()
+                        .parent()
+                        .and_then(ast::Arg::cast)
+                        .and_then(|arg| arg.syntax().parent())
+                        .and_then(ast::CallExpr::cast)
+                        .and_then(|call| call.path()?.names());
+                    if let Some([f]) = next.as_deref() {
+                        if self.library.get(f).is_some_and(|f| f.safe) {
+                            if let Some(d) = self
+                                .diagnostics
+                                .last_mut()
+                                .filter(|d| d.range == name.range())
+                            {
+                                d.help(format!(
+                                    "parenthesize the function name, as in .(SAFE.{f})(...)"
+                                ));
+                            }
+                        }
+                    }
+                }
+                value
             }
             ast::Expr::SubscriptExpr(subscript) => self.subscript(subscript, scope),
             ast::Expr::PrefixExpr(prefix) => self.prefix(prefix, scope),
@@ -987,7 +1012,7 @@ impl Pass<'_> {
         if self.in_lambda() {
             self.error(
                 paren.syntax().text_range(),
-                "Subqueries inside array lambdas are not supported",
+                "Subqueries inside lambda bodies are not supported",
             );
             return None;
         }
@@ -1997,36 +2022,47 @@ impl Pass<'_> {
         let Some(Ty::Array(element)) = Ty::of_arrow(&self.type_of(&right.0, scope)?) else {
             return Some(());
         };
+        self.contextual_literal(probe, &left_type, &element, &mut left.0, left.1)?;
+        self.array_literals(array, left_type, &element, right)
+    }
+
+    /// The surrounding type can give a literal a more precise reading
+    /// than a runtime cast (notably the decimal digits of a float token).
+    pub(super) fn contextual_literal(
+        &mut self,
+        probe: ast::Expr,
+        actual: &Ty,
+        target: &Ty,
+        value: &mut Expr,
+        at: TextRange,
+    ) -> Option<()> {
         let temporal = |t: &Ty| matches!(t, Ty::Date | Ty::Time | Ty::Datetime | Ty::Timestamp);
         let decimal = |t: &Ty| matches!(t, Ty::Numeric | Ty::BigNumeric);
-        if decimal(&element) && left_type == Ty::Float64 {
+        if decimal(target) && *actual == Ty::Float64 {
             if let Some((literal, negative)) = number_token(probe.clone()) {
                 if let Some(token) = literal.float() {
-                    let Some(value) =
-                        library::decimal::from_token(token.text(), negative, &element)
+                    let Some(decimal_value) =
+                        library::decimal::from_token(token.text(), negative, target)
                     else {
-                        self.error(
-                            left.1,
-                            format!("Invalid {element} literal: {}", probe.syntax()),
-                        );
+                        self.error(at, format!("Invalid {target} literal: {}", probe.syntax()));
                         return None;
                     };
-                    left.0 = Expr::Literal(value, None);
+                    *value = Expr::Literal(decimal_value, None);
                 }
             }
         }
-        if temporal(&element) && left_type == Ty::String {
+        if temporal(target) && *actual == Ty::String {
             if let ast::Expr::Literal(lit) = unparen(probe)? {
-                left.0 = self.literal_as(
+                *value = self.literal_as(
                     &lit.string_value()?,
-                    &element.arrow(),
-                    &element.to_string(),
-                    left.1,
+                    &target.arrow(),
+                    &target.to_string(),
+                    at,
                     lit.syntax().to_string(),
                 )?;
             }
         }
-        self.array_literals(array, left_type, &element, right)
+        Some(())
     }
 
     fn array_literals(
@@ -3047,6 +3083,21 @@ impl Pass<'_> {
                         return None;
                     }
                     let message = self.function_not_found(&names.join("."));
+                    if call.receiver().is_none()
+                        && library.get(item).is_some_and(|f| f.chainable(None))
+                        && (scope
+                            .columns
+                            .iter()
+                            .any(|c| c.name.eq_ignore_ascii_case(prefix))
+                            || scope
+                                .vars
+                                .iter()
+                                .any(|v| v.name.eq_ignore_ascii_case(prefix)))
+                    {
+                        self.report(path_range, message)
+                            .help(format!("put parentheses around the input of a chained call, as in ({}).{}(...)", refs[0].syntax(), refs[1].syntax()));
+                        return None;
+                    }
                     self.hidden_error(path_range, message, &names, Item::Function);
                     return None;
                 }
@@ -3114,6 +3165,11 @@ impl Pass<'_> {
                                 self.report_unimported_builtin(call, name_range, &name, builtin);
                                 return None;
                             }
+                            // An unknown outer function should not hide an earlier
+                            // error in its input. Only visit it on this failure path.
+                            if let Some(receiver) = call.receiver() {
+                                self.child(receiver.expr(), scope)?;
+                            }
                             let places = library.constructor_places(&name);
                             let channel = avenger_chart::functions::channel_function(&name);
                             let message = match places.is_empty() {
@@ -3162,13 +3218,23 @@ impl Pass<'_> {
                 }
             })
         });
+        let custom_lambda = matches!(
+            function.name.as_str(),
+            "ARRAY_ZIP" | "ARRAY_REDUCE" | "APPLY"
+        );
         if let Some(arg) = &lambda {
-            if function.name != "ARRAY_ZIP"
-                && !function.forms.iter().any(|form| form.lambda().is_some())
-            {
+            if !custom_lambda && !function.forms.iter().any(|form| form.lambda().is_some()) {
                 self.unexpected_lambda(arg);
                 return None;
             }
+        }
+        if call.receiver().is_some() && !function.chainable(None) {
+            self.report(
+                path_range,
+                format!("{} does not support chained calls", function.name),
+            )
+            .help(format!("use the ordinary {}(...) syntax", function.name));
+            return None;
         }
         if function.name == "REPLACE_FIELDS" {
             if safe {
@@ -3231,6 +3297,9 @@ impl Pass<'_> {
             (false, _) => scope,
         };
         if let (true, Some(list)) = (aggregate || window, &list) {
+            if let Some(receiver) = call.receiver() {
+                self.place(receiver.range(), PlaceKind::Argument, &arg_scope, None);
+            }
             self.place(
                 list.syntax().text_range(),
                 PlaceKind::Argument,
@@ -3359,7 +3428,7 @@ impl Pass<'_> {
             }
             _ => {}
         }
-        if function.name == "ARRAY_ZIP"
+        if custom_lambda
             || lambda.is_some()
             || (!function.forms.is_empty() && function.forms.iter().all(|f| f.lambda().is_some()))
         {
@@ -3370,8 +3439,14 @@ impl Pass<'_> {
             if !ok {
                 return None;
             }
+            if function.name == "APPLY" {
+                return self.apply_lambda(call, safe, scope);
+            }
             if function.name == "ARRAY_ZIP" {
                 return self.array_zip(call, function, safe, scope);
+            }
+            if function.name == "ARRAY_REDUCE" {
+                return self.array_reduce(call, function, safe, scope);
             }
             return self.array_lambda(call, function, safe, scope);
         }
