@@ -52,7 +52,7 @@ Avenger uses the SQL signature to convert arguments. JavaScript receives `BOOL` 
 
 ## Use the separate esbuild example
 
-[esbuild.av.qmd](esbuild.av.qmd) draws the same report using `AS FILE`. With the same publication settings, run `q2 render esbuild.av.qmd`. The project includes the generated ES modules under [esbuild/js/](esbuild/js/). Each path starts at the directory containing `avenger.toml`.
+[esbuild.av.qmd](esbuild.av.qmd) draws the same report using `AS FILE`. With the same publication settings, run `q2 render esbuild.av.qmd`. The [esbuild entry file](esbuild/index.js) exports all three functions. Each SQL declaration selects an export with `OPTIONS (entry_point = ...)` from the same [bundle](esbuild/js/soccer.mjs). The path starts at the directory containing `avenger.toml`.
 
 To change the [scalar](esbuild/pressing.js), [window](esbuild/hull.js) or [aggregate](esbuild/area.js), edit the JavaScript sources and rebuild with Node.js. The [build script](esbuild/package.json) uses `package-lock.json` and also regenerates the shared tracking data and [zone vertices](esbuild/zone.js). If you change the zone, update the coordinates in the inline functions too.
 
@@ -64,6 +64,6 @@ npm run build
 
 The host checks the declarations without running the module. Native execution uses QuickJS and an interactive page uses the browser’s JavaScript engine in its query worker. Modules can initialize lookup tables and caches when they load. Avenger may reuse a module across calls or load it in a fresh execution context. Keep functions synchronous and make their results independent of call order and earlier calls.
 
-- A scalar module exports a default function. It receives one value per argument for each row.
-- A window module also exports a default function. The SQL `OVER` clause partitions and orders the input. Each varying argument is a column. Read nullable values with `xs.get(i)` or iterate the column. Return a dense array with one element per input row, in the same order.
-- An aggregate module exports `initialState`, `update`, `merge` and `finalize`. `update` receives a batch of columns after the state. It and `merge` mutate the state in place. A group may span several batches and partitions, so merging partial states must give the same answer in any order. Avenger skips rows with a null input by default. Use `RESPECT NULLS` to pass them through.
+- The scalar selects `inTargetZone`. It receives one value per argument for each row.
+- The window selects `hullOrder`. The SQL `OVER` clause partitions and orders the input. Each varying argument is a column. Read nullable values with `xs.get(i)` or iterate the column. Return a dense array with one element per input row, in the same order.
+- The aggregate selects `hullArea`, an object with `initialState`, `update`, `merge` and `finalize` methods. `update` receives a batch of columns after the state. It and `merge` mutate the state in place. A group may span several batches and partitions, so merging partial states must give the same answer in any order. Avenger skips rows with a null input by default. Use `RESPECT NULLS` to pass them through.

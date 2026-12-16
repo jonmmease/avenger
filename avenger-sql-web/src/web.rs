@@ -24,27 +24,17 @@ fn value(value: &impl Serialize) -> Result<JsValue, JsError> {
 }
 
 fn entries(files: Object) -> Result<Vec<(String, Vec<u8>)>, JsError> {
-    let mut wasm_bytes = 0u64;
     let mut entries = Vec::new();
     for entry in Object::entries(&files).iter() {
         let entry = Array::from(&entry);
         let path =
             (entry.get(0).as_string()).ok_or_else(|| JsError::new("a file's path is a string"))?;
         let contents = entry.get(1);
-        if path.ends_with(".wasm") {
-            let n = if let Some(a) = contents.dyn_ref::<Uint8Array>() {
-                a.byte_length()
-            } else if let Some(b) = contents.dyn_ref::<js_sys::ArrayBuffer>() {
-                b.byte_length()
-            } else {
-                return Err(JsError::new("Supply Wasm modules as binary data"));
-            };
-            wasm_bytes += u64::from(n);
-            if n > 8 << 20 || wasm_bytes > 64 << 20 {
-                return Err(JsError::new(
-                    "Wasm module or project exceeds the byte limit",
-                ));
-            }
+        if path.ends_with(".wasm")
+            && !contents.is_instance_of::<Uint8Array>()
+            && !contents.is_instance_of::<js_sys::ArrayBuffer>()
+        {
+            return Err(JsError::new("Supply Wasm modules as binary data"));
         }
         let bytes = match contents.as_string() {
             Some(text) => text.into_bytes(),

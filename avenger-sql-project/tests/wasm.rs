@@ -17,6 +17,17 @@ async fn project(wasm: bool, js: bool) -> LoadedProject {
     }
     let files=FileSource::embedded("test",[
         ("avenger.toml",Vec::new()),
+        ("math.mjs", br#"
+            function plus(x) { return x+1; }
+            const backwards = xs => xs.toArray().reverse();
+            export const total = {
+                initialState() { return {s:0}; },
+                update(a,xs) { for (const x of xs) a.s += x; },
+                merge(a,b) { a.s += b.s; },
+                finalize(a) { return a.s; }
+            };
+            export { plus as increment, backwards };
+        "#.to_vec()),
         ("modules/demo.av.sql",b"MODULE demo; CREATE PUBLIC FUNCTION sq(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm AS FILE 'square.wasm';".to_vec()),
         ("square.wasm",include_bytes!("../../avenger-guest/fixtures/square/square.wasm").to_vec()),
         ("squares.wasm",include_bytes!("../../avenger-guest/fixtures/squares/squares.wasm").to_vec()),
@@ -53,6 +64,40 @@ async fn grants_are_independent() {
         }
     }
 }
+#[tokio::test]
+async fn named_file_entries() {
+    use arrow::{array::AsArray, datatypes::Float64Type};
+    let p = project(true, true).await;
+    let sql = "
+        CREATE FUNCTION f(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm OPTIONS(entry_point='cube') AS FILE 'squares.wasm';
+        CREATE FUNCTION w(x FLOAT64) OVER win RETURNS FLOAT64 LANGUAGE wasm AS FILE 'squares.wasm' OPTIONS(entry_point='reverse');
+        CREATE AGGREGATE FUNCTION a(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm AS FILE 'squares.wasm';
+        CREATE FUNCTION g(x FLOAT64) RETURNS FLOAT64 LANGUAGE js OPTIONS(entry_point='increment') AS FILE 'math.mjs';
+        CREATE FUNCTION v(x FLOAT64) OVER win RETURNS FLOAT64 LANGUAGE js OPTIONS(entry_point='backwards') AS FILE 'math.mjs';
+        CREATE AGGREGATE FUNCTION s(x FLOAT64) RETURNS FLOAT64 LANGUAGE js OPTIONS(entry_point='total') AS FILE 'math.mjs';
+        FROM UNNEST([1.0,2.0]) AS x
+        |> EXTEND w(f(x)) OVER (ORDER BY x) AS y, v(g(x)) OVER (ORDER BY x) AS z
+        |> AGGREGATE a(y*x) AS r, s(z*x) AS t";
+    let rows = p
+        .run_chart("named", sql)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let value = |i| rows[0].column(i).as_primitive::<Float64Type>().value(0);
+    assert_eq!((value(0), value(1)), (68., 7.));
+    for bad in [
+        sql.replace("'cube'", "'Cube'"),
+        sql.replace("'cube'", "'reverse'"),
+        sql.replace("'increment'", "'missing'"),
+        sql.replace("'total'", "'increment'"),
+        sql.replace("AS FILE 'math.mjs'", "AS 'return x'"),
+    ] {
+        assert!(p.run_chart("bad", &bad).await.is_err(), "{bad}");
+    }
+}
+
 #[tokio::test]
 async fn analyze_and_execute() {
     let p = project(true, false).await;

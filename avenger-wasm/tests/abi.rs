@@ -1,8 +1,8 @@
-use avenger_wasm::{abi::*, frame::*, validate, Kind, Metadata, ValueType};
+use avenger_wasm::{abi::*, frame::*, validate, Kind, Signature, ValueType};
 use datafusion::arrow::{array::*, datatypes::*};
 use std::sync::Arc;
 
-const META: &str = r#"{"abi":0,"kind":"Scalar","inputs":[{"ty":"Float64","constant":false}],"output":"Float64","lifetime":"reusable"}"#;
+const META: &str = r#"{"abi":0,"functions":[{"name":"default","kind":"Scalar","inputs":[{"ty":"Float64","constant":false}],"output":"Float64"}],"lifetime":"reusable"}"#;
 fn module(json: &str) -> Vec<u8> {
     // Two identity functions and an empty release. The memory holds 1..2 pages.
     let mut m=b"\0asm\x01\0\0\0\x01\x09\x02\x60\x01\x7f\x01\x7f\x60\0\0\x03\x04\x03\0\0\x01\x05\x04\x01\x01\x01\x02\x07\x2c\x04\x06memory\x02\0\x08av_alloc\0\0\x07av_call\0\x01\x0aav_release\0\x02\x0a\x0e\x03\x04\0\x20\0\x0b\x04\0\x20\0\x0b\x02\0\x0b".to_vec();
@@ -15,8 +15,13 @@ fn module(json: &str) -> Vec<u8> {
 #[test]
 fn check_entire_module() {
     let bytes = module(META);
-    assert_eq!(validate(&bytes).unwrap().kind, Kind::Scalar);
+    assert_eq!(validate(&bytes).unwrap().functions[0].kind, Kind::Scalar);
+    let mut duplicate: serde_json::Value = serde_json::from_str(META).unwrap();
+    let names = duplicate["functions"].as_array_mut().unwrap();
+    names.push(names[0].clone());
     for json in [
+        duplicate.to_string(),
+        META.replace("default", ""),
         META.replace("reusable", "auto"),
         META.replace("\"abi\":0", "\"abi\":0,\"abi\":1"),
         META.replace("0", "1"),
@@ -38,18 +43,17 @@ fn check_entire_module() {
     assert!(validate(&broken).is_err());
 }
 fn echo(ty: ValueType, a: ArrayRef) -> (Frame, Vec<u8>) {
-    let m = Metadata {
-        abi: 0,
+    let m = Signature {
+        name: "default".into(),
         kind: Kind::Scalar,
         inputs: vec![Input {
             ty: ty.clone(),
             constant: false,
         }],
         output: ty,
-        lifetime: Lifetime::Reusable,
     };
     let mut f = Frame::build(
-        &m,
+        (0, &m),
         Request {
             op: Op::Scalar,
             rows: a.len(),

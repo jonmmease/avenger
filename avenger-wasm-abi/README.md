@@ -1,15 +1,23 @@
 # Avenger Wasm ABI 0
 
-A function is an import-free core WebAssembly 2 module of up to 8 MiB.
+A bundle is an import-free core WebAssembly 2 module.
 Export one wasm32 `memory` with a declared maximum of at most 4,096 pages.
-A `funcref` table must declare a maximum of at most 65,536 entries.
-The module can have at most one table. Omit the start section.
+The module may use multiple `funcref` tables, with or without declared maxima.
+Omit the start section.
 Include exactly one `avenger:function` custom section with at most 64 KiB
 of UTF-8 JSON. For example, a function that squares a column declares
 
 ```json
-{"abi":0,"kind":"Scalar","inputs":[{"ty":"Float64","constant":false}],"output":"Float64","lifetime":"reusable"}
+{"abi":0,"lifetime":"reusable","functions":[{"name":"default","kind":"Scalar","inputs":[{"ty":"Float64","constant":false}],"output":"Float64"}]}
 ```
+
+List one or more functions in dispatch order. Names are nonempty,
+case-sensitive and unique. SQL selects a name with `OPTIONS (entry_point =
+'name')` and otherwise selects `default`. The host checks the selected
+signature and writes its zero-based index into the request at byte 40.
+Dispatch on this index before reading the arguments, including for all
+four aggregate operations. Return zero for an unknown index. This list is
+independent of the Wasm function table. The lifetime applies to the module.
 
 The kind is `Scalar`, `Window` or `Aggregate`. Ordered input and output types
 use `Boolean`, `Int64`, `Float64`, `String`, `Bytes`, `Numeric`, `BigNumeric`,
@@ -41,7 +49,7 @@ limit. Repeated references count once per occurrence.
 Request (48 bytes)
   0  operation  rows       groups     input_count
  16  inputs     ranges     states     state_offsets
- 32  state_data data_bytes 0          0
+ 32  state_data data_bytes entry      0
 
 Reply (32 bytes)
   0  tag        count      pointer    data

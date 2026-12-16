@@ -300,6 +300,9 @@ pub(crate) fn option_hover(name: &str) -> Option<String> {
                         OptionPlace::Table => &["a table", "a view", "a schema"][..],
                         OptionPlace::Column => &["a column"],
                         OptionPlace::Function => &["a function"],
+                        OptionPlace::ExternalFileFunction => {
+                            &["a JavaScript or Wasm function declared with AS FILE"]
+                        }
                         OptionPlace::JsInlineFunction => &["an inline JavaScript function"],
                         OptionPlace::WindowFunction => &["a window function"],
                         OptionPlace::Module => &["a module"],

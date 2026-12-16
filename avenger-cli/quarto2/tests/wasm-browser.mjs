@@ -1,11 +1,10 @@
 // Run with ENGINE=chromium, firefox or webkit. Set HTTP_GZIP=1 to
 // exercise HTTP decoding in place of raw .gz file downloads.
 import assert from "node:assert/strict";
-import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
-import { cp, copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -81,8 +80,13 @@ try {
   for (const name of ["square", "squares", "partition", "borrow"]) {
     await copyFile(join(repo, "avenger-guest/fixtures", name, name + ".wasm"), join(project, name + ".wasm"));
   }
-  await writeFile(join(project, "huge.wasm.gz"), gzipSync(Buffer.alloc((8 << 20) + 1)));
+  // A valid, large custom section exercises project loading, publication and the worker.
+  // Its ULEB128 size includes one byte for the empty name.
+  await appendFile(join(project, "square.wasm"), Buffer.concat([
+    Buffer.from([0, 0x81, 0x80, 0x80, 0x04, 0]), Buffer.alloc(8 << 20),
+  ]));
   await writeFile(join(project, "invalid.wasm"), Uint8Array.of(1, 2, 3));
+  await writeFile(join(project, "math.mjs"), "export function increment(x){return x+1} export const twice = x => 2*x;");
   const example = (code) =>
     [
       "```{avenger-sql}",
@@ -92,12 +96,14 @@ try {
       "CREATE FUNCTION square_w(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm AS FILE 'square.wasm';",
       "CREATE AGGREGATE FUNCTION total_w(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm AS FILE 'squares.wasm';",
       "CREATE FUNCTION pair_w(x ARRAY<FLOAT64>, k INT64 NOT AGGREGATE) OVER w RETURNS STRUCT<x FLOAT64,y FLOAT64> LANGUAGE wasm AS FILE 'partition.wasm';",
-      "CREATE FUNCTION increment(x FLOAT64) RETURNS FLOAT64 LANGUAGE js AS 'return x+1';",
+      "CREATE FUNCTION cube_w(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm OPTIONS(entry_point='cube') AS FILE 'squares.wasm';",
+      "CREATE FUNCTION increment(x FLOAT64) RETURNS FLOAT64 LANGUAGE js OPTIONS(entry_point='increment') AS FILE 'math.mjs';",
+      "CREATE FUNCTION twice(x FLOAT64) RETURNS FLOAT64 LANGUAGE js OPTIONS(entry_point='twice') AS FILE 'math.mjs';",
       "FROM UNNEST([2.0]) AS x",
       "|> EXTEND identity_w(IF(enabled, x, " + code + ")) AS v",
-      "|> AGGREGATE total_w(square_w(v)) AS y",
+      "|> AGGREGATE total_w(cube_w(square_w(v))) AS y",
       "|> EXTEND pair_w([y],2) OVER (ORDER BY y) AS point",
-      "|> AGGREGATE hconcat(checkbox(&enabled), mark_symbol(x=>y, y=>increment(point.y), size=>point.x)) AS chart",
+      "|> AGGREGATE hconcat(checkbox(&enabled), mark_symbol(x=>y, y=>twice(increment(point.y)), size=>point.x)) AS chart",
       "```",
       "",
     ].join("\n");
@@ -115,7 +121,12 @@ try {
   html = live.html;
   assert.equal(live.config.javascript, undefined);
   assert.equal(good.config.javascript, undefined);
-  assert.equal(Object.keys(good.config.graphBindings[good.name].wasm.functions).length, 4);
+  const bindings = good.config.graphBindings[good.name];
+  for (const [group, count, files] of [[bindings.wasm, 5, 4], [bindings.javascript, 2, 1]]) {
+    const entries = Object.values(group.functions);
+    assert.equal(entries.length, count);
+    assert.equal(new Set(entries.map(f => f.url)).size, files);
+  }
   for (const { url } of Object.values(live.config.graphBindings[live.name].wasm.functions)) {
     const stored = await readFile(join(project, url));
     assert(url.endsWith(createHash("sha256").update(stored).digest("hex") + ".wasm.gz"));
@@ -153,7 +164,7 @@ try {
         const peer = await open(good);
         const umap = await open(live);
         umap.close();
-        for (const url of ["missing.wasm", "huge.wasm.gz", "invalid.wasm"]) {
+        for (const url of ["missing.wasm", "invalid.wasm"]) {
           const invalid = structuredClone(good);
           Object.values(invalid.config.graphBindings[good.name].wasm.functions)[0].url = url;
           await open(invalid).then(

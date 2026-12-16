@@ -71,12 +71,13 @@ impl Lease {
         &self,
         id: &str,
         module: &Module,
+        entry_point: &str,
         budget: &Budget,
         request: Request<'_>,
     ) -> Result<Output> {
         self.check(budget)?;
         self.execute(id, module, budget, || {
-            Frame::build(module.metadata(), request)
+            Frame::build(module.entry(entry_point)?, request)
         })
     }
     pub(crate) fn execute(

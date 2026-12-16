@@ -23,6 +23,7 @@ fn scalar(lease: &Lease, m: &Module, id: &str, x: f64, b: &Budget) -> Result<Opt
     let Output::Column(y) = lease.call(
         id,
         m,
+        "default",
         b,
         Request {
             op: Op::Scalar,
@@ -123,6 +124,7 @@ fn groups_and_partition() {
             .call(
                 "sum",
                 &m,
+                "default",
                 &b,
                 Request {
                     op,
@@ -167,6 +169,7 @@ fn groups_and_partition() {
         .call(
             "p",
             &m,
+            "default",
             &b,
             Request {
                 op: Op::Partition,

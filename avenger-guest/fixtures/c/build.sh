@@ -10,7 +10,7 @@ trap 'rm -f "$object"' EXIT
 python3 - <<'PY'
 from pathlib import Path
 name = b'avenger:function'
-signature = b'{"abi":0,"kind":"Scalar","inputs":[{"ty":"Float64","constant":false}],"output":"Float64","lifetime":"single_call"}'
+signature = b'{"abi":0,"functions":[{"name":"default","kind":"Scalar","inputs":[{"ty":"Float64","constant":false}],"output":"Float64"}],"lifetime":"single_call"}'
 payload = bytes([len(name)]) + name + signature
 assert 128 <= len(payload) < 256
 with Path("square.wasm").open("ab") as module:

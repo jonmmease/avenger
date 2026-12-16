@@ -7,7 +7,7 @@ use datafusion::{
     logical_expr::{Expr, LogicalPlan},
 };
 use std::{collections::BTreeMap, sync::Arc};
-/// Separate cap for aliases and small modules that fit within the byte limit.
+/// Bound the number of SQL definitions, including aliases.
 pub const MAX_DEFINITIONS: usize = 1024;
 pub type Modules = BTreeMap<String, Arc<Definition>>;
 pub(crate) type Registry = guest::Registry<Call>;
@@ -35,17 +35,10 @@ impl Guest for Call {
         if modules.len() > MAX_DEFINITIONS {
             return plan_err!("Too many Wasm definitions");
         }
-        let mut left = 64usize << 20;
-        let mut seen = std::collections::HashSet::new();
         for (id, def) in modules {
-            let module = def.checked()?;
+            def.checked()?;
             if id != &def.id() {
                 return plan_err!("Invalid Wasm definition ID");
-            }
-            if seen.insert(module.digest()) {
-                left = left.checked_sub(module.bytes().len()).ok_or_else(|| {
-                    datafusion::common::plan_datafusion_err!("Wasm registry exceeds 64 MiB")
-                })?;
             }
         }
         Ok(())

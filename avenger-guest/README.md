@@ -1,6 +1,6 @@
 # Write an Avenger function in Rust
 
-Build one `cdylib` per function for `wasm32-unknown-unknown`. Start with
+Build a `cdylib` for `wasm32-unknown-unknown`. Start with
 [nullable squares](fixtures/square/src/lib.rs), [sum of squares](fixtures/squares/src/lib.rs)
 or [a partition of lists](fixtures/partition/src/lib.rs). The macro supplies
 the [ABI 0](../avenger-wasm-abi/README.md) exports and signature. Use
@@ -23,6 +23,41 @@ link time in `build.rs`. The C example uses LLVM Clang 21, Rust's wasm-ld
 and Python 3. It initializes once and accepts a single request of up to
 1 MiB. Choose a larger arena for larger batches.
 
+## Several functions in one module
+
+The standalone attributes publish a single entry called `default`. To share a
+library across functions, put their definitions inside `avenger_guest::module!`.
+Scalar and window entries use the Rust function name unless you specify
+`name`. Give each aggregate implementation a name explicitly. Declare state
+types and helper functions outside the macro. See the [combined fixture](fixtures/squares/src/lib.rs).
+
+```rust
+use avenger_guest::{arrow::Float64Array, Result};
+
+avenger_guest::module! {
+    #[scalar]
+    fn square(x: &Float64Array) -> Result<Float64Array> {
+        Ok(x.iter().map(|v| v.map(|n| n * n)).collect())
+    }
+
+    #[window]
+    fn reverse(x: &Float64Array) -> Result<Float64Array> {
+        Ok(x.iter().rev().collect())
+    }
+}
+```
+
+```sql
+CREATE FUNCTION sq(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm
+OPTIONS (entry_point = 'square') AS FILE 'math.wasm';
+CREATE FUNCTION backwards(x FLOAT64) OVER w RETURNS FLOAT64 LANGUAGE wasm
+OPTIONS (entry_point = 'reverse') AS FILE 'math.wasm';
+```
+
+Omitting `entry_point` selects `default`. To provide that entry alongside
+others, use `name = "default"`. A `single_call` annotation on any entry
+applies to the whole module. Keep results independent of instance reuse.
+
 ## Function signatures
 
 A scalar function takes borrowed arrays and returns one array of the
@@ -32,7 +67,7 @@ Represent a constant by `Option<i64>`, `Option<f64>`, `Option<bool>` or
 `Option<String>`. Give list, struct and decimal arguments an explicit
 `input` schema and supply `output` for complex results. Write all parameters
 in order and mark constants `NOT AGGREGATE`. A conflicting Rust type,
-a missing nested schema or a second entry point fails compilation.
+a missing nested schema or a duplicate entry name fails compilation.
 Use `StringArray` for UTF-8 and microsecond timestamps with UTC timezone.
 
 For an aggregate, use the `aggregate` attribute on an `impl Aggregate`.

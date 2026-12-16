@@ -19,10 +19,11 @@ fn guest(name: &str) -> Arc<Definition> {
             .into(),
     )
     .unwrap();
-    let m = module.metadata();
+    let m = &module.metadata().functions[0];
     Arc::new(Definition {
         name: name.into(),
         module: None,
+        entry_point: "default".into(),
         path: format!("wasm/{name}.wasm"),
         digest: module.digest(),
         kind: m.kind,

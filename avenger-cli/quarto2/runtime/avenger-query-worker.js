@@ -24,44 +24,14 @@ function factory(module) {
   };
 }
 
-async function fetchModule(url, signal, remaining) {
-  if (remaining <= 0) throw Error("Wasm publication exceeds limit");
+async function fetchModule(url, signal) {
   const response = await fetch(url, { signal, mode: "same-origin", redirect: "error" });
   if (!response.ok || !response.body) throw Error("missing Wasm module");
   let body = response.body;
   const raw = new URL(url).pathname.endsWith(".gz") &&
     !response.headers.get("Content-Encoding")?.split(",").some(token => /^(x-)?gzip$/i.test(token.trim()));
-  if (raw) {
-    let transport = 9 << 20;
-    body = body.pipeThrough(new TransformStream({
-      transform(chunk, controller) {
-        transport -= chunk.byteLength;
-        if (transport < 0) throw Error("oversized compressed Wasm module");
-        controller.enqueue(chunk);
-      }
-    })).pipeThrough(new DecompressionStream("gzip"));
-  }
-  const limit = Math.min(8 << 20, remaining);
-  const reader = body.getReader();
-  let bytes = new Uint8Array(0);
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return size === bytes.length ? bytes : bytes.slice(0, size);
-      const end = size + value.byteLength;
-      if (end > limit) throw Error("oversized Wasm module");
-      if (end > bytes.length) {
-        const next = new Uint8Array(Math.min(limit, Math.max(4096, end, 2 * bytes.length)));
-        next.set(bytes);
-        bytes = next;
-      }
-      bytes.set(value, size);
-      size = end;
-    }
-  } finally {
-    reader.cancel().catch(() => {});
-  }
+  if (raw) body = body.pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(body).arrayBuffer());
 }
 
 const compiled = new Map();
@@ -72,17 +42,13 @@ async function loadWasm(entries) {
   const loaded = new Map();
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 20000);
-  let remaining = 64 << 20;
   try {
     for (const { id, url, definition } of entries) {
       abort.signal.throwIfAborted();
       const key = JSON.stringify(definition.digest);
-      const bytes = loaded.get(key) ?? await fetchModule(url, abort.signal, remaining);
+      const bytes = loaded.get(key) ?? await fetchModule(url, abort.signal);
       library.WorkerGraph.checkWasm(id, JSON.stringify(definition), bytes);
-      if (!loaded.has(key)) {
-        remaining -= bytes.byteLength;
-        loaded.set(key, bytes);
-      }
+      loaded.set(key, bytes);
       let code = compiled.get(key);
       if (!code) code = { module: await WebAssembly.compile(bytes), size: bytes.byteLength };
       abort.signal.throwIfAborted();

@@ -12,7 +12,7 @@ typedef struct {
   ArrowArray **inputs;
   uint32_t *ranges, states, *offsets;
   uint8_t *bytes;
-  uint32_t size, reserved[2];
+  uint32_t size, entry, reserved;
 } Request;
 typedef struct {
   uint32_t tag, count;

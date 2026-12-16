@@ -390,13 +390,13 @@ impl crate::ProjectFiles {
             .collect();
         for path in paths {
             if catalog.wasm(&path).is_none() {
-                let bytes = self.wasm_bytes(&path, catalog.wasm_limit()).await;
+                let bytes = self.wasm_bytes(&path).await;
                 catalog.insert_wasm(path, bytes);
             }
         }
     }
 
-    pub(crate) async fn wasm_bytes(&self, path: &str, limit: usize) -> Result<Vec<u8>, String> {
+    pub(crate) async fn wasm_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
         if relative(path).as_deref() != Some(path)
             || !path.ends_with(".wasm")
             || path.contains([':', '?', '#', '%', '\\'])
@@ -413,12 +413,9 @@ impl crate::ProjectFiles {
             return Err("Remote Wasm files are unavailable".into());
         }
         self.source()
-            .read_function(path, limit)
+            .read_function(path, None)
             .await
-            .ok_or_else(|| {
-                "Expected a readable regular file within the 8 MiB file and 64 MiB project limits"
-                    .into()
-            })
+            .ok_or_else(|| "Expected a readable regular Wasm file".into())
     }
 
     pub(crate) async fn snapshot_js(
@@ -443,7 +440,7 @@ impl crate::ProjectFiles {
             }
             if let Some(source) = self
                 .source()
-                .read_function(&key, avenger_js::SOURCE_LIMIT)
+                .read_function(&key, Some(avenger_js::SOURCE_LIMIT))
                 .await
                 .and_then(|bytes| String::from_utf8(bytes).ok())
             {
@@ -456,7 +453,8 @@ impl crate::ProjectFiles {
 }
 
 impl FileSource {
-    async fn read_function(&self, path: &str, limit: usize) -> Option<Vec<u8>> {
+    async fn read_function(&self, path: &str, limit: Option<usize>) -> Option<Vec<u8>> {
+        let limit = limit.map_or(u64::MAX, |n| n as u64);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(root) = &self.disk {
             use std::io::Read;
@@ -498,16 +496,18 @@ impl FileSource {
                 return None;
             }
             let mut text = vec![];
-            file.take(limit as u64 + 1).read_to_end(&mut text).ok()?;
-            return (text.len() <= limit).then_some(text);
+            file.take(limit.saturating_add(1))
+                .read_to_end(&mut text)
+                .ok()?;
+            return (text.len() as u64 <= limit).then_some(text);
         }
         let key = self.key(path).ok()?;
         let result = self.store.get(&key).await.ok()?;
-        if result.meta.size > limit as u64 {
+        if result.meta.size > limit {
             return None;
         }
         let bytes = result.bytes().await.ok()?;
-        if bytes.len() > limit {
+        if bytes.len() as u64 > limit {
             return None;
         }
         Some(bytes.to_vec())

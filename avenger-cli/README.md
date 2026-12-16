@@ -66,7 +66,7 @@ The CLI stores remote images and map tiles under `images/` and JavaScript depend
 
 ## Wasm functions
 
-Use `LANGUAGE wasm AS FILE` with a project-relative module. Each file exports one function. Avenger checks its signature and memory requirements before running it. To try all three kinds, copy `square/square.wasm`, `squares/squares.wasm` and `partition/partition.wasm` from [the SDK fixtures](../avenger-guest/fixtures) beside an `avenger.toml`. Save this query there as `example.av.sql`.
+Use `LANGUAGE wasm AS FILE` with a project-relative module. A file can provide several functions. Avenger checks the selected signature and memory requirements before running it. To try all three kinds, copy `square/square.wasm`, `squares/squares.wasm` and `partition/partition.wasm` from [the SDK fixtures](../avenger-guest/fixtures) beside an `avenger.toml`. Save this query there as `example.av.sql`.
 
 ```sql
 CREATE FUNCTION sq(x FLOAT64)
@@ -99,7 +99,7 @@ output = "functions/umap.wasm"
 
 Install the pinned Rust toolchain and its `wasm32-unknown-unknown` target. Run `avenger wasm build umap` after reviewing the package and dependencies. This runs trusted local Cargo build scripts with your permissions. Use `--offline` when all crates are cached. The build uses Cargo's lockfile and validates the result before replacing the module. Commit the module alongside the guest sources and `Cargo.lock`. Loading a report never invokes Cargo. `avenger.lock` covers managed JavaScript dependencies.
 
-Other languages can supply the same [core Wasm ABI](../avenger-wasm-abi/README.md). Modules have no imports, WASI or network access. The host limits a module to 8 MiB and its linear memory to 256 MiB. Write deterministic functions. A reusable instance may survive a call or be evicted immediately. Keep aggregate state in the adapter's serialized state and avoid relying on globals. Choose the SDK's single-call mode if your code needs a fresh instance.
+Other languages can supply the same [core Wasm ABI](../avenger-wasm-abi/README.md). Modules have no imports, WASI or network access. The host limits guest linear memory to 256 MiB. Module size and function tables are subject to engine and platform limits. Write deterministic functions. A reusable instance may survive a call or be evicted immediately. Keep aggregate state in the adapter's serialized state and avoid relying on globals. Choose the SDK's single-call mode if your code needs a fresh instance.
 
 ## Inline JavaScript modules
 
@@ -116,9 +116,43 @@ CREATE FUNCTION surface(code STRING) RETURNS STRING LANGUAGE js AS r"""
 FROM UNNEST(['G', 'T']) AS code |> SELECT surface(code) AS name;
 ```
 
-A module receives SQL arguments by position. Scalar and window modules must export one synchronous default function. Aggregates keep their four named exports. All three kinds can use top-level `await` to finish setup before the first call, including calls to helpers from `OPTIONS (library = ...)`. The same setup rule applies to `AS FILE`. Await all setup work that the function needs. QuickJS can stop processing pending promises as soon as module evaluation finishes. Each SQL call must return its result synchronously.
+A module receives SQL arguments by position. Inline scalar and window modules must export one synchronous default function. Inline aggregates use four named exports. All three kinds can use top-level `await` to finish setup before the first call, including calls to helpers from `OPTIONS (library = ...)`. The same setup rule applies to `AS FILE`. Await all setup work that the function needs. QuickJS can stop processing pending promises as soon as module evaluation finishes. Each SQL call must return its result synchronously.
 
 Setup runs once per module evaluation. Native execution can evaluate a module again when it switches functions. Browser graphs in one runtime share modules by URL. Keep query results independent of that reuse. Avenger checks the source without running setup during analysis. The checker cannot verify code generated at runtime, such as assignments inside `eval`.
+
+## Named entry points in files
+
+Use `OPTIONS (entry_point = 'name')` to select a case-sensitive export.
+The SQL name can differ from the export name. The same file can supply
+scalars, windows and aggregates. Each declaration has its own signature
+and graph identity. Published declarations share one file URL.
+
+```sql
+CREATE FUNCTION plus_one(x FLOAT64) RETURNS FLOAT64 LANGUAGE js
+OPTIONS (entry_point = 'increment') AS FILE 'math.mjs';
+CREATE AGGREGATE FUNCTION total(x FLOAT64) RETURNS FLOAT64 LANGUAGE js
+OPTIONS (entry_point = 'sum') AS FILE 'math.mjs';
+CREATE FUNCTION cube(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm
+OPTIONS (entry_point = 'cube') AS FILE 'squares.wasm';
+```
+
+For JavaScript, export synchronous functions for scalars and windows.
+Expose a named aggregate as an object literal with four synchronous methods.
+
+```js
+export function increment(x) { return x == null ? null : x + 1; }
+export const sum = {
+  initialState() { return { value: 0 }; },
+  update(state, xs) { for (const x of xs) state.value += x; },
+  merge(state, other) { state.value += other.value; },
+  finalize(state) { return state.value; }
+};
+```
+
+Without `entry_point`, JavaScript uses the default function or the four
+top-level aggregate exports. Wasm uses the entry named `default`.
+See [the Rust SDK](../avenger-guest/README.md#several-functions-in-one-module)
+for building a Wasm bundle. Inline JavaScript cannot select an entry point.
 
 ## JavaScript function values
 

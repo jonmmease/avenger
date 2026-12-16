@@ -247,10 +247,7 @@ impl Catalog for EditorSources {
         }
         // New references from an edit can read local or embedded bytes
         // immediately. The synchronous analyzer never waits on a network.
-        let bytes = self
-            .files
-            .wasm_bytes(path, catalog.wasm_limit())
-            .now_or_never()?;
+        let bytes = self.files.wasm_bytes(path).now_or_never()?;
         // A half-typed path is not a snapshot. Do not grow this cache with
         // every keystroke or retain a miss after the file appears.
         let data = match bytes {

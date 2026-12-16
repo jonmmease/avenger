@@ -9,6 +9,7 @@ mod validate;
 pub use validate::validate;
 
 pub type Metadata = abi::Metadata<Kind, ValueType>;
+pub type Signature = abi::Signature<Kind, ValueType>;
 
 #[derive(Clone)]
 pub struct Module {
@@ -39,8 +40,22 @@ impl Module {
     pub fn metadata(&self) -> &Metadata {
         &self.metadata
     }
-    pub fn check(&self, kind: Kind, params: &[Parameter], output: &ValueType) -> Result<()> {
-        let m = &self.metadata;
+    pub fn entry(&self, name: &str) -> Result<(usize, &Signature)> {
+        self.metadata
+            .functions
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.name == name)
+            .ok_or_else(|| DataFusionError::Execution(format!("Unknown Wasm entry_point '{name}'")))
+    }
+    pub fn check(
+        &self,
+        entry: &str,
+        kind: Kind,
+        params: &[Parameter],
+        output: &ValueType,
+    ) -> Result<()> {
+        let (_, m) = self.entry(entry)?;
         if m.kind != kind
             || !same(&m.output, output)
             || m.inputs.len() != params.len()
