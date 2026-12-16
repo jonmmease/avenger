@@ -21,12 +21,25 @@ pub const FORMAT: i64 = 1;
 /// The manifest of a project, `avenger.toml`. All fields are optional, with the defaults of [`Manifest::new`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
+    pub wasm: WasmSection,
     pub npm: NpmSection,
     pub project: ProjectSection,
     pub data: DataSection,
     pub images: ImagesSection,
     pub style: StyleSection,
     pub modules: ModulesSection,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct WasmSection {
+    pub build: std::collections::BTreeMap<String, WasmBuild>,
+}
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WasmBuild {
+    pub manifest: String,
+    pub output: String,
 }
 
 /// Local storage policy for managed JavaScript libraries.
@@ -158,6 +171,7 @@ impl Manifest {
     /// The manifest of a project named `name` with the default of every field.
     pub fn new(name: impl Into<String>) -> Manifest {
         Manifest {
+            wasm: Default::default(),
             npm: NpmSection::default(),
             project: ProjectSection {
                 name: name.into(),
@@ -256,6 +270,8 @@ struct RawManifest {
     #[serde(default)]
     npm: NpmSection,
     #[serde(default)]
+    wasm: WasmSection,
+    #[serde(default)]
     project: RawProject,
     #[serde(default)]
     data: RawRoot,
@@ -304,6 +320,28 @@ impl RawManifest {
         };
         let mut manifest = Manifest::new(name);
         manifest.npm = self.npm;
+        let mut outputs = std::collections::HashSet::new();
+        let safe = |path: &str| {
+            path.split('/').all(|s| {
+                !s.is_empty() && !s.starts_with('.') && !s.contains([':', '?', '#', '%', '\\'])
+            })
+        };
+        for (name, target) in &self.wasm.build {
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                || !safe(&target.manifest)
+                || target.manifest.rsplit('/').next() != Some("Cargo.toml")
+                || !safe(&target.output)
+                || managed(&target.output)
+                || !target.output.ends_with(".wasm")
+                || !outputs.insert(target.output.to_ascii_lowercase())
+            {
+                return Err(ManifestError{message:format!("Invalid [wasm.build.{name}]. Expected a project Cargo.toml and unique local .wasm output"),range:None,line:None});
+            }
+        }
+        manifest.wasm = self.wasm;
         if let Some(format) = self.project.format {
             if *format.get_ref() != FORMAT {
                 return Err(ManifestError {

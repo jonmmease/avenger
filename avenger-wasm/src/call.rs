@@ -1,6 +1,6 @@
 use super::{
     abi,
-    frame::{Output, Request},
+    frame::{Output, Request, Rows},
     Budget, Executor, Kind, Lease, Module, Owner, Parameter, ValueType,
 };
 use avenger_sql_external_functions::{
@@ -185,7 +185,7 @@ impl Call {
             None => self.denied(),
         }
     }
-    fn execute(&self, req: Request<'_>) -> Result<Output> {
+    fn execute(&self, req: Request<'_>, rows: Rows<'_>) -> Result<Output> {
         let b = self.binding()?;
         let m = self
             .definition
@@ -193,7 +193,7 @@ impl Call {
             .as_deref()
             .ok_or_else(super::invalid)?;
         b.lease.execute(&b.id, m, &b.budget, || {
-            let mut frame = super::frame::Frame::build(m.metadata(), req)?;
+            let mut frame = super::frame::Frame::gather(m.metadata(), req, rows)?;
             frame.output = self.definition.output.clone();
             Ok(frame)
         })
@@ -201,6 +201,9 @@ impl Call {
     fn evaluate(&self, cols: &[ColumnarValue], n: usize) -> Result<ArrayRef> {
         self.binding()?;
         let d = &self.definition;
+        if d.kind == Kind::Aggregate {
+            return exec_err!("Invalid Wasm aggregate invocation");
+        }
         let window = d.kind == Kind::Window;
         if cols.len() != d.params.len() {
             return exec_err!("Wrong number of Wasm arguments");
@@ -216,12 +219,13 @@ impl Call {
             let module = d.artifact.as_deref().ok_or_else(super::invalid)?;
             let Output::Column(array) = b.lease.execute(&b.id, module, &b.budget, || {
                 let mut columns = vec![];
+                let mut broadcast = vec![];
                 let mut opts = self.options.iter();
                 for (c, p) in cols.iter().zip(&d.params) {
                     let size = if p.constant { 1 } else { count };
                     let a = match c {
                         ColumnarValue::Array(a) if a.len() == n => a.slice(start, size),
-                        ColumnarValue::Scalar(s) => s.to_array_of_size(size)?,
+                        ColumnarValue::Scalar(s) => s.to_array()?,
                         _ => return exec_err!("Wrong Wasm column length"),
                     };
                     if p.constant {
@@ -235,6 +239,7 @@ impl Call {
                             check_allowed(p, &ScalarValue::try_from_array(&a, i)?)?
                         }
                     }
+                    broadcast.push(matches!(c, ColumnarValue::Scalar(_)));
                     columns.push(a);
                 }
                 let mut frame = loop {
@@ -250,12 +255,18 @@ impl Call {
                         ranges: &[],
                         states: &[],
                     };
-                    match super::frame::Frame::build(module.metadata(), req) {
+                    match super::frame::Frame::gather(
+                        module.metadata(),
+                        req,
+                        Rows::Broadcast(&broadcast),
+                    ) {
                         Ok(f) => break f,
                         Err(_) if !window && count > 1 => {
                             count /= 2;
-                            for col in &mut columns {
-                                *col = col.slice(0, count)
+                            for (col, scalar) in columns.iter_mut().zip(&broadcast) {
+                                if !*scalar {
+                                    *col = col.slice(0, count)
+                                }
                             }
                         }
                         Err(e) => return Err(e),
@@ -503,6 +514,11 @@ impl Call {
     fn specialize(&mut self, expr: &Expr) -> Result<()> {
         let args = match expr {
             Expr::WindowFunction(w) => {
+                if self.definition.kind != Kind::Window
+                    || !matches!(w.fun, WindowFunctionDefinition::WindowUDF(_))
+                {
+                    return exec_err!("A Wasm aggregate cannot run as a window");
+                }
                 if self
                     .definition
                     .order_required
@@ -572,4 +588,24 @@ impl Drop for Scope {
     fn drop(&mut self) {
         self.cancel()
     }
+}
+
+/// Always reserve a JS slot first in mixed jobs. These permits bound
+/// blocking coordinators. Wasmtime separately bounds live instances.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn admit(js: bool, wasm: bool) -> impl Send {
+    use tokio::sync::Semaphore;
+    static JS: Semaphore = Semaphore::const_new(2);
+    static WASM: Semaphore = Semaphore::const_new(4);
+    let a = if js {
+        Some(JS.acquire().await.expect("permanent pool"))
+    } else {
+        None
+    };
+    let b = if wasm {
+        Some(WASM.acquire().await.expect("permanent pool"))
+    } else {
+        None
+    };
+    (a, b)
 }

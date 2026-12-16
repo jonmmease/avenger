@@ -24,7 +24,8 @@ pub use load::{
 };
 pub use manifest::{
     DataSection, ImagesSection, Manifest, ManifestError, ModulesSection, NpmSection,
-    ProjectSection, Role, StyleSection, DOCUMENT_SUFFIX, FORMAT, MANIFEST, SCRIPT_SUFFIX,
+    ProjectSection, Role, StyleSection, WasmBuild, WasmSection, DOCUMENT_SUFFIX, FORMAT, MANIFEST,
+    SCRIPT_SUFFIX,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::find_root;

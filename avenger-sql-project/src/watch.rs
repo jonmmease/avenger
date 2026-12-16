@@ -157,7 +157,7 @@ pub fn watched(root: &Path, files: &ProjectFiles, path: &Path) -> Option<Watched
     if relative == "avenger.lock" {
         return Some(Watched::Lock);
     }
-    if relative.ends_with(".mjs") || relative.ends_with(".js") {
+    if relative.ends_with(".wasm") || relative.ends_with(".mjs") || relative.ends_with(".js") {
         return Some(Watched::Project(relative));
     }
     match files.manifest().role(&relative) {

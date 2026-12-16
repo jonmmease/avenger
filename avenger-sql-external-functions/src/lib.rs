@@ -175,7 +175,7 @@ pub struct Budget {
     pub state_bytes: Arc<std::sync::atomic::AtomicUsize>,
     pub cancelled: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub start: std::time::Instant,
+    pub start: Arc<std::sync::OnceLock<std::time::Instant>>,
 }
 impl Default for Budget {
     fn default() -> Self {
@@ -183,7 +183,7 @@ impl Default for Budget {
             state_bytes: Default::default(),
             cancelled: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            start: std::time::Instant::now(),
+            start: Default::default(),
         }
     }
 }
@@ -193,6 +193,7 @@ impl Default for Budget {
 #[derive(Debug)]
 pub struct Saved {
     pub bytes: Vec<u8>,
+    charged: usize,
     total: Arc<AtomicUsize>,
 }
 impl Saved {
@@ -207,6 +208,7 @@ impl Saved {
             return exec_err!("External aggregate states exceed 64 MiB per operation");
         }
         Ok(Arc::new(Self {
+            charged: bytes.capacity(),
             bytes,
             total: total.clone(),
         }))
@@ -214,7 +216,6 @@ impl Saved {
 }
 impl Drop for Saved {
     fn drop(&mut self) {
-        self.total
-            .fetch_sub(self.bytes.capacity(), Ordering::Relaxed);
+        self.total.fetch_sub(self.charged, Ordering::Relaxed);
     }
 }

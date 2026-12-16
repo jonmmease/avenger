@@ -15,14 +15,16 @@ pub struct Module {
     bytes: Arc<[u8]>,
     digest: [u8; 32],
     metadata: Metadata,
+    memory: (u64, u64),
 }
 impl Module {
     pub fn parse(bytes: Arc<[u8]>) -> Result<Self> {
-        let metadata = validate(&bytes)?;
+        let (metadata, memory) = validate::inspect(&bytes)?;
         Ok(Self {
             digest: Sha256::digest(&bytes).into(),
             bytes,
             metadata,
+            memory,
         })
     }
     pub fn bytes(&self) -> &[u8] {
@@ -30,6 +32,9 @@ impl Module {
     }
     pub fn digest(&self) -> [u8; 32] {
         self.digest
+    }
+    pub fn memory_pages(&self) -> (u64, u64) {
+        self.memory
     }
     pub fn metadata(&self) -> &Metadata {
         &self.metadata

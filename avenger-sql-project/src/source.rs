@@ -370,7 +370,7 @@ fn entry(path: &str) -> Result<String, SourceError> {
 impl crate::ProjectFiles {
     /// Only declarations in the SQL tree can request a source read. Resolve against
     /// this generation's project inventory before the synchronous analysis pass.
-    pub(crate) async fn resolve_js(
+    pub(crate) async fn resolve_functions(
         &self,
         root: &avenger_sql_syntax::SyntaxNode,
         catalog: &mut avenger_sql::project::ProjectCatalog,
@@ -382,6 +382,43 @@ impl crate::ProjectFiles {
             .filter_map(|f| f.literal()?.string_value())
             .collect();
         self.snapshot_js(paths, catalog).await;
+        use avenger_sql::catalog::Catalog;
+        let paths: BTreeSet<_> = root
+            .descendants()
+            .filter_map(avenger_sql_syntax::ast::WasmFile::cast)
+            .filter_map(|f| f.literal()?.string_value())
+            .collect();
+        for path in paths {
+            if catalog.wasm(&path).is_none() {
+                let bytes = self.wasm_bytes(&path, catalog.wasm_limit()).await;
+                catalog.insert_wasm(path, bytes);
+            }
+        }
+    }
+
+    pub(crate) async fn wasm_bytes(&self, path: &str, limit: usize) -> Result<Vec<u8>, String> {
+        if relative(path).as_deref() != Some(path)
+            || !path.ends_with(".wasm")
+            || path.contains([':', '?', '#', '%', '\\'])
+            || path.split('/').any(|s| s.starts_with('.') || s.is_empty())
+            || self.in_nested_project(path)
+            || self
+                .files()
+                .binary_search_by(|s| s.as_str().cmp(path))
+                .is_err()
+        {
+            return Err("Expected a local .wasm file inside this project".into());
+        }
+        if self.source().base().scheme() != "memory" && self.source().base().scheme() != "file" {
+            return Err("Remote Wasm files are unavailable".into());
+        }
+        self.source()
+            .read_function(path, limit)
+            .await
+            .ok_or_else(|| {
+                "Expected a readable regular file within the 8 MiB file and 64 MiB project limits"
+                    .into()
+            })
     }
 
     pub(crate) async fn snapshot_js(
@@ -404,7 +441,12 @@ impl crate::ProjectFiles {
             {
                 continue;
             }
-            if let Some(source) = self.source().read_js(&key).await {
+            if let Some(source) = self
+                .source()
+                .read_function(&key, avenger_js::SOURCE_LIMIT)
+                .await
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+            {
                 if catalog.javascript_bytes() + source.len() <= avenger_js::PROJECT_LIMIT {
                     catalog.insert_javascript(path, source);
                 }
@@ -414,8 +456,7 @@ impl crate::ProjectFiles {
 }
 
 impl FileSource {
-    async fn read_js(&self, path: &str) -> Option<String> {
-        let limit = avenger_js::SOURCE_LIMIT;
+    async fn read_function(&self, path: &str, limit: usize) -> Option<Vec<u8>> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(root) = &self.disk {
             use std::io::Read;
@@ -456,8 +497,8 @@ impl FileSource {
             if !file.metadata().ok()?.is_file() {
                 return None;
             }
-            let mut text = String::new();
-            file.take(limit as u64 + 1).read_to_string(&mut text).ok()?;
+            let mut text = vec![];
+            file.take(limit as u64 + 1).read_to_end(&mut text).ok()?;
             return (text.len() <= limit).then_some(text);
         }
         let key = self.key(path).ok()?;
@@ -469,6 +510,6 @@ impl FileSource {
         if bytes.len() > limit {
             return None;
         }
-        String::from_utf8(bytes.to_vec()).ok()
+        Some(bytes.to_vec())
     }
 }

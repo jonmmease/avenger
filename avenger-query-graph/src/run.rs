@@ -588,17 +588,15 @@ pub(crate) async fn fresh(
 ) -> Result<(Arc<dyn ExecutionPlan>, Vec<RecordBatch>)> {
     let plan = with_results(plan, results)?;
     #[cfg(not(target_arch = "wasm32"))]
-    if avenger_js::contains_js(&plan)? || avenger_wasm::contains_wasm(&plan)? {
+    let guests = (
+        avenger_js::contains_js(&plan)?,
+        avenger_wasm::contains_wasm(&plan)?,
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    if guests.0 || guests.1 {
         // A synchronous UDF may wait on the interpreter. Keep the coordinator
         // available to drop the run guard even with a current-thread Tokio host.
-        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-        static WASM_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-        let slots = if avenger_wasm::contains_wasm(&plan)? {
-            &WASM_SLOTS
-        } else {
-            &SLOTS
-        };
-        let slot = slots.acquire().await.expect("permanent execution pool");
+        let slot = avenger_wasm::admit(guests.0, guests.1).await;
         let state = state.clone();
         return tokio::task::spawn_blocking(move || {
             let _slot = slot;
