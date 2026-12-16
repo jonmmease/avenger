@@ -427,6 +427,28 @@ FROM penguins
 - The options of a composition are named constants, as in `facet_wrap(chart, species, max_columns => 2)`. `resolve => resolve(y => 'independent')` gives each child its own scale of `y`, `parts => parts(legend => 'keep')` keeps a legend beside each plot, and `tracks => [200, 400]` sets the length of each child's track. An array that mixes lengths and shares writes a constructor for each track, as in `tracks => [track(200), track(share => 2, max => 600)]`.
 - The scalars `layer(a, b, ...)`, `hconcat(...)`, and `vconcat(...)` compose the charts of one row, in the order of their arguments, such as the marks of one `AGGREGATE` item: `layer(mark_bar(...), mark_symbol(...))`. Their options follow the charts by name.
 
+### Flex layout and labels
+
+Use `layout(a, b)` to place independent charts or controls side by side. Each child keeps its scales, guides and internal layout. A nested concat can share scales within its slot. Use `flex_direction => 'column'` for a column or `flex_wrap => 'wrap'` for a wrapping row. A standalone row fills the available width and fits the height of its contents. A column fills the available height and fits the width of its contents.
+
+```sql
+FROM UNNEST(['Apples', 'Blood oranges', 'Cherries']) AS fruit
+|> AGGREGATE layout_agg(
+     item(text_box(fruit), flex_basis => 100, flex_grow => 1),
+     flex_wrap => 'wrap', gap => 10 ORDER BY fruit
+   ) AS chart
+```
+
+- `layout_agg` keeps each item's options with its chart through sorting. Break ties in `ORDER BY` for a stable order. A wrapping row starts a new line before the next item would overflow, then distributes spare width on each line. Set `wrap_mode => 'column'` to switch to one item per line when the row no longer fits.
+- `gap` and `padding` default to zero. Override them with `row_gap`, `column_gap` or a side such as `padding_top`. `justify_content` positions items along the main axis. Use `'space_between'` to push the first and last items to the edges. `align_items` defaults to `'stretch'` across the line. Use `'start'`, `'center'` or `'end'` to fit children to their contents.
+- Wrap a direct child in `item` to size its box, including guides. For example, `layout(icon, item(slider, flex_grow => 1), label)` gives the slider the spare width. `flex_basis` accepts pixels or `'auto'` for the measured size. Growth defaults to 0 and shrinkage to 1. Use `min_width` and `max_width` for a row, or `min_height` and `max_height` for a column. For a fixed slot use `item(icon, length => 14)` alone. Content can overflow a fixed slot. `align_self` overrides the cross-axis alignment for one item.
+- Both functions omit NULL children. `item(NULL, reserve => TRUE, length => 64)` keeps a blank slot with no hit target. A child hidden by `display: none` follows the same rule.
+- A stylesheet can set omitted options. For example, `plot[type=layout] { gap: 8px; align-items: center }` centers every row's children vertically. Use `item(child, classes => ['main'])` with `.main { flex: 1 1 120px }` to style one occurrence. A plot's `plot-area` controls the drawing surface within its outer box. Explicit SQL options override ordinary CSS declarations. An author rule with `!important` overrides SQL.
+- `text_box(value)` draws a formatted scalar label. For example, `text_box(score, format => '%.1f', measure_over => [0, 100], min_width => 36, text_align => 'end')` reserves the widest of the actual value, the formatted candidates and 36 pixels. The candidates must convert to the value's type without loss. An empty string or NULL keeps a line of height. Use `syntax => 'plain_lines'` for explicit line breaks or typst for markup. `text_align` positions the text at the start, center or end of the reserved space.
+- A layout with `interactive => TRUE` needs an `id`. Its entire box takes hits, including padding and internal gaps. Interactive children take priority. Use `interactive => FALSE` on decorative marks. In `layout` supply `keys => ['item_id']` to identify repeated occurrences of `id => 'choice'`. The key columns must be available at the call, grouped in an aggregate query, non-null and unique together within each partition. An event has a `mark_id`, `mark_type` of `layout`, and typed keys such as `keys.choice.item_id`. It has no plotted position, domain or mark instance. An aggregate row or column can be one unkeyed target. To target individual items, put a keyed row or column inside the aggregate.
+
+[The choices example](../examples/canvas/choices.av.sql) groups a canvas square and label into a checkbox and wraps the ordered checkboxes as the window resizes.
+
 ## Widgets
 
 A widget is an aggregate function in `avenger.controls` that returns a `CHART`, as a mark is: `slider`, `range_slider`, `radio`, `checkboxes`, `checkbox`, and `text_input` (imported via `IMPORT MODULE avenger.controls;` or `IMPORT MODULE avenger.controls.slider;` / `IMPORT MODULE avenger.controls.*;`). It acts as a built-in component with an `INOUT` target, which the call marks with `&`: the widget of a variable starts from the variable's `DEFAULT` and writes it. Its first argument is its target, a selection or a variable that the script declares, and a widget that takes a column accepts it as the second argument. A widget of a selection writes a clause of its selection over its column, as a select tool of a mark does, so a query that filters by the selection and a channel that restyles by it follow the widget. A widget of a variable sets the variable, so a query that reads the variable follows the widget.

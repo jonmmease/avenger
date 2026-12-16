@@ -1292,6 +1292,92 @@ async fn canvas_playfield_tracks_clicks_live_and_after_a_graph_round_trip() {
     }
 }
 
+#[tokio::test]
+async fn layout_choices_toggle_across_deliveries() {
+    use avenger_chart::events::{self, Event};
+    let (_root, project) = one_partition().await;
+    let query = project
+        .run_chart(CHART, include_str!("../../examples/canvas/choices.av.sql"))
+        .await
+        .unwrap();
+    for graph in three_graphs(&[query]).await {
+        first_chart(&graph).await;
+        for (clicks, changed) in [(1, true), (2, false), (1, true)] {
+            let before = first_chart(&graph).await;
+            let events = (0..clicks)
+                .map(|_| Event {
+                    ty: events::types::CLICK.into(),
+                    mark_id: Some("choice".into()),
+                    key_texts: vec![Some("Apples".into())],
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>();
+            graph
+                .update(
+                    vec![events::frame(&events)],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(first_chart(&graph).await != before, changed);
+        }
+    }
+}
+
+#[tokio::test]
+async fn layout_keys_and_grouped_text_survive_baking() {
+    use avenger_chart::{charts_from_arrow, proto::node::Node, Decode};
+    let sql="FROM UNNEST([1, 2, 3, 4]) AS id
+      |> EXTEND CAST(id AS STRING) AS label
+      |> AGGREGATE layout(
+      layer(mark_canvas_rect(x=>1,y=>1,width=>12,height=>12,interactive=>FALSE),width=>14,height=>14),
+      item(text_box(label), flex_grow => id),padding=>4,id=>'choice',keys=>['id'],interactive=>TRUE
+    ) AS item GROUP BY id,label
+    |> AGGREGATE layout_agg(item, flex_wrap => 'wrap', wrap_mode => 'column', align_items => 'end' ORDER BY id DESC) AS chart";
+    let (_root, project) = one_partition().await;
+    let query = project.run_chart(CHART, sql).await.unwrap();
+    for graph in three_graphs(&[query]).await {
+        let run = graph
+            .run(&Default::default(), &Default::default(), None)
+            .await
+            .unwrap();
+        let c = charts_from_arrow(run[0][0].column(0).as_ref(), Decode::Auto)
+            .unwrap()
+            .remove(0)
+            .unwrap();
+        let Some(Node::Layout(flow)) = &c.root().node else {
+            panic!("flow")
+        };
+        assert_eq!(flow.wrap_mode(), avenger_chart::proto::WrapMode::Column);
+        assert_eq!(
+            flow.align_items(),
+            avenger_chart::proto::CrossAlignment::End
+        );
+        assert_eq!(flow.children.len(), 4);
+        for (child, key) in flow.children.iter().zip((1..=4).rev()) {
+            let Some(Node::Layout(p)) = &child.node else {
+                panic!("layout")
+            };
+            assert_eq!(
+                c.partition_value(&p.key_values[0])
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .value(0),
+                key
+            );
+            assert_eq!(
+                p.children[1].item.as_ref().unwrap().flex_grow,
+                Some(key as f32)
+            );
+            assert!(matches!(p.children[1].node, Some(Node::Text(_))));
+        }
+    }
+}
+
 /// The values of variables by their names, as a run of a graph takes them.
 fn graph_values(values: &Overrides) -> std::collections::BTreeMap<String, ScalarValue> {
     (values.iter())
