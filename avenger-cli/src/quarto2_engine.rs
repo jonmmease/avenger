@@ -235,6 +235,7 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
     // The cells whose charts a page can draw, which get their elements once every cell has run,
     // since a chart follows the widget of a later cell too.
     let mut drawable: Vec<Drawable> = Vec::new();
+    let mut unpublished = Vec::new();
     let mut plans = None;
     let mut responses = Vec::with_capacity(document.cells.len());
     for (index, cell) in document.cells.iter().enumerate() {
@@ -308,38 +309,8 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                         output
                     })
                     .collect();
-                // The browser's library draws the chart of an interactive request.
                 if live && project_dir.is_none() {
-                    if let Some(q) = &query {
-                        let plan = q.frame().logical_plan();
-                        let graph = q.chart_graph();
-                        if avenger_js::contains_js(plan).unwrap_or(true)
-                            || graph.as_ref().is_ok_and(|g| g.has_javascript())
-                        {
-                            return Err(
-                                "A live JavaScript report needs a publication directory".into()
-                            );
-                        }
-                        if avenger_wasm::contains_wasm(plan).unwrap_or(true)
-                            || graph.as_ref().is_ok_and(|g| g.has_wasm())
-                        {
-                            crate::WASM
-                                .get()
-                                .ok_or("Wasm publication requires AVENGER_ALLOW_WASM=1")?;
-                            let graph = graph.map_err(|e| e.to_string())?;
-                            let session =
-                                avenger_sql::bake::baked_session().map_err(|e| e.to_string())?;
-                            let baked = graph
-                                .bake(&session.state())
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            if baked.has_wasm() {
-                                return Err(
-                                    "A live Wasm report needs a publication directory".into()
-                                );
-                            }
-                        }
-                    }
+                    unpublished.extend(query.iter().cloned());
                 }
                 let chart = value.filter(|_| project_dir.is_some());
                 if let (Some(chart), Some(size)) = (chart, size) {
@@ -376,6 +347,9 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
         response["outputs"] = Value::Array(outputs);
         responses.push(response);
     }
+    if !unpublished.is_empty() {
+        check_image_fallback(&unpublished).await?;
+    }
     warnings.extend(renderer.warnings());
     let mut acting = elements(drawable, &mut warnings)?;
     let header = if let Some(dir) = project_dir.filter(|_| !acting.is_empty()) {
@@ -407,6 +381,34 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
         header,
         warnings,
     })
+}
+
+/// Check the same document-wide dependencies as publication. A later cell can
+/// supply the widget or selection that keeps another cell's computation live.
+async fn check_image_fallback(queries: &[ChartQuery]) -> Result<(), String> {
+    let mut wasm = false;
+    let graph = ChartQuery::chart_graph_of(queries);
+    let mut javascript = graph.as_ref().is_ok_and(|g| g.has_javascript());
+    for query in queries {
+        let plan = query.frame().logical_plan();
+        javascript |= avenger_js::contains_js(plan).map_err(|e| e.to_string())?;
+        wasm |= avenger_wasm::contains_wasm(plan).map_err(|e| e.to_string())?;
+    }
+    if javascript {
+        return Err("A live JavaScript report needs a publication directory".into());
+    }
+    if wasm || graph.as_ref().is_ok_and(|g| g.has_wasm()) {
+        let graph = graph.map_err(|e| e.to_string())?;
+        let session = avenger_sql::bake::baked_session().map_err(|e| e.to_string())?;
+        let baked = graph
+            .bake(&session.state())
+            .await
+            .map_err(|e| e.to_string())?;
+        if baked.has_wasm() {
+            return Err("A live Wasm report needs a publication directory".into());
+        }
+    }
+    Ok(())
 }
 
 /// A cell whose chart a page can draw: its number, its response, its chart, its query, and the
