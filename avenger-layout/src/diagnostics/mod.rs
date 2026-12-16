@@ -5,7 +5,7 @@
 //! [`diagnostic_layer`] draws the same layers as a light overlay for a chart built from the
 //! solution, in the solution's coordinates. Each region's label is inside the region, on a light
 //! background, or beside a region too small for it, with an arrow. Both name each region that has
-//! an id with `name`, and other regions by their paths. Tracks and gaps appear only when the
+//! an id with `name`, and other regions by their paths. Track, gap and flex line details appear when the
 //! solution was solved with [`SolveOptions::explain`](crate::SolveOptions::explain).
 
 use std::hash::Hash;
@@ -25,7 +25,9 @@ use avenger_scenegraph::marks::text::SceneTextMark;
 use avenger_scenegraph::scene_graph::SceneGraph;
 use avenger_typst_label::{BoxAnchor, LabelEngine, LabelError, LabelWidth, TextBounds};
 
-use crate::explain::{GapExplanation, GapTerm, RepresentationKind, TrackOwnerExplanation};
+use crate::explain::{
+    FlexLineExplanation, GapExplanation, GapTerm, RepresentationKind, TrackOwnerExplanation,
+};
 use crate::geometry::{Direction, Rect, Side, Size};
 use crate::node::Extent;
 use crate::report::{Warning, in_overlay, number, overlaps, ranges};
@@ -135,6 +137,11 @@ const TRACK_ROW: [f32; 4] = [0.72, 0.36, 0.09, 0.06];
 const GAP_MINIMUM: [f32; 4] = [0.5, 0.52, 0.56, 0.22];
 const GAP_OVERFLOW: [f32; 4] = [0.93, 0.56, 0.16, 0.4];
 const GAP_MATCHED: [f32; 4] = [0.52, 0.27, 0.72, 0.3];
+const FLEX_LINE: [f32; 4] = [0.44, 0.31, 0.85, 0.09];
+const FLEX_EDGE: [f32; 4] = [0.34, 0.18, 0.66, 1.0];
+const FLEX_GAP: [f32; 4] = [0.44, 0.31, 0.85, 0.32];
+const FLEX_LARGER: [f32; 4] = [0.0, 0.48, 0.33, 1.0];
+const FLEX_SMALLER: [f32; 4] = [0.82, 0.32, 0.04, 1.0];
 const PADDING: [f32; 4] = [0.6, 0.64, 0.7, 0.18];
 /// Warnings, overlapping slabs and stale answers, apart from the labels' color.
 const ALERT: [f32; 4] = [0.0, 0.55, 0.55, 1.0];
@@ -182,9 +189,12 @@ impl<'a, Id: Clone + Eq + Hash> Painter<'a, Id> {
         self.tracks();
         self.gaps();
         self.empty_cells();
+        self.flex_bands();
         self.slots_and_content();
         self.slabs();
         self.stacks();
+        self.flex_edges();
+        self.flex_overflow();
         self.overlays();
         self.stale();
     }
@@ -384,6 +394,110 @@ impl<'a, Id: Clone + Eq + Hash> Painter<'a, Id> {
                 && slot[c].0 < piece[c].1 - EPSILON
                 && slot[c].1 > piece[c].0 + EPSILON
         })
+    }
+
+    fn flex_lines(&self) -> &'a [FlexLineExplanation] {
+        self.solution
+            .explanation()
+            .sizes
+            .as_ref()
+            .map_or(&[], |sizes| &sizes.flex)
+    }
+
+    /// Paint the full line behind its items. Keep justification space visible
+    /// on either side of the configured gap.
+    fn flex_bands(&mut self) {
+        let lines = self.flex_lines();
+        for (index, line) in lines.iter().enumerate() {
+            let dir = line.direction;
+            let d = dir.index();
+            self.push_rect(
+                format!("flex-line:{index}"),
+                line.bounds,
+                FLEX_LINE,
+                [0.; 4],
+                0.,
+            );
+            if line.children.start > 0 {
+                // Explanations list each container's lines consecutively.
+                let c = dir.cross().index();
+                let start = ranges(&lines[index - 1].bounds)[c].1;
+                let gap = ranges(&line.bounds)[c].0 - start;
+                if gap > 0. {
+                    let rect = band(dir.cross(), start, gap, &line.bounds);
+                    self.push_rect(
+                        format!("flex-line-gap:{index}"),
+                        rect,
+                        FLEX_GAP,
+                        [0.; 4],
+                        0.,
+                    );
+                }
+            }
+            for (i, pair) in line.items.windows(2).enumerate() {
+                let a = ranges(&pair[0].slot)[d].1;
+                let b = ranges(&pair[1].slot)[d].0;
+                let gap = line.gap.min(b - a);
+                if gap > 0. {
+                    let rect = band(dir, a + (b - a - gap) / 2., gap, &line.bounds);
+                    self.push_rect(format!("flex-gap:{index}/{i}"), rect, FLEX_GAP, [0.; 4], 0.);
+                }
+            }
+        }
+    }
+
+    /// Keep the outline and size changes visible even when stretched content
+    /// covers the entire line.
+    fn flex_edges(&mut self) {
+        for (index, line) in self.flex_lines().iter().enumerate() {
+            self.push_outline(
+                format!("flex-edge:{index}"),
+                line.bounds,
+                self.tint(FLEX_EDGE),
+                1.,
+                true,
+            );
+            for (i, item) in line.items.iter().enumerate() {
+                let delta = item.size - item.base;
+                if delta.abs() < 0.001 || item.slot.width < 8. || item.slot.height < 8. {
+                    continue;
+                }
+                let color = if delta > 0. {
+                    FLEX_LARGER
+                } else {
+                    FLEX_SMALLER
+                };
+                let r = item.slot;
+                let bar = match line.direction {
+                    Direction::Horizontal => Rect::new(r.x + 3., r.bottom() - 5., r.width - 6., 2.),
+                    Direction::Vertical => Rect::new(r.right() - 5., r.y + 3., 2., r.height - 6.),
+                };
+                self.push_rect(format!("flex-size:{index}/{i}"), bar, color, [0.; 4], 0.);
+            }
+        }
+    }
+
+    /// A fixed slot's outline can be hidden by the content that exceeds it.
+    /// Hatch only actual overrun. A maximum overridden by a hard minimum can
+    /// also warn, but its expanded slot already holds the child.
+    fn flex_overflow(&mut self) {
+        for warning in &self.solution.flex_warnings {
+            if let Warning::FlexOverflow {
+                path, direction, ..
+            } = warning
+                && let Some(region) = self.solution.at_path(path)
+            {
+                let d = direction.index();
+                let start = ranges(&region.slot)[d].1;
+                let end = ranges(&self.drawn_box(region))[d].1;
+                if end > start {
+                    let rect = band(*direction, start, end - start, &region.slot);
+                    let name = format!("flex-overflow:{}", compact_path(path));
+                    self.push_hatch(name.clone(), rect, stripes(ALERT));
+                    self.push_outline(format!("{name}:edge"), rect, self.tint(ALERT), 1., true);
+                }
+            }
+        }
     }
 
     fn empty_cells(&mut self) {
@@ -885,27 +999,55 @@ impl<'a, Id: Clone + Eq + Hash> Painter<'a, Id> {
                 "slab".to_string(),
                 INK,
             ),
-            (
-                Some((GAP_MINIMUM, None, Edge::None)),
-                "gap: the minimum".to_string(),
-                INK,
-            ),
-            (
-                Some((GAP_OVERFLOW, None, Edge::None)),
-                "gap: overflow and clearance".to_string(),
-                INK,
-            ),
-            (
-                Some((GAP_MATCHED, Some(matched_hatch()), Edge::None)),
-                "gap: raised by a match".to_string(),
-                INK,
-            ),
-            (
-                Some(([0.0; 4], Some(empty_hatch()), Edge::None)),
-                "empty cell".to_string(),
-                INK,
-            ),
         ];
+        if self.flex_lines().is_empty() || !self.owners().is_empty() {
+            rows.extend([
+                (
+                    Some((GAP_MINIMUM, None, Edge::None)),
+                    "gap: the minimum".to_string(),
+                    INK,
+                ),
+                (
+                    Some((GAP_OVERFLOW, None, Edge::None)),
+                    "gap: overflow and clearance".to_string(),
+                    INK,
+                ),
+                (
+                    Some((GAP_MATCHED, Some(matched_hatch()), Edge::None)),
+                    "gap: raised by a match".to_string(),
+                    INK,
+                ),
+                (
+                    Some(([0.0; 4], Some(empty_hatch()), Edge::None)),
+                    "empty cell".to_string(),
+                    INK,
+                ),
+            ]);
+        }
+        if !self.flex_lines().is_empty() {
+            rows.extend([
+                (
+                    Some((FLEX_LINE, None, Edge::Dashed(FLEX_EDGE))),
+                    "flex line".to_string(),
+                    INK,
+                ),
+                (
+                    Some((FLEX_GAP, None, Edge::None)),
+                    "flex gap".to_string(),
+                    INK,
+                ),
+                (
+                    Some((FLEX_LARGER, None, Edge::None)),
+                    "larger than basis".to_string(),
+                    INK,
+                ),
+                (
+                    Some((FLEX_SMALLER, None, Edge::None)),
+                    "smaller than basis".to_string(),
+                    INK,
+                ),
+            ]);
+        }
         if !padding_bands(self.solution).is_empty() {
             rows.push((
                 Some((PADDING, None, Edge::None)),

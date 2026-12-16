@@ -634,6 +634,9 @@ fn explanations_describe_the_final_lines_without_affecting_placement() {
     assert!(sizes.owners.is_empty());
     assert_eq!(sizes.flex.len(), 2);
     assert_eq!(sizes.flex[0].items[0].size, 130.);
+    assert_eq!(sizes.flex[0].gap, 10.);
+    assert_eq!(sizes.flex[1].bounds, Rect::new(0., 40., 300., 40.));
+    assert_eq!(sizes.flex[1].items[0].slot, slot(&result, 2));
     assert_eq!(result.explain_at([10., 50.]).flex[0].children, 2..3);
     assert!(result.explain_at([135., 10.]).flex.is_empty());
     assert!(result.report().contains("Flex Horizontal"));

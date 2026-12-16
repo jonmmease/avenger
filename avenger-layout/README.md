@@ -519,8 +519,21 @@ with `explanation()`, print them with `report()`, or query a point with
 With the `diagnostics` feature, `diagnostics::diagnostic_scene` creates an Avenger
 scene graph for inspection. `diagnostics::diagnostic_layer` creates an overlay to
 add to your chart. Both take an ID-naming function and a `LabelEngine`. Enable
-`explain` to include tracks and gaps. See the
-[diagnostic gallery](../avenger-layout-gallery/tests/baselines/) for examples.
+`explain` to include tracks, gaps and flex lines.
+
+A dashed violet outline marks each flex line. Darker violet bands show the
+configured gaps. In a justified row, the lighter space beside a gap comes
+from justification. A green bar marks an item larger than its basis and
+an orange bar marks a smaller one. The bar runs along the main axis.
+Teal stripes show where a child extends beyond its fixed slot.
+
+Compare the same seven cards at [430 pixels](../avenger-layout-gallery/tests/baselines/flex_wrap_wide.png)
+and [320 pixels](../avenger-layout-gallery/tests/baselines/flex_wrap_narrow.png).
+The [diagnostic gallery](../avenger-layout-gallery/tests/baselines/) also shows
+[sizing](../avenger-layout-gallery/tests/baselines/flex_sizing.png),
+[alignment](../avenger-layout-gallery/tests/baselines/flex_alignment.png),
+[a nested grid](../avenger-layout-gallery/tests/baselines/flex_nested_grid.png)
+and [overflow](../avenger-layout-gallery/tests/baselines/flex_overflow.png).
 
 The [chart_grid example](../avenger-layout-gallery/examples/chart_grid/) measures
 each axis's ticks, labels, and title in their own slabs, and its legend in one, with the

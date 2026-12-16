@@ -1,6 +1,6 @@
 //! Why each track and gap has its size: the record that a solve keeps when asked to explain.
 
-use crate::geometry::{Direction, Side};
+use crate::geometry::{Direction, Rect, Side};
 use crate::node::{ContentKey, Tag, TrackSize};
 use crate::solution::PathStep;
 
@@ -41,11 +41,16 @@ pub struct ExplainedSizes {
     pub match_groups: Vec<MatchGroup>,
 }
 
-/// A line in a flex container. Sizes precede device-pixel snapping.
+/// A flex line. The bounds and slots include pixel snapping. The sizing inputs
+/// and resolved lengths describe the allocation before snapping.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlexLineExplanation {
     pub path: Vec<PathStep>,
     pub direction: Direction,
+    /// The full line box, including space for alignment and justification.
+    pub bounds: Rect,
+    /// Configured main-axis gap before justification.
+    pub gap: f32,
     pub children: std::ops::Range<usize>,
     /// Surplus before justification, negative for overflow.
     pub free: f32,
@@ -55,6 +60,8 @@ pub struct FlexLineExplanation {
 /// How the line resolved one item, in source order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlexItemExplanation {
+    /// Final slot assigned to the child.
+    pub slot: Rect,
     pub base: f32,
     pub inner_base: f32,
     pub min: f32,

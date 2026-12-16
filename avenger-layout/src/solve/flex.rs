@@ -3,7 +3,7 @@ use super::{H, Solver, box_max, length, place};
 use crate::explain::{FlexItemExplanation, FlexLineExplanation};
 use crate::flex::{self, Item};
 use crate::lower::{FlexNode, NodeKind};
-use crate::{Direction, FlexWrap};
+use crate::{Direction, FlexWrap, Rect};
 use std::hash::Hash;
 use std::ops::Range;
 
@@ -13,35 +13,9 @@ pub(super) struct FlexState {
     pub range: (f64, f64),
     items: Vec<Item>,
     natural: f64,
-    pub explanation: Vec<FlexLineExplanation>,
-}
-
-fn explain_line(
-    path: &[crate::PathStep],
-    dir: Direction,
-    line: &Range<usize>,
-    free: f64,
-    items: &[Item],
-) -> FlexLineExplanation {
-    FlexLineExplanation {
-        path: path.to_vec(),
-        direction: dir,
-        children: line.clone(),
-        free: free as f32,
-        items: items
-            .iter()
-            .map(|i| FlexItemExplanation {
-                base: i.base as f32,
-                inner_base: i.inner as f32,
-                min: i.min as f32,
-                max: i.max.is_finite().then_some(i.max as f32),
-                grow: i.grow as f32,
-                shrink: i.shrink as f32,
-                size: i.size as f32,
-                frozen: i.frozen.unwrap(),
-            })
-            .collect(),
-    }
+    // Recorded only for explanations. Columns resolve the cross axis first.
+    free: Vec<f32>,
+    cross: Vec<(f64, f64)>,
 }
 
 /// A line's cross size is the largest contribution on it.
@@ -186,7 +160,7 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
             let natural = open && (available - data.natural).abs() < 1e-4;
             let mode = if natural { FlexWrap::NoWrap } else { flex.wrap };
             data.lines = flex::collect(&data.items, mode, available, gap);
-            data.explanation.clear();
+            data.free.clear();
             for line in &data.lines {
                 let items = &mut data.items[line.clone()];
                 let free = if natural {
@@ -210,13 +184,7 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
                     cursor += item.size + gap + extra;
                 }
                 if self.options.explain {
-                    data.explanation.push(explain_line(
-                        &self.tree.nodes[node].path,
-                        dir,
-                        line,
-                        free,
-                        items,
-                    ));
+                    data.free.push(free as f32);
                 }
             }
         } else if !data.lines.is_empty() {
@@ -226,6 +194,7 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
             let extra = (available - total).max(0.) / data.lines.len() as f64;
             let mut cursor = range.0;
             let mut end = cursor;
+            let mut cross_ranges = Vec::new();
             for line in &data.lines {
                 let line_size = if flex.wrap == FlexWrap::NoWrap {
                     available
@@ -238,6 +207,9 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
                     let floor = cross(flex, line.clone(), &state.box_min);
                     line_slot(self.snap, cursor, line_size, end, Some(floor))
                 };
+                if self.options.explain {
+                    cross_ranges.push(self.snap.map_or(line_range, |snap| snap.range(line_range)));
+                }
                 end = line_range.1;
                 for &(child, sizing) in &flex.items[line.clone()] {
                     let align = sizing.align.unwrap_or(flex.align);
@@ -251,6 +223,7 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
                 }
                 cursor += line_size + gap;
             }
+            self.flex.get_mut(&node).unwrap().cross = cross_ranges;
         }
         // Preserve the assigned line budget, but put trailing guides past
         // overflowing items so a wide first line cannot cover a guide.
@@ -261,5 +234,55 @@ impl<Id: Clone + Eq + Hash> Solver<'_, '_, Id> {
         }
         let state = &mut self.states[dir.index()];
         state.edge[node][1] = end - state.content[node].1;
+    }
+
+    /// Join the two passes after the last reflow. The line's cross range
+    /// includes alignment space that the item slots alone cannot recover.
+    pub(super) fn explain_flex(&self) -> Vec<FlexLineExplanation> {
+        let mut lines = Vec::new();
+        for (&node, data) in &self.flex {
+            let flex = self.tree.flex(node).unwrap();
+            let direction = flex.direction;
+            let main = self.states[direction.index()].content[node];
+            for (index, children) in data.lines.iter().enumerate() {
+                let across = data.cross[index];
+                let bounds = if direction == H {
+                    Rect::from_solver_ranges(main, across)
+                } else {
+                    Rect::from_solver_ranges(across, main)
+                };
+                let items = children
+                    .clone()
+                    .map(|i| {
+                        let child = flex.items[i].0;
+                        let item = &data.items[i];
+                        FlexItemExplanation {
+                            slot: Rect::from_solver_ranges(
+                                self.states[0].slot[child],
+                                self.states[1].slot[child],
+                            ),
+                            base: item.base as f32,
+                            inner_base: item.inner as f32,
+                            min: item.min as f32,
+                            max: item.max.is_finite().then_some(item.max as f32),
+                            grow: item.grow as f32,
+                            shrink: item.shrink as f32,
+                            size: item.size as f32,
+                            frozen: item.frozen.unwrap(),
+                        }
+                    })
+                    .collect();
+                lines.push(FlexLineExplanation {
+                    path: self.tree.nodes[node].path.clone(),
+                    direction,
+                    bounds,
+                    gap: flex.gap(direction) as f32,
+                    children: children.clone(),
+                    free: data.free[index],
+                    items,
+                });
+            }
+        }
+        lines
     }
 }

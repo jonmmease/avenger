@@ -50,8 +50,12 @@ impl Warning {
                 direction,
                 excess,
             } => format!(
-                "{} exceeds its {direction:?} flex limit by {}",
+                "{} exceeds its flex {} limit by {}",
                 name(path),
+                match direction {
+                    Direction::Horizontal => "width",
+                    Direction::Vertical => "height",
+                },
                 number(*excess)
             ),
             Warning::PastCanvas { path } => format!("{} reaches past the canvas", name(path)),

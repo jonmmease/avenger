@@ -2840,11 +2840,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             match_groups.extend(provenance.groups.iter().map(|(_, group)| group.clone()));
         }
         explanation.sizes = Some(ExplainedSizes {
-            flex: self
-                .flex
-                .values()
-                .flat_map(|state| state.explanation.iter().cloned())
-                .collect(),
+            flex: self.explain_flex(),
             owners,
             match_groups,
         });
