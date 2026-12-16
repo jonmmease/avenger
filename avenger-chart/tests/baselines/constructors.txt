@@ -383,6 +383,18 @@ selection_domain.fallback(value, explicit, summary)
   value (positional): Boolean -> explicit; integer -> explicit; float -> explicit; string -> explicit; array -> explicit; struct -> explicit; other -> explicit
   explicit: any constant
   summary: any constant
+text_box(value, measure_over, min_width, syntax, format, text_align, font_family, font_size, font_weight, color, id, role, classes)
+  min_width: number
+  syntax: one of plain, plain_lines, typst
+  format: format pattern
+  text_align: one of start, center, end
+  font_family: string
+  font_size: number
+  font_weight: number
+  color: string
+  id: string
+  role: string
+  classes: array of string
 layer(chart, id, title, attribution, tools, resolve, width, height, classes, role, max_width, max_height)
   id: string
   title: Boolean -> display; Typst markup -> text; title(...)
@@ -417,6 +429,26 @@ vconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_
   title: Boolean -> display; Typst markup -> text; title(...)
   classes: array of string
   role: string
+layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padding, padding_top, padding_right, padding_bottom, padding_left, align_items, justify_content, wrap_mode, id, role, classes, interactive, keys)
+  display: one of flex, none
+  flex_direction: one of row, column
+  flex_wrap: one of nowrap, wrap
+  gap: number
+  row_gap: number
+  column_gap: number
+  padding: number
+  padding_top: number
+  padding_right: number
+  padding_bottom: number
+  padding_left: number
+  align_items: one of start, center, end, stretch
+  justify_content: one of normal, start, center, end, space_between, space_around, space_evenly, stretch
+  wrap_mode: one of greedy, column
+  id: string
+  role: string
+  classes: array of string
+  interactive: Boolean
+  keys: array of string
 facet_row(chart, key, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, facet, classes, role)
   id: string
   resolve: resolve(...)

@@ -48,7 +48,7 @@ pub fn widgets_alone<'a>(nodes: impl IntoIterator<Item = &'a proto::Node>) -> bo
     fn count(node: &proto::Node, leaves: &mut usize, plot: &mut bool) {
         match &node.node {
             Some(Node::Widget(_)) => *leaves += 1,
-            Some(Node::Plot(_)) => *plot = true,
+            Some(Node::Plot(_) | Node::Layout(_) | Node::Text(_)) => *plot = true,
             Some(Node::Concat(concat)) => {
                 (concat.children.iter()).for_each(|child| count(child, leaves, plot));
             }
@@ -171,7 +171,7 @@ fn size_key(track: Option<&proto::Track>) -> SizeKey {
 fn length(length: f32) -> proto::Track {
     proto::Track {
         size: Some(track::Size::Length(length)),
-        max: None,
+        ..Default::default()
     }
 }
 
@@ -287,6 +287,21 @@ fn place(
                     tables,
                 )?;
                 offset += child_extent[along];
+            }
+        }
+        Some(Node::Layout(proto::Layout { children, .. })) => {
+            for (index, child) in children.iter().enumerate() {
+                *count += 1;
+                place(
+                    child,
+                    &format!("{path}.layout.children[{index}]"),
+                    *count,
+                    [0, 0],
+                    extent(child),
+                    false,
+                    count,
+                    tables,
+                )?;
             }
         }
         Some(Node::Wrap(wrap)) => {

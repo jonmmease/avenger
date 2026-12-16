@@ -384,6 +384,7 @@ pub fn surface() -> String {
     for constructor in constructors() {
         function(constructor.name, &[], constructor.params);
     }
+    function("text_box", &["value", "measure_over"], text_options());
     for composition in compositions() {
         let leading: &[&str] = match composition.kind.takes_key() {
             true => &["chart", "key"],
@@ -568,4 +569,28 @@ pub fn marks() -> &'static [Mark] {
 /// The mark function `name`.
 pub fn mark(name: &str) -> Option<&'static Mark> {
     MARKS.iter().find(|mark| mark.name == name)
+}
+
+/// The constant options of a scalar text box.
+pub fn text_options() -> &'static [Param] {
+    generated::PARAMS_TEXT_BOX
+}
+
+/// Build a label without formatting away its value or its measurement candidates.
+pub fn text_box(
+    value: arrow::array::ArrayRef,
+    candidates: Option<arrow::array::ArrayRef>,
+    options: &[Option<Arg>],
+    syntaxes: FormatSyntaxes,
+) -> Result<crate::Chart, ArgError> {
+    use crate::builder::Value;
+    if options.len() != text_options().len() {
+        return Err(ArgError::arity(text_options().len(), options.len()));
+    }
+    let mut text = crate::proto::TextBox::new(Value::scalar(value));
+    if let Some(items) = candidates {
+        text = text.measure_over(Value::list(items));
+    }
+    let text = generated::apply_all_text_box(text, options)?;
+    syntaxes.chart(text).map_err(ArgError::invalid)
 }

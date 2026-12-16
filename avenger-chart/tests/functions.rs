@@ -393,6 +393,7 @@ fn a_layer_composition_merges_the_options_of_its_charts() {
     let plain = symbols_with(vec![("tools", navigate_and_tooltip())]);
     let child = |chart: &Chart| Child {
         chart: Some(chart.clone()),
+        item: None,
         key: None,
     };
     let chart = layer
@@ -573,6 +574,8 @@ fn cells(chart: &Chart, node: &proto::Node, column: &str) -> Vec<(Option<String>
                 Some(proto::node::Node::Concat(concat)) => (&concat.partition, false),
                 Some(proto::node::Node::Wrap(wrap)) => (&wrap.partition, false),
                 Some(proto::node::Node::Empty(empty)) => (&empty.partition, true),
+                Some(proto::node::Node::Layout(p)) => (&p.partition, false),
+                Some(proto::node::Node::Text(p)) => (&p.partition, false),
                 Some(proto::node::Node::Widget(_)) | None => panic!("a node with a partition"),
             };
             let value = partition
@@ -594,6 +597,7 @@ fn key(value: Option<&str>) -> Option<ArrayRef> {
 fn child(chart: Option<Chart>, value: Option<&str>) -> Child {
     Child {
         chart,
+        item: None,
         key: key(value),
     }
 }
@@ -604,14 +608,17 @@ fn layer_overlays_the_plots_of_its_charts() {
     let charts = vec![
         Child {
             chart: Some(plot("a")),
+            item: None,
             key: None,
         },
         Child {
             chart: None,
+            item: None,
             key: None,
         },
         Child {
             chart: Some(plot("a")),
+            item: None,
             key: None,
         },
     ];
@@ -628,6 +635,7 @@ fn layer_overlays_the_plots_of_its_charts() {
         .unwrap();
     let charts = vec![Child {
         chart: Some(concat),
+        item: None,
         key: None,
     }];
     let error = layer
@@ -655,10 +663,12 @@ fn a_concat_takes_the_options_of_its_node() {
         let charts = vec![
             Child {
                 chart: Some(plot("a")),
+                item: None,
                 key: None,
             },
             Child {
                 chart: Some(plot("b")),
+                item: None,
                 key: None,
             },
         ];
@@ -1427,6 +1437,7 @@ fn layer_moves_the_widgets_of_its_charts_into_its_plot() {
     };
     let child = |chart: Chart| Child {
         chart: Some(chart),
+        item: None,
         key: None,
     };
     for charts in [
@@ -1465,6 +1476,7 @@ fn layer_moves_the_widgets_of_its_charts_into_its_plot() {
     let facet = composition("facet_row").unwrap();
     let keyed = Child {
         chart: Some(slider("low")),
+        item: None,
         key: key(Some("x")),
     };
     let error = facet

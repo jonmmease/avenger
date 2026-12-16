@@ -192,6 +192,7 @@ fn ignored_fields_are_left_out() {
             plot_mut(&mut cell).width = Some(200.0);
         }
         let wrap = Node {
+            item: None,
             node: Some(node::Node::Wrap(proto::Wrap {
                 children: vec![cell],
                 ..Default::default()

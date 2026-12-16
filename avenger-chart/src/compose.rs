@@ -138,6 +138,8 @@ impl NodeBuilder {
                 Some(Node::Plot(plot)) => ("plot", &mut plot.partition),
                 Some(Node::Concat(concat)) => ("concat", &mut concat.partition),
                 Some(Node::Wrap(wrap)) => ("wrap", &mut wrap.partition),
+                Some(Node::Layout(n)) => ("layout", &mut n.partition),
+                Some(Node::Text(n)) => ("text", &mut n.partition),
                 Some(Node::Empty(empty)) => ("empty", &mut empty.partition),
                 Some(Node::Widget(_)) => {
                     parts.errors.push((

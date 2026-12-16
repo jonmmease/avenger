@@ -680,6 +680,7 @@ fn a_plot_that_spans_several_tracks_fixes_no_length_along_them() {
 #[test]
 fn map_plots_that_share_a_projection_agree() {
     let map = |projection: proto::ProjectionType| Node {
+        item: None,
         node: Some(node::Node::Plot(Plot {
             coord: Some(plot::Coord::Geo(proto::GeoPlot {
                 options: Some(proto::Geo {
@@ -923,6 +924,7 @@ fn a_reader_ignores_the_sizes_of_plots_in_a_wrap() {
         node
     };
     let wrap = Node {
+        item: None,
         node: Some(node::Node::Wrap(proto::Wrap {
             children: vec![sized(100.0), sized(200.0)],
             resolve: Some(proto::Resolve {
