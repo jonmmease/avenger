@@ -1279,10 +1279,9 @@ impl Lowering<'_> {
         } else if let Some(max_height) = style.number(Property::MaxHeight) {
             leaf = leaf.max_height(max_height);
         }
-        // A polar plot keeps the shape of the box around its part of the circle. Another plot
-        // keeps its computed `aspect-ratio`: a ratio, none for `none`, and for `auto` its natural
-        // aspect, which is the aspect of what a geo plot's projection fits and none for a
-        // Cartesian plot.
+        // A polar plot keeps the aspect of its sector. With aspect-ratio: auto,
+        // a geo plot fits its projection and a canvas uses its view box to size
+        // a free axis. The canvas fits the drawing itself when both axes are fixed.
         let geo = self.geo_plots.guide(plot);
         let view = match &plot_ref.plot.coord {
             Some(avenger_chart::proto::plot::Coord::Canvas(canvas)) => {

@@ -27,7 +27,7 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `title` | The title of a chart, a guide, or a widget | |
 | `subtitle` | The subtitle of a chart's title, below the `title` | |
 | `plot` | The coordinate system of a chart, or the layout of a composition | `type`, `projection`, `discrete`, `role` |
-| `plot-area` | The drawing rectangle of a Cartesian, polar or geographic plot, including a guide plot | |
+| `plot-area` | The drawing rectangle of a canvas, Cartesian, polar or geographic plot, including a guide plot | |
 | `mark` | The marks of a layer, or the box or the lasso that a selection tool draws | `type`, `store`, `role`, `roles` |
 | `component` | The instance of a component in a plot, whose id is the instance's id, whose `mark` children are the marks of the instance's view, and whose `component` and `tool` children are the instances of the calls of components and tools in its view, its private parts, by their own ids. So `component#counter mark#button` selects the mark `button` of the instance `counter`, `#button` selects the mark `button` of each instance, and `component#range component#lo mark#thumb` selects the `thumb` of the part `lo` of the instance `range`. The outline and the `offset` of the instance of the chart, the outermost `component`, apply to the plots of its parts. | |
 | `tool` | The instance of a tool in a plot, whose id is the instance's id, whose `mark` children are the marks of the tool's view, and whose `component` and `tool` children are its private parts. So `tool#mean mark#rule` selects the mark `rule` of the tool instance `mean`. Unlike `component`, `tool` does not take `offset`, because a tool overlays its host plot rather than standing beside it. | |
@@ -50,11 +50,11 @@ The attributes have these values:
 
 | Attribute | Value |
 |---|---|
-| `plot[type]` | `cartesian`, `polar`, or `geo` for a coordinate system, and `hconcat`, `vconcat`, `wrap`, `facet_row`, `facet_column`, or `facet_wrap` for a composition |
+| `plot[type]` | `canvas`, `cartesian`, `polar`, or `geo` for a coordinate system, and `hconcat`, `vconcat`, `wrap`, `facet_row`, `facet_column`, or `facet_wrap` for a composition |
 | `plot[projection]` | The projection of a geo plot, such as `albers_usa` |
 | `plot[discrete]` | The position channels whose scale is a band, point, or nested band scale, separated by spaces |
 | `plot[role]` | The role of a plot or a composition, as the chart's `role` option sets it |
-| `mark[type]` | Two forms: the kind of the mark, such as `bar`, `symbol`, or `shape`, and its name with the prefix of its coordinate system, such as `polar_bar` or `geo_shape`. A Cartesian mark has the same name in both forms. |
+| `mark[type]` | Two forms: the kind of the mark, such as `bar`, `symbol`, or `shape`, and its name with the prefix of its coordinate system, such as `canvas_rect`, `polar_bar` or `geo_shape`. A Cartesian mark has the same name in both forms. |
 | `mark[store]` | The name of the selection whose box or lasso the mark draws |
 | `mark[role]` | The role of the mark's layer, as the chart's `role` option sets it |
 | `mark[roles]` | The roles above the mark and its own, from the root, separated by spaces: those of the compositions above its plot, of its plot, of the plots that an overlay merged into the plot, and of its layer |
@@ -168,7 +168,9 @@ The initial values of the table hold on every node except these, where they depe
 
 `width` on a widget is the width of the widget, in place of the width of its cell for a widget leaf, and of the width of its content for a widget in a guide area. A widget takes no `height`: its height is the height that its content needs at its width.
 
-`aspect-ratio: auto` keeps a plot's natural aspect: the aspect of what a geo plot's projection fits, and none for a Cartesian plot. `none` keeps no aspect. A polar plot keeps the shape of its sector, whatever its `aspect-ratio`.
+On a canvas, `plot[type=canvas] > plot-area` sizes the rectangle that contains the drawing. With `aspect-ratio: auto`, a view box supplies the natural size and the ratio for a missing dimension. If both dimensions are fixed, the drawing fits inside the rectangle with equal gutters on opposite sides. The background covers the gutters. Pointer input uses only the fitted drawing.
+
+With `aspect-ratio: auto`, a geo plot uses the aspect of what its projection fits. A Cartesian plot has no intrinsic aspect. The value `none` removes the aspect constraint. A polar plot keeps the shape of its sector, whatever its `aspect-ratio`.
 
 On marks, `stroke-linecap` styles the ends of the lines and outlines of line, area, path, shape, and rule marks and of polar bars and rects on the canvas route, and `stroke-linejoin` styles their corners, which a Cartesian rule does not have. `pad-angle` pads the sectors of polar bars and rects. A number of `line-height` multiplies the font size of a text, and `max-width` is the most width of a text mark without a `width` channel. `band-position` places a mark in a band where its encoding does not.
 

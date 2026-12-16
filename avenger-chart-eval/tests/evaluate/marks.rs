@@ -876,6 +876,7 @@ fn canvas_uses_its_natural_size_until_the_host_constrains_it() {
         (None, None, [320., 180.]),
         (Some(640.), None, [640., 360.]),
         (None, Some(90.), [160., 90.]),
+        (None, None, [320., 180.]), // A height-only resize leaves the natural width intact.
         (Some(300.), Some(300.), [300., 300.]),
     ] {
         let got = eval

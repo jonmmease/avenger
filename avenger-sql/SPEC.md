@@ -874,6 +874,9 @@ FROM one_row
 A rectangle takes either an endpoint (`x2`) or an extent (`width`) with `x`.
 The same rule applies to `y`. An omitted axis spans the drawing. The mark's
 `width` and `height` size the rectangle. Use `layer` to size its plot.
+In a stylesheet, `plot[type=canvas] > plot-area` selects the plot's drawing
+rectangle, including any gutters. For example, `plot[type=canvas] > plot-area { width: 320px; }`
+sets the width of the plot while leaving the rectangle mark's width alone.
 
 For a resizable drawing, give a mark `coord => canvas(view_box => [240, 120])`.
 The optional four-number form is `[x, y, width, height]`. Layers of one canvas
