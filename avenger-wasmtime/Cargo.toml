@@ -6,4 +6,6 @@ edition = "2021"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 avenger-wasm = { path = "../avenger-wasm" }
 datafusion.workspace = true
-wasmtime = { version = "48.0.11", default-features = false, features = ["runtime", "std", "cranelift"] }
+wasmtime.workspace = true
+sha2 = "0.10"
+wasmparser = { version = "0.254.2", default-features = false, features = ["std","validate","features","simd","prefer-btree-collections"] }

@@ -12,3 +12,8 @@ llrt_url = { git = "https://github.com/awslabs/llrt", rev = "3d3a50131e861807c48
 llrt_util = { git = "https://github.com/awslabs/llrt", rev = "3d3a50131e861807c48037e7532de7d9f83e5999", default-features = false }
 llrt_utils = { git = "https://github.com/awslabs/llrt", rev = "3d3a50131e861807c48037e7532de7d9f83e5999", default-features = false }
 rquickjs = { version = "0.15", features = ["array-buffer"] }
+avenger-wasmtime = { path = "../avenger-wasmtime", optional = true }
+wasmtime = { workspace = true, optional = true }
+
+[features]
+wasm = ["dep:avenger-wasmtime", "dep:wasmtime"]

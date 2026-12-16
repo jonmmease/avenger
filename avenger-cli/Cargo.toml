@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [features]
 default = ["javascript","npm","wasm-functions"]
-wasm-functions = ["dep:avenger-wasmtime"]
+wasm-functions = ["dep:avenger-wasmtime","avenger-js-quickjs?/wasm"]
 npm = ["javascript","dep:avenger-js-npm"]
 javascript = ["dep:avenger-js-quickjs"]
 

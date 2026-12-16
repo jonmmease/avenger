@@ -45,6 +45,16 @@ fn reuse_and_isolation() {
     let owner = Owner::new(engine.clone());
     let lease = owner.lease();
     let m = fixture("square/square");
+    engine
+        .compiler()
+        .package(
+            m.bytes().to_vec(),
+            Instant::now() + Duration::from_secs(5),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| true,
+        )
+        .unwrap();
+    assert_eq!(engine.stats().created, 0);
     let call = |id, x| scalar(&lease, &m, id, x, &Budget::default()).unwrap();
     assert_eq!(call("a", 3.), Some(9.));
     assert_eq!(call("a", 2.), Some(4.));

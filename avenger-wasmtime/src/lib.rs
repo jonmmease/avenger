@@ -1,20 +1,22 @@
 //! Native core WebAssembly execution. All compilation and mutable stores
 //! are local to a runtime. Every checkout removes its store from the LRU.
 #![cfg(not(target_arch = "wasm32"))]
+mod compiler;
+mod package;
 mod store;
 use avenger_wasm::{
     abi::Lifetime,
     frame::{Frame, Output},
     Budget, Executor, Lease, Module,
 };
+pub use compiler::{Compiler, Package, MAX_BINARY};
 use datafusion::common::Result;
 use std::{
-    collections::{HashSet, VecDeque},
-    sync::{Arc, Condvar, Mutex},
+    collections::VecDeque,
+    sync::{Condvar, Mutex},
     time::Duration,
 };
-use store::{error, Guest};
-use wasmtime::{Config, Engine};
+use store::Guest;
 
 type Digest = [u8; 32];
 #[derive(PartialEq, Eq, Clone)]
@@ -28,22 +30,14 @@ struct Entry {
     guest: Guest,
     size: usize,
 }
-struct Code {
-    digest: Digest,
-    compiled: wasmtime::Module,
-    size: usize,
-}
 #[derive(Default)]
 struct Cache {
-    code: VecDeque<Code>,
-    compiling: HashSet<Digest>,
     idle: VecDeque<Entry>,
     active: usize,
     created: usize,
-    compilations: usize,
 }
 pub struct Runtime {
-    engine: Arc<Engine>,
+    compiler: Compiler,
     idle_limit: usize,
     cache: Mutex<Cache>,
     wake: Condvar,
@@ -68,28 +62,8 @@ impl Runtime {
         Self::with_idle_limit(32 << 20)
     }
     pub fn with_idle_limit(bytes: usize) -> Result<Self> {
-        let mut config = Config::new();
-        config
-            .epoch_interruption(true)
-            .max_wasm_stack(512 << 10)
-            .memory_reservation(256 << 20)
-            .wasm_tail_call(false)
-            .wasm_multi_memory(false)
-            .wasm_memory64(false)
-            .wasm_relaxed_simd(false)
-            .wasm_extended_const(false);
-        let engine = Arc::new(Engine::new(&config).map_err(error)?);
-        let weak = Arc::downgrade(&engine);
-        std::thread::Builder::new()
-            .name("avenger-wasm-epoch".into())
-            .spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(10));
-                let Some(engine) = weak.upgrade() else { break };
-                engine.increment_epoch();
-            })
-            .map_err(error)?;
         Ok(Self {
-            engine,
+            compiler: Compiler::new()?,
             idle_limit: bytes.min(32 << 20),
             cache: Mutex::default(),
             wake: Condvar::new(),
@@ -99,58 +73,15 @@ impl Runtime {
         let c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         Stats {
             created: c.created,
-            compilations: c.compilations,
+            compilations: self.compiler.count(),
             active: c.active,
             idle: c.idle.len(),
             idle_bytes: c.idle.iter().map(|e| e.size).sum(),
         }
     }
-    fn compiled(&self, m: &Module, lease: &Lease, budget: &Budget) -> Result<wasmtime::Module> {
-        let digest = m.digest();
-        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            lease.check(budget)?;
-            if let Some(i) = c.code.iter().position(|item| item.digest == digest) {
-                let hit = c.code.remove(i).unwrap();
-                let result = hit.compiled.clone();
-                c.code.push_back(hit);
-                return Ok(result);
-            }
-            if c.compiling.len() < 2 && c.compiling.insert(digest) {
-                break;
-            }
-            c = self
-                .wake
-                .wait_timeout(c, Duration::from_millis(10))
-                .unwrap()
-                .0;
-        }
-        drop(c);
-        // Admission for compilation is separate from the active store pool.
-        // Release the slot even if the compiler unwinds.
-        let slot = CompileSlot {
-            runtime: self,
-            digest,
-        };
-        let result = wasmtime::Module::new(&self.engine, m.bytes()).map_err(error);
-
-        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-
-        let compiled = result?;
-        c.compilations += 1;
-        c.code.push_back(Code {
-            digest,
-            compiled: compiled.clone(),
-            size: m.bytes().len(),
-        });
-        let mut old = vec![];
-        while c.code.len() > 16 || c.code.iter().map(|e| e.size).sum::<usize>() > 64 << 20 {
-            old.push(c.code.pop_front().unwrap());
-        }
-        drop(c);
-        drop(slot);
-        lease.check(budget)?;
-        Ok(compiled)
+    /// Shares compiled code without granting access to the direct guest pool.
+    pub fn compiler(&self) -> Compiler {
+        self.compiler.clone()
     }
     fn acquire(
         &self,
@@ -164,7 +95,7 @@ impl Runtime {
             c = self
                 .wake
                 .wait_timeout(c, Duration::from_millis(10))
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
         lease.check(budget)?;
@@ -196,21 +127,6 @@ impl Runtime {
         Ok(())
     }
 }
-struct CompileSlot<'a> {
-    runtime: &'a Runtime,
-    digest: Digest,
-}
-impl Drop for CompileSlot<'_> {
-    fn drop(&mut self) {
-        self.runtime
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .compiling
-            .remove(&self.digest);
-        self.runtime.wake.notify_all();
-    }
-}
 struct Permit<'a>(&'a Runtime);
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
@@ -236,7 +152,7 @@ impl Executor for Runtime {
             id: id.to_owned(),
             digest: module.digest(),
         };
-        let code = self.compiled(module, lease, budget)?;
+        let code = self.compiler.direct(module, || lease.check(budget))?;
         let (_permit, idle) = self.acquire(&key, lease, budget)?;
         let frame = build()?;
         lease.check(budget)?;
@@ -245,7 +161,7 @@ impl Executor for Runtime {
             guest
         } else {
             lease.check(budget)?;
-            let guest = Guest::new(&self.engine, &code, lease, budget)?;
+            let guest = Guest::new(code.engine(), &code, lease, budget)?;
             self.cache.lock().unwrap_or_else(|e| e.into_inner()).created += 1;
             guest
         };

@@ -1336,12 +1336,14 @@ version = "0.1.0"
 dependencies = [
  "avenger-js",
  "avenger-js-analysis",
+ "avenger-wasmtime",
  "jiff",
  "llrt_intl",
  "llrt_url",
  "llrt_util",
  "llrt_utils",
  "rquickjs",
+ "wasmtime",
 ]
 
 [[package]]
@@ -1889,6 +1891,8 @@ version = "0.1.0"
 dependencies = [
  "avenger-wasm",
  "datafusion",
+ "sha2",
+ "wasmparser",
  "wasmtime",
 ]
 
