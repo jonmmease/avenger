@@ -638,20 +638,20 @@ impl Computer<'_> {
                     properties = winners(unforced).0;
                 }
             }
-            // A plot accepts outer decoration and bounds only as a layout item.
+            // Layout and text boxes can paint their own backgrounds anywhere.
+            // For coordinate plots, decoration outside the plot area belongs to the item.
             let outer = data.element == Element::Plot
-                && matches!(
-                    property,
+                && match property {
+                    Property::Width | Property::Height | Property::MaxHeight | Property::MaxWidth => true,
                     Property::Background
-                        | Property::BorderColor
-                        | Property::BorderWidth
-                        | Property::BorderRadius
-                        | Property::BorderStyle
-                        | Property::Width
-                        | Property::Height
-                        | Property::MaxHeight
-                        | Property::MaxWidth
-                );
+                    | Property::BorderColor
+                    | Property::BorderWidth
+                    | Property::BorderRadius
+                    | Property::BorderStyle => {
+                        !matches!(data.attribute_str("type"), Some("layout" | "text_box"))
+                    }
+                    _ => false,
+                };
             let item = || {
                 self.tree
                     .parent(node)

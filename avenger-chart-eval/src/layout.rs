@@ -263,6 +263,7 @@ fn rule(rules: Option<&proto::PartRules>, part: Part, wrap: bool) -> PartRuleKin
 
 /// What the lowering reads.
 pub(crate) struct Lowering<'a> {
+    pub(crate) floors: &'a Floors,
     pub(crate) grids: &'a Grids,
     pub(crate) chart: &'a Chart,
     pub(crate) resolved: &'a Resolved<'a>,
@@ -1886,20 +1887,32 @@ pub(crate) struct Measurer<'a> {
 /// its answers by a content key, the largest of the floors of the strips of the key, so the key
 /// has one answer.
 pub(crate) fn strip_floors(lowered: &Lowered, floors: &Floors) -> HashMap<SlabId, Floor> {
+    held_strips(&lowered.slabs, &lowered.strips, &lowered.contents, floors)
+}
+
+fn held_strips(
+    slabs: &[SlabId],
+    strips: &HashMap<SlabId, StripKey>,
+    contents: &HashMap<SlabId, String>,
+    floors: &Floors,
+) -> HashMap<SlabId, Floor> {
+    if floors.strips.is_empty() {
+        return HashMap::new();
+    }
     let own = |id: &SlabId| {
-        let key = lowered.strips.get(id)?;
+        let key = strips.get(id)?;
         floors.strips.get(key).copied()
     };
     let mut shared: HashMap<&str, Floor> = HashMap::new();
-    for (id, content) in &lowered.contents {
+    for (id, content) in contents {
         if let Some(floor) = own(id) {
             let entry = shared.entry(content.as_str()).or_default();
             *entry = entry.max(floor);
         }
     }
     let mut held = HashMap::new();
-    for id in &lowered.slabs {
-        let floor = match lowered.contents.get(id) {
+    for id in slabs {
+        let floor = match contents.get(id) {
             Some(content) => shared.get(content.as_str()).copied(),
             None => own(id),
         };

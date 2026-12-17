@@ -111,6 +111,8 @@ The direct children of `plot[type=layout]` are plots, widgets and reserved blank
 .tools > plot > plot-area { background: white; }
 ```
 
+A `layout` or `text_box` can have a background and border on its own, in a composition or as an overlay. Use `plot-area` to decorate the drawing rectangle inside a coordinate plot.
+
 A row is the default. Set `flex-direction: column` for a single column. The `flex` shorthand accepts `auto`, `none` or all three values for growth, shrinkage and basis. Use `-avenger-wrap-mode: column` to place one item on each line when a wrapping row runs out of room. Use `-avenger-flex-length` for a fixed slot. A hidden child keeps its place only when its chart reserves a slot.
 
 ## Selectors

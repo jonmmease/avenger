@@ -586,6 +586,7 @@ impl ChartEvaluator {
         }
         if changed {
             prepared.lowered = layout::lower(&Lowering {
+                floors: &self.state.floors,
                 grids: &prepared.grids,
                 labels: &prepared.labels,
                 engine: &self.engine,
@@ -2393,6 +2394,7 @@ fn prepare(inputs: &Inputs, grids: layout::Grids) -> Result<Prepared> {
     );
     let labels = crate::boxes::labels(resolved, chart, nodes, styles, engine)?;
     let lowered = layout::lower(&Lowering {
+        floors: &state.floors,
         grids: &grids,
         labels: &labels,
         engine,

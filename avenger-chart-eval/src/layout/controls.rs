@@ -337,12 +337,15 @@ impl Lowering<'_> {
             geo_plots: self.geo_plots,
             widgets: self.widgets,
             engine: self.engine,
-            floors: &HashMap::new(),
+            floors: &held_strips(&ids.slabs, &ids.strips, &ids.contents, self.floors),
             raised: false,
         };
         let natural = control
             .layout
             .measure(&SolveOptions::default(), &mut measurer)?;
+        if let Some(error) = measurer.error {
+            return Err(error);
+        }
         let preferred = natural.solution().size().along(along);
         let min = natural.min_size()?.along(along).min(preferred);
         let id = ids.slab(SlabId::Control(ids.controls.len()));

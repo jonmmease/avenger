@@ -433,6 +433,9 @@ fn composition(
         None => (None, None),
     };
     let plot_node = direct.unwrap_or_else(|| tree.add(chart_node, Element::Plot));
+    if matches!(kind, Node::Layout(_) | Node::Text(_)) {
+        items.insert(path.clone(), plot_node);
+    }
     if let Some(guide) = kind.view().and_then(|view| view.guide.as_ref()) {
         guide_attribute(tree, plot_node, guide);
     }
@@ -578,6 +581,12 @@ fn composition(
                 inline::item(tree, id, item);
             }
             items.insert(child_path, id);
+        } else if matches!(kind, Node::Overlay(_)) && matches!(child.node, Some(Node::Widget(_))) {
+            let id = tree.add(plot_node, Element::Widget);
+            items.insert(crate::guides::node_path(child, &slot), id);
+            if index == 0 {
+                overlay_bases.insert(plot_node, id);
+            }
         } else if !matches!(child.node, Some(Node::Empty(_) | Node::Widget(_))) {
             let chart = tree.add(plot_node, Element::Chart);
             composition(
