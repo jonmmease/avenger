@@ -3070,6 +3070,7 @@ fn state_rows_allow_an_input_driven_table_only_with_declared_columns() {
 fn state_rows_follow_only_the_last_assignment_of_an_upstream_filter() {
     for (assignments, feedback) in [
         ("SET limit_x=n; SET limit_x=2;", false),
+        ("SET limit_x=1 OPTIONS(every=16,enabled=n>0);", true),
         ("SET limit_x=2; SET limit_x=n;", true),
         ("SET limit_x=n; SET (limit_x,other)=(other,2);", false),
         // Both outputs read the tuple expression, including the old filter.
@@ -3092,4 +3093,75 @@ fn state_rows_follow_only_the_last_assignment_of_an_upstream_filter() {
             assert!(errors.is_empty(), "{text}: {errors:?}");
         }
     }
+}
+
+#[tokio::test]
+async fn state_rows_can_join_and_correlate_independent_reads() {
+    for (source, count) in [
+        ("FROM GROUP ROWS JOIN t ON v=x", 3),
+        (
+            "FROM GROUP ROWS |> EXTEND v AS ov |> WHERE EXISTS (FROM GROUP ROWS |> WHERE v < ov)",
+            2,
+        ),
+    ] {
+        let text=format!("DECLARE n INT64;
+        CREATE COMPONENT counter(OUT result INT64, v INT64) BEGIN
+          SET result=({source} |> AGGREGATE COUNT(*));
+          FROM GROUP ROWS JOIN t ON v=x |> AGGREGATE mark_text(text=>CAST(result AS STRING)) AS chart;
+        END;
+        FROM t |> AGGREGATE counter(&n,x) AS chart;
+        FROM one_row |> SELECT n AS counted");
+        let values = pass::table_text(&text).await;
+        assert!(values.contains(&format!("| {count} ")), "{values}");
+    }
+}
+
+#[test]
+fn state_rows_cannot_capture_a_callers_scalar_local() {
+    let text = format!(
+        "DECLARE n INT64 DEFAULT 0; {INPUT_SUMMARY}
+       FROM t |> AGGREGATE WITH(offset_x AS 10, tally(&n, x+offset_x)) AS chart"
+    );
+    let errors = pass::errors(&text);
+    assert!(
+        errors
+            .iter()
+            .any(|(m, _)| m.contains("local to the calling query")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn state_rows_can_follow_a_parent_assignment_in_a_child_aggregate() {
+    let text = "DECLARE n INT64;
+        CREATE COMPONENT child(v INT64) BEGIN
+            DECLARE m INT64;
+            SET m=(FROM GROUP ROWS |> AGGREGATE COUNT(*));
+            FROM one_row |> AGGREGATE mark_text(text=>CAST(m AS STRING)) AS chart;
+        END;
+        CREATE COMPONENT parent(OUT result INT64,x INT64) BEGIN
+            SET result=(FROM GROUP ROWS |> AGGREGATE COUNT(*));
+            FROM GROUP ROWS |> WHERE x>result |> AGGREGATE child(x) AS chart;
+        END;
+        FROM t |> AGGREGATE parent(&n,x) AS chart";
+    assert_eq!(pass::errors(text), []);
+}
+
+#[test]
+fn state_rows_allow_a_typed_table_to_wait_on_a_forward_mark_key() {
+    let text = "CREATE COMPONENT choices(v INT64) BEGIN
+        DECLARE items ARRAY<INT64>;
+        SET items=ARRAY(FROM GROUP ROWS |> SELECT DISTINCT v);
+        CREATE EVENT STREAM clicks AS (
+            FROM avenger.events |> WHERE type='click' AND mark_id='opt'
+            |> SELECT keys.opt.v AS clicked
+        );
+        CREATE TABLE latest (clicked INT64) AS (FROM NEW_EVENTS(clicks) |> SELECT clicked);
+        FROM UNNEST(items) AS v |> AGGREGATE layer(
+            mark_text(id=>'opt',keys=>['v'],text=>CAST(v AS STRING)),
+            mark_text(text=>CAST((FROM latest |> LIMIT 1 |> SELECT clicked) AS STRING))
+        ) AS chart;
+    END;
+    FROM t |> AGGREGATE choices(x) AS chart";
+    assert_eq!(pass::errors(text), []);
 }

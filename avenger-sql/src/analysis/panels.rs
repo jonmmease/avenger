@@ -2,7 +2,7 @@
 //! from the filtered input so a brush cannot remove the panel that owns it.
 use super::{
     component, held, initial_rows, previous_id, rows, selection, with_tables, Analysis, Every,
-    Held, Pass, Rows, ScheduledRows, StatementPlan,
+    Pass, Rows, ScheduledRows, StatementPlan,
 };
 use avenger_datafusion_shared::transform_down_shared;
 use avenger_selection::Partition;
@@ -15,10 +15,11 @@ use datafusion::{
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
         Column, ExprSchema, Result, ScalarValue, TableReference,
     },
+    datasource::{provider_as_source, source_as_provider},
     logical_expr::{
         expr::Placeholder,
         expr_rewriter::NamePreserver,
-        logical_plan::{EmptyRelation, Union},
+        logical_plan::{EmptyRelation, TableScanBuilder, Union},
         BinaryExpr, Expr, LogicalPlan, LogicalPlanBuilder, Operator,
     },
     prelude::SessionContext,
@@ -189,22 +190,43 @@ impl Panel {
             ))),
             None => None,
         };
-        let plan = held::replace_held(plan, |leaf| {
-            if let Held::NewEvents(reader) = leaf {
-                reader.stream.as_ref()?;
-                return Some(source.clone()?);
+        // Rebind private scans and expressions together so shared subplans
+        // retain one identity per panel, including a CTE over a private table.
+        Ok(transform_down_shared(plan.clone(), &mut |node| {
+            if let LogicalPlan::TableScan(mut scan) = node {
+                let Ok(table) = source_as_provider(&scan.source) else {
+                    return Ok(Transformed::no(LogicalPlan::TableScan(scan)));
+                };
+                if let Some(rows) = table.downcast_ref::<ScheduledRows>() {
+                    if let Some(name) = self.names.get(rows.name()) {
+                        // A scan hashes its name, not its provider. Keep the
+                        // original qualifier for columns above the scan.
+                        let provider = ScheduledRows::new(name.clone(), rows.tick(), rows.schema());
+                        let bound = TableScanBuilder::new(
+                            format!("{}_{}", scan.table_name, name.replace('.', "_")),
+                            provider_as_source(Arc::new(provider)),
+                        )
+                        .with_projection(scan.projection)
+                        .with_filters(scan.filters)
+                        .with_fetch(scan.fetch)
+                        .with_statistics_requests(scan.statistics_requests)
+                        .build()?;
+                        let bound = LogicalPlanBuilder::from(LogicalPlan::TableScan(bound))
+                            .alias(scan.table_name)?
+                            .build()?;
+                        return Ok(Transformed::new(bound, true, TreeNodeRecursion::Jump));
+                    }
+                } else if let Some(source) = &source {
+                    if table
+                        .downcast_ref::<held::NewEvents>()
+                        .is_some_and(|r| r.stream.is_some())
+                    {
+                        scan.source = provider_as_source(source.clone());
+                        return Ok(Transformed::yes(LogicalPlan::TableScan(scan)));
+                    }
+                }
+                return Ok(Transformed::no(LogicalPlan::TableScan(scan)));
             }
-            let Held::Rows(rows) = leaf else { return None };
-            let name = self.names.get(rows.name())?;
-            Some(Arc::new(ScheduledRows::new(
-                name.clone(),
-                rows.tick(),
-                rows.schema(),
-            )))
-        })?;
-        // Binding a panel changes the filter under the shared GROUP ROWS input.
-        // Keep its readers together without reusing another panel's rows.
-        Ok(transform_down_shared(plan, &mut |node| {
             let names = NamePreserver::new(&node);
             node.map_expressions(|expr| {
                 let name = names.save(&expr);

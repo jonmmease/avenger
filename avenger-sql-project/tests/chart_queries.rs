@@ -8024,10 +8024,10 @@ async fn component_input_updates_choices_without_replaying_actions() {
 async fn component_input_splits_panels_in_live_and_saved_graphs() {
     let text = "IMPORT MODULE fixture.*;
         CREATE COMPONENT totals(v INT64) BEGIN
-          DECLARE total INT64;
           CREATE VIEW available AS (FROM GROUP ROWS |> WHERE v>0);
-          SET total=(FROM available |> AGGREGATE SUM(v));
-          FROM one_row |> SELECT FORMAT('total %d',total) AS label |> AGGREGATE mark_text(text=>label) AS chart;
+          CREATE TABLE summary AS (FROM available |> AGGREGATE SUM(v) AS amount);
+          FROM one_row |> WITH s AS (FROM summary |> AGGREGATE SUM(amount) AS n)
+          |> CROSS JOIN s AS a |> CROSS JOIN s AS b |> SELECT FORMAT('total %d',LEAST(a.n,b.n)) AS label |> AGGREGATE mark_text(text=>label) AS chart;
         END;
         FROM host |> AGGREGATE totals(v,id=>'per_key') AS chart GROUP BY k
         |> AGGREGATE facet_wrap(chart,k) AS chart";
@@ -8159,4 +8159,50 @@ async fn component_input_table_combines_current_rows_and_a_new_batch_on_reload()
     assert_eq!(scheduled(&next, "control.hits"), ScalarValue::from(2_i64));
     deliver_input(&next, clicks(&[]).remove(0)).await.unwrap();
     assert_eq!(scheduled(&next, "control.hits"), ScalarValue::from(5_i64));
+}
+
+#[tokio::test]
+async fn component_input_links_output_readers_to_the_filtering_selection() {
+    let (_root, project) = one_partition().await;
+    let text="IMPORT MODULE fixture.*; IMPORT MODULE avenger.tools.*;
+        DECLARE pick SELECTION;
+        DECLARE total INT64;
+        CREATE COMPONENT counter(OUT h INT64,v INT64) BEGIN
+            SET h=(FROM GROUP ROWS |> AGGREGATE COUNT(*));
+            FROM one_row |> AGGREGATE mark_text(text=>CAST(h AS STRING)) AS chart;
+        END;
+        FROM host |> AGGREGATE mark_symbol(x=>v,y=>k,tools=>[select(&pick,type=>interval(channels=>['x']))]) AS chart;
+        FROM host |> WHERE pick |> AGGREGATE counter(&total,v) AS chart;
+        FROM one_row |> SELECT total";
+    let queries = [
+        "FROM host |> AGGREGATE mark_symbol",
+        "FROM host |> WHERE pick",
+        "FROM one_row |> SELECT total",
+    ];
+    assert!(connected(&project, text, &queries, queries[2])
+        .await
+        .contains(&0));
+}
+
+#[tokio::test]
+async fn component_input_links_a_private_input_table_to_the_filtering_slider() {
+    let (_root, project) = one_partition().await;
+    let text = "IMPORT MODULE fixture.*; IMPORT MODULE avenger.controls.*;
+        DECLARE cutoff INT64 DEFAULT 2;
+        CREATE COMPONENT counter(v INT64) BEGIN
+            CREATE TABLE snap (v INT64) AS (
+                FROM avenger.previous.snap |> UNION ALL (FROM GROUP ROWS |> SELECT v)
+            );
+            FROM snap |> AGGREGATE mark_text(text=>CAST(COUNT(*) AS STRING)) AS chart;
+        END;
+        FROM one_row |> AGGREGATE slider(&cutoff, domain=>[1,5]) AS chart;
+        FROM host |> WHERE v>=cutoff |> AGGREGATE counter(v) AS chart";
+    let queries = [
+        "FROM one_row |> AGGREGATE slider",
+        "FROM host |> WHERE v>=cutoff",
+    ];
+    assert_eq!(
+        connected(&project, text, &queries, queries[1]).await,
+        [0, 1]
+    );
 }

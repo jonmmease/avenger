@@ -2045,6 +2045,17 @@ impl Pass<'_> {
                     }
                 }
             }
+            // A typed table reading a stream must also wait for the mark
+            // that supplies its keys. Its declared columns can unblock the view.
+            ast::Stmt::CreateEventStreamStmt(create) => {
+                if let Some(name) = create
+                    .path()
+                    .and_then(|p| p.names())
+                    .and_then(|names| self.read_table(&names.join(".")))
+                {
+                    self.waiting_tables.push(name);
+                }
+            }
             ast::Stmt::CreateViewStmt(create) => {
                 if let Some(names) = create.name_path().and_then(|p| p.names()) {
                     let name = self.created_table(names.join("."));

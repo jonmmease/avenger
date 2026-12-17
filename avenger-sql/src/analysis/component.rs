@@ -1209,6 +1209,13 @@ impl super::Pass<'_> {
         instance: usize,
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
+        let locals = std::mem::take(&mut self.locals);
+        let value = self.in_component_module(instance, plan);
+        self.locals = locals;
+        value
+    }
+
+    fn in_component_module<R>(&mut self, instance: usize, plan: impl FnOnce(&mut Self) -> R) -> R {
         let Some(module) = (self.instances[instance].definition.as_ref())
             .and_then(|component| component.module.clone())
         else {
@@ -1306,7 +1313,7 @@ impl super::Pass<'_> {
         args: &[Option<Argument>],
         call: &ast::CallExpr,
     ) {
-        if !definition.reads_rows {
+        if !definition.reads_rows && !definition.state_rows {
             return;
         }
         let params = || definition.params.iter().zip(args);
@@ -2473,6 +2480,7 @@ impl super::Pass<'_> {
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
+        let saved_groups = std::mem::take(&mut self.group_rows);
         let rows = self.in_component_scope(instance, |pass| {
             pass.inlined(&prefix, at, |pass| {
                 pass.subqueries += 1;
@@ -2481,6 +2489,7 @@ impl super::Pass<'_> {
                 rows
             })
         });
+        self.group_rows = saved_groups;
         self.with_names = saved_with;
         self.outers = saved_outers;
         self.params = saved_params;

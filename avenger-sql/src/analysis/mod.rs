@@ -727,19 +727,29 @@ impl Analysis {
                         .collect()
                 };
                 let written_selections = uses(SharedUseKind::WritesSelection);
-                let read_selections = uses(SharedUseKind::ReadsSelection);
-                named_selections.extend(written_selections.union(&read_selections).cloned());
+                let mut read_selections = uses(SharedUseKind::ReadsSelection);
                 // The widget's own chart stays constant when only a separate
                 // producer reads its variable. Grouping still follows that producer.
                 let output_reads = variable_reads(&self.statements[..at], &plan);
                 let mut dependencies = output_reads.clone();
                 for &index in &part.statements {
                     let producer = &self.statements[index].plan;
+                    // A reader of a component output includes its producers, but
+                    // may omit the calling chart where the filter was written.
+                    if !self.selections.is_empty()
+                        && matches!(
+                            producer,
+                            StatementPlan::Variable { default: false, .. }
+                                | StatementPlan::Table { .. }
+                        )
+                    {
+                        read_selections.extend(producer.plans().flat_map(selection::reads));
+                    }
                     if matches!(
                         producer,
                         StatementPlan::Clause(_)
                             | StatementPlan::Table {
-                                every: Every::OnChange,
+                                every: Every::OnChange | Every::Input,
                                 ..
                             }
                     ) {
@@ -748,6 +758,7 @@ impl Analysis {
                         }
                     }
                 }
+                named_selections.extend(written_selections.union(&read_selections).cloned());
                 Ok(PlannedQuery {
                     deferred,
                     params: param_values(&last_values(&variables)),
@@ -1687,7 +1698,7 @@ impl PlannedQuery {
             reads.extend(writer.reads());
         }
         for variable in self.variables.iter().chain(&self.later.0) {
-            if !variable.default && variable.every.is_none() {
+            if !variable.default && matches!(variable.every, None | Some(Every::Input)) {
                 reads.extend(selection::reads(&variable.plan));
             }
         }

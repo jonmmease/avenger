@@ -46,6 +46,7 @@ pub(super) fn source(pass: &Pass<'_>, node: &SyntaxNode) -> Option<SyntaxNode> {
 
 #[derive(Clone, Default)]
 pub(super) struct Inputs {
+    heads: HashMap<usize, usize>,
     pending: HashMap<usize, Vec<(usize, Entry)>>,
     // Ancestors forwarding their input also need a standalone projection.
     project: HashSet<usize>,
@@ -57,6 +58,7 @@ pub(super) struct Inputs {
 
 impl Pass<'_> {
     pub(super) fn await_input(&mut self, instance: usize) {
+        self.inputs.heads.insert(instance, self.statement);
         if self.instances[instance]
             .definition
             .as_ref()
@@ -96,15 +98,13 @@ impl Pass<'_> {
     ) -> Option<()> {
         let input = self.group_rows.last()?.input.plan.clone()?;
         let projection = columns.into_iter().map(|(name, arg)| arg.alias(name));
-        let alias = self.qualifiers.fresh("__component_input");
         let plan = LogicalPlanBuilder::from(input)
             .project(projection)
-            .and_then(|b| b.alias(alias))
             .and_then(|b| b.build())
             .map_err(|e| self.datafusion_error(at, e))
             .ok()?;
-        if !self_contained(&plan) {
-            self.report(at,"The input to component state depends on rows local to the calling query")
+        if !self_contained(self, &plan) {
+            self.report(at, "The input to component state depends on rows local to the calling query")
                 .help("Prepare the rows upstream or move the call outside the correlated query or branch.");
             return None;
         }
@@ -118,7 +118,7 @@ impl Pass<'_> {
                 definition: definition
                     .params
                     .iter()
-                    .find(|p| p.name == *name)
+                    .find(|p| p.name == *name && definition.module.is_none())
                     .map(|p| p.definition),
                 description: None,
                 record: Some(*record),
@@ -180,11 +180,9 @@ impl Pass<'_> {
 
     pub(super) fn component_input(&mut self, node: &SyntaxNode) -> Option<Rows> {
         let instance = self.instance?;
-        if !node
-            .parent()
-            .is_some_and(|n| n.kind() == SyntaxKind::FROM_CLAUSE)
-            || !local(node)
-        {
+        // Syntax validation already enforces leftmost placement, including
+        // joins and other operators wrapping the first source.
+        if !local(node) {
             return None;
         }
         let rows = self.inputs.rows.get(&instance)?;
@@ -255,43 +253,69 @@ impl Pass<'_> {
     }
 
     pub(super) fn check_input_feedback(&mut self, statements: &[Statement]) {
-        for instance in self.inputs.consumers.clone() {
-            let Some(plan) = self
-                .inputs
-                .rows
-                .get(&instance)
-                .and_then(|r| r.plan.as_ref())
-            else {
-                continue;
-            };
-            let root = self.root_instance(instance);
-            let caller = &self.instances[root];
-            let Some(at) = caller.statement else {
-                continue;
-            };
-            let ids = current_dependencies(
-                plan,
-                &statements[..statements.partition_point(|s| s.index < at)],
-            );
-            let aggregate = |i: usize| {
-                self.instances[i]
-                    .call
-                    .syntax()
-                    .ancestors()
-                    .find(|n| n.kind() == SyntaxKind::PIPE_AGGREGATE)
-            };
-            let writer = self.component_targets.iter().find(|t| {
-                let owner = self.root_instance(t.instance);
-                (root == owner || aggregate(root).is_some_and(|a| Some(a) == aggregate(owner)))
-                    && ids.contains(&("$".to_owned() + &super::variable_placeholder(&t.variable)))
-            });
-            if let Some(t) = writer {
-                let name = &t.variable;
-                let writer = &self.instances[t.instance].id;
-                let reader = &self.instances[instance].id;
-                self.report(caller.range(),format!("The GROUP ROWS input to `{reader}` depends on `{name}`, written by `{writer}` in the same aggregate"))
-                    .help("Filter with an independent upstream variable or read the previous value explicitly.");
+        let mut checked = HashSet::new();
+        for consumer in self.inputs.consumers.clone() {
+            // Check each forwarding call at its own boundary. An already
+            // computed value from the parent can feed the child's aggregate.
+            let mut next = Some(consumer);
+            while let Some(instance) = next {
+                next = self.instances[instance].parent;
+                if !checked.insert(instance) {
+                    break;
+                }
+                self.check_input_boundary(instance, statements);
             }
+        }
+    }
+
+    fn check_input_boundary(&mut self, instance: usize, statements: &[Statement]) {
+        let Some(plan) = self
+            .inputs
+            .rows
+            .get(&instance)
+            .and_then(|r| r.plan.as_ref())
+        else {
+            return;
+        };
+        let caller = &self.instances[instance];
+        let aggregate = |i: usize| {
+            self.instances[i]
+                .call
+                .syntax()
+                .ancestors()
+                .find(|n| n.kind() == SyntaxKind::PIPE_AGGREGATE)
+        };
+        let group = aggregate(instance);
+        let sibling = |i: usize| {
+            instance == i
+                || (self.instances[i].parent == caller.parent
+                    && group.is_some()
+                    && group == aggregate(i))
+        };
+        let at = self
+            .inputs
+            .heads
+            .iter()
+            .filter_map(|(&i, &index)| sibling(i).then_some(index))
+            .min()
+            .expect("the component's own head");
+        let ids = current_dependencies(
+            plan,
+            &statements[..statements.partition_point(|s| s.index < at)],
+        );
+        let writer = self.component_targets.iter().find(|t| {
+            sibling(t.instance)
+                && ids.contains(&("$".to_owned() + &super::variable_placeholder(&t.variable)))
+        });
+        if let Some(t) = writer {
+            let name = &t.variable;
+            let writer = &self.instances[t.instance].id;
+            let reader = &self.instances[instance].id;
+            let message = format!(
+                "The GROUP ROWS input to `{reader}` depends on `{name}`, written by `{writer}` in the same aggregate"
+            );
+            self.report(self.instances[self.root_instance(instance)].range(), message)
+                .help("Filter with an independent upstream variable or compute the filter in a separate query.");
         }
     }
 }
@@ -321,13 +345,12 @@ fn current_dependencies(input: &LogicalPlan, before: &[Statement]) -> HashSet<St
         }
         let plans: Vec<_> = group
             .iter()
-            .filter_map(|stmt| match &stmt.plan {
-                StatementPlan::Variable {
-                    id, plan, default, ..
-                } if pending.remove(id) => (!default).then_some(plan),
-                StatementPlan::Table { name, plan, .. } if tables.remove(name) => Some(plan),
-                _ => None,
+            .filter(|stmt| match &stmt.plan {
+                StatementPlan::Variable { id, default, .. } => pending.remove(id) && !default,
+                StatementPlan::Table { name, .. } => tables.remove(name),
+                _ => false,
             })
+            .flat_map(|stmt| stmt.plan.plans())
             .collect();
         for plan in plans {
             include(plan, &mut pending, &mut tables);
@@ -336,13 +359,18 @@ fn current_dependencies(input: &LogicalPlan, before: &[Statement]) -> HashSet<St
     ids
 }
 
-fn self_contained(plan: &LogicalPlan) -> bool {
+fn self_contained(pass: &Pass<'_>, plan: &LogicalPlan) -> bool {
     if !plan.all_out_ref_exprs().is_empty() {
         return false;
     }
     let mut bound = HashSet::new();
     let mut leaves = HashSet::new();
+    let mut captures_local = false;
     let result = plan.apply_with_subqueries(|part| {
+        if !pass.locals.is_empty() && part.expressions().iter().any(|e| pass.reads_local(e)) {
+            captures_local = true;
+            return Ok(TreeNodeRecursion::Stop);
+        }
         match part {
             LogicalPlan::Extension(e) => {
                 let node = e.node.as_any();
@@ -375,5 +403,5 @@ fn self_contained(plan: &LogicalPlan) -> bool {
         }
         Ok(TreeNodeRecursion::Continue)
     });
-    result.is_ok() && leaves.is_subset(&bound)
+    result.is_ok() && !captures_local && leaves.is_subset(&bound)
 }

@@ -227,10 +227,7 @@ impl Pass<'_> {
         let range = source.syntax().text_range();
         let failed = || Rows::failed(Vec::new(), Vec::new());
         if let Some(input) = self.component_input(source.syntax()) {
-            return match alias_name(source.alias()) {
-                Some(alias) => self.close(input, Some(alias), false, range),
-                None => input,
-            };
+            return self.close(input, alias_name(source.alias()), false, range);
         }
         let Some(outer) = (self.outers.last()).filter(|_| direct(source.syntax())) else {
             self.error(range, NOT_SUPPORTED);
