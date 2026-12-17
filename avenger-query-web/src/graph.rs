@@ -207,6 +207,12 @@ impl WorkerGraph {
         })
     }
 
+    /// Persistent producer diagnostics remain visible after a quiet update.
+    #[wasm_bindgen(getter,js_name=streamErrors)]
+    pub fn stream_errors(&self) -> Vec<String> {
+        self.session.borrow().stream_errors().into_iter().collect()
+    }
+
     /// Whether input batches advance held SQL state.
     #[wasm_bindgen(getter,js_name=hasInputStatements)]
     pub fn has_input_statements(&self) -> bool {

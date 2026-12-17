@@ -16,6 +16,7 @@ async function page(t, { framed = true, next = undefined } = {}) {
     constructor(bytes) {
       if (!bytes[0]) throw Error("bad file");
     }
+    get streamErrors() { return options.streamErrors ?? []; }
     get hasInputStatements() { return !!options.inputDriven; }
     async update(frames, at, changed) {
       if (frames.length) await this.push(frames);
@@ -738,3 +739,19 @@ for (const inputDriven of [false, true]) {
     ]);
   });
 }
+
+test("a stream fault reports once while healthy charts keep changing", async t => {
+  const p = await page(t);
+  const a = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.options.streamErrors = ["gesture failed"];
+  for (const value of [2, 3]) {
+    p.options.output = value;
+    a.view.callbacks.onEvents(Uint8Array.of(value));
+    p.frame();
+    await p.finish();
+  }
+  assert.deepEqual(p.errors, ["gesture failed"]);
+  assert.deepEqual(a.view.charts, [1, 2, 3]);
+});

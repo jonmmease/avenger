@@ -36,13 +36,13 @@ message ChartGraphFile {
   optional bytes events = 8;
   // The temporary tables with a schedule of the document, in the order of their statements.
   repeated ScheduledTableFile scheduled = 9;
-  // The number of the statements on a schedule that read the events since their last tick. A
-  // reader makes a table of those events for each, which the plans of the statement scan.
-  uint32 new_events = 10;
+  // One source descriptor per reader. Shared statements share one reader.
+  repeated StreamReaderFile new_events = 10;
   repeated WriterFile writers = 11;
   // Sorted SHA-256 identities of required module descriptors.
   repeated string javascript = 12;
   repeated string wasm = 13;
+  repeated StreamFile streams = 14;
 }
 
 // A table that the plans scan.
@@ -262,4 +262,31 @@ message TermFile {
   bool strict = 4;
   uint32 start = 5;
   uint32 end = 6;
+}
+
+message StreamReaderFile {
+    // An absent source means raw events.
+    optional uint32 source = 1;
+}
+message StreamPlanFile {
+    bytes input = 1;
+    bytes plan = 2;
+}
+message StreamFile {
+    string name = 1;
+    repeated uint32 sources = 2;
+    repeated StreamPlanFile alignment = 3;
+    StreamPlanFile projection = 4;
+    bytes schema = 5;
+    RecognitionFile recognition = 6;
+}
+message RecognitionFile {
+    StreamPlanFile input = 1;
+    StreamPlanFile predicates = 2;
+    repeated uint32 previous = 3;
+    repeated string labels = 4;
+    bytes pattern = 5;
+    StreamPlanFile measures = 6;
+    optional string classifier = 7;
+    bool live = 8;
 }

@@ -87,6 +87,7 @@ use crate::{
 };
 
 mod blocked;
+mod streams;
 mod writers;
 pub use writers::{ChartRun, ChartWriter, FirstDraw, WriterSnapshot};
 use writers::{History, Writer};
@@ -2592,9 +2593,7 @@ impl ChartGraph {
         let mut used: Vec<usize> = Vec::new();
         let log = self.events.as_ref().map(|events| &events.log);
         let new_events = self.new_events();
-        if new_events.iter().any(|reader| reader.source.is_some()) {
-            return plan_err!("This build cannot bake a derived event stream");
-        }
+        let (streams, readers) = streams::encode(&self.producers(), &new_events, state)?;
         // The position of the events since the last tick of a statement among the file's.
         let events_at = |events: &Option<NewEvents>| {
             let events = events.as_ref()?;
@@ -2795,7 +2794,8 @@ impl ChartGraph {
                 .iter()
                 .map(Writer::file)
                 .collect::<Result<_>>()?,
-            new_events: new_events.len() as u32,
+            new_events: readers,
+            streams,
         };
         Ok(Encoded {
             has_writers: self.has_writers(),
@@ -2868,15 +2868,7 @@ impl ChartGraph {
             let holder = TableRows::with_rows(schema, first.clone().unwrap_or_default())?;
             rows.push((holder, first));
         }
-        let mut new_events = Vec::with_capacity(file.new_events as usize);
-        for _ in 0..file.new_events {
-            let Some(log) = &log else {
-                return Err(invalid(
-                    "a statement reads the events, and the file has no log",
-                ));
-            };
-            new_events.push(NewEvents::new(log)?);
-        }
+        let new_events = streams::decode(&file.streams, &file.new_events, log.as_ref(), state)?;
         let events_at = |position: Option<u32>| match position {
             Some(position) => match new_events.get(position as usize) {
                 Some(events) => Ok(Some(events.clone())),

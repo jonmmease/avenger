@@ -672,6 +672,22 @@ struct PatternBytes {
     greedy: bool,
 }
 
+/// Compact spelling of an already resolved row pattern.
+pub fn encode_pattern(pattern: &Pattern) -> Vec<u8> {
+    pattern_bytes(pattern).encode_to_vec()
+}
+
+/// Restore only programs that can read the declared label vector.
+pub fn decode_pattern(bytes: &[u8], labels: usize) -> Result<Pattern> {
+    let pattern = pattern_of(&PatternBytes::decode(bytes).map_err(invalid)?)?;
+    if pattern.max_variable().is_some_and(|v| v >= labels) {
+        return Err(invalid("invalid label index"));
+    }
+    match_recognize::resume::validate(&pattern).map_err(invalid)?;
+    match_recognize::Program::compile(&pattern).map_err(invalid)?;
+    Ok(pattern)
+}
+
 fn pattern_bytes(pattern: &Pattern) -> PatternBytes {
     let of = |kind: &str| PatternBytes {
         kind: kind.to_string(),

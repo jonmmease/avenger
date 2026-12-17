@@ -173,6 +173,10 @@ impl Producers {
 }
 
 impl Producer {
+    pub fn inputs(&self) -> &[Arc<Producer>] {
+        &self.inputs
+    }
+
     pub fn blocked(&self) -> bool {
         self.fault.get().is_some()
     }

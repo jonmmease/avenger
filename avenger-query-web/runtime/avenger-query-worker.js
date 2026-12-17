@@ -264,6 +264,15 @@ async function step(session, { inputs, frames, at }, reply) {
   // listening. Never publish a partial model or replay an accepted prefix.
   try {
     const changed = await graph.update(frames, at, input);
+    if (changed) {
+      session.streamErrors ??= new Set();
+      for (const message of graph.streamErrors ?? []) {
+        if (session.streamErrors.has(message)) continue;
+        session.streamErrors.add(message);
+        console.warn(message);
+        reply.warnings.push(message);
+      }
+    }
     session.pendingInput = false;
     session.dirty ||= changed;
   } catch (error) {

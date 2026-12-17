@@ -7125,28 +7125,29 @@ async fn event_stream_readers_share_production_and_consume_independently() {
                 FROM one_row |> SELECT n, (FROM seen |> AGGREGATE COUNT(*)) AS total";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
-    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    assert!(graph.reads_events());
-    assert!(graph.unread_retention().is_none());
-    let expected = |row| table("n,total", &[row]);
-    assert_eq!(first_rows(&graph).await, expected("0,0"));
-    tick(&graph, 0).await;
-    graph.push_frames(clicks(&["a"])).await.unwrap();
-    assert!(
-        graph.stream_errors().is_empty(),
-        "{:?}",
-        graph.stream_errors()
-    );
-    tick(&graph, 10).await;
-    assert_eq!(first_rows(&graph).await, expected("0,2"));
-    tick(&graph, 500).await;
-    assert_eq!(first_rows(&graph).await, expected("2,2"));
-    let stats = graph.stream_stats();
-    assert_eq!(stats.len(), 2);
-    assert!(stats[0].2.is_none());
-    assert!(stats[1].2.is_some());
-    assert_eq!(stats[0].1, 1);
-    assert_eq!(stats[1].1, 1);
+    for graph in three_graphs(&queries).await {
+        assert!(graph.reads_events());
+        assert!(graph.unread_retention().is_none());
+        let expected = |row| table("n,total", &[row]);
+        assert_eq!(first_rows(&graph).await, expected("0,0"));
+        tick(&graph, 0).await;
+        graph.push_frames(clicks(&["a"])).await.unwrap();
+        assert!(
+            graph.stream_errors().is_empty(),
+            "{:?}",
+            graph.stream_errors()
+        );
+        tick(&graph, 10).await;
+        assert_eq!(first_rows(&graph).await, expected("0,2"));
+        tick(&graph, 500).await;
+        assert_eq!(first_rows(&graph).await, expected("2,2"));
+        let stats = graph.stream_stats();
+        assert_eq!(stats.len(), 2);
+        assert!(stats[0].2.is_none());
+        assert!(stats[1].2.is_some());
+        assert_eq!(stats[0].1, 1);
+        assert_eq!(stats[1].1, 1);
+    }
 }
 
 #[tokio::test]
@@ -7160,20 +7161,21 @@ async fn event_stream_failure_is_permanent_and_does_not_stop_siblings() {
                 FROM one_row |> SELECT n, held";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
-    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    tick(&graph, 0).await;
-    for (time, expected) in [(100, "2,0"), (200, "4,0")] {
-        graph.push_frames(clicks(&["a"])).await.unwrap();
-        tick(&graph, time).await;
-        assert_eq!(
-            graph.stream_errors().len(),
-            1,
-            "{:?}",
-            graph.stream_errors()
-        );
-        assert_eq!(first_rows(&graph).await, table("n,held", &[expected]));
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        for (time, expected) in [(100, "2,0"), (200, "4,0")] {
+            graph.push_frames(clicks(&["a"])).await.unwrap();
+            tick(&graph, time).await;
+            assert_eq!(
+                graph.stream_errors().len(),
+                1,
+                "{:?}",
+                graph.stream_errors()
+            );
+            assert_eq!(first_rows(&graph).await, table("n,held", &[expected]));
+        }
+        assert_eq!(graph.stream_stats()[0].1, 1);
     }
-    assert_eq!(graph.stream_stats()[0].1, 1);
 }
 
 #[tokio::test]
@@ -7187,22 +7189,23 @@ async fn event_stream_merge_orders_by_host_and_promotes_missing_fields() {
               FROM result |> ORDER BY id";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
-    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    tick(&graph, 0).await;
-    graph.push_frames(clicks(&["x"])).await.unwrap();
-    tick(&graph, 10).await;
-    assert!(
-        graph.stream_errors().is_empty(),
-        "{:?}",
-        graph.stream_errors()
-    );
-    assert_eq!(
-        first_rows(&graph).await,
-        table(
-            "id,amount,original",
-            &["1,5,", "2,5,", "3,5,", "4,2,4", "5,5,", "6,2,5", "7,5,"]
-        )
-    );
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        graph.push_frames(clicks(&["x"])).await.unwrap();
+        tick(&graph, 10).await;
+        assert!(
+            graph.stream_errors().is_empty(),
+            "{:?}",
+            graph.stream_errors()
+        );
+        assert_eq!(
+            first_rows(&graph).await,
+            table(
+                "id,amount,original",
+                &["1,5,", "2,5,", "3,5,", "4,2,4", "5,5,", "6,2,5", "7,5,"]
+            )
+        );
+    }
 }
 
 #[tokio::test]
@@ -7222,28 +7225,29 @@ async fn event_stream_completed_matches_cross_batches_and_keep_publication_order
     FROM seen |> ORDER BY a";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
-    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    tick(&graph, 0).await;
-    let frames = clicks(&["a", "b"]);
-    graph.push(frames[1].slice(0, 1)).await.unwrap();
-    tick(&graph, 10).await;
-    graph
-        .push_frames(vec![frames[1].slice(1, 2), frames[3].clone()])
-        .await
-        .unwrap();
-    tick(&graph, 20).await;
-    assert!(
-        graph.stream_errors().is_empty(),
-        "{:?}",
-        graph.stream_errors()
-    );
-    assert_eq!(
-        first_rows(&graph).await,
-        table("a,b,d", &["1,2,1", "4,5,1"])
-    );
-    graph.push(frames[1].clone()).await.unwrap();
-    tick(&graph, 30).await;
-    assert_eq!(first_rows(&graph).await, table("a,b,d", &["7,8,1"]));
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        let frames = clicks(&["a", "b"]);
+        graph.push(frames[1].slice(0, 1)).await.unwrap();
+        tick(&graph, 10).await;
+        graph
+            .push_frames(vec![frames[1].slice(1, 2), frames[3].clone()])
+            .await
+            .unwrap();
+        tick(&graph, 20).await;
+        assert!(
+            graph.stream_errors().is_empty(),
+            "{:?}",
+            graph.stream_errors()
+        );
+        assert_eq!(
+            first_rows(&graph).await,
+            table("a,b,d", &["1,2,1", "4,5,1"])
+        );
+        graph.push(frames[1].clone()).await.unwrap();
+        tick(&graph, 30).await;
+        assert_eq!(first_rows(&graph).await, table("a,b,d", &["7,8,1"]));
+    }
 }
 
 #[tokio::test]
@@ -7264,31 +7268,32 @@ async fn event_stream_live_rows_emit_before_release_and_restart_on_a_second_pres
     FROM seen |> ORDER BY id";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
-    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    tick(&graph, 0).await;
-    for (i, (event, expected)) in [
-        (types::MOUSE_DOWN, "1,1"),
-        (types::CURSOR_MOVED, "2,2"),
-        (types::MOUSE_DOWN, "3,1"),
-        (types::MOUSE_UP, "4,3"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        graph
-            .push(frame(&[Event {
-                ty: event.into(),
-                ..Event::default()
-            }]))
-            .await
-            .unwrap();
-        tick(&graph, i as u64 + 1).await;
-        assert!(
-            graph.stream_errors().is_empty(),
-            "{:?}",
-            graph.stream_errors()
-        );
-        assert_eq!(first_rows(&graph).await, table("id,label", &[expected]));
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        for (i, (event, expected)) in [
+            (types::MOUSE_DOWN, "1,1"),
+            (types::CURSOR_MOVED, "2,2"),
+            (types::MOUSE_DOWN, "3,1"),
+            (types::MOUSE_UP, "4,3"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            graph
+                .push(frame(&[Event {
+                    ty: event.into(),
+                    ..Event::default()
+                }]))
+                .await
+                .unwrap();
+            tick(&graph, i as u64 + 1).await;
+            assert!(
+                graph.stream_errors().is_empty(),
+                "{:?}",
+                graph.stream_errors()
+            );
+            assert_eq!(first_rows(&graph).await, table("id,label", &[expected]));
+        }
     }
 }
 
