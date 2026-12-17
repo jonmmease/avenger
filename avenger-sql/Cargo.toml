@@ -6,6 +6,7 @@ description = "GoogleSQL pipe queries that build avenger charts, planned onto Da
 readme = "README.md"
 
 [dependencies]
+avenger-wasm-component = { path = "../avenger-wasm-component" }
 num-bigint = "0.4"
 num-traits = "0.2"
 tokio = { workspace = true, features = ["rt","sync"] }
@@ -51,6 +52,7 @@ serde = { workspace = true }
 url = "2.5"
 
 [features]
+component-inspection = ["avenger-wasm-component/inspect"]
 # The formats and compressions of the files of data scripts beyond CSV, JSON and Arrow IPC, which
 # DataFusion reads with its features of the same names. A data script that reads a format or a
 # compression whose feature a build lacks has an error that names the feature.

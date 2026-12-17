@@ -677,7 +677,7 @@ impl Server {
             if changed.iter().any(|path| {
                 path.ends_with(MANIFEST)
                     || matches!(watched(&root, files, path), Some(Watched::Project(relative))
-                        if relative.ends_with(".mjs") || relative.ends_with(".js") || files.manifest().role(&relative) == Some(ManifestRole::Stylesheet))
+                        if relative.ends_with(".mjs") || relative.ends_with(".js") || relative.ends_with(".wasm") || files.manifest().role(&relative) == Some(ManifestRole::Stylesheet))
             }) {
                 self.reopen(&root);
                 continue;

@@ -66,6 +66,7 @@ pub enum OptionPlace {
     /// parameters an `OVER` follows.
     WindowFunction,
     JsInlineFunction,
+    WasmFunction,
     /// The options of a module: the `OPTIONS (...)` of its `MODULE` statement.
     Module,
     /// The options of a variable: the `OPTIONS (...)` of a `DECLARE` of a type other than
@@ -269,6 +270,24 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         formats: &[],
         meaning: "Whether the `OVER` of a call of a window function takes an `ORDER BY`: 'required', 'allowed', or 'forbidden'. Without it, 'allowed'. A call in a mark's channel without `OVER`, or over a window of the mark call, takes the default order of the mark call's window.",
         values: &["required", "allowed", "forbidden"],
+    },
+    FileOption {
+        name: "instance",
+        ty: OptionType::String,
+        required: false,
+        places: &[OptionPlace::WasmFunction],
+        formats:&[],
+        meaning:"Reuse an idle instance or start a fresh instance for each call.",
+        values: &["reuse", "fresh"],
+    },
+    FileOption {
+        name: "entry_point",
+        ty: OptionType::String,
+        required: false,
+        places: &[OptionPlace::WasmFunction],
+        formats: &[],
+        meaning: "Exact component export path or grouped aggregate interface.",
+        values: &[],
     },
     FileOption {
         name: "library",
@@ -548,6 +567,17 @@ pub fn option_places(list: &SyntaxNode) -> Option<&'static [OptionPlace]> {
         (OPTIONS, COLUMN_DEF | ALTER_COLUMN) => &[OptionPlace::Column],
         (OPTIONS, CREATE_FUNCTION_STMT) => {
             let create = ast::CreateFunctionStmt::cast(parent)?;
+            if create.wasm_language().is_some() {
+                return Some(if create.caller_window().is_some() {
+                    &[
+                        OptionPlace::Function,
+                        OptionPlace::WindowFunction,
+                        OptionPlace::WasmFunction,
+                    ]
+                } else {
+                    &[OptionPlace::Function, OptionPlace::WasmFunction]
+                });
+            }
             let inline = create.js_language().is_some()
                 && create.function_body().is_none_or(|b| b.js_file().is_none());
             match (create.caller_window().is_some(), inline) {
@@ -870,6 +900,7 @@ impl<'a> Reader<'a> {
                         "{} is an option of files, which {what} doesn't read",
                         option.name
                     ),
+                    OptionPlace::WasmFunction => "This option requires LANGUAGE wasm AS FILE".to_string(),
                     OptionPlace::JsInlineFunction => "library requires an inline LANGUAGE js function".to_string(),
                     OptionPlace::WindowFunction => format!(
                         "{} is an option of a window function, whose parameters an OVER and the name of its window follow",
@@ -944,7 +975,8 @@ impl<'a> Reader<'a> {
                 }
             }
             if let Value::Null = value {
-                if option.required || option.name == "library" {
+                if option.required || matches!(option.name, "library" | "entry_point" | "instance")
+                {
                     self.error(value_range, format!("Option {} takes a value", option.name));
                 }
                 self.nulls.push(option.name);
@@ -1162,6 +1194,8 @@ pub(crate) fn selection_options(
 /// The options of a function, with the errors of the options.
 pub(crate) struct FunctionOptions {
     pub libraries: Vec<String>,
+    pub entry_point: Option<String>,
+    pub fresh: bool,
     pub description: Option<String>,
     /// The `mark_window` of a window function, in lower case.
     pub mark_window: Option<String>,
@@ -1230,6 +1264,15 @@ pub(crate) fn function_options(
     }
     FunctionOptions {
         libraries: libraries.into_values().collect(),
+        fresh: match reader.string("instance") {
+            Some((value, _)) if value == "fresh" => true,
+            Some((value, at)) if value != "reuse" => {
+                reader.error(at, "Expected instance = 'reuse' or 'fresh'");
+                false
+            }
+            _ => false,
+        },
+        entry_point: reader.string("entry_point").map(|(value, _)| value),
         description,
         mark_window,
         order_by,

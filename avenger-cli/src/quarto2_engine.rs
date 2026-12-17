@@ -313,10 +313,14 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                     && project_dir.is_none()
                     && query.as_ref().is_some_and(|q| {
                         avenger_js::contains_js(q.frame().logical_plan()).unwrap_or(true)
-                            || q.chart_graph().is_ok_and(|g| g.has_javascript())
+                            || avenger_sql_wasm_functions::contains_wasm(q.frame().logical_plan())
+                                .unwrap_or(true)
+                            || q.chart_graph().is_ok_and(|g| g.has_guests())
                     })
                 {
-                    return Err("A live JavaScript report needs a publication directory".into());
+                    return Err(
+                        "A live JavaScript or Wasm report needs a publication directory".into(),
+                    );
                 }
                 let chart = value.filter(|_| project_dir.is_some());
                 if let (Some(chart), Some(size)) = (chart, size) {
@@ -504,11 +508,21 @@ async fn graph(
     let mut javascript = queries
         .iter()
         .any(|q| avenger_js::contains_js(q.frame().logical_plan()).unwrap_or(true));
+    let mut wasm = queries.iter().any(|q| {
+        avenger_sql_wasm_functions::contains_wasm(q.frame().logical_plan()).unwrap_or(true)
+    });
     let encoded = async {
         let session = avenger_sql::bake::baked_session()?;
         let graph = ChartQuery::chart_graph_of(&queries)?;
         javascript |= graph.has_javascript();
+        wasm |= graph.has_wasm();
         let mut baked = graph.bake(&session.state()).await?;
+        wasm = baked.has_wasm();
+        if wasm {
+            return Err(datafusion::common::DataFusionError::Execution(
+                "Live Wasm publication is unavailable".into(),
+            ));
+        }
         let modules = match crate::javascript_policy() {
             Some(policy) => baked.authorize_export(policy)?,
             None if javascript => {
@@ -524,7 +538,7 @@ async fn graph(
     }
     .await;
     let name = match encoded {
-        Err(error) if javascript => return Err(error.to_string()),
+        Err(error) if javascript || wasm => return Err(error.to_string()),
         Ok((encoded, modules)) => {
             for warning in encoded.warnings {
                 warnings.push(format!("a chart does not follow in the page: {warning}"));
@@ -543,7 +557,7 @@ async fn graph(
     };
     let (name, modules) = match name {
         Ok(result) => result,
-        Err(error) if javascript => return Err(error),
+        Err(error) if javascript || wasm => return Err(error),
         Err(error) if queries.iter().any(ChartQuery::has_selection_writers) => {
             warnings.push(format!(
                 "the page keeps the first draw of SQL-written selections because their graph could not be published: {error}"

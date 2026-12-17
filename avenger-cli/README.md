@@ -196,6 +196,22 @@ The clone implementation can invoke getters and proxy traps. Do not rely on it t
 Native functions have no timers, DOM, network or filesystem APIs. Dependencies that require these facilities can fail during initialization. Supplying your own bundle does not add host APIs.
 
 
+## WebAssembly components
+
+Commit a finished WebAssembly component in the same project as the SQL. Run `avenger wasm check functions/math.wasm` to list its WIT exports and memory requirements as JSON. This command reads the file without instantiating it. Use `avenger check` to compare the SQL declarations with the component.
+
+```sql
+CREATE FUNCTION square(x FLOAT64) RETURNS FLOAT64
+LANGUAGE wasm OPTIONS (entry_point = 'avenger:demo/functions#square')
+AS FILE 'functions/math.wasm';
+
+SELECT square(3.0) AS area
+```
+
+Paths start at the project root, even inside an imported SQL module. Use an unversioned or versioned interface name exactly as the inspector prints it. Omit `entry_point` when only one export fits the role. A scalar receives batches. A window receives a complete partition and must return one result per input row. An aggregate selects the interface containing `initialize`, `update`, `merge` and `finalize`.
+
+Run trusted queries with `avenger query --allow-wasm -f area.av.sql`. The grant covers imports and reloads. Projects that also execute JavaScript need `--allow-js` separately. The host can reuse idle instances. Keep aggregate state in the WIT values and make each call independent of earlier calls. Set `instance = 'fresh'` in `OPTIONS` to start each invocation with a new instance.
+
 ## Commands
 
 `avenger check [PATH ...]` reports syntax, analysis, file schema and stylesheet diagnostics for the selected files and cells. Use `--run` to exercise the queries. A plain check can succeed even when execution would fail, for example on a cast of a value in a file.
