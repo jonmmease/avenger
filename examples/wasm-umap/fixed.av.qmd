@@ -11,6 +11,25 @@ Drag across the bill lengths to highlight the same penguins in the map. Click ou
 IMPORT MODULE avenger.tools.*;
 IMPORT MODULE tables.samples;
 DECLARE picked SELECTION;
+DECLARE focus INT64 DEFAULT 1;
+
+CREATE TABLE FUNCTION knn(
+    src ANY TABLE,
+    id COLUMN<INT64> OF src,
+    features COLUMNS<FLOAT64> OF src,
+    neighbors INT64 DEFAULT 10
+)
+RETURNS TABLE<source_id INT64, target_id INT64, neighbor_rank INT64, distance FLOAT64>
+LANGUAGE wasm
+OPTIONS (entry_point = 'avenger:neighbors/operations#knn')
+AS FILE 'functions/table.wasm';
+
+CREATE TABLE edges AS (
+    FROM samples
+    |> SELECT sample_id, features[OFFSET(0)] AS bill_length, features[OFFSET(1)] AS bill_depth,
+             features[OFFSET(2)] AS flipper_length, features[OFFSET(3)] AS mass
+    |> CALL knn(sample_id, [bill_length, bill_depth, flipper_length, mass], neighbors => 10)
+);
 
 CREATE FUNCTION umap(features ARRAY<FLOAT64>, neighbors INT64 NOT AGGREGATE) OVER w
 RETURNS STRUCT<x FLOAT64, y FLOAT64> LANGUAGE wasm
@@ -21,6 +40,13 @@ CREATE TABLE embedding AS (
     |> EXTEND umap(features, 10) OVER (ORDER BY sample_id) AS point
     |> SELECT sample_id, species, bill_length_mm, point.x AS u, point.y AS v
 );
+
+SET focus = IFNULL((
+    FROM NEW_EVENTS(avenger.events)
+    |> WHERE type = 'click' AND mark_id = 'birds'
+    |> ORDER BY seq DESC |> LIMIT 1
+    |> SELECT keys.birds.sample_id
+), avenger.previous.focus);
 
 FROM samples
 |> AGGREGATE mark_symbol(
@@ -33,19 +59,40 @@ FROM samples
 
 The fit uses all penguins with complete measurements. Dragging the brush changes only the highlights.
 
-Focus the map to pan and zoom. Nearby points have similar measurements. The spacing between clusters has no direct physical unit.
+Click a penguin to see its ten nearest neighbors. The lines start at the selected bird, initially sample 1. The rings mark its neighbors. Hover over a line for the rank and distance in the four scaled measurements.
+
+The map compresses four dimensions into two. Close neighbors in measurement space can land far apart here. Pan and zoom to explore without refitting the map or repeating the neighbor search.
 
 ```{avenger-sql}
 #| echo: false
-FROM embedding
-|> AGGREGATE mark_symbol(
-    x => x(u, title => 'UMAP 1', scale => scale(zero => FALSE)),
-    y => y(v, title => 'UMAP 2', scale => scale(zero => FALSE)),
-    fill => species, size => size(bill_length_mm, title => 'Bill length (mm)',
-        scale => scale(domain => [30, 65], range => [12, 54])),
-    opacity => IF(picked, value(0.9), value(0.12)),
-    tools => [navigate(), tooltip()], width => 360, height => 310
-) AS chart
+FROM (
+    FROM edges AS e
+    |> WHERE e.source_id = focus
+    |> JOIN embedding AS a ON a.sample_id = e.source_id
+    |> JOIN embedding AS b ON b.sample_id = e.target_id
+    |> SELECT a.u AS u, a.v AS v, b.u AS tx, b.v AS ty, e.neighbor_rank, e.distance
+    |> AGGREGATE layer(
+        mark_rule(x => u, y => v, x2 => tx, y2 => ty,
+            stroke => '#365d82', stroke_width => 1.4, keys => ['neighbor_rank', 'distance'],
+            tools => [tooltip(fields => [field(column => 'neighbor_rank', title => 'Rank'),
+                field(column => 'distance', title => 'Measurement distance')])]),
+        mark_symbol(x => tx, y => ty, fill_opacity => 0, stroke => '#365d82',
+            size => 118, stroke_width => 1.2, interactive => FALSE)
+    ) AS links
+) CROSS JOIN (
+    FROM embedding
+    |> AGGREGATE mark_symbol(
+        x => x(u, title => 'UMAP 1', scale => scale(zero => FALSE)),
+        y => y(v, title => 'UMAP 2', scale => scale(zero => FALSE)),
+        fill => species, size => size(bill_length_mm, title => 'Bill length (mm)',
+            scale => scale(domain => [30, 65], range => [12, 54])),
+        opacity => IF(picked, value(0.9), value(0.12)),
+        stroke => value(IF(sample_id = focus, '#142738', '#ffffff')),
+        stroke_width => value(IF(sample_id = focus, 2.5, 0.3)),
+        id => 'birds', keys => ['sample_id'], tools => [navigate(), tooltip()]
+    ) AS points
+)
+|> SELECT layer(links, points, width => 420, height => 340) AS chart
 ```
 
 Data from the [Palmer penguins](https://allisonhorst.github.io/palmerpenguins/) by Dr. Kristen Gorman and the Palmer Station, Antarctica LTER.
