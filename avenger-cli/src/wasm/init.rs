@@ -31,7 +31,6 @@ fn files(language: Language) -> Vec<File> {
             template!("rust", ".cargo/config.toml"),
             template!("rust", ".gitignore"),
             template!("rust", "Cargo.toml"),
-            template!("rust", "Cargo.lock"),
             template!("rust", "rust-toolchain.toml"),
             template!("rust", "README.md"),
             template!("rust", "src/lib.rs"),
@@ -132,15 +131,16 @@ mod tests {
         create(&dir, Language::Rust).unwrap();
         assert!(dir.join("src/lib.rs").is_file());
         assert!(dir.join(".cargo/config.toml").is_file());
+        assert!(!dir.join("Cargo.lock").exists());
     }
     #[test]
     fn conflict_leaves_existing_project_intact() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().canonicalize().unwrap();
-        fs::write(path.join("Cargo.lock"), "existing").unwrap();
+        fs::write(path.join("Cargo.toml"), "existing").unwrap();
         assert!(create(&path, Language::Rust).is_err());
         assert_eq!(
-            fs::read_to_string(path.join("Cargo.lock")).unwrap(),
+            fs::read_to_string(path.join("Cargo.toml")).unwrap(),
             "existing"
         );
         assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
