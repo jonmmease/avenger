@@ -168,13 +168,17 @@ fn string_arguments(library: &Library) -> Value {
             calls.push(call);
         }
     }
+    // Keep the fixture and its sort keys stable with serde_json/preserve_order.
+    for call in &mut calls {
+        call.sort_all_objects();
+    }
     calls.sort_by_key(|call| {
         (
             call["function"].as_str().unwrap_or_default().to_string(),
             call.to_string(),
         )
     });
-    json!({"version": 1, "calls": calls})
+    json!({"calls": calls, "version": 1})
 }
 
 /// The entries of the file whose call is `function`.
