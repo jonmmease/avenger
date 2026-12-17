@@ -1,6 +1,6 @@
 mod init;
 #[cfg(feature = "component-publisher")]
-pub(crate) mod translate;
+pub(crate) mod transpile;
 use std::{path::PathBuf, process::ExitCode};
 #[derive(clap::Subcommand)]
 pub(crate) enum Action {

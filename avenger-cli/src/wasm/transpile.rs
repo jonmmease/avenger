@@ -1,8 +1,9 @@
-//! Translate an inspected component without running it or invoking Node.
+//! Transpile a WebAssembly component into core Wasm modules
+//! and JavaScript bindings for browser execution.
 use anyhow::{ensure, Context, Result};
 use avenger_sql_wasm_functions_interface::{Checked, Type};
 use heck::ToLowerCamelCase;
-use js_component_bindgen::{transpile, InstantiationMode, TranspileOpts};
+use js_component_bindgen::{InstantiationMode, TranspileOpts};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Expression, ObjectExpression, ObjectPropertyKind, ReturnStatement, VariableDeclarator,
@@ -22,7 +23,7 @@ pub(crate) struct Core {
 impl Core {
     fn new(bytes: Vec<u8>) -> Result<Self> {
         use wasmparser::{Parser, Payload};
-        ensure!(Parser::is_core_wasm(&bytes), "invalid translated core");
+        ensure!(Parser::is_core_wasm(&bytes), "invalid transpiled core");
         // Only defined memories allocate storage. Imported memories belong
         // to another instance and may appear in several modules' exports.
         let mut memories = 0;
@@ -40,14 +41,14 @@ impl Core {
     }
 }
 
-pub(crate) struct Translation {
+pub(crate) struct TranspiledComponent {
     pub module: Vec<u8>,
     pub cores: BTreeMap<String, Core>,
     pub bindings: BTreeMap<String, Vec<String>>,
 }
 
-pub(crate) fn translate(snapshot: &Checked) -> Result<Translation> {
-    let result = transpile(
+pub(crate) fn transpile(snapshot: &Checked) -> Result<TranspiledComponent> {
+    let result = js_component_bindgen::transpile(
         snapshot.bytes(),
         TranspileOpts {
             name: "guest".into(),
@@ -75,7 +76,7 @@ pub(crate) fn translate(snapshot: &Checked) -> Result<Translation> {
                     && name.ends_with(".wasm")
                     && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.')
                     && cores.insert(name, Core::new(bytes)?).is_none(),
-                "invalid translated core"
+                "invalid transpiled core"
             );
         }
     }
@@ -137,7 +138,7 @@ pub(crate) fn translate(snapshot: &Checked) -> Result<Translation> {
         .with_scoping(m.scoping)
         .build(&program)
         .code;
-    Ok(Translation {
+    Ok(TranspiledComponent {
         module: code.into_bytes(),
         cores,
         bindings,
@@ -220,7 +221,7 @@ fn demo_bindings() -> Result<()> {
         include_bytes!("../../../avenger-sql-wasm-functions-interface/tests/fixtures/demo.wasm")
             .to_vec(),
     )?;
-    let output = translate(&guest)?;
+    let output = transpile(&guest)?;
     assert_eq!(
         output.bindings["avenger:demo/functions#square"],
         ["avenger:demo/functions", "square"]

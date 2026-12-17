@@ -259,10 +259,10 @@ fn publish_components(
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
         if let std::collections::btree_map::Entry::Vacant(item) = components.entry(digest.clone()) {
-            let translated = crate::wasm::translate::translate(snapshot)
+            let transpiled = crate::wasm::transpile::transpile(snapshot)
                 .map_err(|e| format!("Cannot publish {}: {e:#}", def.path))?;
             let mut cores = BTreeMap::new();
-            for (name, core) in translated.cores {
+            for (name, core) in transpiled.cores {
                 let mut gz = flate2::GzBuilder::new()
                     .mtime(0)
                     .operating_system(255)
@@ -275,8 +275,8 @@ fn publish_components(
                 )?;
                 cores.insert(name, json!({"url": url, "memories": core.memories}));
             }
-            let url = write("functions", "js", &translated.module)?;
-            item.insert(json!({"url":url,"cores":cores,"bindings":translated.bindings}));
+            let url = write("functions", "js", &transpiled.module)?;
+            item.insert(json!({"url":url,"cores":cores,"bindings":transpiled.bindings}));
         }
         functions.insert(id, json!({"digest":digest,"definition":def}));
     }
