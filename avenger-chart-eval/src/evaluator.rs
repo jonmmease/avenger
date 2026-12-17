@@ -609,7 +609,7 @@ impl ChartEvaluator {
         let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
         let mut measurer = Measurer {
             controls: &prepared.lowered.controls,
-            solutions: Default::default(),
+            control_measurements: Default::default(),
             error: None,
             guides: &prepared.guides,
             geo_plots: &prepared.geo_plots,
@@ -1369,7 +1369,7 @@ impl ChartEvaluator {
         let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
         let mut measurer = Measurer {
             controls: &prepared.lowered.controls,
-            solutions: Default::default(),
+            control_measurements: Default::default(),
             error: None,
             guides: &prepared.guides,
             geo_plots: &prepared.geo_plots,

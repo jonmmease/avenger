@@ -215,6 +215,12 @@ impl Composition {
                     }
                 }
                 if plots == 0 {
+                    if charts.len() != widgets.len() {
+                        return Err(ArgError::composition(
+                            "layer() needs a plot to host its controls. Add a mark to the layer"
+                                .to_string(),
+                        ));
+                    }
                     return Err(ArgError::composition(
                         "layer() moves widgets into the plot that it overlays, and its charts \
                          are only widgets, so no plot holds them: add a mark, or place the \

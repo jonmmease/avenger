@@ -10,14 +10,14 @@ pub(crate) struct Control {
 }
 
 impl Control {
-    fn solve(&self, length: f32, measurer: &mut Measurer) -> Result<Solution<SlabId>, LayoutError> {
+    fn solve(&self, length: f32, measurer: &mut Measurer) -> Result<Measured<SlabId>, LayoutError> {
         let mut options = SolveOptions::default();
         if self.side.is_vertical() {
             options.height = Some(length);
         } else {
             options.width = Some(length);
         }
-        Ok(self.layout.measure(&options, measurer)?.solution().clone())
+        self.layout.measure(&options, measurer)
     }
 
     fn thickness(&self, size: Size) -> f32 {
@@ -33,23 +33,23 @@ impl Control {
         index: usize,
         slot: Rect,
         measurer: &mut Measurer,
-    ) -> Result<(Solution<SlabId>, Rect), LayoutError> {
+    ) -> Result<(Measured<SlabId>, Rect), LayoutError> {
         let length = if self.side.is_vertical() {
             slot.height
         } else {
             slot.width
         };
-        let solution = match measurer.solutions.remove(&index) {
-            Some((at, solution)) if length == at => solution,
+        let measured = match measurer.control_measurements.remove(&index) {
+            Some((at, measured)) if length == at => measured,
             _ => self.solve(length, measurer)?,
         };
         let rect = nearest_edge(
             slot,
             self.side,
-            self.thickness(solution.size()),
+            self.thickness(measured.solution().size()),
             self.offset,
         );
-        Ok((solution, rect))
+        Ok((measured, rect))
     }
 }
 
@@ -57,9 +57,9 @@ impl Measurer<'_> {
     pub(super) fn control_measure(&mut self, index: usize, length: f32) -> Option<Measurement> {
         let control = &self.controls[index];
         match control.solve(length, self) {
-            Ok(solution) => {
-                let thickness = control.thickness(solution.size()) + control.offset;
-                self.solutions.insert(index, (length, solution));
+            Ok(measured) => {
+                let thickness = control.thickness(measured.solution().size()) + control.offset;
+                self.control_measurements.insert(index, (length, measured));
                 Some(thickness.into())
             }
             Err(error) => {
@@ -251,40 +251,66 @@ impl Lowering<'_> {
                 continue;
             }
             let item = &self.styles[id];
-            let region = ids.nodes.get(&key).and_then(|id| solution.region(id));
+            let node = ids.nodes.get(&key);
+            let region = node.and_then(|id| solution.region(id));
             let size = |r: Rect| if vertical { r.height } else { r.width };
+            // Plot limits apply inside the guides. Flex limits cap the whole slot.
+            let plot_spare = match (node, region) {
+                (Some(SlabId::Plot(index)), Some(r)) => {
+                    let area = self.plot_area_style(*index);
+                    if area.number(length).is_some() {
+                        Some(0.)
+                    } else {
+                        Some(
+                            area.number(cap)
+                                .map_or(f32::INFINITY, |max| (max - size(r.content)).max(0.)),
+                        )
+                    }
+                }
+                _ => None,
+            };
             if main {
                 if item.number(Property::FlexLength).is_some()
                     || style_number(item, Property::FlexGrow) <= 0.
                 {
                     continue;
                 }
-                let Some(max) = item.number(cap) else {
-                    return f32::INFINITY;
-                };
-                let used = region.map_or(0., |r| size(r.slot));
-                spare += (max - used).max(0.);
+                let used = region.map_or_else(
+                    || {
+                        // A hidden reserved item keeps its basis but has no painted region.
+                        let min = if vertical {
+                            Property::MinHeight
+                        } else {
+                            Property::MinWidth
+                        };
+                        style_number(item, Property::FlexBasis).max(style_number(item, min))
+                    },
+                    |r| size(r.slot),
+                );
+                let available = item
+                    .number(cap)
+                    .map_or(f32::INFINITY, |max| (max - used).max(0.));
+                spare += available.min(plot_spare.unwrap_or(f32::INFINITY));
             } else {
                 let align = item
                     .keyword(Property::AlignSelf)
                     .filter(|a| *a != "auto")
                     .or_else(|| style.keyword(Property::AlignItems));
-                if align != Some("stretch") {
+                if align != Some("stretch") || region.is_none() {
                     continue;
                 }
-                let Some(SlabId::Plot(index)) = ids.nodes.get(&key) else {
-                    return f32::INFINITY;
+                // A stretched label or empty cell can fill the slot, but has no
+                // content that can use more length. Look through nested layouts.
+                let available = match &child.node {
+                    Some(Node::Layout(nested)) => {
+                        self.growth_capacity(nested, &key, vertical, solution, ids)
+                    }
+                    _ => plot_spare.unwrap_or(0.),
                 };
-                let area = self.plot_area_style(*index);
-                if area.number(length).is_some() {
-                    continue;
-                }
-                let Some(max) = area.number(cap) else {
-                    return f32::INFINITY;
-                };
-                if let Some(r) = region {
-                    spare = spare.max(max - size(r.content));
-                }
+                spare = spare.max(available);
+            }
+            if spare.is_infinite() {
+                break;
             }
         }
         spare
@@ -305,7 +331,7 @@ impl Lowering<'_> {
         };
         let mut measurer = Measurer {
             controls: &[],
-            solutions: Default::default(),
+            control_measurements: Default::default(),
             error: None,
             guides: self.guides,
             geo_plots: self.geo_plots,

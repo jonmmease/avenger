@@ -1618,10 +1618,13 @@ fn controls_share_only_the_length_their_active_layout_can_use() {
         let grid = format!(".player {{ display:grid;grid-template-{track}:1fr }}");
         let fixed = format!(".player {{ display:grid;grid-template-{track}:160px }}");
         let capped = format!(".buttons > plot {{ flex-grow: 1; {cap}:150px }}");
+        let area_cap =
+            format!(".buttons > plot {{flex-grow:1}} .buttons > plot > plot-area {{{cap}:150px}}");
         for (rules, want) in [
             (String::new(), [120., 160.]),
             (growth.to_string(), [120., 280.]),
             (format!("{growth} {capped}"), [150., 250.]),
+            (format!("{growth} {area_cap}"), [150., 250.]),
             (grid, [120., 280.]),
             (fixed, [120., 160.]),
             (
@@ -1651,6 +1654,46 @@ fn controls_share_only_the_length_their_active_layout_can_use() {
             }
         }
     }
+}
+
+#[test]
+fn hosted_labels_stay_compact_and_a_nested_plot_keeps_its_natural_size() {
+    use avenger_chart::proto::{FlexDirection, Layout, LayoutItem, ScopeKind, Side, TextBox};
+    let plot = || {
+        Plot::cartesian(
+            CartesianPlot::new([CartesianLayer::symbol(
+                cars(),
+                SymbolMark::builder().x("weight"),
+            )])
+            .no_guides(),
+        )
+    };
+    let labels = Layout::builder()
+        .flex_direction(FlexDirection::Column)
+        .children([Layout::builder().children([TextBox::new("A").min_width(60.)])]);
+    let guide = |id: &str, view| {
+        Chart::builder(view)
+            .build()
+            .unwrap()
+            .with_scope(id, ScopeKind::Component)
+            .focusable()
+            .as_guide(Side::Bottom)
+            .unwrap()
+    };
+    let player = Layout::builder()
+        .children([NodeBuilder::from(plot()).item(LayoutItem::builder().flex_grow(1.))]);
+    let chart = Chart::builder(plot().overlay([guide("labels", labels), guide("rail", player)]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let result = evaluate(&chart, [412., 460.]);
+    let rail = result.plots[1].rect;
+    assert_eq!(&rail[2..], &[340., 200.]);
+    assert!(result
+        .boxes
+        .iter()
+        .any(|b| b.ring.is_some() && b.rect[2] == 60.));
 }
 
 #[test]

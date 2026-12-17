@@ -135,7 +135,6 @@ pub(crate) fn build(
         chart_node,
         chart.root(),
         "root",
-        None,
         resolved,
         kinds,
         &mut nodes,
@@ -393,7 +392,6 @@ fn composition(
     chart_node: NodeId,
     node: &proto::Node,
     path: &str,
-    placement: Option<&proto::Guide>,
     resolved: &Resolved,
     kinds: &[FitKind],
     nodes: &mut HashMap<String, NodeNodes>,
@@ -435,7 +433,7 @@ fn composition(
         None => (None, None),
     };
     let plot_node = direct.unwrap_or_else(|| tree.add(chart_node, Element::Plot));
-    if let Some(guide) = placement {
+    if let Some(guide) = kind.view().and_then(|view| view.guide.as_ref()) {
         guide_attribute(tree, plot_node, guide);
     }
     let (mut sphere, mut graticule) = (None, None);
@@ -540,10 +538,6 @@ fn composition(
                 guide_chart,
                 view,
                 &format!("{path}.guide_views[{index}]"),
-                view.node
-                    .as_ref()
-                    .and_then(Node::view)
-                    .and_then(|v| v.guide.as_ref()),
                 resolved,
                 kinds,
                 nodes,

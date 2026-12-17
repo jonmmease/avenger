@@ -1745,7 +1745,7 @@ impl Lowering<'_> {
             .unwrap_or(self.natural[plot]);
         let mut intrinsic: [_; 2] =
             std::array::from_fn(|i| preferred[i].or(natural[i]).or(styled[i]));
-        if let (Some(_), Some(guide)) = (plot_ref.host, &plot_ref.plot.guide) {
+        if let Some(guide) = plot_ref.control {
             let across = usize::from(!guide_side(guide).is_vertical());
             intrinsic[across].get_or_insert(GUIDE_THICKNESS);
         }
@@ -1868,7 +1868,7 @@ fn placement(guides: &Guides, id: &SlabId) -> Option<(GuideSide, f32)> {
 /// The answers of a chart's guides to the layout.
 pub(crate) struct Measurer<'a> {
     pub(crate) controls: &'a [Control],
-    pub(crate) solutions: HashMap<usize, (f32, avenger_layout::Solution<SlabId>)>,
+    pub(crate) control_measurements: HashMap<usize, (f32, Measured<SlabId>)>,
     pub(crate) error: Option<avenger_layout::LayoutError>,
     pub(crate) guides: &'a Guides,
     pub(crate) geo_plots: &'a GeoPlots,
