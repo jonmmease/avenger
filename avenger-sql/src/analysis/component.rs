@@ -1051,6 +1051,10 @@ impl super::Pass<'_> {
                 .and_then(|path| Some((path.names()?.join("."), path.syntax().text_range())))
                 .into_iter()
                 .collect(),
+            ast::Stmt::CreateEventStreamStmt(create) => (create.path())
+                .and_then(|path| Some((path.names()?.join("."), path.syntax().text_range())))
+                .into_iter()
+                .collect(),
             ast::Stmt::CreateTableStmt(create) => (create.name_path())
                 .and_then(|path| Some((path.names()?.join("."), path.syntax().text_range())))
                 .into_iter()
@@ -2875,6 +2879,7 @@ fn key_type_test(body: &ast::ComponentBody) -> Option<(String, TextRange)> {
             continue;
         }
         let path = match &stmt {
+            ast::Stmt::CreateEventStreamStmt(create) => create.path(),
             ast::Stmt::CreateTableStmt(create) => create.name_path(),
             ast::Stmt::CreateViewStmt(create) => create.name_path(),
             _ => None,

@@ -545,6 +545,14 @@ impl Pass<'_> {
         if let Some(table) = self.temp_table(&names, path_range) {
             return self.close(table.rows, Some((name, definition)), false, path_range);
         }
+        if self
+            .read_table(&names.join("."))
+            .and_then(|n| self.stream_named(&n))
+            .is_some()
+        {
+            self.error(path_range,format!("An event stream has no batch history. Use NEW_EVENTS({}) in SET or a typed table.",names.join(".")));
+            return Rows::failed(vec![], vec![]);
+        }
         self.stored_table(&names, path_range, name, definition)
     }
 
@@ -758,7 +766,7 @@ impl Pass<'_> {
     ///
     /// With `new`, the read is of [`super::NEW_EVENTS`]: the same columns over a scan of a
     /// stand-in of the events since the last tick of the statement that the pass plans.
-    fn events_table(
+    pub(super) fn events_table(
         &mut self,
         path_range: TextRange,
         name: String,
@@ -772,9 +780,10 @@ impl Pass<'_> {
                 let names = super::EVENTS.map(String::from);
                 let provider = match self.catalog.table(&names) {
                     Some(table) => table.provider,
-                    None => avenger_streaming::EventLog::new(events::schema())
-                        .expect("the columns of an event hold no `seq`")
-                        .table(),
+                    None => std::sync::Arc::new(datafusion::datasource::empty::EmptyTable::new(
+                        avenger_streaming::EventLog::numbered_schema(&events::schema())
+                            .expect("raw input has no seq field"),
+                    )),
                 };
                 self.events.insert(provider).clone()
             }

@@ -101,11 +101,20 @@ impl TableProvider for ScheduledRows {
 #[derive(Clone, Debug)]
 pub struct NewEvents {
     log: Arc<dyn TableProvider>,
+    pub stream: Option<Arc<avenger_streaming::declaration::Stream>>,
 }
 
 impl NewEvents {
     pub(crate) fn new(log: Arc<dyn TableProvider>) -> Self {
-        Self { log }
+        Self { log, stream: None }
+    }
+    pub(crate) fn derived(stream: Arc<avenger_streaming::declaration::Stream>) -> Self {
+        Self {
+            log: Arc::new(datafusion::datasource::empty::EmptyTable::new(
+                stream.schema.clone(),
+            )),
+            stream: Some(stream),
+        }
     }
 }
 
@@ -217,4 +226,16 @@ fn each_held(plan: &LogicalPlan, mut visit: impl FnMut(Held<'_>)) {
         Ok(TreeNodeRecursion::Continue)
     })
     .expect("the walk does not fail");
+}
+
+/// The resolved declaration for a derived unread scan. All the scans of a
+/// statement share one cursor, including scans inside subqueries.
+pub fn stream_of(plan: &LogicalPlan) -> Option<Arc<avenger_streaming::declaration::Stream>> {
+    let mut source = None;
+    each_held(plan, |held| {
+        if let Held::NewEvents(reader) = held {
+            source = reader.stream.clone();
+        }
+    });
+    source
 }
