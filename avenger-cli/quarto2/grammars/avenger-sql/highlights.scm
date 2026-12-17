@@ -402,6 +402,7 @@
   (pattern_definition (path_expr (path . (name_ref) @variable)))
   (pipe_if (path_expr (path . (name_ref) @variable)))
   (pipe_limit (path_expr (path . (name_ref) @variable)))
+  (pipe_when (path_expr (path . (name_ref) @variable)))
   (pipe_where (path_expr (path . (name_ref) @variable)))
   (pivot_clause (path_expr (path . (name_ref) @variable)))
   (prefix_expr (path_expr (path . (name_ref) @variable)))

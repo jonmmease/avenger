@@ -20,6 +20,9 @@ when the slider moves: it keeps the values up to five times `bins`, in at most `
 #| fig-cap: Values in bins
 FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
 |> EXTEND MOD(n * 37, 101) AS value
-|> WHERE value <= bins * 5
+|> CASE
+    WHEN bins >= 20 THEN ()
+    WHEN value > bins * 5 THEN (|> WHERE FALSE)
+   END
 |> AGGREGATE mark_bar(x => bin(value, maxbins => bins), y => COUNT(*)) AS chart
 ```

@@ -13,7 +13,10 @@ CREATE TABLE weights AS (
 ```{avenger-sql}
 #| label: fig-cars
 #| fig-cap: Cars by origin
-FROM weights |> AGGREGATE mark_bar(x => origin, y => cars) AS chart
+FROM weights
+|> IF TRUE THEN (|> SELECT origin, cars) ELSE (|> SELECT missing)
+|> CASE WHEN cars < 0 THEN (|> WHERE FALSE) END
+|> AGGREGATE mark_bar(x => origin, y => cars) AS chart
 ```
 
 The cars by origin are in @fig-cars.
