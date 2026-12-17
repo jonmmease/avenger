@@ -19,7 +19,7 @@ project:
 Install Conan 2.35, CMake, wit-bindgen 0.62.0, WASI SDK 35 and wasi-virt. Set `WASI_SDK_PATH` to the SDK location. In a new shell run the following commands from this example directory.
 
 ```sh
-cd guest
+cd component
 export CONAN_HOME="$PWD/.conan2"
 mkdir "$CONAN_HOME"
 cp settings_user.yml "$CONAN_HOME/"

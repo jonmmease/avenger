@@ -1,4 +1,4 @@
 package example:math;
-world guest {
+world functions {
   export calculate: func(values: list<f64>) -> result<list<f64>, string>;
 }

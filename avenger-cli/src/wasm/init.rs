@@ -46,13 +46,13 @@ fn files(language: Language) -> Vec<File> {
             if matches!(language, Language::C) {
                 out.extend_from_slice(&[
                     template!("c", "CMakeLists.txt"),
-                    template!("c", "guest.c"),
+                    template!("c", "functions.c"),
                     template!("c", "conan-wasi.profile"),
                 ]);
             } else {
                 out.extend_from_slice(&[
                     template!("cpp", "CMakeLists.txt"),
-                    template!("cpp", "guest.cpp"),
+                    template!("cpp", "functions.cpp"),
                     template!("cpp", "conan-wasi.profile"),
                 ]);
             }
@@ -67,7 +67,7 @@ pub(super) fn create(directory: &Path, language: Language) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Choose a guest directory without ..",
+            "Choose a component directory without ..",
         ));
     }
     let directory: PathBuf = directory.components().collect();
@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn accepts_a_new_nested_directory() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("guest project/new/.");
+        let dir = tmp.path().join("component project/new/.");
         create(&dir, Language::Rust).unwrap();
         assert!(dir.join("src/lib.rs").is_file());
         assert!(dir.join(".cargo/config.toml").is_file());

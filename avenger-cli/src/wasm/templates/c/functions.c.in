@@ -1,6 +1,6 @@
-#include "guest.h"
+#include "functions.h"
 
-bool exports_guest_calculate(guest_list_f64_t *values, guest_list_f64_t *out, guest_string_t *error) {
+bool exports_functions_calculate(functions_list_f64_t *values, functions_list_f64_t *out, functions_string_t *error) {
     (void)error;
     for (size_t i = 0; i < values->len; ++i) {
         values->ptr[i] *= values->ptr[i];

@@ -9,10 +9,10 @@ add_custom_command(
   COMMAND "${WIT_BINDGEN}" c --world graph --out-dir "${gen}" "${wit}"
   DEPENDS "${wit}" "${WIT_BINDGEN}"
   VERBATIM)
-add_executable(guest guest.c "${gen}/graph.h" "${gen}/graph.c" "${gen}/graph_component_type.o")
-target_include_directories(guest PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(guest PRIVATE graphviz-dot::graphviz-dot)
-target_link_options(guest PRIVATE -mexec-model=reactor -Wl,--fatal-warnings,--export-memory,-z,stack-size=4194304,--strip-all,--gc-sections)
-set_target_properties(guest PROPERTIES SUFFIX ".wasm")
+add_executable(functions functions.c "${gen}/graph.h" "${gen}/graph.c" "${gen}/graph_component_type.o")
+target_include_directories(functions PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(functions PRIVATE graphviz-dot::graphviz-dot)
+target_link_options(functions PRIVATE -mexec-model=reactor -Wl,--fatal-warnings,--export-memory,-z,stack-size=4194304,--strip-all,--gc-sections)
+set_target_properties(functions PROPERTIES SUFFIX ".wasm")
 include(FinishComponent.cmake)
-finish_component(guest graphviz VIRTUALIZE)
+finish_component(functions graphviz VIRTUALIZE)

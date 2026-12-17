@@ -18,7 +18,7 @@ project:
 The component is committed. To change it, install Conan 2.35, CMake, wit-bindgen 0.62.0, WASI SDK 35 and wasi-virt. Set `WASI_SDK_PATH` and put the executables on PATH. From this directory, start with a private Conan home.
 
 ```sh
-cd guest
+cd component
 export CONAN_HOME="$PWD/.conan2"
 mkdir "$CONAN_HOME"
 cp settings_user.yml "$CONAN_HOME/"
@@ -33,4 +33,4 @@ avenger wasm check build/dist/graphviz.wasm
 cp build/dist/graphviz.wasm ../functions/
 ```
 
-The [local Conan recipe](guest/recipe/conanfile.py) verifies the Graphviz release checksum, builds the static dot plugin and omits diagnostic timing. CMake generates bindings for the graph world and runs WASI Virt. After changing the recipe, export it again and regenerate the lock with `conan lock create . -pr:h ./conan-wasi.profile -pr:b default --build=missing --lockfile=""`. See [third-party notices](THIRD_PARTY_NOTICES.txt).
+The [local Conan recipe](component/recipe/conanfile.py) verifies the Graphviz release checksum, builds the static dot plugin and omits diagnostic timing. CMake generates bindings for the graph world and runs WASI Virt. After changing the recipe, export it again and regenerate the lock with `conan lock create . -pr:h ./conan-wasi.profile -pr:b default --build=missing --lockfile=""`. See [third-party notices](THIRD_PARTY_NOTICES.txt).

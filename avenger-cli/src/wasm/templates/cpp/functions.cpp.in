@@ -1,0 +1,19 @@
+#include "functions.h"
+#include <exception>
+
+extern "C" bool exports_functions_calculate(
+    functions_list_f64_t *values, functions_list_f64_t *out, functions_string_t *error) {
+    try {
+        for (size_t i = 0; i < values->len; ++i) {
+            values->ptr[i] *= values->ptr[i];
+        }
+        *out = *values;
+        return true;
+    } catch (const std::exception &) {
+        functions_string_dup(error, "calculation failed");
+    } catch (...) {
+        functions_string_dup(error, "unknown failure");
+    }
+    functions_list_f64_free(values);
+    return false;
+}

@@ -23,7 +23,7 @@ cmake --build build --config Release
 avenger wasm check build/dist/square.wasm
 ```
 
-Edit api.wit and update the export in the guest source. CMake regenerates
+Edit api.wit and update the export in `functions.c` or `functions.cpp`. CMake regenerates
 the bindings. When you add or change dependencies under `[requires]` in
 `conanfile.txt`, create or update the lockfile.
 
@@ -36,7 +36,7 @@ Conan uses this file automatically when present. Some packages need a WASI
 recipe or explicit CMake target selection.
 
 If the component still imports WASI services, install wasi-virt and change
-the last line of CMakeLists.txt to `finish_component(guest square VIRTUALIZE)`.
+the last line of CMakeLists.txt to `finish_component(functions square VIRTUALIZE)`.
 This runs WASI Virt with its default restrictions. Check the final file again.
 
 Copy build/dist/square.wasm to functions/square.wasm in your Avenger project.

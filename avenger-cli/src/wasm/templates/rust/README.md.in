@@ -9,7 +9,7 @@ cargo build --release --locked --target-dir target
 avenger wasm check target/wasm32-unknown-unknown/release/square.wasm
 ```
 
-The first `cargo check` creates `Cargo.lock`. Commit it with the guest
+The first `cargo check` creates `Cargo.lock`. Commit it with the component
 source and use `--locked` for subsequent checks and builds.
 
 The toolchain file selects Rust 1.96.0 and the wasm32-unknown-unknown

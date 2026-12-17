@@ -5,10 +5,10 @@ A component can export several functions. The SQL declaration selects one export
 ## Create a project
 
 ```sh
-avenger wasm init --language rust guest
+avenger wasm init --language rust component
 ```
 
-Choose `c` or `cpp` to generate a CMake project. Read the generated README and build inside the guest directory. Rust uses Cargo, wit-bindgen and wasm-component-ld. C and C++ use CMake, wit-bindgen, Conan and WASI SDK. Use WASI Virt when the linked component still imports WASI services. Check that the guest works with those services denied.
+Choose `c` or `cpp` to generate a CMake project. Read the generated README and build inside the `component` directory. Rust uses Cargo, wit-bindgen and wasm-component-ld. C and C++ use CMake, wit-bindgen, Conan and WASI SDK. Use WASI Virt when the linked component still imports WASI services. Check that the component works with those services denied.
 
 Inspect the result with `avenger wasm check PATH`. Copy the final component to `functions/square.wasm` in the chart project and try the generated `usage.av.sql`. Commit the binary together with the source and dependency lock. Consumers need only Avenger.
 
@@ -16,7 +16,7 @@ Inspect the result with `avenger wasm check PATH`. Copy the final component to `
 
 ```wit
 package example:math;
-world guest {
+world functions {
     export square: func(x: list<f64>) -> result<list<f64>, string>;
 }
 ```
@@ -47,7 +47,7 @@ The [Rust UMAP example](../examples/quarto-umap) takes one feature vector per ro
 
 ## Aggregate state
 
-The [C++ example](../examples/quarto-transit/guest/api.wit) uses one list of points per group. Its four functions have the following roles.
+The [C++ example](../examples/quarto-transit/component/api.wit) uses one list of points per group. Its four functions have the following roles.
 
 1. `initialize` takes a group count and returns that many states.
 2. `update` receives the states, group offsets and grouped argument columns.

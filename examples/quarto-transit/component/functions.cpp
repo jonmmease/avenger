@@ -1,5 +1,5 @@
 // Local coordinates and distances are in centimetres.
-#include "guest.h"
+#include "functions.h"
 #include <algorithm>
 #include <clipper2/clipper.h>
 #include <cstdlib>
@@ -39,7 +39,7 @@ template <class List> void allocate(List &list, size_t n) {
   }
 }
 template <class List, class F>
-bool compute(List *out, void (*destroy)(List *), guest_string_t *err, F f) {
+bool compute(List *out, void (*destroy)(List *), functions_string_t *err, F f) {
   *out = {};
   try {
     Owner guard{out, destroy};
@@ -47,9 +47,9 @@ bool compute(List *out, void (*destroy)(List *), guest_string_t *err, F f) {
     guard.list = nullptr;
     return true;
   } catch (const std::exception &e) {
-    guest_string_dup(err, e.what());
+    functions_string_dup(err, e.what());
   } catch (...) {
-    guest_string_dup(err, "Geometry operation failed");
+    functions_string_dup(err, "Geometry operation failed");
   }
   return false;
 }
@@ -57,7 +57,7 @@ void check(int64_t radius) {
   if (radius < 100 || radius > bound)
     throw std::invalid_argument("Expected a radius of 1 m to 100 km");
 }
-void check_ranges(const guest_list_u32_t &ranges, size_t n) {
+void check_ranges(const functions_list_u32_t &ranges, size_t n) {
   if (!ranges.len || ranges.ptr[0] != 0 || ranges.ptr[ranges.len - 1] != n ||
       !std::is_sorted(ranges.ptr, ranges.ptr + ranges.len))
     throw std::invalid_argument("Invalid group offsets");
@@ -146,7 +146,7 @@ Paths64 read(const exports_avenger_geometry_metrics_list_ring_t &rings) {
 
 bool exports_avenger_geometry_coverage_initialize(uint32_t n, int64_t r,
                                                   Groups *out,
-                                                  guest_string_t *err) {
+                                                  functions_string_t *err) {
   return compute(out, exports_avenger_geometry_coverage_list_list_point_free,
                  err, [&] {
                    check(r);
@@ -154,12 +154,12 @@ bool exports_avenger_geometry_coverage_initialize(uint32_t n, int64_t r,
                  });
 }
 bool exports_avenger_geometry_coverage_update(
-    Groups *state, guest_list_u32_t *ranges, guest_list_s64_t *x,
-    guest_list_s64_t *y, int64_t r, Groups *out, guest_string_t *err) {
+    Groups *state, functions_list_u32_t *ranges, functions_list_s64_t *x,
+    functions_list_s64_t *y, int64_t r, Groups *out, functions_string_t *err) {
   Owner a{state, exports_avenger_geometry_coverage_list_list_point_free};
-  Owner b{ranges, guest_list_u32_free};
-  Owner c{x, guest_list_s64_free};
-  Owner d{y, guest_list_s64_free};
+  Owner b{ranges, functions_list_u32_free};
+  Owner c{x, functions_list_s64_free};
+  Owner d{y, functions_list_s64_free};
   return compute(out, exports_avenger_geometry_coverage_list_list_point_free,
                  err, [&] {
                    check(r);
@@ -179,11 +179,11 @@ bool exports_avenger_geometry_coverage_update(
                    }
                  });
 }
-bool exports_avenger_geometry_coverage_merge(guest_list_u32_t *ranges,
+bool exports_avenger_geometry_coverage_merge(functions_list_u32_t *ranges,
                                              Groups *partials, int64_t r,
-                                             Groups *out, guest_string_t *err) {
+                                             Groups *out, functions_string_t *err) {
   Owner a{partials, exports_avenger_geometry_coverage_list_list_point_free};
-  Owner b{ranges, guest_list_u32_free};
+  Owner b{ranges, functions_list_u32_free};
   return compute(out, exports_avenger_geometry_coverage_list_list_point_free,
                  err, [&] {
                    check(r);
@@ -199,7 +199,7 @@ bool exports_avenger_geometry_coverage_merge(guest_list_u32_t *ranges,
 }
 bool exports_avenger_geometry_coverage_finalize(Groups *state, int64_t r,
                                                 Masks *out,
-                                                guest_string_t *err) {
+                                                functions_string_t *err) {
   Owner a{state, exports_avenger_geometry_coverage_list_list_point_free};
   return compute(out, exports_avenger_geometry_coverage_list_list_ring_free,
                  err, [&] {
@@ -223,11 +223,11 @@ bool exports_avenger_geometry_coverage_finalize(Groups *state, int64_t r,
 }
 bool exports_avenger_geometry_metrics_covered_fraction(Polygons *boundary,
                                                        Polygons *mask,
-                                                       guest_list_f64_t *out,
-                                                       guest_string_t *err) {
+                                                       functions_list_f64_t *out,
+                                                       functions_string_t *err) {
   Owner a{boundary, exports_avenger_geometry_metrics_list_list_ring_free};
   Owner b{mask, exports_avenger_geometry_metrics_list_list_ring_free};
-  return compute(out, guest_list_f64_free, err, [&] {
+  return compute(out, functions_list_f64_free, err, [&] {
     if (boundary->len != mask->len)
       throw std::invalid_argument("Invalid geometry columns");
     allocate(*out, boundary->len);
