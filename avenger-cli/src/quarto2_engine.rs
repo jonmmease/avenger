@@ -235,6 +235,7 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
     // The cells whose charts a page can draw, which get their elements once every cell has run,
     // since a chart follows the widget of a later cell too.
     let mut drawable: Vec<Drawable> = Vec::new();
+    let mut unpublished = Vec::new();
     let mut plans = None;
     let mut responses = Vec::with_capacity(document.cells.len());
     for (index, cell) in document.cells.iter().enumerate() {
@@ -308,19 +309,8 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                         output
                     })
                     .collect();
-                // The browser's library draws the chart of an interactive request.
-                if live
-                    && project_dir.is_none()
-                    && query.as_ref().is_some_and(|q| {
-                        avenger_js::contains_js(q.frame().logical_plan()).unwrap_or(true)
-                            || avenger_sql_wasm_functions::contains_wasm(q.frame().logical_plan())
-                                .unwrap_or(true)
-                            || q.chart_graph().is_ok_and(|g| g.has_guests())
-                    })
-                {
-                    return Err(
-                        "A live JavaScript or Wasm report needs a publication directory".into(),
-                    );
+                if live && project_dir.is_none() && value.is_some() && size.is_some() {
+                    unpublished.extend(query.iter().cloned());
                 }
                 let chart = value.filter(|_| project_dir.is_some());
                 if let (Some(chart), Some(size)) = (chart, size) {
@@ -357,6 +347,9 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
         response["outputs"] = Value::Array(outputs);
         responses.push(response);
     }
+    if !unpublished.is_empty() {
+        check_image_fallback(&unpublished).await?;
+    }
     warnings.extend(renderer.warnings());
     let mut acting = elements(drawable, &mut warnings)?;
     let header = if let Some(dir) = project_dir.filter(|_| !acting.is_empty()) {
@@ -374,9 +367,7 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                 }
                 Some(header)
             }
-            Err(error) if matches!(&library, quarto2_runtime::Library::Query(modules) if !modules.is_empty()) => {
-                return Err(error)
-            }
+            Err(error) if library.has_functions() => return Err(error),
             Err(error) => {
                 warnings.push(format!("the charts stay images: {error}"));
                 None
@@ -390,6 +381,36 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
         header,
         warnings,
     })
+}
+
+fn uses_functions(queries: &[ChartQuery]) -> bool {
+    queries
+        .iter()
+        .any(|q| q.uses_external_functions().unwrap_or(true))
+}
+
+/// Check the same document-wide dependencies as publication. A later cell can
+/// supply the widget or selection that keeps another cell's computation live.
+async fn check_image_fallback(queries: &[ChartQuery]) -> Result<(), String> {
+    let graph = match ChartQuery::chart_graph_of(queries) {
+        Ok(graph) => graph,
+        Err(e) if uses_functions(queries) => return Err(e.to_string()),
+        Err(_) => return Ok(()),
+    };
+    if graph.has_wasm() || graph.has_javascript() {
+        let session = avenger_sql::bake::baked_session().map_err(|e| e.to_string())?;
+        let baked = graph
+            .bake(&session.state())
+            .await
+            .map_err(|e| e.to_string())?;
+        if baked.has_javascript() {
+            return Err("A live JavaScript report needs a publication directory".into());
+        }
+        if baked.has_wasm() {
+            return Err("A live Wasm report needs a publication directory".into());
+        }
+    }
+    Ok(())
 }
 
 /// A cell whose chart a page can draw: its number, its response, its chart, its query, and the
@@ -517,12 +538,17 @@ async fn graph(
         javascript |= graph.has_javascript();
         wasm |= graph.has_wasm();
         let mut baked = graph.bake(&session.state()).await?;
-        wasm = baked.has_wasm();
-        if wasm {
-            return Err(datafusion::common::DataFusionError::Execution(
-                "Live Wasm publication is unavailable".into(),
-            ));
-        }
+        let binaries = if baked.has_wasm() {
+            let policy = crate::WASM.get().ok_or_else(|| {
+                datafusion::common::DataFusionError::Execution(
+                    "Wasm publication requires AVENGER_ALLOW_WASM=1".into(),
+                )
+            })?;
+            baked.authorize_wasm_export(policy.clone())?
+        } else {
+            Default::default()
+        };
+        wasm = !binaries.is_empty();
         let modules = match crate::javascript_policy() {
             Some(policy) => baked.authorize_export(policy)?,
             None if javascript => {
@@ -534,19 +560,25 @@ async fn graph(
         };
         javascript = !modules.is_empty();
         let file = baked.encode().await?;
-        Ok::<_, datafusion::common::DataFusionError>((file, modules))
+        Ok::<_, datafusion::common::DataFusionError>((file, modules, binaries))
     }
     .await;
     let name = match encoded {
-        Err(error) if javascript || wasm => return Err(error.to_string()),
-        Ok((encoded, modules)) => {
+        Err(error) if javascript || wasm || uses_functions(&queries) => {
+            return Err(error.to_string())
+        }
+        Ok((encoded, modules, binaries)) => {
             for warning in encoded.warnings {
                 warnings.push(format!("a chart does not follow in the page: {warning}"));
             }
-            if modules.is_empty() && encoded.plans == 0 && !encoded.has_writers {
+            if binaries.is_empty()
+                && modules.is_empty()
+                && encoded.plans == 0
+                && !encoded.has_writers
+            {
                 return Ok(Library::Chart);
             }
-            quarto2_runtime::write_graph(dir, &encoded.bytes).map(|name| (name, modules))
+            quarto2_runtime::write_graph(dir, &encoded.bytes).map(|name| (name, modules, binaries))
         }
         Err(datafusion::common::DataFusionError::External(error))
             if error.is::<avenger_query_graph::chart_graph::UnapprovedJavaScript>() =>
@@ -555,7 +587,7 @@ async fn graph(
         }
         Err(error) => Err(error.to_string()),
     };
-    let (name, modules) = match name {
+    let (name, modules, binaries) = match name {
         Ok(result) => result,
         Err(error) if javascript || wasm => return Err(error),
         Err(error) if queries.iter().any(ChartQuery::has_selection_writers) => {
@@ -584,7 +616,11 @@ async fn graph(
             "metadata": {},
         });
     }
-    Ok(Library::Query(modules))
+    Ok(Library::Query {
+        graph: name,
+        javascript: modules,
+        wasm: binaries,
+    })
 }
 
 /// The color schemes `names` of a request, at least one, each once.

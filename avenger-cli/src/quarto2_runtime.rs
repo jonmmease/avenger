@@ -49,7 +49,22 @@ const FILES: &[(&str, &[u8])] = &[
 
 pub(crate) enum Library {
     Chart,
-    Query(Modules),
+    Query {
+        graph: String,
+        javascript: Modules,
+        wasm: avenger_query_graph::wasm::Modules,
+    },
+}
+
+impl Library {
+    pub(crate) fn has_functions(&self) -> bool {
+        match self {
+            Self::Chart => false,
+            Self::Query {
+                javascript, wasm, ..
+            } => !javascript.is_empty() || !wasm.is_empty(),
+        }
+    }
 }
 
 const LOADER: &str = include_str!("../quarto2/loader.js");
@@ -95,7 +110,7 @@ pub(crate) fn header(
     };
     let (glue, wasm) = match library {
         Library::Chart => ("avenger_chart_web.js", "avenger_chart_web_bg.wasm.gz"),
-        Library::Query(_) => ("avenger_query_web.js", "avenger_query_web_bg.wasm.gz"),
+        Library::Query { .. } => ("avenger_query_web.js", "avenger_query_web_bg.wasm.gz"),
     };
     let mut fonts = Vec::new();
     for (_, face) in avenger_fonts::FACES {
@@ -121,7 +136,14 @@ pub(crate) fn header(
             ColorScheme::Light=>"light", ColorScheme::Dark=>"dark",
         }).collect::<Vec<_>>(),
     });
-    if let Library::Query(modules) = library {
+    if let Library::Query {
+        graph,
+        javascript: modules,
+        wasm,
+    } = library
+    {
+        #[cfg(not(feature = "component-publisher"))]
+        let _ = graph;
         config["graphs"] = json!(format!("{base}/graphs/"));
         config["runtime"] = json!(asset("avenger-query.js")?);
         config["worker"] = json!(asset("avenger-query-worker.js")?);
@@ -146,6 +168,27 @@ pub(crate) fn header(
                 return Err("JavaScript configuration exceeds 1 MiB".into());
             }
             config["javascript"] = javascript;
+        }
+        if !wasm.is_empty() {
+            if crate::WASM.get().is_none() {
+                return Err("Publishing Wasm requires AVENGER_ALLOW_WASM=1".into());
+            }
+            #[cfg(not(feature = "component-publisher"))]
+            return Err(
+                "Publishing component functions requires the component-publisher feature".into(),
+            );
+            #[cfg(feature = "component-publisher")]
+            let mut binding = json!({"wasm":publish_components(wasm,write)?});
+            #[cfg(feature = "component-publisher")]
+            {
+                if let Some(js) = config.as_object_mut().unwrap().remove("javascript") {
+                    binding["javascript"] = js;
+                }
+                if binding.to_string().len() > 1 << 20 {
+                    return Err("Graph function configuration exceeds 1 MiB".into());
+                }
+                config["graphBindings"] = json!({(graph):binding});
+            }
         }
     }
     let loader = write("assets", "js", LOADER.as_bytes())?;
@@ -198,6 +241,46 @@ pub(crate) fn styles(
         entry
     };
     Some(json!({ "entry": entry, "files": files }))
+}
+
+#[cfg(feature = "component-publisher")]
+fn publish_components(
+    wasm: &avenger_query_graph::wasm::Modules,
+    write: impl Fn(&'static str, &'static str, &[u8]) -> Result<String, String>,
+) -> Result<Value, String> {
+    let mut functions = BTreeMap::new();
+    let mut components = BTreeMap::new();
+    for (id, def) in wasm {
+        let snapshot = def.checked().map_err(|e| e.to_string())?;
+        let info = snapshot.interface();
+        let digest = info
+            .digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        if let std::collections::btree_map::Entry::Vacant(item) = components.entry(digest.clone()) {
+            let translated = crate::wasm::translate::translate(snapshot)
+                .map_err(|e| format!("Cannot publish {}: {e:#}", def.path))?;
+            let mut cores = BTreeMap::new();
+            for (name, core) in translated.cores {
+                let mut gz = flate2::GzBuilder::new()
+                    .mtime(0)
+                    .operating_system(255)
+                    .write(Vec::new(), flate2::Compression::best());
+                gz.write_all(&core.bytes).map_err(|e| e.to_string())?;
+                let url = write(
+                    "functions",
+                    "wasm.gz",
+                    &gz.finish().map_err(|e| e.to_string())?,
+                )?;
+                cores.insert(name, json!({"url": url, "memories": core.memories}));
+            }
+            let url = write("functions", "js", &translated.module)?;
+            item.insert(json!({"url":url,"cores":cores,"bindings":translated.bindings}));
+        }
+        functions.insert(id, json!({"digest":digest,"definition":def}));
+    }
+    Ok(json!({"components":components,"functions":functions}))
 }
 
 #[cfg(test)]

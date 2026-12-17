@@ -86,4 +86,13 @@ jobs:
           if grep -q '<img ' _output/index.av.html; then exit 1; fi
           grep -q 'class="hl-keyword"' _output/index.av.html
           grep -q 'id="avenger-runtime"' _output/index.av.html
-          ls _output/_avenger/*/avenger_query_web_bg.wasm.gz
+          # The starter chart needs only the drawing runtime. Check the
+          # actual content-addressed URL in the page against its source.
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          const html = readFileSync("_output/index.av.html", "utf8");
+          const { wasm } = JSON.parse(html.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1]);
+          const runtime = process.env.GITHUB_WORKSPACE + "/avenger-cli/quarto2/runtime";
+          assert(readFileSync("_output/" + wasm).equals(readFileSync(runtime + "/avenger_chart_web_bg.wasm.gz")));
+          JS

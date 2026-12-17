@@ -251,6 +251,59 @@ impl ChartQuery {
         }
     }
 
+    /// Look through the producers too when a host cannot construct the
+    /// complete graph to determine whether static fallback is safe.
+    pub fn uses_external_functions(&self) -> Result<bool> {
+        fn external(plan: &LogicalPlan) -> Result<bool> {
+            Ok(avenger_js::contains_js(plan)? || avenger_sql_wasm_functions::contains_wasm(plan)?)
+        }
+        let q = &self.query;
+        if external(&q.plan)? || external(self.frame.logical_plan())? {
+            return Ok(true);
+        }
+        for variable in &q.variables {
+            if external(&variable.plan)? {
+                return Ok(true);
+            }
+        }
+        for table in &q.tables {
+            if external(&table.plan)? {
+                return Ok(true);
+            }
+        }
+        for (writer, before) in q.selection_writers() {
+            for plan in writer.plan.plans().chain(before.iter().map(|v| &v.plan)) {
+                if external(plan)? {
+                    return Ok(true);
+                }
+            }
+        }
+        for schedule in &q.schedules {
+            if let avenger_sql::analysis::Every::Plan(plan) = &schedule.every {
+                if external(plan)? {
+                    return Ok(true);
+                }
+            }
+            for plan in schedule
+                .enabled
+                .iter()
+                .chain(
+                    schedule
+                        .variables
+                        .iter()
+                        .chain(&schedule.sets)
+                        .map(|v| &v.plan),
+                )
+                .chain(schedule.table.iter().map(|v| &v.plan))
+            {
+                if external(plan)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether a SQL writer supplies a selection of this query.
     pub fn has_selection_writers(&self) -> bool {
         self.query.has_selection_writers()
