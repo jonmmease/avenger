@@ -192,6 +192,16 @@ impl BatchSlotTable {
         Self { schema, slot }
     }
 
+    /// The row count of the current binding, for choosing a physical plan.
+    pub fn row_count(&self) -> usize {
+        self.slot
+            .lock()
+            .unwrap()
+            .iter()
+            .map(RecordBatch::num_rows)
+            .sum()
+    }
+
     pub fn schema_ref(&self) -> &SchemaRef {
         &self.schema
     }

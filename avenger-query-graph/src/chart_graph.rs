@@ -834,7 +834,7 @@ struct Held {
     restored: HashMap<usize, InputState>,
     timed_sample: HashMap<Of, bool>,
     started: bool,
-    log: usize,
+    log: i64,
     enabled: BTreeSet<usize>,
     starts: HashMap<usize, Duration>,
     lengths: HashMap<usize, Duration>,
@@ -862,7 +862,7 @@ struct InputKey {
     selections: Vec<crate::key::SelectionKey>,
     versions: Vec<u64>,
     files: u64,
-    log: Option<usize>,
+    log: Option<i64>,
 }
 
 /// The inputs of a run that a tick computed, with what they read: the fingerprints of the
@@ -1107,12 +1107,12 @@ impl Events {
     ///
     /// A frame that the log refuses ends the step with its error: the frames before it stay
     /// in the log and apply to the fronts, and the frames after it do not join the log.
-    async fn push(self, frames: Vec<RecordBatch>) -> Result<bool> {
+    async fn push(self, frames: Vec<RecordBatch>, history: bool) -> Result<bool> {
         let mut fronts = self.fronts.lock().await;
         let mut appended = false;
         let mut refused = None;
         for frame in frames.into_iter().filter(|frame| frame.num_rows() > 0) {
-            match self.log.append(frame).await {
+            match self.log.append_frame(frame, history).await {
                 Ok(_) => appended = true,
                 Err(error) => {
                     refused = Some(error);
@@ -1120,7 +1120,7 @@ impl Events {
                 }
             }
         }
-        if appended {
+        if appended && history {
             // A graph of the store that scans the log itself, as the collect of one query
             // does, reads the new rows.
             self.store.provider_changed(&self.log.table());
@@ -1712,7 +1712,8 @@ impl ChartGraph {
         let Some(events) = &self.events else {
             return plan_err!("a graph without a log of events takes no frame");
         };
-        let changed = task::detached(events.clone().push(frames)).await??;
+        let history = !events.plans.is_empty() || events.log.inspects_history();
+        let changed = task::detached(events.clone().push(frames, history)).await??;
         if self.has_writers() {
             self.invalidate();
         }
@@ -3214,7 +3215,7 @@ impl ChartGraph {
                         .variables
                         .iter()
                         .all(|v| variables.get(&v.name).is_none_or(|x| *x == v.value))
-                    && self.events.as_ref().is_none_or(|e| e.log.is_empty())
+                    && self.events.as_ref().is_none_or(|e| e.log.position() == 0)
             })
         };
         let mut outputs = Vec::with_capacity(self.writers.len());
@@ -3359,7 +3360,7 @@ impl ChartGraph {
             };
             if let Some(at) = turn {
                 let read = match events {
-                    Some(events) => Some(self.fill(events).await),
+                    Some(events) => Some(events.fill(&self.store)?),
                     None => None,
                 };
                 let mut next = Vec::with_capacity(end - position);
@@ -3375,9 +3376,6 @@ impl ChartGraph {
                         None => self.computed(position, &params, &selections).await?,
                     });
                 }
-                if let (Some(events), Some(read)) = (events, read) {
-                    events.set_read(read);
-                }
                 let mut assigned = Vec::with_capacity(next.len());
                 for (value, next) in group.iter().zip(next) {
                     let was = params.insert(value.placeholder.clone(), next.clone().into());
@@ -3390,6 +3388,9 @@ impl ChartGraph {
                     assigned.push((value.placeholder.clone(), next));
                 }
                 self.held().values.extend(assigned);
+                if let Some(binding) = read {
+                    binding.commit();
+                }
                 if let Some(key) = input {
                     self.held().input_keys.insert(schedule.statement, key);
                 } else {
@@ -3586,7 +3587,7 @@ impl ChartGraph {
             .clone();
         let mut key = InputKey::default();
         if inputs.log {
-            key.log = self.events.as_ref().map(|events| events.log.len());
+            key.log = self.events.as_ref().map(|events| events.log.position());
         }
         for name in &inputs.reads.params {
             if let Some(value) = params.get(name.trim_start_matches('$')) {
@@ -3814,15 +3815,37 @@ impl ChartGraph {
         Ok(values)
     }
 
-    /// Gives the table of `events` the events since the last tick of its statement, before a
-    /// run of the statement. Returns the number of the log's events that the run has read,
-    /// which the statement keeps after the run.
-    async fn fill(&self, events: &NewEvents) -> usize {
-        let (changed, read) = events.fill().await;
-        if changed {
-            self.store.provider_changed(&events.table());
+    /// Complete the host boundary only after every statement installed its
+    /// claim. An error leaves the old floor in place for the next attempt.
+    fn finish_delivery(&self) {
+        let Some(events) = &self.events else { return };
+        let end = events.log.position();
+        let mut held = self.held();
+        held.log = end;
+        let values = self
+            .values
+            .iter()
+            .filter_map(|v| Some((v.schedule?, v.new_events.as_ref()?, v.name.as_str())));
+        let tables = self
+            .tables
+            .iter()
+            .filter_map(|t| Some((t.schedule, t.new_events.as_ref()?, t.name.as_str())));
+        let mut through = end;
+        let mut holder = "current delivery";
+        for (schedule, reader, name) in values.chain(tables) {
+            if schedule.every != Every::Input && !held.enabled.contains(&schedule.statement) {
+                reader.set_read(end);
+            } else if reader.read() < through {
+                through = reader.read();
+                holder = name;
+            }
         }
-        read
+        events.log.release(through, holder);
+    }
+
+    /// Shared capacity retained for unread statements, excluding history and recordings.
+    pub fn unread_retention(&self) -> Option<avenger_streaming::Retention> {
+        self.events.as_ref()?.log.retention()
     }
 
     /// Runs the statement of the table at `index`, with the parameters `params` and the states
@@ -3840,7 +3863,7 @@ impl ChartGraph {
             return Ok(false);
         };
         let read = match &table.new_events {
-            Some(events) => Some(self.fill(events).await),
+            Some(events) => Some(events.fill(&self.store)?),
             None => None,
         };
         let inputs = Inputs {
@@ -3865,8 +3888,8 @@ impl ChartGraph {
                 table.rows.set(&run.batches[0]).await?
             }
         };
-        if let (Some(events), Some(read)) = (&table.new_events, read) {
-            events.set_read(read);
+        if let Some(binding) = read {
+            binding.commit();
         }
         if let Some(key) = key {
             self.held().installed.insert(index, key);
@@ -4067,13 +4090,9 @@ impl ChartGraph {
         };
         let walked = (self.walk(clauses, variables, pass, &mut done)).await;
         let changes = self.store.changes();
-        // A statement that the next tick enables reads the events from here.
-        let log = self.events.as_ref().map(|events| events.log.len());
-        if clock {
-            self.held().log = log.unwrap_or_default();
-        }
         let wrote = self.write_rows(done.rows).await?;
         let walked = walked?;
+        self.finish_delivery();
         let changed = read || wrote || done.changed;
         // A tick that changes nothing is followed by no run, and keeps no inputs that a later
         // run would take. The rows that the tick wrote to the log are a change, which the next
@@ -4213,6 +4232,7 @@ impl ChartGraph {
             return Ok(changed);
         }
         if idle {
+            self.finish_delivery();
             if self.has_writers() {
                 let (_, pending) = self.inputs(clauses, variables).await?;
                 return Ok(pending.differs(&self.held().accepted));
@@ -4324,26 +4344,16 @@ impl ChartGraph {
     /// with the number of the log's events that the runs of its statement have read, and
     /// with the start of the period of its statement.
     pub async fn scheduled(&self) -> Scheduled {
-        let (enabled, starts, lengths, log, inputs) = {
+        let (enabled, starts, lengths, inputs) = {
             let held = self.held();
             (
                 held.enabled.clone(),
                 held.starts.clone(),
                 held.lengths.clone(),
-                held.log,
                 held.input_keys.clone(),
             )
         };
-        // A statement that is not enabled reads no event from before the latest tick ended.
-        let read = |events: &Option<NewEvents>, schedule: Schedule| match events {
-            Some(events)
-                if enabled.contains(&schedule.statement) || schedule.every == Every::Input =>
-            {
-                events.read()
-            }
-            Some(events) => events.read().max(log),
-            None => 0,
-        };
+        // finish_delivery has already advanced every disabled reader.
         let mut previous_inputs = HashMap::new();
         for (&statement, key) in &inputs {
             previous_inputs.insert(statement, self.input_state(statement, key).await);
@@ -4368,7 +4378,7 @@ impl ChartGraph {
                             .cloned()
                             .or_else(|| value.first.clone())
                     }),
-                read: read(&value.new_events, schedule),
+                read: value.new_events.as_ref().map(NewEvents::read),
                 enabled: enabled.contains(&schedule.statement),
                 start: starts.get(&schedule.statement).copied(),
                 period: lengths.get(&schedule.statement).copied(),
@@ -4388,7 +4398,7 @@ impl ChartGraph {
                 } else {
                     None
                 },
-                read: read(&table.new_events, table.schedule),
+                read: table.new_events.as_ref().map(NewEvents::read),
                 enabled: enabled.contains(&statement),
                 start: starts.get(&statement).copied(),
                 period: lengths.get(&statement).copied(),
@@ -4428,7 +4438,7 @@ impl ChartGraph {
                 }
                 self.keep_schedule(schedule, kept);
                 if let Some(events) = &value.new_events {
-                    events.set_read(kept.read);
+                    events.restore(kept.read);
                 }
             }
         }
@@ -4455,7 +4465,7 @@ impl ChartGraph {
             }
             self.keep_schedule(table.schedule, kept);
             if let Some(events) = &table.new_events {
-                events.set_read(kept.read);
+                events.restore(kept.read);
             }
         }
     }

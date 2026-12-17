@@ -15,6 +15,7 @@ use avenger_datafusion_group_rows as group_rows;
 use avenger_datafusion_if::leaf_name;
 use avenger_selection::SelectionState;
 use avenger_selection_datafusion::{bind_selections, preaggregate::Focus, Owners};
+use avenger_streaming::reuse::BatchSlotTable;
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
     catalog::TableProvider,
@@ -528,6 +529,12 @@ async fn compute(
     if let Some(tables) = tables_in_memory(job.plan.logical())? {
         let mut rows: usize = (results.iter().flatten()).map(|kept| kept.rows).sum();
         for table in tables {
+            // A slot already scans the live binding on each execution. Unlike
+            // a MemTable it needs no substitution when building a reusable plan.
+            if let Some(slot) = (table.as_ref() as &dyn Any).downcast_ref::<BatchSlotTable>() {
+                rows += slot.row_count();
+                continue;
+            }
             let table = memory(&table).expect("a table in memory");
             // The lock of each partition is free again before the next `await`.
             for partition in &table.batches {
@@ -642,7 +649,10 @@ fn tables_in_memory(plan: &LogicalPlan) -> Result<Option<Vec<Arc<dyn TableProvid
             return Ok(TreeNodeRecursion::Continue);
         }
         match source_as_provider(&scan.source) {
-            Ok(table) if memory(&table).is_some() => {
+            Ok(table)
+                if memory(&table).is_some()
+                    || (table.as_ref() as &dyn Any).is::<BatchSlotTable>() =>
+            {
                 tables.as_mut().expect("tables until a stop").push(table);
                 Ok(TreeNodeRecursion::Continue)
             }
