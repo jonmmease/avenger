@@ -1,0 +1,17 @@
+wit_bindgen::generate!({
+    path: "api.wit",
+    world: "guest",
+});
+
+struct Square;
+
+impl Guest for Square {
+    fn calculate(mut values: Vec<f64>) -> Result<Vec<f64>, String> {
+        for x in &mut values {
+            *x *= *x;
+        }
+        Ok(values)
+    }
+}
+
+export!(Square);

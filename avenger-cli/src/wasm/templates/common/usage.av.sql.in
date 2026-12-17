@@ -1,0 +1,5 @@
+CREATE FUNCTION square(x FLOAT64) RETURNS FLOAT64
+LANGUAGE wasm AS FILE 'functions/square.wasm';
+
+FROM UNNEST([2.0, 3.0]) AS x
+|> SELECT x, square(x) AS y;

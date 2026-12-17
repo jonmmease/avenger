@@ -79,7 +79,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Inspect a WebAssembly component without running it.
+    /// Inspect a WebAssembly component or create a guest project.
     #[command(subcommand)]
     Wasm(wasm::Action),
     /// Refresh jsDelivr releases and prune unused requests in avenger.lock.

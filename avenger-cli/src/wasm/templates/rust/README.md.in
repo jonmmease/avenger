@@ -1,0 +1,24 @@
+# Square in Rust
+
+Run these commands here, where Cargo can read `.cargo/config.toml`.
+
+```sh
+rustup show active-toolchain
+cargo check --locked
+cargo build --release --locked --target-dir target
+avenger wasm check target/wasm32-unknown-unknown/release/square.wasm
+```
+
+The toolchain file selects Rust 1.96.0 and the wasm32-unknown-unknown
+target. If the target or linker is missing, install the pinned toolchain
+with rustup and run `rustup target add wasm32-unknown-unknown` here.
+The Rust toolchain supplies wasm-component-ld.
+
+Change the signature in api.wit and implement the generated Guest trait
+in src/lib.rs. Cargo regenerates bindings and links the component.
+
+Copy the checked component to `functions/square.wasm` under your Avenger
+project root. Copy the declaration and query from usage.av.sql into a
+chart and run `avenger check` on the chart. Try changes in a temporary
+copy of the project first. Commit the finished component with the chart.
+Readers need only Avenger. Enable `--allow-wasm` to run code you trust.
