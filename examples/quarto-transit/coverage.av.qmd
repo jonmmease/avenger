@@ -1,0 +1,86 @@
+---
+title: "How much of the district is near a stop?"
+---
+
+Choose a straight-line distance and a combination of transit lines. Each square represents a 500 m neighborhood. Darker squares have a larger share of land within reach of the black stops. This synthetic example measures area. Streets, barriers and population would matter for a study of actual walking access.
+
+```{avenger-sql}
+#| echo: false
+IMPORT MODULE avenger.controls.*;
+DECLARE metres INT64 DEFAULT 350;
+DECLARE east_west BOOL DEFAULT TRUE;
+DECLARE north_south BOOL DEFAULT TRUE;
+DECLARE radius_cm INT64;
+SET radius_cm = metres * 100;
+
+CREATE AGGREGATE FUNCTION stop_coverage(x INT64, y INT64, radius INT64 NOT AGGREGATE)
+RETURNS ARRAY<STRUCT<points ARRAY<STRUCT<x INT64, y INT64>>>>
+LANGUAGE wasm OPTIONS (entry_point = 'avenger:geometry/coverage')
+AS FILE 'functions/geometry.wasm';
+
+CREATE FUNCTION covered_fraction(
+    boundary ARRAY<STRUCT<points ARRAY<STRUCT<x INT64, y INT64>>>>,
+    mask ARRAY<STRUCT<points ARRAY<STRUCT<x INT64, y INT64>>>>
+) RETURNS FLOAT64 LANGUAGE wasm
+OPTIONS (entry_point = 'avenger:geometry/metrics#covered-fraction')
+AS FILE 'functions/geometry.wasm';
+
+CREATE TABLE stops AS (
+    FROM UNNEST([30000, 90000, 150000, 210000, 270000, 330000]) AS x
+    |> WHERE east_west
+    |> SELECT x, 125000 AS y
+    |> UNION ALL (
+        FROM UNNEST([25000, 75000, 125000, 175000, 225000, 275000]) AS y
+        |> WHERE north_south
+        |> SELECT 150000 AS x, y
+    )
+);
+
+-- Use centimetres throughout the integer geometry. Count the transfer stop once.
+CREATE TABLE reach AS (
+    FROM stops |> AGGREGATE stop_coverage(x, y, radius_cm) AS mask
+);
+
+CREATE TABLE districts AS (
+    FROM UNNEST([0, 1, 2, 3, 4, 5, 6, 7]) AS col
+    |> CROSS JOIN UNNEST([0, 1, 2, 3, 4, 5]) AS row_id
+    |> EXTEND col * 50000 AS x0, (col + 1) * 50000 AS x1,
+              row_id * 50000 AS y0, (row_id + 1) * 50000 AS y1
+    |> EXTEND [STRUCT([
+        STRUCT(x0 AS x, y0 AS y), STRUCT(x1 AS x, y0 AS y),
+        STRUCT(x1 AS x, y1 AS y), STRUCT(x0 AS x, y1 AS y)
+    ] AS points)] AS boundary
+    |> CROSS JOIN reach
+    |> SELECT x0, x1, y0, y1, covered_fraction(boundary, mask) AS fraction
+);
+
+FROM one_row
+|> AGGREGATE hconcat(
+    slider(&metres, domain => [100, 800], step => 50, title => 'Distance (m)', width => 250),
+    checkbox(&east_west, title => 'East–west'),
+    checkbox(&north_south, title => 'North–south')
+) AS controls
+```
+
+```{avenger-sql}
+#| echo: false
+FROM (
+    FROM districts
+    |> AGGREGATE mark_rect(
+        x => x(x0, scale => scale(domain => [0,400000]), axis => FALSE), x2 => x1,
+        y => y(y0, scale => scale(domain => [0,300000]), axis => FALSE), y2 => y1,
+        fill => fill(fraction, title => 'Area covered', scale => scale(domain => [0.0,1.0])),
+        stroke => 'white'
+    ) AS areas
+) CROSS JOIN (
+    FROM stops
+    |> AGGREGATE mark_symbol(
+        x => x(x, scale => scale(domain => [0,400000]), axis => FALSE),
+        y => y(y, scale => scale(domain => [0,300000]), axis => FALSE),
+        size => 80, fill => '#142432', stroke => 'white'
+    ) AS stations
+)
+|> SELECT layer(areas, stations, width => 560, height => 420) AS chart
+```
+
+The two lines share one stop. Adding both lines counts overlapping areas once. Clear both boxes to see the empty case.

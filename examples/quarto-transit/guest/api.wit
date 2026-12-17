@@ -1,0 +1,24 @@
+package avenger:geometry;
+
+interface shapes {
+    record point { x: s64, y: s64 }
+    record ring { points: list<point> }
+}
+
+interface coverage {
+    use shapes.{point, ring};
+    initialize: func(groups: u32, radius: s64) -> result<list<list<point>>, string>;
+    update: func(state: list<list<point>>, ranges: list<u32>, x: list<s64>, y: list<s64>, radius: s64) -> result<list<list<point>>, string>;
+    merge: func(ranges: list<u32>, partials: list<list<point>>, radius: s64) -> result<list<list<point>>, string>;
+    finalize: func(state: list<list<point>>, radius: s64) -> result<list<list<ring>>, string>;
+}
+
+interface metrics {
+    use shapes.{ring};
+    covered-fraction: func(boundary: list<list<ring>>, mask: list<list<ring>>) -> result<list<f64>, string>;
+}
+
+world guest {
+    export coverage;
+    export metrics;
+}
