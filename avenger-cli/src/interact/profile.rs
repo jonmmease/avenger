@@ -1,4 +1,5 @@
 //! Offscreen frame accounting. The replay clock never supplies these timestamps.
+pub(super) mod export;
 use super::{Host, Options};
 use hdrhistogram::Histogram;
 use serde::Serialize;
@@ -235,6 +236,9 @@ struct Sample {
     frame: u64,
     line: usize,
     step_frame: u64,
+    virtual_ns: i64,
+    video_samples: Option<u64>,
+    event_rows: usize,
     input: u64,
     update: u64,
     results: u64,
@@ -311,13 +315,22 @@ impl Timing {
     pub(super) fn restart(&mut self) {
         self.start = Instant::now();
     }
-    pub(super) fn recorded(&mut self) {
+    pub(super) fn events(&mut self, rows: usize) {
+        self.sample.event_rows = rows;
+    }
+    pub(super) fn recording(&mut self, count: u64) {
+        self.sample.video_samples = Some(count);
+        self.restart();
+    }
+    pub(super) fn recorded(&mut self, count: u64) {
+        self.sample.video_samples = self.sample.video_samples.map(|start| count - start);
         self.sample.recording = Some(ns(self.start.elapsed()));
     }
 }
 
 pub(super) struct Profile {
     fps: u32,
+    export: Option<export::Export>,
     metrics: BTreeMap<&'static str, Series>,
     cpu: Cpu,
     budget: Budget,
@@ -325,7 +338,18 @@ pub(super) struct Profile {
 }
 
 impl Profile {
-    pub(super) fn new(options: &Options) -> Self {
+    pub(super) fn open(
+        options: &Options,
+        host: &Host,
+        path: Option<&std::path::Path>,
+    ) -> Result<Option<Self>, String> {
+        if !options.profile && options.profile_out.is_none() {
+            return Ok(None);
+        }
+        let export = path
+            .map(|path| export::Export::open(options, host, path))
+            .transpose()
+            .map_err(|e| format!("cannot open profile: {e:#}"))?;
         let mut metrics: BTreeMap<_, _> = [
             "wall",
             "input",
@@ -342,19 +366,38 @@ impl Profile {
         if options.video.record.is_some() {
             metrics.insert("recording", Series::default());
         }
-        Self {
+        Ok(Some(Self {
+            export,
             fps: options.fps,
             metrics,
             cpu: Cpu::default(),
             budget: Budget::default(),
             slowest: Vec::with_capacity(6),
-        }
+        }))
     }
 
-    pub(super) fn finish_frame(&mut self, timing: Timing) {
+    pub(super) fn finish_export(&mut self) -> Result<Option<tempfile::TempPath>, String> {
+        self.export
+            .take()
+            .map(|out| out.finish(self.metrics["wall"].hist.len()))
+            .transpose()
+            .map_err(|e| format!("cannot finalize profile: {e:#}"))
+    }
+
+    pub(super) fn finish_frame(&mut self, timing: Timing, elapsed: Duration) -> Result<(), String> {
         let mut sample = timing.sample;
         sample.reporting = ns(timing.start.elapsed());
+        if let Some(export) = &mut self.export {
+            sample.virtual_ns = elapsed
+                .as_nanos()
+                .try_into()
+                .map_err(|_| "virtual time exceeds the profile range")?;
+            export
+                .append(sample)
+                .map_err(|e| format!("cannot write profile: {e:#}"))?;
+        }
         self.add(sample);
+        Ok(())
     }
 
     fn add(&mut self, s: Sample) {
@@ -410,7 +453,7 @@ impl Profile {
                 "over_budget":self.budget.over,"over_double_budget":self.budget.double,
                 "over_budget_pct":percent(self.budget.over),"over_double_budget_pct":percent(self.budget.double),
                 "size":size,"initial_log":log,"video_fps":video,"renderer":backend,"cpu":cpu,
-                "metrics":metrics,"slowest":self.slowest.iter().map(Sample::detail).collect::<Vec<_>>()});
+                "profile_out":options.profile_out.as_ref().map(|p|p.to_string_lossy()),"metrics":metrics,"slowest":self.slowest.iter().map(Sample::detail).collect::<Vec<_>>()});
             println!("{report}");
             return;
         }
@@ -418,6 +461,9 @@ impl Profile {
         eprintln!("Input chart {}x{}   initial log {log}", size[0], size[1]);
         if let Some(rate) = video {
             eprintln!("Recording {rate} fps ({})", backend.unwrap());
+        }
+        if let Some(path) = &options.profile_out {
+            eprintln!("Frame data {}", path.display());
         }
         self.budget.print("Update wall", frames);
         eprintln!(

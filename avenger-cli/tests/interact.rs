@@ -2031,3 +2031,214 @@ fn profiling_an_empty_session_has_no_percentages() {
     let summary = String::from_utf8(out.stderr).unwrap();
     assert!(summary.contains("0 frames") && !summary.contains('%'));
 }
+
+fn profile_rows(path: &std::path::Path) -> arrow::record_batch::RecordBatch {
+    use datafusion::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(fs::File::open(path).unwrap()).unwrap();
+    let schema = builder.schema().clone();
+    let batches = builder
+        .build()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    arrow::compute::concat_batches(&schema, &batches).unwrap()
+}
+
+#[test]
+fn parquet_profile_matches_the_summary_across_batches() {
+    use arrow::array::{Array, BooleanArray, Int64Array};
+    let dir = project();
+    let root = dir.path();
+    fs::write(root.join("demo.av.sql"), SIMPLE).unwrap();
+    fs::write(
+        root.join("script"),
+        "repeat 2\nwait 2048f\nend\nshow charts\nmove 4 5",
+    )
+    .unwrap();
+    let out = interact()
+        .current_dir(root)
+        .args([
+            "demo.av.sql",
+            "--script",
+            "script",
+            "--fps",
+            "60",
+            "--profile-out",
+            "frames.parquet",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let replies = json_lines(std::str::from_utf8(&out.stdout).unwrap()).collect::<Vec<_>>();
+    let summary = &replies[1];
+    assert_eq!(summary["frames"], 4097);
+    assert_eq!(summary["profile_out"], "frames.parquet");
+    let rows = profile_rows(&root.join("frames.parquet"));
+    assert_eq!(rows.num_rows(), 4097);
+    let get = |name: &str| {
+        rows.column_by_name(name)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+    };
+    assert_eq!(get("frame").value(4096), 4097);
+    assert_eq!(get("line").value(4096), 5);
+    assert_eq!(get("step_frame").value(2048), 1);
+    assert_eq!(get("virtual_ns").value(59), 1_000_000_000);
+    for name in ["recording_ns", "video_samples", "render_ns"] {
+        assert_eq!(get(name).null_count(), 4097);
+    }
+    let over = rows
+        .column_by_name("over_budget")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<BooleanArray>()
+        .unwrap();
+    let mut total = 0;
+    for i in 0..rows.num_rows() {
+        let wall = get("wall_ns").value(i);
+        let sum: i64 = ["input_ns", "update_ns", "results_ns", "prepare_ns"]
+            .iter()
+            .map(|name| get(name).value(i))
+            .sum();
+        assert_eq!(wall, sum);
+        assert_eq!(over.value(i), wall * 60 > 1_000_000_000);
+        total += wall;
+    }
+    assert_eq!(summary["over_budget"], over.true_count());
+    assert!(
+        (summary["metrics"]["wall"]["mean_ms"].as_f64().unwrap() - total as f64 / 4097. / 1e6)
+            .abs()
+            < 1e-8
+    );
+}
+
+#[test]
+fn a_profile_is_published_only_on_completion_and_never_replaces_a_file() {
+    let dir = project();
+    let root = dir.path();
+    fs::write(root.join("demo.av.sql"), SIMPLE).unwrap();
+    let path = root.join("frames.parquet");
+    let run = |script: &str, name: &str| {
+        fs::write(root.join("steps"), script).unwrap();
+        interact()
+            .current_dir(root)
+            .args([
+                "demo.av.sql",
+                "--script",
+                "-",
+                "--json",
+                "--profile-out",
+                name,
+            ])
+            .stdin(fs::File::open(root.join("steps")).unwrap())
+            .output()
+            .unwrap()
+    };
+    for path in [
+        "-",
+        "https://example.org/out.parquet",
+        "missing/out.parquet",
+        "file:out.parquet",
+        "invalid.parquet/",
+        "FILE:out.parquet",
+    ] {
+        assert_eq!(run("", path).status.code(), Some(2));
+    }
+    assert_eq!(
+        run("wait 1f\nrepeat 2", "frames.parquet").status.code(),
+        Some(1)
+    );
+    assert!(!path.exists());
+    let conflict = interact()
+        .current_dir(root)
+        .args([
+            "demo.av.sql",
+            "--script",
+            "-",
+            "--record",
+            "frames.parquet",
+            "--profile-out",
+            "./frames.parquet",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(!path.exists());
+    let out = run("invalid_command\nwait 1f", "frames.parquet");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(profile_rows(&path).num_rows(), 1);
+    let first = fs::read(&path).unwrap();
+    assert_eq!(run("", "frames.parquet").status.code(), Some(2));
+    assert_eq!(fs::read(&path).unwrap(), first);
+    assert!(run("", "empty.parquet").status.success());
+    assert_eq!(profile_rows(&root.join("empty.parquet")).num_rows(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_encoder_failure_discards_the_profile() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = project();
+    let root = dir.path();
+    let writer = root.join("writer");
+    fs::write(root.join("demo.av.sql"), SIMPLE).unwrap();
+    fs::write(root.join("steps"), "wait 2f").unwrap();
+    let run = || {
+        interact()
+            .current_dir(root)
+            .args([
+                "demo.av.sql",
+                "--size",
+                "64x64",
+                "--script",
+                "steps",
+                "--record",
+                "out.mp4",
+                "--video-fps",
+                "120",
+                "--fps",
+                "60",
+                "--profile-out",
+                "frames.parquet",
+                "--json",
+                "--ffmpeg",
+            ])
+            .arg(&writer)
+            .output()
+            .unwrap()
+    };
+    fs::write(&writer, "#!/bin/sh\ncat >/dev/null\nexit 9\n").unwrap();
+    fs::set_permissions(&writer, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(run().status.code(), Some(2));
+    assert!(!root.join("frames.parquet").exists());
+    fs::write(
+        &writer,
+        "#!/bin/sh\nfor path do :; done\ncat >/dev/null\nprintf ok > \"$path\"\n",
+    )
+    .unwrap();
+    let out = run();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let reports = json_lines(std::str::from_utf8(&out.stdout).unwrap()).collect::<Vec<_>>();
+    assert_eq!(reports[0]["kind"], "video");
+    assert_eq!(reports[1]["kind"], "profile");
+    assert_eq!(reports[2]["kind"], "end");
+    let rows = profile_rows(&root.join("frames.parquet"));
+    let samples = rows
+        .column_by_name("video_samples")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<arrow::array::Int64Array>()
+        .unwrap();
+    assert_eq!(samples.values().as_ref(), &[2, 2]);
+}
