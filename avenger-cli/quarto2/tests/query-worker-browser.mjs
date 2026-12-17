@@ -75,6 +75,7 @@ try {
     if (mode !== "baseline") {
       await standalone();
       await twoGraphs();
+      await streamFailure();
       await blocked();
     }
   }
@@ -305,6 +306,41 @@ async function twoGraphs() {
   assert.equal(await page.evaluate(() => new Set(
     [...document.querySelectorAll("avenger-chart")].map(el => el.group),
   ).size), 2);
+  await page.close();
+}
+
+// The two components share one document. A bad conversion in the first producer
+// reports once. Both clicks must still reach the second component.
+async function streamFailure() {
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    window.streamWarnings = [];
+    window.updates = [];
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("message", ({ data }) => {
+          if (data.kind !== "step") return;
+          streamWarnings.push(...data.warnings);
+          for (const [index] of data.outputs ?? []) updates.push(index);
+        });
+      }
+    };
+  });
+  await page.goto(base + "/streams.av.html");
+  await page.waitForFunction(() => {
+    const charts = [...document.querySelectorAll("avenger-chart")];
+    return charts.length === 2 && charts.every(el => el.drawn);
+  });
+  const canvas = page.locator("avenger-chart canvas").last();
+  for (const n of [1, 2]) {
+    await canvas.click();
+    await page.waitForFunction(n => updates.length >= n, n);
+  }
+  assert.deepEqual(await page.evaluate(() => updates), [1, 1]);
+  const warnings = await page.evaluate(() => streamWarnings);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Event stream broken\.presses failed/);
   await page.close();
 }
 

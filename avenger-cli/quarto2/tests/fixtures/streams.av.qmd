@@ -1,0 +1,35 @@
+---
+title: Independent event readers
+---
+
+```{avenger-sql}
+#| echo: false
+CREATE COMPONENT failed_count()
+BEGIN
+    DECLARE held INT64 DEFAULT 0;
+    CREATE EVENT STREAM presses AS (
+        FROM avenger.events
+        |> WHERE type = 'click'
+        |> SELECT CAST(type AS INT64) AS invalid
+    );
+    SET held = held + (FROM NEW_EVENTS(presses) |> AGGREGATE COUNT(*));
+    FROM one_row
+    |> AGGREGATE mark_text(text => CONCAT('Held ', CAST(held AS STRING)), width => 240, height => 80) AS chart;
+END;
+FROM one_row |> SELECT failed_count(id => 'broken') AS chart
+```
+
+```{avenger-sql}
+#| echo: false
+CREATE COMPONENT click_count()
+BEGIN
+    DECLARE clicks INT64 DEFAULT 0;
+    CREATE EVENT STREAM presses AS (
+        FROM avenger.events |> WHERE type = 'click' |> SELECT seq
+    );
+    SET clicks = clicks + (FROM NEW_EVENTS(presses) |> AGGREGATE COUNT(*));
+    FROM one_row
+    |> AGGREGATE mark_text(text => CONCAT('Clicks ', CAST(clicks AS STRING)), width => 240, height => 80) AS chart;
+END;
+FROM one_row |> SELECT click_count(id => 'healthy') AS chart
+```
