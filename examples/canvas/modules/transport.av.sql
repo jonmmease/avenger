@@ -4,29 +4,36 @@ MODULE transport;
 CREATE PUBLIC COMPONENT player(INOUT current_frame INT64)
 OPTIONS (focusable = TRUE)
 BEGIN
-  SET current_frame = COALESCE((
+  CREATE EVENT STREAM drag AS (
     FROM avenger.events
-    |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel')
-          OR (type = 'cursor_moved' AND inverted.thumb.x IS NOT NULL)
-          OR (type = 'click' AND mark_id = 'reset')
-          OR (type = 'key_press' AND key IN ('Home', 'End'))
-    |> EXTEND CASE
-         WHEN type = 'click' OR key = 'Home' THEN 0
-         WHEN key = 'End' THEN 100
-         ELSE CAST(ROUND(inverted.thumb.x) AS INT64)
-       END AS next_frame
+    |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_moved')
+    |> EXTEND inverted.thumb.x AS pointed
     |> MATCH_RECOGNIZE(
-         ORDER BY seq
-         MEASURES MAX(seq) AS latest, LAST(next_frame) AS position
-         PATTERN (press (move | jump)* | jump)
+         ALL ROWS PER MATCH
+         PATTERN (press motion* finish?)
          DEFINE
-           press AS type = 'mouse_down' AND button = 'left' AND next_frame IS NOT NULL,
-           move AS type = 'cursor_moved',
-           jump AS type IN ('key_press', 'click')
+           press AS type = 'mouse_down' AND button = 'left' AND pointed IS NOT NULL,
+           motion AS type = 'cursor_moved',
+           finish AS type IN ('mouse_up', 'mouse_cancel')
        )
-    |> ORDER BY latest DESC
+    |> WHERE type IN ('mouse_down', 'cursor_moved') AND pointed IS NOT NULL
+    |> SELECT CAST(ROUND(pointed) AS INT64) AS next_frame
+  );
+
+  CREATE EVENT STREAM jumps AS (
+    FROM avenger.events
+    |> WHERE (type = 'click' AND mark_id = 'reset')
+          OR (type = 'key_press' AND key IN ('Home', 'End'))
+    |> SELECT IF(key = 'End', 100, 0) AS next_frame
+  );
+
+  CREATE EVENT STREAM actions AS (FROM MERGE_EVENTS(drag, jumps));
+
+  SET current_frame = IFNULL((
+    FROM NEW_EVENTS(actions)
+    |> ORDER BY seq DESC
     |> LIMIT 1
-    |> SELECT position
+    |> SELECT next_frame
   ), current_frame);
 
   FROM one_row

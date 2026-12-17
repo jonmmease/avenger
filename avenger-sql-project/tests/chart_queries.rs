@@ -8544,30 +8544,40 @@ async fn player_stands_alone_or_in_a_guide_and_keeps_its_input_after_baking() {
         project.reload_all().await.unwrap();
         let query = project.run_chart(CHART, text).await.unwrap();
         for graph in three_graphs(&[query]).await {
-            for (kind, value) in [
-                ("", 35),
-                (types::MOUSE_DOWN, 23),
-                (types::CURSOR_MOVED, 88),
-                (types::MOUSE_UP, 88),
-                (types::KEY_PRESS, 100),
-                (types::CLICK, 0),
+            for (kind, pointed, value) in [
+                ("", 0, 35),
+                (types::MOUSE_DOWN, 23, 23),
+                (types::CURSOR_MOVED, 88, 88),
+                (types::MOUSE_UP, 88, 88),
+                (types::CURSOR_MOVED, 12, 88),
+                (types::MOUSE_DOWN, 34, 34),
+                (types::MOUSE_CANCEL, 34, 34),
+                (types::CURSOR_MOVED, 12, 34),
+                (types::KEY_PRESS, 0, 100),
+                (types::CLICK, 0, 0),
             ] {
                 if !kind.is_empty() {
                     graph
-                        .push(events::frame(&[Event {
-                            ty: kind.to_string(),
-                            button: matches!(
-                                kind,
-                                types::MOUSE_DOWN | types::MOUSE_UP | types::CLICK
-                            )
-                            .then(|| "left".into()),
-                            mark_id: (kind == types::CLICK).then(|| "player.reset".into()),
-                            focused: Some("player".into()),
-                            key: (kind == types::KEY_PRESS).then(|| "End".into()),
-                            plot_marks: vec![Some("player.thumb".into())],
-                            inverted_texts: vec![Some(value.to_string()), None],
-                            ..Default::default()
-                        }]))
+                        .update(
+                            vec![events::frame(&[Event {
+                                ty: kind.to_string(),
+                                button: matches!(
+                                    kind,
+                                    types::MOUSE_DOWN | types::MOUSE_UP | types::CLICK
+                                )
+                                .then(|| "left".into()),
+                                mark_id: (kind == types::CLICK).then(|| "player.reset".into()),
+                                focused: Some("player".into()),
+                                key: (kind == types::KEY_PRESS).then(|| "End".into()),
+                                plot_marks: vec![Some("player.thumb".into())],
+                                inverted_texts: vec![Some(pointed.to_string()), None],
+                                ..Default::default()
+                            }])],
+                            None,
+                            false,
+                            &Default::default(),
+                            &Default::default(),
+                        )
                         .await
                         .unwrap();
                 }

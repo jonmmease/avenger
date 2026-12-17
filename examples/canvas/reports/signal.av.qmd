@@ -12,7 +12,7 @@ Drag the slider under the chart to move the orange point. Use Reset to go back t
 IMPORT MODULE transport.player;
 
 DECLARE frame INT64 DEFAULT 35;
-DECLARE hidden ARRAY<STRING>;
+DECLARE hidden ARRAY<STRING> DEFAULT [];
 
 CREATE TABLE samples AS (
   FROM UNNEST(GENERATE_ARRAY(0, 100)) AS n
@@ -21,10 +21,15 @@ CREATE TABLE samples AS (
 
 CREATE COMPONENT layers(INOUT hidden ARRAY<STRING>)
 BEGIN
-  SET hidden = ARRAY(
+  CREATE EVENT STREAM taps AS (
     FROM avenger.events
     |> WHERE type = 'click' AND mark_id = 'choice'
     |> SELECT keys.choice.item_id AS item
+  );
+
+  SET hidden = ARRAY(
+    FROM NEW_EVENTS(taps)
+    |> UNION ALL (FROM UNNEST(hidden) AS item |> SELECT 0 AS seq, item)
     |> AGGREGATE COUNT(*) AS clicks GROUP BY item
     |> WHERE MOD(clicks, 2) = 1
     |> SELECT item
