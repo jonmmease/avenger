@@ -971,3 +971,69 @@ async fn wheel_travel_sums_until_a_move_take_or_modifier_change() {
     assert_eq!(amounts(&next[0]), (Some(0.25), Some(-0.75)));
     assert!(next[1].shift);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_press_plot_cannot_transfer_the_drag_to_a_survivor() {
+    let (mut app, updates, _) = app(grid()).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    let from = center(&app, 3);
+    send(&mut app, [moved(from), mouse(ElementState::Pressed)]).await;
+    let down = events(&mut app).pop().unwrap();
+    assert!(down.panel.is_some());
+    // Replace the faceted plots with a single plot that reuses the mark id.
+    let cars = cars();
+    let replacement = Chart::builder(Plot::cartesian([points(cars.clone())]))
+        .build()
+        .unwrap();
+    updates.send(replacement);
+    refresh_until(&mut app, |a| a.state().plots().len() == 1).await;
+    let target = car(&app, 0, &cars, 0);
+    send(
+        &mut app,
+        [moved(target), mouse(ElementState::Released), moved(target)],
+    )
+    .await;
+    let rows = events(&mut app);
+    let (hover, drag) = rows.split_last().unwrap();
+    assert!(drag.iter().any(|r| r.ty == types::MOUSE_UP));
+    assert!(
+        drag.iter()
+            .all(|r| r.panel.is_none() && r.mark_id.is_none() && r.inverted_texts.is_empty()),
+        "{drag:?}"
+    );
+    assert_eq!(hover.mark_id.as_deref(), Some("points"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_gestures_in_one_delivery_keep_each_release_and_click_with_its_press() {
+    let mut app = capturing(grid()).await;
+    let a = center(&app, 2);
+    let b = center(&app, 3);
+    send(
+        &mut app,
+        [a, b].into_iter().flat_map(|at| {
+            [
+                moved(at),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ]
+        }),
+    )
+    .await;
+    let rows = events(&mut app);
+    assert_eq!(
+        types_of(&rows),
+        [
+            types::CURSOR_MOVED,
+            types::MOUSE_DOWN,
+            types::MOUSE_UP,
+            types::CLICK
+        ]
+        .repeat(2)
+    );
+    assert_ne!(rows[0].panel, rows[4].panel);
+    for gesture in rows.chunks_exact(4) {
+        assert!(gesture.iter().all(|r| r.panel == gesture[0].panel));
+    }
+}

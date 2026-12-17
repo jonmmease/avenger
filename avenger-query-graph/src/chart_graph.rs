@@ -1712,28 +1712,6 @@ impl ChartGraph {
         let Some(events) = &self.events else {
             return plan_err!("a graph without a log of events takes no frame");
         };
-        // Graphs baked before panel routing have no private panel column.
-        let expected = events.log.input_schema();
-        let frames = if expected
-            .field_with_name(avenger_chart::events::PANEL)
-            .is_err()
-        {
-            frames
-                .into_iter()
-                .map(|frame| {
-                    if frame.num_columns() == expected.fields().len() + 1
-                        && frame.schema().field(frame.num_columns() - 1).name()
-                            == avenger_chart::events::PANEL
-                    {
-                        frame.project(&(0..expected.fields().len()).collect::<Vec<_>>())
-                    } else {
-                        Ok(frame)
-                    }
-                })
-                .collect::<std::result::Result<Vec<_>, _>>()?
-        } else {
-            frames
-        };
         let changed = task::detached(events.clone().push(frames)).await??;
         if self.has_writers() {
             self.invalidate();

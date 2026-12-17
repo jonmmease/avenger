@@ -1868,3 +1868,58 @@ fn pager_and_playback_respond_to_real_keys() {
     assert_eq!(trace[0]["variables"]["yr"], 15.0);
     assert_eq!(trace[1]["variables"]["yr"], 30.0);
 }
+
+fn pair(report: &Value, field: &str) -> Vec<Value> {
+    let mut entries: Vec<_> = report["variables"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(k, _)| {
+            k.split_once('.').is_some_and(|(_, local)| {
+                local == field || local.starts_with(&format!("{field}__panel_"))
+            })
+        })
+        .collect();
+    entries.sort_by_key(|(name, _)| *name);
+    assert_eq!(entries.len(), 2, "{report}");
+    entries.into_iter().map(|(_, v)| v.clone()).collect()
+}
+
+#[test]
+fn pointer_crossings_and_keys_have_the_same_scope_in_siblings_and_panels() {
+    let ordinary = format!(
+        "{} FROM UNNEST([5.0]) AS val
+        |> AGGREGATE hconcat(slider(val,id=>'first'),slider(val,id=>'second')) AS chart;",
+        PANELS.split_once("FROM UNNEST(").unwrap().0
+    );
+    for (source, a, b, gap) in [
+        (ordinary.as_str(), "130 81", "335 81", "230 81"),
+        (PANELS, "140 135", "360 135", "250 135"),
+    ] {
+        let sql = source.replace("BEGIN", "BEGIN
+            DECLARE clicks, hits INT64 DEFAULT 0;
+            SET clicks = avenger.previous.clicks + (FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*));
+            SET hits = avenger.previous.hits + (FROM avenger.new_events |> WHERE type='click' AND mark_id='thumb' |> AGGREGATE COUNT(*));");
+        let trace = replay(&sql,&format!("move {a}\nshow variables\nmove {b}\nshow variables\nmove {gap}\nshow variables\nclick {a}\nmove {b}\nkey ArrowRight\nshow variables"));
+        assert_eq!(pair(&trace[0], "hovered"), ["thumb", ""]);
+        assert_eq!(pair(&trace[1], "hovered"), ["", "thumb"]);
+        assert_eq!(pair(&trace[2], "hovered"), ["", ""]);
+        assert_eq!(pair(&trace[3], "clicks"), [1, 1]);
+        assert_eq!(pair(&trace[3], "hits"), [1, 0]);
+        assert_eq!(pair(&trace[3], "seen"), ["missing missing", "none"]);
+    }
+}
+
+#[test]
+fn repeated_controls_read_only_their_private_timer_rows() {
+    let sql = PANELS.replace("DECLARE seen", "
+          DECLARE tick, received, total INT64 DEFAULT 0;
+          SET tick = tick + IF(hovered = 'thumb', 2, 1) OPTIONS (every = 100, events = TRUE);
+          SET received = (FROM avenger.events |> WHERE type = 'set' AND variable = 'tick' |> AGGREGATE COUNT(*));
+          SET total = (FROM avenger.events |> WHERE type = 'set' |> AGGREGATE IFNULL(SUM(value.tick),0));
+          DECLARE seen");
+    let trace = replay(&sql, "move 140 135\nwait 60f\nshow variables");
+    assert_eq!(pair(&trace[0], "tick"), [10, 5]);
+    assert_eq!(pair(&trace[0], "received"), [5, 5]);
+    assert_eq!(pair(&trace[0], "total"), [30, 15]);
+}

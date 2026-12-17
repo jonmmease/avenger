@@ -670,7 +670,20 @@ impl Pass<'_> {
                 (layer.clone().is_not_null(), fields)
             }
         };
-        let field = when(set, core::named_struct(fields)).end().ok()?;
+        // Key domains come from the focused plots. Their owner was already
+        // checked by the keyboard row filter. Inversion always uses the pointer.
+        let mut local = self.local_event(qualifier, events::PANEL, set.clone());
+        if matches!(column, StructColumn::Domain) {
+            let key = log(events::TYPE).in_list(
+                vec![
+                    lit(events::types::KEY_PRESS),
+                    lit(events::types::KEY_RELEASE),
+                ],
+                false,
+            );
+            local = local.or(key.and(self.local_event(qualifier, events::FOCUS_PANEL, set)));
+        }
+        let field = when(local, core::named_struct(fields)).end().ok()?;
         let local = first.id[first.id.len() - name.id.len()..].to_string();
         Some((local, field))
     }
@@ -826,7 +839,7 @@ impl Pass<'_> {
         let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
         // A row of another variable holds the text of another type, and a variable can take
         // NULL, so the name of the row's variable tells the row.
-        let set = log(events::VARIABLE).eq(lit(variable.clone()));
+        let set = log(events::VARIABLE).eq(self.event_variable(variable.clone()));
         let field = when(set, try_cast(log(events::VALUE_TEXT), ty))
             .end()
             .ok()?;

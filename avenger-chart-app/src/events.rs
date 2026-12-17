@@ -74,8 +74,9 @@ impl Capture {
             match row.ty.as_str() {
                 types::CURSOR_MOVED => {}
                 types::MOUSE_WHEEL
-                    if (last.shift, last.alt, last.ctrl, last.meta)
-                        == (row.shift, row.alt, row.ctrl, row.meta) =>
+                    if last.plot_marks == row.plot_marks
+                        && (last.shift, last.alt, last.ctrl, last.meta)
+                            == (row.shift, row.alt, row.ctrl, row.meta) =>
                 {
                     row.wheel_x = last.wheel_x.zip(row.wheel_x).map(|(a, b)| a + b);
                     row.wheel_y = last.wheel_y.zip(row.wheel_y).map(|(a, b)| a + b);
@@ -174,21 +175,19 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 // whose private parts can stand in plots of their own.
                 let key = [types::KEY_PRESS, types::KEY_RELEASE].contains(&row.ty.as_str());
                 if let (true, Some(KeyboardFocus::Instance(id))) = (key, &before) {
-                    row.panel = id.panel.clone();
+                    row.focus_panel = id.panel.clone();
+                    row.domain_marks.clear();
+                    row.domain_texts.clear();
                     let layers = |plot: &&EvaluatedPlot| {
                         id.panel
                             .as_ref()
                             .is_none_or(|key| plot.identity.panel_key() == *key)
                             && (plot.layers.iter()).any(|layer| layer.component == id.id)
                     };
-                    let mut plots = state.plots.iter().filter(layers).peekable();
-                    if plots.peek().is_some() {
-                        (row.domain_marks, row.domain_texts) = (Vec::new(), Vec::new());
-                        for plot in plots {
-                            let (marks, texts) = domains(plot);
-                            row.domain_marks.extend(marks);
-                            row.domain_texts.extend(texts);
-                        }
+                    for plot in state.plots.iter().filter(layers) {
+                        let (marks, texts) = domains(plot);
+                        row.domain_marks.extend(marks);
+                        row.domain_texts.extend(texts);
                     }
                 }
                 if matches!(input.event, SceneGraphEvent::MouseDown(_)) {
@@ -341,7 +340,7 @@ fn focus_row(
             ty: ty.to_string(),
             key,
             mark_id: Some(id.id),
-            panel: id.panel,
+            focus_panel: id.panel,
             focused,
             ..Default::default()
         });
@@ -421,9 +420,6 @@ fn row(
         let [x, y] = wheel.delta.notches();
         event.wheel_x = Some(x);
         event.wheel_y = Some(y);
-    }
-    if let Some(press) = &state.capture.press {
-        event.panel = Some(press.panel_key());
     }
     let Some(at) = at else {
         return Some((event, None));
@@ -568,6 +564,22 @@ fn key_name(key: Key) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_travel_stays_with_its_plot_even_without_a_panel_key() {
+        let mut capture = Capture::default();
+        for plot in ["left", "right"] {
+            capture.push(Event {
+                ty: types::MOUSE_WHEEL.into(),
+                wheel_y: Some(1.0),
+                plot_marks: vec![Some(plot.into())],
+                ..Event::default()
+            });
+        }
+        let rows = capture.take();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.wheel_y == Some(1.0)));
+    }
 
     #[test]
     fn wheel_runs_keep_the_latest_target_and_any_consumption() {
