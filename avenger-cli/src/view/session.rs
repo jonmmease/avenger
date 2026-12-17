@@ -1203,7 +1203,10 @@ impl Session {
                     return self.reopen().await;
                 }
                 Some(Watched::Project(relative)) => {
-                    if relative.ends_with(".mjs") || relative.ends_with(".js") {
+                    if relative.ends_with(".mjs")
+                        || relative.ends_with(".js")
+                        || relative.ends_with(".wasm")
+                    {
                         return self.reopen().await;
                     }
                     match self.target.files.manifest().role(&relative) {

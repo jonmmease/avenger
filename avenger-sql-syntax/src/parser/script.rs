@@ -1217,23 +1217,24 @@ impl Parser<'_> {
                     self.ty();
                     returns.complete(self, RETURNS_CLAUSE);
                 }
-                let js = self.at_keyword("LANGUAGE");
-                if js {
+                let external = self.at_keyword("LANGUAGE");
+                let wasm = external && self.keyword_at(1, "wasm");
+                if external {
                     let language = self.start();
                     self.bump_keyword();
-                    if !self.keyword_at(0, "js") {
+                    if !wasm && !self.keyword_at(0, "js") {
                         let at = self.range();
                         self.error(
                             DiagnosticCode::Unsupported,
                             at,
-                            "Expected js after LANGUAGE",
+                            "Expected js or wasm after LANGUAGE",
                         );
                         language.complete(self, JS_LANGUAGE);
                         self.skip_until(|p| p.current() == SEMICOLON);
                         return;
                     }
                     self.bump();
-                    language.complete(self, JS_LANGUAGE);
+                    language.complete(self, if wasm { WASM_LANGUAGE } else { JS_LANGUAGE });
                 }
                 // GoogleSQL's attributes of a function, as `DETERMINISTIC`.
                 let attribute = [
@@ -1266,7 +1267,14 @@ impl Parser<'_> {
                 }
                 let body = self.start();
                 self.expect_keyword("AS");
-                if js {
+                if wasm {
+                    let source = self.start();
+                    self.expect_keyword("FILE");
+                    let literal = self.start();
+                    self.expect(STRING, "one Wasm file path");
+                    literal.complete(self, LITERAL);
+                    source.complete(self, WASM_FILE);
+                } else if external {
                     let source = self.start();
                     let file = self.at_keyword("FILE");
                     if file {

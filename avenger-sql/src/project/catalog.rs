@@ -6,6 +6,7 @@ use crate::{
 use std::sync::Arc;
 #[derive(Clone)]
 pub struct ProjectCatalog {
+    wasm: std::collections::BTreeMap<String, Result<Arc<avenger_wasm_component::Checked>, String>>,
     javascript: std::collections::BTreeMap<String, String>,
     tables: crate::data::ModuleTables,
     base: Arc<dyn Catalog + Send + Sync>,
@@ -16,6 +17,29 @@ pub struct ProjectCatalog {
 }
 
 impl ProjectCatalog {
+    #[cfg(feature = "component-inspection")]
+    pub fn insert_wasm(&mut self, path: String, bytes: Result<Vec<u8>, String>) {
+        if self.wasm.contains_key(&path) {
+            return;
+        }
+        let value = bytes.and_then(|data| {
+            if data.starts_with(b"version https://git-lfs.github.com/spec/") {
+                return Err("Git LFS pointer. Run git lfs pull to obtain the Wasm file".into());
+            }
+            if let Some(m) = self
+                .wasm
+                .values()
+                .filter_map(|v| v.as_ref().ok())
+                .find(|m| m.bytes().as_ref() == data.as_slice())
+            {
+                return Ok(m.clone());
+            }
+            avenger_wasm_component::inspect(data)
+                .map(Arc::new)
+                .map_err(|e| e.to_string())
+        });
+        self.wasm.insert(path, value);
+    }
     pub fn javascript_bytes(&self) -> usize {
         self.javascript.values().map(String::len).sum()
     }
@@ -29,6 +53,7 @@ impl ProjectCatalog {
     /// The catalog of the tables of `base` alone.
     pub fn new(base: Arc<dyn Catalog + Send + Sync>) -> ProjectCatalog {
         ProjectCatalog {
+            wasm: Default::default(),
             javascript: Default::default(),
             tables: base.module_tables(),
             base,
@@ -55,6 +80,12 @@ impl ProjectCatalog {
     }
 }
 impl Catalog for ProjectCatalog {
+    fn wasm(&self, path: &str) -> Option<Result<Arc<avenger_wasm_component::Checked>, String>> {
+        self.wasm
+            .get(path)
+            .cloned()
+            .or_else(|| self.base.wasm(path))
+    }
     fn javascript(&self, path: &str) -> Option<&str> {
         self.javascript
             .get(path)

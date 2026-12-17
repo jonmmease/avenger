@@ -13,11 +13,16 @@ name = "avenger"
 path = "src/main.rs"
 
 [features]
-default = ["javascript","npm"]
+default = ["javascript","npm","wasm"]
+wasm = ["dep:avenger-wasmtime"]
 npm = ["javascript","dep:avenger-js-npm"]
 javascript = ["dep:avenger-js-quickjs"]
 
 [dependencies]
+anyhow.workspace = true
+avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
+avenger-wasm-component = { path = "../avenger-wasm-component", features = ["inspect"] }
+avenger-wasmtime = { path="../avenger-wasmtime", optional=true }
 avenger-js-npm = { path = "../avenger-js-npm", optional=true }
 avenger-js = { path = "../avenger-js" }
 avenger-js-analysis = { path = "../avenger-js-analysis" }

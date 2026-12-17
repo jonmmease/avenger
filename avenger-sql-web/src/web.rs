@@ -30,6 +30,12 @@ fn entries(files: Object) -> Result<Vec<(String, Vec<u8>)>, JsError> {
         let path =
             (entry.get(0).as_string()).ok_or_else(|| JsError::new("a file's path is a string"))?;
         let contents = entry.get(1);
+        if path.ends_with(".wasm")
+            && !contents.is_instance_of::<Uint8Array>()
+            && !contents.is_instance_of::<js_sys::ArrayBuffer>()
+        {
+            return Err(JsError::new("Supply Wasm modules as binary data"));
+        }
         let bytes = match contents.as_string() {
             Some(text) => text.into_bytes(),
             None => match contents.dyn_ref::<Uint8Array>() {
