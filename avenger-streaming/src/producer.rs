@@ -20,9 +20,7 @@ use std::{
     },
 };
 
-#[path = "merge.rs"]
 mod merge;
-#[path = "recognition.rs"]
 mod recognition;
 
 type Scalar = Arc<dyn PhysicalExpr>;
