@@ -1,0 +1,226 @@
+//! One execution per reachable declaration per delivery. Only the optional
+//! unread subscription retains output. Edges live for one call to deliver.
+use crate::{EventLog, declaration::Stream};
+use datafusion::{
+    arrow::{
+        array::{AsArray, Int64Array, RecordBatch, RecordBatchOptions},
+        compute::{concat_batches, filter, filter_record_batch},
+        datatypes::{Schema, SchemaRef},
+    },
+    common::{Result, plan_err},
+    execution::context::ExecutionProps,
+    logical_expr::{LogicalPlan, physical_planning_context::PhysicalPlanningContext},
+    physical_expr::{PhysicalExpr, create_physical_expr},
+};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+type Scalar = Arc<dyn PhysicalExpr>;
+enum Stage {
+    Filter(Scalar),
+    Map(SchemaRef, Vec<Scalar>),
+}
+
+struct Program(Vec<Stage>);
+impl Program {
+    fn compile(plan: &LogicalPlan) -> Result<Self> {
+        let props = ExecutionProps::new();
+        let context = PhysicalPlanningContext::default();
+        let mut stages = vec![];
+        let mut cursor = plan;
+        loop {
+            match cursor {
+                LogicalPlan::TableScan(_) => break,
+                LogicalPlan::Projection(p) => {
+                    let exprs = p
+                        .expr
+                        .iter()
+                        .map(|e| create_physical_expr(e, p.input.schema(), &props, &context))
+                        .collect::<Result<_>>()?;
+                    stages.push(Stage::Map(Arc::new(p.schema.as_arrow().clone()), exprs));
+                    cursor = &p.input;
+                }
+                LogicalPlan::Filter(f) => {
+                    stages.push(Stage::Filter(create_physical_expr(
+                        &f.predicate,
+                        f.input.schema(),
+                        &props,
+                        &context,
+                    )?));
+                    cursor = &f.input;
+                }
+                _ => return plan_err!("Invalid event stream operation: {}", cursor.display()),
+            }
+        }
+        stages.reverse();
+        Ok(Self(stages))
+    }
+    fn apply(&self, mut rows: Rows) -> Result<Option<Rows>> {
+        for stage in &self.0 {
+            let n = rows.batch.num_rows();
+            if n == 0 {
+                return Ok(None);
+            }
+            match stage {
+                Stage::Map(schema, exprs) => {
+                    let arrays = exprs
+                        .iter()
+                        .map(|e| e.evaluate(&rows.batch)?.into_array(n))
+                        .collect::<Result<_>>()?;
+                    rows.batch = RecordBatch::try_new_with_options(
+                        schema.clone(),
+                        arrays,
+                        &RecordBatchOptions::new().with_row_count(Some(n)),
+                    )?;
+                }
+                Stage::Filter(expr) => {
+                    let mask = expr.evaluate(&rows.batch)?.into_array(n)?;
+                    let mask = mask.as_boolean();
+                    if mask.true_count() == 0 {
+                        return Ok(None);
+                    }
+                    if mask.true_count() != n {
+                        rows.batch = filter_record_batch(&rows.batch, mask)?;
+                        rows.host = filter(&rows.host, mask)?
+                            .as_primitive::<datafusion::arrow::datatypes::Int64Type>()
+                            .clone();
+                    }
+                }
+            }
+        }
+        Ok(Some(rows))
+    }
+}
+
+#[derive(Clone)]
+struct Rows {
+    batch: RecordBatch,
+    host: Int64Array,
+}
+
+/// A source can lose its machine on failure without advancing its sequence.
+pub struct Producer {
+    pub spec: Arc<Stream>,
+    pub log: EventLog,
+    inputs: Vec<Arc<Producer>>,
+    program: Program,
+    fault: OnceLock<Arc<str>>,
+    executions: AtomicU64,
+}
+
+#[derive(Default)]
+pub struct Producers(HashMap<String, Arc<Producer>>);
+impl Producers {
+    pub fn resolve(&mut self, spec: &Arc<Stream>) -> Result<Arc<Producer>> {
+        if let Some(found) = self.0.get(&spec.name) {
+            return Ok(found.clone());
+        }
+        if spec.inputs.len() > 1 {
+            return plan_err!("This build cannot merge event streams");
+        }
+        let inputs = spec
+            .inputs
+            .iter()
+            .map(|p| self.resolve(p))
+            .collect::<Result<_>>()?;
+        let payload = Schema::new(spec.schema.fields()[1..].to_vec());
+        let source = Arc::new(Producer {
+            spec: spec.clone(),
+            inputs,
+            program: Program::compile(&spec.plan)?,
+            log: EventLog::new(Arc::new(payload))?,
+            fault: OnceLock::new(),
+            executions: AtomicU64::new(0),
+        });
+        self.0.insert(spec.name.clone(), source.clone());
+        Ok(source)
+    }
+}
+
+impl Producer {
+    pub fn blocked(&self) -> bool {
+        self.fault.get().is_some()
+    }
+    pub fn fault(&self) -> Option<&str> {
+        self.fault.get().map(|f| f.as_ref())
+    }
+    pub fn executions(&self) -> u64 {
+        self.executions.load(Ordering::Relaxed)
+    }
+    pub fn register(self: &Arc<Self>, order: &mut Vec<Arc<Self>>) {
+        if order.iter().any(|s| Arc::ptr_eq(s, self)) {
+            return;
+        }
+        for parent in &self.inputs {
+            parent.register(order)
+        }
+        order.push(self.clone());
+    }
+
+    async fn run(&self, raw: &Rows, results: &HashMap<&str, Rows>) -> Result<Option<Rows>> {
+        let input = match self.inputs.first() {
+            None => raw,
+            Some(parent) => match results.get(parent.spec.name.as_str()) {
+                Some(rows) => rows,
+                None => return Ok(None),
+            },
+        };
+        self.executions.fetch_add(1, Ordering::Relaxed);
+        let Some(mut rows) = self.program.apply(input.clone())? else {
+            return Ok(None);
+        };
+        rows.batch = self.log.append_numbered(rows.batch, false).await?.1;
+        Ok(Some(rows))
+    }
+}
+
+/// Run sources in topological order. A failure propagates even through a
+/// silent branch. Publish a source only after its entire delivery succeeds.
+pub async fn deliver(order: &[Arc<Producer>], frames: &[RecordBatch]) -> Result<bool> {
+    if frames.is_empty() || order.is_empty() {
+        return Ok(false);
+    }
+    let batch = if frames.len() == 1 {
+        frames[0].clone()
+    } else {
+        concat_batches(&frames[0].schema(), frames)?
+    };
+    let host = batch
+        .column(0)
+        .as_primitive::<datafusion::arrow::datatypes::Int64Type>()
+        .clone();
+    let raw = Rows { batch, host };
+    let mut results = HashMap::with_capacity(order.len());
+    let mut changed = false;
+    for source in order {
+        if source.blocked() {
+            continue;
+        }
+        if let Some(cause) = source.inputs.iter().find_map(|p| p.fault.get()) {
+            let _ = source.fault.set(cause.clone());
+            continue;
+        }
+        match source.run(&raw, &results).await {
+            Ok(Some(rows)) => {
+                results.insert(source.spec.name.as_str(), rows);
+            }
+            Ok(None) => (),
+            Err(e) => {
+                let message = format!(
+                    "Event stream {} failed on host events {}..={}: {e}",
+                    source.spec.name,
+                    raw.host.value(0),
+                    raw.host.value(raw.host.len() - 1)
+                );
+                let _ = source.fault.set(message.into());
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}

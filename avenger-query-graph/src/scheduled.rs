@@ -133,7 +133,8 @@ impl TableRows {
 /// and repeated scans use the same binding for the entire evaluation.
 #[derive(Clone)]
 pub struct NewEvents {
-    log: EventLog,
+    pub(crate) log: EventLog,
+    pub(crate) source: Option<Arc<avenger_streaming::producer::Producer>>,
     table: Arc<dyn TableProvider>,
     slot: BatchSlot,
     read: Arc<AtomicI64>,
@@ -168,10 +169,21 @@ impl fmt::Debug for NewEvents {
 }
 
 impl NewEvents {
+    pub fn derived(source: Arc<avenger_streaming::producer::Producer>) -> Result<Self> {
+        let mut reader = Self::new(&source.log)?;
+        reader.source = Some(source);
+        Ok(reader)
+    }
+
+    pub(crate) fn blocked(&self) -> bool {
+        self.source.as_ref().is_some_and(|source| source.blocked())
+    }
+
     pub fn new(log: &EventLog) -> Result<Self> {
         let slot = BatchSlot::default();
         Ok(Self {
             log: log.clone(),
+            source: None,
             table: Arc::new(BatchSlotTable::new(log.schema(), slot.clone())),
             slot,
             read: Arc::new(AtomicI64::new(log.subscribe())),

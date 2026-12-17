@@ -7111,3 +7111,67 @@ async fn timer_rows_snapshot_previous_tables_and_arm_a_reader_for_the_next_clock
         assert_eq!(graph.unread_retention().unwrap().bytes, 0);
     }
 }
+
+#[tokio::test]
+async fn event_stream_readers_share_production_and_consume_independently() {
+    let text = "DECLARE n INT64 DEFAULT 0;
+                CREATE EVENT STREAM presses AS (FROM avenger.events |> WHERE type = 'click');
+                CREATE EVENT STREAM actions AS (FROM presses |> SELECT seq AS original);
+                SET n = n + (FROM NEW_EVENTS(actions) |> AGGREGATE COUNT(*)) OPTIONS (every = 500);
+                CREATE TABLE seen (id INT64) OPTIONS (every = 'frame') AS (
+                    FROM avenger.previous.seen
+                    |> UNION ALL (FROM NEW_EVENTS(actions) |> SELECT original AS id)
+                );
+                FROM one_row |> SELECT n, (FROM seen |> AGGREGATE COUNT(*)) AS total";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert!(graph.reads_events());
+    assert!(graph.unread_retention().is_none());
+    let expected = |row| table("n,total", &[row]);
+    assert_eq!(first_rows(&graph).await, expected("0,0"));
+    tick(&graph, 0).await;
+    graph.push_frames(clicks(&["a"])).await.unwrap();
+    assert!(
+        graph.stream_errors().is_empty(),
+        "{:?}",
+        graph.stream_errors()
+    );
+    tick(&graph, 10).await;
+    assert_eq!(first_rows(&graph).await, expected("0,2"));
+    tick(&graph, 500).await;
+    assert_eq!(first_rows(&graph).await, expected("2,2"));
+    let stats = graph.stream_stats();
+    assert_eq!(stats.len(), 2);
+    assert!(stats[0].2.is_none());
+    assert!(stats[1].2.is_some());
+    assert_eq!(stats[0].1, 1);
+    assert_eq!(stats[1].1, 1);
+}
+
+#[tokio::test]
+async fn event_stream_failure_is_permanent_and_does_not_stop_siblings() {
+    let text = "DECLARE n INT64 DEFAULT 0;
+                DECLARE held INT64 DEFAULT 7;
+                CREATE EVENT STREAM broken AS (FROM avenger.events |> SELECT CAST(type AS INT64) AS id);
+                CREATE EVENT STREAM ok AS (FROM avenger.events |> WHERE type = 'click' |> SELECT seq);
+                SET held = (FROM NEW_EVENTS(broken) |> AGGREGATE COUNT(*)) OPTIONS (every = 'frame');
+                SET n = n + (FROM NEW_EVENTS(ok) |> AGGREGATE COUNT(*)) OPTIONS (every = 100);
+                FROM one_row |> SELECT n, held";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    tick(&graph, 0).await;
+    for (time, expected) in [(100, "2,0"), (200, "4,0")] {
+        graph.push_frames(clicks(&["a"])).await.unwrap();
+        tick(&graph, time).await;
+        assert_eq!(
+            graph.stream_errors().len(),
+            1,
+            "{:?}",
+            graph.stream_errors()
+        );
+        assert_eq!(first_rows(&graph).await, table("n,held", &[expected]));
+    }
+    assert_eq!(graph.stream_stats()[0].1, 1);
+}
