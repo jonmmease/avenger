@@ -647,6 +647,13 @@ async fn a_mark_call_that_is_not_interactive_sets_its_layers_flag() {
 
 #[tokio::test]
 async fn layout_slots_keep_empty_charts_and_drop_null_children() {
+    let empty = chart(
+        "FROM UNNEST([1]) AS n |> SELECT text_box(NULL, measure_over => ['888 FPS']) AS chart",
+    )
+    .await;
+    let typed =
+        chart("FROM UNNEST([1]) AS n |> SELECT text_box(CAST(NULL AS STRING), measure_over => ['888 FPS']) AS chart").await;
+    assert_eq!(empty.to_bytes().unwrap(), typed.to_bytes().unwrap());
     let c = chart(
         "FROM UNNEST([1]) AS n |> SELECT layout(
         text_box('A'), item(NULL, length => 22),

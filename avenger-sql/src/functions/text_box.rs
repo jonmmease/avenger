@@ -83,7 +83,16 @@ impl ScalarUDFImpl for TextBox {
         &self.0
     }
     fn coerce_types(&self, types: &[DataType]) -> Result<Vec<DataType>> {
-        Ok(types.to_vec())
+        let mut types = types.to_vec();
+        // A bare NULL has no formatting type. Use the candidates to choose it,
+        // just as if the caller had written CAST(NULL AS ...).
+        if let [DataType::Null, DataType::List(field)
+        | DataType::LargeList(field)
+        | DataType::FixedSizeList(field, _), ..] = types.as_slice()
+        {
+            types[0] = field.data_type().clone();
+        }
+        Ok(types)
     }
     fn return_type(&self, _: &[DataType]) -> Result<DataType> {
         Ok(DataType::BinaryView)
