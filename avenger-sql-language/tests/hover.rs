@@ -743,3 +743,16 @@ fn array_sort_element_and_flag_types() {
         .1
         .contains("null_order"));
 }
+
+#[test]
+fn component_state_resolves_row_parameters() {
+    let doc = document(
+        "CREATE COMPONENT tally(mass FLOAT64) BEGIN
+    DECLARE n INT64;
+    SET n=(FROM GROUP ROWS |> WHERE mass > 0 |> AGGREGATE COUNT(*));
+    FROM one_row |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
+END;
+FROM penguins |> AGGREGATE tally(body_mass_g) AS chart",
+    );
+    assert!(hover(&doc, "mass", 1).unwrap().1.contains("mass: FLOAT64"));
+}

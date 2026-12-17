@@ -279,6 +279,10 @@ fn group_rows_completes_where_a_subquery_reads_the_rows_of_a_group() {
         "FROM penguins |> AGGREGATE ARRAY(FROM $0) AS n GROUP BY species",
         "FROM penguins |> AGGREGATE EXISTS(FROM $0) AS n GROUP BY species",
         "CREATE AGGREGATE FUNCTION f(v INT64) AS ((FROM $0))",
+        "CREATE COMPONENT c(v INT64) BEGIN SET n = (FROM $0); FROM one_row; END",
+        "CREATE COMPONENT c(v INT64) BEGIN CREATE TABLE xs AS (FROM $0); FROM one_row; END",
+        "CREATE TOOL c(v INT64) BEGIN CREATE VIEW xs AS (FROM $0); FROM one_row; END",
+        "CREATE TOOL c(v INT64) BEGIN FROM $0; END",
     ] {
         assert_eq!(keywords(text), ["GROUP ROWS"], "{text}");
     }
@@ -292,6 +296,11 @@ fn group_rows_completes_where_a_subquery_reads_the_rows_of_a_group() {
         "FROM penguins, $0",
         "FROM penguins |> JOIN $0",
         "CREATE FUNCTION f(v INT64) AS ((FROM $0))",
+        "CREATE COMPONENT c(v INT64) BEGIN DECLARE n INT64 DEFAULT (FROM $0); FROM one_row; END",
+        "CREATE COMPONENT c(v INT64) BEGIN SET n=(FROM $0) OPTIONS(every=10); FROM one_row; END",
+        "CREATE TOOL c(v INT64) BEGIN CREATE EVENT STREAM clicks AS (FROM $0); FROM one_row; END",
+        "CREATE COMPONENT c(v INT64, INOUT f SELECTION) BEGIN SET f = v=(FROM $0); FROM one_row; END",
+        "CREATE COMPONENT c(v INT64 NOT AGGREGATE) BEGIN FROM $0; END",
     ] {
         assert_eq!(keywords(text), Vec::<String>::new(), "{text}");
     }

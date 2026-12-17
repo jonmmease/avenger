@@ -575,7 +575,7 @@ FROM UNNEST([STRUCT('Apples' AS fruit, IFNULL(apples, 0) AS n), ('Pears', IFNULL
    ) AS chart
 ```
 
-- A parameter without a mode, or with `IN`, is a value. With `NOT AGGREGATE` it is a constant of the call, which every statement of the body reads, and its `DEFAULT` lets a call leave it out. Without `NOT AGGREGATE` it is a row parameter. The view reads one column per row parameter through `FROM GROUP ROWS`, using the parameter names. A row parameter takes no `DEFAULT`. A component with row parameters is called in the items of a pipe `AGGREGATE`, and its view can read all of the rows. With `GROUP BY`, each panel has its own instance and the view reads the rows of that group. A component without row parameters is a scalar, so its call goes in `|> SELECT` or in the argument of a composition. A table parameter is an error.
+- A parameter without a mode, or with `IN`, is a value. With `NOT AGGREGATE` it is a constant of the call, which every statement of the body reads, and its `DEFAULT` lets a call leave it out. Without `NOT AGGREGATE` it is a row parameter. The body and view read one column per row parameter through `FROM GROUP ROWS`, using the parameter names. A row parameter takes no `DEFAULT`. A component with row parameters is called in the items of a pipe `AGGREGATE`, and its view can read all of the rows. With `GROUP BY`, each panel has its own instance and the view reads the rows of that group. A component without row parameters is a scalar, so its call goes in `|> SELECT` or in the argument of a composition. A table parameter is an error.
 - `OUT` and `INOUT` parameters are targets: variables of the script that the instance writes. The call passes a declared variable of the target's type with `&`. The body reads and sets the target by the parameter's name, and a query of the script that reads the variable follows the instance. An `OUT` target starts as `NULL`, so the `DECLARE` of its variable takes no `DEFAULT`, and a call can leave it out, which gives the instance a variable of its own. An `INOUT` target starts from the `DEFAULT` of the caller's variable, so the script gives the starting state, and a call gives it always. A variable has one writer: an instance, a widget, or a `SET`.
 - A parameter of `ANY TYPE` takes the type of each instance: a `NOT AGGREGATE` parameter takes the type of its argument, or of its `DEFAULT` when the call leaves it out, and a row parameter the type of its argument's column. A target of `ANY TYPE` takes the type of the caller's variable, so a call gives it always, and a `SET` of the body coerces its value to that type, as a `SET` of the script does: `SET v = 2` writes an `INT64` or a `FLOAT64` variable, and `SET v = 2.5` is an error for an `INT64` variable, which takes `CAST`. The body and the view are checked with the types of each instance, so an error that a type causes appears at the call that gives the type.
 - `INOUT name SELECTION` is a selection target. The call passes a declared selection with `&`, and the body reads it by the parameter's name in a select tool, a widget, a `WHERE`, a restyle, and `selected`. The body can also assign a predicate to the target with `SET`. Several instances can write one selection. A select tool over a row parameter tests the caller's column, so `brush_histogram(&picked, body_mass_g)` writes clauses on `body_mass_g`, and `FROM penguins |> WHERE picked` holds. A selection target without `INOUT`, and a body that declares a selection, are errors.
@@ -584,6 +584,28 @@ FROM UNNEST([STRUCT('Apples' AS fruit, IFNULL(apples, 0) AS n), ('Pears', IFNULL
 - In `avenger.events`, a body reads `mark_id` as the id of its own mark, as `'button'`, and as `NULL` on a mark outside the instance, so `counter` counts only the clicks on its own button. `keys.button` and `inverted.button` take the local id too. A body reads the rows of pointer moves anywhere on the charts, and the rows of the keyboard while its instance has the focus, as `OPTIONS (focusable = TRUE)` below describes. The script reads the instance's id in `mark_id`, as `'apples'`, for an event on any mark of the instance. A body takes a `SET` on a schedule and `avenger.previous`.
 - In a stylesheet, the element `component` is the instance of a `CREATE COMPONENT` and `tool` is the instance of a `CREATE TOOL`, whose id is the instance's id: `component#apples mark#button` selects the mark `button` of the component instance `apples`, `tool#mean mark#rule` selects the mark `rule` of the tool instance `mean`, and `#button` selects the mark `button` of every instance.
 - In the script, `exclude => 'mass'` skips every selection writer, mark and widget of the instance `mass`, and `exclude => 'mass.bars'` skips one of them. In the body, `exclude => 'bars'` names the instance's own mark.
+
+#### Reading the rows of a component or tool
+
+`FROM GROUP ROWS` sees the rows that reach the calling `AGGREGATE` after filtering. Each row contains only the row arguments under their parameter names, with the declared conversions applied. A grouped call has a separate input and private state for each panel. A caller can leave an existing panel empty. Use ordinary SQL empty-input rules, for example `COUNT(*)` gives zero. Keep scalar outputs private when a grouped call would give the same variable multiple writers.
+
+The [species picker](../examples/quarto-events/charts/species_radio.av.sql) computes the visible choices when its mass filter changes. Its input stream carries clicks and keystrokes. Each action uses the current choices, so a click on a species that has disappeared can be ignored. Key presses can reuse the list without scanning the source again.
+
+```sql
+DECLARE choices ARRAY<STRING>;
+SET choices = ARRAY(
+    FROM GROUP ROWS AS input
+    |> WHERE input.category IS NOT NULL
+    |> SELECT DISTINCT input.category
+    |> ORDER BY category
+);
+```
+
+Use the input as the leftmost source of a query in a reactive variable `SET` (including a tuple), a private `CREATE TABLE` or `CREATE VIEW`, or the final view. A nested pipe aggregate owns the `GROUP ROWS` of its own items. Each read of the caller's rows works like a view, so the optimizer can prune unused columns and push filters down. Independent reads can evaluate a volatile argument separately. Use a private `CREATE TABLE` when several consumers need the same values for a refresh.
+
+A `DECLARE DEFAULT`, an explicit schedule, a selection predicate and an event stream cannot read this input, directly or through a view. A timer can read a materialized table. A variable `SET` or a typed table can combine the projection with `NEW_EVENTS`. Reading the rows directly in that statement can scan them on each delivery.
+
+A state input cannot depend on a current scalar output of the instance or a sibling in the same aggregate, even through a view. Use an independent upstream filter. Previously scheduled values follow the usual `avenger.previous` rules. A selection with a SQL `SET` writer is published after the state statements run, so it cannot filter their input, even with `exclude`. Apply it to a downstream query instead.
 
 #### Column parameters
 
@@ -658,7 +680,7 @@ FROM penguins
 
 `CREATE TOOL` defines a tool, whose view draws over the plot of its host. A tool is called only in `tools => [...]` on a mark or a `layer` (alongside built-in plot tools such as `navigate()`, `tooltip()`, and `select(...)`), and the marks of its view stand on the host plot's scales and fit none of them: they add nothing to a domain, a default title, a default zero, or the edges of bins. So a tool adds a decoration or an editor to a chart, and the chart keeps its scales:
 
-An ordinary row parameter requires `FROM GROUP ROWS` in the view. If every row parameter has `COLUMN`, the view can omit `FROM GROUP ROWS` and draw from `one_row`. It still takes its arguments in an `AGGREGATE`. The tool can keep writing a filter when no rows reach the plot. For example, [range_brush](../examples/selection-set/modules/filters.av.sql) takes a `FLOAT64` column because numeric pointer positions in `inverted` have that type. The [host plots](../examples/selection-set/reports/ranges.av.qmd) supply fixed domains so users can drag across an empty plot.
+An ordinary row parameter requires `FROM GROUP ROWS` somewhere in the state statements or the view. If every row parameter has `COLUMN`, the view can omit `FROM GROUP ROWS` and draw from `one_row`. It still takes its arguments in an `AGGREGATE`. The tool can keep writing a filter when no rows reach the plot. For example, [range_brush](../examples/selection-set/modules/filters.av.sql) takes a `FLOAT64` column because numeric pointer positions in `inverted` have that type. The [host plots](../examples/selection-set/reports/ranges.av.qmd) supply fixed domains so users can drag across an empty plot.
 
 ```sql
 IMPORT MODULE fixture.*;
@@ -693,6 +715,26 @@ FROM penguins
 ```
 
 - A channel of the view that the host does not encode, such as a `color`, takes a scale and a legend of its own. `inverted.<id>` in the body gives the pointer through the host's scales, also in a drag that starts off every mark.
+
+A tool can snap a guide to the nearest visible value. This tool takes a position in host coordinates and draws on the host scale. Its query sees the same filtered input as the plot.
+
+```sql
+CREATE TOOL snap(v FLOAT64, position FLOAT64 NOT AGGREGATE)
+BEGIN
+    DECLARE nearest FLOAT64;
+    SET nearest = (
+        FROM GROUP ROWS
+        |> WHERE v IS NOT NULL
+        |> ORDER BY ABS(v - position), v
+        |> LIMIT 1
+        |> SELECT v
+    );
+    FROM one_row |> AGGREGATE mark_rule(x => nearest) AS chart;
+END;
+FROM penguins |> WHERE body_mass_g > 4000
+|> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm,
+                         tools => [snap(body_mass_g, 4200)]) AS chart
+```
 
 A component (`CREATE COMPONENT`) draws in a cell of its own (standalone or in `hconcat`/`vconcat`). Passing its call in `controls => [...]` on a mark or a `layer` draws the view in the guide area of the plot instead, as a widget in `controls => [...]` draws, on the side of the call's `orient`, or of `OPTIONS (orient = ...)`, or at the bottom. A component is not a positional argument of `layer(...)`. The guide spans the plot's length, and its thickness is the `height` of its view, or the `width` on the left and the right:
 
@@ -972,6 +1014,7 @@ IMPORT MODULE fixture.*;
 
   FROM penguins |> AGGREGATE heavy_count(body_mass_g, 4500) AS heavy GROUP BY species
   ```
+- In a [component or tool](#reading-the-rows-of-a-component-or-tool), the source reads the projected row arguments of its call.
 - `GROUP ROWS` in another place is an error: in `WHERE`, `SELECT`, `EXTEND`, `ORDER BY`, or `GROUP BY`, in an aggregate's argument or a mark's channel, in a subquery of the subquery, or in a `JOIN`'s query. `IN` over `GROUP ROWS` is an error, which `EXISTS(FROM GROUP ROWS |> WHERE column = value)` replaces. So is `GROUP ROWS` in an `AGGREGATE` with `GROUPING SETS`, `ROLLUP`, `CUBE`, or `()`, or whose input reads a column of a query around it, and a subquery over `GROUP ROWS` that reads a column of a query around the `AGGREGATE`.
 
 ## Events
@@ -979,6 +1022,8 @@ IMPORT MODULE fixture.*;
 Use [`avenger interact`](../avenger-cli/README.md#scripted-interaction) to replay input offscreen, inspect event rows and selections, and record a chart. The command advances the clock of scheduled statements with the script.
 
 The built-in stream `avenger.events` supplies pointer, keyboard, focus, reload and scheduled variable events.
+
+Inside a component or tool, keep the event stream independent of the caller's data. Capture mark keys in the stream. Resolve them against the current domain in the consuming `SET`. A filter change can refresh that domain without replaying consumed events.
 A stream consumes new rows in order. An ordinary query reads a finite input. Use
 `NEW_EVENTS(source)` in a variable `SET` or a typed table to connect the two.
 

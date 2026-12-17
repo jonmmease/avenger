@@ -2339,6 +2339,60 @@ fn struct_fields(ty: &DataType) -> Option<Vec<(String, String)>> {
 /// or `EXISTS` subquery in an item of a pipe `AGGREGATE`, outside the arguments of calls, or in the
 /// body of a SQL aggregate function, and not in a subquery of such a subquery.
 fn group_rows_fit(before: &SyntaxToken) -> bool {
+    // In a component, a leftmost FROM can also read the projected input.
+    // A nested aggregate keeps its own GROUP ROWS rules below.
+    if let Some(from) = before
+        .parent()
+        .filter(|n| n.kind() == SyntaxKind::FROM_CLAUSE)
+    {
+        let body = from
+            .ancestors()
+            .take_while(|n| n.kind() != SyntaxKind::AGGREGATE_ITEM)
+            .find(|n| n.kind() == SyntaxKind::COMPONENT_BODY);
+        if let Some(body) = body {
+            let Some(create) = body.parent().and_then(ast::CreateComponentStmt::cast) else {
+                return false;
+            };
+            if !reads_rows(&create) {
+                return false;
+            }
+            let stmt = from
+                .ancestors()
+                .find(|n| n.parent().as_ref() == Some(&body))
+                .and_then(ast::Stmt::cast);
+            let options = match stmt {
+                Some(ast::Stmt::CreateViewStmt(_) | ast::Stmt::Query(_)) => return true,
+                Some(ast::Stmt::CreateTableStmt(table)) => table.options(),
+                Some(ast::Stmt::SetStmt(set)) => {
+                    if let Some(target) = set.name_ref().and_then(|n| n.text()) {
+                        if create
+                            .param_list()
+                            .iter()
+                            .flat_map(|list| list.parameters())
+                            .any(|p| {
+                                p.param_type().is_some_and(|ty| ty.is_selection())
+                                    && p.name()
+                                        .and_then(|n| n.text())
+                                        .is_some_and(|n| n.eq_ignore_ascii_case(&target))
+                            })
+                        {
+                            return false;
+                        }
+                    }
+                    set.options()
+                }
+                _ => return false,
+            };
+            return options.is_none_or(|options| {
+                !options
+                    .syntax()
+                    .children()
+                    .filter_map(ast::OptionEntry::cast)
+                    .filter_map(|o| o.name()?.text())
+                    .any(|name| name.eq_ignore_ascii_case("every"))
+            });
+        }
+    }
     let subquery = (before.parent())
         .filter(|clause| clause.kind() == SyntaxKind::FROM_CLAUSE)
         .and_then(|clause| clause.parent())

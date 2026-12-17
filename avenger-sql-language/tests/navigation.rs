@@ -514,3 +514,19 @@ fn array_sort_alias_is_local_to_the_ordering() {
         2
     );
 }
+
+#[test]
+fn component_state_resolves_row_parameters() {
+    let doc = document(
+        "CREATE COMPONENT tally(mass FLOAT64) BEGIN
+    DECLARE n INT64;
+    SET n=(FROM GROUP ROWS |> WHERE mass > 0 |> AGGREGATE COUNT(*));
+    FROM one_row |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
+END;
+FROM penguins |> AGGREGATE tally(body_mass_g) AS chart",
+    );
+    assert_eq!(
+        target(&doc, "mass", 1),
+        Some(("mass", usize::from(find(&doc, "mass", 0))))
+    );
+}

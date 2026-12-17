@@ -7936,3 +7936,118 @@ async fn reload_continues_raw_merge_and_output_sequences_independently() {
         table("id,at_merge,at_host", &["1,1,1", "2,2,1", "3,4,3", "4,5,3"])
     );
 }
+
+// Exercise the example's actual private stream, forward mark reference and
+// ordered reducer with a small, observable data source.
+#[tokio::test]
+async fn component_input_updates_choices_without_replaying_actions() {
+    use avenger_chart::events::{frame, types, Event};
+    let sql = include_str!("../../examples/quarto-events/charts/species_radio.av.sql");
+    let definition = &sql[sql.find("CREATE COMPONENT").unwrap()..sql.find("END;").unwrap() + 4];
+    let text = format!(
+        "IMPORT MODULE fixture.*;
+        IMPORT MODULE avenger.controls.*;
+        DECLARE cutoff INT64 DEFAULT 4;
+        DECLARE chosen STRING DEFAULT 'a';
+        {definition}
+        FROM one_row |> AGGREGATE slider(&cutoff,domain=>[0,4]) AS control;
+        FROM host |> WHERE v<=cutoff |> AGGREGATE species_radio(&chosen,k,id=>'picker') AS chart"
+    );
+    let (_root, project, scans) = project().await;
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let click = |value: &str| Event {
+        ty: types::CLICK.into(),
+        mark_id: Some("picker.option".into()),
+        instance: Some(0),
+        key_texts: vec![Some(value.into())],
+        plot_marks: vec![Some("picker.option".into())],
+        ..Default::default()
+    };
+    let key = |key: &str| Event {
+        ty: types::KEY_PRESS.into(),
+        key: Some(key.into()),
+        focused: Some("picker".into()),
+        ..Default::default()
+    };
+    let right = || key("ArrowRight");
+    let left = || key("ArrowLeft");
+    for graph in three_graphs(&queries).await {
+        first_chart(&graph).await;
+        let warm = scans.load(Ordering::SeqCst);
+        for split in 0..=3 {
+            let burst = [click("c"), left(), left()];
+            for part in [&burst[..split], &burst[split..]] {
+                if !part.is_empty() {
+                    deliver_input(&graph, frame(part)).await.unwrap();
+                }
+            }
+            assert_eq!(scheduled(&graph, "chosen"), ScalarValue::from("a"));
+            deliver_input(&graph, frame(&[left()])).await.unwrap();
+            assert_eq!(scheduled(&graph, "chosen"), ScalarValue::from("c"));
+            deliver_input(&graph, frame(&[right()])).await.unwrap();
+            assert_eq!(scheduled(&graph, "chosen"), ScalarValue::from("a"));
+        }
+        assert_eq!(scans.load(Ordering::SeqCst), warm);
+        for (cutoff, actions, expected) in [
+            (2, vec![click("c")], "a"),
+            (2, vec![left()], "b"),
+            (0, vec![right()], "b"),
+            (4, vec![], "b"),
+            (1, vec![], "b"),
+            (1, vec![right()], "a"),
+            (4, vec![right(), right()], "c"),
+            (2, vec![left()], "b"),
+        ] {
+            let vars = std::collections::BTreeMap::from([(
+                "cutoff".into(),
+                ScalarValue::from(i64::from(cutoff)),
+            )]);
+            let delivery = if actions.is_empty() {
+                vec![]
+            } else {
+                vec![frame(&actions)]
+            };
+            graph
+                .update(delivery, None, true, &Default::default(), &vars)
+                .await
+                .unwrap();
+            assert_eq!(
+                scheduled(&graph, "chosen"),
+                ScalarValue::from(expected),
+                "cutoff {cutoff}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn component_input_splits_panels_in_live_and_saved_graphs() {
+    let text = "IMPORT MODULE fixture.*;
+        CREATE COMPONENT totals(v INT64) BEGIN
+          DECLARE total INT64;
+          CREATE VIEW available AS (FROM GROUP ROWS |> WHERE v>0);
+          SET total=(FROM available |> AGGREGATE SUM(v));
+          FROM one_row |> AGGREGATE mark_text(text=>FORMAT('total %d',total)) AS chart;
+        END;
+        FROM host |> AGGREGATE totals(v,id=>'per_key') AS chart GROUP BY k
+        |> AGGREGATE facet_wrap(chart,k) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        let chart = avenger_chart::Chart::from_bytes(first_chart(&graph).await).unwrap();
+        let values = chart
+            .tables()
+            .iter()
+            .map(|t| {
+                pretty_format_batches(std::slice::from_ref(t))
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            values.contains("total 4") && values.contains("total 2"),
+            "{values}"
+        );
+    }
+}
