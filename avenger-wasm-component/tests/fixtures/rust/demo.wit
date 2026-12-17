@@ -1,0 +1,52 @@
+package avenger:demo;
+
+/// Empty validity means all valid. Otherwise bit i (LSB first) marks a present value.
+/// Offsets start at zero and contain one final end position.
+interface columns {
+    record float64-column {
+        values: list<f64>,
+        validity: list<u8>,
+    }
+    record strings {
+        offsets: list<u32>,
+        utf8: list<u8>,
+        validity: list<u8>,
+    }
+    record string-lists {
+        offsets: list<u32>,
+        elements: strings,
+        validity: list<u8>,
+    }
+    /// One row per sample. Reject missing values, zero width and ragged rows.
+    /// The host checks width against each row and passes contiguous row-major values.
+    record matrix {
+        width: u32,
+        values: list<f64>,
+    }
+    /// One present point per input row in the original order.
+    record positions {
+        x: list<f64>,
+        y: list<f64>,
+    }
+}
+interface functions {
+    use columns.{float64-column, strings, string-lists, matrix, positions};
+    square: func(x: float64-column) -> result<float64-column, string>;
+    project: func(features: matrix, neighbors: option<s64>) -> result<positions, string>;
+    degrees: func(ids: strings, parents: string-lists) -> result<positions, string>;
+}
+/// An example of typed state that can stay outside the guest between calls.
+/// A null partial sum means there have been no non-null inputs for that group.
+/// Each ranges list starts at zero and has one final end position.
+interface grouped-sum {
+    use columns.{float64-column};
+    initialize: func(groups: u32) -> result<float64-column, string>;
+    update: func(state: float64-column, ranges: list<u32>, x: float64-column) -> result<float64-column, string>;
+    merge: func(ranges: list<u32>, partials: float64-column) -> result<float64-column, string>;
+    finalize: func(state: float64-column) -> result<float64-column, string>;
+}
+
+world example {
+    export functions;
+    export grouped-sum;
+}

@@ -1,0 +1,16 @@
+[package]
+name = "demo"
+version = "0.1.0"
+edition = "2021"
+[lib]
+crate-type = ["cdylib"]
+[workspace]
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+strip = true
+[features]
+small = []
+[dependencies]
+wit-bindgen = "=0.41.0"
