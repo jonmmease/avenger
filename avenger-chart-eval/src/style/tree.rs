@@ -36,8 +36,7 @@ pub(crate) enum GuideNodes {
     Colorbar(ColorbarNodes),
 }
 
-/// The nodes that a plot, a concat, or a wrap has: the `plot` inside its `chart`, and its title and
-/// the subtitle below the title.
+/// The style element of a plot or composition, its title and its supporting nodes.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeNodes {
     pub(crate) component: Option<NodeId>,
@@ -85,9 +84,7 @@ pub(crate) struct StyleNodes {
     /// the wrap.
     pub(crate) facets: HashMap<String, FacetNodes>,
     /// The nodes of each widget, in the order of `Resolved::widgets`: its `widget` and the parts
-    /// that its kind draws. The `widget` of plots is under the `plot` of the node that holds the
-    /// plots, and the `widget` of a leaf is under the `plot` of the concat or the wrap that holds
-    /// the leaf, or under the root `chart` for a chart whose root is the leaf.
+    /// that its kind draws. A widget belongs to its plot, its composition or the root chart.
     pub(crate) widgets: Vec<WidgetNodes>,
 }
 
@@ -254,9 +251,7 @@ pub(crate) fn build(
         store_marks(&mut tree, plot_node, resolved, plot_ref);
     }
 
-    // The `widget` of each widget, with its id and its parts: under the `plot` of the node that
-    // holds its plots, or for a leaf, under the `plot` of the concat or the wrap that holds the
-    // leaf.
+    // Add each widget and its parts under the element that owns the control.
     let mut widgets = Vec::with_capacity(resolved.widgets.len());
     for group in &resolved.widgets {
         let parent = match group.members[0].site {
@@ -384,8 +379,8 @@ fn guide_attribute(tree: &mut Styled, plot_node: NodeId, guide: &proto::Guide) {
     tree.set_attribute(plot_node, "guide", side);
 }
 
-/// The nodes of `node` at `path`, whose `chart` is `chart_node`, and of the nodes below it: a
-/// `plot` with the node's type, its title, and the `chart` of each child under the `plot`.
+/// Add the element for this node and recurse into its children. Only layout
+/// items skip the intermediate chart wrapper.
 #[allow(clippy::too_many_arguments)]
 fn composition(
     tree: &mut Styled,
@@ -399,28 +394,58 @@ fn composition(
     items: &mut HashMap<String, NodeId>,
 ) {
     let kind = node.node.as_ref().expect("a valid node has a kind");
-    let (path, title, children, facet) = match kind {
-        Node::Plot(plot) => (format!("{path}.plot"), plot.title.as_ref(), &[][..], None),
+    let (path, element, title, children, facet) = match kind {
+        Node::Plot(plot) => (
+            format!("{path}.plot"),
+            Element::Plot,
+            plot.title.as_ref(),
+            &[][..],
+            None,
+        ),
         Node::Concat(concat) => (
             format!("{path}.concat"),
+            match (concat.direction(), concat.facet.is_some()) {
+                (proto::Direction::Row, false) => Element::HConcat,
+                (proto::Direction::Column, false) => Element::VConcat,
+                (proto::Direction::Row, true) => Element::FacetColumn,
+                (proto::Direction::Column, true) => Element::FacetRow,
+                (proto::Direction::Unspecified, _) => unreachable!("validated concat direction"),
+            },
             concat.title.as_ref(),
             &concat.children[..],
             concat.facet.as_ref(),
         ),
         Node::Wrap(wrap) => (
             format!("{path}.wrap"),
+            if wrap.facet.is_some() {
+                Element::FacetWrap
+            } else {
+                Element::Wrap
+            },
             wrap.title.as_ref(),
             &wrap.children[..],
             wrap.facet.as_ref(),
         ),
-        Node::Layout(p) => (format!("{path}.layout"), None, &p.children[..], None),
-        Node::Text(_) => (format!("{path}.text"), None, &[][..], None),
+        Node::Layout(p) => (
+            format!("{path}.layout"),
+            Element::Layout,
+            None,
+            &p.children[..],
+            None,
+        ),
+        Node::Text(_) => (
+            format!("{path}.text"),
+            Element::TextBox,
+            None,
+            &[][..],
+            None,
+        ),
         // An empty cell has no nodes, and a widget leaf has its `widget`, which the build adds.
         Node::Empty(_) | Node::Widget(_) => return,
     };
     // A direct item owns its title. Elsewhere the chart owns both title and plot.
-    let direct = (tree.node(chart_node).attribute_str("type") == Some("layout"))
-        .then(|| tree.add(chart_node, Element::Plot));
+    let direct =
+        (tree.node(chart_node).element == Element::Layout).then(|| tree.add(chart_node, element));
     let (title_node, subtitle_node) = match title {
         Some(title) => {
             let title_node = tree.add(direct.unwrap_or(chart_node), Element::Title);
@@ -432,7 +457,7 @@ fn composition(
         }
         None => (None, None),
     };
-    let plot_node = direct.unwrap_or_else(|| tree.add(chart_node, Element::Plot));
+    let plot_node = direct.unwrap_or_else(|| tree.add(chart_node, element));
     if matches!(kind, Node::Layout(_) | Node::Text(_)) {
         items.insert(path.clone(), plot_node);
     }
@@ -448,39 +473,21 @@ fn composition(
             }
         }
         Node::Concat(concat) => {
-            let row = !matches!(
-                proto::Direction::try_from(concat.direction),
-                Ok(proto::Direction::Column)
-            );
-            let name = match (row, concat.facet.is_some()) {
-                (true, false) => "hconcat",
-                (false, false) => "vconcat",
-                (true, true) => "facet_column",
-                (false, true) => "facet_row",
-            };
-            tree.set_attribute(plot_node, "type", name);
             identify(tree, plot_node, &concat.id, &concat.classes);
             role(tree, plot_node, &concat.role);
             inline::concat(tree, plot_node, concat);
         }
         Node::Wrap(wrap) => {
-            let name = match wrap.facet.is_some() {
-                true => "facet_wrap",
-                false => "wrap",
-            };
-            tree.set_attribute(plot_node, "type", name);
             identify(tree, plot_node, &wrap.id, &wrap.classes);
             role(tree, plot_node, &wrap.role);
             inline::wrap(tree, plot_node, wrap);
         }
         Node::Layout(p) => {
-            tree.set_attribute(plot_node, "type", "layout");
             identify(tree, plot_node, &p.id, &p.classes);
             role(tree, plot_node, &p.role);
             inline::layout(tree, plot_node, p);
         }
         Node::Text(p) => {
-            tree.set_attribute(plot_node, "type", "text_box");
             identify(tree, plot_node, &p.id, &p.classes);
             role(tree, plot_node, &p.role);
             inline::text_box(tree, plot_node, p);
@@ -491,17 +498,11 @@ fn composition(
     }
     if let Some(facet) = facet.filter(|facet| facet.display != Some(false)) {
         let facet_node = tree.add(plot_node, Element::Facet);
-        let facet_type = match kind {
-            Node::Wrap(_) => "wrap",
-            Node::Concat(concat)
-                if matches!(
-                    proto::Direction::try_from(concat.direction),
-                    Ok(proto::Direction::Column)
-                ) =>
-            {
-                "row"
-            }
-            _ => "column",
+        let facet_type = match element {
+            Element::FacetWrap => "wrap",
+            Element::FacetRow => "row",
+            Element::FacetColumn => "column",
+            _ => unreachable!("only facet compositions have a header"),
         };
         tree.set_attribute(facet_node, "type", facet_type);
         identify(tree, facet_node, &facet.id, &facet.classes);
@@ -532,7 +533,7 @@ fn composition(
             graticule,
         },
     );
-    // Each guide of a plot has a `plot` of its own, in a `chart` under the `plot` of its host.
+    // Each guide view has a chart under its host plot.
     if let Node::Plot(plot) = kind {
         for (index, view) in plot.guide_views.iter().enumerate() {
             let guide_chart = tree.add(plot_node, Element::Chart);

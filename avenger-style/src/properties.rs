@@ -5,7 +5,10 @@ use cssparser::Parser;
 
 use crate::{
     values::{self, Syntax, Value},
-    vocab::Element::{self, *},
+    vocab::{
+        with_views,
+        Element::{self, *},
+    },
 };
 
 pub(crate) const EDGE: Syntax = Syntax::Edge;
@@ -30,11 +33,10 @@ const LINE_STYLE: Syntax = Syntax::Keywords(&["none", "solid", "dashed", "dotted
 const OUTPUT_OR_AUTO: Syntax = Syntax::Any(&[Syntax::Keywords(&["auto"]), Syntax::OutputItem]);
 
 /// The plot area can opt out of forced colors but has no independent display.
-const ADJUSTABLE: &[Element] = &[
+const ADJUSTABLE: &[Element] = with_views!(
     Chart,
     Title,
     Subtitle,
-    Plot,
     Mark,
     Axis,
     Legend,
@@ -56,18 +58,17 @@ const ADJUSTABLE: &[Element] = &[
     Readout,
     Empty,
     PlotArea,
-];
+);
 const DISPLAYABLE: &[Element] = match ADJUSTABLE {
     [nodes @ .., PlotArea] => nodes,
     _ => unreachable!(),
 };
 
 /// The nodes that read `color`: through a text, a paint, `currentColor`, or the nodes below them.
-const COLORED: &[Element] = &[
+const COLORED: &[Element] = with_views!(
     Chart,
     Title,
     Subtitle,
-    Plot,
     PlotArea,
     Mark,
     Axis,
@@ -82,13 +83,12 @@ const COLORED: &[Element] = &[
     Grid,
     Widget,
     Readout,
-];
+);
 /// The nodes that draw text, and the nodes above them, which pass a font to them.
-const FONTED: &[Element] = &[
+const FONTED: &[Element] = with_views!(
     Chart,
     Title,
     Subtitle,
-    Plot,
     Mark,
     Axis,
     Legend,
@@ -98,9 +98,9 @@ const FONTED: &[Element] = &[
     Label,
     Widget,
     Readout,
-];
+);
 /// The nodes that draw text in a style of their own, and the nodes above them.
-const STYLED_TEXTS: &[Element] = &[Chart, Title, Subtitle, Plot, Mark, Label, Widget, Readout];
+const STYLED_TEXTS: &[Element] = with_views!(Chart, Title, Subtitle, Mark, Label, Widget, Readout);
 /// The nodes that lay out text in a box of their own: text marks, and the labels and titles of
 /// guides.
 const TEXT_BOXES: &[Element] = &[Mark, Title, Subtitle, Label];
@@ -121,21 +121,31 @@ const STROKED: &[Element] = &[Mark, Tick, Rule, Grid, Sphere, Thumb];
 const LINES: &[Element] = &[Mark, Tick, Rule, Grid];
 /// The lines and the outline of a geo plot's sphere.
 const OUTLINES: &[Element] = &[Mark, Tick, Rule, Grid, Sphere];
-const PADDED: &[Element] = &[Chart, Plot, Legend, Attribution, Widget];
-const BOXES: &[Element] = &[Chart, Plot, PlotArea, Legend, Attribution, Widget, Empty];
-const ITEMS: &[Element] = &[Plot, Widget, Empty];
+const PADDED: &[Element] = with_views!(Chart, Legend, Attribution, Widget);
+const BOXES: &[Element] = with_views!(Chart, PlotArea, Legend, Attribution, Widget, Empty);
+const ITEMS: &[Element] = Element::LAYOUT_ITEMS;
 /// The nodes that can have keyboard focus, which draw a focus ring.
 const FOCUS: &[Element] = &[Widget, Component, Tool];
 const MARK: &[Element] = &[Mark];
-const PLOT: &[Element] = &[Plot];
+const GAPPED: &[Element] = &[
+    Layout,
+    HConcat,
+    VConcat,
+    Wrap,
+    FacetRow,
+    FacetColumn,
+    FacetWrap,
+    Legend,
+];
+const WRAPPED: &[Element] = &[Wrap, FacetWrap];
 const PLOT_AREA: &[Element] = &[PlotArea];
 const SCALE: &[Element] = &[Scale];
 
-// The sets of elements of the properties are bits of a `u32`.
-const _: () = assert!(Element::ALL.len() < 32);
+// The sets of elements of the properties are bits of a `u64`.
+const _: () = assert!(Element::ALL.len() <= 64);
 
-/// A set of elements as bits, by their positions in `Element`, which has fewer than 32 elements.
-const fn element_mask(elements: &[Element]) -> u32 {
+/// A set of elements as bits, by their positions in `Element`, up to 64 elements.
+const fn element_mask(elements: &[Element]) -> u64 {
     let mut mask = 0;
     let mut index = 0;
     while index < elements.len() {
@@ -191,8 +201,8 @@ macro_rules! properties {
 
             /// The elements of `elements` as bits, by their positions in `Element`.
             #[inline]
-            fn element_mask(self) -> u32 {
-                const MASKS: &[u32] = &[$(element_mask($elements),)+];
+            fn element_mask(self) -> u64 {
+                const MASKS: &[u64] = &[$(element_mask($elements),)+];
                 MASKS[self as usize]
             }
 
@@ -235,30 +245,30 @@ properties! {
     PaddingRight = "padding-right", false, SIZE, "0", PADDED;
     PaddingBottom = "padding-bottom", false, SIZE, "0", PADDED;
     PaddingLeft = "padding-left", false, SIZE, "0", PADDED;
-    Columns = "columns", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["auto", "none"])]), "auto", &[Plot, Legend];
-    MaxColumns = "max-columns", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", PLOT;
-    MinColumnWidth = "min-column-width", false, SIZE_OR_AUTO, "auto", PLOT;
+    Columns = "columns", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["auto", "none"])]), "auto", &[HConcat, Legend];
+    MaxColumns = "max-columns", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", WRAPPED;
+    MinColumnWidth = "min-column-width", false, SIZE_OR_AUTO, "auto", WRAPPED;
     Align = "align", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["auto", "left", "center", "right"])]), "auto", &[PlotArea, Mark];
-    FlexDirection = "flex-direction", false, Syntax::Keywords(&["row", "column"]), "row", PLOT;
-    FlexWrap = "flex-wrap", false, Syntax::Keywords(&["nowrap", "wrap"]), "nowrap", PLOT;
-    GridTemplateColumns = "grid-template-columns", false, Syntax::GridTemplate, "none", PLOT;
-    GridTemplateRows = "grid-template-rows", false, Syntax::GridTemplate, "none", PLOT;
+    FlexDirection = "flex-direction", false, Syntax::Keywords(&["row", "column"]), "row", &[Layout];
+    FlexWrap = "flex-wrap", false, Syntax::Keywords(&["nowrap", "wrap"]), "nowrap", &[Layout];
+    GridTemplateColumns = "grid-template-columns", false, Syntax::GridTemplate, "none", &[Layout];
+    GridTemplateRows = "grid-template-rows", false, Syntax::GridTemplate, "none", &[Layout];
     GridColumnStart = "grid-column-start", false, Syntax::GridStart, "auto", ITEMS;
     GridColumnEnd = "grid-column-end", false, Syntax::GridEnd, "auto", ITEMS;
     GridRowStart = "grid-row-start", false, Syntax::GridStart, "auto", ITEMS;
     GridRowEnd = "grid-row-end", false, Syntax::GridEnd, "auto", ITEMS;
-    JustifyItems = "justify-items", false, Syntax::Keywords(&["start", "center", "end", "stretch"]), "stretch", PLOT;
+    JustifyItems = "justify-items", false, Syntax::Keywords(&["start", "center", "end", "stretch"]), "stretch", &[Layout];
     JustifySelf = "justify-self", false, Syntax::Keywords(&["auto", "start", "center", "end", "stretch"]), "auto", ITEMS;
-    AlignItems = "align-items", false, Syntax::Keywords(&["start", "center", "end", "stretch"]), "stretch", PLOT;
-    JustifyContent = "justify-content", false, Syntax::Keywords(&["normal", "start", "center", "end", "space-between", "space-around", "space-evenly", "stretch"]), "normal", PLOT;
+    AlignItems = "align-items", false, Syntax::Keywords(&["start", "center", "end", "stretch"]), "stretch", &[Layout];
+    JustifyContent = "justify-content", false, Syntax::Keywords(&["normal", "start", "center", "end", "space-between", "space-around", "space-evenly", "stretch"]), "normal", &[Layout];
     AlignSelf = "align-self", false, Syntax::Keywords(&["auto", "start", "center", "end", "stretch"]), "auto", ITEMS;
     FlexGrow = "flex-grow", false, NON_NEGATIVE, "0", ITEMS;
     FlexShrink = "flex-shrink", false, NON_NEGATIVE, "1", ITEMS;
     FlexBasis = "flex-basis", false, SIZE_OR_AUTO, "auto", ITEMS;
-    MinWidth = "min-width", false, SIZE_OR_AUTO, "auto", &[PlotArea, Plot, Widget, Empty];
-    MinHeight = "min-height", false, SIZE_OR_AUTO, "auto", &[PlotArea, Plot, Widget, Empty];
-    RowGap = "row-gap", false, SIZE, "0", &[Plot, Legend];
-    ColumnGap = "column-gap", false, SIZE, "0", &[Plot, Legend];
+    MinWidth = "min-width", false, SIZE_OR_AUTO, "auto", with_views!(PlotArea, Widget, Empty);
+    MinHeight = "min-height", false, SIZE_OR_AUTO, "auto", with_views!(PlotArea, Widget, Empty);
+    RowGap = "row-gap", false, SIZE, "0", GAPPED;
+    ColumnGap = "column-gap", false, SIZE, "0", GAPPED;
 
     // Paint and marks.
     Color = "color", true, Syntax::Color, "black", COLORED;
@@ -297,11 +307,11 @@ properties! {
     FontWeight = "font-weight", true, Syntax::FontWeight, "normal", FONTED;
     FontFamily = "font-family", true, Syntax::FontFamilies, "sans-serif", FONTED;
     FontStyle = "font-style", true, Syntax::Keywords(&["normal", "italic"]), "normal", STYLED_TEXTS;
-    LineHeight = "line-height", true, Syntax::Any(&[Syntax::Keywords(&["normal"]), Syntax::Number { min: Some(0.0), max: None }, SIZE]), "normal", &[Chart, Plot, Mark, Axis, Legend, Facet, Graticule, Title, Subtitle, Label];
-    MaxWidth = "max-width", false, SIZE_OR_NONE, "none", &[PlotArea, Mark, Title, Subtitle, Label, Plot, Widget, Empty];
-    MaxHeight = "max-height", false, SIZE_OR_NONE, "none", &[PlotArea, Plot, Widget, Empty];
+    LineHeight = "line-height", true, Syntax::Any(&[Syntax::Keywords(&["normal"]), Syntax::Number { min: Some(0.0), max: None }, SIZE]), "normal", with_views!(Chart, Mark, Axis, Legend, Facet, Graticule, Title, Subtitle, Label);
+    MaxWidth = "max-width", false, SIZE_OR_NONE, "none", with_views!(PlotArea, Mark, Title, Subtitle, Label, Widget, Empty);
+    MaxHeight = "max-height", false, SIZE_OR_NONE, "none", with_views!(PlotArea, Widget, Empty);
     MaxLines = "max-lines", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", TEXT_BOXES;
-    TextAlign = "text-align", false, Syntax::Keywords(&["start", "center", "end", "auto"]), "auto", &[Title, Label, Attribution, Plot];
+    TextAlign = "text-align", false, Syntax::Keywords(&["start", "center", "end", "auto"]), "auto", &[Title, Label, Attribution, TextBox];
     VerticalAlign = "vertical-align", false, Syntax::Keywords(&["top", "middle", "bottom", "alphabetic", "auto"]), "auto", &[Label];
 
     // Guides.

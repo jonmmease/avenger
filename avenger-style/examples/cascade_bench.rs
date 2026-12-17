@@ -13,8 +13,7 @@ use avenger_style::*;
 fn tree() -> StyleTree {
     let mut tree = StyleTree::new(Element::Chart);
     let root = tree.root();
-    let facet = tree.add(root, Element::Plot);
-    tree.set_attribute(facet, "type", "facet_wrap");
+    let facet = tree.add(root, Element::FacetWrap);
     for _ in 0..6 {
         let chart = tree.add(facet, Element::Chart);
         let plot = tree.add(chart, Element::Plot);

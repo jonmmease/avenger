@@ -946,7 +946,7 @@ fn the_style_tree_holds_a_widget_for_each_widget() {
             (
                 node.id.as_deref(),
                 node.attribute_str("type"),
-                parent.and_then(|parent| parent.attribute_str("type")),
+                parent.map(|parent| parent.element),
             )
         })
         .collect();
@@ -955,8 +955,8 @@ fn the_style_tree_holds_a_widget_for_each_widget() {
     assert_eq!(
         described,
         [
-            (Some("origin"), Some("checkboxes"), Some("hconcat")),
-            (Some("weight"), Some("slider"), Some("cartesian")),
+            (Some("origin"), Some("checkboxes"), Some(Element::HConcat)),
+            (Some("weight"), Some("slider"), Some(Element::Plot)),
         ]
     );
 
@@ -1348,7 +1348,7 @@ fn layout_preserves_widget_order_and_separate_item_and_area_bounds() {
     let sheet = cascade_with(
         ".tools > widget + plot { min-width:1px; background:red }
         .tools > :nth-child(2 of plot, widget, empty) > plot-area {min-width:240px !important}
-        .tools > empty + plot { flex-grow:2 }",
+        .tools > empty + layout { flex-grow:2 }",
     );
     let mut eval = ChartEvaluator::new(chart, sheet, engine(), Registry::new()).unwrap();
     let tree = eval.style_tree();
@@ -1362,7 +1362,7 @@ fn layout_preserves_widget_order_and_separate_item_and_area_bounds() {
             Element::Widget,
             Element::Plot,
             Element::Empty,
-            Element::Plot
+            Element::Layout
         ]
     );
     assert!(tree

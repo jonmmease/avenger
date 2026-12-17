@@ -396,7 +396,7 @@ FROM penguins
 
 The aggregates of a layer and the concats take the `_agg` names, as GoogleSQL names `STRING_AGG` and `ARRAY_CONCAT_AGG`, because an aggregate and a scalar function cannot share a name. The facets keep their names, since they compose only rows.
 
-Use `layout` to place independent charts and controls in a flex row, a flex column or a grid. For example, `layout(filters, plot, display => 'grid', grid_template_columns => [track(240), track(fr => 1)])` gives the filters 240 pixels and the plot the remaining width. [The dashboard](../examples/canvas/dashboard.av.sql) sets the layout in CSS to switch to a column on narrow screens. See [Flex and Grid layout](SPEC.md#flex-and-grid-layout).
+Use `layout` to place independent charts and controls in a flex row, a flex column or a grid. For example, `layout(filters, plot, display => 'grid', grid_template_columns => [track(240), track(fr => 1)])` gives the filters 240 pixels and the plot the remaining width. [The dashboard](../examples/canvas/dashboard.av.sql) sets the layout in CSS to switch to a column on narrow screens. Use `layout.dashboard > plot` for its coordinate plot and `layout > text-box` for text items. See [Styling compositions](SPEC.md#styling-compositions) and [Flex and Grid layout](SPEC.md#flex-and-grid-layout).
 
 ## Transforms
 

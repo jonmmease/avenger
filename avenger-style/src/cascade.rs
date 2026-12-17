@@ -630,6 +630,11 @@ impl Computer<'_> {
                 .collect(),
             auto_paint: auto_paint(self.tree, node),
         };
+        let standalone = data.element.is_view()
+            && !self
+                .tree
+                .parent(node)
+                .is_some_and(|id| self.tree.node(id).element == Element::Layout);
         for property in computation_order() {
             if *property == Property::Color {
                 // Forced colors apply to a node whose `forced-color-adjust` is `auto`.
@@ -638,9 +643,9 @@ impl Computer<'_> {
                     properties = winners(unforced).0;
                 }
             }
-            // Layout and text boxes can paint their own backgrounds anywhere.
-            // For coordinate plots, decoration outside the plot area belongs to the item.
-            let outer = data.element == Element::Plot
+            // A layout or text box paints its own decoration. Other views
+            // only paint an outer box when they are items of a layout.
+            let outer = standalone
                 && match property {
                     Property::Width | Property::Height | Property::MaxHeight | Property::MaxWidth => true,
                     Property::Background
@@ -648,16 +653,11 @@ impl Computer<'_> {
                     | Property::BorderWidth
                     | Property::BorderRadius
                     | Property::BorderStyle => {
-                        !matches!(data.attribute_str("type"), Some("layout" | "text_box"))
+                        !matches!(data.element, Element::Layout | Element::TextBox)
                     }
                     _ => false,
                 };
-            let item = || {
-                self.tree
-                    .parent(node)
-                    .is_some_and(|id| self.tree.node(id).attribute_str("type") == Some("layout"))
-            };
-            let winner = match property.applies_to(data.element) && (!outer || item()) {
+            let winner = match property.applies_to(data.element) && !outer {
                 true => properties[*property as usize],
                 false => None,
             };
@@ -991,17 +991,14 @@ fn node_initial(tree: &StyleTree, node: NodeId, property: Property) -> Option<&'
     // The attributes are read only for the few properties and elements that need them.
     let kind = || data.attribute_str("type");
     match (property, element) {
-        (Property::Display, Element::Plot) if kind() == Some("layout") => Some("flex"),
+        (Property::Display, Element::Layout) => Some("flex"),
         (Property::Orient, Element::Axis) => match data.attribute_str("channel") {
             Some("y" | "radius") => Some("left"),
             _ => Some("bottom"),
         },
         (Property::Orient, Element::Legend) => Some("right"),
         (Property::Orient, Element::Facet | Element::Title) => Some("top"),
-        (Property::Columns, Element::Plot) => match kind() {
-            Some("hconcat") => Some("none"),
-            _ => None,
-        },
+        (Property::Columns, Element::HConcat) => Some("none"),
         (Property::Size, Element::Mark) if kind() == Some("text") => Some("11"),
         (Property::StrokeWidth, Element::Mark) if kind() == Some("line") => Some("2"),
         // The outlines of a shape mark's geometries are round at their ends and corners.

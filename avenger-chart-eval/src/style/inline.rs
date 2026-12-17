@@ -13,14 +13,14 @@ use crate::EvalWarning;
 
 /// The style fields that this module maps, by message, with the elements of the nodes that the
 /// message styles: every field of the format that is neither content nor deferred to a later
-/// evaluator, which `tests/style_fields.rs` checks. A message that holds a chart's title and its
-/// plot stands for the `chart` and its `plot`. A coordinate plot also has a `plot-area`.
+/// evaluator, which `tests/style_fields.rs` checks. A composition maps to its own
+/// element, and a coordinate plot also has a `plot-area`.
 /// `tests/naming.rs` checks the field names against the parts of these elements.
 #[doc(hidden)]
 pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
     (
         "Layout",
-        &[Element::Plot],
+        &[Element::Layout],
         &[
             "padding",
             "padding_top",
@@ -54,7 +54,7 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
     ),
     (
         "LayoutItem",
-        &[Element::Plot, Element::Widget, Element::Empty],
+        Element::LAYOUT_ITEMS,
         &[
             "flex_basis",
             "auto_basis",
@@ -84,7 +84,7 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
     ),
     (
         "TextBox",
-        &[Element::Plot],
+        &[Element::TextBox],
         &[
             "background",
             "border_color",
@@ -121,10 +121,19 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
             "preferred_height",
         ],
     ),
-    ("Concat", &[Element::Chart, Element::Plot], &["gap"]),
+    (
+        "Concat",
+        &[
+            Element::HConcat,
+            Element::VConcat,
+            Element::FacetRow,
+            Element::FacetColumn,
+        ],
+        &["gap"],
+    ),
     (
         "Wrap",
-        &[Element::Chart, Element::Plot],
+        &[Element::Wrap, Element::FacetWrap],
         &["min_column_width", "max_columns", "gap"],
     ),
     (

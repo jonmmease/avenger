@@ -818,7 +818,7 @@ fn layout_cascades_sizing_and_alignment_on_the_direct_child() {
         [[0., 0., 400., 24.], [0., 0., 60., 24.], [60., 0., 60., 24.]]
     );
     // A zero shrink factor still respects the minimum on the outer box.
-    let bounded = run(None, ".tools > plot { min-width: 80px }");
+    let bounded = run(None, ".tools > layout { min-width: 80px }");
     assert_eq!(bounded[1][2], 80.);
     let between = run(Some(JustifyContent::SpaceBetween), "");
     assert_eq!(between[2][0], 340.);
@@ -866,8 +866,8 @@ fn layout_wraps_then_grows_each_line_with_its_own_weights() {
             .unwrap();
         let css=match source {
             0=>"",
-            1=>".tools { flex-wrap:wrap; gap:10px } .tools > plot { flex:1 1 100px } #b {flex-grow:2}",
-            _=>".tools {flex-wrap:wrap;gap:10px} .tools > plot {flex-basis:100px}",
+            1=>".tools { flex-wrap:wrap; gap:10px } .tools > layout { flex:1 1 100px } #b {flex-grow:2}",
+            _=>".tools {flex-wrap:wrap;gap:10px} .tools > layout {flex-basis:100px}",
         };
         let mut eval =
             ChartEvaluator::new(chart, cascade_with(css), engine(), Registry::new()).unwrap();
@@ -1598,7 +1598,7 @@ fn controls_share_only_the_length_their_active_layout_can_use() {
         };
         let cap = if vertical { "max-height" } else { "max-width" };
         let track = if vertical { "rows" } else { "columns" };
-        let growth = ".player > plot {flex-grow:1}";
+        let growth = "layout.player[guide] > plot {flex-grow:1}";
         let cross = if vertical { "row" } else { "column" };
         let stretch = format!(".buttons {{flex-direction:{cross};align-items:stretch}}");
         let grid = format!(".player {{ display:grid;grid-template-{track}:1fr }}");

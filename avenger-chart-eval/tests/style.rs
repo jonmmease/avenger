@@ -233,6 +233,126 @@ fn a_nested_band_axis_has_a_level_for_each_level() {
 }
 
 #[test]
+fn layout_items_and_overlay_children_have_their_own_selectors() {
+    use avenger_chart::proto::{Anchored, Layout, TextBox};
+    let plot = Plot::cartesian([CartesianLayer::symbol(
+        penguins(),
+        SymbolMark::builder().x("flipper").y("mass"),
+    )]);
+    let panel =
+        Layout::builder().children([NodeBuilder::from(TextBox::new("Length")), plot.into()]);
+    let chart = Chart::builder(
+        Anchored::builder().children([NodeBuilder::from(panel), TextBox::new("badge").into()]),
+    )
+    .build()
+    .unwrap();
+    let mut eval = evaluator(
+        chart,
+        cascade(
+            "
+        overlay > chart > layout { gap: 7px; }
+        layout > text-box { font-size: 18px; }
+        overlay > chart > text-box { font-size: 14px; }
+        plot { font-size: 24px; }
+    ",
+        ),
+    );
+    let tree = eval.style_tree();
+    let overlay = part(tree, tree.root(), Element::Overlay);
+    let layout = part(tree, part(tree, overlay, Element::Chart), Element::Layout);
+    assert_eq!(attribute(tree, layout, "overlay-root"), "true");
+    assert_eq!(elements(tree, layout), [Element::TextBox, Element::Plot]);
+    let labels = nodes_of(tree, Element::TextBox);
+    let plot = part(tree, layout, Element::Plot);
+    let styles = eval.styles(&HostInputs::sized(400., 300.));
+    assert_eq!(styles[layout].number(Property::ColumnGap), Some(7.));
+    assert_eq!(styles[labels[0]].number(Property::FontSize), Some(18.));
+    assert_eq!(styles[labels[1]].number(Property::FontSize), Some(14.));
+    assert_eq!(styles[plot].number(Property::FontSize), Some(24.));
+}
+
+#[test]
+fn facet_compositions_and_their_headers_have_separate_selectors() {
+    use avenger_chart::proto::TextBox;
+    let cells = || {
+        Node::partitions(&penguins(), "species", PartitionOrder::Ascending, |_| {
+            Ok(TextBox::new("panel"))
+        })
+        .unwrap()
+    };
+    let sheet = cascade(
+        "
+        :is(hconcat, vconcat, wrap) { gap: 5px; }
+        :is(facet-row, facet-column, facet-wrap) { gap: 9px; }
+        facet-row > facet > label { margin: 13px; }
+    ",
+    );
+    for (node, element, header) in [
+        (
+            NodeBuilder::from(
+                Concat::new(Direction::Column)
+                    .facet("species")
+                    .children(cells()),
+            ),
+            Element::FacetRow,
+            Some("row"),
+        ),
+        (
+            Concat::new(Direction::Row)
+                .facet("species")
+                .children(cells())
+                .into(),
+            Element::FacetColumn,
+            Some("column"),
+        ),
+        (
+            Wrap::builder().facet("species").children(cells()).into(),
+            Element::FacetWrap,
+            Some("wrap"),
+        ),
+        (
+            Concat::new(Direction::Row)
+                .children([TextBox::new("a"), TextBox::new("b")])
+                .into(),
+            Element::HConcat,
+            None,
+        ),
+        (
+            Concat::new(Direction::Column)
+                .children([TextBox::new("a"), TextBox::new("b")])
+                .into(),
+            Element::VConcat,
+            None,
+        ),
+        (
+            Wrap::builder()
+                .children([TextBox::new("a"), TextBox::new("b")])
+                .into(),
+            Element::Wrap,
+            None,
+        ),
+    ] {
+        let mut eval = evaluator(Chart::builder(node).build().unwrap(), sheet.clone());
+        let tree = eval.style_tree();
+        let container = part(tree, tree.root(), element);
+        assert!(nodes_of(tree, Element::Plot).is_empty());
+        let label = header.map(|kind| {
+            let facet = part(tree, container, Element::Facet);
+            assert_eq!(attribute(tree, facet, "type"), kind);
+            part(tree, facet, Element::Label)
+        });
+        let styles = eval.styles(&HostInputs::sized(400., 300.));
+        assert_eq!(
+            styles[container].number(Property::RowGap),
+            Some(if header.is_some() { 9. } else { 5. })
+        );
+        if let (Element::FacetRow, Some(label)) = (element, label) {
+            assert_eq!(styles[label].number(Property::Margin), Some(13.));
+        }
+    }
+}
+
+#[test]
 fn stylesheets_select_marks_and_plots_by_their_roles() {
     let symbols = |role: &str| {
         CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass")).role(role)
@@ -258,10 +378,12 @@ fn stylesheets_select_marks_and_plots_by_their_roles() {
     let plots = nodes_of(tree, Element::Plot);
     let areas = nodes_of(tree, Element::PlotArea);
     assert_eq!(areas.len(), 2);
-    assert_eq!(tree.parent(areas[0]), Some(plots[1]));
-    assert_eq!(tree.parent(areas[1]), Some(plots[2]));
-    assert_eq!(attribute(tree, plots[0], "role"), "panels");
-    assert_eq!(attribute(tree, plots[1], "role"), "");
+    assert_eq!(plots.len(), 2);
+    assert_eq!(tree.parent(areas[0]), Some(plots[0]));
+    assert_eq!(tree.parent(areas[1]), Some(plots[1]));
+    let concat = nodes_of(tree, Element::HConcat)[0];
+    assert_eq!(attribute(tree, concat, "role"), "panels");
+    assert_eq!(attribute(tree, plots[0], "role"), "");
     let marks: Vec<NodeId> = (nodes_of(tree, Element::Mark).into_iter())
         .filter(|node| tree.node(*node).attribute_str("store").is_none())
         .collect();

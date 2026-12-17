@@ -11,8 +11,8 @@ chart {
 }
 
 /* Texts take the color of the chart, the foreground. 1rem is 10px at a text scale of 1. */
-:is(chart, plot[type=layout] > plot) > title { font-size: 1.3rem; font-weight: bold; offset: 10; }
-:is(chart, plot[type=layout] > plot) > title > subtitle { font-size: 1.2rem; font-weight: normal; }
+:is(chart, layout > :is(plot, hconcat, vconcat, wrap, facet-row, facet-column, facet-wrap)) > title { font-size: 1.3rem; font-weight: bold; offset: 10; }
+:is(chart, layout > :is(plot, hconcat, vconcat, wrap, facet-row, facet-column, facet-wrap)) > title > subtitle { font-size: 1.2rem; font-weight: normal; }
 attribution { font-size: 1rem; }
 axis > title, legend > title, facet > title { font-size: 1.1rem; font-weight: bold; }
 /* The titles of guides stand apart from their labels: 2 on a continuous axis, 4 on a discrete
@@ -51,7 +51,7 @@ grid {
 }
 /* A plot without a size counts at 200 by 200 in a chart that takes its natural size, except
    along a discrete position scale, whose length is 20 pixels for each step. */
-plot:is([type=canvas], [type=cartesian], [type=polar], [type=geo]) > plot-area { contain-intrinsic-size: 200; }
+plot > plot-area { contain-intrinsic-size: 200; }
 /* A single plot used as a guide fills its own line unless it requests a length.
    Its thickness comes from the guide, the plot's content or an explicit size. */
 plot[guide] > plot-area { contain-intrinsic-width: none; contain-intrinsic-height: none; }
@@ -87,9 +87,8 @@ plot[type=cartesian] > plot-area {
             env(background, white));
 }
 /* Compositions space their children 20 apart, and a wrap's columns are at least 160 wide. */
-plot:is([type=hconcat], [type=vconcat], [type=wrap], [type=facet_row], [type=facet_column],
-        [type=facet_wrap]) { gap: 20; }
-plot:is([type=wrap], [type=facet_wrap]) { min-column-width: 160; }
+hconcat, vconcat, wrap, facet-row, facet-column, facet-wrap { gap: 20; }
+wrap, facet-wrap { min-column-width: 160; }
 /* The titles and labels of facets stand above their columns and wraps, and to the right of
    their rows, whose labels read down. */
 facet { orient: top; }

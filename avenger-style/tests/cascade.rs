@@ -584,8 +584,7 @@ fn a_mark_matches_its_kind_and_its_prefixed_name() {
 #[test]
 fn structural_pseudo_classes_and_has_match_the_tree() {
     let mut tree = StyleTree::new(Element::Chart);
-    let row = tree.add(tree.root(), Element::Plot);
-    tree.set_attribute(row, "type", "hconcat");
+    let row = tree.add(tree.root(), Element::HConcat);
     let first = tree.add(row, Element::Chart);
     let second = tree.add(row, Element::Chart);
     let plot = tree.add(second, Element::Plot);
@@ -594,9 +593,9 @@ fn structural_pseudo_classes_and_has_match_the_tree() {
     tree.set_attribute_forms(bar, "type", "bar", "bar");
     let computed = styles(
         &with(
-            "plot[type=hconcat] > chart:nth-of-type(2) { background: red; }
+            "hconcat > chart:nth-of-type(2) { background: red; }
              plot:has(> mark[type=bar]) { color: blue; }
-             plot[type=hconcat] > chart:first-child { background: green; }
+             hconcat > chart:first-child { background: green; }
              :root { background: yellow; }",
         ),
         &tree,
@@ -1285,7 +1284,9 @@ fn the_parts_of_a_guide_take_the_properties_of_their_parts() {
     // An x axis of a log scale and a y axis of a band scale, each with a title, labels, and ticks,
     // a colorbar with a ramp, and a facet with labels.
     let mut tree = StyleTree::new(Element::Chart);
-    let plot = tree.add(tree.root(), Element::Plot);
+    let row = tree.add(tree.root(), Element::FacetRow);
+    let chart = tree.add(row, Element::Chart);
+    let plot = tree.add(chart, Element::Plot);
     let axis = |tree: &mut StyleTree, channel: &str, scale: &str, kind: &str| {
         let axis = tree.add(plot, Element::Axis);
         tree.set_attribute(axis, "channel", channel);
@@ -1302,7 +1303,7 @@ fn the_parts_of_a_guide_take_the_properties_of_their_parts() {
     tree.set_attribute(colorbar, "type", "colorbar");
     let ramp = tree.add(colorbar, Element::Ramp);
     let colorbar_label = tree.add(colorbar, Element::Label);
-    let facet = tree.add(plot, Element::Facet);
+    let facet = tree.add(row, Element::Facet);
     tree.set_attribute(facet, "type", "row");
     let facet_title = tree.add(facet, Element::Title);
     let facet_label = tree.add(facet, Element::Label);
@@ -1496,8 +1497,7 @@ fn a_tree_adds_only_the_parts_of_an_element() {
 #[test]
 fn layout_defaults_and_item_shorthands_use_the_cascade() {
     let mut tree = StyleTree::new(Element::Chart);
-    let row = tree.add(tree.root(), Element::Plot);
-    tree.set_attribute(row, "type", "layout");
+    let row = tree.add(tree.root(), Element::Layout);
     let [a, b] = [1, 2].map(|n| {
         let id = tree.add(row, Element::Plot);
         tree.set_inline(
@@ -1522,7 +1522,7 @@ fn layout_defaults_and_item_shorthands_use_the_cascade() {
         assert_eq!(s[b].number(Property::FlexGrow), Some(2.));
     }
     let s = styles(
-        &with("empty {flex: /* fixed */ none} widget {flex:auto} plot > plot {flex:3 0 0px}"),
+        &with("empty {flex: /* fixed */ none} widget {flex:auto} layout > plot {flex:3 0 0px}"),
         &tree,
         &host,
     );
@@ -1535,9 +1535,9 @@ fn layout_defaults_and_item_shorthands_use_the_cascade() {
 #[test]
 fn grid_shorthands_set_both_lines_and_tracks_resolve_units() {
     let mut tree = StyleTree::new(Element::Chart);
-    let grid = tree.add(tree.root(), Element::Plot);
+    let grid = tree.add(tree.root(), Element::Layout);
     let child = tree.add(grid, Element::Plot);
-    let s=styles(&with("plot { --tracks: auto 2em 0.5fr; font-size: 14px; grid-template-columns:var(--tracks) } plot > plot { grid-row: 2 / span 3; grid-column-start: 4; grid-column: span 2 }"),&tree,&HostInputs::default());
+    let s=styles(&with("layout { --tracks: auto 2em 0.5fr; font-size: 14px; grid-template-columns:var(--tracks) } layout > plot { grid-row: 2 / span 3; grid-column-start: 4; grid-column: span 2 }"),&tree,&HostInputs::default());
     let Computed::Sequence(tracks) = s[grid].get(Property::GridTemplateColumns) else {
         panic!()
     };
