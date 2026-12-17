@@ -270,6 +270,34 @@ impl Parser<'_> {
         marker.complete(self, NAME_LIST);
     }
 
+    pub(super) fn output_alias(&mut self) {
+        if self.keyword_at(0, "AS") && self.keyword_at(1, "COLUMN") && self.nth(2) == L_PAREN {
+            let marker = self.start();
+            self.bump_keyword();
+            self.column_alias();
+            marker.complete(self, ALIAS);
+        } else {
+            self.alias(NameRole::Alias);
+        }
+    }
+
+    pub(super) fn column_list_or_selectors(&mut self) {
+        let marker = self.start();
+        self.paren_list(
+            |p| {
+                if (p.keyword_at(0, "COLUMN") || p.keyword_at(0, "COLUMNS")) && p.nth(1) == L_PAREN
+                {
+                    p.column_alias();
+                    true
+                } else {
+                    p.name_ref(NameRole::Column)
+                }
+            },
+            false,
+        );
+        marker.complete(self, NAME_LIST);
+    }
+
     pub(super) fn column_alias(&mut self) {
         let marker = self.start();
         self.bump_keyword();

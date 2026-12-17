@@ -157,6 +157,14 @@ impl Pass<'_> {
                             .is_some_and(|ty| supported(&ty))
                 }
                 ast::Expr::PathExpr(path) => {
+                    if path
+                        .syntax()
+                        .parent()
+                        .and_then(ast::IsExpr::cast)
+                        .is_some_and(|is| self.table_columns.presence(&is).is_some())
+                    {
+                        continue;
+                    }
                     let Some(names) = path.path().and_then(|p| p.names()) else {
                         return Origin::Runtime(None);
                     };

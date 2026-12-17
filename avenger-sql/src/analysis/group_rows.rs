@@ -321,6 +321,7 @@ impl Pass<'_> {
         );
         let leaf = self.qualifiers.fresh("__group_rows").table().to_string();
         let col = |name: &String, column: Column| Col {
+            origins: Vec::new(),
             name: name.clone(),
             column,
             definition: None,

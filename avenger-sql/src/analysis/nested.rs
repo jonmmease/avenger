@@ -193,6 +193,7 @@ impl Pass<'_> {
         let visible = left.columns.len();
         let mut columns = left.columns.clone();
         columns.push(Col {
+            origins: Vec::new(),
             name: "$row".to_string(),
             column: row_column.clone(),
             definition: None,
@@ -485,6 +486,7 @@ impl Pass<'_> {
         failed
             .columns
             .extend(names.iter().map(|(name, definition)| Col {
+                origins: Vec::new(),
                 name: name.clone(),
                 column: Column::from_name(name),
                 definition: *definition,

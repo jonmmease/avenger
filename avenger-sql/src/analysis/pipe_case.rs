@@ -328,6 +328,19 @@ impl Pass<'_> {
             .collect();
         let columns = (columns.iter().enumerate())
             .map(|(index, col)| Col {
+                origins: col
+                    .origins
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        branches.iter().all(|(branch, _)| {
+                            branch
+                                .columns
+                                .get(index)
+                                .is_some_and(|col| col.origins.contains(id))
+                        })
+                    })
+                    .collect(),
                 name: col.name.clone(),
                 column: Column::new(Some(qualifier.clone()), output_name(index)),
                 definition: col.definition,

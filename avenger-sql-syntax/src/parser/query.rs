@@ -380,7 +380,7 @@ impl Parser<'_> {
             self.expr();
             ON_CONDITION
         } else if self.eat_keyword("USING") {
-            self.name_list(NameRole::Column);
+            self.column_list_or_selectors();
             USING_CONDITION
         } else {
             marker.abandon(self);
@@ -1235,7 +1235,7 @@ impl Parser<'_> {
                 marker.complete(self, WILDCARD);
                 return;
             }
-            self.alias(NameRole::Alias);
+            self.output_alias();
             marker.complete(self, SELECT_ITEM);
             return;
         }
@@ -1260,7 +1260,7 @@ impl Parser<'_> {
         if self.at_keyword("EXCEPT") {
             let except = self.start();
             self.bump_keyword();
-            self.name_list(NameRole::Column);
+            self.column_list_or_selectors();
             except.complete(self, EXCEPT_LIST);
         }
         if self.at_keyword("REPLACE") && self.nth(1) == L_PAREN {
@@ -1338,7 +1338,7 @@ impl Parser<'_> {
                         marker.complete(p, AGGREGATE_ITEM);
                         return;
                     }
-                    p.alias(NameRole::Alias);
+                    p.output_alias();
                     p.order_suffix(false);
                     marker.complete(p, AGGREGATE_ITEM);
                 },
@@ -1380,7 +1380,7 @@ impl Parser<'_> {
         }
         let marker = self.start();
         self.expr();
-        self.alias(NameRole::Alias);
+        self.output_alias();
         self.order_suffix(true);
         marker.complete(self, GROUP_ITEM);
     }

@@ -283,7 +283,7 @@ ReturnStar =
   NameRef '.' '*' ('except' NameList)?
 
 ColumnAlias =
-  'column' '(' NameRef ')'
+  ('column' | 'columns') '(' NameRef ')'
 
 /// `RETURNS type`, or `RETURNS TABLE<...>` of a table function.
 ReturnsClause =
@@ -318,11 +318,11 @@ Path =
 
 /// `[AS] name`
 Alias =
-  'as'? Name
+  'as'? (Name | ColumnAlias)
 
 /// `(name, ...)`
 NameList =
-  '(' (NameRef (',' NameRef)* ','?)? ')'
+  '(' ((NameRef | ColumnAlias) (',' (NameRef | ColumnAlias))* ','?)? ')'
 
 /// A path, or paths in parentheses, of an `UNPIVOT`.
 PathList =

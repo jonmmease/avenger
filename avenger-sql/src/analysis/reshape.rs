@@ -319,6 +319,7 @@ impl Pass<'_> {
     /// A column without a plan, for the model after an error.
     pub(super) fn syntax_col(&self, name: &str) -> Col {
         Col {
+            origins: Vec::new(),
             name: name.to_string(),
             column: Column::from_name(name),
             definition: None,

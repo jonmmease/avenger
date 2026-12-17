@@ -486,6 +486,20 @@ impl Pass<'_> {
     /// The plan of `expr` in `scope`.
     pub(crate) fn expr(&mut self, expr: &ast::Expr, scope: Scope) -> Option<Expr> {
         let range = expr.syntax().text_range();
+        if scope.clause == "Pipe IF condition" {
+            if let ast::Expr::IsExpr(is) = expr {
+                if let Some(present) = self.table_columns.presence(is) {
+                    return Some(datafusion::logical_expr::lit(present));
+                }
+            }
+        }
+        if self.read_selector(expr) {
+            if self.plural(expr) {
+                self.error(range, "COLUMNS requires a list of expressions");
+                return None;
+            }
+            return self.selected_items(expr, scope)?.pop().map(|(_, e)| e);
+        }
         match expr {
             ast::Expr::WithExpr(w) => self.with_expr(w, scope),
             ast::Expr::Literal(literal) => self.literal(literal),
@@ -3097,16 +3111,24 @@ impl Pass<'_> {
         order: &ast::OrderBy,
         scope: Scope,
     ) -> Option<Vec<SortExpr>> {
-        let keys: Vec<Option<SortExpr>> = order
-            .order_keys()
-            .map(|key| {
-                let expr = self.child(key.expr(), scope)?;
-                let (asc, nulls_first) = direction(&key);
-                self.check_key(&expr, scope, key.syntax().text_range(), "ORDER BY")?;
-                Some(SortExpr::new(expr, asc, nulls_first))
-            })
-            .collect();
-        keys.into_iter().collect()
+        let mut keys = Vec::new();
+        for key in order.order_keys() {
+            let e = key.expr()?;
+            let (asc, nulls_first) = direction(&key);
+            let values = if self.plural(&e) {
+                self.selected_items(&e, scope)?
+                    .into_iter()
+                    .map(|(_, e)| e)
+                    .collect()
+            } else {
+                vec![self.expr(&e, scope)?]
+            };
+            for expr in values {
+                self.check_key(&expr, scope, key.range(), "ORDER BY")?;
+                keys.push(SortExpr::new(expr, asc, nulls_first));
+            }
+        }
+        Some(keys)
     }
 
     fn having_filter(
@@ -5185,10 +5207,18 @@ impl Pass<'_> {
             );
             return None;
         }
-        let partition: Vec<Option<Expr>> = (spec.partition.iter())
-            .flat_map(|partition| partition.exprs().collect::<Vec<_>>())
-            .map(|expr| self.expr(&expr, scope))
-            .collect();
+        let mut partition = Vec::new();
+        for expr in spec.partition.iter().flat_map(|p| p.exprs()) {
+            if self.plural(&expr) {
+                partition.extend(
+                    self.selected_items(&expr, scope)?
+                        .into_iter()
+                        .map(|(_, e)| Some(e)),
+                );
+            } else {
+                partition.push(self.expr(&expr, scope));
+            }
+        }
         let order = match (&spec.order, ranked) {
             (_, Some(ranked)) => Some(ranked),
             (Some(order), None) => self.sort_keys(order, scope),
