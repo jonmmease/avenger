@@ -43,6 +43,7 @@ fn holds_comments(kind: SyntaxKind) -> bool {
             | PIPE_SET_OPERATION
             | PIPE_RECURSIVE_UNION
             | PIPE_IF
+            | PIPE_CASE
             | PIPE_JOIN
             | PIPE_CALL
             | PIPE_SAMPLE

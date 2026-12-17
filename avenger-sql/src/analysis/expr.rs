@@ -668,7 +668,7 @@ impl Pass<'_> {
                 let projected = matches!(scope.clause, "pipe EXTEND" | "pipe SELECT" | "pipe SET");
                 // A global aggregate has one row even when the join finds
                 // no key. A filter or limit above it can still discard that row.
-                if correlated && scope.clause != "Pipe IF condition expression" {
+                if correlated && scope.clause != super::pipe_case::CONDITION {
                     if let Some((input, steps)) = scalar_aggregate(plan) {
                         self.check_correlation(plan, scope, range)?;
                         let plan = project_scalar(input, steps, int(1))
@@ -680,7 +680,7 @@ impl Pass<'_> {
                 if projected
                     || correlated
                         && matches!(plan, LogicalPlan::Limit(_))
-                        && scope.clause != "Pipe IF condition expression"
+                        && scope.clause != super::pipe_case::CONDITION
                 {
                     self.check_correlation(plan, scope, range)?;
                     let (input, skip, fetch, _) = split_limit(rows.plan?);
@@ -1793,7 +1793,7 @@ impl Pass<'_> {
         let Some((mut expr, rest)) = found else {
             if self.ended_var(&first, &scope) {
                 let at = refs[0].syntax().text_range();
-                self.report(at, super::pipe_if::ENDED)
+                self.report(at, super::pipe_case::ENDED)
                     .help(format!("add `|> AS {first}` after the IF"));
                 return None;
             }
@@ -2609,7 +2609,7 @@ impl Pass<'_> {
                     "pipe SELECT" | "pipe EXTEND" | "pipe SET" => true,
                     // A function body is checked again in its caller's scope.
                     "pipe WHERE clause"
-                    | "Pipe IF condition expression"
+                    | super::pipe_case::CONDITION
                     | super::script::FUNCTION_BODY => false,
                     clause => {
                         self.report(range, format!("Unsupported IN or NOT IN subquery in {clause}"))
@@ -2646,7 +2646,7 @@ impl Pass<'_> {
                     || matches!(plan, LogicalPlan::Limit(_))
                     || scalar_aggregate(plan).is_some())
                     && correlated
-                    && scope.clause != "Pipe IF condition expression";
+                    && scope.clause != super::pipe_case::CONDITION;
                 let semi_join = direct && in_expr.not_kw().is_none() && native_key(&ty);
                 // Projected membership must keep every outer row and distinguish
                 // an empty set from a miss against a set containing NULL.

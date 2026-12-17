@@ -30,7 +30,7 @@ mod model;
 mod module;
 mod nested;
 mod panels;
-mod pipe_if;
+mod pipe_case;
 mod print;
 mod query;
 mod records;

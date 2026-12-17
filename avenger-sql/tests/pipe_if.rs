@@ -538,3 +538,25 @@ async fn a_per_row_condition_runs_scalar_subqueries_and_nests() {
     let text = "DECLARE pick INT64 DEFAULT 2;\nFROM t |> IF pick = 1 THEN () ELSEIF x > 2 THEN (|> WHERE EXISTS (FROM u |> WHERE u.x = t.x)) ELSE (|> WHERE x = 1) |> SELECT x";
     assert_eq!(sorted_with(text, &[("pick", 2)]).await, ["x", "1", "3"]);
 }
+
+#[tokio::test]
+async fn omitted_case_fallback_uses_only_unmatched_rows() {
+    assert_eq!(
+        sorted("FROM t |> CASE WHEN x = 1 THEN (|> WHERE FALSE) END |> SELECT x").await,
+        ["x", "2", "3"]
+    );
+    assert_eq!(ordered("FROM t |> LIMIT 1 |> SELECT 1 AS x |> CASE WHEN NULL THEN () WHEN TRUE THEN (|> CASE WHEN FALSE THEN (|> WHERE FALSE) END) END").await, ["x","1"]);
+    for field in ["1 AS y", "'a' AS x"] {
+        let sql = format!(
+            "FROM t |> LIMIT 1 |> SELECT 1 AS x |> CASE WHEN TRUE THEN (|> SELECT {field}) END"
+        );
+        let (message, at) = error(&sql);
+        assert!(message.contains("Omitting ELSE"), "{message}");
+        assert_eq!(at, "END");
+    }
+    let (message, at) = error(
+        "FROM t |> SELECT x |> CASE WHEN TRUE THEN () WHEN FALSE THEN (|> SELECT 'a' AS x) END",
+    );
+    assert!(message.contains("incompatible types"), "{message}");
+    assert_eq!(at, "CASE");
+}
