@@ -147,7 +147,9 @@ async fn a_call_that_leaves_out_an_out_target_gives_the_instance_a_variable_of_i
 #[test]
 fn the_errors_of_the_definitions_and_the_calls_of_components() {
     let counter = |call: &str| {
-        format!("DECLARE clicks INT64;\nDECLARE label STRING;\n{CLICK_COUNTER}\nFROM one_row |> SELECT {call} AS chart")
+        format!(
+            "DECLARE clicks INT64;\nDECLARE label STRING;\n{CLICK_COUNTER}\nFROM one_row |> SELECT {call} AS chart"
+        )
     };
     let cases: Vec<(String, &str, &str)> = vec![
         (
@@ -232,12 +234,12 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
         ),
         (
             counter("vconcat(click_counter(&clicks, id => 'one'), click_counter(&clicks, id => 'one'))"),
-            "the calls of the id `one` show one instance, which draws in one place of its chart, and this chart calls it twice: give this call an `id` of its own",
+            "The instance ID `one` is already declared in this scope",
             "click_counter(&clicks, id => 'one')",
         ),
         (
             counter("vconcat(click_counter(&clicks, id => 'one'), click_counter(&clicks, id => 'two'))"),
-            "the instances `one` and `two` write `clicks`, and one writer sets a variable: give this call a variable of its own, or the `id` of the other call, as `id => 'one'`, so the two calls show one instance",
+            "the instances `one` and `two` write `clicks`, and one writer sets a variable. Give this call a variable of its own",
             "click_counter(&clicks, id => 'two')",
         ),
         (
@@ -247,7 +249,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
         ),
         (
             format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&clicks, id => 'one') AS chart;\nFROM one_row |> SELECT click_counter(id => 'one') AS chart"),
-            "the calls of the id `one` show one instance, and its first call gives `&clicks` at the target `n_clicks`: give this call the target of the first, or an `id` of its own",
+            "The instance ID `one` is already declared in this scope",
             "click_counter(id => 'one')",
         ),
         (
@@ -297,7 +299,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
         ),
         (
             format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&clicks, color => 'red', id => 'one') AS chart;\nFROM one_row |> SELECT click_counter(&clicks, color => 'blue', id => 'one') AS chart"),
-            "the calls of the id `one` show one instance, and its first call gives `color` another value: give this call the value of the first, or an `id` of its own",
+            "The instance ID `one` is already declared in this scope",
             "click_counter(&clicks, color => 'blue', id => 'one')",
         ),
         (
@@ -387,26 +389,59 @@ async fn the_marks_of_two_instances_have_identities_of_their_own() {
     );
 }
 
-#[tokio::test]
-async fn calls_of_one_id_show_one_instance() {
+#[test]
+fn identical_declarations_still_conflict() {
+    let call = "click_counter(&a, id => 'counter')";
     let text = format!(
-        "DECLARE a INT64;\n{CLICK_COUNTER}\n\
-         FROM one_row |> SELECT click_counter(&a, id => 'counter') AS chart;\n\
-         FROM one_row |> SELECT click_counter(&a, id => 'counter') AS chart"
+        "DECLARE a INT64; {CLICK_COUNTER} FROM one_row |> SELECT {call} AS first; FROM one_row |> SELECT {call} AS second"
     );
     let analysis = pass::analysis(&text);
+    let error = analysis
+        .diagnostics
+        .iter()
+        .find(|d| d.message.contains("already declared"))
+        .expect("second declaration");
+    assert_eq!(usize::from(error.range.start()), text.rfind(call).unwrap());
+    assert!(error.help.as_ref().unwrap().contains("first"));
+}
+
+#[test]
+fn tool_ids_are_unique_across_statements_ignoring_case() {
+    let text =
+        "CREATE TOOL t() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
+    FROM one_row |> AGGREGATE mark_text(text => 'a', tools => [t(id => 'Inspect')]) AS chart;
+    FROM one_row |> AGGREGATE mark_text(text => 'b', tools => [t(id => 'inspect')]) AS chart";
+    let analysis = pass::analysis(text);
     assert!(
-        analysis.diagnostics.is_empty(),
+        analysis
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("already declared")
+                && usize::from(d.range.start()) == text.rfind("t(id").unwrap()),
         "{:?}",
         analysis.diagnostics
     );
-    let names: Vec<&str> = (analysis.statements.iter())
-        .filter_map(|statement| match &statement.plan {
-            StatementPlan::Variable { name, .. } => Some(name.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(names, ["a", "a"]);
+}
+
+#[test]
+fn widgets_and_components_share_a_control_id_scope() {
+    let widget = "FROM one_row |> AGGREGATE slider(&n,domain=>[1,3],id=>'pick') AS chart";
+    let component = "FROM one_row |> SELECT label_control(id=>'Pick') AS chart";
+    for (first, second) in [(widget, component), (component, widget)] {
+        let text = format!(
+            "DECLARE n INT64 DEFAULT 1; IMPORT MODULE avenger.controls.*;
+            CREATE COMPONENT label_control() BEGIN
+            FROM one_row |> AGGREGATE mark_text(text=>'label') AS chart; END;
+            {first}; {second}"
+        );
+        let errors = pass::errors(&text);
+        assert!(
+            errors
+                .iter()
+                .any(|(m, _)| m.contains("widget") && m.contains("component")),
+            "{errors:?}"
+        );
+    }
 }
 
 #[test]
@@ -1856,7 +1891,9 @@ fn the_errors_of_the_calls_of_components_in_the_view_of_a_component() {
         assert_eq!(found, [(message.to_string(), at.to_string())], "{text}");
     }
     // An error of a part of two instances stands once at the call of each.
-    let text = format!("{knob}\nCREATE COMPONENT c() BEGIN FROM one_row |> SELECT knob(1, size => 2) AS chart; END;\nFROM one_row |> SELECT vconcat(c(id => 'x'), c(id => 'y')) AS chart");
+    let text = format!(
+        "{knob}\nCREATE COMPONENT c() BEGIN FROM one_row |> SELECT knob(1, size => 2) AS chart; END;\nFROM one_row |> SELECT vconcat(c(id => 'x'), c(id => 'y')) AS chart"
+    );
     let analysis = pass::analysis(&text);
     assert_eq!(analysis.diagnostics.len(), 2, "{:?}", analysis.diagnostics);
 }
@@ -1968,7 +2005,9 @@ FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, 
         .collect();
     assert_eq!(
         messages,
-        ["In ruler: Component tick draws in `controls => [...]` of a view that draws as a control itself, and a control holds no controls"]
+        [
+            "In ruler: Component tick draws in `controls => [...]` of a view that draws as a control itself, and a control holds no controls"
+        ]
     );
 }
 
@@ -1978,18 +2017,24 @@ fn a_call_whose_id_names_an_instance_of_another_component_reports_the_clash() {
     let red = label_component("red");
     let cases = [
         (
-            format!("DECLARE a INT64;\nIMPORT MODULE sliders;\n{red}\nFROM one_row |> SELECT red('a', id => 'x') AS chart;\nFROM one_row |> SELECT sliders.one_knob(&a, id => 'x') AS chart"),
-            "the id `x` names an instance of component red, and this call calls component sliders.one_knob",
+            format!(
+                "DECLARE a INT64;\nIMPORT MODULE sliders;\n{red}\nFROM one_row |> SELECT red('a', id => 'x') AS chart;\nFROM one_row |> SELECT sliders.one_knob(&a, id => 'x') AS chart"
+            ),
+            "The instance ID `x` is already declared in this scope",
             "sliders.one_knob(&a, id => 'x')",
         ),
         (
-            format!("DECLARE a INT64;\nIMPORT MODULE sliders;\n{red}\nFROM one_row |> SELECT sliders.one_knob(&a, id => 'x') AS chart;\nFROM one_row |> SELECT red('a', id => 'x') AS chart"),
-            "the id `x` names an instance of component sliders.one_knob, and this call calls component red",
+            format!(
+                "DECLARE a INT64;\nIMPORT MODULE sliders;\n{red}\nFROM one_row |> SELECT sliders.one_knob(&a, id => 'x') AS chart;\nFROM one_row |> SELECT red('a', id => 'x') AS chart"
+            ),
+            "The instance ID `x` is already declared in this scope",
             "red('a', id => 'x')",
         ),
         (
-            format!("DECLARE a INT64;\nIMPORT MODULE sliders.*;\n{red}\nFROM one_row |> SELECT red('a', id => 'x') AS chart;\nFROM one_row |> SELECT one_knob(&a, id => 'x') AS chart"),
-            "the id `x` names an instance of component red, and this call calls component one_knob",
+            format!(
+                "DECLARE a INT64;\nIMPORT MODULE sliders.*;\n{red}\nFROM one_row |> SELECT red('a', id => 'x') AS chart;\nFROM one_row |> SELECT one_knob(&a, id => 'x') AS chart"
+            ),
+            "The instance ID `x` is already declared in this scope",
             "one_knob(&a, id => 'x')",
         ),
     ];
@@ -2015,7 +2060,7 @@ fn a_call_whose_id_names_an_instance_of_another_component_reports_the_clash() {
             found[0]
                 .2
                 .as_deref()
-                .is_some_and(|help| help.contains("cells of a file")),
+                .is_some_and(|help| help.contains("first call")),
             "{found:?}"
         );
     }
@@ -2098,7 +2143,7 @@ fn a_component_cannot_read_raw_history_from_a_module() {
         FROM one_row |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
     END;";
     let catalog = pass::catalog().with_module(&["hidden"], module);
-    let text="DECLARE n INT64; IMPORT MODULE hidden; FROM one_row |> SELECT hidden.counter(&n, id=>'c') AS chart";
+    let text = "DECLARE n INT64; IMPORT MODULE hidden; FROM one_row |> SELECT hidden.counter(&n, id=>'c') AS chart";
     let a = pass::analysis_in(&catalog, text);
     assert!(
         a.diagnostics
@@ -2136,7 +2181,7 @@ fn two_writers_of_one_target_in_the_view_of_a_component_are_an_error() {
     let cases = [
         (
             twin("hconcat(knob(&total, 5, id => 'a'), knob(&total, 7, id => 'b'))", ""),
-            "In twin: the instances `a` and `b` write `total`, and one writer sets a variable: give this call a variable of its own, or the `id` of the other call, as `id => 'a'`, so the two calls show one instance",
+            "In twin: the instances `a` and `b` write `total`, and one writer sets a variable. Give this call a variable of its own",
         ),
         (
             twin("knob(&total, 5, id => 'a')", "SET total = 1; "),
@@ -2574,7 +2619,7 @@ async fn nested_writers_forward_the_field_and_reserve_their_owner_before_the_fir
     let head = "IMPORT MODULE controls; DECLARE picked SELECTION;
         FROM t |> WHERE selected(picked, exclude=>'MASS.PART.RANGE') |> SELECT x;";
     let call = "FROM t |> AGGREGATE controls.panel(&picked,x,id=>'mass') AS chart;";
-    let sql = format!("{head}{call}{call} FROM t |> WHERE picked |> SELECT x");
+    let sql = format!("{head}{call} FROM t |> WHERE picked |> SELECT x");
     let a = pass::analysis_in(&catalog, &sql);
     assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
     let first = a
@@ -2593,12 +2638,14 @@ async fn nested_writers_forward_the_field_and_reserve_their_owner_before_the_fir
         .await
         .unwrap();
     assert_eq!(rows[0].num_rows(), 1);
-    let bad=format!("{head}{call}FROM t |> SELECT x AS other |> AGGREGATE controls.panel(&picked,other,id=>'mass') AS chart;");
+    let bad = format!(
+        "{head}{call}FROM t |> SELECT x AS other |> AGGREGATE controls.panel(&picked,other,id=>'mass') AS chart;"
+    );
     let a = pass::analysis_in(&catalog, &bad);
     assert!(
         a.diagnostics
             .iter()
-            .any(|d| d.message.contains("same column")
+            .any(|d| d.message.contains("already declared")
                 && usize::from(d.range.start()) >= head.len() + call.len()),
         "{:?}",
         a.diagnostics

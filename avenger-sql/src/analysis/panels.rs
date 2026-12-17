@@ -120,20 +120,6 @@ impl Pass<'_> {
             projected.push(Expr::Column(c.clone()).alias(name));
             keys.push((name.clone(), ty));
         }
-        for &root in &roots {
-            if component::grouped_by(&self.instances[root].call).is_none()
-                || self
-                    .panels
-                    .iter()
-                    .any(|p| p.roots.contains(&root) && p.keys != keys)
-            {
-                self.error(
-                    at,
-                    "Calls with one component id need the same panel columns and types",
-                );
-                return None;
-            }
-        }
         let mut base = input.clone();
         // Only a direct selection filter may be omitted from the domain.
         while let LogicalPlan::Filter(filter) = &base {
@@ -408,22 +394,8 @@ impl Analysis {
     ) -> Result<Self> {
         let mut result = self.clone();
         let mut next = self.statements.iter().map(|s| s.index).max().unwrap_or(0) + 1;
-        let mut domains = HashMap::new();
         for template in &self.panels {
             let panels = template.bind(self, tables, ctx).await?;
-            // Repeated uses of one id in linked cells share its state. Verify
-            // that all views bind exactly the same keys, regardless of order.
-            for &root in &template.roots {
-                let keys = panels
-                    .iter()
-                    .map(|p| p.partition.clone())
-                    .collect::<Vec<_>>();
-                if let Some(previous) = domains.insert(root, keys.clone()) {
-                    if previous != keys {
-                        return plan_err!("Calls with one component id need the same panel keys. Use distinct ids for different sets of panels");
-                    }
-                }
-            }
             let original = std::mem::take(&mut result.statements);
             let mut remap = vec![Vec::new(); original.len()];
             let mut statements = Vec::new();

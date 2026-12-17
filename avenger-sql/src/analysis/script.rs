@@ -70,12 +70,6 @@ pub(crate) struct Variable {
 pub(super) struct VariableWidget {
     pub statement: usize,
     pub output: Option<&'static avenger_chart::functions::WidgetOutput>,
-    pub bindings: Vec<Option<String>>,
-    pub submit: Option<bool>,
-    pub clear: Option<bool>,
-    pub autofocus: Option<bool>,
-    /// Unknown until execution, omitted, or a known draft.
-    pub initial_text: Option<Option<String>>,
     /// The name of the variable, as its `DECLARE` writes it.
     pub variable: String,
     /// The id of the widget, its own or the one that the pass generated.
@@ -1115,14 +1109,13 @@ impl Pass<'_> {
             let name = &widget.variable;
             let first = targeted.iter().find(|(variable, _)| &variable.name == name);
             if let Some((_, first)) = first {
-                if first.id != widget.id {
+                if !first.id.eq_ignore_ascii_case(&widget.id) {
                     let (at, message) = self.check_span(
                         widget.instance,
                         widget.target,
                         format!(
                             "the widgets `{}` and `{}` set `{name}`, and one widget sets a \
-                             variable: give the calls that show one widget one `id`, as `id \
-                             => '{name}'`, or give this widget a variable of its own",
+                             variable. Give this widget a variable of its own",
                             first.id, widget.id
                         ),
                     );
@@ -1306,9 +1299,8 @@ impl Pass<'_> {
                 let message = match other.parent == parent {
                     true => format!(
                         "the instances `{}` and `{local}` write `{written}`, and one writer sets \
-                         a variable: give this call a variable of its own, or the `id` of the \
-                         other call, as `id => '{}'`, so the two calls show one instance",
-                        other.local, other.local
+                         a variable. Give this call a variable of its own",
+                        other.local
                     ),
                     false => format!(
                         "the instances `{}` and `{id}` write `{name}`, and one writer sets a \

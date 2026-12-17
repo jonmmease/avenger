@@ -592,8 +592,8 @@ const COLUMN_DOC: &str = "The column whose values the widget's clause tests, an 
 const WIDGET_ID_NOTE: &str = "A widget without an `id` takes one that names its function and \
      the call's number among the calls of the script that take a generated id, the widgets and \
      the marks with select tools, such as `slider_1`. `selected(f, exclude => 'slider_1')` skips \
-     the clauses of the widget, as it skips those of a mark. One widget sets a variable, so the \
-     calls that show the widget of a variable in two cells of a document take one `id`.";
+     the clauses of the widget, as it skips those of a mark. Declare each widget ID once. Several charts \
+     can read the same variable or selection.";
 
 /// The aggregate of a widget, which builds the chart of the widget over the rows of a group: its
 /// target and its column by position, then its options by name. The form reports the errors of

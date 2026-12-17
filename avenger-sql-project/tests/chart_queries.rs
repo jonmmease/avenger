@@ -2488,26 +2488,24 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
     assert_eq!(connected(&project, text, &queries, queries[4]).await, [4]);
     assert_eq!(connected(&project, text, &queries, queries[5]).await, [5]);
 
-    // Two copies of one widget change each other, and each changes the readers of its variable.
-    let text = "IMPORT MODULE observed.*; DECLARE top INT64 DEFAULT 3;\n\
-                IMPORT MODULE avenger.controls.*;\n\
-                FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS first;\n\
-                FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS second;\n\
-                FROM events |> WHERE v <= top |> ORDER BY v;\n\
+    // Both readers follow one slider. A reader does not need the other reader.
+    let text = "IMPORT MODULE observed.*; DECLARE top INT64 DEFAULT 3;
+                IMPORT MODULE avenger.controls.*;
+                FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS control;
+                FROM events |> WHERE v <= top |> ORDER BY v;
                 FROM events |> WHERE v > top |> ORDER BY v";
     let queries = [
-        "FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS first",
-        "FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS second",
+        "FROM events |> AGGREGATE slider",
         "FROM events |> WHERE v <= top",
         "FROM events |> WHERE v > top",
     ];
     assert_eq!(
         connected(&project, text, &queries, queries[0]).await,
-        [0, 1, 2, 3]
+        [0, 1, 2]
     );
     assert_eq!(
-        connected(&project, text, &queries, queries[3]).await,
-        [0, 1, 3]
+        connected(&project, text, &queries, queries[2]).await,
+        [0, 2]
     );
 
     // A query that did not plan shares nothing, and a selection and a variable of one name
@@ -3061,10 +3059,31 @@ FROM UNNEST(['https://example.com/photo.png']) AS file
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
-/// The calls of one id in two charts of a file show one instance: its body runs once, and the
-/// two charts follow a click on its button.
+/// One control updates both its own view and a separate chart reading its output.
 #[tokio::test]
-async fn the_calls_of_one_id_in_two_charts_show_one_instance_in_a_live_graph() {
+async fn a_second_quarto_cell_cannot_redeclare_the_control() {
+    let doc = avenger_sql_project::qmd::Qmd::parse(
+        "```{avenger-sql}
+DECLARE n INT64 DEFAULT 1;
+IMPORT MODULE avenger.controls.*;
+FROM one_row |> AGGREGATE slider(&n, domain => [1,5], id => 'top') AS chart;
+```
+
+```{avenger-sql}
+FROM one_row |> AGGREGATE slider(&n, domain => [1,5], id => 'top') AS chart;
+```",
+    );
+    let (_root, project) = one_partition().await;
+    let errors = part_errors(project.run_chart(CHART, &doc.script.text).await);
+    assert!(
+        errors.iter().any(|d| d.message.contains("already declared")
+            && doc.script.cell_at(usize::from(d.range.start())) == Some(1)),
+        "{errors:?}"
+    );
+}
+
+#[tokio::test]
+async fn one_control_and_a_linked_chart_follow_the_same_clicks() {
     let text = "IMPORT MODULE fixture.*; DECLARE clicks INT64;
 CREATE COMPONENT click_counter(OUT n_clicks INT64)
 BEGIN
@@ -3081,7 +3100,7 @@ BEGIN
     ) AS chart;
 END;
 FROM one_row |> SELECT click_counter(&clicks, id => 'counter') AS first;
-FROM host |> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_bar(x => k, y => SUM(v))) AS second";
+FROM host |> SELECT FORMAT('count %d', IFNULL(clicks,0)) AS label |> AGGREGATE mark_text(text => label) AS second";
     let (_root, project) = one_partition().await;
     let queries = [
         run_part(&project, text, "FROM one_row |> SELECT click_counter")
@@ -6813,7 +6832,8 @@ async fn input_driven_component_instances_keep_independent_cursors() {
         DECLARE a,b INT64;
         CREATE COMPONENT ticker(OUT n INT64, step INT64 NOT AGGREGATE) BEGIN
           DECLARE k INT64 DEFAULT 0;
-          SET k=avenger.previous.k + step * (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
+          CREATE EVENT STREAM presses AS (FROM avenger.events |> WHERE type='click');
+          SET k=avenger.previous.k + step * (FROM NEW_EVENTS(presses) |> AGGREGATE COUNT(*));
           SET n=k;
           FROM one_row |> AGGREGATE mark_text(x=>value(0.5),y=>value(0.5),text=>CAST(k AS STRING)) AS chart;
         END;

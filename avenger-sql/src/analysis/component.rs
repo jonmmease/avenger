@@ -185,11 +185,13 @@ pub(crate) struct Instance {
     pub parent: Option<usize>,
     /// The name of the component or tool, as its `CREATE` writes it.
     pub component: String,
-    /// The path of the first call, as `brush` or `charts.brush`.
+    /// The path of the defining call, as `brush` or `charts.brush`.
     pub path: Vec<String>,
-    /// The first call of the instance, whose arguments bind its parameters: in the script, or in
+    /// The defining call of the instance, whose arguments bind its parameters: in the script, or in
     /// the view of its parent.
     pub call: ast::CallExpr,
+    /// Statement containing this call, once planned.
+    pub statement: Option<usize>,
     /// The body of the component or tool that the path names, as the text of its `CREATE` reads
     /// before the pass.
     pub body: Option<ast::ComponentBody>,
@@ -292,7 +294,7 @@ pub(super) fn callables(
 }
 
 impl Instance {
-    /// The range of the first call, where the errors of the body go.
+    /// The range of the defining call, where the errors of the body go.
     pub fn range(&self) -> TextRange {
         self.call.syntax().text_range()
     }
@@ -568,8 +570,8 @@ impl Collected {
                 continue;
             };
             let local = local_id(&call, &component, explicit, generated);
-            // The names of an instance ignore case, as the script's names do, so a call whose id
-            // differs from an instance's only in case, which the call reports, shows no other.
+            // Only the defining call owns a body. A duplicate has no instance
+            // and receives a diagnostic at its own location.
             let known = (self.instances.iter()).any(|instance| {
                 instance.parent == parent && instance.local.eq_ignore_ascii_case(&local)
             });
@@ -615,6 +617,7 @@ impl Collected {
             component: component.clone(),
             path: (call.path().and_then(|path| path.names())).unwrap_or_default(),
             call,
+            statement: None,
             body: body.clone(),
             definition: None,
         });
@@ -684,7 +687,7 @@ pub(crate) struct Bindings {
     /// `avenger.events.variable` filters.
     pub tables: Vec<(String, String)>,
     /// The value of each `NOT AGGREGATE` parameter, by its name, which the body and the view
-    /// read: the argument of the instance's first call, or the parameter's `DEFAULT`.
+    /// read: the argument of the instance's call, or the parameter's `DEFAULT`.
     pub params: Vec<(String, datafusion::logical_expr::Expr)>,
     /// Row arguments before coercion. A forwarded argument keeps the original
     /// column through its record. Ordinary row parameters carry no source field.
@@ -1358,14 +1361,9 @@ impl super::Pass<'_> {
     /// of a view calls an instance of the instance whose view it is.
     pub(super) fn call_instance(&self, call: &ast::CallExpr) -> Option<usize> {
         let range = call.syntax().text_range();
-        let id = call_id(call);
-        (self.instances.iter()).position(|instance| {
-            instance.parent == self.instance
-                && match &id {
-                    Some(id) => instance.local.eq_ignore_ascii_case(id),
-                    None => instance.range() == range,
-                }
-        })
+        self.instances
+            .iter()
+            .position(|instance| instance.parent == self.instance && instance.range() == range)
     }
 
     /// The call in `view`, the view of the component `name` that the pass defines, that leads
@@ -1471,12 +1469,12 @@ impl super::Pass<'_> {
     }
 
     /// The component or tool of `instance`, which its head finds: one that the script defines
-    /// above its first call, or one of an imported module.
+    /// above its defining call, or one of an imported module.
     pub(super) fn instance_component(&self, instance: usize) -> Option<Component> {
         self.instances[instance].definition.clone()
     }
 
-    /// Finds the component or tool that the path of the first call of `instance` names, in the
+    /// Finds the component or tool that the path of the defining call of `instance` names, in the
     /// scope of the script, and keeps it for the instance, or `None` with an error.
     fn find_component(&mut self, instance: usize) -> Option<Component> {
         use super::script::Found;
@@ -1672,7 +1670,7 @@ impl super::Pass<'_> {
         ok.then_some(args)
     }
 
-    /// The plans of the head of `instance`: the checks of its first call, the bindings of its
+    /// The plans of the head of `instance`: the checks of its defining call, the bindings of its
     /// targets, and the instance's own variable of each `OUT` target that the call leaves out,
     /// which starts `NULL`.
     pub(super) fn instance_head(&mut self, instance: usize) -> Vec<super::StatementPlan> {
@@ -2083,59 +2081,6 @@ impl super::Pass<'_> {
             .unwrap_or_else(|| name.to_string())
     }
 
-    /// The checks of the targets of a call of `instance` after its first: the calls of one id
-    /// show one instance, so each target names the variable that the first call bound, and a
-    /// target that the first call left out is left out.
-    fn later_call_targets(
-        &mut self,
-        instance: usize,
-        component: &Component,
-        args: &[Option<Argument>],
-        range: TextRange,
-    ) -> Option<()> {
-        let id = self.instances[instance].id.clone();
-        let own = |param: &str| own_name(&id, param);
-        let mut ok = true;
-        for (param, arg) in component.params.iter().zip(args) {
-            if param.mode == Mode::In {
-                continue;
-            }
-            let bound = self.instance_variable(instance, &param.name)?;
-            let (given, at) = match arg {
-                Some((value, marker)) => {
-                    self.target_marker(
-                        marker.as_ref(),
-                        value,
-                        &format!("{} {}", component.noun(), component.name),
-                    );
-                    match super::selection::single_name(value) {
-                        Some((name, _)) => (name, value.syntax().text_range()),
-                        None => (String::new(), value.syntax().text_range()),
-                    }
-                }
-                None => (own(&param.name), range),
-            };
-            if given.eq_ignore_ascii_case(&bound) {
-                continue;
-            }
-            let first = match bound == own(&param.name) {
-                true => "leaves it out".to_string(),
-                false => format!("gives `&{bound}`"),
-            };
-            self.error(
-                at,
-                format!(
-                    "the calls of the id `{id}` show one instance, and its first call {first} \
-                     at the target `{}`: give this call the target of the first, or an `id` of \
-                     its own",
-                    param.name
-                ),
-            );
-            ok = false;
-        }
-        ok.then_some(())
-    }
-
     /// Whether `local`, a name that a `SET` of the body of the instance that the pass plans
     /// writes, is a target that names the caller's variable `bound`, and not the instance's own
     /// variable of an `OUT` target that the call leaves out.
@@ -2230,8 +2175,7 @@ impl super::Pass<'_> {
                 continue;
             };
             reads.push((name.range, definition));
-            let calls = (self.instance_calls.iter()).filter(|(of, _, _)| of == instance);
-            reads.extend(calls.map(|(_, _, call)| (*call, definition)));
+            reads.push((self.instances[*instance].range(), definition));
         }
         reads
     }
@@ -2308,10 +2252,25 @@ impl super::Pass<'_> {
         call: &ast::CallExpr,
         scope: super::expr::Scope,
     ) -> Option<datafusion::logical_expr::Expr> {
-        use datafusion::logical_expr::Expr;
         let range = call.syntax().text_range();
-        let id = call_id(call);
         let Some(instance) = self.call_instance(call) else {
+            if let Some(first) = call_id(call).and_then(|id| {
+                self.instances.iter().find(|first| {
+                    first.parent == self.instance && first.local.eq_ignore_ascii_case(&id)
+                })
+            }) {
+                let id = first.local.clone();
+                let originally = first.range();
+                let args = call
+                    .arg_list()
+                    .into_iter()
+                    .flat_map(|list| list.syntax().children());
+                self.target_markers
+                    .extend(args.filter_map(|arg| super::selection::marker(&arg)));
+                self.report(range, format!("The instance ID `{id}` is already declared in this scope"))
+                    .help(format!("The first call starts at byte {}. Read its output here or give this call a distinct ID and its own scalar target.", usize::from(originally.start())));
+                return None;
+            }
             // A call of a component that the statements before the view of a body make, which
             // the definition reports, or that a body calls before its definition.
             self.error(
@@ -2320,18 +2279,6 @@ impl super::Pass<'_> {
             );
             return None;
         };
-        let known = self.instances[instance].local.clone();
-        if let Some(id) = id.as_ref().filter(|id| **id != known) {
-            self.report(
-                range,
-                format!(
-                    "the ids `{known}` and `{id}` differ only in case, and the names of an \
-                     instance ignore case"
-                ),
-            )
-            .help("give the calls the same id, for one instance, or ids that differ in more than case");
-            return None;
-        }
         // The head reported the errors of the instance, whose calls then take no check, nor do
         // the markers of their arguments.
         if self.bindings[instance].is_none() {
@@ -2347,41 +2294,12 @@ impl super::Pass<'_> {
             let used = self.component_definition(&definition);
             self.use_name(path.syntax().text_range(), used);
         }
-        // The calls of one id call one component or tool.
-        let called = self.resolved_component(call);
-        let same_target = called.as_ref().is_some_and(|called| {
-            called.module == definition.module && called.name.eq_ignore_ascii_case(&definition.name)
-        });
-        if !same_target {
-            let called_noun = called.as_ref().map_or("component", |c| c.noun());
-            self.report(
-                range,
-                format!(
-                    "the id `{known}` names an instance of {} {}, and this call calls \
-                     {called_noun} {component}",
-                    definition.noun(),
-                    self.instances[instance].path.join(".")
-                ),
-            )
-            .help(
-                "give this call an `id` of its own, since the calls of a script, and of all the \
-                 cells of a file, share their instances",
-            );
-            return None;
-        }
         let panel_columns = self
             .panels
             .iter()
             .find(|p| p.roots.contains(&instance))
             .map(|p| p.keys.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>())
             .unwrap_or_default();
-        if grouped_by(call).is_none() && !panel_columns.is_empty() {
-            self.error(
-                range,
-                "Calls with one component id need the same panel columns and types",
-            );
-            return None;
-        }
         if grouped_by(call).is_some() && panel_columns.is_empty() {
             self.error(
                 range,
@@ -2480,24 +2398,7 @@ impl super::Pass<'_> {
                     .unwrap_or_else(|| definition.orient.clone()),
             ),
         };
-        // An instance draws in one place of its chart, so a statement calls it once.
-        let statement = self.statement;
-        let twice = (self.instance_calls.iter())
-            .any(|(known, at, call)| *known == instance && *at == statement && *call != range);
-        if twice {
-            let id = &self.instances[instance].id;
-            self.error(
-                range,
-                format!(
-                    "the calls of the id `{id}` show one instance, which draws in one place of \
-                     its chart, and this chart calls it twice: give this call an `id` of its own"
-                ),
-            );
-            return None;
-        }
-        if !self.instance_calls.contains(&(instance, statement, range)) {
-            self.instance_calls.push((instance, statement, range));
-        }
+        self.instances[instance].statement = Some(self.statement);
         let args = self.component_args(&definition, call)?;
         if !panel_columns.is_empty() {
             for (param, arg) in definition.params.iter().zip(&args) {
@@ -2513,43 +2414,18 @@ impl super::Pass<'_> {
             }
         }
         self.check_self_filter(&definition, &args, call);
-        if range != self.instances[instance].range() {
-            self.later_call_targets(instance, &definition, &args, range)?;
-        }
-        let first = self.bindings[instance].as_ref()?.params.clone();
-        let bound = match range == self.instances[instance].range() {
-            true => first,
-            false => {
-                let params = self.instance_params(&definition, &args)?;
-                let id = &self.instances[instance].id;
-                // A literal and the same value in another form, as the DEFAULT's cast, are one.
-                let same = |a: &Expr, b: &Expr| match (
-                    super::script::literal_value(a),
-                    super::script::literal_value(b),
-                ) {
-                    (Some(a), Some(b)) => a == b,
-                    _ => a == b,
-                };
-                let differ =
-                    (params.iter().zip(&first)).find(|((_, this), (_, first))| !same(this, first));
-                if let Some(((name, _), _)) = differ {
-                    self.error(
-                        range,
-                        format!(
-                            "the calls of the id `{id}` show one instance, and its first call \
-                             gives `{name}` another value: give this call the value of the \
-                             first, or an `id` of its own"
-                        ),
-                    );
-                    return None;
-                }
-                params
-            }
-        };
+        let bound = self.bindings[instance].as_ref()?.params.clone();
         if definition.module.is_none() {
             self.planned_bodies.push(definition.definition);
         }
         let local = self.instances[instance].local.clone();
+        use super::selection_checks::Owner;
+        let owner = if definition.is_tool {
+            Owner::Tool
+        } else {
+            Owner::Component
+        };
+        self.owner_id(call.arg_list().as_ref(), Some(&local), owner, range);
         let saved_guide = std::mem::replace(&mut self.in_guide, guide);
         let value = if definition.params.iter().any(|param| param.row) {
             self.row_view(&definition, &args, instance, bound, scope, range)
@@ -2623,7 +2499,6 @@ impl super::Pass<'_> {
     /// local name in GROUP ROWS but must write the original name and type.
     fn column_source(
         &mut self,
-        instance: usize,
         param: &str,
         value: &ast::Expr,
         planned: &datafusion::logical_expr::Expr,
@@ -2658,17 +2533,6 @@ impl super::Pass<'_> {
         } else {
             (col.name.clone(), self.type_of(planned, scope)?)
         };
-        if self.bindings[instance]
-            .as_ref()?
-            .fields
-            .iter()
-            .any(|f| f.param == param && f.source.as_ref() != Some(&source))
-        {
-            let id = &self.instances[instance].id;
-            self.report(at, format!("Every call of `{id}` must bind COLUMN parameter `{param}` to the same column name and type"))
-                .help("Use a different id for this call");
-            return None;
-        }
         Some(source)
     }
 
@@ -2720,7 +2584,7 @@ impl super::Pass<'_> {
             let (value, _) = arg.as_ref()?;
             let planned = self.expr(value, arg_scope)?;
             let source = if param.column {
-                Some(self.column_source(instance, &param.name, value, &planned, arg_scope)?)
+                Some(self.column_source(&param.name, value, &planned, arg_scope)?)
             } else {
                 None
             };
