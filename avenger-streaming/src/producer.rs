@@ -36,6 +36,19 @@ impl Program {
     fn compile(plan: &LogicalPlan) -> Result<Self> {
         let props = ExecutionProps::new();
         let context = PhysicalPlanningContext::default();
+        // Functions such as COALESCE lower to CASE during scalar
+        // simplification. The producer bypasses the relational optimizer.
+        let compile = |expr: &datafusion::logical_expr::Expr,
+                       schema: &datafusion::common::DFSchemaRef| {
+            use datafusion::optimizer::simplify_expressions::{ExprSimplifier, SimplifyContext};
+            let simplify = ExprSimplifier::new(
+                SimplifyContext::builder()
+                    .with_schema(schema.clone())
+                    .build(),
+            );
+            let expr = simplify.simplify(simplify.coerce(expr.clone(), schema)?)?;
+            create_physical_expr(&expr, schema, &props, &context)
+        };
         let mut stages = vec![];
         let mut cursor = plan;
         loop {
@@ -45,18 +58,13 @@ impl Program {
                     let exprs = p
                         .expr
                         .iter()
-                        .map(|e| create_physical_expr(e, p.input.schema(), &props, &context))
+                        .map(|e| compile(e, p.input.schema()))
                         .collect::<Result<_>>()?;
                     stages.push(Stage::Map(Arc::new(p.schema.as_arrow().clone()), exprs));
                     cursor = &p.input;
                 }
                 LogicalPlan::Filter(f) => {
-                    stages.push(Stage::Filter(create_physical_expr(
-                        &f.predicate,
-                        f.input.schema(),
-                        &props,
-                        &context,
-                    )?));
+                    stages.push(Stage::Filter(compile(&f.predicate, f.input.schema())?));
                     cursor = &f.input;
                 }
                 _ => return plan_err!("Invalid event stream operation: {}", cursor.display()),
