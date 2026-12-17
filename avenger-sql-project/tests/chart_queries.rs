@@ -6765,3 +6765,44 @@ async fn interval_families_survive_scheduling_and_encoding() {
     std::fs::create_dir_all(&output).unwrap();
     std::fs::write(output.join("intervals.graph"), encode(&queries).await.bytes).unwrap();
 }
+
+#[tokio::test]
+async fn two_event_readers_observe_one_delivery_across_every_arrow_split() {
+    use datafusion::arrow::compute::concat_batches;
+    let text = "IMPORT MODULE fixture.*;
+        DECLARE n, positions INT64 DEFAULT 0;
+        SET n = avenger.previous.n + (FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET positions = avenger.previous.positions + IFNULL((FROM avenger.new_events |> AGGREGATE SUM(seq)),0);
+        FROM host |> WHERE v <= n + positions |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let input = clicks(&["a"]);
+    let rows = concat_batches(&input[0].schema(), &input).unwrap();
+    for graph in three_graphs(&queries).await {
+        first_chart(&graph).await;
+        for mask in 0..16 {
+            // Five rows, four possible internal boundaries, one host update.
+            let mut start = 0;
+            let mut frames = vec![];
+            for end in 1..=5 {
+                if end == 5 || (mask & (1 << (end - 1))) != 0 {
+                    frames.push(rows.slice(start, end - start));
+                    start = end;
+                }
+            }
+            graph.push_frames(frames).await.unwrap();
+            graph
+                .advance(None, true, &Default::default(), &Default::default())
+                .await
+                .unwrap();
+            let picture = first_chart(&graph).await;
+            assert_eq!(picture, first_chart(&graph).await);
+            let count = i64::from(mask + 1);
+            assert_eq!(scheduled(&graph, "n"), ScalarValue::from(2 * count));
+            assert_eq!(
+                scheduled(&graph, "positions"),
+                ScalarValue::from(5 * count * (5 * count + 1) / 2)
+            );
+        }
+    }
+}

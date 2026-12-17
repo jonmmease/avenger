@@ -1801,3 +1801,70 @@ fn todo_keeps_the_last_submission_during_idle_frames_and_inspection() {
     assert_eq!(replies[0], replies[1]);
     assert_eq!(replies[2][0]["description"], "Tea");
 }
+
+fn replay(sql: &str, steps: &str) -> Vec<Value> {
+    let dir = project();
+    let target = dir.path().join("trace.av.sql");
+    let script = dir.path().join("trace.txt");
+    fs::write(&target, sql).unwrap();
+    fs::write(&script, steps).unwrap();
+    let out = interact()
+        .arg(target)
+        .args(["--offline", "--json", "--script"])
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    json_lines(std::str::from_utf8(&out.stdout).unwrap()).collect()
+}
+
+const PANELS: &str = include_str!("events/slider.av.sql");
+
+#[test]
+fn recording_has_independent_frame_and_report_positions() {
+    // No SQL reader. Two consumers can inspect the same coalesced rows.
+    let trace = replay(SIMPLE, "log frames\nmove 140 135\nlog off\nmove 360 135\nshow events\nshow events\nlog frames\nleave\nshow events");
+    let mut frames = trace.iter().filter(|r| r["kind"] == "step");
+    let reports: Vec<_> = trace.iter().filter(|r| r["kind"] == "report").collect();
+    assert_eq!(reports[0]["events"].as_array().unwrap().len(), 2);
+    assert_eq!(frames.next().unwrap()["events"][0], reports[0]["events"][0]);
+    assert_eq!(reports[1]["events"], serde_json::json!([]));
+    assert_eq!(frames.next().unwrap()["events"], reports[2]["events"]);
+    assert_eq!(reports[2]["events"][0]["type"], "cursor_left");
+    assert!(frames.next().is_none());
+}
+
+#[test]
+fn crossing_panels_records_both_hits_and_the_gap() {
+    let trace = replay(PANELS,"move 140 135\nmove 360 135\nmove 250 135\nshow events\nshow query FROM avenger.events |> SELECT seq, facet.sides.side AS side |> ORDER BY seq");
+    assert_eq!(trace[0]["events"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        trace[1]["rows"],
+        serde_json::json!([{"seq":1,"side":"A"},{"seq":2,"side":"B"},{"seq":3,"side":null}])
+    );
+}
+
+#[test]
+fn pager_and_playback_respond_to_real_keys() {
+    let pager = "DECLARE page INT64 DEFAULT 0;
+        SET page = avenger.previous.page + (FROM avenger.new_events
+          |> WHERE type='key_press' AND key='ArrowRight' |> AGGREGATE COUNT(*));
+        FROM UNNEST([1,2]) AS n |> AGGREGATE mark_symbol(x=>n,y=>page) AS chart";
+    let trace = replay(
+        pager,
+        "key ArrowRight\nshow variable page\nkey ArrowRight\nshow variable page",
+    );
+    assert_eq!(trace[0]["variables"]["page"], 1);
+    assert_eq!(trace[1]["variables"]["page"], 2);
+    let trace = replay(
+        include_str!("events/playback.av.sql"),
+        "key Tab\nkey ArrowRight\nshow variable yr\nkey End\nshow variable yr",
+    );
+    assert_eq!(trace[0]["variables"]["yr"], 15.0);
+    assert_eq!(trace[1]["variables"]["yr"], 30.0);
+}
