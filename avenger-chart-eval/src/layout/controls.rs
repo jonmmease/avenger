@@ -270,9 +270,7 @@ impl Lowering<'_> {
                 _ => None,
             };
             if main {
-                if item.number(Property::FlexLength).is_some()
-                    || style_number(item, Property::FlexGrow) <= 0.
-                {
+                if style_number(item, Property::FlexGrow) <= 0. {
                     continue;
                 }
                 let used = region.map_or_else(

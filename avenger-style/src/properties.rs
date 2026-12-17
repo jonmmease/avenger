@@ -255,7 +255,6 @@ properties! {
     FlexGrow = "flex-grow", false, NON_NEGATIVE, "0", ITEMS;
     FlexShrink = "flex-shrink", false, NON_NEGATIVE, "1", ITEMS;
     FlexBasis = "flex-basis", false, SIZE_OR_AUTO, "auto", ITEMS;
-    FlexLength = "-avenger-flex-length", false, SIZE_OR_AUTO, "auto", ITEMS;
     MinWidth = "min-width", false, SIZE_OR_AUTO, "auto", &[PlotArea, Plot, Widget, Empty];
     MinHeight = "min-height", false, SIZE_OR_AUTO, "auto", &[PlotArea, Plot, Widget, Empty];
     RowGap = "row-gap", false, SIZE, "0", &[Plot, Legend];

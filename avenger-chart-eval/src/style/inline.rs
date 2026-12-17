@@ -53,7 +53,6 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
         "LayoutItem",
         &[Element::Plot, Element::Widget, Element::Empty],
         &[
-            "length",
             "flex_basis",
             "auto_basis",
             "flex_grow",
@@ -1481,7 +1480,6 @@ pub(crate) fn item(tree: &mut Styled, node: NodeId, p: &proto::LayoutItem) {
     px(tree, node, Property::MaxWidth, p.max_width);
     px(tree, node, Property::MinHeight, p.min_height);
     px(tree, node, Property::MaxHeight, p.max_height);
-    px(tree, node, Property::FlexLength, p.length);
     for (prop, value) in [
         (Property::FlexGrow, p.flex_grow),
         (Property::FlexShrink, p.flex_shrink),

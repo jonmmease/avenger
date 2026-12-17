@@ -790,7 +790,7 @@ fn layout_cascades_sizing_and_alignment_on_the_direct_child() {
     let run = |justify: Option<JustifyContent>, css: &str| {
         let children = ["a", "b"].map(|id| {
             Node::layout(Layout::builder().id(id).interactive(true).padding(12.))
-                .item(LayoutItem::builder().length(60.))
+                .item(LayoutItem::builder().flex_basis(60.).flex_shrink(0.))
         });
         let mut row = Layout::builder()
             .classes(["tools"])
@@ -817,6 +817,9 @@ fn layout_cascades_sizing_and_alignment_on_the_direct_child() {
         first,
         [[0., 0., 400., 24.], [0., 0., 60., 24.], [60., 0., 60., 24.]]
     );
+    // A zero shrink factor still respects the minimum on the outer box.
+    let bounded = run(None, ".tools > plot { min-width: 80px }");
+    assert_eq!(bounded[1][2], 80.);
     let between = run(Some(JustifyContent::SpaceBetween), "");
     assert_eq!(between[2][0], 340.);
     assert_eq!(between, run(None, ".tools {justify-content:space-between}"));

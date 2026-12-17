@@ -1340,7 +1340,8 @@ fn layout_preserves_widget_order_and_separate_item_and_area_bounds() {
     let row = Layout::builder().classes(["tools"]).children([
         Node::widget(WidgetNode::new(origin_boxes())),
         Node::plot(cars_plot().title("Efficiency")).item(LayoutItem::builder().min_width(300.)),
-        NodeBuilder::from(Empty::builder()).item(LayoutItem::builder().length(10.)),
+        NodeBuilder::from(Empty::builder())
+            .item(LayoutItem::builder().flex_basis(10.).flex_shrink(0.)),
         Node::layout(Layout::builder().padding(3.)),
     ]);
     let chart = Chart::builder(row).selections(filter()).build().unwrap();
@@ -1397,7 +1398,12 @@ fn layout_hidden_subtrees_drop_targets_and_reappear_on_resize() {
         .interactive(true)
         .children(children);
     let row = Layout::builder().id("tools").gap(8.).children([
-        Node::layout(hidden).item(LayoutItem::builder().reserve(true).length(400.)),
+        Node::layout(hidden).item(
+            LayoutItem::builder()
+                .reserve(true)
+                .flex_basis(400.)
+                .flex_shrink(0.),
+        ),
         Node::layout(Layout::builder().id("next").interactive(true).padding(8.)),
     ]);
     let chart = Chart::builder(row)

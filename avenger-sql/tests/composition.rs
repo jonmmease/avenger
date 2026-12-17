@@ -656,16 +656,19 @@ async fn layout_slots_keep_empty_charts_and_drop_null_children() {
     assert_eq!(empty.to_bytes().unwrap(), typed.to_bytes().unwrap());
     let c = chart(
         "FROM UNNEST([1]) AS n |> SELECT layout(
-        text_box('A'), item(NULL, length => 22),
+        text_box('A'), item(NULL, flex_basis => 22),
         item(text_box(2.5, measure_over => [0,100]), flex_grow => 1, min_width => 20, flex_basis => 60),
-        text_box('B'), item(layer(NULL, NULL), length => 14)) AS chart",
+        text_box('B'), item(layer(NULL, NULL), flex_basis => 14, flex_shrink => 0)) AS chart",
     )
     .await;
     let Some(proto::node::Node::Layout(p)) = &c.root().node else {
         panic!("expected a layout")
     };
     assert_eq!(p.children.len(), 4);
-    assert_eq!(p.children[3].item.as_ref().unwrap().length, Some(14.));
+    assert_eq!(
+        p.children[3].item.as_ref().unwrap().basis,
+        Some(proto::layout_item::Basis::FlexBasis(14.))
+    );
     assert!(p.children[0].item.is_none() && p.children[2].item.is_none());
     assert_eq!(
         p.children[1].item.as_ref().unwrap().basis,
@@ -706,10 +709,7 @@ async fn layout_slots_keep_empty_charts_and_drop_null_children() {
         ("layout(text_box('x'), tracks => [10])", "tracks"),
         ("layout(item(1, flex_grow => 1))", "chart"),
         ("layout(item(text_box(1), flex_grow => n - 2))", "grow"),
-        (
-            "layout(item(text_box(1), length => 4, flex_grow => 2))",
-            "length",
-        ),
+        ("layout(item(text_box(1), length => 4))", "length"),
         ("layout(item(text_box(1), flex_basis => -1))", "basis"),
         ("layout(item(text_box(1), flex_grow => NULL))", "NULL"),
         ("hconcat(item(text_box(1), flex_grow => 1))", "item"),
@@ -790,7 +790,7 @@ async fn layout_reserves_only_explicit_blanks_and_keeps_sparse_item_options() {
     let c = chart(
         "FROM UNNEST([1]) AS n |> SELECT layout(
         text_box('Back'), NULL, item(NULL, classes=>['gone']), item(NULL, reserve=>FALSE),
-        item(NULL, reserve=>TRUE, length=>64, classes=>['slot']),
+        item(NULL, reserve=>TRUE, flex_basis=>64, flex_shrink=>0, classes=>['slot']),
         item(text_box('Next'), flex_basis=>'auto', flex_shrink=>0, align_self=>'center'),
         gap=>8, column_gap=>0) AS chart",
     )
@@ -803,7 +803,7 @@ async fn layout_reserves_only_explicit_blanks_and_keeps_sparse_item_options() {
     assert!(matches!(&p.children[1].node, Some(Node::Empty(_))));
     let slot = p.children[1].item.as_ref().unwrap();
     assert_eq!(slot.classes, ["slot"]);
-    assert_eq!(slot.length, Some(64.));
+    assert_eq!(slot.basis, Some(Basis::FlexBasis(64.)));
     let next = p.children[2].item.as_ref().unwrap();
     assert_eq!(next.basis, Some(Basis::AutoBasis(true)));
     assert_eq!(next.flex_shrink, Some(0.));
@@ -812,16 +812,17 @@ async fn layout_reserves_only_explicit_blanks_and_keeps_sparse_item_options() {
 
 #[tokio::test]
 async fn layout_agg_keeps_reserved_nulls_in_order() {
-    let c=chart("FROM UNNEST([3,1,2]) AS n |> AGGREGATE layout_agg(item(NULL, reserve=>n!=2, length=>n) ORDER BY n) AS chart").await;
+    let c=chart("FROM UNNEST([3,1,2]) AS n |> AGGREGATE layout_agg(item(NULL, reserve=>n!=2, flex_basis=>n) ORDER BY n) AS chart").await;
     let Some(proto::node::Node::Layout(p)) = &c.root().node else {
         panic!()
     };
-    let widths = p
+    use proto::layout_item::Basis::FlexBasis;
+    let bases = p
         .children
         .iter()
-        .map(|n| n.item.as_ref().unwrap().length.unwrap())
+        .map(|n| n.item.as_ref().unwrap().basis.unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(widths, [1., 3.]);
+    assert_eq!(bases, [FlexBasis(1.), FlexBasis(3.)]);
 }
 
 #[tokio::test]

@@ -751,8 +751,12 @@ async fn layout_reserved_blanks_are_not_tab_stops() {
             .columns(3)
             .children([
                 NodeBuilder::from(button("back")).item(LayoutItem::builder().row(1).column(3)),
-                NodeBuilder::from(Empty::builder())
-                    .item(LayoutItem::builder().length(64.).reserve(true)),
+                NodeBuilder::from(Empty::builder()).item(
+                    LayoutItem::builder()
+                        .flex_basis(64.)
+                        .flex_shrink(0.)
+                        .reserve(true),
+                ),
                 NodeBuilder::from(button("next")),
             ]),
     )

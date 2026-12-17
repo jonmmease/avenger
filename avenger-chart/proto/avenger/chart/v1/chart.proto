@@ -658,7 +658,6 @@ message Layout {
 }
 
 message LayoutItem {
-  optional float length = 1;
   optional float flex_grow = 2;
   optional float flex_shrink = 3;
   oneof basis {

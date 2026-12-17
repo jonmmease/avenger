@@ -1167,7 +1167,6 @@ fn item() -> Function {
     );
     let mut args = vec![any("child", true)];
     for (name, doc) in ITEM_OPTIONS.into_iter().zip([
-        "Fixed main-axis slot in CSS pixels. Use without flex sizing or bounds.",
         "Relative weight for distributing spare space. Defaults to zero.",
         "Relative shrink factor. Defaults to one.",
         "Initial main-axis size in pixels or 'auto' for the measured size.",

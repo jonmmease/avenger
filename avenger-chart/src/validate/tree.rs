@@ -1381,12 +1381,8 @@ impl proto::LayoutItem {
             self.min_height,
             self.max_height,
         ];
-        if self.length.is_some() && (self.basis.is_some() || flexible.iter().any(Option::is_some)) {
-            return Err("item length cannot be combined with flex sizing or bounds");
-        }
         if flexible
             .into_iter()
-            .chain([self.length])
             .flatten()
             .any(|n| !n.is_finite() || n < 0.)
         {

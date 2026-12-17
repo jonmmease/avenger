@@ -35,11 +35,6 @@ const EXCEPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "LayoutItem",
-        "length",
-        "The CSS extension is -avenger-flex-length.",
-    ),
-    (
-        "LayoutItem",
         "auto_basis",
         "The auto keyword of flex-basis shares the basis oneof.",
     ),

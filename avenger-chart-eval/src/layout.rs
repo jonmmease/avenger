@@ -692,11 +692,10 @@ pub(crate) fn validate_layouts(
             (Property::MinWidth, Property::MaxWidth)
         };
         for (_, item) in items {
-            if item.number(Property::FlexLength).is_none()
-                && item
-                    .number(min)
-                    .zip(item.number(max))
-                    .is_some_and(|(a, b)| a > b)
+            if item
+                .number(min)
+                .zip(item.number(max))
+                .is_some_and(|(a, b)| a > b)
             {
                 return Err(invalid(&format!("{} exceeds {}", min.name(), max.name())));
             }
@@ -784,30 +783,22 @@ fn flex_item(child: Layout<SlabId>, style: &ComputedStyle, column: bool) -> Flex
         (Property::Width, Direction::Vertical)
     };
     let child = sized(child, style, Some(cross));
-    let mut item = FlexItem::new(position::relative(child, style));
     let (min, max) = if column {
         (Property::MinHeight, Property::MaxHeight)
     } else {
         (Property::MinWidth, Property::MaxWidth)
     };
-    if let Some(length) = style.number(Property::FlexLength) {
-        item = item.length(length);
-    } else {
-        item = item
-            .grow(style_number(style, Property::FlexGrow))
-            .shrink(style_number(style, Property::FlexShrink));
-        if let Some(v) = style
-            .number(Property::FlexBasis)
-            .or_else(|| style.number(basis))
-        {
-            item = item.basis(v);
-        }
-        if let Some(v) = style.number(min) {
-            item = item.min(v);
-        }
-        if let Some(v) = style.number(max) {
-            item = item.max(v);
-        }
+    let mut item = FlexItem::new(position::relative(child, style))
+        .grow(style_number(style, Property::FlexGrow))
+        .shrink(style_number(style, Property::FlexShrink));
+    if let Some(v) = style.number(Property::FlexBasis).or_else(|| style.number(basis)) {
+        item = item.basis(v);
+    }
+    if let Some(v) = style.number(min) {
+        item = item.min(v);
+    }
+    if let Some(v) = style.number(max) {
+        item = item.max(v);
     }
     if let Some(value) = style.keyword(Property::AlignSelf).filter(|v| *v != "auto") {
         item = item.align_self(alignment(Some(value)));

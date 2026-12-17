@@ -113,7 +113,7 @@ The direct children of `plot[type=layout]` are plots, widgets and reserved blank
 
 A `layout` or `text_box` can have a background and border on its own, in a composition or as an overlay. Use `plot-area` to decorate the drawing rectangle inside a coordinate plot.
 
-A row is the default. Set `flex-direction: column` for a single column. The `flex` shorthand accepts `auto`, `none` or all three values for growth, shrinkage and basis. Set `flex-wrap: wrap` to break a row across lines. Use `-avenger-flex-length` for a fixed slot. A hidden child keeps its place only when its chart reserves a slot.
+A row is the default. Set `flex-direction: column` for a single column. The `flex` shorthand accepts `auto`, `none` or all three values for growth, shrinkage and basis. Set `flex-wrap: wrap` to break a row across lines. Use `flex: 0 0 100px` for a 100-pixel basis without growth or shrinkage. Minimum and maximum sizes still apply. A hidden child keeps its place only when its chart reserves a slot.
 
 ## Selectors
 
@@ -253,7 +253,6 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `flex-grow` | `<number [0,∞]>` | `0` | no | `plot`, `widget`, `empty` |
 | `flex-shrink` | `<number [0,∞]>` | `1` | no | `plot`, `widget`, `empty` |
 | `flex-basis` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
-| `-avenger-flex-length` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `widget`, `empty` |
 | `min-width` | `<length [0,∞]> \| auto` | `auto` | no | `plot-area`, `plot`, `widget`, `empty` |
 | `min-height` | `<length [0,∞]> \| auto` | `auto` | no | `plot-area`, `plot`, `widget`, `empty` |
 | `row-gap` | `<length [0,∞]>` | `0` | no | `plot`, `legend` |
