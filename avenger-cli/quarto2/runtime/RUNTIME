@@ -25,6 +25,6 @@ avenger-widgets b95f3280f2bc737236e849a6bda0d0ca4c8f3c81
 avenger-geo 86a11a1adf51f8030c73c68aede05c87015884b6
 avenger-guides-geo 3aa7017ae3fd40e81884b461ba1950ceeee9da18
 avenger-image 4179656dc9a0fb8e3f0ddefbbe3031383da14b15
-avenger-wgpu dd24eb7dc353bf923ea5842942408ca6e4e2d90a
+avenger-wgpu 8ed7591c6a307c2b0bdbc3c90d3064944962cf1b
 datafusion 55.2.0
 format 0

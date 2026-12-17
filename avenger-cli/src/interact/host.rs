@@ -345,6 +345,11 @@ impl Host {
 
     pub fn scene(&self) -> SceneGraph {
         let scene = self.target().scene();
+        self.wait_for_images(&scene);
+        scene
+    }
+
+    pub fn wait_for_images(&self, scene: &SceneGraph) {
         let urls = scene.image_urls();
         if !urls.is_empty() {
             self.renderer
@@ -363,6 +368,5 @@ impl Host {
                 self.renderer.print_warnings();
             }
         }
-        scene
     }
 }

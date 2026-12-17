@@ -139,8 +139,8 @@ Inspect the current session
     shot "frame #1; mid-drag.svg"
 
 Rendering
-  PNG snapshots and video frames use the CPU by default. No GPU or
-  display is required. Add --wgpu to use a WGPU adapter for both.
+  PNG snapshots, videos and profiled draws use the CPU by default.
+  No GPU or display is required. Add --wgpu to use a WGPU adapter.
   SVG and PDF snapshots are unaffected. Video still needs an encoder
   (see Recording below).
 
@@ -171,8 +171,8 @@ Profiling
   is 1000 / fps ms. Wall time covers input, graph update, query results
   and scene preparation. It excludes drawing, recording and reporting.
   with_input and with_changes show wall time for frames with captured
-  input or chart updates. The sets can overlap. A hover can change pixels
-  without a chart update. Replay runs as fast as possible.
+  input or SQL session updates. The sets can overlap. A hover or resize
+  can change pixels without a session update. Replay runs as fast as possible.
   The summary on stderr includes the five slowest frames and script lines.
   --json emits one profile object immediately before end on completion.
 
@@ -180,6 +180,13 @@ Profiling
   Each row includes the global frame, command line number, frame within
   that command, virtual time and phase times in nanoseconds. Filter by
   frame to exclude warmup. The file contains no command or event text.
+
+  --profile-render implies --profile and draws the input chart every
+  frame. Use --wgpu for a synchronized GPU draw or omit it for CPU.
+  --profile-scale 2 doubles both pixel dimensions. Use --profile-out to
+  keep the data. Run --record separately. With rendering, frames rank by
+  update_render (wall + render). GPU wait measures time after submission.
+  These offscreen times exclude presentation and display refresh.
 
 JSON replies
   --json writes one object per line to stdout. Check kind for step, report,

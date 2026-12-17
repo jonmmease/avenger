@@ -536,7 +536,6 @@ impl Layers {
         self.cores[index].set_scene(device, queue, scene, text_engine)
     }
 
-    #[cfg(any(feature = "winit", target_arch = "wasm32"))]
     pub(crate) fn set_dimensions(&mut self, dimensions: CanvasDimensions) {
         for core in &mut self.cores {
             core.set_dimensions(dimensions);
@@ -587,7 +586,7 @@ impl Layers {
 pub struct PngCanvas {
     layers: Layers,
     output_target: OffscreenTarget,
-    readback: TextureReadback,
+    readback: Option<TextureReadback>,
     /// The color that each frame clears to, under the bottom layer.
     background: wgpu::Color,
 
@@ -619,7 +618,6 @@ impl PngCanvas {
             .with_sample_count(sample_count)
             .with_label("PngCanvas output texture");
         let output_target = OffscreenTarget::new(&device, &output_target_descriptor);
-        let readback = TextureReadback::new(&device, output_target.extent);
 
         let layers = Layers::new(
             AvengerGpuContext::new(&device),
@@ -634,7 +632,7 @@ impl PngCanvas {
             queue,
             layers,
             output_target,
-            readback,
+            readback: None,
             background: wgpu::Color::WHITE,
         })
     }
@@ -672,23 +670,76 @@ impl PngCanvas {
         self.layers.bottom().frame_stats()
     }
 
+    /// Resize the target and retain the device, pipelines and installed layers.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resize(&mut self, dimensions: CanvasDimensions) -> Result<(), AvengerWgpuError> {
+        let [width, height] = dimensions.size;
+        if ![width, height, dimensions.scale]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.)
+        {
+            return Err(AvengerWgpuError::InvalidTarget(
+                "offscreen dimensions and scale must be finite and positive".into(),
+            ));
+        }
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let (w, h) = (
+            dimensions.to_physical_width(),
+            dimensions.to_physical_height(),
+        );
+        if !(1..=limit).contains(&w) || !(1..=limit).contains(&h) {
+            return Err(AvengerWgpuError::InvalidTarget(format!(
+                "invalid offscreen size {w}x{h}, each side must be 1 to {limit} pixels"
+            )));
+        }
+        let desc = OffscreenTargetDescriptor::new(dimensions, self.output_target.format)
+            .with_usage(self.output_target.usage)
+            .with_sample_count(self.output_target.sample_count)
+            .with_label("PngCanvas output texture");
+        if self.output_target.resize_or_recreate(&self.device, &desc) {
+            self.readback = None;
+        }
+        self.layers.set_dimensions(dimensions);
+        Ok(())
+    }
+
+    fn submit(&mut self) -> Result<wgpu::SubmissionIndex, AvengerWgpuError> {
+        let target = (self.output_target).render_target(wgpu::LoadOp::Clear(self.background));
+        let commands = (self.layers).frame_commands(&self.device, &self.queue, target, None)?;
+        Ok(self.queue.submit(commands))
+    }
+
+    /// Draw without extracting pixels. Return the time spent waiting after
+    /// submission, which can include work already queued on this device.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_and_wait(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Result<std::time::Duration, AvengerWgpuError> {
+        let index = self.submit()?;
+        let start = std::time::Instant::now();
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(index),
+            timeout: Some(timeout),
+        })?;
+        Ok(start.elapsed())
+    }
+
     #[tracing::instrument(skip_all)]
     pub async fn render(&mut self) -> Result<image::RgbaImage, AvengerWgpuError> {
         let dimensions = self.layers.bottom().dimensions();
-        let target = (self.output_target).render_target(wgpu::LoadOp::Clear(self.background));
-        let commands = (self.layers).frame_commands(&self.device, &self.queue, target, None)?;
-        self.queue.submit(commands);
-
+        self.submit()?;
+        let readback = self
+            .readback
+            .get_or_insert_with(|| TextureReadback::new(&self.device, self.output_target.extent));
         let mut extract_encoder = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("Extract Texture Encoder"),
             });
-        self.readback
-            .encode_copy_from_texture(&mut extract_encoder, &self.output_target.texture);
+        readback.encode_copy_from_texture(&mut extract_encoder, &self.output_target.texture);
         self.queue.submit(Some(extract_encoder.finish()));
-        let mut image = self
-            .readback
+        let mut image = readback
             .read_rgba8(
                 &self.device,
                 dimensions.to_physical_width(),
@@ -819,6 +870,48 @@ mod tests {
 
     fn bindings(canvas: &mut PngCanvas, index: usize) -> Arc<Vec<wgpu::BindGroup>> {
         canvas.layers.cores[index].text_bind_groups(&canvas.device, &canvas.queue)
+    }
+
+    #[test]
+    fn offscreen_draws_reuse_the_scene_without_allocating_readback() {
+        let mut canvas = text_canvas();
+        assert!(canvas
+            .resize(CanvasDimensions {
+                size: [-100., -50.],
+                scale: -1.
+            })
+            .is_err());
+        assert!(canvas
+            .resize(CanvasDimensions {
+                size: [1., 1.],
+                scale: f32::INFINITY
+            })
+            .is_err());
+        let scene = score("5", 10.);
+        let engine = text_engine();
+        canvas.set_scene(&scene, &engine).unwrap();
+        let timeout = std::time::Duration::from_secs(10);
+        canvas.render_and_wait(timeout).unwrap();
+        assert!(canvas.frame_stats().installed);
+        canvas.render_and_wait(timeout).unwrap();
+        assert!(!canvas.frame_stats().installed && !canvas.frame_stats().prepared);
+        assert!(canvas.readback.is_none());
+        let image = pollster::block_on(canvas.render()).unwrap();
+        let mut reference = text_canvas();
+        reference.set_scene(&scene, &engine).unwrap();
+        assert_eq!(image, pollster::block_on(reference.render()).unwrap());
+        canvas
+            .resize(CanvasDimensions {
+                size: [120., 50.],
+                scale: 2.,
+            })
+            .unwrap();
+        canvas.render_and_wait(timeout).unwrap();
+        assert!(canvas.readback.is_none());
+        assert_eq!(
+            pollster::block_on(canvas.render()).unwrap().dimensions(),
+            (240, 100)
+        );
     }
 
     #[test]

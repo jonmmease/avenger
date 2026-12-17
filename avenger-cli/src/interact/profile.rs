@@ -1,4 +1,5 @@
 //! Offscreen frame accounting. The replay clock never supplies these timestamps.
+pub(super) mod draw;
 pub(super) mod export;
 use super::{Host, Options};
 use hdrhistogram::Histogram;
@@ -90,7 +91,9 @@ impl Cpu {
         let total = (self.count > 0).then_some(self.sum as f64 / 1e6);
         CpuSummary {
             source: clock_source(),
-            status: if self.count == 0 {
+            status: if frames == 0 {
+                "empty"
+            } else if self.count == 0 {
                 "unavailable"
             } else if self.count == frames {
                 "ok"
@@ -248,6 +251,7 @@ struct Sample {
     reporting: u64,
     input_rows: usize,
     charts_changed: usize,
+    draw: Option<draw::Draw>,
 }
 
 impl Sample {
@@ -255,10 +259,19 @@ impl Sample {
         self.input + self.update + self.results + self.prepare
     }
 
+    fn total(&self) -> u64 {
+        self.wall() + self.draw.map_or(0, |d| d.wall)
+    }
+
     fn detail(&self) -> serde_json::Value {
-        json!({"frame":self.frame,"line":self.line,"step_frame":self.step_frame,
+        let mut detail = json!({"frame":self.frame,"line":self.line,"step_frame":self.step_frame,
             "wall_ms":ms(self.wall()),"input_ms":ms(self.input),"update_ms":ms(self.update),
-            "results_ms":ms(self.results),"prepare_ms":ms(self.prepare)})
+            "results_ms":ms(self.results),"prepare_ms":ms(self.prepare)});
+        if let Some(draw) = self.draw {
+            detail["render_ms"] = json!(ms(draw.wall));
+            detail["update_render_ms"] = json!(ms(self.total()));
+        }
+        detail
     }
 }
 
@@ -334,6 +347,8 @@ pub(super) struct Profile {
     metrics: BTreeMap<&'static str, Series>,
     cpu: Cpu,
     budget: Budget,
+    draw_budget: Budget,
+    draw_cpu: Cpu,
     slowest: Vec<Sample>,
 }
 
@@ -343,7 +358,7 @@ impl Profile {
         host: &Host,
         path: Option<&std::path::Path>,
     ) -> Result<Option<Self>, String> {
-        if !options.profile && options.profile_out.is_none() {
+        if !options.profile && options.profile_out.is_none() && !options.profile_render {
             return Ok(None);
         }
         let export = path
@@ -366,7 +381,19 @@ impl Profile {
         if options.video.record.is_some() {
             metrics.insert("recording", Series::default());
         }
+        if options.profile_render {
+            for key in ["render", "render_changed", "update_render"] {
+                metrics.insert(key, Series::default());
+            }
+            if options.wgpu {
+                for key in ["submit", "wait"] {
+                    metrics.insert(key, Series::default());
+                }
+            }
+        }
         Ok(Some(Self {
+            draw_budget: Budget::default(),
+            draw_cpu: Cpu::default(),
             export,
             fps: options.fps,
             metrics,
@@ -418,9 +445,26 @@ impl Profile {
         if s.charts_changed > 0 {
             record("with_changes", wall);
         }
+        if let Some(draw) = s.draw {
+            record("render", draw.wall);
+            if draw.changed {
+                record("render_changed", draw.wall);
+            }
+            if let Some(submit) = draw.submit() {
+                record("submit", submit);
+            }
+            if let Some(wait) = draw.wait {
+                record("wait", wait);
+            }
+            record("update_render", s.total());
+            self.draw_cpu.record(draw.cpu, draw.wall);
+            self.draw_budget.record(s.total(), self.fps);
+        }
         self.cpu.record(s.cpu, wall);
         self.budget.record(wall, self.fps);
-        let index = self.slowest.partition_point(|other| other.wall() >= wall);
+        let index = self
+            .slowest
+            .partition_point(|other| other.total() >= s.total());
         if index < 5 {
             self.slowest.insert(index, s);
             self.slowest.truncate(5);
@@ -438,27 +482,49 @@ impl Profile {
         let fps = self.fps;
         let seconds = frames as f64 / f64::from(fps);
         let budget = 1000. / f64::from(fps);
-        let size = host.target().app.size();
+        let final_size = host.target().app.size();
         let log = format!("{:?}", options.log).to_lowercase();
         let video = options
             .video
             .record
             .as_ref()
             .map(|_| options.video.video_fps);
-        let backend = video.map(|_| if options.wgpu { "wgpu" } else { "cpu" });
+        let backend = (options.profile_render || video.is_some()).then_some(if options.wgpu {
+            "wgpu"
+        } else {
+            "cpu"
+        });
         let percent = |n| (frames > 0).then(|| 100. * n as f64 / frames as f64);
         if json {
-            let report = json!({"version":1,"kind":"profile","frames":frames,"fps":fps,"budget_ms":budget,
-                "duration":seconds,"changed_frames":metrics["with_changes"].count,"input_frames":metrics["with_input"].count,
-                "over_budget":self.budget.over,"over_double_budget":self.budget.double,
-                "over_budget_pct":percent(self.budget.over),"over_double_budget_pct":percent(self.budget.double),
-                "size":size,"initial_log":log,"video_fps":video,"renderer":backend,"cpu":cpu,
-                "profile_out":options.profile_out.as_ref().map(|p|p.to_string_lossy()),"metrics":metrics,"slowest":self.slowest.iter().map(Sample::detail).collect::<Vec<_>>()});
+            let mut report = json!({
+                "version": 1, "kind": "profile", "frames": frames, "fps": fps,
+                "duration": seconds, "budget_ms": budget,
+                "changed_frames": metrics["with_changes"].count,
+                "input_frames": metrics["with_input"].count,
+                "over_budget": self.budget.over, "over_double_budget": self.budget.double,
+                "over_budget_pct": percent(self.budget.over),
+                "over_double_budget_pct": percent(self.budget.double),
+                "final_size": final_size, "initial_log": log, "video_fps": video,
+                "renderer": backend, "cpu": cpu, "metrics": metrics,
+                "profile_out": options.profile_out.as_ref().map(|p|p.to_string_lossy()),
+                "slowest": self.slowest.iter().map(Sample::detail).collect::<Vec<_>>()
+            });
+            if options.profile_render {
+                report["render"] = json!({
+                    "chart":host.input+1,"scale":options.profile_scale,"policy":"every_frame",
+                    "cpu":self.draw_cpu.summary(frames),
+                    "over_budget":self.draw_budget.over,"over_double_budget":self.draw_budget.double,
+                    "over_budget_pct":percent(self.draw_budget.over),"over_double_budget_pct":percent(self.draw_budget.double)
+                });
+            }
             println!("{report}");
             return;
         }
         eprintln!("Offscreen profile   {frames} frames   {seconds:.3}s virtual   {fps} fps   {budget:.3} ms budget");
-        eprintln!("Input chart {}x{}   initial log {log}", size[0], size[1]);
+        eprintln!(
+            "Final input chart {}x{}   initial log {log}",
+            final_size[0], final_size[1]
+        );
         if let Some(rate) = video {
             eprintln!("Recording {rate} fps ({})", backend.unwrap());
         }
@@ -466,6 +532,15 @@ impl Profile {
             eprintln!("Frame data {}", path.display());
         }
         self.budget.print("Update wall", frames);
+        if options.profile_render {
+            eprintln!(
+                "Drawing chart {} every frame ({}, scale {})",
+                host.input + 1,
+                backend.unwrap(),
+                options.profile_scale
+            );
+            self.draw_budget.print("Update + render", frames);
+        }
         eprintln!(
             "{:<17} {:>8} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}",
             "Time (ms)", "frames", "mean", "p50", "p90", "p95", "p99", "max"
@@ -478,11 +553,16 @@ impl Profile {
             "prepare",
             "with_input",
             "with_changes",
+            "render",
+            "render_changed",
+            "submit",
+            "wait",
+            "update_render",
             "reporting",
             "recording",
         ] {
             if key == "reporting" {
-                eprintln!("Outside the update budget");
+                eprintln!("Outside the frame budget");
             }
             let Some(s) = metrics.get(key) else { continue };
             eprintln!(
@@ -500,11 +580,19 @@ impl Profile {
             }
         }
         cpu.print("Update");
+        if options.profile_render {
+            self.draw_cpu.summary(frames).print("Render");
+        }
         if frames > 0 {
-            eprintln!("Slowest frames (ms)\n    Frame     Line     Step       Wall      Input     Update    Results    Prepare");
+            let extra = if options.profile_render {
+                "     Render      Total"
+            } else {
+                ""
+            };
+            eprintln!("Slowest frames (ms)\n    Frame     Line     Step       Wall      Input     Update    Results    Prepare{extra}");
             for s in &self.slowest {
                 eprintln!(
-                    "{:>9} {:>8} {:>8} {:>10.3} {:>10.3} {:>10.3} {:>10.3} {:>10.3}",
+                    "{:>9} {:>8} {:>8} {:>10.3} {:>10.3} {:>10.3} {:>10.3} {:>10.3}{}",
                     s.frame,
                     s.line,
                     s.step_frame,
@@ -512,7 +600,12 @@ impl Profile {
                     ms(s.input),
                     ms(s.update),
                     ms(s.results),
-                    ms(s.prepare)
+                    ms(s.prepare),
+                    s.draw.map_or_else(String::new, |d| format!(
+                        " {:>10.3} {:>10.3}",
+                        ms(d.wall),
+                        ms(s.total())
+                    ))
                 );
             }
         }
@@ -530,15 +623,19 @@ mod tests {
         assert!(!budget(33_333_333, 60, 2));
         assert!(budget(33_333_334, 60, 2));
         assert!(budget(u64::MAX, u32::MAX, 2));
+        let mut extreme = Series::default();
+        extreme.record(LIMIT + 1);
+        assert!(extreme.stats().p50_ms.is_none());
         let mut series = Series::default();
         assert_eq!(series.stats().p99_ms, None);
-        for _ in 0..90 {
+        for _ in 0..91 {
             series.record(0);
         }
         for _ in 0..8 {
             series.record(1_000_000);
         }
         series.record(LIMIT + 1);
+        assert!((series.stats().p99_ms.unwrap() - 1.).abs() < 0.001);
         series.record(LIMIT + 2);
         let stats = series.stats();
         assert_eq!(stats.p90_ms, Some(0.));
@@ -547,6 +644,30 @@ mod tests {
         assert_eq!(stats.overflow, 2);
         assert_eq!(stats.max_ms, Some(ms(LIMIT + 2)));
         assert_eq!(series.sum, 8_000_000 + 2 * u128::from(LIMIT) + 3);
+    }
+
+    #[test]
+    fn a_gpu_wait_counts_once_and_stays_outside_the_update() {
+        let draw = draw::Draw {
+            wall: 20_000_000,
+            wait: Some(15_000_000),
+            cpu: None,
+            stats: None,
+            changed: true,
+            dimensions: avenger_common::canvas::CanvasDimensions {
+                size: [100., 50.],
+                scale: 1.,
+            },
+        };
+        let s = Sample {
+            input: 1_000_000,
+            draw: Some(draw),
+            ..Sample::default()
+        };
+        assert_eq!(draw.submit(), Some(5_000_000));
+        assert_eq!(s.total(), 21_000_000);
+        assert!(budget(s.total(), 60, 1));
+        assert!(!budget(s.wall(), 60, 1));
     }
 
     #[test]
