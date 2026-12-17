@@ -15,7 +15,7 @@ project:
 
 ## Rebuild
 
-The component is committed. To change it, install Conan 2.35, CMake, Ninja, wit-bindgen 0.62.0, WASI SDK 35 and wasi-virt. Set `WASI_SDK_PATH` and put the executables on PATH. From this directory, start with a private Conan home.
+The component is committed. To change it, install Conan 2.35, CMake, wit-bindgen 0.62.0, WASI SDK 35 and wasi-virt. Set `WASI_SDK_PATH` and put the executables on PATH. From this directory, start with a private Conan home.
 
 ```sh
 cd guest
@@ -26,9 +26,9 @@ conan profile detect
 conan export recipe
 conan install . -pr:h ./conan-wasi.profile -pr:b default --build=missing -of build \
   -c:h tools.cmake.cmaketoolchain:user_presets= --lockfile=conan.lock
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/build/conan_toolchain.cmake"
-cmake --build build
+cmake --build build --config Release
 avenger wasm check build/dist/graphviz.wasm
 cp build/dist/graphviz.wasm ../functions/
 ```

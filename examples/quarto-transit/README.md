@@ -16,7 +16,7 @@ project:
 
 ## Rebuild the component
 
-Install Conan 2.35, CMake, Ninja, wit-bindgen 0.62.0, WASI SDK 35 and wasi-virt. Set `WASI_SDK_PATH` to the SDK location. In a new shell run the following commands from this example directory.
+Install Conan 2.35, CMake, wit-bindgen 0.62.0, WASI SDK 35 and wasi-virt. Set `WASI_SDK_PATH` to the SDK location. In a new shell run the following commands from this example directory.
 
 ```sh
 cd guest
@@ -26,10 +26,10 @@ cp settings_user.yml "$CONAN_HOME/"
 conan profile detect
 conan install . -pr:h ./conan-wasi.profile -pr:b default --build=missing -of build \
   -c:h tools.cmake.cmaketoolchain:user_presets= --lockfile=conan.lock
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/build/conan_toolchain.cmake" \
   -DCONAN_GENERATORS="$PWD/build"
-cmake --build build
+cmake --build build --config Release
 avenger wasm check build/dist/geometry.wasm
 cp build/dist/geometry.wasm ../functions/
 ```

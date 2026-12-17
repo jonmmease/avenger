@@ -8,7 +8,6 @@ build_type=Release
 
 [conf]
 tools.cmake.cmaketoolchain:user_toolchain=["{{ sdk }}/share/cmake/wasi-sdk-p2.cmake"]
-tools.cmake.cmaketoolchain:generator=Ninja
 tools.build:jobs=4
 tools.build:compiler_executables={"c":"{{ sdk }}/bin/wasm32-wasip2-clang","cpp":"{{ sdk }}/bin/wasm32-wasip2-clang++"}
 user.avenger:wasi_sdk=35.0-p2

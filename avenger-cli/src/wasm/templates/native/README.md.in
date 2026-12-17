@@ -1,6 +1,6 @@
 # Build a square function
 
-Install Conan 2.35, CMake 3.24 or later, Ninja, wit-bindgen 0.62.0 and
+Install Conan 2.35, CMake 3.24 or later, wit-bindgen 0.62.0 and
 WASI SDK 35. Set WASI_SDK_PATH to the SDK directory. Use a private Conan home so the WASI setting stays local to this project.
 Run these commands here once, starting with a new directory.
 
@@ -16,10 +16,10 @@ Keep WASI_SDK_PATH and CONAN_HOME set for each build. Run these commands in this
 ```sh
 conan install . -pr:h ./conan-wasi.profile -pr:b default --build=missing -of build \
   -c:h tools.cmake.cmaketoolchain:user_presets=
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/build/conan_toolchain.cmake" \
   -DCONAN_GENERATORS="$PWD/build"
-cmake --build build
+cmake --build build --config Release
 avenger wasm check build/dist/square.wasm
 ```
 
