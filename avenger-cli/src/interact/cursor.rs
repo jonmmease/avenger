@@ -9,11 +9,11 @@ use resvg::{
 
 // The canvas size alone doesn't bound the cursor on tiny charts. At 16x,
 // each cached 24-pixel cursor takes at most 384 × 384 × 4 bytes.
-pub(super) fn check_scale(scale: f32) -> Result<(), String> {
+pub(super) fn check_scale(name: &str, scale: f32) -> Result<(), String> {
     if scale > 0. && scale <= 16. {
         Ok(())
     } else {
-        Err("--video-scale must be greater than 0 and at most 16".into())
+        Err(format!("{name} must be greater than 0 and at most 16"))
     }
 }
 
@@ -63,7 +63,7 @@ fn artwork(icon: CursorIcon) -> (&'static str, [f32; 2]) {
 
 impl Cursor {
     pub(super) fn new(icon: CursorIcon, scale: f32, scheme: ColorScheme) -> Result<Self, String> {
-        check_scale(scale)?;
+        check_scale("--video-scale", scale)?;
         let (svg, hot) = artwork(icon);
         let mut options = usvg::Options::default();
         if scheme == ColorScheme::Dark {

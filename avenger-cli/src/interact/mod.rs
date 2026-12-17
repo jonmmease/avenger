@@ -36,7 +36,7 @@ pub(crate) struct Options {
     /// Print the Android cursor artwork license and exit.
     #[arg(long, exclusive = true)]
     cursor_license: bool,
-    /// Use WGPU for PNG snapshots and video frames. The default is CPU rendering.
+    /// Use WGPU for PNG snapshots, video and profiled draws. The default is CPU rendering.
     #[arg(long)]
     wgpu: bool,
     /// Report offscreen frame timings and the five slowest updates at the end of playback.
@@ -45,6 +45,12 @@ pub(crate) struct Options {
     /// Write one row per frame to a new local .parquet file and report the summary.
     #[arg(long, value_name = "FILE.parquet")]
     profile_out: Option<PathBuf>,
+    /// Draw the input chart every frame and include offscreen render timings.
+    #[arg(long, conflicts_with = "record")]
+    profile_render: bool,
+    /// Pixels per logical pixel for profiled draws (0 < scale <= 16).
+    #[arg(long, requires = "profile_render", default_value_t = 1.)]
+    profile_scale: f32,
     /// Logical input size, WxH.
     #[arg(long)]
     size: Option<String>,
@@ -69,7 +75,7 @@ pub(crate) struct Options {
     /// Enable a chart mode. Repeat to enable several.
     #[arg(long = "mode", value_name = "MODE")]
     modes: Vec<String>,
-    /// Seconds to wait for each chart or its images.
+    /// Seconds to wait for each chart, its images or a profiled WGPU submission.
     #[arg(long, default_value_t = 10.)]
     timeout: f64,
     #[command(flatten)]
@@ -148,13 +154,16 @@ pub(crate) fn run(options: Options, json: bool) -> ExitCode {
             timeout,
             runtime: rt.handle().clone(),
         };
+        if options.profile_render {
+            cursor::check_scale("--profile-scale", options.profile_scale)?;
+        }
         let recording = options.video.record.is_some();
         if recording {
             let video = &options.video;
             if video.video_fps == 0 || video.video_fps > i32::MAX as u32 {
                 return Err("invalid --video-fps".into());
             }
-            cursor::check_scale(video.video_scale)?;
+            cursor::check_scale("--video-scale", video.video_scale)?;
             if !video.native(cfg!(target_os = "macos")) {
                 let exe = video.ffmpeg.clone().unwrap_or_else(|| "ffmpeg".into());
                 let exists = |path: &std::path::Path| {
@@ -238,6 +247,7 @@ async fn play_script(
     let mut player = Player {
         profile: None,
         recorder: None,
+        probe: None,
         output_failed: false,
         recovered: false,
         host,
@@ -259,6 +269,11 @@ async fn play_script(
         return Ok(1);
     }
     player.profile = profile::Profile::open(options, &player.host, profile_path.as_deref())?;
+    if options.profile_render {
+        player.probe = Some(
+            profile::draw::Probe::open(&player.host, &player.render, options.profile_scale).await?,
+        );
+    }
     if recording {
         player.recorder =
             Some(video::Recorder::open(&player.host, &options.video, &player.render).await?);
@@ -427,6 +442,7 @@ struct Player<'a> {
     host: Host,
     profile: Option<profile::Profile>,
     recorder: Option<video::Recorder>,
+    probe: Option<profile::draw::Probe>,
     output_failed: bool,
     /// Playback continued after a diagnostic in the input stream.
     recovered: bool,
@@ -699,6 +715,16 @@ impl Player<'_> {
             .await?;
         if let Some(t) = &mut timing {
             t.finish_tick(changed.len());
+        }
+        if let Some(probe) = &mut self.probe {
+            if let Err(e) = probe.draw(
+                &self.host,
+                timing.as_mut(),
+                changed.contains(&self.host.input),
+            ) {
+                self.output_failed = true;
+                return Err(e);
+            }
         }
         if let Some(recorder) = &mut self.recorder {
             if let Some(t) = &mut timing {

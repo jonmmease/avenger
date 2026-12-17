@@ -15,6 +15,10 @@ pub enum AvengerWgpuError {
     #[error("Text rasterization error")]
     TextRasterError(#[from] avenger_typst_label::RasterError),
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("Failed to wait for the offscreen frame: {0}")]
+    FrameWait(#[from] wgpu::PollError),
+
     #[error("Device request failed")]
     RequestDeviceError(#[from] wgpu::RequestDeviceError),
 

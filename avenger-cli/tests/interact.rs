@@ -578,7 +578,7 @@ FROM UNNEST([1, 2, 3]) AS n |> AGGREGATE mark_symbol(x => n, y => c + p) AS char
     .unwrap();
     let out = interact()
         .arg(target)
-        .args(["--fps", "20", "--json", "--script"])
+        .args(["--fps", "20", "--json", "--profile-render", "--script"])
         .arg(script)
         .output()
         .unwrap();
@@ -601,6 +601,9 @@ FROM UNNEST([1, 2, 3]) AS n |> AGGREGATE mark_symbol(x => n, y => c + p) AS char
         reports.next().unwrap()["variables"],
         serde_json::json!({"c":3,"p":1})
     );
+    let profile = reports.next().unwrap();
+    assert_eq!(profile["changed_frames"], 2);
+    assert_eq!(profile["metrics"]["render_changed"]["count"], 2);
 }
 
 #[test]
@@ -786,7 +789,10 @@ fn short_help_points_to_the_full_interaction_reference() {
         "scroll 300 200 2",
         "scroll 300 200 -3 over 1s",
         "two notches per event",
-        "PNG snapshots and video frames use the CPU by default",
+        "PNG snapshots, videos and profiled draws use the CPU by default",
+        "--profile-out frames.parquet implies --profile",
+        "--profile-render implies --profile",
+        "--profile-scale 2 doubles both pixel dimensions",
         "--wgpu to use a WGPU adapter",
         "--video-fps and --video-scale require --record",
         "show query FROM UNNEST(GENERATE_ARRAY(1, 100)) AS n |> ORDER BY n |> LIMIT 25 OFFSET 25",
@@ -2241,4 +2247,181 @@ fn an_encoder_failure_discards_the_profile() {
         .downcast_ref::<arrow::array::Int64Array>()
         .unwrap();
     assert_eq!(samples.values().as_ref(), &[2, 2]);
+}
+
+#[test]
+fn profiled_draws_include_idle_frames_and_follow_resizes() {
+    use arrow::array::{Array, Int64Array};
+    let dir = project();
+    let root = dir.path();
+    fs::write(root.join("demo.av.sql"), SIMPLE).unwrap();
+    fs::write(
+        root.join("steps"),
+        "wait 2f\nresize 200 150\nwait 1f\nshot frame.png",
+    )
+    .unwrap();
+    let out = interact()
+        .current_dir(root)
+        .args([
+            "demo.av.sql",
+            "--script",
+            "steps",
+            "--json",
+            "--size",
+            "160x120",
+            "--profile-render",
+            "--profile-scale",
+            "2",
+            "--profile-out",
+            "draws.parquet",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let replies = json_lines(std::str::from_utf8(&out.stdout).unwrap()).collect::<Vec<_>>();
+    let profile = &replies[replies.len() - 2];
+    assert_eq!(profile["renderer"], "cpu");
+    assert_eq!(profile["metrics"]["render"]["count"], 4);
+    assert_eq!(profile["metrics"]["update_render"]["count"], 4);
+    assert!(profile["metrics"].get("wait").is_none());
+    let rows = profile_rows(&root.join("draws.parquet"));
+    let get = |name: &str| {
+        rows.column_by_name(name)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+    };
+    assert_eq!(get("pixel_width").values().as_ref(), &[320, 320, 400, 400]);
+    assert_eq!(get("pixel_height").values().as_ref(), &[240, 240, 300, 300]);
+    assert_eq!(get("wait_ns").null_count(), 4);
+    for i in 0..4 {
+        assert_eq!(
+            get("update_render_ns").value(i),
+            get("wall_ns").value(i) + get("render_ns").value(i)
+        );
+    }
+    assert_eq!(
+        image::image_dimensions(root.join("frame.png")).unwrap(),
+        (200, 150)
+    );
+}
+
+#[test]
+fn render_profiling_checks_scale_and_excludes_recording() {
+    for args in [
+        &["--profile-scale", "1"][..],
+        &["--profile-render", "--record", "a.mp4"],
+        &["--profile-render", "--profile-scale", "NaN"],
+        &["--profile-render", "--profile-scale", "0"],
+        &["--profile-render", "--profile-scale", "17"],
+    ] {
+        let out = interact()
+            .args(["missing.av.sql", "--script", "-"])
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains("--profile-"), "{args:?}: {err}");
+    }
+}
+
+#[test]
+#[ignore = "requires a native WGPU adapter"]
+fn wgpu_profile_retains_idle_layers_and_discards_an_invalid_resize() {
+    use arrow::array::{BooleanArray, Int64Array};
+    let dir = project();
+    let root = dir.path();
+    fs::write(root.join("demo.av.sql"), SIMPLE).unwrap();
+    let run = |steps: &str, path: &str| {
+        fs::write(root.join("steps"), steps).unwrap();
+        interact()
+            .current_dir(root)
+            .args([
+                "demo.av.sql",
+                "--script",
+                "steps",
+                "--size",
+                "320x240",
+                "--wgpu",
+                "--profile-render",
+                "--profile-scale",
+                "2",
+                "--profile-out",
+                path,
+            ])
+            .output()
+            .unwrap()
+    };
+    let out = run("wait 2f\nresize 200 150\nwait 1f", "gpu.parquet");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let summary = String::from_utf8(out.stderr).unwrap();
+    assert!(summary.contains("Update + render") && summary.contains("Render process CPU"));
+    let rows = profile_rows(&root.join("gpu.parquet"));
+    for name in ["installed", "prepared"] {
+        let flags = rows
+            .column_by_name(name)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap();
+        assert_eq!(
+            flags.iter().collect::<Vec<_>>(),
+            vec![Some(false), Some(false), Some(true), Some(false)]
+        );
+    }
+    let get = |name: &str| {
+        rows.column_by_name(name)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+    };
+    for i in 0..4 {
+        assert_eq!(
+            get("submit_ns").value(i) + get("wait_ns").value(i),
+            get("render_ns").value(i)
+        );
+    }
+    let out = run("wait 1f\nresize 4500 150", "oversized.parquet");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!root.join("oversized.parquet").exists());
+}
+
+#[test]
+fn a_profiled_draw_warns_once_for_an_unavailable_image() {
+    let dir = project();
+    let root = dir.path();
+    fs::write(root.join("demo.av.sql"), MISSING_IMAGE).unwrap();
+    fs::write(root.join("steps"), "wait 3f").unwrap();
+    let out = interact()
+        .current_dir(root)
+        .args([
+            "demo.av.sql",
+            "--script",
+            "steps",
+            "--profile-render",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let replies = json_lines(std::str::from_utf8(&out.stdout).unwrap()).collect::<Vec<_>>();
+    assert!(out.status.success(), "{replies:?}");
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|row| row["severity"] == "warning")
+            .count(),
+        1
+    );
+    assert_eq!(replies[replies.len() - 2]["metrics"]["render"]["count"], 3);
 }

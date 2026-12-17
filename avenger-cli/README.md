@@ -334,7 +334,7 @@ Each line sends input, asks for a report, or controls playback. Blank lines and 
 
 Use `shot chart.png` for a simple path. For spaces, `#` or semicolons, use a JSON string as in `shot "frame #1; mid-drag.svg"`. Quoted paths use the same escapes as `type`.
 
-PNG snapshots and video frames use the CPU by default, so you can run the whole session without a display or GPU. Add `--wgpu` to use a WGPU adapter for both. SVG and PDF snapshots are unaffected. Recording still requires a video encoder.
+PNG snapshots, video frames and profiled draws use the CPU by default, so you can run the whole session without a display or GPU. Add `--wgpu` to use a WGPU adapter. SVG and PDF snapshots are unaffected. Recording still requires a video encoder.
 
 Snapshots and recordings use the project's image root. If a local or remote image mark fails to load or exceeds `--timeout`, playback continues and the output may omit the image. The first failure for each URL produces a warning on standard error. With `--json`, look for a `diagnostic` on standard output with `severity` set to `warning`, the chart path and a null `range`. Warnings leave the exit status unchanged.
 
@@ -372,7 +372,7 @@ show query FROM UNNEST(GENERATE_ARRAY(1, 100)) AS n |> ORDER BY n |> LIMIT 25 OF
 
 In JSON, `total_rows` counts rows returned by the SQL query after any limit and offset. A preview that omits rows sets `truncated` to `true`, gives the omitted count in `more`, and includes a paging `hint`. A complete SQL page has `truncated: false` and `more: 0` even if the source has another page.
 
-With `--script -`, send one line at a time. A repeat block runs after its closing `end`. The clock stays still while the command waits for input. Send a request after input to receive a reply. With `--json`, each reply is one JSON object per line with a `version` and `kind` (`step`, `report`, `diagnostic`, `video` or `end`). The final `end` has the exit status.
+With `--script -`, send one line at a time. A repeat block runs after its closing `end`. The clock stays still while the command waits for input. Send a request after input to receive a reply. With `--json`, each reply is one JSON object per line with a `version` and `kind` (`step`, `report`, `diagnostic`, `video`, `profile` or `end`). The final `end` has the exit status.
 
 In a stream, invalid commands and failed `show` or `shot` requests print a diagnostic and leave the session open. Retry the request with the same chart state, held inputs and virtual time. The final status is 1 even after a successful retry. If validation fails inside a `repeat`, the entire outer block is skipped. During playback a failed inspection skips only that request. Chart and recording errors stop the session. A script file is checked before playback and stops on any error.
 
@@ -388,11 +388,11 @@ Run `avenger interact chart.av.sql --script drag.txt --fps 60 --profile` to see 
 
 The wall interval covers input and focus handling, the graph update (including streams and scheduled SQL), result queries and publication, and preparation of the scenes across all linked charts. Recording and reporting appear separately. The budget comes from `--fps`. Replay runs offscreen without waiting for a display, so an overrun does not establish that a window dropped a frame.
 
-The `with_input` and `with_changes` rows show wall time on frames with captured input and frames with chart updates or restyles. A frame can belong to both groups. Hover effects can change pixels without a chart update. Percentiles use a bounded histogram with three significant digits and nearest ranks. Ranks beyond one hour are unavailable. Counts, sums and maxima remain exact. The CPU ratio divides process CPU time across all threads by wall time for the same valid samples. It can exceed 1. Background work can overlap these intervals. CPU measurements can be coarse or unavailable.
+The `with_input` and `with_changes` rows show wall time on frames with captured input and frames where the SQL session replaces a chart or publishes a selection to the charts. A frame can belong to both groups. Resizes, local brushes and hover effects can change pixels without a session update. Percentiles use a bounded histogram with three significant digits and nearest ranks. Ranks beyond one hour are unavailable. Counts, sums and maxima remain exact. The CPU ratio divides process CPU time across all threads by wall time for the same valid samples. It can exceed 1. Background work can overlap these intervals. CPU measurements can be coarse or unavailable.
 
 ### Inspect individual frames
 
-`--profile-out data/frames.parquet` enables profiling and saves each frame in a new local file after playback completes. Choose an existing directory and an unused file name. An incomplete script or failed encoder discards the file. A live session that reaches EOF after a recoverable command error saves the successful frames. The writer buffers up to 4096 rows at a time. Parquet metadata grows with the number of row groups.
+`--profile-out data/frames.parquet` enables profiling and saves each frame in a new local file after playback completes. Choose an existing directory and an unused file name. An incomplete script or failed encoder discards the file. A live session that reaches EOF after a recoverable command error saves the successful frames. The profiler passes batches of up to 4,096 rows to the Parquet writer. Each row group holds up to 65,536 rows. Parquet metadata grows with the number of row groups.
 
 To read the result in the same project, save this module as `modules/perf.av.sql` under a project with the default data root.
 
@@ -408,7 +408,18 @@ At 60 fps, this query skips three seconds of warmup and finds the slowest update
 avenger query 'FROM perf.frames |> WHERE frame > 180 |> ORDER BY wall_ns DESC |> LIMIT 5'
 ```
 
-`frame` counts simulation frames across repeats. `line` and `step_frame` identify the command and its local frame. `virtual_ns` gives its start time on the replay clock. All columns ending in `_ns` use nanoseconds. Compare `wall_ns` with `input_ns`, `update_ns`, `results_ns` and `prepare_ns`. `over_budget` uses the exact frame rate. `input_rows` counts captured input and `event_rows` counts recorded events, including timer events. The file omits command text and event contents. Optional measurements are null when disabled.
+`frame` counts simulation frames across repeats. `line` and `step_frame` identify the command and its local frame. `virtual_ns` gives its start time on the replay clock. All columns ending in `_ns` use nanoseconds. Compare `wall_ns` with `input_ns`, `update_ns`, `results_ns` and `prepare_ns`. `over_budget` compares `wall_ns` alone with the frame budget, even when measuring draws. `input_rows` counts captured input and `event_rows` counts recorded events, including timer events. The file omits command text and event contents. Optional measurements are null when disabled.
+
+### Measure offscreen drawing
+
+```sh
+avenger interact chart.av.sql --script drag.txt --fps 60 --profile-render
+avenger interact chart.av.sql --script drag.txt --fps 60 --profile-render --wgpu --profile-scale 2 --profile-out draws.parquet
+```
+
+`--profile-render` draws the selected input chart once per frame, even when nothing changes. Frame zero warms the renderer. Update time still includes all linked charts. The additional `update_render` distribution, budget counts and slowest frames use the sum of update wall time and draw time for each frame. `render_changed` includes draws when the SQL session replaces the selected chart or publishes a selection. The `target_changed` column identifies those frames. `--profile-scale` defaults to 1 and accepts a positive value up to 16. Each scaled dimension must be between 1 and 16,384 pixels. CPU draws allow up to 67,108,864 pixels in total. WGPU allows up to 8,192 pixels per side. The scale leaves logical coordinates and screenshots unchanged. Run video recording separately to measure it with `--profile`.
+
+The probe waits for images in new scenes before starting the draw timer. CPU rendering reuses the combined scene until a layer or the chart size changes and produces pixels in memory. WGPU retains unchanged layers and waits for the submission to complete without copying pixels back. `submit_ns` includes scene installation and command preparation. `wait_ns` measures the subsequent wait, which can include earlier work in the queue. A window can overlap this work across frames. Neither measurement gives GPU execution time or display latency. The Parquet columns `installed`, `prepared`, `texture_upload_bytes` and `texture_bytes` describe the bottom WGPU layer. The last two count image texture uploads and resident image texture bytes.
 
 ## Output
 

@@ -79,7 +79,21 @@ impl Export {
     pub(crate) fn open(options: &Options, host: &Host, path: &Path) -> Result<Self> {
         let (file, temporary) =
             NamedTempFile::new_in(path.parent().context("missing profile parent")?)?.into_parts();
+        let backend = if !options.profile_render {
+            "off"
+        } else if options.wgpu {
+            "wgpu"
+        } else {
+            "cpu"
+        };
         let meta = vec![
+            KeyValue::new("render".into(), backend.to_string()),
+            KeyValue::new(
+                "profile_scale".into(),
+                options
+                    .profile_render
+                    .then(|| options.profile_scale.to_string()),
+            ),
             KeyValue::new("time_unit".into(), "ns".to_string()),
             KeyValue::new("cpu_clock".into(), clock_source().to_owned()),
             KeyValue::new("fps".into(), options.fps.to_string()),
@@ -184,24 +198,50 @@ fn batch(rows: &[Sample], fps: u32) -> Result<RecordBatch> {
             false,
         ),
     ]);
-    // Reserve the optional draw measurements in every file, including runs
-    // that measure only the simulation.
-    for name in [
-        "render_ns",
-        "render_cpu_ns",
-        "submit_ns",
-        "wait_ns",
-        "update_render_ns",
-        "pixel_width",
-        "pixel_height",
-        "texture_upload_bytes",
-        "texture_bytes",
-    ] {
-        columns.push((name, Arc::new(Int64Array::new_null(rows.len())), true));
-    }
-    columns.push(("scale", Arc::new(Float64Array::new_null(rows.len())), true));
-    for name in ["target_changed", "installed", "prepared"] {
-        columns.push((name, Arc::new(BooleanArray::new_null(rows.len())), true));
-    }
+    let flags = |value: fn(&Sample) -> Option<bool>| -> ArrayRef {
+        Arc::new(BooleanArray::from_iter(rows.iter().map(value)))
+    };
+    columns.extend([
+        ("render_ns", optional(|s| Some(s.draw?.wall))?, true),
+        ("render_cpu_ns", optional(|s| s.draw?.cpu)?, true),
+        ("submit_ns", optional(|s| s.draw?.submit())?, true),
+        ("wait_ns", optional(|s| s.draw?.wait)?, true),
+        (
+            "update_render_ns",
+            optional(|s| s.draw.map(|_| s.total()))?,
+            true,
+        ),
+        (
+            "pixel_width",
+            optional(|s| Some(u64::from(s.draw?.dimensions.to_physical_width())))?,
+            true,
+        ),
+        (
+            "pixel_height",
+            optional(|s| Some(u64::from(s.draw?.dimensions.to_physical_height())))?,
+            true,
+        ),
+        (
+            "texture_upload_bytes",
+            optional(|s| Some(s.draw?.stats?.texture_upload_bytes))?,
+            true,
+        ),
+        (
+            "texture_bytes",
+            optional(|s| Some(s.draw?.stats?.texture_bytes))?,
+            true,
+        ),
+        (
+            "scale",
+            Arc::new(Float64Array::from_iter(
+                rows.iter()
+                    .map(|s| Some(f64::from(s.draw?.dimensions.scale))),
+            )) as ArrayRef,
+            true,
+        ),
+        ("target_changed", flags(|s| Some(s.draw?.changed)), true),
+        ("installed", flags(|s| Some(s.draw?.stats?.installed)), true),
+        ("prepared", flags(|s| Some(s.draw?.stats?.prepared)), true),
+    ]);
     Ok(RecordBatch::try_from_iter_with_nullable(columns)?)
 }
