@@ -1,0 +1,18 @@
+[package]
+name = "square"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "=0.41.0"
+
+[profile.release]
+panic = "abort"
+strip = true
+lto = true
