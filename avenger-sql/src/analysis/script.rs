@@ -4790,7 +4790,9 @@ impl Pass<'_> {
         self.in_body(function, bindings, Vec::new(), |pass| {
             pass.table_columns = columns;
             let saved_tables = pass.temp_tables.len();
+            let mut arguments = avenger_datafusion_shared::TableArguments::default();
             for mut table in tables {
+                table.rows.plan = table.rows.plan.take().map(|plan| arguments.bind(plan));
                 if let Some(source) = function.params.iter().position(|p| p.name == table.name) {
                     for (index, col) in table.rows.columns.iter_mut().enumerate() {
                         col.origins.push((pass.bodies, source, index));
@@ -4800,6 +4802,12 @@ impl Pass<'_> {
             }
             let mut rows = pass.query(query);
             pass.temp_tables.truncate(saved_tables);
+            if let Some(plan) = rows.plan.take() {
+                match arguments.finish(plan) {
+                    Ok(plan) => rows.plan = Some(plan),
+                    Err(err) => pass.datafusion_error(query.range(), err),
+                }
+            }
             for col in &mut rows.columns {
                 col.origins.retain(|id| id.0 != pass.bodies);
             }

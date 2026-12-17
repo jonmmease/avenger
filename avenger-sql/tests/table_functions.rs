@@ -136,3 +136,62 @@ async fn selectors_bind_fields_through_aliases_and_grouping() {
         "{errors:?}"
     );
 }
+
+#[tokio::test]
+async fn sql_fill_matches_impute() {
+    let decl = r#"CREATE TABLE FUNCTION fill_missing(
+    src ANY TABLE,
+    key COLUMN OF src,
+    group_keys COLUMNS OF src,
+    val COLUMN OF src,
+    value ANY TYPE,
+    flag COLUMN NAME DEFAULT NULL
+) AS (
+    FROM src
+    |> IF flag IS NOT NULL THEN (
+        |> EXTEND FALSE AS COLUMN(flag)
+    )
+    |> FULL UNION ALL BY NAME (
+        FROM (FROM src |> WHERE key IS NOT NULL |> SELECT DISTINCT key) AS k
+        |> CROSS JOIN (FROM src |> SELECT DISTINCT group_keys) AS g
+        |> SELECT COLUMN(key), COLUMNS(group_keys)
+        |> EXCEPT DISTINCT (FROM src |> SELECT key, group_keys)
+        |> EXTEND value AS COLUMN(val)
+        |> IF flag IS NOT NULL THEN (
+            |> EXTEND TRUE AS COLUMN(flag)
+        )
+    )
+);"#;
+    let order = "|> ORDER BY sp, isl";
+    for flag in ["", ", flag => NULL", ", flag => imputed"] {
+        let native = if flag.ends_with("imputed") {
+            ", flag => 'imputed'"
+        } else {
+            ""
+        };
+        let actual = pass::table_text(&format!(
+            "{decl} FROM sales |> CALL fill_missing(isl,[sp],m,0{flag}) {order}"
+        ))
+        .await;
+        let expected = pass::table_text(&format!(
+            "FROM sales |> CALL impute(isl,[sp],m,value => 0{native}) {order}"
+        ))
+        .await;
+        assert_eq!(actual, expected);
+    }
+}
+
+#[tokio::test]
+async fn repeated_reads_share_the_same_draw() {
+    let rows = pass::run(
+        "CREATE TABLE FUNCTION pairs(src ANY TABLE) AS (
+        FROM src AS a |> CROSS JOIN src AS b |> SELECT a.r AS first_value, b.r AS second_value
+    ); FROM one |> SELECT RAND() AS r |> CALL pairs()",
+    )
+    .await
+    .unwrap();
+    assert!(!rows.is_empty());
+    for batch in rows {
+        assert_eq!(batch.column(0).as_ref(), batch.column(1).as_ref());
+    }
+}
