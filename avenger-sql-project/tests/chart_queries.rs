@@ -7291,3 +7291,126 @@ async fn event_stream_live_rows_emit_before_release_and_restart_on_a_second_pres
         assert_eq!(first_rows(&graph).await, table("id,label", &[expected]));
     }
 }
+
+// Run with cargo test --release -p avenger-sql-project --test chart_queries
+// event_stream_controls -- --ignored --nocapture
+#[tokio::test]
+#[ignore = "timing fixture"]
+async fn event_stream_controls() {
+    use avenger_chart::events::{frame, types, Event};
+    use std::{fmt::Write, time::Instant};
+    for count in [2, 32, 128] {
+        let mut script = String::new();
+        for i in 0..count {
+            for prefix in ["pointer", "button", "focused", "clock"] {
+                writeln!(script, "DECLARE {prefix}{i} INT64 DEFAULT 0;").unwrap();
+            }
+        }
+        for i in 0..count {
+            writeln!(script,"
+                CREATE EVENT STREAM hover{i} AS (
+                    FROM avenger.events |> WHERE type='cursor_moved'
+                    |> SELECT COALESCE(mark_id = 'track{i}',FALSE) AS hit
+                    |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (edge)
+                        DEFINE edge AS hit != IFNULL(PREV(hit),FALSE))
+                );
+                CREATE EVENT STREAM drag{i} AS (
+                    FROM avenger.events |> WHERE type IN ('mouse_down','mouse_up','cursor_moved')
+                    |> SELECT type,mark_id
+                    |> MATCH_RECOGNIZE(ALL ROWS PER MATCH PATTERN (press motion* release?)
+                        DEFINE press AS type='mouse_down' AND mark_id='track{i}',
+                        motion AS type='cursor_moved', release AS type='mouse_up')
+                );
+                CREATE EVENT STREAM action{i} AS (FROM MERGE_EVENTS(hover{i},drag{i}));
+                CREATE EVENT STREAM taps{i} AS (FROM avenger.events |> WHERE type='click' AND mark_id='track{i}' |> SELECT seq);
+                CREATE EVENT STREAM keys{i} AS (FROM avenger.events |> WHERE type='key_press' AND mark_id='track{i}' |> SELECT seq);
+                CREATE EVENT STREAM ticks{i} AS (FROM avenger.events |> WHERE type='set' AND variable='time{i}' |> SELECT seq);
+            ").unwrap();
+            for (prefix, source) in [
+                ("pointer", "action"),
+                ("button", "taps"),
+                ("focused", "keys"),
+                ("clock", "ticks"),
+            ] {
+                writeln!(script,"SET {prefix}{i}=avenger.previous.{prefix}{i}+(FROM NEW_EVENTS({source}{i}) |> AGGREGATE COUNT(*));").unwrap();
+            }
+        }
+        script.push_str("FROM one_row |> SELECT pointer0,button0,focused0,clock0");
+        let (_root, project) = one_partition().await;
+        let start = Instant::now();
+        let queries = [project.run_chart(CHART, &script).await.unwrap()];
+        let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+        first_rows(&graph).await;
+        let cold = start.elapsed();
+        let event = |ty: &str, target: Option<&str>| {
+            frame(&[Event {
+                ty: ty.into(),
+                mark_id: target.map(str::to_owned),
+                ..Default::default()
+            }])
+        };
+        let mut elapsed = vec![];
+        let mut producer = vec![];
+        for _ in 0..100 {
+            let outside = event(types::CURSOR_MOVED, None);
+            let start = Instant::now();
+            graph.push(outside.clone()).await.unwrap();
+            producer.push(start.elapsed());
+            let start = Instant::now();
+            let changed = graph
+                .update(
+                    vec![outside],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+            elapsed.push(start.elapsed());
+            assert!(!changed);
+        }
+        assert!(
+            graph.stream_errors().is_empty(),
+            "{:?}",
+            graph.stream_errors()
+        );
+        let stats = graph.stream_stats();
+        assert_eq!(stats.len(), 6 * count);
+        assert_eq!(stats.iter().filter(|s| s.2.is_some()).count(), 4 * count);
+        assert!(stats
+            .iter()
+            .filter_map(|s| s.2.as_ref())
+            .all(|s| s.end == 0));
+        producer.sort();
+        elapsed.sort();
+        eprintln!("{count} controls, cold {cold:?}, outside move producer median {:?}, update median {:?} p95 {:?}",producer[50],elapsed[50],elapsed[95]);
+        for (ty, target) in [
+            (types::CURSOR_MOVED, Some("track0")),
+            (types::CURSOR_MOVED, Some("track0")),
+            (types::MOUSE_DOWN, Some("track0")),
+            (types::CURSOR_MOVED, None),
+            (types::MOUSE_UP, None),
+        ] {
+            graph
+                .update(
+                    vec![event(ty, target)],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            first_rows(&graph).await,
+            table("pointer0,button0,focused0,clock0", &["5,0,0,0"]),
+            "errors {:?}, stats {:?}, input {}",
+            graph.stream_errors(),
+            graph.stream_stats().get(..6),
+            graph.has_input_statements()
+        );
+        assert!(graph.stream_errors().is_empty());
+    }
+}
