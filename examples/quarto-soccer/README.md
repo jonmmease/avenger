@@ -4,9 +4,9 @@ Open [the report](shape.av.qmd) to follow a ten-second synthetic passage of play
 
 ## Run the example
 
-[shape.av.qmd](shape.av.qmd) defines all three JavaScript functions inline. Each declares `OPTIONS (library = ['d3-polygon@3'])` and reads the exports from `libraries["d3-polygon"]`. Avenger bundles the release pinned in [avenger.lock](avenger.lock). You can run the report without Node.js or esbuild.
+[shape.av.qmd](shape.av.qmd) defines four JavaScript functions inline. Three use `d3-polygon@3` for the zone and team hulls. The `voronoi` table function uses `d3-delaunay@6` to return one row for each vertex of each player’s cell. Avenger bundles the releases pinned in [avenger.lock](avenger.lock). You can run the report without Node.js or esbuild.
 
-Use the default Avenger CLI build. Only enable JavaScript for a project whose code and dependencies you have reviewed. From this directory, check the report and run the [standalone query](inline.av.sql) to get one row per frame for Blue. Both queries use the verified [project copy](vendor/avenger/jsdelivr/) of the jsDelivr module. A fresh checkout needs no network access for the library.
+Use the default Avenger CLI build. Only enable JavaScript for a project whose code and dependencies you have reviewed. From this directory, check the report and run the [standalone query](inline.av.sql) to get one row per frame for Blue. Both queries use the verified [project copy](vendor/avenger/jsdelivr/) of the jsDelivr modules. A fresh checkout needs no network access for the library.
 
 ```sh
 avenger check shape.av.qmd
@@ -14,7 +14,7 @@ avenger query --allow-js --locked -f inline.av.sql
 avenger query --allow-js --offline -f inline.av.sql
 ```
 
-Use `avenger update npm:d3-polygon` to refresh the pin and the project copy. Run `avenger vendor` to restore missing files from the same pin. Commit the lock, module, Git attributes and [license](d3-polygon.LICENSE) together. See the [CLI guide](../../avenger-cli/README.md#javascript-libraries) for supported syntax and trust settings.
+Use `avenger update npm:d3-polygon` or `avenger update npm:d3-delaunay` to refresh a pin and the project copy. Run `avenger vendor` to restore missing files from the same pin. Commit the lock, module, Git attributes and [polygon license](d3-polygon.LICENSE) and [Delaunay notices](d3-delaunay.LICENSE) together. See the [CLI guide](../../avenger-cli/README.md#javascript-libraries) for supported syntax and trust settings.
 
 For an interactive report, install Avenger’s [Quarto 2 extension](../../avenger-cli/quarto2/README.md). Include `_avenger/**` in the resources if you publish a site.
 

@@ -2,7 +2,12 @@
 version = 0
 
 [npm.specifiers]
+"d3-delaunay@6" = "d3-delaunay@6.0.6"
 "d3-polygon@3" = "d3-polygon@3.0.2"
+
+[npm.modules."d3-delaunay@6.0.6"]
+integrity = "sha512-vjMDwNxUUkeCeXPlHfl48a8ryaOTzYdPF8VszgjhwtOm40S2vc2Ouj5H/bTgyifEj4ncbs7JqOjmLNwwx6imEA=="
+size = 19246
 
 [npm.modules."d3-polygon@3.0.2"]
 integrity = "sha512-SrFJsn0BfEytZo0qRQE5J+dv1jaxGJhEc6MdKeavf6pqP2x4PUpYjJenTmaJJ8b5pSok7bTmbXOV8wMVszfMMw=="
