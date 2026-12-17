@@ -542,7 +542,8 @@ impl Document {
                 .descendants()
                 .filter_map(ast::CreateEventStreamStmt::cast)
             {
-                if stream.syntax().text_range().end() > start || component(stream.syntax()) != owner
+                if stream.syntax().text_range().end() > start
+                    || component(stream.syntax()).is_some_and(|body| Some(&body) != owner.as_ref())
                 {
                     continue;
                 }

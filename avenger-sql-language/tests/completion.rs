@@ -1472,4 +1472,12 @@ fn event_streams_are_local_to_their_component() {
     assert!(item(&items, "private_hits").is_none());
     assert!(item(&items, "MERGE_EVENTS").is_some());
     assert!(item(&items, "NEW_EVENTS(avenger.events)").is_none());
+    let (items, _) = complete(&format!(
+        "{script} CREATE TOOL other() BEGIN
+        CREATE EVENT STREAM local_hits AS (FROM avenger.events);
+        CREATE EVENT STREAM more AS (FROM $0); END;"
+    ));
+    assert!(item(&items, "hits").is_some());
+    assert!(item(&items, "local_hits").is_some());
+    assert!(item(&items, "private_hits").is_none());
 }
