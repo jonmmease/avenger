@@ -119,6 +119,7 @@ impl FlexNode {
 /// A stack of slabs on a side of `host`, which share one band.
 #[derive(Clone, Debug)]
 pub(crate) struct StackNode {
+    pub flex: bool,
     pub host: usize,
     pub side: Side,
     pub extent: Extent,
@@ -622,6 +623,7 @@ fn stack_node<Id: Clone>(
         span: None,
         content_key: stack.content_key.clone(),
         kind: NodeKind::Stack(Box::new(StackNode {
+            flex: stack.flex,
             host,
             side,
             extent: stack.extent,

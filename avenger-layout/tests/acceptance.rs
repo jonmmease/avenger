@@ -4311,6 +4311,32 @@ fn a_wrapped_stack_breaks_before_the_member_that_would_pass_its_length() {
 }
 
 #[test]
+fn a_flex_stack_wraps_at_minimum_and_redistributes_space_after_a_cap() {
+    let solve = |width| {
+        no_canvas(
+            leaf(width, 100.).slab_stack(
+                Side::Bottom,
+                SlabStack::new([
+                    top_member("a", 10., 100.).min_width(60.),
+                    top_member("b", 10., 200.).min_width(120.),
+                ])
+                .flex()
+                .track(0, Track::fr_max(1., 120.))
+                .gap(Gap::new(10.))
+                .wrap(Gap::new(0.)),
+            ),
+        )
+    };
+    assert_eq!(
+        spans_x(&solve(410.), &["a", "b"]),
+        [[0., 120.], [130., 410.]]
+    );
+    assert_eq!(spans_x(&solve(250.), &["a", "b"]), [[0., 80.], [90., 250.]]);
+    assert_eq!(slot(&solve(190.), "b").y, 100.);
+    assert_eq!(slot(&solve(189.), "b").y, 110.);
+}
+
+#[test]
 fn each_line_of_a_wrapped_stack_divides_the_length_by_its_tracks() {
     let plot = leaf(200.0, 100.0).slab_stack(
         Side::Bottom,
