@@ -707,24 +707,6 @@ FROM penguins
         error.contains("its charts are only widgets, so no plot holds them"),
         "{error}"
     );
-    // A plot holds one copy of a widget.
-    let error = run_error(
-        "DECLARE f SELECTION;
-FROM penguins
-|> AGGREGATE mark_symbol(
-    x => bill_length_mm,
-    y => bill_depth_mm,
-    controls => [
-        range_slider(&f, body_mass_g, id => 'mass'),
-        range_slider(&f, body_mass_g, id => 'mass'),
-    ],
-   ) AS chart",
-    )
-    .await;
-    assert!(
-        error.contains("layer() holds two copies of the widget `mass`"),
-        "{error}"
-    );
     // A widget does not join a concat through a layer.
     let error = run_error(
         "DECLARE f SELECTION;
@@ -779,30 +761,9 @@ FROM penguins
     assert!(matches!(concat.children[1].node, Some(Node::Plot(_))));
 }
 
-/// A widget draws in one place of its chart. The calls of one `id` on the plots of a facet or of
-/// a concat are one widget, and a call in a cell of its own stands alone: one `id` in a cell and
-/// again in a plot, or in the cells of the charts of several groups, is the chart's error.
 #[tokio::test]
 async fn a_widget_draws_in_one_place_of_its_chart() {
     let twice = "a widget draws in one place of its chart";
-    // A widget in a panel and again in the guide area of a plot.
-    let error = run_error(
-        "DECLARE f SELECTION;
-FROM penguins
-|> AGGREGATE hconcat(
-    range_slider(&f, body_mass_g, domain => [2000, 7000], id => 'mass'),
-    mark_symbol(
-        x => bill_length_mm,
-        y => bill_depth_mm,
-        controls => [range_slider(&f, body_mass_g, domain => [2000, 7000], id => 'mass')],
-    ),
-   ) AS chart",
-    )
-    .await;
-    assert!(
-        error.contains("hconcat()") && error.contains("the widget `mass`") && error.contains(twice),
-        "{error}"
-    );
     // The charts of the groups each hold the widget in a cell.
     let error = run_error(
         "DECLARE f SELECTION;
@@ -817,7 +778,7 @@ FROM penguins
             && error.contains(twice),
         "{error}"
     );
-    // The plots of two layers hold one widget together, and their copies agree.
+    // Even identical declarations inside separate plots conflict.
     let pair = |second: &str| {
         format!(
             "DECLARE f SELECTION;
@@ -836,13 +797,15 @@ FROM penguins
    ) AS chart"
         )
     };
-    let chart = chart(&pair("[2000, 7000]")).await;
-    let groups = &chart.resolve().widgets;
-    assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0].id, "mass");
-    assert_eq!(groups[0].members.len(), 2);
-    let error = run_error(&pair("[0, 7000]")).await;
-    assert!(error.contains("mass"), "{error}");
+    for domain in ["[2000, 7000]", "[0, 7000]"] {
+        let errors = pass::errors(&with_imports(&pair(domain)));
+        assert!(
+            errors
+                .iter()
+                .any(|(m, _)| m.contains("widget ID `mass` is already declared")),
+            "{errors:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1472,9 +1435,7 @@ fn the_errors_of_the_variables_of_widgets_are_of_the_whole_script() {
         // One widget sets a variable: two calls without an `id` are two widgets.
         (
             format!("DECLARE bins INT64 DEFAULT 20;\n{slider};\n{slider}"),
-            "the widgets `slider_1` and `slider_2` set `bins`, and one widget sets a variable: \
-             give the calls that show one widget one `id`, as `id => 'bins'`, or give this \
-             widget a variable of its own",
+            "the widgets `slider_1` and `slider_2` set `bins`, and one widget sets a variable. Give this widget a variable of its own",
             "bins",
             2,
         ),
@@ -1490,16 +1451,24 @@ FROM penguins
             "bins",
             2,
         ),
-        // The calls of one `id` are copies of one widget, which sets one variable.
+        // Case differences do not introduce a second writer.
+        (
+            "DECLARE bins INT64 DEFAULT 20;
+FROM penguins |> AGGREGATE slider(&bins, domain => [5, 50], id => 'a') AS chart;
+FROM penguins |> AGGREGATE slider(&bins, domain => [5, 50], id => 'A') AS chart".to_string(),
+            "The widget ID `a` is already declared in this scope",
+            "'A'",
+            0,
+        ),
+        // Each ID has one defining call, even for different variables.
         (
             "DECLARE bins INT64 DEFAULT 20;
 DECLARE more INT64 DEFAULT 20;
 FROM penguins |> AGGREGATE slider(&bins, domain => [5, 50], id => 'a') AS chart;
 FROM penguins |> AGGREGATE slider(&more, domain => [5, 50], id => 'a') AS chart"
                 .to_string(),
-            "the calls of the id `a` are copies of one widget, which sets `bins`, and this \
-             call sets `more`: give this widget an `id` of its own, or the variable of its copies",
-            "more",
+            "The widget ID `a` is already declared in this scope",
+            "'a'",
             1,
         ),
         // A variable without a `DEFAULT` is `NULL`, which only a radio group shows.
@@ -1534,13 +1503,9 @@ FROM penguins |> AGGREGATE slider(&more, domain => [5, 50], id => 'a') AS chart"
         );
         assert_eq!(found.len(), 1, "{text}: {found:?}");
     }
-    // Calls of one `id` are copies of one widget, a radio group starts without a chosen item,
-    // and a `SET` of another variable reads the variable of a widget.
+    // Other statements and cells can still read the output.
     for text in [
-        "DECLARE bins INT64 DEFAULT 20;\nFROM penguins |> AGGREGATE slider(&bins, domain => [5, \
-         50], id => 'bins') AS a;\nFROM penguins |> AGGREGATE slider(&bins, domain => [5, 50], \
-         id => 'bins') AS b"
-            .to_string(),
+        "DECLARE bins INT64 DEFAULT 20; FROM penguins |> AGGREGATE slider(&bins, domain => [5,50], id => 'bins') AS a; FROM one_row |> SELECT bins AS b".to_string(),
         "DECLARE picked STRING;\nFROM penguins |> AGGREGATE radio(&picked, island) AS chart"
             .to_string(),
         format!(
@@ -1682,7 +1647,7 @@ fn drawn(chart: &Chart) -> Vec<avenger_chart_eval::EvaluatedWidget> {
 
 /// A facet of `layer(mark, widget)` holds the widget of one key in each of its plots, and draws
 /// one widget for the facet, whose clause has one owner: the plots of a facet are the cells of
-/// one chart, and the calls of one id are copies of one widget. The widget fits its domain to
+/// one chart, and all draw from a single call. The widget fits its domain to
 /// the rows of every cell. A widget of a variable composes so too.
 #[tokio::test]
 async fn a_facet_of_a_layered_widget_draws_one_widget() {
@@ -1972,7 +1937,7 @@ async fn text_input_tracks_writes_by_the_folded_widget_id() {
     let copy = "FROM one_row |> AGGREGATE text_input(&q, id => ('field')) AS chart";
     let errors = pass::errors(&with_imports(&format!("{sql}; {copy}")));
     assert!(
-        errors.iter().any(|(m, _)| m.contains("copies of widget")),
+        errors.iter().any(|(m, _)| m.contains("already declared")),
         "{errors:?}"
     );
 }
@@ -2051,7 +2016,7 @@ async fn text_input_initializes_the_count_before_dependent_defaults() {
 }
 
 #[test]
-fn text_input_checks_copy_options_and_one_writer_for_each_output() {
+fn text_input_rejects_duplicate_ids_and_multiple_writers() {
     let script = |tail: &str| {
         with_imports(&format!(
             "DECLARE q STRING DEFAULT ''; DECLARE n INT64; DECLARE m INT64;
@@ -2064,20 +2029,13 @@ fn text_input_checks_copy_options_and_one_writer_for_each_output() {
             "FROM one_row |> AGGREGATE text_input(&q, id => 'field', {opts}) AS chart"
         ))
     };
-    let same = copy("submissions => &n, update => 'submit', clear_on_submit => (TRUE)");
-    assert_eq!(pass::errors(&same), vec![]);
     for opts in [
-        "submissions => &n",
-        "submissions => &n, update => 'submit'",
-        "submissions => &n, update => 'submit', clear_on_submit => NULL",
-        "submissions => &n, update => 'submit', clear_on_submit => TRUE, autofocus => TRUE",
-        "submissions => &n, update => 'submit', clear_on_submit => TRUE, initial_text => ''",
-        "submissions => &m, update => 'submit', clear_on_submit => TRUE",
-        "update => 'submit', clear_on_submit => TRUE",
+        "submissions => &n, update => 'submit', clear_on_submit => TRUE",
+        "submissions => &m",
     ] {
         let errors = pass::errors(&copy(opts));
         assert!(
-            errors.iter().any(|(m, _)| m.contains("copies of widget")),
+            errors.iter().any(|(m, _)| m.contains("already declared")),
             "{errors:?}"
         );
     }
@@ -2086,22 +2044,6 @@ fn text_input_checks_copy_options_and_one_writer_for_each_output() {
         errors.iter().any(|(m, _)| m.contains("SET can't assign")),
         "{errors:?}"
     );
-}
-
-#[test]
-fn text_input_checks_later_copies_when_the_first_mode_is_unknown() {
-    let sql = with_imports(
-        "DECLARE q STRING DEFAULT ''; DECLARE u STRING DEFAULT 'submit';
-        FROM one_row |> AGGREGATE text_input(&q, id => 'field', update => u) AS a;
-        FROM one_row |> AGGREGATE text_input(&q, id => 'field', update => 'input') AS b;
-        FROM one_row |> AGGREGATE text_input(&q, id => 'field', update => 'submit') AS c",
-    );
-    let errors = pass::errors(&sql);
-    assert!(
-        errors.iter().any(|(m, _)| m.contains("copies of widget")),
-        "{errors:?}"
-    );
-    assert_eq!(pass::errors(&sql.replace("'input'", "'submit'")), vec![]);
 }
 
 #[tokio::test]

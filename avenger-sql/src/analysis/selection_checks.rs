@@ -22,17 +22,11 @@ use datafusion::{
     logical_expr::{Expr, ExprSchemable},
 };
 
-/// A widget's identity, primary binding and the text editor options known
-/// at analysis time. Copies must agree on each known option.
+/// The folded ID and primary target of a widget call.
 #[derive(Default)]
 pub(super) struct WidgetCall {
     pub id: Option<String>,
     pub target: Option<(String, TextRange)>,
-    pub submit: Option<bool>,
-    pub clear: Option<bool>,
-    pub autofocus: Option<bool>,
-    /// Unknown until execution, omitted, or a known draft.
-    pub initial_text: Option<Option<String>>,
 }
 
 /// The positional channels, whose columns a box or a lasso tests when its tool names none.
@@ -78,12 +72,16 @@ pub(super) enum Owner {
     /// A concat or a facet.
     Composition,
     Set,
+    Component,
+    Tool,
     Widget,
 }
 
 impl Owner {
     fn name(self) -> &'static str {
         match self {
+            Owner::Component => "component",
+            Owner::Tool => "tool",
             Owner::Mark => "mark",
             Owner::Layer => "layer",
             Owner::Composition => "composition",
@@ -478,45 +476,6 @@ impl Pass<'_> {
                         Some((self.declared_variable(&name)?, at, output))
                     })
                     .collect();
-                let bindings = outputs
-                    .iter()
-                    .map(|o| o.as_ref().map(|(name, _, _)| name.clone()))
-                    .collect();
-                let submit = call.submit;
-                let clear = call.clear;
-                // An earlier copy may leave an option unknown until evaluation.
-                // Compare every known setting, even when the first copy lacks it.
-                let differs = |a: Option<bool>, b: Option<bool>| matches!((a, b), (Some(a), Some(b)) if a != b);
-                for previous in self
-                    .variable_widgets
-                    .iter()
-                    .filter(|w| w.id == id && w.output.is_none())
-                {
-                    if previous.variable != variable {
-                        let message = format!(
-                            "the calls of the id `{id}` are copies of one widget, which sets `{}`, \
-                             and this call sets `{variable}`: give this widget an `id` of its own, \
-                             or the variable of its copies",
-                            previous.variable
-                        );
-                        self.error(at, message);
-                        return generated;
-                    }
-                    if previous.kind != kind
-                        || previous.bindings != bindings
-                        || differs(previous.submit, submit)
-                        || differs(previous.clear, clear)
-                        || differs(previous.autofocus, call.autofocus)
-                        || matches!((&previous.initial_text, &call.initial_text), (Some(a), Some(b)) if a != b)
-                    {
-                        let message = format!(
-                            "copies of widget `{id}` must have the same kind, output bindings, \
-                             update mode, clear_on_submit, initial_text and autofocus settings"
-                        );
-                        self.error(at, message);
-                        return generated;
-                    }
-                }
                 let primary = VariableWidget {
                     statement: self.statement,
                     variable,
@@ -526,11 +485,6 @@ impl Pass<'_> {
                     target: at,
                     instance: self.instance,
                     output: None,
-                    bindings,
-                    submit,
-                    clear,
-                    autofocus: call.autofocus,
-                    initial_text: call.initial_text,
                 };
                 self.variable_widgets.push(primary.clone());
                 for (name, at, output) in outputs.into_iter().flatten() {
@@ -637,7 +591,7 @@ impl Pass<'_> {
     /// or `at` for a script statement.
     fn check_span_range(&self, instance: Option<usize>, at: TextRange) -> TextRange {
         match instance {
-            Some(instance) => self.instances[instance].range(),
+            Some(instance) => self.instances[self.root_instance(instance)].range(),
             None => at,
         }
     }
@@ -646,7 +600,7 @@ impl Pass<'_> {
     /// script: the id of a mark and of a layer own the clauses of their select tools, the id of
     /// a widget owns the clause of the widget, and a stylesheet selects each part by its id. So
     /// a widget whose id a mark, a layer, or another composition has is an error, at the later
-    /// call. The calls of one id that are widgets are one widget.
+    /// call.
     pub(super) fn check_ids(&mut self) {
         let mut ids = std::mem::take(&mut self.owner_ids);
         ids.sort_by_key(|id| {
@@ -655,14 +609,30 @@ impl Pass<'_> {
         });
         for (index, later) in ids.iter().enumerate() {
             let earlier = ids[..index].iter().find(|earlier| {
-                if earlier.owner == Owner::Set || later.owner == Owner::Set {
-                    earlier.id.eq_ignore_ascii_case(&later.id)
-                } else {
-                    earlier.id == later.id
-                        && (earlier.owner == Owner::Widget) != (later.owner == Owner::Widget)
+                use Owner::*;
+                match (earlier.owner, later.owner) {
+                    (Set, _)
+                    | (_, Set)
+                    | (Widget, Component | Tool | Widget)
+                    | (Component | Tool, Widget) => earlier.id.eq_ignore_ascii_case(&later.id),
+                    (Widget, _) | (_, Widget) => earlier.id == later.id,
+                    _ => false,
                 }
             });
             if let Some(earlier) = earlier {
+                if earlier.owner == Owner::Widget && later.owner == Owner::Widget {
+                    let (at, message) = self.check_span(
+                        later.instance,
+                        later.at,
+                        format!(
+                            "The widget ID `{}` is already declared in this scope",
+                            earlier.id
+                        ),
+                    );
+                    let first = self.check_span_range(earlier.instance, earlier.at);
+                    self.report(at, message).help(format!("The first declaration starts at byte {}. Place one control beside the plots and read its output in each.", usize::from(first.start())));
+                    continue;
+                }
                 let (other, this) = (earlier.owner.name(), later.owner.name());
                 let (at, message) = self.check_span(
                     later.instance,

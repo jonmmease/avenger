@@ -2060,10 +2060,9 @@ pub fn analyze(
         };
         if let Some(i) = instance {
             let root = pass.root_instance(i);
-            for &(caller, index, at) in &pass.instance_calls {
-                if caller == root {
-                    add(index, at);
-                }
+            let root = &pass.instances[root];
+            if let Some(index) = root.statement {
+                add(index, root.range());
             }
         } else {
             add(statement, range);
@@ -2442,8 +2441,6 @@ pub(crate) struct Pass<'a> {
     /// binds, the name that its call writes, and its instance, which `check_variables` checks
     /// after the pass.
     component_targets: Vec<component::Target>,
-    /// The calls of the instances, each with its instance and the index of its statement.
-    instance_calls: Vec<(usize, usize, TextRange)>,
     /// Whether the pass plans the view of an instance that draws as a guide of a plot, whose
     /// guide plot holds no guides of its own.
     in_guide: bool,
@@ -2664,7 +2661,6 @@ impl<'a> Pass<'a> {
             bindings: Vec::new(),
             instance: None,
             component_targets: Vec::new(),
-            instance_calls: Vec::new(),
             in_guide: false,
             private_tables: Vec::new(),
             defining: false,

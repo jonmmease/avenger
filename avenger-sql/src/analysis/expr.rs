@@ -3765,14 +3765,7 @@ impl Pass<'_> {
         } else {
             None
         };
-        let mut widget_call = super::selection_checks::WidgetCall {
-            id: None,
-            target: None,
-            submit: Some(false),
-            clear: Some(false),
-            autofocus: Some(false),
-            initial_text: Some(None),
-        };
+        let mut widget_call = super::selection_checks::WidgetCall::default();
         // Overlays attached to a mark or a `layer` through `tools => [...]` (SQL `CREATE TOOL`
         // calls) and `controls => [...]` (widgets and SQL `CREATE COMPONENT` calls).
         let is_layer = function.family == library::Family::Composition && function.name == "layer";
@@ -4287,13 +4280,7 @@ impl Pass<'_> {
                         text_type = self.type_of(&expr, arg_scope);
                     }
                     let mut expr = expr;
-                    if widget.is_some()
-                        && (param_is("id")
-                            || param_is("update")
-                            || param_is("clear_on_submit")
-                            || param_is("initial_text")
-                            || param_is("autofocus"))
-                    {
+                    if widget.is_some() && (param_is("id") || param_is("initial_text")) {
                         use datafusion::optimizer::simplify_expressions::{
                             ExprSimplifier, SimplifyContext,
                         };
@@ -4317,44 +4304,17 @@ impl Pass<'_> {
                                     "text_input needs a constant string id to identify the variables it sets",
                                 );
                             }
-                        } else if param_is("update") {
-                            widget_call.submit = match &expr {
-                                Expr::Literal(value, _) => {
-                                    value.try_as_str().flatten().map(|mode| mode == "submit")
-                                }
-                                _ => None,
-                            };
-                        } else if param_is("initial_text") {
-                            widget_call.initial_text = match &expr {
-                                Expr::Literal(lit, _)
-                                    if lit.is_null()
-                                        || lit
-                                            .try_as_str()
-                                            .flatten()
-                                            .is_some_and(|text| text.contains(['\r', '\n'])) =>
-                                {
-                                    self.error(
-                                        value.syntax().text_range(),
-                                        "initial_text must be a non-null single-line STRING",
-                                    );
-                                    None
-                                }
-                                Expr::Literal(value, _) => {
-                                    Some(value.try_as_str().flatten().map(str::to_owned))
-                                }
-                                _ => None,
-                            };
-                        } else {
-                            let flag = match &expr {
-                                // A null option is unset and uses the widget default.
-                                Expr::Literal(value, _) if value.is_null() => Some(false),
-                                Expr::Literal(ScalarValue::Boolean(value), _) => *value,
-                                _ => None,
-                            };
-                            if param_is("autofocus") {
-                                widget_call.autofocus = flag;
-                            } else {
-                                widget_call.clear = flag;
+                        } else if let Expr::Literal(lit, _) = &expr {
+                            if lit.is_null()
+                                || lit
+                                    .try_as_str()
+                                    .flatten()
+                                    .is_some_and(|text| text.contains(['\r', '\n']))
+                            {
+                                self.error(
+                                    value.syntax().text_range(),
+                                    "initial_text must be a non-null single-line STRING",
+                                );
                             }
                         }
                     }
