@@ -7936,3 +7936,281 @@ async fn reload_continues_raw_merge_and_output_sequences_independently() {
         table("id,at_merge,at_host", &["1,1,1", "2,2,1", "3,4,3", "4,5,3"])
     );
 }
+
+// Exercise the example's actual private stream, forward mark reference and
+// ordered reducer with a small, observable data source.
+#[tokio::test]
+async fn component_input_updates_choices_without_replaying_actions() {
+    use avenger_chart::events::{frame, types, Event};
+    let sql = include_str!("../../examples/quarto-events/charts/species_radio.av.sql");
+    let definition = &sql[sql.find("CREATE COMPONENT").unwrap()..sql.find("END;").unwrap() + 4];
+    let text = format!(
+        "IMPORT MODULE fixture.*;
+        IMPORT MODULE avenger.controls.*;
+        DECLARE cutoff INT64 DEFAULT 4;
+        DECLARE chosen STRING DEFAULT 'a';
+        {definition}
+        FROM one_row |> AGGREGATE slider(&cutoff,domain=>[0,4]) AS control;
+        FROM host |> WHERE v<=cutoff |> AGGREGATE species_radio(&chosen,k,id=>'picker') AS chart"
+    );
+    let (_root, project, scans) = project().await;
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let click = |value: &str| Event {
+        ty: types::CLICK.into(),
+        mark_id: Some("picker.option".into()),
+        instance: Some(0),
+        key_texts: vec![Some(value.into())],
+        plot_marks: vec![Some("picker.option".into())],
+        ..Default::default()
+    };
+    let key = |key: &str| Event {
+        ty: types::KEY_PRESS.into(),
+        key: Some(key.into()),
+        focused: Some("picker".into()),
+        ..Default::default()
+    };
+    let right = || key("ArrowRight");
+    let left = || key("ArrowLeft");
+    for graph in three_graphs(&queries).await {
+        first_chart(&graph).await;
+        let warm = scans.load(Ordering::SeqCst);
+        for split in 0..=3 {
+            let burst = [click("c"), left(), left()];
+            for part in [&burst[..split], &burst[split..]] {
+                if !part.is_empty() {
+                    deliver_input(&graph, frame(part)).await.unwrap();
+                }
+            }
+            assert_eq!(scheduled(&graph, "chosen").to_string(), "a");
+            deliver_input(&graph, frame(&[left()])).await.unwrap();
+            assert_eq!(scheduled(&graph, "chosen").to_string(), "c");
+            deliver_input(&graph, frame(&[right()])).await.unwrap();
+            assert_eq!(scheduled(&graph, "chosen").to_string(), "a");
+        }
+        assert_eq!(scans.load(Ordering::SeqCst), warm);
+        for (cutoff, actions, expected) in [
+            (2, vec![click("c")], "a"),
+            (2, vec![left()], "b"),
+            (0, vec![right()], "b"),
+            (4, vec![], "b"),
+            (1, vec![], "b"),
+            (1, vec![right()], "a"),
+            (4, vec![right(), right()], "c"),
+            (2, vec![left()], "b"),
+        ] {
+            let vars = std::collections::BTreeMap::from([(
+                "cutoff".into(),
+                ScalarValue::from(i64::from(cutoff)),
+            )]);
+            let delivery = if actions.is_empty() {
+                vec![]
+            } else {
+                vec![frame(&actions)]
+            };
+            graph
+                .update(delivery, None, true, &Default::default(), &vars)
+                .await
+                .unwrap();
+            assert_eq!(
+                scheduled(&graph, "chosen").to_string(),
+                expected,
+                "cutoff {cutoff}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn component_input_splits_panels_in_live_and_saved_graphs() {
+    let text = "IMPORT MODULE fixture.*;
+        CREATE COMPONENT totals(v INT64) BEGIN
+          CREATE VIEW available AS (FROM GROUP ROWS |> WHERE v>0);
+          CREATE TABLE summary AS (FROM available |> AGGREGATE SUM(v) AS amount);
+          FROM one_row |> WITH s AS (FROM summary |> AGGREGATE SUM(amount) AS n)
+          |> CROSS JOIN s AS a |> CROSS JOIN s AS b |> SELECT FORMAT('total %d',LEAST(a.n,b.n)) AS label |> AGGREGATE mark_text(text=>label) AS chart;
+        END;
+        FROM host |> AGGREGATE totals(v,id=>'per_key') AS chart GROUP BY k
+        |> AGGREGATE facet_wrap(chart,k) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        let chart = avenger_chart::Chart::from_bytes(first_chart(&graph).await).unwrap();
+        let values = chart
+            .tables()
+            .iter()
+            .map(|t| {
+                pretty_format_batches(std::slice::from_ref(t))
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            values.contains("total 4") && values.contains("total 2"),
+            "{values}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn component_input_snaps_on_pointer_motion_and_domain_changes() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "IMPORT MODULE fixture.*;
+        IMPORT MODULE avenger.controls.*;
+        DECLARE cutoff INT64 DEFAULT 4;
+        CREATE TOOL snap(value_x FLOAT64) BEGIN
+            DECLARE cursor_x FLOAT64 DEFAULT 1.0;
+            DECLARE nearest FLOAT64;
+            SET cursor_x=IFNULL((
+                FROM NEW_EVENTS(avenger.events)
+                |> WHERE type='cursor_moved'
+                |> ORDER BY seq DESC |> LIMIT 1
+                |> SELECT inverted.probe.x
+            ),cursor_x);
+            SET nearest=(
+                FROM GROUP ROWS
+                |> ORDER BY ABS(value_x-cursor_x),value_x
+                |> LIMIT 1 |> SELECT value_x
+            );
+            FROM one_row
+            |> SELECT IFNULL(FORMAT('snap %.1f',nearest),'empty') AS label
+            |> AGGREGATE layer(
+                mark_symbol(x=>0.0,y=>0.0,opacity=>0,interactive=>FALSE,id=>'probe'),
+                mark_text(text=>label)
+            ) AS chart;
+        END;
+        FROM one_row |> AGGREGATE slider(&cutoff,domain=>[0,4]) AS control;
+        FROM host |> WHERE v<=cutoff
+        |> AGGREGATE mark_symbol(x=>v*1.0,y=>v*1.0,tools=>[snap(v,id=>'tool')]) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        first_chart(&graph).await;
+        let pointer = Event {
+            ty: types::CURSOR_MOVED.into(),
+            px: Some(20.0),
+            py: Some(30.0),
+            plot_marks: vec![Some("tool.probe".into())],
+            inverted_texts: vec![Some("3.8".into()), Some("0.5".into())],
+            ..Default::default()
+        };
+        deliver_input(&graph, frame(&[pointer])).await.unwrap();
+        for (cutoff, expected) in [
+            (4, "snap 4.0"),
+            (2, "snap 2.0"),
+            (0, "empty"),
+            (3, "snap 3.0"),
+        ] {
+            let vars = std::collections::BTreeMap::from([(
+                "cutoff".into(),
+                ScalarValue::from(i64::from(cutoff)),
+            )]);
+            let data = graph.run(&Default::default(), &vars, None).await.unwrap();
+            let chart = avenger_chart::Chart::from_bytes(chart_bytes(&data[0])).unwrap();
+            let labels = chart
+                .tables()
+                .iter()
+                .map(|t| {
+                    pretty_format_batches(std::slice::from_ref(t))
+                        .unwrap()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(labels.contains(expected), "{expected}: {labels}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn component_input_table_combines_current_rows_and_a_new_batch_on_reload() {
+    let sql = |cutoff| {
+        format!(
+            "IMPORT MODULE fixture.*;
+        CREATE COMPONENT totals(v INT64) BEGIN
+            DECLARE hits INT64 DEFAULT 0;
+            CREATE TABLE options_now(n INT64) AS (
+                FROM GROUP ROWS |> AGGREGATE COUNT(*) AS n
+            );
+            SET hits=avenger.previous.hits + (FROM options_now |> SELECT n)
+                * (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+            FROM one_row |> AGGREGATE mark_text(text=>CAST(hits AS STRING)) AS chart;
+        END;
+        FROM host |> WHERE v<={cutoff} |> AGGREGATE totals(v,id=>'control') AS chart"
+        )
+    };
+    let (_root, project) = one_partition().await;
+    let old = project
+        .run_chart(CHART, &sql(2))
+        .await
+        .unwrap()
+        .chart_graph()
+        .unwrap();
+    let next = project
+        .run_chart(CHART, &sql(3))
+        .await
+        .unwrap()
+        .chart_graph()
+        .unwrap();
+    first_chart(&old).await;
+    deliver_input(&old, clicks(&[]).remove(0)).await.unwrap();
+    assert_eq!(scheduled(&old, "control.hits"), ScalarValue::from(2_i64));
+    reload_graph(&old, &next).await;
+    assert_eq!(scheduled(&next, "control.hits"), ScalarValue::from(2_i64));
+    deliver_input(&next, clicks(&[]).remove(0)).await.unwrap();
+    assert_eq!(scheduled(&next, "control.hits"), ScalarValue::from(5_i64));
+}
+
+#[tokio::test]
+async fn component_input_links_output_readers_to_the_filtering_selection() {
+    let (_root, project) = one_partition().await;
+    let text = "IMPORT MODULE fixture.*; IMPORT MODULE avenger.tools.*;
+        DECLARE pick SELECTION;
+        DECLARE total INT64;
+        CREATE COMPONENT counter(OUT h INT64,v INT64) BEGIN
+            SET h=(FROM GROUP ROWS |> AGGREGATE COUNT(*));
+            FROM one_row |> AGGREGATE mark_text(text=>CAST(h AS STRING)) AS chart;
+        END;
+        FROM host |> AGGREGATE mark_symbol(x=>v,y=>k,tools=>[select(&pick,type=>interval(channels=>['x']))]) AS chart;
+        FROM host |> WHERE pick |> AGGREGATE counter(&total,v) AS chart;
+        FROM one_row |> SELECT total";
+    let queries = [
+        "FROM host |> AGGREGATE mark_symbol",
+        "FROM host |> WHERE pick",
+        "FROM one_row |> SELECT total",
+    ];
+    assert!(connected(&project, text, &queries, queries[2])
+        .await
+        .contains(&0));
+    // Adding an event source promotes the SET to an input-driven schedule.
+    let with_events = text.replace(
+        "SET h=",
+        "SET h=(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*)) + ",
+    );
+    let reader = run_part(&project, &with_events, queries[2]).await.unwrap();
+    assert!(reader.reads().contains("pick"));
+    assert!(reader.named_selections().contains("pick"));
+}
+
+#[tokio::test]
+async fn component_input_links_a_private_input_table_to_the_filtering_slider() {
+    let (_root, project) = one_partition().await;
+    let text = "IMPORT MODULE fixture.*; IMPORT MODULE avenger.controls.*;
+        DECLARE cutoff INT64 DEFAULT 2;
+        CREATE COMPONENT counter(v INT64) BEGIN
+            CREATE TABLE snap (v INT64) AS (
+                FROM avenger.previous.snap |> UNION ALL (FROM GROUP ROWS |> SELECT v)
+            );
+            FROM snap |> AGGREGATE mark_text(text=>CAST(COUNT(*) AS STRING)) AS chart;
+        END;
+        FROM one_row |> AGGREGATE slider(&cutoff, domain=>[1,5]) AS chart;
+        FROM host |> WHERE v>=cutoff |> AGGREGATE counter(v) AS chart";
+    let queries = [
+        "FROM one_row |> AGGREGATE slider",
+        "FROM host |> WHERE v>=cutoff",
+    ];
+    assert_eq!(
+        connected(&project, text, &queries, queries[1]).await,
+        [0, 1]
+    );
+}

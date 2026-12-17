@@ -23,6 +23,7 @@ mod formats;
 mod group_rows;
 mod held;
 mod highlight;
+mod inputs;
 mod lifting;
 mod locals;
 mod match_recognize;
@@ -726,19 +727,29 @@ impl Analysis {
                         .collect()
                 };
                 let written_selections = uses(SharedUseKind::WritesSelection);
-                let read_selections = uses(SharedUseKind::ReadsSelection);
-                named_selections.extend(written_selections.union(&read_selections).cloned());
+                let mut read_selections = uses(SharedUseKind::ReadsSelection);
                 // The widget's own chart stays constant when only a separate
                 // producer reads its variable. Grouping still follows that producer.
                 let output_reads = variable_reads(&self.statements[..at], &plan);
                 let mut dependencies = output_reads.clone();
                 for &index in &part.statements {
                     let producer = &self.statements[index].plan;
+                    // A reader of a component output includes its producers, but
+                    // may omit the calling chart where the filter was written.
+                    if !self.selections.is_empty()
+                        && matches!(
+                            producer,
+                            StatementPlan::Variable { default: false, .. }
+                                | StatementPlan::Table { .. }
+                        )
+                    {
+                        read_selections.extend(producer.plans().flat_map(selection::reads));
+                    }
                     if matches!(
                         producer,
                         StatementPlan::Clause(_)
                             | StatementPlan::Table {
-                                every: Every::OnChange,
+                                every: Every::OnChange | Every::Input,
                                 ..
                             }
                     ) {
@@ -747,6 +758,7 @@ impl Analysis {
                         }
                     }
                 }
+                named_selections.extend(written_selections.union(&read_selections).cloned());
                 Ok(PlannedQuery {
                     deferred,
                     params: param_values(&last_values(&variables)),
@@ -1090,10 +1102,19 @@ impl Analysis {
         ctx: &datafusion::prelude::SessionContext,
         overrides: &Overrides,
     ) -> datafusion::common::Result<Vec<(String, datafusion::scalar::ScalarValue)>> {
-        let last = self.last_query().unwrap_or(self.statements.len());
-        let statements = &self.statements[..last];
+        let expanded;
+        let analysis = if self.panels.is_empty() {
+            self
+        } else {
+            expanded = self.expand_panels(tables, ctx).await?;
+            &expanded
+        };
+        let last = analysis.last_query().unwrap_or(analysis.statements.len());
+        let statements = &analysis.statements[..last];
         let mut variables: Vec<(String, datafusion::scalar::ScalarValue)> = Vec::new();
-        let (bound, _) = self.bind(statements.iter(), tables, ctx, overrides).await?;
+        let (bound, _) = analysis
+            .bind(statements.iter(), tables, ctx, overrides)
+            .await?;
         for PlannedVariable { name, value, .. } in Bound::split(bound).0 {
             // A `SET` gives the variable of its `DECLARE` a new value, in its place.
             match variables.iter_mut().find(|(other, _)| *other == name) {
@@ -1677,7 +1698,7 @@ impl PlannedQuery {
             reads.extend(writer.reads());
         }
         for variable in self.variables.iter().chain(&self.later.0) {
-            if !variable.default && variable.every.is_none() {
+            if !variable.default && matches!(variable.every, None | Some(Every::Input)) {
                 reads.extend(selection::reads(&variable.plan));
             }
         }
@@ -1998,7 +2019,6 @@ pub fn analyze(
 ) -> Analysis {
     let stmts: Option<Vec<ast::Stmt>> =
         ast::Script::cast(root.clone()).map(|script| script.stmts().collect());
-    let limit = stmts.as_ref().map_or(0, Vec::len) + 1;
     // The pass runs over the script in rounds, so a read of the events holds the fields of a mark
     // that a statement below it defines: a statement that names such a mark waits for the record
     // of the mark, which a round gives the next. The result is the first round in which no
@@ -2032,7 +2052,7 @@ pub fn analyze(
             break round;
         }
         let grew = round.pass.recorded.grew(&records);
-        strict = (round.waits > 0 && !grew) || rounds > limit;
+        strict = (round.waits > 0 && !grew) || rounds > round.instances.len() + 1;
         records = round.pass.recorded;
     };
     let Round {
@@ -2140,6 +2160,7 @@ pub fn analyze(
     pass.check_markers(root);
     pass.check_ids();
     let instance_reads = pass.instance_reads();
+    pass.expose_input_names();
     let widget_variables = pass.check_variables(&mut statements);
     let input_statements = pass.input_statements(&statements, &instances, &widget_variables);
     let event_variables = pass.row_variables();
@@ -2251,108 +2272,16 @@ impl<'a> Round<'a> {
         }
         let mut script_index = 0;
         for (index, entry) in entries.iter().enumerate() {
-            let errors = pass.diagnostics.len();
-            pass.statement = index;
-            pass.instance = entry.instance();
             round.data.later(pass, script_index);
-            let (range, planned) = match entry {
-                component::Entry::Head(instance) => {
-                    // The head reads the caller's names: those of the script, or of the instance
-                    // whose view calls it, whose body it is part of.
-                    let parent = pass.instances[*instance].parent;
-                    pass.instance = parent;
-                    let planned = match parent {
-                        None => pass.instance_head(*instance),
-                        // The head of a call of a body that binds nothing plans nothing.
-                        Some(parent) if pass.bindings[parent].is_none() => Vec::new(),
-                        Some(parent) => {
-                            let (prefix, at) = pass.instance_errors(parent);
-                            let params = (pass.bindings[parent].as_ref())
-                                .map(|bindings| bindings.params.clone())
-                                .unwrap_or_default();
-                            let saved = std::mem::replace(&mut pass.params, params);
-                            let planned = pass.in_component_scope(parent, |pass| {
-                                pass.inlined(&prefix, at, |pass| pass.instance_head(*instance))
-                            });
-                            pass.params = saved;
-                            planned
-                        }
-                    };
-                    pass.instance = None;
-                    let rows = pass.instance_row_variables(*instance);
-                    pass.row_variables.extend(rows);
-                    if pass.diagnostics.len() == errors {
-                        let range = pass.instances[*instance].range();
-                        (round.statements).extend(planned.into_iter().map(|plan| Statement {
-                            range,
-                            plan,
-                            index,
-                        }));
-                    }
-                    continue;
-                }
-                component::Entry::Body(instance, stmt) => {
-                    // The head reported the errors of a call that binds nothing, and the body,
-                    // whose names would be unbound, reports none of its own.
-                    if pass.bindings[*instance].is_none() {
-                        pass.instance = None;
-                        continue;
-                    }
-                    pass.named = events::named_parts(stmt.syntax(), active);
-                    let (prefix, at) = pass.instance_errors(*instance);
-                    // The body reads the values of the instance's parameters.
-                    let params = (pass.bindings[*instance].as_ref())
-                        .map(|bindings| bindings.params.clone())
-                        .unwrap_or_default();
-                    let saved = std::mem::replace(&mut pass.params, params);
-                    let data = &mut round.data;
-                    let planned = pass.in_component_scope(*instance, |pass| {
-                        pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data))
-                    });
-                    pass.params = saved;
-                    (stmt.syntax().text_range(), planned)
-                }
-                component::Entry::Script(stmt) => {
-                    script_index += 1;
-                    pass.named = events::named_parts(stmt.syntax(), active);
-                    let planned = pass.script_statement(stmt, &mut round.data);
-                    (stmt.syntax().text_range(), planned)
-                }
-            };
-            pass.instance = None;
-            let stmt = entry
-                .statement()
-                .expect("a statement of the script or of a body");
-            if std::mem::take(&mut pass.waited) {
-                // A statement of a body waits with the names of its instance.
-                pass.instance = entry.instance();
-                pass.wait(stmt);
-                pass.instance = None;
-                round.waits += 1;
-                continue;
-            }
-            pass.event_field_errors(errors);
-            if pass.diagnostics.len() != errors {
-                if matches!(stmt, ast::Stmt::Query(_)) {
-                    round.plan = None;
-                }
-                continue;
-            }
-            let marks = pass.marks.iter().filter(|mark| mark.statement == index);
-            pass.recorded.marks.extend(marks.cloned());
-            let facets = pass.facets.iter().filter(|facet| facet.statement == index);
-            pass.recorded.facets.extend(facets.cloned());
-            for planned in planned {
-                if let StatementPlan::Query(query) = &planned {
-                    round.plan = Some(query.clone());
-                }
-                round.statements.push(Statement {
-                    range,
-                    plan: planned,
-                    index,
-                });
+            pass.plan_entry(index, entry, &mut round.data, &mut round.plan);
+            if matches!(entry, component::Entry::Script(_)) {
+                script_index += 1;
             }
         }
+        round.waits = pass.waits;
+        round.statements = std::mem::take(&mut pass.planned);
+        round.statements.sort_by_key(|stmt| stmt.index);
+        pass.check_input_feedback(&round.statements);
         pass.infer_schedules(&mut round.statements, &entries);
         for (entry_index, entry) in entries.iter().enumerate() {
             if let Some(i) = entry.instance() {
@@ -2401,6 +2330,9 @@ pub(crate) struct Pass<'a> {
     guard_errors: Vec<(usize, TextRange)>,
     active_arms: Vec<ast::Subpipeline>,
     active: pipe_if::Active,
+    inputs: inputs::Inputs,
+    planned: Vec<Statement>,
+    waits: usize,
     panels: Vec<panels::Template>,
     /// A project shares the generation across charts. A direct call shares it across imports.
     module_tables: crate::data::ModuleTables,
@@ -2643,6 +2575,9 @@ impl<'a> Pass<'a> {
             guard_errors: Vec::new(),
             active_arms: Vec::new(),
             active: pipe_if::Active::default(),
+            inputs: Default::default(),
+            planned: Vec::new(),
+            waits: 0,
             module_tables: catalog.module_tables(),
             script: format!("{:08x}", hasher.finish() as u32),
             catalog,
@@ -2833,6 +2768,123 @@ impl Pass<'_> {
             });
         }
         result
+    }
+
+    /// Body entries that need a caller projection resume from `row_view`. Keep
+    /// the original entry indices for schedules, tuples and dependency slicing.
+    fn plan_entry(
+        &mut self,
+        index: usize,
+        entry: &component::Entry,
+        data: &mut DataScript,
+        query_plan: &mut Option<LogicalPlan>,
+    ) {
+        if self.defer_entry(index, entry) {
+            return;
+        }
+        let pass = self;
+        let errors = pass.diagnostics.len();
+        pass.statement = index;
+        pass.instance = entry.instance();
+
+        let (range, planned) = match entry {
+            component::Entry::Head(instance) => {
+                // The head reads the caller's names: those of the script, or of the instance
+                // whose view calls it, whose body it is part of.
+                let parent = pass.instances[*instance].parent;
+                pass.instance = parent;
+                let planned = match parent {
+                    None => pass.instance_head(*instance),
+                    // The head of a call of a body that binds nothing plans nothing.
+                    Some(parent) if pass.bindings[parent].is_none() => Vec::new(),
+                    Some(parent) => {
+                        let (prefix, at) = pass.instance_errors(parent);
+                        let params = (pass.bindings[parent].as_ref())
+                            .map(|bindings| bindings.params.clone())
+                            .unwrap_or_default();
+                        let saved = std::mem::replace(&mut pass.params, params);
+                        let planned = pass.in_component_scope(parent, |pass| {
+                            pass.inlined(&prefix, at, |pass| pass.instance_head(*instance))
+                        });
+                        pass.params = saved;
+                        planned
+                    }
+                };
+                pass.instance = None;
+                pass.await_input(*instance);
+                let rows = pass.instance_row_variables(*instance);
+                pass.row_variables.extend(rows);
+                if pass.diagnostics.len() == errors {
+                    let range = pass.instances[*instance].range();
+                    (pass.planned).extend(planned.into_iter().map(|plan| Statement {
+                        range,
+                        plan,
+                        index,
+                    }));
+                }
+                return;
+            }
+            component::Entry::Body(instance, stmt) => {
+                // The head reported the errors of a call that binds nothing, and the body,
+                // whose names would be unbound, reports none of its own.
+                if pass.bindings[*instance].is_none() {
+                    pass.instance = None;
+                    return;
+                }
+                pass.named = events::named_parts(stmt.syntax(), &pass.active);
+                let (prefix, at) = pass.instance_errors(*instance);
+                // The body reads the values of the instance's parameters.
+                let params = (pass.bindings[*instance].as_ref())
+                    .map(|bindings| bindings.params.clone())
+                    .unwrap_or_default();
+                let saved = std::mem::replace(&mut pass.params, params);
+
+                let planned = pass.in_component_scope(*instance, |pass| {
+                    pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data))
+                });
+                pass.params = saved;
+                pass.check_input_read(*instance, stmt, &planned);
+                (stmt.syntax().text_range(), planned)
+            }
+            component::Entry::Script(stmt) => {
+                pass.named = events::named_parts(stmt.syntax(), &pass.active);
+                let planned = pass.script_statement(stmt, data);
+                (stmt.syntax().text_range(), planned)
+            }
+        };
+        pass.instance = None;
+        let stmt = entry
+            .statement()
+            .expect("a statement of the script or of a body");
+        if std::mem::take(&mut pass.waited) {
+            // A statement of a body waits with the names of its instance.
+            pass.instance = entry.instance();
+            pass.wait(stmt);
+            pass.instance = None;
+            pass.waits += 1;
+            return;
+        }
+        pass.event_field_errors(errors);
+        if pass.diagnostics.len() != errors {
+            if matches!(stmt, ast::Stmt::Query(_)) {
+                *query_plan = None;
+            }
+            return;
+        }
+        let marks = pass.marks.iter().filter(|mark| mark.statement == index);
+        pass.recorded.marks.extend(marks.cloned());
+        let facets = pass.facets.iter().filter(|facet| facet.statement == index);
+        pass.recorded.facets.extend(facets.cloned());
+        for planned in planned {
+            if let StatementPlan::Query(query) = &planned {
+                *query_plan = Some(query.clone());
+            }
+            pass.planned.push(Statement {
+                range,
+                plan: planned,
+                index,
+            });
+        }
     }
 
     /// The plans of the statement `stmt` of a script, whose tables of files `data` analyzes.

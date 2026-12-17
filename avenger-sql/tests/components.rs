@@ -637,12 +637,12 @@ fn the_errors_of_the_row_parameters_of_components() {
         ),
         (
             "CREATE COMPONENT c(v FLOAT64) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "Component c takes the row parameter `v`, so its view reads the rows of the call, as `FROM GROUP ROWS`",
+            "Component c takes the row parameter `v`, so read it with `FROM GROUP ROWS` in the body or view",
             "FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart",
         ),
         (
             "CREATE COMPONENT c() BEGIN FROM GROUP ROWS |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "Component c takes no row parameter, so its view has no rows of the call to read",
+            "Component c takes no row parameter, so it has no rows of the call to read",
             "GROUP ROWS",
         ),
         (
@@ -652,12 +652,12 @@ fn the_errors_of_the_row_parameters_of_components() {
         ),
         (
             "DECLARE a FLOAT64;\nCREATE COMPONENT c(OUT m FLOAT64, v FLOAT64) BEGIN SET m = (FROM one_row |> SELECT v); FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END;\nFROM penguins |> AGGREGATE c(&a, body_mass_g) AS chart".to_string(),
-            "In c: `v` is a row parameter of component c, a column of the rows of the call, which only the view reads, through GROUP ROWS",
+            "In c: `v` is a row parameter of component c, a column available through FROM GROUP ROWS",
             "c(&a, body_mass_g)",
         ),
         (
             "CREATE COMPONENT c(v FLOAT64) BEGIN DECLARE x INT64 DEFAULT (FROM GROUP ROWS |> AGGREGATE COUNT(*)); FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END".to_string(),
-            "only the view of component c, the last query of its body, reads GROUP ROWS",
+            "Read GROUP ROWS in a reactive variable SET, a private table or view, or the final view",
             "GROUP ROWS",
         ),
     ];
@@ -2806,4 +2806,393 @@ async fn grouped_interval_exclusion_skips_the_writer_for_both_representations() 
         pass::rows(sql).await,
         pass::rows("FROM UNNEST([0,1]) AS i |> SELECT i").await
     );
+}
+
+#[tokio::test]
+async fn state_rows_feed_private_views_tables_and_tuple_sets() {
+    let text = "DECLARE n,total INT64;
+    CREATE COMPONENT summary(OUT size_n INT64, OUT amount INT64, v ANY TYPE) BEGIN
+      CREATE VIEW choices AS (FROM GROUP ROWS AS g |> SELECT g.v AS v);
+      CREATE TABLE local_data (v INT64) AS (FROM choices);
+      SET (size_n, amount) = ((FROM local_data |> AGGREGATE COUNT(*)), (FROM GROUP ROWS |> AGGREGATE SUM(v)));
+      FROM one_row |> AGGREGATE mark_text(text=>CAST(amount AS STRING)) AS chart;
+    END;
+    FROM t |> WHERE x>1 |> AGGREGATE summary(&n, &total, x*2) AS chart;
+    FROM one_row |> SELECT n, total";
+    let result = pass::table_text(text).await;
+    assert!(result.contains("| 2 | 10"), "{result}");
+}
+
+const INPUT_SUMMARY: &str = "CREATE COMPONENT tally(INOUT result INT64, v INT64) BEGIN
+    CREATE VIEW visible AS (FROM GROUP ROWS |> WHERE v IS NOT NULL);
+    SET result = (FROM visible |> AGGREGATE COUNT(*));
+    FROM visible |> AGGREGATE mark_text(text=>CAST(result AS STRING)) AS chart;
+END;";
+
+#[test]
+fn state_rows_reject_current_feedback_through_views_and_sibling_calls() {
+    for calls in [
+        "tally(&n,x,id=>'writer')",
+        "hconcat(tally(&n,x,id=>'writer'),tally(&m,x,id=>'reader'))",
+        "hconcat(tally(&m,x,id=>'reader'),tally(&n,x,id=>'writer'))",
+    ] {
+        let text = format!(
+            "DECLARE n,m INT64 DEFAULT 1; {INPUT_SUMMARY}
+            CREATE VIEW subset AS (FROM t |> WHERE x>=n);
+            FROM subset |> AGGREGATE {calls} AS chart"
+        );
+        let errors = pass::errors(&text);
+        for id in ["writer", "reader"] {
+            if calls.contains(id) {
+                assert!(
+                    errors
+                        .iter()
+                        .any(|(m, _)| m.contains(&format!("input to `{id}`"))
+                            && m.contains("`n`, written by `writer`")),
+                    "{text}: {errors:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn state_rows_allow_current_upstream_data_and_explicit_snapshots() {
+    for condition in ["x>=cutoff", "x>=avenger.previous.cutoff"] {
+        let text = format!(
+            "DECLARE n,cutoff INT64 DEFAULT 1; SET cutoff=cutoff+1 OPTIONS(every=100); {INPUT_SUMMARY}
+            FROM t |> WHERE {condition} |> AGGREGATE tally(&n,x) AS chart"
+        );
+        assert_eq!(pass::errors(&text), [], "{text}");
+    }
+}
+
+#[test]
+fn state_rows_do_not_escape_into_timers_defaults_streams_or_selection_writers() {
+    for stmt in [
+        "SET n=(FROM derived |> AGGREGATE COUNT(*)) OPTIONS(every=100)",
+        "CREATE TABLE timed (v INT64) OPTIONS(every=100) AS (FROM derived)",
+        "CREATE EVENT STREAM bad AS (FROM derived)",
+        "CREATE EVENT STREAM bad AS (FROM avenger.events |> WHERE EXISTS(FROM derived))",
+        "SET pick = x > (FROM derived |> AGGREGATE COUNT(*))",
+    ] {
+        let sql = format!(
+            "DECLARE sel SELECTION;
+            CREATE COMPONENT sample(INOUT pick SELECTION, x INT64 COLUMN) BEGIN
+            DECLARE n INT64;
+            CREATE VIEW raw_rows AS (FROM GROUP ROWS |> SELECT x AS v);
+            CREATE VIEW derived AS (FROM raw_rows);
+            {stmt};
+            FROM one_row |> AGGREGATE mark_text(text=>'ok') AS chart;
+            END; FROM t |> AGGREGATE sample(&sel,x) AS chart"
+        );
+        let errors = pass::errors(&sql);
+        assert!(
+            errors.iter().any(|(m, _)| m.contains("GROUP ROWS")
+                || m.contains("stream")
+                || m.contains("Subqueries and windows")),
+            "{stmt}: {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn state_rows_in_nested_components_and_separate_panels() {
+    let text = "CREATE COMPONENT label_count(v INT64) BEGIN
+        DECLARE n INT64;
+        SET n=(FROM GROUP ROWS |> AGGREGATE SUM(v));
+        FROM one_row |> SELECT FORMAT('total %d',n) AS label |> AGGREGATE mark_text(text=>label) AS chart;
+    END;
+    CREATE COMPONENT pair(v INT64) BEGIN
+        FROM GROUP ROWS |> AGGREGATE label_count(v*10, id=>'inner') AS chart;
+    END;
+    FROM t |> EXTEND MOD(x,2) AS k
+    |> AGGREGATE pair(x, id=>'parent') AS chart GROUP BY k
+    |> AGGREGATE facet_wrap(chart,k) AS chart";
+    let values = tables(&chart(text).await).join(" ");
+    assert!(
+        values.contains("total 20") && values.contains("total 40"),
+        "{values}"
+    );
+}
+
+#[tokio::test]
+async fn state_rows_only_read_the_projected_columns_and_do_not_add_a_table() {
+    let text = "DECLARE n INT64 DEFAULT 0;
+        CREATE COMPONENT summary(INOUT total INT64,v FLOAT64) BEGIN
+          SET total=(FROM GROUP ROWS AS g |> WHERE g.v>1.5 |> AGGREGATE COUNT(*));
+          FROM one_row |> AGGREGATE mark_text(text=>CAST(total AS STRING)) AS chart;
+        END;
+        FROM t |> AGGREGATE summary(&n,x) AS chart";
+    let a = pass::analysis(text);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    assert!(!a
+        .statements
+        .iter()
+        .any(|s| matches!(s.plan, StatementPlan::Table { .. })));
+    let view = a.plan.as_ref().unwrap().display_indent().to_string();
+    assert!(!view.contains("TableScan: t"), "{view}");
+    chart(text).await;
+    chart(&text.replace("FROM t", "FROM t |> WHERE FALSE")).await;
+}
+
+#[test]
+fn state_rows_respect_selection_publication_even_with_exclusion() {
+    for filter in ["f", "selected(f,exclude=>'writer')"] {
+        let text = format!(
+            "DECLARE f SELECTION; DECLARE n INT64 DEFAULT 0;
+            SET f=x=1 OPTIONS(id='writer'); {INPUT_SUMMARY}
+            FROM t |> WHERE {filter} |> AGGREGATE tally(&n,x) AS chart"
+        );
+        let errors = pass::errors(&text);
+        assert!(
+            errors
+                .iter()
+                .any(|(m, _)| m.contains("before its SET writers")),
+            "{errors:?}"
+        );
+    }
+    let text = format!(
+        "DECLARE f SELECTION; DECLARE n INT64 DEFAULT 0; {INPUT_SUMMARY}
+        FROM t |> WHERE f |> AGGREGATE tally(&n,x) AS chart"
+    );
+    assert_eq!(pass::errors(&text), []);
+}
+
+#[tokio::test]
+async fn state_rows_in_tools_follow_the_host_filter_and_keep_the_host_scales() {
+    let host = "mark_symbol(x=>body_mass_g,y=>flipper_length_mm,id=>'dots')";
+    let input = "FROM penguins |> WHERE body_mass_g > 4000";
+    let alone = chart(&format!("{input} |> AGGREGATE layer({host}) AS chart")).await;
+    let text = format!(
+        "CREATE TOOL snap(v FLOAT64) BEGIN
+        DECLARE nearest FLOAT64;
+        SET nearest = (FROM GROUP ROWS |> ORDER BY ABS(v-4200) |> LIMIT 1 |> SELECT v);
+        FROM one_row |> AGGREGATE mark_rule(x=>nearest, id=>'rule') AS chart;
+        END;
+        {input} |> AGGREGATE layer({host}, tools=>[snap(body_mass_g,id=>'snap')]) AS chart"
+    );
+    let joined = chart(&text).await;
+    assert_eq!(domains(&joined), domains(&alone));
+    assert!(joined
+        .resolve()
+        .tree
+        .layers
+        .iter()
+        .any(|l| l.identity.name() == "snap.rule" && l.layer.fits_no_scale()));
+}
+
+#[tokio::test]
+async fn state_rows_materialize_only_on_request_and_timers_can_read_the_result() {
+    let text = "DECLARE n FLOAT64;
+        CREATE COMPONENT sample(OUT total FLOAT64, v FLOAT64) BEGIN
+            DECLARE tick_value FLOAT64 DEFAULT 0;
+            CREATE TABLE held AS (FROM GROUP ROWS);
+            SET tick_value=(FROM held |> AGGREGATE SUM(v)) OPTIONS(every=10);
+            SET total=(FROM held |> AGGREGATE SUM(v));
+            FROM held |> AGGREGATE SUM(v) AS again
+            |> SELECT IF(again=total,'shared','different') AS result
+            |> AGGREGATE mark_text(text=>result) AS chart;
+        END;
+        FROM t |> AGGREGATE sample(&n,RAND()) AS chart";
+    let a = pass::analysis(text);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    assert_eq!(
+        a.statements
+            .iter()
+            .filter(|s| matches!(s.plan, StatementPlan::Table { .. }))
+            .count(),
+        1
+    );
+    let data = tables(&chart(text).await);
+    assert!(data.iter().any(|t| t.contains("shared")), "{data:?}");
+}
+
+#[tokio::test]
+async fn state_rows_in_module_instances_keep_caller_expressions_and_local_names_separate() {
+    let module = "MODULE summaries;
+        CREATE PUBLIC COMPONENT count_rows(OUT total INT64, quantity ANY TYPE) BEGIN
+            CREATE VIEW local_items AS (FROM GROUP ROWS AS g |> WHERE g.quantity>2);
+            SET total=(FROM local_items |> AGGREGATE COUNT(*));
+            FROM local_items |> AGGREGATE mark_text(text=>CAST(quantity AS STRING)) AS chart;
+        END;";
+    let catalog = pass::catalog().with_module(&["summaries"], module);
+    let sql = "IMPORT MODULE summaries;
+        DECLARE a,b INT64;
+        CREATE FUNCTION twice(x INT64) AS (x*2);
+        FROM t |> AGGREGATE hconcat(
+            summaries.count_rows(&a,x,id=>'single'),
+            summaries.count_rows(&b,twice(x),id=>'double')
+        ) AS chart;
+        FROM one_row |> SELECT a*10+b AS result";
+    let batches = pass::run_in(&pass::session(), &catalog, sql).await.unwrap();
+    let result = pretty_format_batches(&batches).unwrap().to_string();
+    assert!(result.contains("| 12"), "{result}");
+}
+
+#[tokio::test]
+async fn state_rows_preserve_nested_aggregate_ownership() {
+    let sql = "DECLARE n INT64;
+        CREATE COMPONENT count_rows(OUT total INT64, v INT64) BEGIN
+            SET total=(FROM GROUP ROWS |> WHERE v>1 |> AGGREGATE
+                (FROM GROUP ROWS |> AGGREGATE COUNT(*)));
+            FROM one_row |> AGGREGATE mark_text(text=>CAST(total AS STRING)) AS chart;
+        END;
+        FROM t |> AGGREGATE count_rows(&n,x) AS chart;
+        FROM one_row |> SELECT n";
+    assert_eq!(
+        pass::rows(sql).await,
+        pass::rows("FROM one_row |> SELECT 2 AS n").await
+    );
+}
+
+#[test]
+fn state_rows_allow_an_input_driven_table_only_with_declared_columns() {
+    let sql = "CREATE COMPONENT tally(v INT64) BEGIN
+        CREATE TABLE seen (n INT64) AS (
+            FROM GROUP ROWS |> WHERE v>(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))
+            |> AGGREGATE COUNT(*) AS n
+        );
+        FROM seen |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
+        END;
+        FROM t |> AGGREGATE tally(x) AS chart";
+    assert_eq!(pass::errors(sql), []);
+    let errors = pass::errors(&sql.replace("seen (n INT64)", "seen"));
+    assert!(
+        errors
+            .iter()
+            .any(|(m, _)| m.contains("needs a column list")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn state_rows_follow_only_the_last_assignment_of_an_upstream_filter() {
+    for (assignments, feedback) in [
+        ("SET limit_x=n; SET limit_x=2;", false),
+        ("SET limit_x=1 OPTIONS(every=16,enabled=n>0);", true),
+        ("SET limit_x=2; SET limit_x=n;", true),
+        ("SET limit_x=n; SET (limit_x,other)=(other,2);", false),
+        // Both outputs read the tuple expression, including the old filter.
+        ("SET limit_x=n; SET (limit_x,other)=(other,limit_x);", true),
+        ("SET limit_x=n; SET limit_x=limit_x+1;", true),
+    ] {
+        let text = format!(
+            "DECLARE n,limit_x,other INT64 DEFAULT 1; {INPUT_SUMMARY}
+            {assignments} FROM t |> WHERE x>=limit_x |> AGGREGATE tally(&n,x) AS chart"
+        );
+        let errors = pass::errors(&text);
+        if feedback {
+            assert!(
+                errors
+                    .iter()
+                    .any(|(m, _)| m.contains("in the same aggregate")),
+                "{text}: {errors:?}"
+            );
+        } else {
+            assert!(errors.is_empty(), "{text}: {errors:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn state_rows_can_join_and_correlate_independent_reads() {
+    for (source, count) in [
+        ("FROM GROUP ROWS JOIN t ON v=x", 3),
+        (
+            "FROM GROUP ROWS |> EXTEND v AS ov |> WHERE EXISTS (FROM GROUP ROWS |> WHERE v < ov)",
+            2,
+        ),
+    ] {
+        let text = format!("DECLARE n INT64;
+        CREATE COMPONENT counter(OUT result INT64, v INT64) BEGIN
+          SET result=({source} |> AGGREGATE COUNT(*));
+          FROM GROUP ROWS JOIN t ON v=x |> AGGREGATE mark_text(text=>CAST(result AS STRING)) AS chart;
+        END;
+        FROM t |> AGGREGATE counter(&n,x) AS chart;
+        FROM one_row |> SELECT n AS counted");
+        let values = pass::table_text(&text).await;
+        assert!(values.contains(&format!("| {count} ")), "{values}");
+    }
+}
+
+#[test]
+fn state_rows_cannot_capture_a_callers_scalar_local() {
+    let text = format!(
+        "DECLARE n INT64 DEFAULT 0; {INPUT_SUMMARY}
+       FROM t |> AGGREGATE WITH(offset_x AS 10, tally(&n, x+offset_x)) AS chart"
+    );
+    let errors = pass::errors(&text);
+    assert!(
+        errors
+            .iter()
+            .any(|(m, _)| m.contains("local to the calling query")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn state_rows_can_follow_a_parent_assignment_in_a_child_aggregate() {
+    let text = "DECLARE n INT64;
+        CREATE COMPONENT child(v INT64) BEGIN
+            DECLARE m INT64;
+            SET m=(FROM GROUP ROWS |> AGGREGATE COUNT(*));
+            FROM one_row |> AGGREGATE mark_text(text=>CAST(m AS STRING)) AS chart;
+        END;
+        CREATE COMPONENT parent(OUT result INT64,x INT64) BEGIN
+            SET result=(FROM GROUP ROWS |> AGGREGATE COUNT(*));
+            FROM GROUP ROWS |> WHERE x>result |> AGGREGATE child(x) AS chart;
+        END;
+        FROM t |> AGGREGATE parent(&n,x) AS chart";
+    assert_eq!(pass::errors(text), []);
+}
+
+#[test]
+fn state_rows_allow_a_typed_table_to_wait_on_a_forward_mark_key() {
+    let text = "CREATE COMPONENT choices(v INT64) BEGIN
+        DECLARE items ARRAY<INT64>;
+        SET items=ARRAY(FROM GROUP ROWS |> SELECT DISTINCT v);
+        CREATE EVENT STREAM clicks AS (
+            FROM avenger.events |> WHERE type='click' AND mark_id='opt'
+            |> SELECT keys.opt.v AS clicked
+        );
+        CREATE TABLE latest (clicked INT64) AS (FROM NEW_EVENTS(clicks) |> SELECT clicked);
+        FROM UNNEST(items) AS v |> AGGREGATE layer(
+            mark_text(id=>'opt',keys=>['v'],text=>CAST(v AS STRING)),
+            mark_text(text=>CAST((FROM latest |> LIMIT 1 |> SELECT clicked) AS STRING))
+        ) AS chart;
+    END;
+    FROM t |> AGGREGATE choices(x) AS chart";
+    assert_eq!(pass::errors(text), []);
+}
+
+#[test]
+fn state_rows_distinguish_separate_aggregates_in_one_query() {
+    let sql = |arg: &str| {
+        format!(
+            "DECLARE a,b INT64 DEFAULT 1; {INPUT_SUMMARY}
+        FROM (FROM t |> AGGREGATE tally(&a, {arg}, id=>'first') AS left_chart)
+        CROSS JOIN (FROM t |> AGGREGATE tally(&b, x+a, id=>'second') AS right_chart)"
+        )
+    };
+    assert_eq!(pass::errors(&sql("x")), []);
+    // Only the second call closes a feedback path through the earlier
+    // assignment. The first call must not see the second call's assignment.
+    let errors = pass::errors(&sql("x+b"));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].0.contains("input to `second` depends on `b`"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn state_rows_ignore_reads_in_inactive_pipe_branches() {
+    let text = "CREATE COMPONENT label() BEGIN
+        DECLARE n INT64;
+        SET n=(FROM one_row |> IF FALSE THEN (|> WHERE EXISTS(FROM GROUP ROWS)) |> AGGREGATE COUNT(*));
+        FROM one_row |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
+    END;
+    FROM one_row |> SELECT label() AS chart";
+    assert_eq!(pass::errors(text), []);
 }

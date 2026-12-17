@@ -59,7 +59,7 @@ pub(super) struct Frame {
     /// The number of the queries around the operator.
     depth: usize,
     /// The rows of the operator's input.
-    input: Rows,
+    pub(super) input: Rows,
     /// The group expressions, which the keys of a group hold as the columns `__group_0` and so
     /// on, or `None` for one that failed.
     keys: Vec<Option<Expr>>,
@@ -226,6 +226,9 @@ impl Pass<'_> {
     pub(super) fn group_rows_source(&mut self, source: &ast::GroupRowsSource) -> Rows {
         let range = source.syntax().text_range();
         let failed = || Rows::failed(Vec::new(), Vec::new());
+        if let Some(input) = self.component_input(source.syntax()) {
+            return self.close(input, alias_name(source.alias()), false, range);
+        }
         let Some(outer) = (self.outers.last()).filter(|_| direct(source.syntax())) else {
             self.error(range, NOT_SUPPORTED);
             return failed();

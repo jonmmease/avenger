@@ -2045,6 +2045,17 @@ impl Pass<'_> {
                     }
                 }
             }
+            // A typed table reading a stream must also wait for the mark
+            // that supplies its keys. Its declared columns can unblock the view.
+            ast::Stmt::CreateEventStreamStmt(create) => {
+                if let Some(name) = create
+                    .path()
+                    .and_then(|p| p.names())
+                    .and_then(|names| self.read_table(&names.join(".")))
+                {
+                    self.waiting_tables.push(name);
+                }
+            }
             ast::Stmt::CreateViewStmt(create) => {
                 if let Some(names) = create.name_path().and_then(|p| p.names()) {
                     let name = self.created_table(names.join("."));
@@ -2142,6 +2153,7 @@ impl Pass<'_> {
             self.waited |= waits.iter().any(|table| table.eq_ignore_ascii_case(&name));
             return None;
         };
+        self.read_input_view(&found.name);
         self.use_name(
             range,
             Definition::Query {
@@ -5499,6 +5511,7 @@ impl Pass<'_> {
         if let Some(instance) = self.instance {
             let script = (self.instances[instance].definition.as_ref())
                 .is_some_and(|component| component.module.is_none());
+            self.keep_input_scopes(instance, operators);
             for name in dropped {
                 let call = script && matches!(name.definition, Definition::Component { .. });
                 if call && !(self.model.names.iter()).any(|known| known.range == name.range) {

@@ -41,10 +41,16 @@ impl Pass<'_> {
         let names = path.names()?;
         let at = path.syntax().text_range();
         let name = names.join(".");
-        if let Some((definition, stream)) = self
-            .read_table(&name)
-            .and_then(|key| self.stream_named(&key))
-        {
+        let key = self.read_table(&name);
+        if key.as_ref().is_some_and(|key| {
+            self.waiting_tables
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(key))
+        }) {
+            self.waited = true;
+            return None;
+        }
+        if let Some((definition, stream)) = key.and_then(|key| self.stream_named(&key)) {
             self.use_name(
                 at,
                 Definition::Query {

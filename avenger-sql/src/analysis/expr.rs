@@ -1812,7 +1812,7 @@ impl Pass<'_> {
                 self.report(
                     refs[0].syntax().text_range(),
                     format!(
-                        "`{first}` is a row parameter of {} {}, a column of the rows of the call, which only the view reads, through GROUP ROWS", component.noun(), component.name
+                        "`{first}` is a row parameter of {} {}, a column available through FROM GROUP ROWS", component.noun(), component.name
                     ),
                 )
                 .help(format!(

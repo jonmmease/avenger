@@ -45,6 +45,7 @@ pub(crate) enum Mode {
 /// A parameter of a component or tool.
 #[derive(Clone, Debug)]
 pub(crate) struct ComponentParam {
+    pub definition: TextRange,
     pub name: String,
     pub mode: Mode,
     /// Whether the parameter is a column of the rows of the call, an `IN` parameter without
@@ -96,6 +97,7 @@ pub(crate) struct Component {
     pub params: Vec<ComponentParam>,
     pub body: ast::ComponentBody,
     reads_rows: bool,
+    pub(super) state_rows: bool,
     /// The range of the name that its `CREATE` writes.
     pub definition: TextRange,
     /// The key of the import of its module, or `None` for a component or tool of the script.
@@ -1006,6 +1008,11 @@ impl super::Pass<'_> {
                 None => None,
             };
             params.push(ComponentParam {
+                definition: parameter
+                    .name()
+                    .expect("named parameter")
+                    .syntax()
+                    .text_range(),
                 name: param_name,
                 mode,
                 row,
@@ -1088,53 +1095,61 @@ impl super::Pass<'_> {
                 return;
             }
         }
-        // The view reads the rows of the call through `GROUP ROWS`, which a component without
-        // row parameters has no columns of.
-        let reads_rows = |node: &avenger_sql_syntax::SyntaxNode| {
-            (node.descendants()).find(|n| {
-                n.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE
-                    && self.selected(node, n)
-            })
-        };
-        let view_rows = view.as_ref().and_then(|view| reads_rows(view.syntax()));
+        // A nested aggregate owns its own GROUP ROWS.
+        let view_rows = view
+            .as_ref()
+            .and_then(|view| super::inputs::source(self, view.syntax()));
+        let mut state_rows = None;
+        for stmt in &statements {
+            let Some(source) = super::inputs::source(self, stmt.syntax()) else {
+                continue;
+            };
+            let selection = match stmt {
+                ast::Stmt::SetStmt(set) => {
+                    set.name_ref().and_then(|n| n.text()).is_some_and(|name| {
+                        params
+                            .iter()
+                            .any(|p| p.selection && p.name.eq_ignore_ascii_case(&name))
+                    })
+                }
+                _ => false,
+            };
+            if selection || !super::inputs::eligible(stmt) {
+                self.report(source.text_range(), super::inputs::INVALID)
+                    .help(super::inputs::HELP);
+                return;
+            }
+            state_rows = Some(source);
+        }
+        let input = state_rows.as_ref().or(view_rows.as_ref());
         // COLUMN can identify a selection field without reading any rows.
         let row = params
             .iter()
-            .find(|p| p.row && (view_rows.is_some() || !p.column));
-        match (row, &view_rows) {
+            .find(|p| p.row && (input.is_some() || !p.column));
+        match (row, input) {
             (Some(param), None) => {
                 let at = (view.as_ref()).map_or(definition, |view| view.syntax().text_range());
                 self.report(
                     at,
                     format!(
-                        "{title} {name} takes the row parameter `{}`, so its view reads the rows of the call, as `FROM GROUP ROWS`",
+                        "{title} {name} takes the row parameter `{}`, so read it with `FROM GROUP ROWS` in the body or view",
                         param.name
                     ),
                 )
-                .help("start the view with `FROM GROUP ROWS`, use `COLUMN` for a selection field, or use `NOT AGGREGATE` for a single value");
+                .help("start a query with `FROM GROUP ROWS`, use `COLUMN` for a selection field, or use `NOT AGGREGATE` for a single value");
                 return;
             }
             (None, Some(source)) => {
                 self.report(
                     source.text_range(),
                     format!(
-                        "{title} {name} takes no row parameter, so its view has no rows of the call to read"
+                        "{title} {name} takes no row parameter, so it has no rows of the call to read"
                     ),
                 )
                 .help("add a parameter without `NOT AGGREGATE`, a column of the rows of the call, or read a table of the script");
                 return;
             }
             _ => {}
-        }
-        // Only the view reads the rows of the call.
-        let early = (statements.iter().rev()).find_map(|stmt| reads_rows(stmt.syntax()));
-        if let Some(source) = early {
-            self.report(
-                source.text_range(),
-                format!("only the view of {noun} {name}, the last query of its body, reads GROUP ROWS"),
-            )
-            .help("the other statements of a body run once for each instance, above the statement of the call, where no rows of the call exist");
-            return;
         }
         let defined = (statements.iter()).find_map(|stmt| match stmt {
             ast::Stmt::CreateTableStmt(create)
@@ -1166,6 +1181,7 @@ impl super::Pass<'_> {
         }
         self.components.push(Component {
             reads_rows: view_rows.is_some(),
+            state_rows: state_rows.is_some(),
             name,
             is_tool,
             orient,
@@ -1193,6 +1209,13 @@ impl super::Pass<'_> {
         instance: usize,
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
+        let locals = std::mem::take(&mut self.locals);
+        let value = self.in_component_module(instance, plan);
+        self.locals = locals;
+        value
+    }
+
+    fn in_component_module<R>(&mut self, instance: usize, plan: impl FnOnce(&mut Self) -> R) -> R {
         let Some(module) = (self.instances[instance].definition.as_ref())
             .and_then(|component| component.module.clone())
         else {
@@ -1290,7 +1313,7 @@ impl super::Pass<'_> {
         args: &[Option<Argument>],
         call: &ast::CallExpr,
     ) {
-        if !definition.reads_rows {
+        if !definition.reads_rows && !definition.state_rows {
             return;
         }
         let params = || definition.params.iter().zip(args);
@@ -2457,6 +2480,7 @@ impl super::Pass<'_> {
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
+        let saved_groups = std::mem::take(&mut self.group_rows);
         let rows = self.in_component_scope(instance, |pass| {
             pass.inlined(&prefix, at, |pass| {
                 pass.subqueries += 1;
@@ -2465,6 +2489,7 @@ impl super::Pass<'_> {
                 rows
             })
         });
+        self.group_rows = saved_groups;
         self.with_names = saved_with;
         self.outers = saved_outers;
         self.params = saved_params;
@@ -2630,6 +2655,17 @@ impl super::Pass<'_> {
             columns.push((param.name.clone(), planned));
         }
         self.bindings[instance].as_mut()?.fields = fields;
+        if self.projects_input(instance) {
+            self.project_input(instance, columns, &records, range)?;
+            if !definition.is_tool {
+                self.group_rows.last_mut()?.field_only_calls.push(range);
+            }
+            let saved = std::mem::replace(&mut self.param_records, records);
+            let value = self.scalar_view(definition, instance, bound, range);
+            self.param_records = saved;
+            self.check_records(&made);
+            return value;
+        }
         if !definition.reads_rows {
             // A field-only component still supplies one chart per group. A tool
             // belongs to its host mark, which supplies the aggregate itself.
