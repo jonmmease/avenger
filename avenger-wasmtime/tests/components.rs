@@ -123,3 +123,113 @@ fn composed_cpp_errors_discard_instances_and_allow_recovery() -> Result<()> {
     assert_eq!(runtime.stats().created, 2);
     Ok(())
 }
+use avenger_sql_wasm_functions::{bind, Policy, Scope};
+use datafusion::{
+    arrow::{
+        array::{AsArray, Int64Array, ListArray},
+        datatypes::Float64Type,
+        record_batch::RecordBatch,
+    },
+    prelude::*,
+};
+
+fn context() -> Result<(SessionContext, Scope, Arc<Runtime>)> {
+    let runtime = Arc::new(Runtime::new()?);
+    let mut config = SessionConfig::new().with_target_partitions(2);
+    config.set_extension(Arc::new(Policy(runtime.clone())));
+    let scope = Scope::start(&config)?;
+    scope.install(&mut config);
+    Ok((SessionContext::new_with_config(config), scope, runtime))
+}
+async fn collect(ctx: &SessionContext, df: DataFrame) -> Result<Vec<RecordBatch>> {
+    let plan = bind(df.into_unoptimized_plan(), ctx.state().config())?;
+    ctx.execute_logical_plan(plan).await?.collect().await
+}
+
+#[tokio::test]
+async fn scalar_requires_authority_and_preserves_row_count() -> Result<()> {
+    let (ctx, _guard, runtime) = context()?;
+    let values = Float64Array::from_iter_values((0..18_000).map(|x| x as f64));
+    let input = ctx.read_batch(RecordBatch::try_from_iter([(
+        "x",
+        Arc::new(values) as ArrayRef,
+    )])?)?;
+    let sq = square(Instance::Reuse);
+    let expr = |x| sq.expression(vec![x], vec![], vec![], false);
+    let df = input.select(vec![expr(col("x")), expr(lit(-4_f64))])?;
+    assert!(df.clone().collect().await.is_err());
+    assert_eq!(runtime.stats().created, 0);
+    let batches = collect(&ctx, df).await?;
+    let mut i = 0;
+    for b in batches {
+        for row in 0..b.num_rows() {
+            assert_eq!(
+                b.column(0).as_primitive::<Float64Type>().value(row),
+                (i as f64).powi(2)
+            );
+            assert_eq!(b.column(1).as_primitive::<Float64Type>().value(row), 16.);
+            i += 1;
+        }
+    }
+    assert_eq!(i, 18000);
+    Ok(())
+}
+#[tokio::test]
+async fn ordered_fixed_size_list_window() -> Result<()> {
+    let (ctx, _guard, _) = context()?;
+    let features = ListArray::from_iter_primitive::<Float64Type, _, _>([
+        Some([Some(5.), Some(9.)]),
+        Some([Some(1.), Some(2.)]),
+    ]);
+    let df = ctx.read_batch(RecordBatch::try_from_iter([
+        ("x", Arc::new(features) as ArrayRef),
+        ("k", Arc::new(Int64Array::from(vec![2, 1])) as ArrayRef),
+    ])?)?;
+    let mut d = square(Instance::Reuse);
+    let m = Arc::make_mut(&mut d);
+    m.entry_point = "avenger:demo/functions#project".into();
+    m.kind = Kind::Window;
+    m.functions = Definition::signatures(
+        m.artifact.as_ref().unwrap().interface(),
+        m.kind,
+        &m.entry_point,
+    )?;
+    m.params[0].ty = ValueType::Array(Box::new(ValueType::Float64));
+    m.params.push(Parameter {
+        name: "bias".into(),
+        ty: ValueType::Int64,
+        constant: true,
+        allowed: None,
+    });
+    m.output = ValueType::Struct(vec![
+        ("x".into(), ValueType::Float64),
+        ("y".into(), ValueType::Float64),
+    ]);
+    m.order_required = Some(true);
+    let window = d.expression(
+        vec![col("x"), lit(2_i64)],
+        vec![],
+        vec![col("k").sort(true, false)],
+        false,
+    );
+    let rows = collect(
+        &ctx,
+        df.select(vec![col("k"), window])?
+            .sort(vec![col("k").sort(true, false)])?,
+    )
+    .await?;
+    let results = rows
+        .iter()
+        .flat_map(|b| {
+            b.column(1)
+                .as_struct()
+                .column(0)
+                .as_primitive::<Float64Type>()
+                .values()
+                .iter()
+                .copied()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results, [3., 7.]);
+    Ok(())
+}

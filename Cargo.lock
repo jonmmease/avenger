@@ -1694,6 +1694,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
 ]
 
 [[package]]
@@ -1860,6 +1861,7 @@ dependencies = [
  "avenger-sql-wasm-functions",
  "avenger-wasm-component",
  "datafusion",
+ "tokio",
  "wasmtime",
  "wat",
 ]

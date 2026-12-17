@@ -13,3 +13,6 @@ sha2 = "0.10"
 
 [dev-dependencies]
 avenger-wasm-component = { path = "../avenger-wasm-component", features = ["inspect"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["sync"] }

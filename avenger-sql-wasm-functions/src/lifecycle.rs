@@ -59,6 +59,10 @@ impl Drop for Registration {
     }
 }
 impl Lease {
+    pub(crate) fn matches(&self, policy: &Policy) -> bool {
+        !self.closed.load(Ordering::Acquire) && Arc::ptr_eq(&self.executor, &policy.0)
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
