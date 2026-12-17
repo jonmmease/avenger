@@ -31,6 +31,16 @@ pub(super) struct Machine {
     schema: SchemaRef,
     previous: Vec<(usize, ArrayRef)>,
     names: Vec<String>,
+    output: Output,
+}
+enum Output {
+    Completed(Box<Completed>),
+    Live {
+        state: avenger_datafusion_transforms::match_recognize::live::Live,
+        classifier: Option<String>,
+    },
+}
+struct Completed {
     matcher: Resume,
     retained: VecDeque<RecordBatch>,
     bytes: usize,
@@ -63,10 +73,23 @@ impl Machine {
             schema: input_schema(&spec.defined),
             previous,
             names: spec.names.clone(),
-            matcher: Resume::new(&spec.pattern).map_err(DataFusionError::Plan)?,
-            retained: VecDeque::new(),
-            bytes: 0,
-            measures: Measures::new(&spec.measures)?,
+            output: match &spec.output {
+                crate::declaration::MatchOutput::Completed(plan) => {
+                    Output::Completed(Box::new(Completed {
+                        matcher: Resume::new(&spec.pattern).map_err(DataFusionError::Plan)?,
+                        retained: VecDeque::new(),
+                        bytes: 0,
+                        measures: Measures::new(plan)?,
+                    }))
+                }
+                crate::declaration::MatchOutput::Live { classifier } => Output::Live {
+                    state: avenger_datafusion_transforms::match_recognize::live::Live::new(
+                        &spec.pattern,
+                    )
+                    .map_err(DataFusionError::Plan)?,
+                    classifier: classifier.clone(),
+                },
+            },
         })
     }
 
@@ -95,6 +118,49 @@ impl Machine {
             return Ok(None);
         };
         let flags = self.conditions(&rows)?;
+        match &mut self.output {
+            Output::Completed(m) => m.apply(rows, flags, &self.names).await,
+            Output::Live { state, classifier } => {
+                let mut kept = vec![];
+                let mut labels = vec![];
+                for i in 0..rows.batch.num_rows() {
+                    if let Some(v) = state.feed(|v| {
+                        flags.column(v).is_valid(i) && flags.column(v).as_boolean().value(i)
+                    }) {
+                        kept.push(i as u32);
+                        if classifier.is_some() {
+                            labels.push(self.names[v].as_str());
+                        }
+                    }
+                }
+                if kept.is_empty() {
+                    return Ok(None);
+                }
+                let indices = UInt32Array::from(kept);
+                let host = take(&rows.host, &indices, None)?
+                    .as_primitive::<Int64Type>()
+                    .clone();
+                let mut batch = take_record_batch(&rows.batch, &indices)?;
+                if let Some(name) = classifier {
+                    use datafusion::arrow::datatypes::{DataType, Field, Schema};
+                    let mut fields = batch.schema().fields().to_vec();
+                    fields.push(Arc::new(Field::new(name.as_str(), DataType::Utf8, false)));
+                    let mut columns = batch.columns().to_vec();
+                    columns.push(Arc::new(StringArray::from(labels)));
+                    batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?;
+                }
+                Ok(Some(Rows { batch, host }))
+            }
+        }
+    }
+}
+impl Completed {
+    async fn apply(
+        &mut self,
+        rows: Rows,
+        flags: RecordBatch,
+        names: &[String],
+    ) -> Result<Option<Rows>> {
         let mut matches = vec![];
         let mut hosts = vec![];
         let base = self.matcher.start();
@@ -149,7 +215,7 @@ impl Machine {
                 indices.push((row - base) as u32);
                 positions.push((row + 1) as i64);
                 numbers.push(m.number as i64);
-                classes.push(self.names[label].as_str());
+                classes.push(names[label].as_str());
             }
         }
         let mut columns = take_record_batch(&payload, &UInt32Array::from(indices))?

@@ -461,7 +461,7 @@ impl Pass<'_> {
         clause: &ast::MatchRecognizeClause,
         range: TextRange,
     ) -> Option<(Rows, avenger_streaming::declaration::Recognition)> {
-        use avenger_streaming::declaration::Recognition;
+        use avenger_streaming::declaration::{MatchOutput, Recognition};
         use datafusion::arrow::datatypes::Field;
         let (variables, conditions, ok) = self.mr_variables(clause);
         if !ok {
@@ -550,9 +550,77 @@ impl Pass<'_> {
             return None;
         }
         let names = variables.iter().map(|(name, _)| name.clone()).collect();
-        if clause.all_rows_per_match().is_some() {
-            self.error(range, "Live matches are not available in this build");
-            return None;
+        if let Some(live) = clause.all_rows_per_match() {
+            if let Err(e) = node::live::Live::new(&pattern) {
+                self.error(live.syntax().text_range(), e);
+                return None;
+            }
+            let classifier = match clause.measures() {
+                None => None,
+                Some(measures) => {
+                    let items = measures.measures().collect::<Vec<_>>();
+                    let valid = matches!(items.as_slice(),[m] if matches!(m.expr(),Some(ast::Expr::CallExpr(ref c)) if c.path()?.names()?.join(".").eq_ignore_ascii_case("CLASSIFIER")&&c.receiver().is_none()&&c.arg_list()?.arguments().next().is_none()&&c.arg_list()?.star_arg().is_none()));
+                    if !valid {
+                        self.error(measures.syntax().text_range(),"Omit MEASURES or use MEASURES CLASSIFIER() AS phase with ALL ROWS PER MATCH.");
+                        return None;
+                    }
+                    let label = items[0].name()?.text()?;
+                    if label.eq_ignore_ascii_case("seq")
+                        || rows
+                            .columns
+                            .iter()
+                            .any(|c| c.name.eq_ignore_ascii_case(&label))
+                    {
+                        self.error(
+                            measures.syntax().text_range(),
+                            "Give CLASSIFIER() a fresh name.",
+                        );
+                        return None;
+                    }
+                    Some(label)
+                }
+            };
+            let mut after = rows;
+            let mut fields = input
+                .schema()
+                .iter()
+                .map(|(q, f)| (q.cloned(), f.clone()))
+                .collect::<Vec<_>>();
+            if let Some(label) = &classifier {
+                fields.push((
+                    None,
+                    std::sync::Arc::new(Field::new(label, DataType::Utf8, false)),
+                ));
+                after.columns.push(Col {
+                    name: label.clone(),
+                    column: Column::from_name(label),
+                    definition: Some(live.syntax().text_range()),
+                    description: None,
+                    record: None,
+                });
+            }
+            after.plan = Some(LogicalPlan::EmptyRelation(
+                datafusion::logical_expr::logical_plan::EmptyRelation {
+                    produce_one_row: false,
+                    schema: std::sync::Arc::new(
+                        DFSchema::new_with_metadata(fields, Default::default())
+                            .map_err(|e| self.datafusion_error(range, e))
+                            .ok()?,
+                    ),
+                },
+            ));
+            after.vars = super::reshape::alias_var(clause.alias(), &after.columns);
+            return Some((
+                after,
+                Recognition {
+                    input,
+                    defined,
+                    previous,
+                    names,
+                    pattern,
+                    output: MatchOutput::Live { classifier },
+                },
+            ));
         }
         let measures = clause.measures()?.measures().collect::<Vec<_>>();
         for measure in &measures {
@@ -642,7 +710,7 @@ impl Pass<'_> {
                 previous,
                 names,
                 pattern,
-                measures,
+                output: MatchOutput::Completed(measures),
             },
         ))
     }

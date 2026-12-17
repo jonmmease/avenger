@@ -23,5 +23,11 @@ pub struct Recognition {
     pub previous: Vec<usize>,
     pub names: Vec<String>,
     pub pattern: avenger_datafusion_transforms::match_recognize::Pattern,
-    pub measures: LogicalPlan,
+    pub output: MatchOutput,
+}
+
+#[derive(Clone, Debug)]
+pub enum MatchOutput {
+    Completed(LogicalPlan),
+    Live { classifier: Option<String> },
 }

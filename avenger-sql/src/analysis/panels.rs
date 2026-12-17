@@ -189,7 +189,9 @@ impl Panel {
         if let Some(m) = &mut bound.recognition {
             m.input = self.plan(&m.input)?;
             m.defined = self.plan(&m.defined)?;
-            m.measures = self.plan(&m.measures)?;
+            if let avenger_streaming::declaration::MatchOutput::Completed(plan) = &mut m.output {
+                *plan = self.plan(plan)?;
+            }
         }
         Ok(Arc::new(bound))
     }
