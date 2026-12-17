@@ -1513,7 +1513,7 @@ fn positioned_rail_uses_its_own_scale_insets_in_flex_and_grid() {
 
 #[test]
 fn hosted_controls_pack_by_minimum_then_grow_the_flexible_rail() {
-    use avenger_chart::proto::{Panel, ScopeKind, Side, Track};
+    use avenger_chart::proto::{Layout, LayoutItem, ScopeKind, Side};
     let base = Plot::cartesian(
         CartesianPlot::new([CartesianLayer::symbol(
             cars(),
@@ -1532,12 +1532,11 @@ fn hosted_controls_pack_by_minimum_then_grow_the_flexible_rail() {
         .min_width(min)
         .preferred_width(preferred)
         .height(20.);
-        let track = if id == "rail" {
-            Track::share(1.).max(260.)
-        } else {
-            Track::builder()
-        };
-        Chart::builder(Panel::new(Direction::Row).children([plot]).tracks([track]))
+        let mut child = NodeBuilder::from(plot);
+        if id == "rail" {
+            child = child.item(LayoutItem::builder().flex_grow(1.).max_width(260.));
+        }
+        Chart::builder(Layout::builder().children([child]))
             .build()
             .unwrap()
             .with_scope(id, ScopeKind::Component)
@@ -1571,21 +1570,117 @@ fn hosted_controls_pack_by_minimum_then_grow_the_flexible_rail() {
 }
 
 #[test]
-fn a_hosted_flow_remeasures_its_height_and_keeps_one_outer_box() {
-    use avenger_chart::proto::{FlowPanel, Panel, ScopeKind, Side, TextBox};
+fn controls_share_only_the_length_their_active_layout_can_use() {
+    use avenger_chart::proto::{Layout, ScopeKind, Side};
+    let plot = || {
+        Plot::cartesian(
+            CartesianPlot::new([CartesianLayer::symbol(
+                cars(),
+                SymbolMark::builder().x("weight"),
+            )])
+            .no_guides(),
+        )
+    };
+    for side in [Side::Bottom, Side::Right] {
+        let vertical = side == Side::Right;
+        let along = if vertical { 3 } else { 2 };
+        let build = |id: &str, size: f32| {
+            let rail = if vertical {
+                plot().width(20.).min_height(40.).preferred_height(size)
+            } else {
+                plot().height(20.).min_width(40.).preferred_width(size)
+            };
+            Chart::builder(Layout::builder().classes([id]).children([rail]))
+                .build()
+                .unwrap()
+                .with_scope(id, ScopeKind::Component)
+                .focusable()
+                .as_guide(side)
+                .unwrap()
+        };
+        let chart = Chart::builder(plot().overlay([build("buttons", 120.), build("player", 160.)]))
+            .padding_left(0.)
+            .padding_right(0.)
+            .padding_top(0.)
+            .padding_bottom(0.)
+            .build()
+            .unwrap();
+        let column = if vertical {
+            ".buttons, .player {flex-direction: column}"
+        } else {
+            ""
+        };
+        let cap = if vertical { "max-height" } else { "max-width" };
+        let track = if vertical { "rows" } else { "columns" };
+        let growth = ".player > plot {flex-grow:1}";
+        let cross = if vertical { "row" } else { "column" };
+        let stretch = format!(".buttons {{flex-direction:{cross};align-items:stretch}}");
+        let grid = format!(".player {{ display:grid;grid-template-{track}:1fr }}");
+        let fixed = format!(".player {{ display:grid;grid-template-{track}:160px }}");
+        let capped = format!(".buttons > plot {{ flex-grow: 1; {cap}:150px }}");
+        for (rules, want) in [
+            (String::new(), [120., 160.]),
+            (growth.to_string(), [120., 280.]),
+            (format!("{growth} {capped}"), [150., 250.]),
+            (grid, [120., 280.]),
+            (fixed, [120., 160.]),
+            (
+                format!("{growth} {stretch} .buttons > plot {{align-self:start}}"),
+                [120., 280.],
+            ),
+            (format!("{growth} {stretch}"), [180., 220.]),
+        ] {
+            let css = format!("{column} {rules}");
+            let mut eval =
+                ChartEvaluator::new(chart.clone(), cascade_with(&css), engine(), Registry::new())
+                    .unwrap();
+            for length in [412., 180., 412.] {
+                let size = if vertical {
+                    [240., length]
+                } else {
+                    [length, 240.]
+                };
+                let result = eval.evaluate(&host(size)).unwrap();
+                if length == 412. {
+                    assert_eq!(result.boxes.len(), 2);
+                    for (i, length) in want.into_iter().enumerate() {
+                        assert_eq!(result.boxes[i].rect[along], length, "{side:?} {css}");
+                        assert_eq!(result.plots[i + 1].rect[along], length, "{side:?} {css}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hosted_wrap_remeasures_its_height_and_keeps_one_outer_box() {
+    for gap in [0., 6.] {
+        check_hosted_wrap(gap);
+    }
+}
+
+fn check_hosted_wrap(gap: f32) {
+    use avenger_chart::proto::{FlexWrap, Layout, ScopeKind, Side, TextBox};
     let children = ["A", "B", "C"].map(|id| {
-        Panel::new(Direction::Row)
+        Layout::builder()
             .id(id)
             .interactive(true)
             .children([TextBox::new(id).min_width(60.)])
     });
-    let flow = Chart::builder(FlowPanel::builder().children(children).padding(4.))
-        .build()
-        .unwrap()
-        .with_scope("tags", ScopeKind::Component)
-        .focusable()
-        .as_guide(Side::Bottom)
-        .unwrap();
+    let flow = Chart::builder(
+        Layout::builder()
+            .flex_wrap(FlexWrap::Wrap)
+            .gap(gap)
+            .children(children)
+            .padding(4.),
+    )
+    .build()
+    .unwrap()
+    .with_scope("tags", ScopeKind::Component)
+    .focusable()
+    .as_guide(Side::Bottom)
+    .unwrap();
     let base = Plot::cartesian(
         CartesianPlot::new([CartesianLayer::symbol(
             cars(),
@@ -1599,7 +1694,8 @@ fn a_hosted_flow_remeasures_its_height_and_keeps_one_outer_box() {
         .build()
         .unwrap();
     let mut eval = evaluator(&chart);
-    for width in [200., 199., 500.] {
+    let natural = 188. + gap * 2.;
+    for width in [natural, natural - 1., 500.] {
         let result = eval.evaluate(&host([width, 220.])).unwrap();
         assert_eq!(result.boxes.len(), 4);
         let outer = result.boxes.iter().find(|b| b.ring.is_some()).unwrap();
@@ -1608,12 +1704,12 @@ fn a_hosted_flow_remeasures_its_height_and_keeps_one_outer_box() {
             .iter()
             .filter(|b| b.target.is_some())
             .collect::<Vec<_>>();
-        assert_eq!(outer.rect[2], width.min(200.));
+        assert_eq!(outer.rect[2], width.min(natural));
         assert_eq!(items[0].rect[0], outer.rect[0] + 4.);
         assert_eq!(items[0].rect[1], outer.rect[1] + 4.);
         assert_eq!(
             items[0].rect[1] < items[2].rect[1],
-            width < 200.,
+            width < natural,
             "{:?}",
             result.boxes
         );
@@ -1624,7 +1720,7 @@ fn a_hosted_flow_remeasures_its_height_and_keeps_one_outer_box() {
 
 #[test]
 fn a_hosted_plot_reserves_space_only_for_requested_guides() {
-    use avenger_chart::proto::{Panel, ScopeKind, Side};
+    use avenger_chart::proto::{Layout, ScopeKind, Side};
     for explicit in [false, true] {
         let mut x = Encoding::scaled_field("weight");
         let mut color = Encoding::scaled_field("origin");
@@ -1638,7 +1734,7 @@ fn a_hosted_plot_reserves_space_only_for_requested_guides() {
         )])
         .width(170.)
         .height(28.);
-        let view = Chart::builder(Panel::new(Direction::Row).children([slider]))
+        let view = Chart::builder(Layout::builder().children([slider]))
             .build()
             .unwrap()
             .with_scope("slider", ScopeKind::Component)
@@ -1658,6 +1754,40 @@ fn a_hosted_plot_reserves_space_only_for_requested_guides() {
         }
         assert_eq!(count(&chart, size, "mpg"), 1);
     }
+}
+
+#[test]
+fn a_guide_uses_the_plot_areas_computed_preferred_length_and_thickness() {
+    use avenger_chart::proto::Side;
+    let plot = || {
+        Plot::cartesian(
+            CartesianPlot::new([CartesianLayer::symbol(
+                cars(),
+                SymbolMark::builder().x("weight"),
+            )])
+            .no_guides(),
+        )
+    };
+    let guide = Chart::builder(plot().classes(["rail"]))
+        .build()
+        .unwrap()
+        .as_guide(Side::Bottom)
+        .unwrap();
+    let chart = Chart::builder(plot().overlay([guide.clone(), guide]))
+        .padding_left(0.)
+        .padding_right(0.)
+        .build()
+        .unwrap();
+    let css =
+        ".rail[guide=bottom] > plot-area { contain-intrinsic-width: 120px; contain-intrinsic-height: 26px; }";
+    let mut eval =
+        ChartEvaluator::new(chart, cascade_with(css), engine(), Registry::new()).unwrap();
+    let result = eval.evaluate(&host([412., 220.])).unwrap();
+    let first = result.plots[1].rect;
+    let second = result.plots[2].rect;
+    assert_eq!(&first[2..], &[206., 26.]);
+    assert_eq!(first[1], second[1]);
+    assert_eq!(second[0] - first[0], 206.);
 }
 
 #[test]
@@ -1742,20 +1872,25 @@ fn reading_a_host_color_scale_adds_no_categories_or_legends() {
 }
 
 #[test]
-fn repeated_stacks_reflow_at_fractional_widths_without_moving_the_labels() {
-    use avenger_chart::proto::{FlowPanel, Panel, TextBox};
+fn repeated_layouts_reflow_at_fractional_widths_without_moving_the_labels() {
+    use avenger_chart::proto::{FlexWrap, Layout, TextBox};
     let items = (0..48).map(|i| {
-        Panel::new(Direction::Row)
+        Layout::builder()
             .id(format!("item{i}"))
             .interactive(true)
             .padding(4.)
             .children([TextBox::new("A").min_width(52.5)])
     });
-    let chart = Chart::builder(FlowPanel::builder().children(items).gap(6.))
-        .padding_left(0.)
-        .padding_right(0.)
-        .build()
-        .unwrap();
+    let chart = Chart::builder(
+        Layout::builder()
+            .flex_wrap(FlexWrap::Wrap)
+            .children(items)
+            .gap(6.),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .build()
+    .unwrap();
     let mut eval = evaluator(&chart);
     // Three items at 60.5 px each and two gaps at 6 px each.
     for (width, columns) in [(193.5, 3), (193.25, 2), (525.5, 7), (193.5, 3)] {

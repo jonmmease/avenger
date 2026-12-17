@@ -1510,18 +1510,19 @@ fn outer_widget_width_is_the_flex_basis_and_obeys_absolute_bounds() {
 
 #[test]
 fn a_component_and_checkbox_keep_their_order_on_each_side() {
-    use avenger_chart::proto::{Panel, ScopeKind, TextBox};
+    use avenger_chart::proto::{Layout, ScopeKind, TextBox};
     for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
         let vertical = matches!(side, Side::Left | Side::Right);
         let item = |id: &str| {
             Chart::builder(
-                Panel::new(if vertical {
-                    Direction::Column
-                } else {
-                    Direction::Row
-                })
-                .padding(3.)
-                .children([TextBox::new(id)]),
+                Layout::builder()
+                    .flex_direction(if vertical {
+                        avenger_chart::proto::FlexDirection::Column
+                    } else {
+                        avenger_chart::proto::FlexDirection::Row
+                    })
+                    .padding(3.)
+                    .children([TextBox::new(id)]),
             )
             .build()
             .unwrap()

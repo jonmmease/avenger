@@ -72,38 +72,8 @@ impl Measurer<'_> {
 
 enum Sizing<'a> {
     Intrinsic,
-    Shared(&'a proto::Panel),
-    Plot(usize, &'a proto::Plot, &'a ComputedStyle),
-}
-
-/// The outer limit includes gaps, padding and unshared tracks. Only the
-/// remaining room on shared tracks can use surplus from the host.
-fn panel_limit(
-    panel: &proto::Panel,
-    vertical: bool,
-    preferred: f32,
-    solution: &Solution<SlabId>,
-) -> Option<f32> {
-    if vertical != (panel.direction == proto::Direction::Column as i32) {
-        return None;
-    }
-    let tracks = solution
-        .regions()
-        .find(|r| r.path.is_empty())?
-        .kind
-        .tracks()?;
-    let spans = if vertical {
-        &tracks.rows
-    } else {
-        &tracks.columns
-    };
-    let mut limit = preferred;
-    for (track, span) in panel.tracks.iter().zip(spans) {
-        if matches!(track.size, Some(track::Size::Share(_))) {
-            limit += (track.max? - span.length).max(0.);
-        }
-    }
-    Some(limit)
+    Layout(&'a proto::Layout, String),
+    Plot(usize, &'a ComputedStyle),
 }
 
 struct Item {
@@ -144,6 +114,12 @@ impl Lowering<'_> {
                     ControlRef::Plot(index) => {
                         let index = *index;
                         let guide_ref = &self.resolved.tree.plots[index];
+                        if self
+                            .nodes
+                            .hidden(self.styles, self.nodes.plot(&guide_ref.path).plot)
+                        {
+                            continue;
+                        }
                         let guide = guide_ref.plot;
                         let component = guide_ref
                             .layers
@@ -153,7 +129,7 @@ impl Lowering<'_> {
                             guide_side(guide.guide.as_ref().expect("guide placement")),
                             self.plot(index, ids),
                             component,
-                            Sizing::Plot(index, guide, self.plot_style(&guide_ref.path)),
+                            Sizing::Plot(index, self.plot_area_style(index)),
                         )
                     }
                     ControlRef::View {
@@ -164,12 +140,11 @@ impl Lowering<'_> {
                         let side = guide_side(placement);
                         let path = node_path(view, slot);
                         let component = self.nodes.nodes[&path].component;
+                        if self.nodes.hidden(self.styles, self.nodes.nodes[&path].plot) {
+                            continue;
+                        }
                         let sizing = match view.node.as_ref() {
-                            Some(Node::Panel(p))
-                                if grows(p, self.plot_style(&path), side.is_vertical()) =>
-                            {
-                                Sizing::Shared(p)
-                            }
+                            Some(Node::Layout(p)) => Sizing::Layout(p, path),
                             _ => Sizing::Intrinsic,
                         };
                         (
@@ -231,6 +206,90 @@ impl Lowering<'_> {
         }
     }
 
+    /// Extra length that a hosted layout can use along the guide. Measure
+    /// capacity from the natural slots so padding and gaps count only once.
+    fn growth_capacity(
+        &self,
+        layout: &proto::Layout,
+        path: &str,
+        vertical: bool,
+        solution: &Solution<SlabId>,
+        ids: &Ids,
+    ) -> f32 {
+        use avenger_layout::TrackSize;
+        let style = self.plot_style(path);
+        if let Some(plan) = self.grids.get(path) {
+            let tracks = if vertical { &plan.rows } else { &plan.columns };
+            let stretch = vertical
+                || matches!(
+                    style.keyword(Property::JustifyContent),
+                    None | Some("normal" | "stretch")
+                );
+            return if tracks.iter().any(|t| {
+                matches!(t.size, TrackSize::Fr { .. })
+                    || (stretch && matches!(t.size, TrackSize::Auto))
+            }) {
+                f32::INFINITY
+            } else {
+                0.
+            };
+        }
+        let main = vertical == (style.keyword(Property::FlexDirection) == Some("column"));
+        let (length, cap) = if vertical {
+            (Property::Height, Property::MaxHeight)
+        } else {
+            (Property::Width, Property::MaxWidth)
+        };
+        let mut spare = 0f32;
+        for (i, child) in layout.children.iter().enumerate() {
+            let slot = format!("{path}.children[{i}]");
+            let key = node_path(child, &slot);
+            let id = self.nodes.items[&key];
+            if self.nodes.hidden(self.styles, id)
+                && !child.item.as_ref().is_some_and(|item| item.reserve)
+            {
+                continue;
+            }
+            let item = &self.styles[id];
+            let region = ids.nodes.get(&key).and_then(|id| solution.region(id));
+            let size = |r: Rect| if vertical { r.height } else { r.width };
+            if main {
+                if item.number(Property::FlexLength).is_some()
+                    || style_number(item, Property::FlexGrow) <= 0.
+                {
+                    continue;
+                }
+                let Some(max) = item.number(cap) else {
+                    return f32::INFINITY;
+                };
+                let used = region.map_or(0., |r| size(r.slot));
+                spare += (max - used).max(0.);
+            } else {
+                let align = item
+                    .keyword(Property::AlignSelf)
+                    .filter(|a| *a != "auto")
+                    .or_else(|| style.keyword(Property::AlignItems));
+                if align != Some("stretch") {
+                    continue;
+                }
+                let Some(SlabId::Plot(index)) = ids.nodes.get(&key) else {
+                    return f32::INFINITY;
+                };
+                let area = self.plot_area_style(*index);
+                if area.number(length).is_some() {
+                    continue;
+                }
+                let Some(max) = area.number(cap) else {
+                    return f32::INFINITY;
+                };
+                if let Some(r) = region {
+                    spare = spare.max(max - size(r.content));
+                }
+            }
+        }
+        spare
+    }
+
     fn control_item(
         &self,
         control: Control,
@@ -266,30 +325,34 @@ impl Lowering<'_> {
         ids.controls.push(control);
         let (fixed, full, grow, max) = match sizing {
             Sizing::Intrinsic => (min == preferred, false, false, None),
-            Sizing::Shared(p) => (
-                false,
-                false,
-                true,
-                panel_limit(p, vertical, preferred, natural.solution()),
-            ),
-            Sizing::Plot(index, p, style) => {
+            Sizing::Layout(p, path) => {
+                let extra = self.growth_capacity(p, &path, vertical, natural.solution(), ids);
+                (
+                    min == preferred && extra == 0.,
+                    false,
+                    extra > 0.,
+                    extra.is_finite().then_some(preferred + extra),
+                )
+            }
+            Sizing::Plot(index, style) => {
                 let (length, minimum, cap, hint) = if vertical {
                     (
                         Property::Height,
                         Property::MinHeight,
                         Property::MaxHeight,
-                        p.preferred_height,
+                        Property::ContainIntrinsicHeight,
                     )
                 } else {
                     (
                         Property::Width,
                         Property::MinWidth,
                         Property::MaxWidth,
-                        p.preferred_width,
+                        Property::ContainIntrinsicWidth,
                     )
                 };
                 let fixed = style.number(length).is_some();
-                let full = !fixed && hint.is_none() && style.number(minimum).is_none();
+                let full =
+                    !fixed && style.number(hint).is_none() && style.number(minimum).is_none();
                 // Plot limits apply to the drawing area. The track also
                 // holds the axes, legends and overhang of its labels.
                 let max = style.number(cap).map(|cap| {
@@ -312,16 +375,19 @@ impl Lowering<'_> {
                 (fixed, full, true, max)
             }
         };
+        let floor = if fixed { preferred } else { min };
+        slab = if vertical {
+            slab.min_height(floor)
+        } else {
+            slab.min_width(floor)
+        };
         let track = if fixed {
             slab = slab.max_length(preferred);
             Track::px(preferred)
+        } else if grow {
+            max.map_or_else(|| Track::fr(1.), |limit| Track::fr_max(1., limit))
         } else {
-            Track::sized(TrackSize::Preferred {
-                min,
-                preferred: Some(preferred),
-                weight: grow.then_some(1.),
-                max,
-            })
+            Track::auto()
         };
         Ok(Item {
             slab,
@@ -339,6 +405,7 @@ fn flush(slabs: &mut Vec<(Side, Hosted)>, side: Side, line: &mut Vec<Item>) {
     let gap = line.iter().map(|i| i.offset).fold(0f32, f32::max);
     let tracks: Vec<_> = line.iter().map(|item| item.track.clone()).collect();
     let mut stack = SlabStack::new(line.drain(..).map(|i| i.slab).collect::<Vec<_>>())
+        .flex()
         .gap(Gap::new(gap))
         .wrap(Gap::new(0.));
     for (i, track) in tracks.into_iter().enumerate() {

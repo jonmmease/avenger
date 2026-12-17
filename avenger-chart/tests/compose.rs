@@ -1079,14 +1079,14 @@ fn the_view_of_an_instance_qualifies_the_scopes_and_decides_the_focus_of_its_par
 
 #[test]
 fn a_scoped_view_infers_child_scales_and_normalizes_control_order() {
-    use proto::{Panel, ScopeKind, Side};
+    use proto::{Layout, ScopeKind, Side};
     let scatter = || {
         Plot::cartesian([CartesianLayer::symbol(
             points(),
             SymbolMark::builder().x("a"),
         )])
     };
-    let view = Chart::builder(Panel::new(proto::Direction::Row).children([scatter()]))
+    let view = Chart::builder(Layout::builder().children([scatter()]))
         .build()
         .unwrap();
     assert!(view.clone().as_guide(Side::Top).is_err());
@@ -1103,7 +1103,7 @@ fn a_scoped_view_infers_child_scales_and_normalizes_control_order() {
         unreachable!()
     };
     root.control_order = vec![proto::ControlKind::View as i32];
-    let Some(node::Node::Panel(row)) = root.guide_views[0].node.as_mut() else {
+    let Some(node::Node::Layout(row)) = root.guide_views[0].node.as_mut() else {
         unreachable!()
     };
     let Some(node::Node::Plot(child)) = row.children[0].node.as_mut() else {

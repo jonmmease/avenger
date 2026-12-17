@@ -49,9 +49,7 @@ impl Checker<'_> {
         if scope.hosted
             && !matches!(
                 node.node,
-                Some(
-                    Node::Layout(_) | Node::Text(_) | Node::Plot(_) | Node::Empty(_)
-                )
+                Some(Node::Layout(_) | Node::Text(_) | Node::Plot(_) | Node::Empty(_))
             )
         {
             return Err(fail(
@@ -63,10 +61,7 @@ impl Checker<'_> {
         if let Some(view) = view {
             if let Some(guide) = &view.guide {
                 check_guide(guide, path)?;
-                if !matches!(
-                    node.node,
-                    Some(Node::Layout(_) | Node::Text(_))
-                ) {
+                if !matches!(node.node, Some(Node::Layout(_) | Node::Text(_))) {
                     return Err(fail(
                         path,
                         "a hosted component view must be a plot, text box or layout",

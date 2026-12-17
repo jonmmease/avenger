@@ -123,7 +123,13 @@ impl Element {
     /// The names of the attributes that nodes of the element have.
     pub fn attributes(self) -> &'static [&'static str] {
         match self {
-            Element::Plot => &["type", "projection", "discrete", "role"],
+            Element::Plot => &[
+                "type",
+                "projection",
+                "discrete",
+                "role",
+                "guide",
+            ],
             Element::Mark => &["type", "store", "role", "roles"],
             Element::Axis => &["channel", "scale", "kind"],
             Element::Legend => &["type", "channel", "scale", "kind"],

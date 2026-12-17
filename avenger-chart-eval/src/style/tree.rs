@@ -548,6 +548,8 @@ fn composition(
                 kinds,
                 nodes,
                 facets,
+                items,
+                overlay_bases,
             );
         }
         for (index, guide) in plot.guides.iter().enumerate() {

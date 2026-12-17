@@ -674,7 +674,10 @@ impl ChartEvaluator {
 
         let rects: Vec<_> = (0..resolved.tree.plots.len())
             .map(|plot| {
-                solution.region(&SlabId::Plot(plot)).map(|region|region.content).unwrap_or_default()
+                solution
+                    .region(&SlabId::Plot(plot))
+                    .map(|region| region.content)
+                    .unwrap_or_default()
             })
             .collect();
 

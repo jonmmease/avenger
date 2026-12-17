@@ -537,13 +537,18 @@ fn node_at<'a>(chart: &'a Chart, path: &str) -> Option<&'a proto::Node> {
             return Some(node);
         };
         let index: usize = step
-            .strip_prefix("children[")?
+            .strip_prefix(if kind == "plot" {
+                "guide_views["
+            } else {
+                "children["
+            })?
             .strip_suffix(']')?
             .parse()
             .ok()?;
         node = match (&node.node, kind) {
             (Some(Node::Concat(concat)), "concat") => concat.children.get(index)?,
             (Some(Node::Layout(p)), "layout") => p.children.get(index)?,
+            (Some(Node::Plot(p)), "plot") => p.guide_views.get(index)?,
             (Some(Node::Wrap(wrap)), "wrap") => wrap.children.get(index)?,
             _ => return None,
         };
@@ -1738,7 +1743,12 @@ impl Lowering<'_> {
         let natural = view
             .map(|[_, _, w, h]| [Some(w as f32), Some(h as f32)])
             .unwrap_or(self.natural[plot]);
-        let intrinsic: [_; 2] = std::array::from_fn(|i| preferred[i].or(natural[i]).or(styled[i]));
+        let mut intrinsic: [_; 2] =
+            std::array::from_fn(|i| preferred[i].or(natural[i]).or(styled[i]));
+        if let (Some(_), Some(guide)) = (plot_ref.host, &plot_ref.plot.guide) {
+            let across = usize::from(!guide_side(guide).is_vertical());
+            intrinsic[across].get_or_insert(GUIDE_THICKNESS);
+        }
         if intrinsic.iter().any(Option::is_some) {
             let [width, height] = intrinsic.map(|size| size.unwrap_or(0.0));
             leaf = leaf.max_content(Size::new(width, height));

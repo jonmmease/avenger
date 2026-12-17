@@ -10,9 +10,9 @@ mod widget;
 
 pub use encoding::FitKind;
 pub(crate) use encoding::{is_position, scaled, scales_numbers, scales_strings, takes_scale};
+pub(crate) use tree::check_guide;
 #[cfg(feature = "functions")]
 pub(crate) use tree::track_size;
-pub(crate) use tree::check_guide;
 
 use std::collections::HashSet;
 
