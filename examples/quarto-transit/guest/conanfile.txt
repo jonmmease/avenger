@@ -1,0 +1,9 @@
+[requires]
+clipper2/2.0.1
+
+[generators]
+CMakeDeps
+CMakeToolchain
+
+[options]
+clipper2/*:usingz=OFF

@@ -1,0 +1,9 @@
+{
+    "version": "0.5",
+    "requires": [
+        "clipper2/2.0.1#bf89081942ff1dadedb35492ef2c03e8%1774364477.05"
+    ],
+    "build_requires": [],
+    "python_requires": [],
+    "config_requires": []
+}
