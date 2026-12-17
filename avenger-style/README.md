@@ -26,7 +26,7 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `chart` | The root, and each chart inside a composition. It has one `plot` child. | |
 | `title` | The title of a chart, a guide, or a widget | |
 | `subtitle` | The subtitle of a chart's title, below the `title` | |
-| `plot` | The coordinate system of a chart, or the layout of a composition | `type`, `projection`, `discrete`, `role` |
+| `plot` | The coordinate system of a chart, or the layout of a composition | `type`, `projection`, `discrete`, `role`, `guide`, `overlay-root` |
 | `plot-area` | The drawing rectangle of a canvas, Cartesian, polar or geographic plot, including a guide plot | |
 | `mark` | The marks of a layer, or the box or the lasso that a selection tool draws | `type`, `store`, `role`, `roles` |
 | `component` | The instance of a component in a plot, whose id is the instance's id, whose `mark` children are the marks of the instance's view, and whose `component` and `tool` children are the instances of the calls of components and tools in its view, its private parts, by their own ids. So `component#counter mark#button` selects the mark `button` of the instance `counter`, `#button` selects the mark `button` of each instance, and `component#range component#lo mark#thumb` selects the `thumb` of the part `lo` of the instance `range`. The outline and the `offset` of the instance of the chart, the outermost `component`, apply to the plots of its parts. | |
@@ -50,10 +50,12 @@ The attributes have these values:
 
 | Attribute | Value |
 |---|---|
-| `plot[type]` | `canvas`, `cartesian`, `polar`, or `geo` for a coordinate system, and `hconcat`, `vconcat`, `wrap`, `facet_row`, `facet_column`, or `facet_wrap` for a composition |
+| `plot[type]` | `canvas`, `cartesian`, `polar`, or `geo` for a coordinate system, and `layout`, `text_box`, `overlay`, `hconcat`, `vconcat`, `wrap`, `facet_row`, `facet_column`, or `facet_wrap` for a composition |
 | `plot[projection]` | The projection of a geo plot, such as `albers_usa` |
 | `plot[discrete]` | The position channels whose scale is a band, point, or nested band scale, separated by spaces |
 | `plot[role]` | The role of a plot or a composition, as the chart's `role` option sets it |
+| `plot[guide]` | The side of a hosted control, one of `top`, `right`, `bottom` or `left`. The attribute belongs to the root of the control. |
+| `plot[overlay-root]` | `true` on the base of a top-level overlay. For nested overlays, follow the base of each overlay until you reach its content. |
 | `mark[type]` | Two forms: the kind of the mark, such as `bar`, `symbol`, or `shape`, and its name with the prefix of its coordinate system, such as `canvas_rect`, `polar_bar` or `geo_shape`. A Cartesian mark has the same name in both forms. |
 | `mark[store]` | The name of the selection whose box or lasso the mark draws |
 | `mark[role]` | The role of the mark's layer, as the chart's `role` option sets it |
