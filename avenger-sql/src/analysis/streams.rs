@@ -5,7 +5,7 @@ use avenger_sql_syntax::{
     ast::{self, AstNode},
     SyntaxKind as K, TextRange,
 };
-use avenger_streaming::declaration::{MatchOutput, Stream};
+use avenger_streaming::declaration::{MatchOutput, Recognition, Stream};
 use datafusion::{
     arrow::datatypes::{DataType, Field, Schema},
     common::tree_node::{TreeNode, TreeNodeRecursion},
@@ -375,7 +375,9 @@ impl Pass<'_> {
                 return None;
             }
             if col.name.eq_ignore_ascii_case("seq") {
-                if col.column.name != "seq" || !is_input_seq(&plan, &col.column) {
+                if col.column.name != "seq"
+                    || !is_input_seq(&plan, &col.column, recognition.as_ref())
+                {
                     self.error(
                         col.definition.unwrap_or(at),
                         "A stream assigns its own seq. Rename the computed field.",
@@ -404,21 +406,29 @@ impl Pass<'_> {
     }
 }
 
-fn is_input_seq(plan: &LogicalPlan, col: &datafusion::common::Column) -> bool {
+fn is_input_seq(
+    plan: &LogicalPlan,
+    col: &datafusion::common::Column,
+    recognition: Option<&Recognition>,
+) -> bool {
     let Ok(index) = plan.schema().index_of_column(col) else {
         return false;
     };
     match plan {
         LogicalPlan::TableScan(_) => index == 0,
-        LogicalPlan::EmptyRelation(_) => col.name.eq_ignore_ascii_case("seq"),
+        // Live matches preserve input columns. Completed matches produce
+        // measures, so even a measure called seq is a computed field.
+        LogicalPlan::EmptyRelation(_) => recognition.is_some_and(|m| {
+            matches!(m.output, MatchOutput::Live { .. }) && is_input_seq(&m.input, col, None)
+        }),
         LogicalPlan::Projection(p) => {
             let mut expr = &p.expr[index];
             while let Expr::Alias(a) = expr {
                 expr = &a.expr;
             }
-            matches!(expr,Expr::Column(c) if is_input_seq(&p.input,c))
+            matches!(expr,Expr::Column(c) if is_input_seq(&p.input,c,recognition))
         }
-        LogicalPlan::Filter(f) => is_input_seq(&f.input, col),
+        LogicalPlan::Filter(f) => is_input_seq(&f.input, col, recognition),
         _ => false,
     }
 }

@@ -1455,3 +1455,21 @@ fn byte_column_in_an_incomplete_aggregate() {
     let (items, _) = complete(sql);
     assert!(labels(&items, CompletionKind::Parameter).contains(&"mode"));
 }
+
+#[test]
+fn event_streams_are_local_to_their_component() {
+    let script = "CREATE COMPONENT tally() BEGIN
+        CREATE EVENT STREAM private_hits AS (FROM avenger.events);
+        FROM one_row |> AGGREGATE mark_symbol(x => 1) AS chart;
+        END;
+        CREATE EVENT STREAM hits AS (FROM avenger.events);";
+    let (items, _) = complete(&format!("{script} DECLARE n INT64; SET n = (FROM $0);"));
+    assert!(item(&items, "NEW_EVENTS(hits)").is_some());
+    assert!(item(&items, "NEW_EVENTS(avenger.events)").is_some());
+    assert!(item(&items, "NEW_EVENTS(private_hits)").is_none());
+    let (items, _) = complete(&format!("{script} CREATE EVENT STREAM more AS (FROM $0);"));
+    assert!(item(&items, "hits").is_some());
+    assert!(item(&items, "private_hits").is_none());
+    assert!(item(&items, "MERGE_EVENTS").is_some());
+    assert!(item(&items, "NEW_EVENTS(avenger.events)").is_none());
+}

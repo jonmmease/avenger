@@ -507,13 +507,16 @@ impl Document {
         }
         if tables {
             self.tables(&root, start, scope, &mut items);
-            let producer = before
-                .as_ref()
-                .and_then(|token| token.parent())
-                .is_some_and(|node| {
-                    node.ancestors()
-                        .any(|n| n.kind() == SyntaxKind::CREATE_EVENT_STREAM_STMT)
-                });
+            let context = before.as_ref().and_then(|token| token.parent());
+            let component = |node: &SyntaxNode| {
+                node.ancestors()
+                    .find(|n| n.kind() == SyntaxKind::COMPONENT_BODY)
+            };
+            let owner = context.as_ref().and_then(component);
+            let producer = context.is_some_and(|node| {
+                node.ancestors()
+                    .any(|n| n.kind() == SyntaxKind::CREATE_EVENT_STREAM_STMT)
+            });
             if producer {
                 items.simple(
                     "avenger.events".into(),
@@ -527,12 +530,20 @@ impl Document {
                     None,
                     rank::COLUMN,
                 );
+            } else {
+                items.simple(
+                    "NEW_EVENTS(avenger.events)".into(),
+                    CompletionKind::Query,
+                    Some("new input events".into()),
+                    rank::COLUMN,
+                );
             }
             for stream in root
                 .descendants()
                 .filter_map(ast::CreateEventStreamStmt::cast)
             {
-                if stream.syntax().text_range().end() > start {
+                if stream.syntax().text_range().end() > start || component(stream.syntax()) != owner
+                {
                     continue;
                 }
                 if let Some(names) = stream.path().and_then(|p| p.names()) {
