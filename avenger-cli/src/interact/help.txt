@@ -176,7 +176,7 @@ Profiling
   The summary on stderr includes the five slowest frames and script lines.
   --json emits one profile object immediately before end on completion.
 
-  --profile-out frames.parquet implies --profile. Choose a new local file.
+  --profile-out profile.parquet implies --profile. Choose a new local file.
   Each row includes the global frame, command line number, frame within
   that command, virtual time and phase times in nanoseconds. Filter by
   frame to exclude warmup. The file contains no command or event text.
