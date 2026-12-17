@@ -233,3 +233,49 @@ async fn ordered_fixed_size_list_window() -> Result<()> {
     assert_eq!(results, [3., 7.]);
     Ok(())
 }
+#[tokio::test]
+async fn grouped_sum_merges_interleaved_partials_and_initializes_empty_input() -> Result<()> {
+    let (ctx, _guard, _) = context()?;
+    let mut d = square(Instance::Reuse);
+    let m = Arc::make_mut(&mut d);
+    m.entry_point = "avenger:demo/grouped-sum".into();
+    m.kind = Kind::Aggregate;
+    m.functions = Definition::signatures(
+        m.artifact.as_ref().unwrap().interface(),
+        m.kind,
+        &m.entry_point,
+    )?;
+    let values = Float64Array::from(
+        (0..24000)
+            .map(|i| {
+                if i % 3 == 0 {
+                    None
+                } else {
+                    Some((i % 3) as f64)
+                }
+            })
+            .collect::<Vec<_>>(),
+    );
+    let keys = Int64Array::from_iter_values((0..24000).map(|x| x % 3));
+    let df = ctx.read_batch(RecordBatch::try_from_iter([
+        ("x", Arc::new(values) as ArrayRef),
+        ("k", Arc::new(keys) as ArrayRef),
+    ])?)?;
+    let agg = d.expression(vec![col("x")], vec![], vec![], false);
+    let grouped = df
+        .clone()
+        .repartition(Partitioning::RoundRobinBatch(2))?
+        .aggregate(vec![col("k")], vec![agg.clone()])?
+        .sort(vec![col("k").sort(true, false)])?;
+    let out = collect(&ctx, grouped).await?;
+    assert_eq!(
+        out.iter()
+            .flat_map(|b| b.column(1).as_primitive::<Float64Type>().iter())
+            .collect::<Vec<_>>(),
+        [None, Some(8000.), Some(16000.)]
+    );
+    let empty = df.filter(lit(false))?.aggregate(vec![], vec![agg])?;
+    let empty = collect(&ctx, empty).await?;
+    assert!(empty[0].column(0).is_null(0));
+    Ok(())
+}
