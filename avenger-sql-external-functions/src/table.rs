@@ -66,7 +66,7 @@ pub struct Reply {
 
 pub trait Function: fmt::Debug + Send + Sync {
     fn as_any(&self) -> &dyn Any;
-    fn id(&self) -> &str;
+    fn id(&self) -> String;
     fn validate(&self, layout: &Layout) -> Result<()>;
     /// Flatten selected groups, omit the row-count argument and keep scalar arguments scalar.
     fn invoke(
@@ -489,7 +489,7 @@ impl ExecutionPlan for Exec {
                 } else if plan.schema().fields().is_empty() {
                     empty(rows)?
                 } else {
-                    memory.try_grow(bytes)?;
+                    memory.try_grow(bytes.max(memory.size()))?;
                     concat_batches(&plan.schema(), &batches)?
                 };
                 drop(batches);
@@ -512,6 +512,7 @@ impl ExecutionPlan for Exec {
                         _ => return exec_err!("Expected one scalar table argument"),
                     };
                     sent = limit(sent, value.size(), MAX_BYTES)?;
+                    memory.try_grow(value.size())?;
                     ColumnarValue::Scalar(value)
                 } else {
                     let array = value.into_array(rows)?;
@@ -720,4 +721,92 @@ fn local_columns(expr: &Expr) -> bool {
             ))
         })
         .unwrap_or(true)
+}
+
+/// The declaration has no concrete widths, caller aliases or source ordinals.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Signature {
+    pub inputs: Vec<(String, Input)>,
+    pub gather: bool,
+    pub outputs: Vec<(String, ValueType)>,
+    /// The declared parameters and return clause, including defaults and exclusions.
+    pub declaration: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Input {
+    Rows,
+    Column(Option<ValueType>),
+    Columns(Option<ValueType>),
+    Scalar(ValueType),
+}
+impl Signature {
+    pub fn validate(&self, typed: bool) -> Result<()> {
+        let mut left = 1024;
+        let mut names = std::collections::HashSet::new();
+        let mut sources = 0;
+        let mut requires = self.gather;
+        for (name, role) in &self.inputs {
+            if name.is_empty() || !names.insert(name.to_ascii_lowercase()) {
+                return plan_err!("Duplicate or unnamed table parameter");
+            }
+            let ty = match role {
+                Input::Rows => {
+                    sources += 1;
+                    continue;
+                }
+                Input::Scalar(t) => Some(t),
+                Input::Column(t) | Input::Columns(t) => {
+                    requires = true;
+                    t.as_ref()
+                }
+            };
+            if let Some(ty) = ty {
+                ty.validate(1, &mut left)?;
+            } else if typed {
+                return plan_err!("Wasm selectors require an explicit type");
+            }
+        }
+        if self.inputs.len() > 1024
+            || sources > 1
+            || (requires && sources == 0)
+            || (!self.gather && self.outputs.is_empty())
+        {
+            return plan_err!("Invalid external table signature");
+        }
+        names.clear();
+        for (name, ty) in &self.outputs {
+            if name.is_empty() || !names.insert(name.to_ascii_lowercase()) {
+                return plan_err!("Duplicate or unnamed external result field {name}");
+            }
+            ty.validate(1, &mut left)?;
+        }
+        Ok(())
+    }
+    pub fn check(&self, layout: &Layout) -> Result<()> {
+        let mut left = 1024;
+        for (ty, _) in layout.values() {
+            ty.validate(1, &mut left)?;
+        }
+        if self.gather != layout.gather
+            || self.outputs != layout.outputs
+            || self.inputs.len() != layout.inputs.len()
+            || !self
+                .inputs
+                .iter()
+                .zip(&layout.inputs)
+                .all(|((_, expected), actual)| match (expected, actual) {
+                    (Input::Rows, Role::Rows) => true,
+                    (Input::Scalar(a), Role::Scalar(b)) => a == b,
+                    (Input::Column(a), Role::Column(b)) => a.as_ref().is_none_or(|t| t == b),
+                    (Input::Columns(a), Role::Columns(b)) => {
+                        a.as_ref().is_none_or(|t| b.iter().all(|v| t == v))
+                    }
+                    _ => false,
+                })
+        {
+            return plan_err!("External table layout does not match the declaration");
+        }
+        Ok(())
+    }
 }

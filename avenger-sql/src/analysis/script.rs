@@ -290,6 +290,29 @@ pub(crate) enum External {
     Js(Arc<avenger_sql_js_functions::Definition>),
     Wasm(Arc<avenger_sql_wasm_functions::Definition>),
 }
+fn external_type(ty: &Ty) -> Option<avenger_sql_external_functions::ValueType> {
+    use avenger_sql_external_functions::ValueType;
+    Some(match ty {
+        Ty::Bool => ValueType::Boolean,
+        Ty::Int64 => ValueType::Int64,
+        Ty::Float64 => ValueType::Float64,
+        Ty::Numeric => ValueType::Numeric,
+        Ty::BigNumeric => ValueType::BigNumeric,
+        Ty::Bytes => ValueType::Bytes,
+        Ty::Date => ValueType::Date,
+        Ty::Timestamp => ValueType::Timestamp,
+        Ty::Array(t) => ValueType::Array(Box::new(external_type(t)?)),
+        Ty::Struct(fields) => ValueType::Struct(
+            fields
+                .iter()
+                .map(|(name, t)| Some((name.clone(), external_type(t)?)))
+                .collect::<Option<_>>()?,
+        ),
+        Ty::String => ValueType::String,
+        _ => return None,
+    })
+}
+
 impl External {
     fn output(&self) -> &avenger_sql_external_functions::ValueType {
         match self {
@@ -301,7 +324,7 @@ impl External {
 #[derive(Clone, Debug)]
 enum ResultType {
     Forward(Col, DataType),
-    Declared(Ty),
+    Declared(Ty, usize),
 }
 
 #[derive(Clone, Debug)]
@@ -2479,27 +2502,6 @@ impl Pass<'_> {
         create: &ast::CreateFunctionStmt,
     ) -> Option<External> {
         use avenger_sql_js_functions::{Definition, Parameter, ValueType};
-        fn js_type(ty: &Ty) -> Option<ValueType> {
-            Some(match ty {
-                Ty::Bool => ValueType::Boolean,
-                Ty::Int64 => ValueType::Int64,
-                Ty::Float64 => ValueType::Float64,
-                Ty::Numeric => ValueType::Numeric,
-                Ty::BigNumeric => ValueType::BigNumeric,
-                Ty::Bytes => ValueType::Bytes,
-                Ty::Date => ValueType::Date,
-                Ty::Timestamp => ValueType::Timestamp,
-                Ty::Array(t) => ValueType::Array(Box::new(js_type(t)?)),
-                Ty::Struct(fields) => ValueType::Struct(
-                    fields
-                        .iter()
-                        .map(|(name, t)| Some((name.clone(), js_type(t)?)))
-                        .collect::<Option<_>>()?,
-                ),
-                Ty::String => ValueType::String,
-                _ => return None,
-            })
-        }
         fn invalid_field(ty: ast::Type) -> Option<TextRange> {
             match ty {
                 ast::Type::ArrayType(a) => invalid_field(a.ty()?),
@@ -2542,7 +2544,20 @@ impl Pass<'_> {
         } else {
             create.js_language()?.syntax().text_range()
         };
-        let Some(output) = function.returns.as_ref().and_then(js_type) else {
+        let table = if function.kind == Kind::Table {
+            if !wasm {
+                self.error(at, "Expected LANGUAGE wasm for an external table function");
+                return None;
+            }
+            Some(self.table_signature(function, create, at, wasm)?)
+        } else {
+            None
+        };
+        let Some(output) = table
+            .as_ref()
+            .map(|s| ValueType::Struct(s.outputs.clone()))
+            .or_else(|| function.returns.as_ref().and_then(external_type))
+        else {
             self.error(
                 at,
                 "An external function requires RETURNS BOOL, FLOAT64, INT64, NUMERIC, BIGNUMERIC, STRING, BYTES, DATE, TIMESTAMP, ARRAY or named STRUCT",
@@ -2557,8 +2572,11 @@ impl Pass<'_> {
             .enumerate()
         {
             let at = node.syntax().text_range();
+            if table.is_some() {
+                break;
+            }
             let Some(ty) = (match &p.ty {
-                ParamTy::Value(ty) => js_type(ty),
+                ParamTy::Value(ty) => external_type(ty),
                 _ => None,
             }) else {
                 self.error(
@@ -2609,7 +2627,7 @@ impl Pass<'_> {
                     .ok()?,
             });
         }
-        if function.kind != Kind::Scalar && params.iter().all(|p| p.constant) {
+        if table.is_none() && function.kind != Kind::Scalar && params.iter().all(|p| p.constant) {
             self.error(
                 at,
                 "External aggregates and windows require a row parameter",
@@ -2643,10 +2661,7 @@ impl Pass<'_> {
                 Kind::Scalar => avenger_sql_wasm_functions::Kind::Scalar,
                 Kind::Window => avenger_sql_wasm_functions::Kind::Window,
                 Kind::Aggregate => avenger_sql_wasm_functions::Kind::Aggregate,
-                Kind::Table => {
-                    self.error(at, "Wasm table functions are unsupported");
-                    return None;
-                }
+                Kind::Table => avenger_sql_wasm_functions::Kind::Table,
             };
             let interface = artifact.interface();
             let entry_point = match interface.select(
@@ -2682,6 +2697,7 @@ impl Pass<'_> {
                 path,
                 digest: interface.digest,
                 artifact: Some(artifact),
+                table,
                 order_required: match function.order_by {
                     Need::Allowed => None,
                     Need::Required => Some(true),
@@ -2790,7 +2806,9 @@ impl Pass<'_> {
             let Some(def) = self.external_definition(function, create) else {
                 return false;
             };
-            function.result = Some(def.output().arrow());
+            if kind != Kind::Table {
+                function.result = Some(def.output().arrow());
+            }
             function.external = Some(def);
             return true;
         }
@@ -4709,23 +4727,32 @@ impl Pass<'_> {
         if invalid_selector {
             return failed;
         }
-        let Some(query) = self.body_query(&function, range) else {
-            return failed;
+        let mut rows = if let Some(def) = &function.external {
+            let Some(rows) = self.external_table(&function, def, bindings, tables, columns, range)
+            else {
+                return failed;
+            };
+            rows
+        } else {
+            let Some(query) = self.body_query(&function, range) else {
+                return failed;
+            };
+            // The errors of the body point at the call, and the model keeps the names of the body
+            // from its definition, or from no plan for a function of a table or of any type.
+            let prefix = format!("In {}: ", function.name);
+            let member = self.member_index(&function);
+            self.resolving.extend(member);
+            let rows = self.inlined(&prefix, range, |pass| {
+                let saved = std::mem::replace(&mut pass.static_args, origins);
+                let result = pass.plan_table_body(&function, &query, bindings, tables, columns);
+                pass.static_args = saved;
+                result
+            });
+            if member.is_some() {
+                self.resolving.pop();
+            }
+            rows
         };
-        // The errors of the body point at the call, and the model keeps the names of the body
-        // from its definition, or from no plan for a function of a table or of any type.
-        let prefix = format!("In {}: ", function.name);
-        let member = self.member_index(&function);
-        self.resolving.extend(member);
-        let mut rows = self.inlined(&prefix, range, |pass| {
-            let saved = std::mem::replace(&mut pass.static_args, origins);
-            let result = pass.plan_table_body(&function, &query, bindings, tables, columns);
-            pass.static_args = saved;
-            result
-        });
-        if member.is_some() {
-            self.resolving.pop();
-        }
         rows.plan = match (rows.plan.take(), guards.is_empty()) {
             (Some(plan), false) => checked_once(plan, &guards),
             (plan, _) => plan,
@@ -4885,7 +4912,7 @@ impl Pass<'_> {
                 &f.name,
                 match &f.ty {
                     ResultType::Forward(..) => None,
-                    ResultType::Declared(ty) => Some(ty),
+                    ResultType::Declared(ty, _) => Some(ty),
                 },
                 f.range,
             )

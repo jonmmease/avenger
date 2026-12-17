@@ -225,6 +225,7 @@ impl Definition {
     ) -> Expr {
         let call = self.call(respect_nulls);
         match self.kind {
+            Kind::Table => unreachable!("table calls are relations"),
             Kind::Scalar => ScalarUDF::from(call).call(args),
             Kind::Window => {
                 let mut window = WindowFunction::new(

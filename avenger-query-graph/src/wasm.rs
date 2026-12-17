@@ -19,6 +19,11 @@ impl Guest for Call {
     type Policy = Policy;
     const PREFIX: &'static [u8] = b"\xfaAVW\x00";
     const CODEC: &'static str = "avenger-wasm-v0";
+    fn table(
+        def: &Arc<Definition>,
+    ) -> Result<Arc<dyn avenger_sql_external_functions::table::Function>> {
+        Ok(Arc::new(def.call(false)))
+    }
     fn of(expr: &Expr) -> Option<&Self> {
         Call::of(expr)
     }

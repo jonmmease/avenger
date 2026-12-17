@@ -17,6 +17,7 @@ pub enum Kind {
     Scalar,
     Aggregate,
     Window,
+    Table,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

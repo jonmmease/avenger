@@ -38,6 +38,8 @@ pub struct Definition {
     pub kind: Kind,
     pub params: Vec<Parameter>,
     pub output: ValueType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<avenger_sql_external_functions::table::Signature>,
     pub order_required: Option<bool>,
     pub instance: Instance,
     pub entry_point: String,
@@ -74,6 +76,7 @@ impl BindingPlan {
     pub fn function(&self, op: Op) -> Result<&Function> {
         let i = match (self.definition.kind, op) {
             (Kind::Scalar, Op::Scalar)
+            | (Kind::Table, Op::Table)
             | (Kind::Window, Op::Partition)
             | (Kind::Aggregate, Op::Initialize) => 0,
             (Kind::Aggregate, Op::Update) => 1,
@@ -95,6 +98,7 @@ impl BindingPlan {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
+    Table,
     Scalar,
     Partition,
     Initialize,
@@ -159,6 +163,21 @@ impl Definition {
         })
     }
     pub fn validate(&self) -> Result<()> {
+        if let Some(table) = &self.table {
+            if self.kind != Kind::Table
+                || self.entry_point.is_empty()
+                || !self.params.is_empty()
+                || self.output != ValueType::Struct(table.outputs.clone())
+                || self.order_required.is_some()
+            {
+                return Err(invalid());
+            }
+            table.validate(true)?;
+            return shape::validate(self);
+        }
+        if self.kind == Kind::Table {
+            return Err(invalid());
+        }
         let mut left = 1024;
         self.output.validate(1, &mut left)?;
         for p in &self.params {

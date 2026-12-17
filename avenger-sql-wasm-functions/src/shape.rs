@@ -1,4 +1,5 @@
 use super::*;
+use heck::ToLowerCamelCase;
 use Type as W;
 use ValueType as S;
 
@@ -69,9 +70,11 @@ fn size(w: &W, depth: usize, left: &mut usize) -> Result<()> {
         W::List(t) | W::Option(t) => size(t, depth + 1, left)?,
         W::Record(f) => {
             let mut names = std::collections::HashSet::new();
-            if f.iter()
-                .any(|(name, _)| name.is_empty() || !names.insert(name.to_ascii_lowercase()))
-            {
+            if f.iter().any(|(name, _)| {
+                name.to_lower_camel_case().is_empty()
+                    || name == "__proto__"
+                    || !names.insert(name.to_lower_camel_case())
+            }) {
                 return exec_err!("Duplicate or empty WIT field");
             }
             for (_, t) in f {
@@ -100,6 +103,48 @@ pub fn validate(d: &Definition) -> Result<()> {
         size(f.result.as_ref().ok_or_else(invalid)?, 1, &mut left)?;
     }
     let first = &d.functions[0];
+    if let Some(signature) = &d.table {
+        use avenger_sql_external_functions::table::Input;
+        if first.params.len() != signature.inputs.len()
+            || !first
+                .params
+                .iter()
+                .zip(&signature.inputs)
+                .all(|((_, w), (_, role))| match role {
+                    Input::Rows => *w == W::U32,
+                    Input::Column(Some(t)) => column(t, w),
+                    Input::Columns(Some(t)) => matches!(w,W::List(v) if column(t,v)),
+                    Input::Scalar(t) => value(t, w),
+                    _ => false,
+                })
+        {
+            return exec_err!("Wasm table parameters do not match the declared SQL roles");
+        }
+        let W::Record(result) = success(first)? else {
+            return exec_err!("Expected a Wasm table result record");
+        };
+        let fields_out = if signature.gather {
+            let Some(((name, W::List(t)), tail)) = result.split_first() else {
+                return Err(invalid());
+            };
+            if name != "source-rows" || **t != W::U32 {
+                return exec_err!("Expected source-rows: list<u32>");
+            }
+            match tail {
+                [] if signature.outputs.is_empty() => return Ok(()),
+                [(key, W::Record(fields))] if key == "columns" && !signature.outputs.is_empty() => {
+                    fields
+                }
+                _ => return exec_err!("Expected source-rows and the declared columns record"),
+            }
+        } else {
+            result
+        };
+        if !fields(&signature.outputs, fields_out, output) {
+            return exec_err!("Wasm table result fields do not match RETURNS TABLE");
+        }
+        return Ok(());
+    }
     let (args, ret) = if agg {
         let s = success(first)?;
         if !state(s) {

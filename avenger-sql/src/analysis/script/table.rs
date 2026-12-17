@@ -349,7 +349,7 @@ impl Pass<'_> {
                 });
             }
         }
-        for (field, ty, range) in &result.fields {
+        for (ordinal, (field, ty, range)) in result.fields.iter().enumerate() {
             let name = match field {
                 FieldName::Fixed(s) => s.clone(),
                 FieldName::Parameter(index) => match bindings.name(*index) {
@@ -359,7 +359,7 @@ impl Pass<'_> {
             };
             fields.push(ResultField {
                 name,
-                ty: ResultType::Declared(ty.clone()),
+                ty: ResultType::Declared(ty.clone(), ordinal),
                 range: *range,
             });
         }
@@ -562,5 +562,201 @@ impl Pass<'_> {
             }
         }
         Some(names)
+    }
+}
+
+use avenger_sql_external_functions::table as guest;
+impl Pass<'_> {
+    pub(super) fn table_signature(
+        &mut self,
+        f: &TempFunction,
+        create: &ast::CreateFunctionStmt,
+        at: TextRange,
+        typed: bool,
+    ) -> Option<guest::Signature> {
+        let Some(result) = &f.table_result else {
+            self.error(at, "An external table function requires RETURNS TABLE");
+            return None;
+        };
+        let mut inputs = vec![];
+        let mut outputs = vec![];
+        for (param, node) in f.params.iter().zip(create.param_list()?.parameters()) {
+            let range = node.syntax().text_range();
+            let role = match &param.ty {
+                ParamTy::OutputName(_) => continue,
+                ParamTy::Table(None) => guest::Input::Rows,
+                ParamTy::Selector(s) => {
+                    let ty = s.ty.as_ref().and_then(external_type);
+                    if ty.is_none() && (s.ty.is_some() || typed) {
+                        self.error(range, "Expected a typed external column selector");
+                        return None;
+                    }
+                    if s.many {
+                        guest::Input::Columns(ty)
+                    } else {
+                        guest::Input::Column(ty)
+                    }
+                }
+                ParamTy::Value(t) if external_type(t).is_some() => {
+                    guest::Input::Scalar(external_type(t)?)
+                }
+                _ => {
+                    self.error(
+                        range,
+                        "Expected ANY TABLE, a selector or a supported scalar type",
+                    );
+                    return None;
+                }
+            };
+            inputs.push((param.name.clone(), role));
+        }
+        for (name, t, range) in &result.fields {
+            let name = match name {
+                FieldName::Fixed(n) => n,
+                FieldName::Parameter(i) => &f.params[*i].name,
+            };
+            let Some(ty) = external_type(t) else {
+                self.error(*range, "Unsupported external table result type");
+                return None;
+            };
+            outputs.push((name.clone(), ty));
+        }
+        let signature = guest::Signature {
+            inputs,
+            outputs,
+            gather: result.star.is_some(),
+            declaration: format!(
+                "{} {}",
+                create.param_list()?.syntax(),
+                create.returns_clause()?.syntax()
+            ),
+        };
+        signature
+            .validate(typed)
+            .map_err(|e| self.error(at, e.to_string()))
+            .ok()?;
+        Some(signature)
+    }
+
+    pub(super) fn external_table(
+        &mut self,
+        f: &TempFunction,
+        def: &External,
+        bindings: Vec<(String, Expr)>,
+        tables: Vec<WithName>,
+        columns: Columns,
+        at: TextRange,
+    ) -> Option<Rows> {
+        use guest::{Output, Role};
+        let (function, sig): (Arc<dyn guest::Function>, &guest::Signature) = match def {
+            External::Wasm(d) => (Arc::new(d.call(false)), d.table.as_ref()?),
+            External::Js(_) => return None,
+        };
+        let fields =
+            self.expand_result(f.table_result.as_ref()?, &f.params, &tables, &columns, at)?;
+        let mut roles = Vec::new();
+        let mut args = Vec::new();
+        let mut values = bindings.into_iter();
+        for (i, p) in f.params.iter().enumerate() {
+            match &p.ty {
+                ParamTy::OutputName(_) => continue,
+                ParamTy::Table(_) => roles.push(Role::Rows),
+                ParamTy::Value(t) => {
+                    roles.push(Role::Scalar(external_type(t)?));
+                    args.push(values.next()?.1);
+                }
+                ParamTy::Selector(_) => {
+                    let Binding::Columns { fields, many, .. } = columns.get(i)? else {
+                        return None;
+                    };
+                    let rows = &tables.first()?.rows;
+                    let mut types = Vec::new();
+                    for selected in fields {
+                        let col = &rows.columns[selected.index];
+                        let Some(ty) = selected.ty.clone().or_else(|| Ty::of_arrow(&rows.ty(col)?))
+                        else {
+                            self.error(at, "Unsupported external input field");
+                            return None;
+                        };
+                        let Some(t) = external_type(&ty) else {
+                            self.error(
+                                at,
+                                format!("Unsupported external input field {}", col.name),
+                            );
+                            return None;
+                        };
+                        let expr = Expr::Column(col.column.clone());
+                        args.push(if selected.ty.is_some() {
+                            self.coerce_to(expr, &ty, Scope::of(rows, "table selector"))?
+                        } else {
+                            expr
+                        });
+                        types.push(t);
+                    }
+                    roles.push(if *many {
+                        Role::Columns(types)
+                    } else {
+                        if types.len() != 1 {
+                            self.error(at, "Expected exactly one selected column");
+                            return None;
+                        }
+                        Role::Column(types.pop()?)
+                    })
+                }
+                ParamTy::Any => return None,
+            }
+        }
+        let mut order = vec![];
+        let input = if let Some(t) = tables.into_iter().next() {
+            for key in t.rows.order {
+                order.push((key.asc, key.nulls_first));
+                args.push(key.expr);
+            }
+            Some(t.rows.plan?)
+        } else {
+            None
+        };
+        let mut output = vec![];
+        let mut cols = vec![];
+        for field in fields {
+            let (projection, mut col) = match field.ty {
+                ResultType::Forward(c, _) => (Output::Forward(c.column.clone()), c),
+                ResultType::Declared(_, i) => (
+                    Output::Added(i),
+                    Col {
+                        origins: vec![],
+                        name: field.name.clone(),
+                        column: datafusion::common::Column::from_name(&field.name),
+                        definition: Some(field.range),
+                        description: None,
+                        record: None,
+                    },
+                ),
+            };
+            col.column = datafusion::common::Column::from_name(field.name.clone());
+            cols.push(col);
+            output.push((field.name, projection))
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let call = guest::Call {
+            occurrence: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            layout: guest::Layout {
+                inputs: roles,
+                outputs: sig.outputs.clone(),
+                gather: sig.gather,
+            },
+            output,
+            order,
+        };
+        let node = guest::Node::try_new(function, call, input, args)
+            .map_err(|e| self.error(at, e.to_string()))
+            .ok()?;
+        Some(Rows::new(
+            LogicalPlan::Extension(datafusion::logical_expr::Extension {
+                node: Arc::new(node),
+            }),
+            cols,
+            vec![],
+        ))
     }
 }

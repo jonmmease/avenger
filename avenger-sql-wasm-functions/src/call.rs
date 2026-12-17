@@ -63,7 +63,23 @@ pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
     };
     Ok(plan
         .transform_up_with_subqueries(|node| {
-            node.map_expressions(|expr| {
+            let mut changed = false;
+            let node = if let Some((node, call)) =
+                avenger_sql_external_functions::table::Node::of(&node)
+                    .and_then(|n| Some((n, n.function.as_any().downcast_ref::<Call>()?)))
+            {
+                let mut bound = call.clone();
+                bound.lease = Binding(Some(Arc::new(Bound {
+                    lease: (*lease).clone(),
+                    budget: budget.clone(),
+                    plan: call.definition.bind()?,
+                })));
+                changed = true;
+                node.replace(Arc::new(bound))?
+            } else {
+                node
+            };
+            let mut result = node.map_expressions(|expr| {
                 expr.transform_up(|mut expr| {
                     let Some(call) = Call::of(&expr) else {
                         return Ok(Transformed::no(expr));
@@ -79,7 +95,9 @@ pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
                     call.install(&mut expr);
                     Ok(Transformed::yes(expr))
                 })
-            })
+            })?;
+            result.transformed |= changed;
+            Ok(result)
         })?
         .data)
 }
@@ -202,6 +220,7 @@ impl Definition {
     ) -> Expr {
         let call = self.call(respect_nulls);
         match self.kind {
+            Kind::Table => unreachable!("a table call is a relation"),
             Kind::Scalar => ScalarUDF::from(call).call(args),
             Kind::Window => {
                 let mut window = WindowFunction::new(
@@ -471,5 +490,52 @@ impl Scope {
 impl Drop for Scope {
     fn drop(&mut self) {
         self.cancel()
+    }
+}
+
+use avenger_sql_external_functions::table;
+impl table::Function for Call {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn id(&self) -> String {
+        self.definition.id()
+    }
+    fn validate(&self, layout: &table::Layout) -> Result<()> {
+        self.definition
+            .table
+            .as_ref()
+            .ok_or_else(super::invalid)?
+            .check(layout)
+    }
+    fn invoke(
+        &self,
+        _: &datafusion::execution::TaskContext,
+        layout: &table::Layout,
+        rows: usize,
+        values: &[ColumnarValue],
+    ) -> Result<table::Reply> {
+        let b = self.binding()?;
+        b.lease.check(&b.budget)?;
+        let columns = values
+            .iter()
+            .map(|v| match v {
+                ColumnarValue::Array(a) => Ok(a.clone()),
+                ColumnarValue::Scalar(s) => s.to_array(),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let request = Request {
+            op: Op::Table,
+            rows,
+            groups: 0,
+            columns: &columns,
+            ranges: &[],
+            states: &[],
+        };
+        let prepared = Prepared::new(&b.plan, request, Rows::Table(layout))?;
+        let Output::Table(reply) = b.lease.execute(&b.budget, &prepared)? else {
+            return Err(super::invalid());
+        };
+        Ok(reply)
     }
 }

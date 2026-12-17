@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+heck = "0.5"
 avenger-sql-external-functions = { path = "../avenger-sql-external-functions" }
 avenger-sql-wasm-functions-interface = { path = "../avenger-sql-wasm-functions-interface" }
 datafusion.workspace = true

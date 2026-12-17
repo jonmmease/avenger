@@ -133,3 +133,67 @@ fn cell<V: Lift>(s: &S, t: &T, v: &V, c: &mut Cost) -> Result<ScalarValue> {
         },
     }
 }
+
+/// The first length-bearing leaf determines M when the result has no index map.
+fn length<V: Lift>(t: &T, v: &V) -> Result<usize> {
+    match t {
+        T::List(_) => v.length(),
+        T::Record(fields) => {
+            let (name, ty) = fields.first().ok_or_else(invalid)?;
+            length(ty, &v.field(0, name)?)
+        }
+        _ => Err(invalid()),
+    }
+}
+
+pub(super) fn table<V: Lift>(
+    layout: &table::Layout,
+    t: &T,
+    mut value: V,
+    c: &mut Cost,
+) -> Result<table::Reply> {
+    use datafusion::arrow::array::UInt32Array;
+    let T::Record(mut_fields) = t else {
+        return Err(invalid());
+    };
+    let mut fields = mut_fields.as_slice();
+    let n = length(t, &value)?;
+    if n > table::MAX_ROWS {
+        return exec_err!("Too many Wasm result rows");
+    }
+    let indices = if layout.gather {
+        c.field("source-rows")?;
+        c.add(n.checked_mul(4).ok_or_else(invalid)?)?;
+        let map = value.field(0, "source-rows")?;
+        c.slots(n)?;
+        let data = (0..n)
+            .map(|i| match map.item(i)?.atom(&T::U32)? {
+                ScalarValue::UInt32(Some(v)) => Ok(v),
+                _ => Err(invalid()),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        fields = if layout.outputs.is_empty() {
+            &[]
+        } else {
+            let Some((_, T::Record(children))) = fields.get(1) else {
+                return Err(invalid());
+            };
+            c.field("columns")?;
+            value = value.field(1, "columns")?;
+            children.as_slice()
+        };
+        Some(UInt32Array::from(data))
+    } else {
+        None
+    };
+    let columns = fields
+        .iter()
+        .zip(&layout.outputs)
+        .enumerate()
+        .map(|(i, ((name, t), (_, s)))| {
+            c.field(name)?;
+            column(s, t, &value.field(i, name)?, n, c)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(table::Reply { indices, columns })
+}
