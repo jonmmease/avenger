@@ -618,7 +618,7 @@ impl Session {
         let mut changed = self.inputs.deferred;
         if let Some(graph) = graph {
             let input = !variables.is_empty() || !selections.is_empty();
-            match graph
+            let result = graph
                 .update(
                     frames,
                     at,
@@ -626,18 +626,16 @@ impl Session {
                     &self.inputs.selections,
                     &self.inputs.variables,
                 )
-                .await
-            {
-                Ok(updated) => {
-                    changed |= updated;
-                    if updated {
-                        let errors = graph.stream_errors();
-                        for message in errors.difference(&self.inputs.stream_errors) {
-                            eprintln!("{message}");
-                        }
-                        self.inputs.stream_errors = errors;
-                    }
+                .await;
+            if !matches!(result, Ok(false)) {
+                let errors = graph.stream_errors();
+                for message in errors.difference(&self.inputs.stream_errors) {
+                    eprintln!("{message}");
                 }
+                self.inputs.stream_errors = errors;
+            }
+            match result {
+                Ok(updated) => changed |= updated,
                 Err(error) => {
                     // Publish any accepted prefix on the next successful pass.
                     self.inputs.deferred = true;

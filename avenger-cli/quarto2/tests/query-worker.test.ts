@@ -752,6 +752,21 @@ test("a stream fault reports once while healthy charts keep changing", async t =
     p.frame();
     await p.finish();
   }
-  assert.deepEqual(p.errors, ["gesture failed"]);
+  assert.deepEqual(p.errors, ["stream"]);
   assert.deepEqual(a.view.charts, [1, 2, 3]);
+});
+
+test("a rejected frame reports a stream fault from the accepted prefix once", async t => {
+  const p = await page(t);
+  const a = p.mount();
+  await p.finish("init");
+  await p.finish("open");
+  p.options.streamErrors = ["gesture failed"];
+  for (const failure of ["push", ""]) {
+    p.options.fail = failure;
+    a.view.callbacks.onEvents(Uint8Array.of(7));
+    p.frame();
+    await p.finish();
+    assert.deepEqual(p.errors, ["stream", "push"]);
+  }
 });

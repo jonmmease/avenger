@@ -986,36 +986,6 @@ enum Of {
 struct Events {
     log: EventQueue,
 }
-impl Events {
-    // Deliver the accepted prefix even when the next frame fails validation.
-    async fn push(
-        self,
-        frames: Vec<RecordBatch>,
-        producers: Vec<Arc<avenger_streaming::producer::Producer>>,
-    ) -> Result<bool> {
-        let mut accepted = vec![];
-        let mut refused = None;
-        for frame in frames.into_iter().filter(|frame| frame.num_rows() > 0) {
-            match self.log.append_numbered(frame) {
-                Ok(rows) => {
-                    if !producers.is_empty() {
-                        accepted.push(rows)
-                    }
-                }
-                Err(error) => {
-                    refused = Some(error);
-                    break;
-                }
-            }
-        }
-        let changed = avenger_streaming::producer::deliver(&producers, &accepted).await?;
-        match refused {
-            Some(error) => Err(error),
-            None => Ok(changed),
-        }
-    }
-}
-
 /// The final binding of a script variable at the point being inspected.
 pub enum InspectionBinding {
     Constant(ScalarValue),
@@ -1493,14 +1463,32 @@ impl ChartGraph {
         let Some(events) = &self.events else {
             return plan_err!("a graph without a log of events takes no frame");
         };
-        let changed = events.clone().push(frames, self.producers()).await?;
-        if changed && self.producers().iter().any(|source| source.blocked()) {
-            self.block_dependents()
+        let producers = self.producers();
+        let mut accepted = vec![];
+        let mut refused = None;
+        for frame in frames.into_iter().filter(|frame| frame.num_rows() > 0) {
+            match events.log.append_numbered(frame) {
+                Ok(rows) if !producers.is_empty() => accepted.push(rows),
+                Ok(_) => (),
+                Err(error) => {
+                    refused = Some(error);
+                    break;
+                }
+            }
+        }
+        // A bad frame cannot undo an earlier append. Install any faults in
+        // the accepted prefix before the model or a later clock can run.
+        let faulted = avenger_streaming::producer::deliver(&producers, &accepted).await?;
+        if faulted {
+            self.block_dependents();
         }
         if self.has_writers() {
             self.invalidate();
         }
-        Ok(changed)
+        match refused {
+            Some(error) => Err(error),
+            None => Ok(faulted),
+        }
     }
 
     /// Whether the graph is baked, so its plans read no source and it encodes.

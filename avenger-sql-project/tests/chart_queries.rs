@@ -7138,6 +7138,44 @@ async fn a_valid_prefix_is_delivered_even_when_the_following_frame_is_malformed(
 }
 
 #[tokio::test]
+async fn a_stream_fault_in_an_accepted_prefix_blocks_its_reader_before_the_next_tick() {
+    let text = "DECLARE n, stable, sibling INT64 DEFAULT 0;
+        CREATE EVENT STREAM broken AS (
+            FROM avenger.events |> SELECT CAST(type AS INT64) AS bad
+        );
+        SET stable = stable + 1 + (FROM NEW_EVENTS(broken) |> AGGREGATE COUNT(*))
+            OPTIONS (every='frame');
+        SET n = n + (FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET sibling = sibling + 1 OPTIONS (every='frame');
+        FROM one_row |> SELECT n, stable, sibling";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        let stable = scheduled(&graph, "stable");
+        let sibling = scheduled(&graph, "sibling");
+        let mut frames = clicks(&[]);
+        frames.push(frames[0].project(&[0]).unwrap());
+        let result = graph
+            .update(
+                frames,
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(graph.stream_errors().len(), 1);
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::from(1_i64));
+        tick(&graph, 1).await;
+        assert_ne!(scheduled(&graph, "sibling"), sibling);
+        assert_eq!(scheduled(&graph, "stable"), stable);
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::from(1_i64));
+    }
+}
+
+#[tokio::test]
 async fn committed_timer_rows_survive_a_failed_model_walk_and_a_quiet_retry() {
     let text = "DECLARE pulse, click_count, n, received INT64 DEFAULT 0;
         SET pulse=pulse+1 OPTIONS(every=100, events=TRUE);

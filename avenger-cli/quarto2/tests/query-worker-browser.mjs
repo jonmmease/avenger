@@ -313,6 +313,10 @@ async function twoGraphs() {
 // reports once. Both clicks must still reach the second component.
 async function streamFailure() {
   const page = await browser.newPage();
+  const diagnostics = [];
+  page.on("console", message => {
+    if (message.text().includes("Event stream broken.presses failed")) diagnostics.push(message.text());
+  });
   await page.addInitScript(() => {
     window.streamWarnings = [];
     window.updates = [];
@@ -339,8 +343,8 @@ async function streamFailure() {
   }
   assert.deepEqual(await page.evaluate(() => updates), [1, 1]);
   const warnings = await page.evaluate(() => streamWarnings);
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /Event stream broken\.presses failed/);
+  assert.deepEqual(warnings, ["stream"]);
+  assert.equal(diagnostics.length, 1);
   await page.close();
 }
 
