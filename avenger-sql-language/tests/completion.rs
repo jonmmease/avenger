@@ -1509,3 +1509,17 @@ fn event_streams_are_local_to_their_component() {
     assert!(item(&items, "local_hits").is_some());
     assert!(item(&items, "private_hits").is_none());
 }
+
+#[test]
+fn component_state_completes_the_projected_row_columns() {
+    let (completions, _) = complete(
+        "CREATE COMPONENT stats(spec STRING) BEGIN
+            DECLARE n INT64;
+            SET n=(FROM GROUP ROWS |> WHERE $0 |> AGGREGATE COUNT(*));
+            FROM one_row |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
+        END;
+        FROM penguins |> AGGREGATE stats(species) AS chart",
+    );
+    let columns = labels(&completions, CompletionKind::Column);
+    assert_eq!(columns, ["spec"]);
+}

@@ -5511,6 +5511,7 @@ impl Pass<'_> {
         if let Some(instance) = self.instance {
             let script = (self.instances[instance].definition.as_ref())
                 .is_some_and(|component| component.module.is_none());
+            self.keep_input_scopes(instance, operators);
             for name in dropped {
                 let call = script && matches!(name.definition, Definition::Component { .. });
                 if call && !(self.model.names.iter()).any(|known| known.range == name.range) {

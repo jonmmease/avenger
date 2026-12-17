@@ -8164,7 +8164,7 @@ async fn component_input_table_combines_current_rows_and_a_new_batch_on_reload()
 #[tokio::test]
 async fn component_input_links_output_readers_to_the_filtering_selection() {
     let (_root, project) = one_partition().await;
-    let text="IMPORT MODULE fixture.*; IMPORT MODULE avenger.tools.*;
+    let text = "IMPORT MODULE fixture.*; IMPORT MODULE avenger.tools.*;
         DECLARE pick SELECTION;
         DECLARE total INT64;
         CREATE COMPONENT counter(OUT h INT64,v INT64) BEGIN
@@ -8182,6 +8182,14 @@ async fn component_input_links_output_readers_to_the_filtering_selection() {
     assert!(connected(&project, text, &queries, queries[2])
         .await
         .contains(&0));
+    // Adding an event source promotes the SET to an input-driven schedule.
+    let with_events = text.replace(
+        "SET h=",
+        "SET h=(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*)) + ",
+    );
+    let reader = run_part(&project, &with_events, queries[2]).await.unwrap();
+    assert!(reader.reads().contains("pick"));
+    assert!(reader.named_selections().contains("pick"));
 }
 
 #[tokio::test]

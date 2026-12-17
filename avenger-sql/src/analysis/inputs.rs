@@ -39,13 +39,13 @@ fn local(node: &SyntaxNode) -> bool {
 }
 
 pub(super) fn source(pass: &Pass<'_>, node: &SyntaxNode) -> Option<SyntaxNode> {
-    node.descendants().find(|n| {
-        n.kind() == SyntaxKind::GROUP_ROWS_SOURCE && local(n) && pass.selected(node, n)
-    })
+    node.descendants()
+        .find(|n| n.kind() == SyntaxKind::GROUP_ROWS_SOURCE && local(n) && pass.selected(node, n))
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Inputs {
+    scopes: Vec<super::OperatorScope>,
     heads: HashMap<usize, usize>,
     pending: HashMap<usize, Vec<(usize, Entry)>>,
     // Ancestors forwarding their input also need a standalone projection.
@@ -221,9 +221,42 @@ impl Pass<'_> {
         }
     }
 
+    // Inlining removes the caller-specific operator scopes. Keep a single
+    // scope for completion at each operator that sees local row parameters.
+    pub(super) fn keep_input_scopes(&mut self, instance: usize, start: usize) {
+        let Some(d) = &self.instances[instance].definition else {
+            return;
+        };
+        if d.module.is_some() || !self.projects_input(instance) {
+            return;
+        }
+        for mut scope in self.model.operators.drain(start..) {
+            if !d.body.syntax().text_range().contains_range(scope.range)
+                || self.inputs.scopes.iter().any(|s| s.range == scope.range)
+            {
+                continue;
+            }
+            let mut reads_rows = false;
+            for col in scope.input.iter_mut().chain(&mut scope.output) {
+                if let Some(p) = d
+                    .params
+                    .iter()
+                    .find(|p| p.row && col.definition == Some(p.definition))
+                {
+                    col.ty = p.ty.clone();
+                    reads_rows = true;
+                }
+            }
+            if reads_rows {
+                self.inputs.scopes.push(scope);
+            }
+        }
+    }
+
     /// Keep script-local row references for editor navigation. A generic
     /// parameter may have different concrete types in different instances.
     pub(super) fn expose_input_names(&mut self) {
+        self.model.operators.append(&mut self.inputs.scopes);
         for (instance, name) in &self.instance_names {
             let Some(d) = self.instances[*instance].definition.as_ref() else {
                 continue;

@@ -2810,7 +2810,7 @@ async fn grouped_interval_exclusion_skips_the_writer_for_both_representations() 
 
 #[tokio::test]
 async fn state_rows_feed_private_views_tables_and_tuple_sets() {
-    let text="DECLARE n,total INT64;
+    let text = "DECLARE n,total INT64;
     CREATE COMPONENT summary(OUT size_n INT64, OUT amount INT64, v ANY TYPE) BEGIN
       CREATE VIEW choices AS (FROM GROUP ROWS AS g |> SELECT g.v AS v);
       CREATE TABLE local_data (v INT64) AS (FROM choices);
@@ -3104,7 +3104,7 @@ async fn state_rows_can_join_and_correlate_independent_reads() {
             2,
         ),
     ] {
-        let text=format!("DECLARE n INT64;
+        let text = format!("DECLARE n INT64;
         CREATE COMPONENT counter(OUT result INT64, v INT64) BEGIN
           SET result=({source} |> AGGREGATE COUNT(*));
           FROM GROUP ROWS JOIN t ON v=x |> AGGREGATE mark_text(text=>CAST(result AS STRING)) AS chart;
@@ -3163,5 +3163,36 @@ fn state_rows_allow_a_typed_table_to_wait_on_a_forward_mark_key() {
         ) AS chart;
     END;
     FROM t |> AGGREGATE choices(x) AS chart";
+    assert_eq!(pass::errors(text), []);
+}
+
+#[test]
+fn state_rows_distinguish_separate_aggregates_in_one_query() {
+    let sql = |arg: &str| {
+        format!(
+            "DECLARE a,b INT64 DEFAULT 1; {INPUT_SUMMARY}
+        FROM (FROM t |> AGGREGATE tally(&a, {arg}, id=>'first') AS left_chart)
+        CROSS JOIN (FROM t |> AGGREGATE tally(&b, x+a, id=>'second') AS right_chart)"
+        )
+    };
+    assert_eq!(pass::errors(&sql("x")), []);
+    // Only the second call closes a feedback path through the earlier
+    // assignment. The first call must not see the second call's assignment.
+    let errors = pass::errors(&sql("x+b"));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].0.contains("input to `second` depends on `b`"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn state_rows_ignore_reads_in_inactive_pipe_branches() {
+    let text = "CREATE COMPONENT label() BEGIN
+        DECLARE n INT64;
+        SET n=(FROM one_row |> IF FALSE THEN (|> WHERE EXISTS(FROM GROUP ROWS)) |> AGGREGATE COUNT(*));
+        FROM one_row |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
+    END;
+    FROM one_row |> SELECT label() AS chart";
     assert_eq!(pass::errors(text), []);
 }
