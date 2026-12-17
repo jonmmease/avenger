@@ -390,6 +390,26 @@ The wall interval covers input and focus handling, the graph update (including s
 
 The `with_input` and `with_changes` rows show wall time on frames with captured input and frames with chart updates or restyles. A frame can belong to both groups. Hover effects can change pixels without a chart update. Percentiles use a bounded histogram with three significant digits and nearest ranks. Ranks beyond one hour are unavailable. Counts, sums and maxima remain exact. The CPU ratio divides process CPU time across all threads by wall time for the same valid samples. It can exceed 1. Background work can overlap these intervals. CPU measurements can be coarse or unavailable.
 
+### Inspect individual frames
+
+`--profile-out data/frames.parquet` enables profiling and saves each frame in a new local file after playback completes. Choose an existing directory and an unused file name. An incomplete script or failed encoder discards the file. A live session that reaches EOF after a recoverable command error saves the successful frames. The writer buffers up to 4096 rows at a time. Parquet metadata grows with the number of row groups.
+
+To read the result in the same project, save this module as `modules/perf.av.sql` under a project with the default data root.
+
+```sql
+MODULE perf;
+CREATE PUBLIC EXTERNAL TABLE frames
+OPTIONS (format = 'PARQUET', uris = ['frames.parquet']);
+```
+
+At 60 fps, this query skips three seconds of warmup and finds the slowest updates.
+
+```sh
+avenger query 'FROM perf.frames |> WHERE frame > 180 |> ORDER BY wall_ns DESC |> LIMIT 5'
+```
+
+`frame` counts simulation frames across repeats. `line` and `step_frame` identify the command and its local frame. `virtual_ns` gives its start time on the replay clock. All columns ending in `_ns` use nanoseconds. Compare `wall_ns` with `input_ns`, `update_ns`, `results_ns` and `prepare_ns`. `over_budget` uses the exact frame rate. `input_rows` counts captured input and `event_rows` counts recorded events, including timer events. The file omits command text and event contents. Optional measurements are null when disabled.
+
 ## Output
 
 Results go to standard output, and the counts of errors and warnings and the errors that keep a command from running go to standard error. Text output has colors on a terminal, and `NO_COLOR` turns them off. A diagnostic prints as `path:line:column: severity: message`, with the line of the text and a marker under its range, and its help after `= help:`. Paths are relative to the current directory when they are under it. Lines and columns start at 1, and a column counts characters. An error of a whole file, such as the failure of a chart's query, has no line and column, and the same error of a cell is at the cell's first line.

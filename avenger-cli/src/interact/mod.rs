@@ -42,6 +42,9 @@ pub(crate) struct Options {
     /// Report offscreen frame timings and the five slowest updates at the end of playback.
     #[arg(long)]
     profile: bool,
+    /// Write one row per frame to a new local .parquet file and report the summary.
+    #[arg(long, value_name = "FILE.parquet")]
+    profile_out: Option<PathBuf>,
     /// Logical input size, WxH.
     #[arg(long)]
     size: Option<String>,
@@ -165,6 +168,7 @@ pub(crate) fn run(options: Options, json: bool) -> ExitCode {
                 }
             }
         }
+        let profile_path = profile::export::validate(&options).map_err(|e| format!("{e:#}"))?;
         let mut buffer = Vec::new();
         let stream = script == "-";
         let mut status = 0;
@@ -184,7 +188,14 @@ pub(crate) fn run(options: Options, json: bool) -> ExitCode {
                 return Ok(status);
             }
         }
-        rt.block_on(play_script(&options, json, start, render, buffer))
+        rt.block_on(play_script(
+            &options,
+            json,
+            start,
+            render,
+            buffer,
+            profile_path,
+        ))
     })();
     let code = match result {
         Ok(code) => code,
@@ -205,6 +216,7 @@ async fn play_script(
     start: DateTime<Utc>,
     render: render::Options,
     mut buffer: Vec<Line>,
+    profile_path: Option<PathBuf>,
 ) -> Result<u8, String> {
     let recording = options.video.record.is_some();
     let stream = options.script() == "-";
@@ -224,9 +236,9 @@ async fn play_script(
         }
     };
     let mut player = Player {
-        profile: options.profile.then(|| profile::Profile::new(options)),
+        profile: None,
         recorder: None,
-        record_failed: false,
+        output_failed: false,
         recovered: false,
         host,
         start,
@@ -246,12 +258,13 @@ async fn play_script(
     if !stream && !player.check(&buffer).await {
         return Ok(1);
     }
+    player.profile = profile::Profile::open(options, &player.host, profile_path.as_deref())?;
     if recording {
         player.recorder =
             Some(video::Recorder::open(&player.host, &options.video, &player.render).await?);
     }
     if let Err(e) = player.frame(None, &[], 0, 1, &[]).await {
-        if player.record_failed {
+        if player.output_failed {
             return Err(e);
         }
         diagnostic(target, 1, "", &e, json);
@@ -324,6 +337,12 @@ async fn play_script(
     }
     // Only completed playback publishes the movie. Fatal exits above drop
     // the recorder, while a stream can reach EOF after recoverable errors.
+    let pending = player
+        .profile
+        .as_mut()
+        .map(profile::Profile::finish_export)
+        .transpose()?
+        .flatten();
     if let Some(recorder) = player.recorder {
         let frames = recorder.count;
         recorder.finish()?;
@@ -337,6 +356,16 @@ async fn play_script(
         } else {
             println!("wrote {}  {frames} frames  {duration:.3}s", path.display());
         }
+    }
+    if let (Some(temporary), Some(path)) = (pending, profile_path) {
+        temporary.persist_noclobber(&path).map_err(|e| {
+            let video = if recording {
+                " The movie was already saved."
+            } else {
+                ""
+            };
+            format!("cannot publish profile {}: {e}.{video}", path.display())
+        })?;
     }
     if let Some(profile) = player.profile {
         profile.report(options, &player.host, json);
@@ -398,7 +427,7 @@ struct Player<'a> {
     host: Host,
     profile: Option<profile::Profile>,
     recorder: Option<video::Recorder>,
-    record_failed: bool,
+    output_failed: bool,
     /// Playback continued after a diagnostic in the input stream.
     recovered: bool,
     start: DateTime<Utc>,
@@ -624,7 +653,7 @@ impl Player<'_> {
                 // playing the stream, including any remaining repeat iterations.
                 if !inspection || self.options.script() != "-" {
                     return Err(
-                        if self.record_failed || matches!(line.step, Step::Shot(_)) {
+                        if self.output_failed || matches!(line.step, Step::Shot(_)) {
                             2
                         } else {
                             1
@@ -673,17 +702,17 @@ impl Player<'_> {
         }
         if let Some(recorder) = &mut self.recorder {
             if let Some(t) = &mut timing {
-                t.restart();
+                t.recording(recorder.count);
             }
             if let Err(error) = recorder
                 .tick(&self.host, self.frame, self.options.fps)
                 .await
             {
-                self.record_failed = true;
+                self.output_failed = true;
                 return Err(error);
             }
             if let Some(t) = &mut timing {
-                t.recorded();
+                t.recorded(recorder.count);
             }
         }
         if let Some(t) = &mut timing {
@@ -691,6 +720,9 @@ impl Player<'_> {
         }
         let state = Snapshot::of(&self.host);
         let captured = self.host.recorded.take();
+        if let Some(t) = &mut timing {
+            t.events(captured.iter().map(|batch| batch.num_rows()).sum());
+        }
         if self.log != Log::Off {
             let events = report::event_rows(&captured)?;
             let diff = state.changes(&self.previous);
@@ -736,7 +768,10 @@ impl Player<'_> {
             pending.extend(captured);
         }
         if let (Some(profile), Some(t)) = (&mut self.profile, timing) {
-            profile.finish_frame(t);
+            if let Err(e) = profile.finish_frame(t, elapsed) {
+                self.output_failed = true;
+                return Err(e);
+            }
         }
         self.frame += 1;
         Ok(())
