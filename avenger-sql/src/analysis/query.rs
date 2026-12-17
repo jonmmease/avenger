@@ -2633,6 +2633,18 @@ impl Pass<'_> {
             } else {
                 aggregates.clone()
             };
+        // A chart drawn entirely from state needs one row even on empty input.
+        // Its body already reads the source. Avoid a second scan just to count it.
+        let plan = if aggregates.is_empty()
+            && group_exprs.is_empty()
+            && !frame.field_only_calls.is_empty()
+            && group_alias.is_none()
+            && branches.is_empty()
+        {
+            LogicalPlanBuilder::empty(true).build().expect("one row")
+        } else {
+            plan
+        };
         let plan = LogicalPlanBuilder::from(plan)
             .aggregate(group_exprs.clone(), planned_aggregates)
             .and_then(|b| b.build());

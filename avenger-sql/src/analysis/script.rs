@@ -2142,6 +2142,7 @@ impl Pass<'_> {
             self.waited |= waits.iter().any(|table| table.eq_ignore_ascii_case(&name));
             return None;
         };
+        self.read_input_view(&found.name);
         self.use_name(
             range,
             Definition::Query {

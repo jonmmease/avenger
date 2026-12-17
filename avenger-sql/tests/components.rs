@@ -637,12 +637,12 @@ fn the_errors_of_the_row_parameters_of_components() {
         ),
         (
             "CREATE COMPONENT c(v FLOAT64) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "Component c takes the row parameter `v`, so its view reads the rows of the call, as `FROM GROUP ROWS`",
+            "Component c takes the row parameter `v`, so read it with `FROM GROUP ROWS` in the body or view",
             "FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart",
         ),
         (
             "CREATE COMPONENT c() BEGIN FROM GROUP ROWS |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "Component c takes no row parameter, so its view has no rows of the call to read",
+            "Component c takes no row parameter, so it has no rows of the call to read",
             "GROUP ROWS",
         ),
         (
@@ -652,12 +652,12 @@ fn the_errors_of_the_row_parameters_of_components() {
         ),
         (
             "DECLARE a FLOAT64;\nCREATE COMPONENT c(OUT m FLOAT64, v FLOAT64) BEGIN SET m = (FROM one_row |> SELECT v); FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END;\nFROM penguins |> AGGREGATE c(&a, body_mass_g) AS chart".to_string(),
-            "In c: `v` is a row parameter of component c, a column of the rows of the call, which only the view reads, through GROUP ROWS",
+            "In c: `v` is a row parameter of component c, a column available through FROM GROUP ROWS",
             "c(&a, body_mass_g)",
         ),
         (
             "CREATE COMPONENT c(v FLOAT64) BEGIN DECLARE x INT64 DEFAULT (FROM GROUP ROWS |> AGGREGATE COUNT(*)); FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END".to_string(),
-            "only the view of component c, the last query of its body, reads GROUP ROWS",
+            "Read GROUP ROWS in a reactive variable SET, a private table or view, or the final view",
             "GROUP ROWS",
         ),
     ];
@@ -2806,4 +2806,201 @@ async fn grouped_interval_exclusion_skips_the_writer_for_both_representations() 
         pass::rows(sql).await,
         pass::rows("FROM UNNEST([0,1]) AS i |> SELECT i").await
     );
+}
+
+#[tokio::test]
+async fn state_rows_feed_private_views_tables_and_tuple_sets() {
+    let text="DECLARE n,total INT64;
+    CREATE COMPONENT summary(OUT size_n INT64, OUT amount INT64, v ANY TYPE) BEGIN
+      CREATE VIEW choices AS (FROM GROUP ROWS AS g |> SELECT g.v AS v);
+      CREATE TABLE local_data (v INT64) AS (FROM choices);
+      SET (size_n, amount) = ((FROM local_data |> AGGREGATE COUNT(*)), (FROM GROUP ROWS |> AGGREGATE SUM(v)));
+      FROM one_row |> AGGREGATE mark_text(text=>CAST(amount AS STRING)) AS chart;
+    END;
+    FROM t |> WHERE x>1 |> AGGREGATE summary(&n, &total, x*2) AS chart;
+    FROM one_row |> SELECT n, total";
+    let result = pass::table_text(text).await;
+    assert!(result.contains("| 2 | 10"), "{result}");
+}
+
+const INPUT_SUMMARY: &str = "CREATE COMPONENT tally(INOUT result INT64, v INT64) BEGIN
+    CREATE VIEW visible AS (FROM GROUP ROWS |> WHERE v IS NOT NULL);
+    SET result = (FROM visible |> AGGREGATE COUNT(*));
+    FROM visible |> AGGREGATE mark_text(text=>CAST(result AS STRING)) AS chart;
+END;";
+
+#[test]
+fn state_rows_reject_current_feedback_through_views_and_sibling_calls() {
+    for calls in [
+        "tally(&n,x,id=>'writer')",
+        "hconcat(tally(&n,x,id=>'writer'),tally(&m,x,id=>'reader'))",
+        "hconcat(tally(&m,x,id=>'reader'),tally(&n,x,id=>'writer'))",
+    ] {
+        let text = format!(
+            "DECLARE n,m INT64 DEFAULT 1; {INPUT_SUMMARY}
+            CREATE VIEW subset AS (FROM t |> WHERE x>=n);
+            FROM subset |> AGGREGATE {calls} AS chart"
+        );
+        let errors = pass::errors(&text);
+        for id in ["writer", "reader"] {
+            if calls.contains(id) {
+                assert!(
+                    errors
+                        .iter()
+                        .any(|(m, _)| m.contains(&format!("input to `{id}`"))
+                            && m.contains("`n`, written by `writer`")),
+                    "{text}: {errors:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn state_rows_allow_current_upstream_data_and_explicit_snapshots() {
+    for condition in ["x>=cutoff", "x>=avenger.previous.cutoff"] {
+        let text = format!(
+            "DECLARE n,cutoff INT64 DEFAULT 1; SET cutoff=cutoff+1 OPTIONS(every=100); {INPUT_SUMMARY}
+            FROM t |> WHERE {condition} |> AGGREGATE tally(&n,x) AS chart"
+        );
+        assert_eq!(pass::errors(&text), [], "{text}");
+    }
+}
+
+#[test]
+fn state_rows_do_not_escape_into_timers_defaults_streams_or_selection_writers() {
+    for stmt in [
+        "SET n=(FROM derived |> AGGREGATE COUNT(*)) OPTIONS(every=100)",
+        "CREATE TABLE timed (v INT64) OPTIONS(every=100) AS (FROM derived)",
+        "CREATE EVENT STREAM bad AS (FROM derived)",
+        "CREATE EVENT STREAM bad AS (FROM avenger.events |> WHERE EXISTS(FROM derived))",
+        "SET pick = x > (FROM derived |> AGGREGATE COUNT(*))",
+    ] {
+        let sql = format!(
+            "DECLARE sel SELECTION;
+            CREATE COMPONENT sample(INOUT pick SELECTION, x INT64 COLUMN) BEGIN
+            DECLARE n INT64;
+            CREATE VIEW raw_rows AS (FROM GROUP ROWS |> SELECT x AS v);
+            CREATE VIEW derived AS (FROM raw_rows);
+            {stmt};
+            FROM one_row |> AGGREGATE mark_text(text=>'ok') AS chart;
+            END; FROM t |> AGGREGATE sample(&sel,x) AS chart"
+        );
+        let errors = pass::errors(&sql);
+        assert!(
+            errors.iter().any(|(m, _)| m.contains("GROUP ROWS")
+                || m.contains("stream")
+                || m.contains("subquer")),
+            "{stmt}: {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn state_rows_in_nested_components_and_separate_panels() {
+    let text = "CREATE COMPONENT label_count(v INT64) BEGIN
+        DECLARE n INT64;
+        SET n=(FROM GROUP ROWS |> AGGREGATE SUM(v));
+        FROM one_row |> AGGREGATE mark_text(text=>FORMAT('total %d',n)) AS chart;
+    END;
+    CREATE COMPONENT pair(v INT64) BEGIN
+        FROM GROUP ROWS |> AGGREGATE label_count(v*10, id=>'inner') AS chart;
+    END;
+    FROM t |> EXTEND MOD(x,2) AS k
+    |> AGGREGATE pair(x, id=>'parent') AS chart GROUP BY k
+    |> AGGREGATE facet_wrap(chart,k) AS chart";
+    let values = tables(&chart(text).await).join(" ");
+    assert!(
+        values.contains("total 20") && values.contains("total 40"),
+        "{values}"
+    );
+}
+
+#[tokio::test]
+async fn state_rows_only_read_the_projected_columns_and_do_not_add_a_table() {
+    let text = "DECLARE n INT64 DEFAULT 0;
+        CREATE COMPONENT summary(INOUT total INT64,v FLOAT64) BEGIN
+          SET total=(FROM GROUP ROWS AS g |> WHERE g.v>1.5 |> AGGREGATE COUNT(*));
+          FROM one_row |> AGGREGATE mark_text(text=>CAST(total AS STRING)) AS chart;
+        END;
+        FROM t |> AGGREGATE summary(&n,x) AS chart";
+    let a = pass::analysis(text);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    assert!(!a
+        .statements
+        .iter()
+        .any(|s| matches!(s.plan, StatementPlan::Table { .. })));
+    let view = a.plan.as_ref().unwrap().display_indent().to_string();
+    assert!(!view.contains("TableScan: t"), "{view}");
+    chart(text).await;
+    chart(&text.replace("FROM t", "FROM t |> WHERE FALSE")).await;
+}
+
+#[test]
+fn state_rows_respect_selection_publication_even_with_exclusion() {
+    for filter in ["f", "selected(f,exclude=>'writer')"] {
+        let text = format!(
+            "DECLARE f SELECTION; DECLARE n INT64 DEFAULT 0;
+            SET f=x=1 OPTIONS(id='writer'); {INPUT_SUMMARY}
+            FROM t |> WHERE {filter} |> AGGREGATE tally(&n,x) AS chart"
+        );
+        let errors = pass::errors(&text);
+        assert!(
+            errors
+                .iter()
+                .any(|(m, _)| m.contains("before its SET writers")),
+            "{errors:?}"
+        );
+    }
+    let text = format!(
+        "DECLARE f SELECTION; DECLARE n INT64 DEFAULT 0; {INPUT_SUMMARY}
+        FROM t |> WHERE f |> AGGREGATE tally(&n,x) AS chart"
+    );
+    assert_eq!(pass::errors(&text), []);
+}
+
+#[tokio::test]
+async fn state_rows_in_tools_follow_the_host_filter_and_keep_the_host_scales() {
+    let host = "mark_symbol(x=>body_mass_g,y=>flipper_length_mm,id=>'dots')";
+    let input = "FROM penguins |> WHERE body_mass_g > 4000";
+    let alone = chart(&format!("{input} |> AGGREGATE layer({host}) AS chart")).await;
+    let text = format!(
+        "CREATE TOOL snap(v FLOAT64) BEGIN
+        DECLARE nearest FLOAT64;
+        SET nearest = (FROM GROUP ROWS |> ORDER BY ABS(v-4200) |> LIMIT 1 |> SELECT v);
+        FROM one_row |> AGGREGATE mark_rule(x=>nearest, id=>'rule') AS chart;
+        END;
+        {input} |> AGGREGATE layer({host}, tools=>[snap(body_mass_g,id=>'snap')]) AS chart"
+    );
+    let joined = chart(&text).await;
+    assert_eq!(domains(&joined), domains(&alone));
+    assert!(joined
+        .resolve()
+        .tree
+        .layers
+        .iter()
+        .any(|l| l.identity.name() == "snap.rule" && l.layer.fits_no_scale()));
+}
+
+#[tokio::test]
+async fn state_rows_materialize_only_on_request_and_timers_can_read_the_result() {
+    let text = "DECLARE n FLOAT64;
+        CREATE COMPONENT sample(OUT total FLOAT64, v FLOAT64) BEGIN
+            DECLARE tick_value FLOAT64;
+            CREATE TABLE held AS (FROM GROUP ROWS);
+            SET tick_value=(FROM held |> AGGREGATE SUM(v)) OPTIONS(every=10);
+            SET total=(FROM held |> AGGREGATE SUM(v));
+            FROM held |> AGGREGATE mark_text(text=>CAST(tick_value AS STRING)) AS chart;
+        END;
+        FROM t |> AGGREGATE sample(&n,RAND()) AS chart";
+    let a = pass::analysis(text);
+    assert!(a.diagnostics.is_empty(), "{:?}", a.diagnostics);
+    assert_eq!(
+        a.statements
+            .iter()
+            .filter(|s| matches!(s.plan, StatementPlan::Table { .. }))
+            .count(),
+        1
+    );
+    chart(text).await;
 }
