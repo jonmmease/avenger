@@ -3,7 +3,7 @@ avenger-query-web f988cd3bdb8d452d8e76cbab895d8eb9f878815a
 avenger-query-graph e58f2c940485a10da50627ae13273ccadd760f4f
 avenger-sql-js-functions b3a10983db3efd09d19021ef0c0bc28aff8daee1
 avenger-sql-external-functions 34262b11e2e6635bf39c449ae7bca7ba81ee7662
-avenger-sql-wasm-functions-interface 43bfcda6957fd1dab82beb9e2d84981c60df0809
+avenger-sql-wasm-functions-interface d2f2d890f09d5f732ad511ea35f9396dea7ac652
 avenger-sql-wasm-functions d225563c1f5fbeb04aae3f3221b2978d6260c4a4
 avenger-sql-wasm-functions-browser 4c25b78d993fd73c5bc993c4cbdf4631aeeb6ad2
 avenger-lock f612fac5a479d1028eedf5e7d1a064ddbf6a9957

@@ -10,7 +10,5 @@ panic = "abort"
 opt-level = 3
 lto = true
 strip = true
-[features]
-small = []
 [dependencies]
 wit-bindgen = "=0.41.0"

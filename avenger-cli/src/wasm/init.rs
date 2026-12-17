@@ -41,7 +41,6 @@ fn files(language: Language) -> Vec<File> {
                 template!("native", "README.md"),
                 template!("native", "FinishComponent.cmake"),
                 template!("native", "conanfile.txt"),
-                template!("native", "conan.lock"),
                 template!("native", "settings_user.yml"),
             ]);
             if matches!(language, Language::C) {

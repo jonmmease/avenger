@@ -1,6 +1,3 @@
-#[cfg(feature = "small")]
-wit_bindgen::generate!({path:"square.wit",world:"example"});
-#[cfg(not(feature = "small"))]
 wit_bindgen::generate!({path:"demo.wit",world:"example"});
 use avenger::demo::columns::*;
 struct Demo;
@@ -17,7 +14,6 @@ impl exports::avenger::demo::functions::Guest for Demo {
         }
         Ok(x)
     }
-    #[cfg(not(feature = "small"))]
     fn project(
         features: FixedSizeListF64Column,
         neighbors: Option<i64>,
@@ -36,7 +32,6 @@ impl exports::avenger::demo::functions::Guest for Demo {
         }
         Ok(p)
     }
-    #[cfg(not(feature = "small"))]
     fn degrees(ids: Strings, parents: StringLists) -> Result<Positions, String> {
         let n = ids.offsets.len() - 1;
         if parents.offsets.len() != n + 1 {
@@ -49,7 +44,6 @@ impl exports::avenger::demo::functions::Guest for Demo {
         })
     }
 }
-#[cfg(not(feature = "small"))]
 impl exports::avenger::demo::grouped_sum::Guest for Demo {
     fn initialize(groups: u32) -> Result<Float64Column, String> {
         Ok(Float64Column {

@@ -15,7 +15,7 @@ Keep WASI_SDK_PATH and CONAN_HOME set for each build. Run these commands in this
 
 ```sh
 conan install . -pr:h ./wasi -pr:b default --build=missing -of build \
-  -c:h tools.cmake.cmaketoolchain:user_presets= --lockfile=conan.lock
+  -c:h tools.cmake.cmaketoolchain:user_presets=
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/build/conan_toolchain.cmake" \
   -DCONAN_GENERATORS="$PWD/build"
@@ -24,10 +24,16 @@ avenger wasm check build/dist/square.wasm
 ```
 
 Edit api.wit and update the export in the guest source. CMake regenerates
-the bindings. To add a dependency, list it under [requires] in conanfile.txt.
-Run `conan lock create . -pr:h ./wasi -pr:b default --lockfile=conan.lock --lockfile-partial --lockfile-clean --lockfile-out=conan.lock`,
-then rerun the commands above in a fresh build directory. Commit the updated lock. Some packages need
-a WASI recipe or explicit CMake target selection.
+the bindings. When you add or change dependencies under `[requires]` in
+`conanfile.txt`, create or update the lockfile.
+
+```sh
+conan lock create . -pr:h ./wasi -pr:b default --lockfile-partial --lockfile-clean
+```
+
+Commit `conan.lock` and rerun the build commands in a fresh build directory.
+Conan uses this file automatically when present. Some packages need a WASI
+recipe or explicit CMake target selection.
 
 If the component still imports WASI services, install wasi-virt and change
 the last line of CMakeLists.txt to `finish_component(guest square VIRTUALIZE)`.
