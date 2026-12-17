@@ -7,6 +7,7 @@
 pub mod matcher;
 pub(crate) mod node;
 pub mod pattern;
+pub mod resume;
 
 pub use matcher::{Match, Skip, Tail, matches, tail_matches};
 pub use node::{MatchRecognizeCall, call_of, plan};

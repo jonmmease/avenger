@@ -452,6 +452,201 @@ impl Pass<'_> {
         }
     }
 
+    /// Use the ordinary name and type rules for DEFINE and MEASURES. Only
+    /// the input of the measures is different: a stream already knows the
+    /// position, final match ordinal and label of each contributing row.
+    pub(super) fn stream_match(
+        &mut self,
+        rows: Rows,
+        clause: &ast::MatchRecognizeClause,
+        range: TextRange,
+    ) -> Option<(Rows, avenger_streaming::declaration::Recognition)> {
+        use avenger_streaming::declaration::Recognition;
+        use datafusion::arrow::datatypes::Field;
+        let (variables, conditions, ok) = self.mr_variables(clause);
+        if !ok {
+            return None;
+        }
+        let mut used = vec![false; variables.len()];
+        let pattern = self.pattern(
+            &clause.row_pattern()?.pattern_alternation()?,
+            &variables,
+            &mut used,
+        )?;
+        if let Some((name, at)) = variables
+            .iter()
+            .zip(&used)
+            .find_map(|(v, u)| (!*u).then_some(v))
+        {
+            self.error(*at, format!("Pattern variable `{name}` is not used"));
+            return None;
+        }
+        if let Err(e) =
+            node::resume::validate(&pattern).and_then(|_| Program::compile(&pattern).map(|_| ()))
+        {
+            self.error(clause.row_pattern()?.syntax().text_range(), e);
+            return None;
+        }
+        let depth = self.outers.len();
+        self.match_recognize.push(Frame {
+            depth,
+            clause: Clause::Define,
+            name: DEFINE_CLAUSE,
+            variables: variables.clone(),
+            copies: vec![],
+            groups: vec![],
+            position: None,
+            value_fields: vec![],
+            modifiers: vec![],
+        });
+        let (flags, ok) = self.mr_conditions(&rows, &conditions, &[], &[], true);
+        self.match_recognize.pop();
+        if !ok {
+            return None;
+        }
+        let input = rows.plan.clone()?;
+        let mut previous = vec![];
+        let mut extra = vec![];
+        let mut tests = vec![];
+        for (i, flag) in flags.into_iter().enumerate() {
+            let result = flag
+                .transform_up(|e| {
+                    if marker_args(&e, "NEXT").is_some() {
+                        return datafusion::common::plan_err!(
+                            "NEXT needs future input. Use PREV(column) in a stream."
+                        );
+                    }
+                    if let Some(args) = marker_args(&e, "PREV") {
+                        let [Expr::Column(c), Expr::Literal(ScalarValue::Int64(Some(1)), _)] = args
+                        else {
+                            return datafusion::common::plan_err!(
+                                "Stream navigation requires PREV(column) without an offset"
+                            );
+                        };
+                        let index = input.schema().index_of_column(c)?;
+                        let field = format!("$prev{index}");
+                        if !previous.contains(&index) {
+                            previous.push(index);
+                            extra.push(Field::new(
+                                &field,
+                                input.schema().field(index).data_type().clone(),
+                                true,
+                            ));
+                        }
+                        return Ok(Transformed::yes(Expr::Column(Column::from_name(field))));
+                    }
+                    Ok(Transformed::no(e))
+                })
+                .map_err(|e| self.datafusion_error(range, e))
+                .ok()?;
+            tests.push(result.data.alias(format!("$label{i}")));
+        }
+        let defined = stream_table(&input, extra)
+            .and_then(|plan| LogicalPlanBuilder::from(plan).project(tests)?.build())
+            .map_err(|e| self.datafusion_error(range, e))
+            .ok()?;
+        if let Err(e) = super::streams::check_ops(&defined) {
+            self.error(range, e);
+            return None;
+        }
+        let names = variables.iter().map(|(name, _)| name.clone()).collect();
+        if clause.all_rows_per_match().is_some() {
+            self.error(range, "Live matches are not available in this build");
+            return None;
+        }
+        let measures = clause.measures()?.measures().collect::<Vec<_>>();
+        for measure in &measures {
+            for call in measure
+                .syntax()
+                .descendants()
+                .filter_map(ast::CallExpr::cast)
+            {
+                let name = call.path()?.names()?.join(".").to_ascii_uppercase();
+                if matches!(
+                    name.as_str(),
+                    "CLASSIFIER" | "MATCH_NUMBER" | "MATCH_ROW_NUMBER"
+                ) || call.arg_list().is_some_and(|a| {
+                    a.distinct_kw().is_some()
+                        || a.call_where().is_some()
+                        || a.order_by().is_some()
+                        || a.having_clause().is_some()
+                        || a.call_limit().is_some()
+                        || a.null_treatment().is_some()
+                }) {
+                    self.error(call.syntax().text_range(),"Use FIRST, LAST, COUNT, MIN or MAX without modifiers for completed stream matches.");
+                    return None;
+                }
+            }
+        }
+        let output_names = self.mr_output_names(&[], &measures);
+        let position = unused_name(input.schema(), "$position");
+        let number = unused_name(input.schema(), MATCH_NUMBER);
+        let classifier = unused_name(input.schema(), CLASSIFIER);
+        let plan = stream_table(
+            &input,
+            vec![
+                Field::new(&position, DataType::Int64, false),
+                Field::new(&number, DataType::Int64, false),
+                Field::new(&classifier, DataType::Utf8, false),
+            ],
+        )
+        .map_err(|e| self.datafusion_error(range, e))
+        .ok()?;
+        let (plan, copies) = self
+            .mr_copies(plan, &rows, &variables)
+            .map_err(|e| self.datafusion_error(range, e))
+            .ok()?;
+        let matched = Matched {
+            depth,
+            variables: &variables,
+            copies,
+            partition: &[],
+            partition_columns: vec![],
+            partition_syntax: &[],
+            columns: MatchColumns {
+                number: Column::from_name(number),
+                position: Column::from_name(position),
+                classifier: Column::from_name(classifier),
+            },
+            output_names: &output_names,
+        };
+        let mut output = self.mr_measures(&rows, plan, &measures, &matched, range, true)?;
+        let measures = output.plan.take()?;
+        let fields = measures.schema().fields();
+        let visible = fields.len() - 1;
+        output.columns.truncate(visible);
+        output.vars = super::reshape::alias_var(clause.alias(), &output.columns);
+        output.plan = Some(LogicalPlan::EmptyRelation(
+            datafusion::logical_expr::logical_plan::EmptyRelation {
+                produce_one_row: false,
+                schema: std::sync::Arc::new(
+                    DFSchema::new_with_metadata(
+                        measures
+                            .schema()
+                            .iter()
+                            .take(visible)
+                            .map(|(q, f)| (q.cloned(), f.clone()))
+                            .collect(),
+                        Default::default(),
+                    )
+                    .map_err(|e| self.datafusion_error(range, e))
+                    .ok()?,
+                ),
+            },
+        ));
+        Some((
+            output,
+            Recognition {
+                input,
+                defined,
+                previous,
+                names,
+                pattern,
+                measures,
+            },
+        ))
+    }
+
     /// The rows of a `MATCH_RECOGNIZE` over `rows`.
     pub(super) fn match_recognize(
         &mut self,
@@ -537,7 +732,7 @@ impl Pass<'_> {
         });
         let (partition, order, keys_ok) = self.mr_keys(&rows, clause, &partition_syntax);
         let (conditions, conditions_ok) =
-            self.mr_conditions(&rows, &conditions, &partition, &order);
+            self.mr_conditions(&rows, &conditions, &partition, &order, false);
         let frame = self.match_recognize.pop().expect("the frame");
         ok = ok && keys_ok && conditions_ok;
         if rows.plan.is_none() || !ok {
@@ -594,7 +789,7 @@ impl Pass<'_> {
             },
             output_names: &output_names,
         };
-        match self.mr_measures(&rows, plan, &measures, &matched, range) {
+        match self.mr_measures(&rows, plan, &measures, &matched, range, false) {
             Some(rows) => {
                 let vars = super::reshape::alias_var(clause.alias(), &rows.columns);
                 Rows { vars, ..rows }
@@ -773,6 +968,7 @@ impl Pass<'_> {
         conditions: &[Option<ast::Expr>],
         partition: &[Expr],
         order: &[SortExpr],
+        stream: bool,
     ) -> (Vec<Expr>, bool) {
         let frame = self.match_recognize.last_mut().expect("the frame");
         frame.clause = Clause::Define;
@@ -791,7 +987,13 @@ impl Pass<'_> {
                 .expr(condition, scope)
                 .filter(|planned| self.mr_local(planned, condition))
                 .and_then(|planned| self.boolean(planned, at, DEFINE_CLAUSE, scope))
-                .and_then(|planned| self.navigated(planned, partition, order, at));
+                .and_then(|planned| {
+                    if stream {
+                        Some(planned)
+                    } else {
+                        self.navigated(planned, partition, order, at)
+                    }
+                });
             match planned {
                 Some(planned) => planned_conditions.push(planned),
                 None => ok = false,
@@ -915,6 +1117,7 @@ impl Pass<'_> {
         measures: &[ast::Measure],
         matched: &Matched,
         range: TextRange,
+        stream: bool,
     ) -> Option<Rows> {
         let columns = &matched.columns;
         let shadowed = |var: &RangeVar| {
@@ -984,6 +1187,22 @@ impl Pass<'_> {
             );
             match self.expr(&expr, scope) {
                 Some(planned) if self.mr_local(&planned, &expr) => {
+                    if stream {
+                        let allowed=planned.apply(|e|{
+                            match e{
+                                Expr::AggregateFunction(a) if !matches!(a.func.name().to_ascii_lowercase().as_str(),"min"|"max"|"count"|"first_value"|"last_value"|"first"|"last")=>return datafusion::common::plan_err!("Use FIRST, LAST, COUNT, MIN or MAX for completed matches, found {}",a.func.name()),
+                                Expr::ScalarFunction(f) if f.func.signature().volatility!=datafusion::logical_expr::Volatility::Immutable=>return datafusion::common::plan_err!("Use immutable expressions in stream measures"),
+                                Expr::Placeholder(_)|Expr::ScalarVariable(..)|Expr::ScalarSubquery(_)=>return datafusion::common::plan_err!("Stream measures cannot read changing state"),
+                                _=>()
+                            }
+                            Ok(TreeNodeRecursion::Continue)
+                        });
+                        if let Err(err) = allowed {
+                            self.datafusion_error(expr.syntax().text_range(), err);
+                            ok = false;
+                            continue;
+                        }
+                    }
                     planned_measures.push((planned, expr.syntax().text_range()))
                 }
                 _ => ok = false,
@@ -1084,6 +1303,13 @@ impl Pass<'_> {
                 name: col.name.clone(),
                 expr: rebased,
                 definition: col.definition,
+            });
+        }
+        if stream {
+            projection.push(Item::Compute {
+                name: "$stream_ordinal".into(),
+                expr: Expr::Column(output[0].clone()),
+                definition: None,
             });
         }
         Some(self.projected(
@@ -1617,4 +1843,38 @@ fn constant_scope<'s>(empty: &'s DFSchema, clause: &'static str) -> Scope<'s> {
         having_inputs: None,
         marked: false,
     }
+}
+
+/// A schema-only scan with unique physical fields and the original SQL
+/// qualifications restored on top. The runtime supplies its batches.
+fn stream_table(
+    input: &LogicalPlan,
+    extra: Vec<datafusion::arrow::datatypes::Field>,
+) -> Result<LogicalPlan> {
+    use datafusion::{
+        arrow::datatypes::Schema,
+        datasource::{empty::EmptyTable, provider_as_source},
+    };
+    use std::sync::Arc;
+    let columns = input
+        .schema()
+        .columns()
+        .into_iter()
+        .chain(extra.iter().map(|f| Column::from_name(f.name())));
+    let fields = input
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.as_ref().clone())
+        .chain(extra.iter().cloned())
+        .enumerate()
+        .map(|(i, f)| f.with_name(format!("c{i}")))
+        .collect::<Vec<_>>();
+    let table = Arc::new(EmptyTable::new(Arc::new(Schema::new(fields))));
+    let builder = LogicalPlanBuilder::scan("_matched", provider_as_source(table), None)?;
+    let projected = columns.enumerate().map(|(i, c)| {
+        Expr::Column(Column::new(Some("_matched"), format!("c{i}")))
+            .alias_qualified(c.relation, c.name)
+    });
+    builder.project(projected)?.build()
 }

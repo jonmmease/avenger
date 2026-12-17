@@ -255,6 +255,7 @@ impl Pass<'_> {
             align,
         } = self.stream_input(query)?;
         let at = query.syntax().text_range();
+        let mut recognition = None;
         for op in query.pipe_operators() {
             use ast::PipeOperator::*;
             let range = op.syntax().text_range();
@@ -273,10 +274,28 @@ impl Pass<'_> {
                     }) {
                         self.error(node.text_range(),"Remove this clause. Stream matches use a single partition and fixed match priority.");
                     } else {
-                        self.error(
-                            range,
-                            "Stream pattern execution is not available in this build",
-                        );
+                        if recognition.is_some() {
+                            self.error(
+                                range,
+                                "Put a second MATCH_RECOGNIZE in another event stream.",
+                            );
+                            return None;
+                        }
+                        if let Some(bad) = op
+                            .syntax()
+                            .descendants()
+                            .find(|n| matches!(n.kind(), K::QUERY | K::OVER_CLAUSE))
+                        {
+                            self.error(
+                                bad.text_range(),
+                                "Stream matches cannot contain subqueries or windows",
+                            );
+                            return None;
+                        }
+                        let (after, spec) = self.stream_match(rows, &c, range)?;
+                        rows = after;
+                        recognition = Some(spec);
+                        continue;
                     }
                     return None;
                 }
@@ -339,6 +358,7 @@ impl Pass<'_> {
             name,
             inputs,
             align,
+            recognition,
             plan,
             schema: Arc::new(Schema::new(fields)),
         })
@@ -363,11 +383,11 @@ fn is_input_seq(plan: &LogicalPlan, col: &datafusion::common::Column) -> bool {
     }
 }
 
-fn check_ops(plan: &LogicalPlan) -> Result<(), String> {
+pub(super) fn check_ops(plan: &LogicalPlan) -> Result<(), String> {
     let mut current = plan;
     loop {
         let input=match current {
-            LogicalPlan::TableScan(_)=>return Ok(()),
+            LogicalPlan::TableScan(_) | LogicalPlan::EmptyRelation(_) => return Ok(()),
             LogicalPlan::Projection(p)=>&p.input,
             LogicalPlan::Filter(f)=>&f.input,
             _=>return Err("Only row-local expressions can define a stream. Move aggregation, windows and sorting into a batch statement.".into())

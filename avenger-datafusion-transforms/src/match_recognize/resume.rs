@@ -1,0 +1,198 @@
+//! A prioritized, resumable interpreter for one append-only partition.
+//! An unfinished preferred path always outranks a later alternative. Reaching
+//! the end of a delivery therefore suspends the interpreter, never settles it.
+use super::{Match, Pattern, Program, pattern::Inst};
+use std::collections::VecDeque;
+
+pub fn validate(pattern: &Pattern) -> Result<(), String> {
+    fn walk(p: &Pattern) -> Result<(), String> {
+        match p {
+            Pattern::Anchor(_) => Err("Stream patterns cannot use anchors".into()),
+            Pattern::Repeat { body, .. } => {
+                if body.matches_empty() {
+                    return Err("A repeated stream pattern must consume a row".into());
+                }
+                walk(body)
+            }
+            Pattern::Concat(parts) | Pattern::Alternation(parts) => parts.iter().try_for_each(walk),
+            _ => Ok(()),
+        }
+    }
+    walk(pattern)?;
+    if pattern.matches_empty() {
+        return Err("A stream match must consume at least one row".into());
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Row {
+    flags: Vec<bool>,
+    seen: Vec<u64>,
+    label: usize,
+}
+
+/// Offsets returned by this interpreter are absolute within the filtered
+/// input. The caller owns payloads and may drop everything before `start`.
+pub struct Resume {
+    program: Program,
+    rows: VecDeque<Row>,
+    start: usize,
+    pc: usize,
+    offset: usize,
+    alternatives: Vec<(usize, usize)>,
+    count: u64,
+    words: usize,
+}
+
+impl Resume {
+    pub fn new(pattern: &Pattern) -> Result<Self, String> {
+        validate(pattern)?;
+        Ok(Self {
+            program: Program::compile(pattern)?,
+            rows: VecDeque::new(),
+            start: 0,
+            pc: 0,
+            offset: 0,
+            alternatives: vec![],
+            count: 0,
+            words: 0,
+        })
+    }
+    pub fn start(&self) -> usize {
+        self.start
+    }
+    pub fn retained_bytes(&self) -> usize {
+        self.words * 8
+            + self.rows.capacity() * size_of::<Row>()
+            + self.alternatives.capacity() * size_of::<(usize, usize)>()
+    }
+    fn advance(&mut self, n: usize) {
+        debug_assert!(n > 0);
+        for r in self.rows.drain(..n) {
+            self.words -= r.seen.capacity() + r.flags.capacity().div_ceil(8)
+        }
+        self.start += n;
+        self.offset = 0;
+        self.pc = 0;
+        self.alternatives.clear();
+    }
+
+    pub fn feed(&mut self, flags: Vec<bool>, out: &mut Vec<Match>) {
+        if self.rows.is_empty() {
+            self.rows.push_back(Row::default())
+        }
+        self.words += flags.capacity().div_ceil(8);
+        self.rows.back_mut().unwrap().flags = flags;
+        self.rows.push_back(Row::default());
+        while self.rows.len() > 1 {
+            let inst = self.program.insts[self.pc];
+            if matches!(inst, Inst::Label(_)) && self.offset + 1 == self.rows.len() {
+                return;
+            }
+            let row = &mut self.rows[self.offset];
+            let word = self.pc / 64;
+            let bit = 1u64 << (self.pc % 64);
+            if row.seen.len() <= word {
+                let old = row.seen.capacity();
+                row.seen.resize(word + 1, 0);
+                self.words += row.seen.capacity() - old;
+            }
+            if row.seen[word] & bit == 0 {
+                row.seen[word] |= bit;
+                match inst {
+                    Inst::Jump(next) => {
+                        self.pc = next;
+                        continue;
+                    }
+                    Inst::Split(first, second) => {
+                        self.alternatives.push((second, self.offset));
+                        self.pc = first;
+                        continue;
+                    }
+                    Inst::Label(v) => {
+                        if row.flags.get(v).copied().unwrap_or(false) {
+                            row.label = v;
+                            self.pc += 1;
+                            self.offset += 1;
+                            continue;
+                        }
+                    }
+                    Inst::Match => {
+                        self.count += 1;
+                        out.push(Match {
+                            number: self.count,
+                            start: self.start,
+                            variables: self
+                                .rows
+                                .iter()
+                                .take(self.offset)
+                                .map(|r| r.label)
+                                .collect(),
+                        });
+                        self.rows[self.offset].seen.fill(0);
+                        self.advance(self.offset);
+                        continue;
+                    }
+                    Inst::Anchor(_) => unreachable!("anchors failed validation"),
+                }
+            }
+            // A failed suffix remains dead when another start reaches it.
+            if let Some((pc, offset)) = self.alternatives.pop() {
+                self.pc = pc;
+                self.offset = offset;
+            } else {
+                self.advance(1)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::match_recognize::{Skip, matches};
+    #[test]
+    fn compare_settled_prefixes() {
+        use Pattern::*;
+        for greedy in [true, false] {
+            let many = Repeat {
+                body: Box::new(Variable(0)),
+                min: 1,
+                max: None,
+                greedy,
+            };
+            for pattern in [
+                many.clone(),
+                Alternation(vec![Concat(vec![many.clone(), Variable(1)]), Variable(0)]),
+                Concat(vec![many.clone(), Variable(1)]),
+            ] {
+                let p = Program::compile(&pattern).unwrap();
+                for bits in 0..4096u32 {
+                    let mut machine = Resume::new(&pattern).unwrap();
+                    let mut out = vec![];
+                    let meets = |i: usize, v: usize| i < 6 && bits & (1 << (2 * i + v)) != 0;
+                    for i in 0..7 {
+                        machine.feed(vec![meets(i, 0), meets(i, 1)], &mut out);
+                        let reference = matches(&p, i + 1, meets, Skip::PastLastRow, false);
+                        assert!(reference.starts_with(&out));
+                        if i == 6 {
+                            assert_eq!(reference, out)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_word_limit() {
+        let mut m =
+            Resume::new(&Pattern::Concat((0..130).map(Pattern::Variable).collect())).unwrap();
+        let mut out = vec![];
+        for _ in 0..130 {
+            m.feed(vec![true; 130], &mut out)
+        }
+        assert_eq!(out[0].variables, (0..130).collect::<Vec<_>>());
+    }
+}
