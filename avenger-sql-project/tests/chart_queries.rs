@@ -2859,133 +2859,32 @@ FROM events
 
 /// Rectangles drawn, moved, and deleted over the plot of an image, as a plot component whose
 /// tables of drags and edits belong to its instance.
-const BOX_ANNOTATOR: &str = "CREATE TOOL box_annotator(
-  INOUT boxes ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>,
-  stroke STRING DEFAULT 'white' NOT AGGREGATE,
-  accent STRING DEFAULT 'orange' NOT AGGREGATE
-)
-OPTIONS (
-  focusable = TRUE,
-  description = 'Rectangles drawn, moved, and deleted on the plot of a layer'
-)
-BEGIN
-  DECLARE selected STRING;
-
-  CREATE TABLE drags AS (
-    FROM avenger.events
-    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up')
-    |> MATCH_RECOGNIZE(
-        ORDER BY seq
-        MEASURES
-          min(seq) AS started,
-          max(seq) AS latest,
-          any_value(press.mark_id) AS target,
-          any_value(press.ts) AS pressed_at,
-          any_value(press.keys.rects) AS box,
-          any_value(press.keys.handles) AS handle,
-          any_value(press.inverted.rects.x) AS px,
-          any_value(press.inverted.rects.y) AS py,
-          last(move.inverted.rects.x) AS mx,
-          last(move.inverted.rects.y) AS my,
-        PATTERN (press move+ release?)
-        DEFINE
-          press AS type = 'mouse_down',
-          move AS type = 'cursor_moved',
-          release AS type = 'mouse_up',
-       )
-  );
-
-  CREATE TABLE edits AS (
-    FROM drags
-    |> SELECT
-        latest,
-        CASE target
-          WHEN 'rects' THEN box.id
-          WHEN 'handles' THEN handle.id
-          ELSE FORMAT('box_%d_%d', UNIX_MILLIS(pressed_at), started)
-        END AS id,
-        CASE target
-          WHEN 'rects' THEN box.x0 + mx - px
-          WHEN 'handles' THEN if(starts_with(handle.corner, 'x0'), mx, handle.x0)
-          ELSE px
-        END AS x0,
-        CASE target
-          WHEN 'rects' THEN box.y0 + my - py
-          WHEN 'handles' THEN if(ends_with(handle.corner, 'y0'), my, handle.y0)
-          ELSE py
-        END AS y0,
-        CASE target
-          WHEN 'rects' THEN box.x1 + mx - px
-          WHEN 'handles' THEN if(starts_with(handle.corner, 'x1'), mx, handle.x1)
-          ELSE mx
-        END AS x1,
-        CASE target
-          WHEN 'rects' THEN box.y1 + my - py
-          WHEN 'handles' THEN if(ends_with(handle.corner, 'y1'), my, handle.y1)
-          ELSE my
-        END AS y1
-    |> UNION ALL (
-         FROM UNNEST(boxes) AS b
-         |> SELECT 0 AS latest, b.id, b.x0, b.y0, b.x1, b.y1
-       )
-  );
-
-  CREATE TABLE deleted AS (
-    FROM avenger.events
-    |> WHERE type = 'click'
-        OR (type = 'mouse_down' AND mark_id IS NULL)
-        OR (type = 'key_press' AND key IN ('Delete', 'Backspace'))
-    |> MATCH_RECOGNIZE(
-        ORDER BY seq
-        MEASURES any_value(coalesce(pick.keys.rects.id, pick.keys.handles.id)) AS id
-        PATTERN (pick remove)
-        DEFINE pick AS type = 'click' AND mark_id IS NOT NULL, remove AS type = 'key_press'
-       )
-  );
-
-  SET selected = (
-    FROM avenger.events
-    |> WHERE type = 'click' OR (type = 'mouse_down' AND mark_id IS NULL)
-    |> ORDER BY seq DESC
-    |> LIMIT 1
-    |> SELECT coalesce(keys.rects.id, keys.handles.id)
-  );
-
-  SET boxes = ARRAY(
-    FROM edits
-    |> EXTEND row_number() OVER (PARTITION BY id ORDER BY latest DESC) AS recent
-    |> WHERE recent = 1 AND id NOT IN (FROM deleted |> SELECT id)
-    |> SELECT AS STRUCT id, least(x0, x1) AS x0, least(y0, y1) AS y0, greatest(x0, x1) AS x1, greatest(y0, y1) AS y1
-  );
-
-  FROM (
-    FROM UNNEST(boxes) AS b
-    |> AGGREGATE mark_rect(
-         x => b.x0, x2 => b.x1, y => b.y0, y2 => b.y1,
-         fill_opacity => 0.1,
-         stroke => value(if(b.id = selected, accent, stroke)),
-         id => 'rects', keys => ['id', 'x0', 'y0', 'x1', 'y1']) AS rects
-  ) CROSS JOIN (
-    FROM UNNEST(boxes) AS b
-    |> WHERE b.id = selected
-    |> CROSS JOIN UNNEST(['x0y0', 'x1y0', 'x0y1', 'x1y1']) AS corner
-    |> AGGREGATE mark_symbol(
-         x => if(starts_with(corner, 'x0'), b.x0, b.x1),
-         y => if(ends_with(corner, 'y0'), b.y0, b.y1),
-         fill => accent, size => 100, shape => 'square',
-         id => 'handles', keys => ['id', 'corner', 'x0', 'y0', 'x1', 'y1']) AS grips
-  )
-  |> SELECT layer(rects, grips);
-END;";
+async fn deliver_input(
+    graph: &avenger_query_graph::chart_graph::ChartGraph,
+    frame: RecordBatch,
+) -> Result<bool> {
+    graph
+        .update(
+            vec![frame],
+            None,
+            false,
+            &Default::default(),
+            &Default::default(),
+        )
+        .await
+}
 
 /// A drag that draws a rectangle, a drag that moves it, and a click on it and the Delete key
 /// that delete it, over the plot of an image, on a live graph.
 #[tokio::test]
 async fn a_plot_component_draws_moves_and_deletes_rectangles_over_an_image() {
     use avenger_chart::events::{frame, types, Event};
+    let report = include_str!("../../examples/quarto-events/reports/events.av.qmd");
+    let tool = &report[report.find("CREATE TOOL box_annotator(").unwrap()..];
+    let tool = &tool[..tool.find("END;").unwrap() + 4];
     let text = format!(
         "DECLARE regions ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> DEFAULT ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>[];
-{BOX_ANNOTATOR}
+{tool}
 FROM UNNEST(['https://example.com/photo.png']) AS file
 |> AGGREGATE layer(
      mark_image(image => file,
@@ -3062,7 +2961,7 @@ FROM UNNEST(['https://example.com/photo.png']) AS file
         frame(&[event(types::MOUSE_UP, Some((300.0, 250.0)), None, None)]),
     ];
     for frame in frames {
-        graph.push(frame).await.unwrap();
+        deliver_input(&graph, frame).await.unwrap();
     }
     let drawn = boxes(first_chart(&graph).await);
     let [row] = drawn.as_slice() else {
@@ -3086,7 +2985,7 @@ FROM UNNEST(['https://example.com/photo.png']) AS file
         frame(&[event(types::MOUSE_UP, Some((170.0, 140.0)), None, None)]),
     ];
     for frame in frames {
-        graph.push(frame).await.unwrap();
+        deliver_input(&graph, frame).await.unwrap();
     }
     assert_eq!(
         boxes(first_chart(&graph).await),
@@ -3110,13 +3009,13 @@ FROM UNNEST(['https://example.com/photo.png']) AS file
         frame(&[elsewhere]),
     ];
     for frame in frames {
-        graph.push(frame).await.unwrap();
+        deliver_input(&graph, frame).await.unwrap();
     }
     assert_eq!(
         boxes(first_chart(&graph).await),
         [format!("{id} 150.0 120.0 350.0 270.0")]
     );
-    graph.push(frame(&[delete])).await.unwrap();
+    deliver_input(&graph, frame(&[delete])).await.unwrap();
     assert_eq!(boxes(first_chart(&graph).await), Vec::<String>::new());
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
@@ -5274,8 +5173,7 @@ async fn push_slider(
 ) {
     assert_eq!(frames.len(), expected.len());
     for (index, (events, expected)) in frames.into_iter().zip(expected).enumerate() {
-        graph
-            .push(avenger_chart::events::frame(&events))
+        deliver_input(graph, avenger_chart::events::frame(&events))
             .await
             .unwrap();
         let at: f64 = slider_field(&first_chart(graph).await, "thumb", "thumb_at")
@@ -5409,8 +5307,7 @@ async fn the_thumb_of_a_slider_shades_for_the_pointer_and_rings_for_the_keyboard
         (vec![events.key("ArrowRight", "mass")], "#f7f7fa", "1.0"),
     ];
     for (index, (frame, shade, ring)) in steps.into_iter().enumerate() {
-        graph
-            .push(avenger_chart::events::frame(&frame))
+        deliver_input(&graph, avenger_chart::events::frame(&frame))
             .await
             .unwrap();
         let chart = first_chart(&graph).await;
@@ -5447,8 +5344,7 @@ async fn a_press_that_a_drag_of_a_slider_does_not_take_ends_the_drag_and_keeps_i
         (vec![events.release(6.0)], 6.0, "#f7f7fa"),
     ];
     for (index, (frame, at, shade)) in steps.into_iter().enumerate() {
-        graph
-            .push(avenger_chart::events::frame(&frame))
+        deliver_input(&graph, avenger_chart::events::frame(&frame))
             .await
             .unwrap();
         let chart = first_chart(&graph).await;
@@ -5523,15 +5419,15 @@ FROM one_row
         mark_id: Some("scatter".to_string()),
         ..Event::default()
     };
-    graph.push(frame(&[outside])).await.unwrap();
+    deliver_input(&graph, frame(&[outside])).await.unwrap();
     // Pressing ArrowLeft past `low` clamps immediately, so one ArrowRight moves to 2800.
-    graph.push(key("ArrowLeft", 80)).await.unwrap();
-    graph.push(key("ArrowLeft", 90)).await.unwrap();
+    deliver_input(&graph, key("ArrowLeft", 80)).await.unwrap();
+    deliver_input(&graph, key("ArrowLeft", 90)).await.unwrap();
     assert_eq!(
         ends(first_chart(&graph).await).as_deref(),
         Some("ends 2700 6300")
     );
-    graph.push(key("ArrowRight", 100)).await.unwrap();
+    deliver_input(&graph, key("ArrowRight", 100)).await.unwrap();
     assert_eq!(
         ends(first_chart(&graph).await).as_deref(),
         Some("ends 2800 6300")
@@ -5547,12 +5443,12 @@ FROM one_row
         plot_marks: vec![Some("weights.hi.down".to_string())],
         ..Event::default()
     };
-    graph.push(frame(&[click])).await.unwrap();
+    deliver_input(&graph, frame(&[click])).await.unwrap();
     assert_eq!(
         ends(first_chart(&graph).await).as_deref(),
         Some("ends 2800 6200")
     );
-    graph.push(key("ArrowLeft", 300)).await.unwrap();
+    deliver_input(&graph, key("ArrowLeft", 300)).await.unwrap();
     assert_eq!(
         ends(first_chart(&graph).await).as_deref(),
         Some("ends 2800 6100")
@@ -5623,84 +5519,93 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(50.0, 80.0)])
         Some("at none none")
     );
     // Hover moves the crosshair live.
-    graph
-        .push(frame(&[pointer(
+    deliver_input(
+        &graph,
+        frame(&[pointer(
             &mut seq,
             types::CURSOR_MOVED,
             Some(22.5),
             Some(45.0),
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         readout(first_chart(&graph).await).as_deref(),
         Some("at 22.5 45.0")
     );
     // Leaving the plot clears an unpinned crosshair.
-    graph
-        .push(frame(&[pointer(&mut seq, types::CURSOR_LEFT, None, None)]))
-        .await
-        .unwrap();
+    deliver_input(
+        &graph,
+        frame(&[pointer(&mut seq, types::CURSOR_LEFT, None, None)]),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         readout(first_chart(&graph).await).as_deref(),
         Some("at none none")
     );
     // Left click pins at the clicked coordinate; moving or leaving keeps the pin.
-    graph
-        .push(frame(&[pointer(
-            &mut seq,
-            types::CLICK,
-            Some(30.0),
-            Some(60.0),
-        )]))
-        .await
-        .unwrap();
+    deliver_input(
+        &graph,
+        frame(&[pointer(&mut seq, types::CLICK, Some(30.0), Some(60.0))]),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         readout(first_chart(&graph).await).as_deref(),
         Some("at 30.0 60.0")
     );
-    graph
-        .push(frame(&[pointer(
+    deliver_input(
+        &graph,
+        frame(&[pointer(
             &mut seq,
             types::CURSOR_MOVED,
             Some(40.0),
             Some(70.0),
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         readout(first_chart(&graph).await).as_deref(),
         Some("at 30.0 60.0")
     );
-    graph
-        .push(frame(&[pointer(&mut seq, types::CURSOR_LEFT, None, None)]))
-        .await
-        .unwrap();
+    deliver_input(
+        &graph,
+        frame(&[pointer(&mut seq, types::CURSOR_LEFT, None, None)]),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         readout(first_chart(&graph).await).as_deref(),
         Some("at 30.0 60.0")
     );
     // Second left click unpins and resumes live hover.
-    graph
-        .push(frame(&[
+    deliver_input(
+        &graph,
+        frame(&[
             pointer(&mut seq, types::CURSOR_MOVED, Some(15.0), Some(25.0)),
             pointer(&mut seq, types::CLICK, Some(15.0), Some(25.0)),
-        ]))
-        .await
-        .unwrap();
+        ]),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         readout(first_chart(&graph).await).as_deref(),
         Some("at 15.0 25.0")
     );
-    graph
-        .push(frame(&[pointer(
+    deliver_input(
+        &graph,
+        frame(&[pointer(
             &mut seq,
             types::CURSOR_MOVED,
             Some(18.0),
             Some(28.0),
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         readout(first_chart(&graph).await).as_deref(),
         Some("at 18.0 28.0")
@@ -5814,18 +5719,24 @@ FROM UNNEST([10.0, 30.0]) AS col_yr
     // Timer is disabled while paused.
     assert!(!tick(&graph, 500).await);
     // Step buttons move by `step`.
-    graph.push(frame(&[click(&mut seq, "next")])).await.unwrap();
+    deliver_input(&graph, frame(&[click(&mut seq, "next")]))
+        .await
+        .unwrap();
     assert_eq!(
         read_yr(first_chart(&graph).await).as_deref(),
         Some("yr 15.0")
     );
-    graph.push(frame(&[click(&mut seq, "prev")])).await.unwrap();
+    deliver_input(&graph, frame(&[click(&mut seq, "prev")]))
+        .await
+        .unwrap();
     assert_eq!(
         read_yr(first_chart(&graph).await).as_deref(),
         Some("yr 10.0")
     );
     // Play arms the timer on the next host frame; subsequent ticks advance and wrap past 30 back to 10.
-    graph.push(frame(&[click(&mut seq, "play")])).await.unwrap();
+    deliver_input(&graph, frame(&[click(&mut seq, "play")]))
+        .await
+        .unwrap();
     assert!(!tick(&graph, 1000).await);
     let expected = ["yr 15.0", "yr 20.0", "yr 25.0", "yr 30.0", "yr 10.0"];
     for (i, want) in expected.iter().enumerate() {
@@ -5833,43 +5744,53 @@ FROM UNNEST([10.0, 30.0]) AS col_yr
         assert_eq!(read_yr(first_chart(&graph).await).as_deref(), Some(*want));
     }
     // Space pauses playback.
-    graph.push(frame(&[key(&mut seq, "Space")])).await.unwrap();
+    deliver_input(&graph, frame(&[key(&mut seq, "Space")]))
+        .await
+        .unwrap();
     assert_eq!(
         read_yr(first_chart(&graph).await).as_deref(),
         Some("yr 10.0")
     );
     assert!(!tick(&graph, 5000).await);
     // Drag on track snaps to nearest step; Escape cancels drag.
-    graph
-        .push(frame(&[
+    deliver_input(
+        &graph,
+        frame(&[
             track_event(&mut seq, types::MOUSE_DOWN, 22.0, Some("track")),
             track_event(&mut seq, types::MOUSE_UP, 22.0, None),
-        ]))
-        .await
-        .unwrap();
+        ]),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         read_yr(first_chart(&graph).await).as_deref(),
         Some("yr 20.0")
     );
-    graph
-        .push(frame(&[
+    deliver_input(
+        &graph,
+        frame(&[
             track_event(&mut seq, types::MOUSE_DOWN, 29.0, Some("track")),
             key(&mut seq, "Escape"),
             track_event(&mut seq, types::MOUSE_UP, 29.0, None),
-        ]))
-        .await
-        .unwrap();
+        ]),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         read_yr(first_chart(&graph).await).as_deref(),
         Some("yr 20.0")
     );
     // Home / End / Arrow keys.
-    graph.push(frame(&[key(&mut seq, "End")])).await.unwrap();
+    deliver_input(&graph, frame(&[key(&mut seq, "End")]))
+        .await
+        .unwrap();
     assert_eq!(
         read_yr(first_chart(&graph).await).as_deref(),
         Some("yr 30.0")
     );
-    graph.push(frame(&[key(&mut seq, "Home")])).await.unwrap();
+    deliver_input(&graph, frame(&[key(&mut seq, "Home")]))
+        .await
+        .unwrap();
     assert_eq!(
         read_yr(first_chart(&graph).await).as_deref(),
         Some("yr 10.0")
@@ -5881,8 +5802,7 @@ FROM UNNEST([10.0, 30.0]) AS col_yr
     let queries_once = [project.run_chart(CHART, &text_once).await.unwrap()];
     let graph_once = ChartQuery::chart_graph_of(&queries_once).unwrap();
     let (mut seq2, click2) = make_events([10.0, 30.0]);
-    graph_once
-        .push(frame(&[click2(&mut seq2, "play")]))
+    deliver_input(&graph_once, frame(&[click2(&mut seq2, "play")]))
         .await
         .unwrap();
     assert!(!tick(&graph_once, 100).await);
@@ -5899,8 +5819,7 @@ FROM UNNEST([10.0, 30.0]) AS col_yr
     // Auto-paused at 30: timer no longer fires.
     assert!(!tick(&graph_once, 900).await);
     // Clicking Play while parked at 30 restarts at 10 and resumes playing.
-    graph_once
-        .push(frame(&[click2(&mut seq2, "play")]))
+    deliver_input(&graph_once, frame(&[click2(&mut seq2, "play")]))
         .await
         .unwrap();
     assert_eq!(

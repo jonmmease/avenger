@@ -538,8 +538,8 @@ CREATE COMPONENT counter(
     color STRING DEFAULT 'steelblue' NOT AGGREGATE,
 ) OPTIONS (description = 'A button that counts its clicks')
 BEGIN
-    SET n_clicks = (
-        FROM avenger.events
+    SET n_clicks = IFNULL(n_clicks, 0) + (
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -667,8 +667,8 @@ DECLARE mean_mass FLOAT64 DEFAULT (FROM penguins |> AGGREGATE AVG(body_mass_g));
 
 CREATE TOOL mean_rule(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
 BEGIN
-    SET n_clicks = (
-        FROM avenger.events
+    SET n_clicks = IFNULL(n_clicks, 0) + (
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'rule'
         |> AGGREGATE COUNT(*)
     );
@@ -704,7 +704,7 @@ CREATE COMPONENT mass_slider(INOUT v FLOAT64, col FLOAT64)
 OPTIONS (orient = 'bottom')
 BEGIN
     SET v = IFNULL((
-        FROM avenger.events
+        FROM avenger.new_events
         |> WHERE type IN ('mouse_down', 'cursor_moved') AND inverted.track.x IS NOT NULL
         |> ORDER BY seq DESC
         |> LIMIT 1
@@ -761,11 +761,11 @@ DECLARE high FLOAT64;
 CREATE COMPONENT knob(OUT v FLOAT64, active BOOL NOT AGGREGATE)
 OPTIONS (focusable = TRUE)
 BEGIN
-    SET v = IFNULL((
-        FROM avenger.events
+    SET v = IFNULL(v, 0) + (
+        FROM avenger.new_events
         |> WHERE (type = 'click' AND mark_id = 'thumb') OR (active AND type = 'key_press')
         |> AGGREGATE COUNT(*)
-    ), 0);
+    );
     FROM one_row
     |> AGGREGATE mark_symbol(x => value(0.5), y => value(0.5), size => 300, id => 'thumb') AS chart;
 END;
@@ -955,19 +955,22 @@ IMPORT MODULE fixture.*;
 
 Use [`avenger interact`](../avenger-cli/README.md#scripted-interaction) to replay input offscreen, inspect event rows and selections, and record a chart. The command advances the clock of scheduled statements with the script.
 
-The built-in table `avenger.events` holds the events of the pointer and of the keyboard on the charts of a script, one row for each event, in their order. A query reduces the events to what a chart needs, such as the latest click, and the chart follows the reader in a window of `avenger view` and in a page:
+The built-in stream `avenger.events` supplies pointer, keyboard and scheduled variable events.
+A stream consumes new rows in order. An ordinary query reads a finite input. Use
+`NEW_EVENTS(source)` in a variable `SET` or a typed table to connect the two.
 
 ```sql
 IMPORT MODULE fixture.*;
 DECLARE picked STRING;
 
-SET picked = (
+CREATE EVENT STREAM taps AS (
   FROM avenger.events
   |> WHERE type = 'click' AND mark_id = 'bars'
-  |> ORDER BY seq DESC
-  |> LIMIT 1
-  |> SELECT keys.bars.species
+  |> SELECT keys.bars.species AS choice
 );
+SET picked = IFNULL((
+  FROM NEW_EVENTS(taps) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT choice
+), picked);
 
 FROM penguins
 |> WHERE picked IS NULL OR species = picked
@@ -980,11 +983,52 @@ FROM penguins
 - A mark with an `id` has a field of its name in three struct columns. `keys.bars` holds the `keys` of the mark `bars`, with the names and the types of their columns, in the rows of an event on an instance of the mark. `inverted.bars` holds the position of the pointer through the scales of the mark, as `inverted.bars.x`, in the rows of an event in a plot that draws the mark, on an instance or not. `domain.bars` holds the domains of the scales of its positions, as arrays, in the same rows and in key rows while its instance has the keyboard focus, and a navigation changes them from the row after its input. A facet with an `id` has a field in the struct column `facet`, as `facet.panels.island`, which holds the key of the panel of the event.
 - A statement has the fields of the marks and of the facets that it names, which are those of the other statements of the script, above the read or below it. So a read of the events of a mark stands in another statement than the mark.
 - A chart follows the events of its own mark through a name with a declared type, as `picked` above: the read stands above the statement of the mark, which reads the variable. The declaration is the type of a `DECLARE`, or the column list of a temporary table, as `CREATE TABLE picked (species STRING) AS ...`. Without it, the read has an error that names the declaration to add. A statement of a mark that does not read the result of the read needs no declaration.
-- A script reads the events in the query of a `SET` of a variable, in the query of a `CREATE TABLE`, and in the query of a chart. The table has no row before the first event, so a scalar subquery of it gives `NULL`, and a `SET` gives the first state of its variable with `IFNULL` or with an aggregate that has a value over no row, such as `COUNT`. A run that happens once reads no event, so an image of `avenger render` shows a chart before any event.
-- A query of the events runs incrementally when it reduces them with an aggregate, with `DISTINCT`, with an `ORDER BY ... LIMIT` whose last key is `seq` and whose count is a literal or a variable that no widget, event, or schedule changes, or with a `MATCH_RECOGNIZE` ordered by `seq`, over steps that read one event at a time, such as `WHERE` and `SELECT`. Each frame of events then costs the query its new events. A join of the result with a table, or a filter of it, runs after the reduction. An `ORDER BY ... LIMIT` directly over the matches of a `MATCH_RECOGNIZE` keeps only the matches of its limit, as `ORDER BY last_seq DESC |> LIMIT 1` keeps the latest match. A pattern whose last variable is optional matches a gesture in progress, so the measures of a drag follow the pointer.
-- A query that does not reduce the events so, such as one with a window function or a join over the events themselves, reads every event again at each frame. It gives the same rows, and `avenger check` gives it a warning at the operator that causes it, with a help that tells what to write in its place.
-- A query that runs incrementally can still have a cost that grows, and `avenger check` gives each such cost a warning too. A pointer move can start a match of a `MATCH_RECOGNIZE` whose first variable does not test `type`, as `a AS mark_id = 'track'`, so a match stays for each move. A match that can end in a repetition of a variable with the condition `TRUE` has no row that closes it. An aggregate with `seq` as a group key keeps a group for each event. A reduction that reads a variable which a statement over the events or on a schedule sets builds again from every event at each new value. A lower bound of `seq` or of a timestamp of the events is the form without that cost, as `|> WHERE ts >= since` or `|> WHERE seq > n - 10` before the reduction: a new value builds the reduction from the events at and after it. The comparison is `>=`, `>`, or `=`, at the top level of the `WHERE`, between the column itself and a value of variables and literals, and the reduction reads the variable at no other place. Such a bound by a variable that a statement with `every = 'frame'` sets, or by a variable that a `SET` gives such a value, still builds the reduction at each frame, which has its own warning. An `ORDER BY ... LIMIT` over the matches of a `MATCH_RECOGNIZE` keeps every match, and not only the matches of its limit, when the query reads the matches at several places under orders or limits that differ, when its count is no literal, or when the stages or order before the `LIMIT` read a selection or a subquery. A temporary table that holds the order and the limit gives them to each statement that reads it, so its reads are equal.
-- `avenger check --events` lists each read of the events with how it runs: `fast` with its reduction, `grows` with its cost, or `batch` with the causes for which it reads every event again.
+### From input to chart state
+
+Start a stream with `FROM avenger.events`, an earlier stream or `MERGE_EVENTS`. Use
+`WHERE`, `EXTEND` and `SELECT` for deterministic work on each row. Use
+`MATCH_RECOGNIZE` to recognize a gesture. Stream patterns already run in sequence order.
+A completed match can report measures. `ALL ROWS PER MATCH` emits each accepted row as
+it arrives. Use `CLASSIFIER()` to label those rows. See [playback](src/library/standard/avenger/controls.av.sql)
+for a drag with a cancel action. Put variable reads, joins, sorting and general aggregation
+in the consuming statement. Those operations may depend on changing state or future rows.
+
+Each stream numbers its output from 1 in `seq`. A merge follows the input position that
+made each output available. For ties, the arguments' order breaks the tie. A silent input
+never holds up the others. Columns match by name, missing fields get `NULL`, and shared
+fields need a common type as for `FULL OUTER UNION ALL BY NAME`. Each reader advances
+independently. Combine sources before reading them in one statement.
+
+```sql
+DECLARE total INT64 DEFAULT 0;
+CREATE EVENT STREAM steps AS (
+    FROM avenger.events |> WHERE type = 'click' |> SELECT 1 AS delta
+);
+CREATE EVENT STREAM resets AS (
+    FROM avenger.events |> WHERE type = 'key_press' AND key = 'Escape'
+    |> SELECT TRUE AS reset_total
+);
+CREATE EVENT STREAM actions AS (FROM MERGE_EVENTS(steps, resets));
+SET total = ARRAY(
+    FROM NEW_EVENTS(actions) |> ORDER BY seq |> SELECT STRUCT(delta, reset_total)
+).ARRAY_REDUCE(total, (n, action) -> IF(action.reset_total, 0, n + action.delta));
+FROM one_row |> SELECT total
+```
+
+To migrate a counter, add the count of the current batch to the previous total. For a
+latest value, keep the old value on an empty batch. `avenger.new_events` is shorthand
+for `NEW_EVENTS(avenger.events)`. A chart or view reads the resulting variable or table.
+To keep a history, append the fields you need to `avenger.previous.table_name` in a
+typed table and choose when to discard them. That storage grows with the rows you keep.
+See the [events report](../examples/quarto-events/reports/events.av.qmd) for drawing history
+and a game that discards old pipes.
+
+A grouped component sees pointer movement across panels. Start a gesture on a local mark
+using `mark_id`, or test a local inverted position for a plot background. The instance
+can then observe the release outside its panel. Keyboard rows follow focus. Scheduled
+writes inside a component stay private to their instance.
+
+### Scheduled events
 
 A `SET` on a schedule with `events = TRUE` adds a row to the events for each new value of its variable. So a query reads the values that the variable had, and a pattern reads its changes among the clicks:
 
@@ -993,9 +1037,12 @@ DECLARE gap FLOAT64;
 
 SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
 
-FROM avenger.events
-|> WHERE variable = 'gap'
-|> AGGREGATE COUNT(*) AS chances, AVG(value.gap) AS mean
+CREATE TABLE samples (seq INT64, chance FLOAT64) AS (
+    FROM avenger.previous.samples
+    |> UNION ALL (FROM avenger.new_events |> WHERE variable = 'gap' |> SELECT seq, value.gap)
+    |> ORDER BY seq DESC |> LIMIT 3
+);
+FROM samples |> AGGREGATE COUNT(*) AS chances, AVG(chance) AS mean
 ```
 
 - The row has the `type` `set`, the name of the variable in `variable`, and the time of the run in `ts`. `value.gap` is the new value, with the type of the `DECLARE` of `gap`: the struct column `value` has a field of each variable that the statement names in it, and the field is `NULL` in the rows of the other variables and of the pointer.

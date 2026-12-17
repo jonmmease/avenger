@@ -18,129 +18,109 @@ BEGIN
     DECLARE dragging BOOL DEFAULT FALSE;
     DECLARE hovered BOOL DEFAULT FALSE;
     DECLARE ring BOOL DEFAULT FALSE;
-    SET (v, dragging) = (
-        FROM one_row
-        |> WITH RECURSIVE
-            gestures AS (
-                FROM avenger.events AS e
-                |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel', 'key_press')
-                |> EXTEND
-                    IFNULL(domain[SAFE_OFFSET(0)], e.domain.track.x[SAFE_OFFSET(0)]) AS low,
-                    IFNULL(domain[SAFE_OFFSET(1)], e.domain.track.x[SAFE_OFFSET(1)]) AS high
-                |> MATCH_RECOGNIZE(
-                    ORDER BY seq
-                    MEASURES
-                        MIN(seq) AS began,
-                        COUNT(press.seq) AS presses,
-                        COUNT(abort.seq) + COUNT(esc.seq) AS cancels,
-                        COUNT(release.seq) + COUNT(other_down.seq) AS releases,
-                        COALESCE(last(move.inverted.track.x), any_value(press.inverted.track.x)) AS pointed,
-                        any_value(moving.key) AS pressed,
-                        MAX(low) AS low,
-                        MAX(high) AS high
-                    PATTERN (press (move | other)* (abort | esc (move | other)* release? | release | other_down)? | moving)
-                    DEFINE
-                        press AS type = 'mouse_down' AND button = 'left'
-                            AND mark_id IN ('track', 'fill', 'thumb'),
-                        move AS type = 'cursor_moved',
-                        release AS type = 'mouse_up',
-                        abort AS type = 'mouse_cancel',
-                        other_down AS type = 'mouse_down' AND NOT IFNULL(
-                            button = 'left' AND mark_id IN ('track', 'fill', 'thumb'), FALSE),
-                        esc AS key = 'Escape',
-                        other AS type = 'key_press' AND IFNULL(key != 'Escape', TRUE),
-                        moving AS key IN (
-                            'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End')
-                )
-                |> EXTEND MAX(began) OVER () AS latest
-                |> WHERE (presses > 0 AND cancels = 0) OR pressed IS NOT NULL
-            ),
-            bounds AS (
-                FROM gestures
-                |> WHERE low IS NOT NULL
-                |> ORDER BY began DESC
-                |> LIMIT 1
-                |> SELECT low, high
-            ),
-            anchor AS (
-                FROM gestures
-                |> WHERE presses > 0 OR pressed IN ('Home', 'End')
-                |> ORDER BY began DESC
-                |> LIMIT 1
-                |> SELECT began, pointed, pressed, presses > 0 AND releases = 0 AND began = latest AS holds
-            ),
-            runs AS (
-                FROM gestures
-                |> WHERE pressed NOT IN ('Home', 'End') AND began > IFNULL((FROM anchor |> SELECT began), 0)
-                |> EXTEND CASE pressed
-                    WHEN 'PageUp' THEN 10 WHEN 'PageDown' THEN -10
-                    WHEN 'ArrowRight' THEN 1 WHEN 'ArrowUp' THEN 1 ELSE -1 END AS delta
-                |> EXTEND IFNULL(SIGN(delta) != LAG(SIGN(delta)) OVER (ORDER BY began), TRUE) AS turns
-                |> EXTEND SUM(IF(turns, 1, 0)) OVER (ORDER BY began) AS n
-                |> AGGREGATE SUM(delta) AS delta GROUP BY n
-            ),
-            start AS (
-                FROM one_row
-                |> LEFT JOIN bounds ON TRUE
-                |> LEFT JOIN anchor ON TRUE
-                |> EXTEND
-                    IFNULL(step > 0, FALSE) AS stepped,
-                    IF(IFNULL(step > 0, FALSE), step, IF(high > low, (high - low) / 100, 1.0)) AS unit,
-                    COALESCE(CASE pressed WHEN 'Home' THEN low WHEN 'End' THEN high END, pointed, v) AS x0,
-                    anchor.began IS NOT NULL OR (FROM runs |> AGGREGATE COUNT(*)) > 0 AS moved,
-                    IFNULL(holds, FALSE) AS held
-                |> EXTEND FLOOR(GREATEST(0.0, high - low) / unit) AS whole, GREATEST(low, LEAST(high, x0)) AS clamped
-                |> EXTEND
-                    IF(stepped, whole + IF(low + whole * unit < high - unit * 1e-9, 1, 0), 100) AS last,
-                    low + FLOOR((clamped - low) / unit) * unit AS lower
-                |> EXTEND IF(
-                    stepped AND clamped - lower >= LEAST(lower + unit, high) - clamped,
-                    LEAST(lower + unit, high),
-                    IF(stepped, lower, clamped)) AS snapped
-                |> EXTEND IF(
-                    stepped AND snapped >= high, last, IF(stepped, ROUND((snapped - low) / unit), (snapped - low) / unit)) AS p0
-            ),
-            walk AS (
-                FROM start
-                |> SELECT 0 AS n, p0 AS p
-                |> UNION ALL (
-                    FROM walk
-                    |> JOIN runs ON runs.n = walk.n + 1
-                    |> CROSS JOIN start
-                    |> SELECT walk.n + 1 AS n, GREATEST(0, LEAST(start.last, walk.p + runs.delta)) AS p
-                )
-            )
-        |> CROSS JOIN start
-        |> CROSS JOIN (FROM walk |> ORDER BY n DESC |> LIMIT 1 |> SELECT p)
-        |> SELECT AS STRUCT
-            CASE
-                WHEN NOT moved THEN v
-                WHEN low IS NULL THEN x0
-                WHEN high <= low THEN low
-                WHEN stepped AND p > whole THEN high
-                ELSE low + p * unit
-            END,
-            held
+    DECLARE saved_value FLOAT64;
+    DECLARE known_low FLOAT64;
+    DECLARE known_high FLOAT64;
+
+    CREATE EVENT STREAM scrub AS (
+      FROM avenger.events AS e
+      |> WHERE type IN ('mouse_down', 'mouse_up', 'mouse_cancel', 'cursor_moved')
+        OR (type = 'key_press' AND key = 'Escape')
+      |> EXTEND inverted.track.x AS pointed,
+          e.domain.track.x[SAFE_OFFSET(0)] AS captured_low,
+          e.domain.track.x[SAFE_OFFSET(1)] AS captured_high
+      |> EXTEND IFNULL(type = 'mouse_down' AND button = 'left'
+           AND mark_id IN ('track', 'fill', 'thumb'), FALSE) AS starts_here
+      |> MATCH_RECOGNIZE(
+        MEASURES CLASSIFIER() AS phase
+        ALL ROWS PER MATCH
+        PATTERN (press motion* (release | cancel | interrupted)?)
+        DEFINE
+          press AS starts_here,
+          motion AS type = 'cursor_moved',
+          release AS type = 'mouse_up',
+          cancel AS type IN ('mouse_cancel', 'key_press'),
+          interrupted AS type = 'mouse_down' AND NOT starts_here
+      )
+      |> SELECT phase AS action, pointed, captured_low, captured_high
+    );
+
+    CREATE EVENT STREAM buttons AS (
+      FROM avenger.events AS e
+      |> WHERE (type = 'key_press' AND key IN (
+          'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'))
+      |> SELECT key AS action,
+        e.domain.track.x[SAFE_OFFSET(0)] AS captured_low,
+        e.domain.track.x[SAFE_OFFSET(1)] AS captured_high
+    );
+    CREATE EVENT STREAM commands AS (FROM MERGE_EVENTS(scrub, buttons));
+
+    -- The fitted domain comes from each gesture. An explicit domain wins.
+    SET (v, dragging, saved_value, known_low, known_high) = (
+      FROM one_row
+      |> EXTEND ARRAY(
+        FROM NEW_EVENTS(commands)
+        |> EXTEND
+          COALESCE(domain[SAFE_OFFSET(0)], captured_low, known_low) AS lo,
+          COALESCE(domain[SAFE_OFFSET(1)], captured_high, known_high) AS hi,
+          IFNULL(step > 0, FALSE) AS stepped
+        |> EXTEND IF(stepped, step, IF(hi > lo, (hi - lo) / 100.0, 1.0)) AS unit,
+          GREATEST(lo, LEAST(hi, pointed)) AS clamped
+        |> EXTEND FLOOR(GREATEST(0.0, hi - lo) / unit) AS whole,
+          lo + FLOOR((clamped - lo) / unit) * unit AS lower
+        |> EXTEND IF(stepped, whole + IF(lo + whole * unit < hi - unit * 1e-9, 1.0, 0.0), 100.0) AS last_index,
+          IF(stepped AND clamped - lower >= LEAST(lower + unit, hi) - clamped,
+            LEAST(lower + unit, hi), IF(stepped, lower, clamped)) AS snapped
+        |> ORDER BY seq
+        |> SELECT STRUCT(action, lo, hi, unit, last_index, snapped, stepped,
+          CASE action WHEN 'PageUp' THEN 10 WHEN 'PageDown' THEN -10
+            WHEN 'ArrowLeft' THEN -1 WHEN 'ArrowDown' THEN -1 WHEN 'prev' THEN -1 ELSE 1 END AS delta)
+      ) AS batch
+      |> EXTEND (batch).ARRAY_REDUCE(
+        STRUCT(v AS pos, dragging AS held, saved_value AS undo),
+        (s, e) -> CASE
+          WHEN e.action = 'press' THEN STRUCT(IFNULL(e.snapped, s.pos), TRUE, s.pos)
+          WHEN e.action = 'motion' THEN REPLACE_FIELDS(s, IFNULL(e.snapped, s.pos) AS pos)
+          WHEN e.action = 'cancel' THEN REPLACE_FIELDS(s, s.undo AS pos, FALSE AS held)
+          WHEN e.action IN ('release', 'interrupted') THEN REPLACE_FIELDS(s, FALSE AS held)
+          WHEN s.held THEN s
+          WHEN e.action = 'Home' THEN REPLACE_FIELDS(s, e.lo AS pos)
+          WHEN e.action = 'End' THEN REPLACE_FIELDS(s, e.hi AS pos)
+          WHEN NOT e.stepped THEN REPLACE_FIELDS(s,
+            GREATEST(e.lo, LEAST(e.hi, IFNULL(s.pos, e.lo) + e.unit * e.delta)) AS pos)
+          ELSE REPLACE_FIELDS(s,
+            GREATEST(e.lo, LEAST(e.hi, e.lo + e.unit * (IF(s.pos >= e.hi, e.last_index, ROUND((IFNULL(s.pos, e.lo) - e.lo) / e.unit)) + e.delta))) AS pos)
+        END
+      ) AS reduced
+      |> EXTEND batch[SAFE_OFFSET(ARRAY_LENGTH(batch) - 1)] AS recent
+      |> SELECT AS STRUCT reduced.pos, reduced.held, reduced.undo,
+        COALESCE(domain[SAFE_OFFSET(0)], recent.lo, known_low),
+        COALESCE(domain[SAFE_OFFSET(1)], recent.hi, known_high)
+    );
+
+    CREATE EVENT STREAM hover_changes AS (
+      FROM avenger.events
+      |> WHERE type IN ('cursor_moved', 'cursor_left')
+      |> SELECT type = 'cursor_moved' AND IFNULL(mark_id = 'thumb', FALSE) AS target
+      |> MATCH_RECOGNIZE(
+        ALL ROWS PER MATCH PATTERN (changed)
+        DEFINE changed AS target != IFNULL(PREV(target), FALSE)
+      )
     );
     SET hovered = IFNULL((
-        FROM avenger.events
-        |> WHERE type IN ('cursor_moved', 'cursor_left')
-        |> ORDER BY seq DESC
-        |> LIMIT 1
-        |> SELECT type = 'cursor_moved' AND IFNULL(mark_id = 'thumb', FALSE)
-    ), FALSE);
+      FROM NEW_EVENTS(hover_changes) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT target
+    ), hovered);
+
+    CREATE EVENT STREAM focus_changes AS (
+      FROM avenger.events
+      |> WHERE type IN ('focus', 'blur', 'key_press', 'mouse_down')
+        AND (type != 'key_press' OR key NOT IN ('Alt', 'CapsLock', 'Control', 'Shift', 'Super'))
+      |> SELECT type = 'key_press' OR (type = 'focus' AND key = 'Tab') AS visible
+    );
     SET ring = IFNULL((
-        FROM avenger.events
-        |> WHERE type IN ('focus', 'blur', 'key_press', 'mouse_down')
-        |> AGGREGATE
-            MAX(IF(type = 'focus', seq, NULL)) AS focused_at,
-            MAX(IF(type = 'blur', seq, NULL)) AS blurred_at,
-            MAX(IF(type = 'focus' AND key = 'Tab', seq, NULL)) AS tabbed_at,
-            MAX(IF(type = 'key_press' AND key NOT IN ('Alt', 'CapsLock', 'Control', 'Shift', 'Super'), seq, NULL)) AS pressed_at,
-            MAX(IF(type = 'mouse_down', seq, NULL)) AS downed_at
-        |> SELECT focused_at > IFNULL(blurred_at, 0)
-            AND GREATEST(IF(tabbed_at = focused_at, focused_at, 0), IFNULL(pressed_at, 0)) > IFNULL(downed_at, 0)
-    ), FALSE);
+      FROM NEW_EVENTS(focus_changes) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT visible
+    ), ring);
+
     FROM GROUP ROWS
     |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
     |> EXTEND IFNULL(domain[SAFE_OFFSET(0)], lo) AS low, IFNULL(domain[SAFE_OFFSET(1)], hi) AS high

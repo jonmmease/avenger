@@ -3,23 +3,31 @@ CREATE COMPONENT slider(v FLOAT64 COLUMN)
 OPTIONS (focusable = TRUE)
 BEGIN
   DECLARE hovered STRING DEFAULT '';
-  SET hovered = IFNULL((
+  DECLARE seen STRING DEFAULT 'none';
+  CREATE EVENT STREAM moves AS (
     FROM avenger.events
     |> WHERE type IN ('cursor_moved', 'cursor_left')
+    |> SELECT type, mark_id
+  );
+  SET hovered = IFNULL((
+    FROM NEW_EVENTS(moves)
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT IF(type = 'cursor_moved', IFNULL(mark_id, ''), '')
-  ), '');
+  ), hovered);
 
-  DECLARE seen STRING DEFAULT '';
-  SET seen = IFNULL((
+  CREATE EVENT STREAM presses AS (
     FROM avenger.events
     |> WHERE type = 'key_press'
+    |> SELECT mark_id, inverted.thumb.x AS value_at_press
+  );
+  SET seen = IFNULL((
+    FROM NEW_EVENTS(presses)
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT CONCAT(IFNULL(mark_id, 'missing'), ' ',
-                     IFNULL(CAST(inverted.thumb.x AS STRING), 'missing'))
-  ), 'none');
+                     IFNULL(CAST(value_at_press AS STRING), 'missing'))
+  ), seen);
 
   FROM GROUP ROWS
   |> AGGREGATE mark_symbol(

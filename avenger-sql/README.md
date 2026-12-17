@@ -221,112 +221,11 @@ FROM penguins
 
 Use `text_input(&search, placeholder => 'Find a movie')` for a live filter. Use `text_input(&guess, update => 'submit', submissions => &attempts)` to publish on Enter. The optional count starts at zero and changes even when the text repeats. See the [SQL contract](SPEC.md#text-input) and the [example](../examples/text-input/fields.av.sql).
 
-## The table of events
+## Event streams
 
-The built-in table `avenger.events` holds the events of the pointer and of the keyboard on the charts of a script, one row for each event, in the order of the events. A script reads it as it reads any table, and the path ignores case.
-
-```sql
-DECLARE clicks INT64;
-
-SET clicks = (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));
-
-FROM one_row
-|> SELECT FORMAT('%d clicks', clicks) AS label
-|> AGGREGATE mark_text(text => label) AS chart
-```
-
-| Column | Type | Value |
-| --- | --- | --- |
-| `seq` | `INT64` | The place of the event among the events, from 1 |
-| `ts` | `TIMESTAMP` | The time of the event |
-| `type` | `STRING` | `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, `double_click`, `focus`, or `blur`, or `set` in a row of a variable |
-| `button` | `STRING` | The button of a press, a release, or a click |
-| `key` | `STRING` | The key of a key event |
-| `shift`, `alt`, `ctrl`, `meta` | `BOOL` | Whether the modifier key is down |
-| `consumed` | `BOOL` | Whether a tool of the chart consumed the input |
-| `px`, `py` | `FLOAT64` | The position of the pointer, in pixels from the top-left corner of the chart |
-| `wheel_x` | `FLOAT64` | Horizontal wheel travel in notches, positive when content moves right |
-| `wheel_y` | `FLOAT64` | Vertical wheel travel in notches, positive when content moves down |
-| `mark_id` | `STRING` | The `id` of the mark under the pointer |
-| `mark_type` | `STRING` | The name of the mark function that drew the instance under the pointer, as `mark_symbol` |
-| `mark_role` | `STRING` | The roles from the root of the chart down to the mark under the pointer, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role |
-| `instance` | `INT64` | The index of the instance under the pointer among the instances of its mark |
-| `focused` | `STRING` | The `id` of the focusable component instance or of the widget that has the keyboard focus before the event, or after the move in a row of the type `focus` or `blur`, or `NULL` |
-| `variable` | `STRING` | The name of the variable that a row of the type `set` gives a new value, as "The rows of a variable" describes |
-
-A wheel row gives both amounts, with zero on an axis that did not move. Other rows give `NULL` for both. One line or 100 logical pixels is one notch. Sum the amounts to measure travel. A host can combine consecutive wheel inputs with the same modifiers before it takes the rows.
-
-This chart shows fewer points as you scroll up. It starts at a zoom of 1 and ignores Shift-scroll. Try it as a single chart in `avenger view`, or focus the canvas on an interactive page before scrolling. A native column keeps the wheel for scrolling the column unless the chart has active navigation.
-
-```sql
-DECLARE zoom FLOAT64;
-
-SET zoom = (
-  FROM avenger.events
-  |> WHERE type = 'mouse_wheel' AND NOT shift
-  |> AGGREGATE POW(1.2, IFNULL(SUM(wheel_y), 0.0)) AS zoom
-);
-
-FROM UNNEST(GENERATE_ARRAY(1, 100)) AS t
-|> WHERE t <= 100 / zoom
-|> AGGREGATE mark_line(x => t, y => t * t) AS chart
-```
-
-A pinch on a page contributes vertical notches. Built-in navigation adds both axes and limits each input to two notches in either direction. The query above uses the full vertical travel.
-
-A mark with an `id` has a field of its name in three struct columns of the table, `keys`, `inverted`, and `domain`, and a facet with an `id` has one in the struct column `facet`:
-
-```sql
-IMPORT MODULE fixture.*;
-FROM penguins
-|> AGGREGATE mark_symbol(
-     x => bill_length_mm, y => bill_depth_mm, id => 'dots', keys => ['species', 'island']
-   ) AS chart;
-
-FROM avenger.events
-|> WHERE type = 'click' AND mark_id = 'dots'
-|> ORDER BY seq DESC
-|> LIMIT 1
-|> SELECT keys.dots.species, keys.dots.island, inverted.dots.x
-```
-
-- `keys.dots` is a struct of the keys of the mark `dots`, with the names and the types of their columns. It is set in the rows of an event on an instance of the mark, and `NULL` in the others, so one field of `keys` at most is set in a row, and `mark_id` tells which. A mark without keys has no field in `keys`.
-- `inverted.dots` is a struct of the position of the pointer through the scales of the mark, with a field for each dimension of its coordinate system: `x` and `y`, `theta` and `radius`, or `longitude` and `latitude`. It is set in the rows of an event in a plot that draws the mark, on an instance or not. A field is a `FLOAT64` for a channel of a numeric column, also behind a bin or an aggregate, a `TIMESTAMP` for a channel of a date, and the type of the column for another. A channel that the mark call does not write is a `FLOAT64`.
-- `domain.dots` is a struct of the domains of the scales of the positions of the mark, with a field for each dimension, an `ARRAY` of the type of its field in `inverted`, as `[32.1, 59.6]` for a numeric scale and the categories of a band scale. It is set in the rows of an event in a plot that draws the mark, and in a key row while the instance of the mark has the keyboard focus. A navigation changes the domain from the row after the input that moves it. A dimension without a scale, as a position of a map, is `NULL`.
-- In a statement, a struct column has a field for each mark or facet that the statement names in it, in a path such as `keys.dots`, `e.keys.dots.species` behind a range variable or a variable of a pattern, or `keys.dots.*`. A statement that names no mark or facet in a column does not have the column. So the columns of a temporary table are those of its own statement: a statement that reads the table reads the fields that the query of the table names. An `id` that is no identifier takes backticks, as `` keys.`my-mark` ``.
-- `facet.panels` is a struct of the key of the facet `panels`, a `facet_row`, a `facet_column`, or a `facet_wrap` call with an `id`: one field, with the name and the type of the column of the key. It is set in the rows of an event in a plot of a panel of the facet, so a plot under a row facet and a column facet sets a field of each. A facet without an `id` has no field. A name in `facet` that is the `id` of a mark is an error, since the fields of a mark are in `keys`, `inverted`, and `domain`.
-- The marks and the facets of a read are those of the other statements of the script, above the read or below it. Two marks of one `id` have one field when their keys and their coordinate systems are the same, and are an error at a path that names the `id` otherwise. So are two facets of one `id` whose keys differ in name or in type. A statement with an error gives a read no mark and no facet, and a read that names one of them has an error that says so. Two ids that differ only in case are an error at such a path too, since the name of a field ignores case.
-- The log holds the keys and the positions as text, as Arrow casts each value, since the keys and the positions of two marks differ in number and in type. The plan of a read casts the text of each field back to its type, and a text that the type does not read gives `NULL`. A key of a type that no text casts to keeps its text. `Analysis::event_marks` and `Analysis::event_facets` hold the marks and the facets of a script with an `id`, with the types of their fields, and `Analysis::event_reads` the ranges of its reads of the table.
-
-A chart follows the events of its own mark through a name with a declared type. The statement of the read stands above the statement of the mark, and the statement of the mark reads the variable or the table of the read:
-
-```sql
-IMPORT MODULE fixture.*;
-DECLARE picked STRING;
-SET picked = (
-  FROM avenger.events
-  |> WHERE type = 'click' AND mark_id = 'bars'
-  |> ORDER BY seq DESC
-  |> LIMIT 1
-  |> SELECT keys.bars.species
-);
-FROM penguins
-|> WHERE picked IS NULL OR species = picked
-|> AGGREGATE mark_bar(x => species, y => COUNT(*), id => 'bars', keys => ['species']) AS chart
-```
-
-- The type of a field of a mark comes from the statement of the mark, so the analysis plans that statement before a read that names the mark. Where the statement of the mark reads the result of the read, it needs the type of that result first, which a declaration gives: the type of a `DECLARE`, by which every reader reads the variable, or the column list of a temporary table, as `CREATE TABLE picked (species STRING) AS ...`.
-- Without the declaration, the two statements wait for each other, and the read has an error that names the declaration to add: the `DECLARE` of the variable that the statement of the mark reads, or the temporary table that it reads. A statement of a mark that does not read the result of the read needs no declaration.
-- A statement holds no field of its own marks and facets, so a read of the events of a mark or of a facet stands in another statement than the mark or the facet. The declarations and the errors are the same for the statement of a facet as for the statement of a mark.
-- The analysis runs over the script in rounds, each over every statement in the order of the text. In a round, a statement that names a mark or a facet whose types the round does not hold waits, as one of a statement below it, or of a statement above it that waits: a variable with a type and a table with columns have their declarations, and a variable without a type and a table without columns define no name, so their readers wait too. The result is the first round in which no statement waits, so a script that names no mark below a read has one round.
-
-- The table has no row before the first event, so a query of it gives no row and a scalar subquery of it gives `NULL`. A `SET` gives the first state of its variable with `IFNULL` or with an aggregate that has a value over no row, such as `COUNT`.
-- The catalog's table at the path `avenger.events` is the log of the events, which a host gives: `register_events` makes a log and registers its table in a session, as a project of avenger-sql-project does when it loads, and `LoadedProject::events` gives that log. The live graph of a chart that `ChartQuery::chart_graph_of` builds reads the log, so a host that appends the events of a frame with `ChartGraph::push` runs the graph for the rows of the charts after them. Without a log, the analysis plans a read over an empty log of `avenger_chart::events::schema`, as it plans `one_row`. The log holds columns of text that no script reads, so the plan of a read is a projection of the columns above.
-- `avenger.events` is the built-in event log for the project.
-- A query of the events can run incrementally, frame by frame of events. avenger-streaming's `split` finds the part of its plan that folds the new events into a kept state: an aggregate, an `ORDER BY ... LIMIT`, or a `MATCH_RECOGNIZE` over stages that read one event at a time. A plan without such a part, such as one with a window function or a join over the events, reads every event again for each frame. The analysis gives it a warning in `Analysis::warnings` for each reason that the split gives. The warning stands at the pipe operator of the reason, or at the read when the reason has no operator, and at the call when the operator is in the body of a component or of a function. Its message states the reason, its help tells what to write in its place, and its code is `DiagnosticCode::Events` with the name of the kind of the reason, such as `window`. A temporary table is part of the plans of the statements that read it, so the warning is of those statements.
-- A query that runs incrementally can still have a cost that grows, which `avenger_streaming::hazards` finds: an `ORDER BY ... LIMIT` over the matches that reads them all, a `MATCH_RECOGNIZE` that a pointer move can start or that no row closes, a front that reads a variable which a statement over the events or with a schedule sets, at another place than a lower bound of `seq` or of a timestamp, a lower bound of a front by a variable that each frame sets, a group for each event, and a rest that plans again at each frame. Each has a warning of the same form, with the name of the hazard as its code.
-- `Analysis::event_outcomes` gives an `EventRead` for each read of the events in the text: its place, its `EventOutcome` (`Fast`, `Grows`, or `Batch`), the `EventFront` over it when it has one, the variables that its front reads, those among them that it reads only as a lower bound, and the causes of an outcome other than `Fast`. A read in several plans has the worst outcome of them. `EventRead::line` writes the read on one line, as `fast: AGGREGATE front by type` or `batch: window at 2:4`.
-- A count of rows from a variable bounds a front when the variable is a constant of the run: no widget sets it, and no statement sets it from the events, on a schedule, or from a variable that changes. A count from a variable that changes gives the reason `limit-not-literal`.
+See the [SQL guide](SPEC.md#events) for gesture patterns, ordered merges, reader
+lifetimes and examples of migrating a chart from event history. Producers run only
+on new input. A chart reads the state a variable or typed table keeps.
 
 ## Keep state between interactions
 
@@ -406,11 +305,12 @@ DECLARE gap FLOAT64 DEFAULT 0.5;
 
 SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
 
-FROM avenger.events
-|> WHERE variable = 'gap'
-|> ORDER BY seq DESC
-|> LIMIT 3
-|> SELECT ts, value.gap
+CREATE TABLE recent (seq INT64, ts TIMESTAMP, sample FLOAT64) AS (
+    FROM avenger.previous.recent
+    |> UNION ALL (FROM avenger.new_events |> WHERE variable = 'gap' |> SELECT seq, ts, value.gap)
+    |> ORDER BY seq DESC |> LIMIT 3
+);
+FROM recent
 ```
 
 - The row has the type `set`, the name of the variable in `variable`, as its `DECLARE` writes it, and the time of the run in `ts`. Its other columns are `NULL` or `FALSE`.
