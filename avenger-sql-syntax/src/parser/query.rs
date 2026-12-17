@@ -1518,6 +1518,14 @@ impl Parser<'_> {
             }
             marker.complete(self, IF_ELSE);
         }
+        if self.at_sync()
+            && self
+                .diagnostics
+                .last()
+                .is_some_and(|d| d.range.start() == self.range().start())
+        {
+            return;
+        }
         if !self.expect_keyword("END") {
             self.skip_until(|p| p.at_sync() || p.at_keyword("END"));
             if self.at_keyword("END") {

@@ -179,6 +179,9 @@ impl Pass<'_> {
         let mut first_per_row = None;
         for (index, case) in cases.iter().enumerate() {
             let Some(condition) = &case.condition else {
+                if index + 1 < cases.len() {
+                    conditions.push(lit(false));
+                }
                 continue;
             };
             let condition_range = condition.syntax().text_range();
@@ -600,7 +603,9 @@ impl Pass<'_> {
                     types.push((ty, arrow));
                 }
                 None => {
-                    if let Some(end) = implicit {
+                    if let Some(end) =
+                        implicit.filter(|_| supertype(&observed[..observed.len() - 1]).is_some())
+                    {
                         self.error(end, format!("Omitting ELSE passes through the input. Add an ELSE with a compatible type for {what}"));
                         return None;
                     }

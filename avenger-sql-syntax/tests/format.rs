@@ -305,7 +305,7 @@ fn searched_pipe_case_owns_its_end() {
         "CASE END",
         "CASE x WHEN y THEN () END",
         "CASE WHEN a THEN ()",
-        "CASE WHEN a () END",
+        "CASE WHEN a = 1 (|> WHERE x) END",
         "CASE WHEN a THEN () ELSE () ELSE () END",
     ] {
         let parsed = avenger_sql_syntax::parse(&format!("FROM t |> {bad} |> LIMIT 1"));
