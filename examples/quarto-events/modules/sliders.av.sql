@@ -115,7 +115,7 @@ BEGIN
       FROM avenger.events
       |> WHERE type IN ('focus', 'blur', 'key_press', 'mouse_down')
         AND (type != 'key_press' OR key NOT IN ('Alt', 'CapsLock', 'Control', 'Shift', 'Super'))
-      |> SELECT type = 'key_press' OR (type = 'focus' AND key = 'Tab') AS visible
+      |> SELECT type = 'key_press' OR (type = 'focus' AND IFNULL(key = 'Tab', FALSE)) AS visible
     );
     SET ring = IFNULL((
       FROM NEW_EVENTS(focus_changes) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT visible

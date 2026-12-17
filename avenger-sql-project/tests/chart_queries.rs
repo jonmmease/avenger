@@ -4442,8 +4442,8 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     assert_eq!(kept.rows["marks"].read, Some(5));
     assert!(graph.restore_document(&kept).await);
-    // The first frame after reload consumes the pending click exactly once.
-    assert_eq!(first_rows(&graph).await, table("marks", &["3"]));
+    // The redraw preserves the pending click for the first host frame.
+    assert_eq!(first_rows(&graph).await, table("marks", &["2"]));
     tick(&graph, 1).await;
     assert_eq!(first_rows(&graph).await, table("marks", &["3"]));
     assert!(!tick(&graph, 2).await);
@@ -5488,7 +5488,11 @@ async fn the_thumb_of_a_slider_shades_for_the_pointer_and_rings_for_the_keyboard
         (vec![over], "#ebedf2", "0.0"),
         (vec![left], "#f7f7fa", "0.0"),
         (vec![tab], "#f7f7fa", "1.0"),
-        (vec![events.press(3.0, "thumb")], "#dbdee6", "0.0"),
+        (
+            vec![events.press(3.0, "thumb"), pressed.clone()],
+            "#dbdee6",
+            "0.0",
+        ),
         (vec![events.release(3.0)], "#f7f7fa", "0.0"),
         (vec![blur], "#f7f7fa", "0.0"),
         (vec![pressed, events.press(3.0, "thumb")], "#dbdee6", "0.0"),
@@ -7381,6 +7385,16 @@ async fn event_stream_failure_is_permanent_and_does_not_stop_siblings() {
         }
         assert_eq!(graph.stream_stats()[0].1, 1);
     }
+    let restored = ChartQuery::chart_graph_of(&queries).unwrap();
+    let old = ChartQuery::chart_graph_of(&queries).unwrap();
+    tick(&old, 0).await;
+    deliver_input(&old, clicks(&[]).remove(0)).await.unwrap();
+    assert!(restored.restore_document(&old.scheduled().await).await);
+    assert_eq!(restored.stream_errors(), old.stream_errors());
+    assert_eq!(restored.next_tick(), old.next_tick());
+    assert_eq!(first_rows(&restored).await, first_rows(&old).await);
+    tick(&restored, 100).await;
+    assert_eq!(first_rows(&restored).await, table("n,held", &["1,0"]));
 }
 
 #[tokio::test]
@@ -7733,4 +7747,24 @@ async fn event_stream_reload_keeps_a_pending_press_only_with_the_same_model() {
             table("n", &[if keep { "1" } else { "0" }])
         );
     }
+}
+
+#[tokio::test]
+async fn redrawing_a_reloaded_stream_does_not_tick_the_model() {
+    let script = "DECLARE n INT64 DEFAULT 0;
+        CREATE EVENT STREAM events AS (FROM avenger.events |> SELECT type);
+        SET n=n + 1 + (FROM NEW_EVENTS(events) |> AGGREGATE COUNT(*)) OPTIONS(every='frame');
+        FROM one_row |> SELECT n";
+    let (_root, project) = one_partition().await;
+    let old =
+        ChartQuery::chart_graph_of(&[project.run_chart(CHART, script).await.unwrap()]).unwrap();
+    assert_eq!(first_rows(&old).await, table("n", &["1"]));
+    let state = old.scheduled().await;
+    let edit = format!("{script} |> WHERE TRUE");
+    let next =
+        ChartQuery::chart_graph_of(&[project.run_chart(CHART, &edit).await.unwrap()]).unwrap();
+    assert!(next.restore_document(&state).await);
+    assert_eq!(first_rows(&next).await, table("n", &["1"]));
+    tick(&next, 10).await;
+    assert_eq!(first_rows(&next).await, table("n", &["2"]));
 }

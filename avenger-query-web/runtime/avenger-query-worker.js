@@ -199,6 +199,7 @@ async function respond(request) {
       reply.inputDriven = graph.hasInputStatements;
       reply.writes = graph.writes;
       publish(session, await graph.run(), reply);
+      reportStreamErrors(session, reply);
     } else if (kind === "step") {
       await step(sessions.get(id), request, reply);
     } else if (kind === "close") {

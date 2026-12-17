@@ -4284,6 +4284,7 @@ impl ChartGraph {
                 raw: events.log.checkpoint(),
                 sources,
                 armed: held.armed.clone(),
+                started: held.started,
                 position: held.log,
             }));
         }
@@ -4368,8 +4369,10 @@ impl ChartGraph {
             for source in sources {
                 source.restore(&previous.sources[&source.spec.name]).await;
             }
-            self.block_dependents();
             let mut held = self.held();
+            // Redrawing the same model is not another frame. Its next
+            // host tick will resume the clock and the pending gestures.
+            held.started = previous.started;
             held.armed = previous.armed.clone();
             held.log = previous.position;
         } else if (!kept.values.is_empty() || !kept.rows.is_empty()) && self.reads_events() {
@@ -4425,6 +4428,9 @@ impl ChartGraph {
             if let Some(events) = &table.new_events {
                 events.restore(kept.read);
             }
+        }
+        if kept.streams.is_some() {
+            self.block_dependents();
         }
         true
     }

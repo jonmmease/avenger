@@ -208,6 +208,14 @@ impl Interaction {
         Ok((selections, variables))
     }
 
+    fn report_stream_errors(&mut self, graph: &ChartGraph) {
+        let errors = graph.stream_errors();
+        for message in errors.difference(&self.stream_errors) {
+            eprintln!("{message}");
+        }
+        self.stream_errors = errors;
+    }
+
     async fn render(
         &mut self,
         graph: &ChartGraph,
@@ -216,15 +224,20 @@ impl Interaction {
     ) -> datafusion::common::Result<Option<Vec<Vec<RecordBatch>>>> {
         let retry = std::mem::take(&mut self.deferred);
         if !graph.has_writers() {
-            return graph
-                .run(&self.selections, &self.variables, focus)
-                .await
-                .map(Some);
+            let result = graph.run(&self.selections, &self.variables, focus).await;
+            if first {
+                self.report_stream_errors(graph);
+            }
+            return result.map(Some);
         }
         loop {
-            let run = graph
+            let result = graph
                 .run_candidate(&self.selections, &self.variables, focus)
-                .await?;
+                .await;
+            if first {
+                self.report_stream_errors(graph);
+            }
+            let run = result?;
             if let Some(pending) = &self.pending {
                 if graph.has_input_statements() || graph.reads_events() {
                     // The next pass owns the whole gesture and its frame range.
@@ -628,11 +641,7 @@ impl Session {
                 )
                 .await;
             if !matches!(result, Ok(false)) {
-                let errors = graph.stream_errors();
-                for message in errors.difference(&self.inputs.stream_errors) {
-                    eprintln!("{message}");
-                }
-                self.inputs.stream_errors = errors;
+                self.inputs.report_stream_errors(&graph);
             }
             match result {
                 Ok(updated) => changed |= updated,
@@ -863,6 +872,7 @@ impl Session {
             self.scheduled.extend(graph.scheduled().await);
             self.inputs.writers = graph.writer_snapshot();
         }
+        let scheduled = self.scheduled.clone();
         let old_live = self.live.take();
         let old_column = self.column.take();
         let inputs = self.inputs.clone();
@@ -871,6 +881,7 @@ impl Session {
         let failed = matches!(&result, Outcome::Failed(_))
             || matches!(&result,Outcome::Column(c) if c.sections.iter().any(|(_,s)| matches!(s,Section::Failed(_))));
         if failed && (old_live.is_some() || old_column.is_some()) {
+            self.scheduled = scheduled;
             self.live = old_live;
             self.column = old_column;
             self.inputs = inputs;
@@ -1431,6 +1442,35 @@ impl RowSource for FrameRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_initial_draw_reports_a_stream_failure_from_an_immediate_timer() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("avenger.toml"), "").unwrap();
+        std::fs::create_dir(dir.path().join("charts")).unwrap();
+        let path = dir.path().join("charts/timer.av.sql");
+        std::fs::write(
+            &path,
+            "DECLARE p, n INT64 DEFAULT 0;
+            SET p = p + 1 OPTIONS (every = 1000, immediate = TRUE, events = TRUE);
+            CREATE EVENT STREAM bad AS (FROM avenger.events |> WHERE type = 'set'
+                |> SELECT CAST(type AS INT64) AS x);
+            SET n = n + (FROM NEW_EVENTS(bad) |> AGGREGATE COUNT(*));
+            FROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x, y => n) AS chart",
+        )
+        .unwrap();
+        let (session, first) = Session::open_single(path.to_str().unwrap()).await.unwrap();
+        if let Outcome::Failed(errors) = first {
+            panic!("{errors:?}");
+        }
+        assert_eq!(session.inputs.stream_errors.len(), 1);
+        assert!(session
+            .inputs
+            .stream_errors
+            .first()
+            .unwrap()
+            .contains("bad"));
+    }
 
     #[tokio::test]
     async fn a_pending_widget_report_supersedes_the_candidate_without_repeating_the_update() {

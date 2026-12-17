@@ -279,6 +279,7 @@ pub struct KeptStatement<T> {
 }
 
 pub struct StreamState {
+    pub(crate) started: bool,
     pub(crate) raw: avenger_streaming::QueueState,
     pub(crate) identity: Vec<String>,
     pub(crate) sources: BTreeMap<String, avenger_streaming::producer::Checkpoint>,

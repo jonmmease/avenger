@@ -313,7 +313,10 @@ impl ChartGraph {
     /// Include the expression trees after expansion, reader ownership, merge
     /// order and panel bindings. No cursor or current model value belongs here.
     pub(super) fn stream_identity(&self) -> Vec<String> {
-        let mut identity = Vec::new();
+        let mut identity = vec![
+            format!("{:?}", self.selections),
+            format!("{:?}", self.variables),
+        ];
         let show = |p: &LogicalPlan| p.display_indent_schema().to_string();
         let mut sources = self.producers().to_vec();
         sources.sort_by(|a, b| a.spec.name.cmp(&b.spec.name));

@@ -770,3 +770,16 @@ test("a rejected frame reports a stream fault from the accepted prefix once", as
     assert.deepEqual(p.errors, ["stream", "push"]);
   }
 });
+
+test("a fault during startup is reported once even without later input", async t => {
+  const p = await page(t);
+  const a = p.mount();
+  p.options.streamErrors = ["timer failed"];
+  await p.finish("init");
+  await p.finish("open");
+  assert.deepEqual(p.errors, ["stream"]);
+  a.view.callbacks.onEvents(Uint8Array.of(5));
+  p.frame();
+  await p.finish();
+  assert.deepEqual(p.errors, ["stream"]);
+});
