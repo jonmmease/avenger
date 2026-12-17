@@ -1,6 +1,6 @@
 //! One execution per reachable declaration per delivery. Only the optional
 //! unread subscription retains output. Edges live for one call to deliver.
-use crate::{EventLog, declaration::Stream};
+use crate::{EventQueue, declaration::Stream};
 use datafusion::{
     arrow::{
         array::{AsArray, Int64Array, RecordBatch, RecordBatchOptions},
@@ -119,7 +119,7 @@ struct Rows {
 /// A source can lose its machine on failure without advancing its sequence.
 pub struct Producer {
     pub spec: Arc<Stream>,
-    pub log: EventLog,
+    pub log: EventQueue,
     inputs: Vec<Arc<Producer>>,
     machine: Option<futures::lock::Mutex<Option<recognition::Machine>>>,
     program: Program,
@@ -163,7 +163,7 @@ impl Producers {
                 .map(|m| futures::lock::Mutex::new(Some(m))),
             program: Program::compile(&spec.plan)?,
             merge,
-            log: EventLog::new(Arc::new(payload))?,
+            log: EventQueue::new(Arc::new(payload))?,
             fault: OnceLock::new(),
             executions: AtomicU64::new(0),
         });
@@ -227,7 +227,7 @@ impl Producer {
         let Some(mut rows) = self.program.apply(input)? else {
             return Ok(None);
         };
-        rows.batch = self.log.append_numbered(rows.batch, false).await?.1;
+        rows.batch = self.log.append_numbered(rows.batch)?;
         Ok(Some(rows))
     }
 }
@@ -319,10 +319,10 @@ impl Producer {
             if let Some(m) = &self.machine {
                 m.lock().await.take();
             }
-        } else if let (Some(m), Some(saved)) = (&self.machine, &state.machine) {
-            if let Some(machine) = m.lock().await.as_mut() {
-                machine.restore(saved)
-            }
+        } else if let (Some(m), Some(saved)) = (&self.machine, &state.machine)
+            && let Some(machine) = m.lock().await.as_mut()
+        {
+            machine.restore(saved);
         }
     }
 }

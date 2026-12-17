@@ -1018,26 +1018,33 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use avenger_sql_language::{Code, Diagnostic, Severity, Source};
-    use avenger_sql_syntax::TextRange;
+    use avenger_sql::{catalog::MemoryCatalog, library::Library};
+    use avenger_sql_language::{Document, Role};
     use lsp_types::NumberOrString;
+    use std::sync::Arc;
 
     use super::{convert::Encoding, lsp_diagnostic, Place};
 
     #[test]
     fn lsp_diagnostic_forwards_event_code() {
-        let place = Place::new("FROM avenger.events", None, Encoding::Utf16);
-        let diagnostic = Diagnostic {
-            range: TextRange::new(0.into(), 4.into()),
-            severity: Severity::Warning,
-            source: Source::Analysis,
-            message: "window".to_string(),
-            help: Some("use MATCH_RECOGNIZE".to_string()),
-            code: Some(Code::Events("window")),
-            fixes: Vec::new(),
-        };
-        let lsp = lsp_diagnostic(&place, &diagnostic);
-        assert_eq!(lsp.code, Some(NumberOrString::String("window".to_string())));
-        assert!(lsp.message.contains("help: use MATCH_RECOGNIZE"));
+        let text = "FROM avenger.events";
+        let place = Place::new(text, None, Encoding::Utf16);
+        let document = Document::new(
+            text,
+            Role::Script,
+            Arc::new(MemoryCatalog::new()),
+            Arc::new(Library::new()),
+            Default::default(),
+        );
+        let diagnostics = document.diagnostics();
+        assert_eq!(diagnostics.len(), 1);
+        let lsp = lsp_diagnostic(&place, &diagnostics[0]);
+        assert_eq!(
+            lsp.code,
+            Some(NumberOrString::String("raw-stream".to_string()))
+        );
+        assert_eq!(lsp.range.start.character, 5);
+        assert_eq!(lsp.range.end.character, 19);
+        assert!(lsp.message.contains("NEW_EVENTS(avenger.events)"));
     }
 }

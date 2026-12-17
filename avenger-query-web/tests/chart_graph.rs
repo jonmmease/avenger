@@ -162,7 +162,16 @@ async fn follows_events() {
     assert!(graph.reads_events());
     let mut last = charts(&graph).await;
     for (at, rows) in clicks(&["a", "b", "c"]).iter().enumerate() {
-        let changed = (graph.push(avenger_chart::events::frame(rows)).await).unwrap();
+        let changed = (graph
+            .update(
+                vec![avenger_chart::events::frame(rows)],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await)
+            .unwrap();
         let now = charts(&graph).await;
         // A frame of a move, then a frame of a click.
         assert_eq!(changed, at % 2 == 1);
@@ -494,9 +503,26 @@ mod session {
         let mut changes = 0;
         for rows in super::clicks(&["a", "b", "b", "c"]) {
             let bytes = frame_bytes(&rows).unwrap();
-            let changed = session.push([&bytes[..]]).unwrap().run().await.unwrap();
+            let changed = session
+                .update([&bytes[..]], None, false)
+                .unwrap()
+                .run()
+                .await
+                .unwrap();
             let frame = avenger_chart::events::frame(&rows);
-            assert_eq!(direct.push(frame).await.unwrap(), changed);
+            assert_eq!(
+                direct
+                    .update(
+                        vec![frame],
+                        None,
+                        false,
+                        &Default::default(),
+                        &Default::default()
+                    )
+                    .await
+                    .unwrap(),
+                changed
+            );
             assert_eq!(charts(&session).await, super::charts(&direct).await);
             changes += usize::from(changed);
         }
@@ -517,17 +543,28 @@ mod session {
         assert!(push.run().await.unwrap());
         for rows in super::clicks(&["c", "a"]) {
             direct
-                .push(avenger_chart::events::frame(&rows))
+                .update(
+                    vec![avenger_chart::events::frame(&rows)],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
                 .await
                 .unwrap();
         }
         assert_eq!(charts(&session).await, super::charts(&direct).await);
 
-        assert!(session.push([&b"no stream"[..]]).is_err());
+        assert!(session.update([&b"no stream"[..]], None, false).is_err());
         let plain = GraphSession::new(FILE).unwrap();
         assert!(!plain.reads_events());
         let bytes = frame_bytes(&super::clicks(&["a"])[0]).unwrap();
-        assert!(plain.push([&bytes[..]]).unwrap().run().await.is_err());
+        assert!(plain
+            .update([&bytes[..]], None, false)
+            .unwrap()
+            .run()
+            .await
+            .is_err());
     }
 
     /// The session of a page tells when its graph next wants a tick, and its ticks, each at a
@@ -709,15 +746,21 @@ async fn a_linked_reader_follows_a_range_tool_in_a_browser() {
     assert_eq!(run().await[0][0].num_rows(), 4);
     for (ty, x) in [("mouse_down", 4200), ("mouse_up", 3300)] {
         graph
-            .push(frame(&[Event {
-                ty: ty.into(),
-                button: Some("left".into()),
-                px: Some(f64::from(x - 3000) / 5.),
-                py: Some(20.),
-                plot_marks: vec![Some("mass.probe".into())],
-                inverted_texts: vec![Some(x.to_string()), Some("1".into())],
-                ..Default::default()
-            }]))
+            .update(
+                vec![frame(&[Event {
+                    ty: ty.into(),
+                    button: Some("left".into()),
+                    px: Some(f64::from(x - 3000) / 5.),
+                    py: Some(20.),
+                    plot_marks: vec![Some("mass.probe".into())],
+                    inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+                    ..Default::default()
+                }])],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
             .await
             .unwrap();
     }
@@ -766,17 +809,23 @@ async fn a_linked_reader_keeps_sibling_filters_in_a_browser() {
             )]),
         );
         graph
-            .push(frame(&[Event {
-                ty: ty.into(),
-                button: Some("left".into()),
-                panel: Some(panel.panel_key()),
-                ts: i as i64 * 16667,
-                px: Some(f64::from(x - 3000) / 5.),
-                py: Some(20.),
-                plot_marks: vec![Some("mass.probe".into())],
-                inverted_texts: vec![Some(x.to_string()), Some("1".into())],
-                ..Default::default()
-            }]))
+            .update(
+                vec![frame(&[Event {
+                    ty: ty.into(),
+                    button: Some("left".into()),
+                    panel: Some(panel.panel_key()),
+                    ts: i as i64 * 16667,
+                    px: Some(f64::from(x - 3000) / 5.),
+                    py: Some(20.),
+                    plot_marks: vec![Some("mass.probe".into())],
+                    inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+                    ..Default::default()
+                }])],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
             .await
             .unwrap();
         let rows = run().await;

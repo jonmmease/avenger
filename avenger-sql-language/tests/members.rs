@@ -516,7 +516,7 @@ CREATE PUBLIC COMPONENT counter(
 OPTIONS (description = 'Counts the clicks of a button')
 BEGIN
     SET n_clicks = (
-        FROM avenger.events
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );

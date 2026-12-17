@@ -198,3 +198,32 @@ pub fn errors(text: &str) -> Vec<(String, String)> {
         })
         .collect()
 }
+
+/// Bind one finite input batch to the statement's unread provider.
+pub async fn run_delivery(text: &str, events: &[avenger_chart::events::Event]) -> Vec<RecordBatch> {
+    use avenger_sql::analysis::{replace_held, Held, StatementPlan};
+    let mut checked = analysis(text);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let input = event_batch(events);
+    for stmt in &mut checked.statements {
+        if let StatementPlan::Variable { plan, .. } = &mut stmt.plan {
+            *plan = replace_held(plan, |provider| {
+                matches!(provider, Held::NewEvents(_)).then(|| input.clone())
+            })
+            .unwrap();
+        }
+    }
+    checked.run(&session()).await.unwrap()
+}
+
+pub fn event_batch(
+    events: &[avenger_chart::events::Event],
+) -> std::sync::Arc<dyn datafusion::catalog::TableProvider> {
+    let queue = avenger_streaming::EventQueue::new(avenger_chart::events::schema()).unwrap();
+    let batch = queue
+        .append_numbered(avenger_chart::events::frame(events))
+        .unwrap();
+    std::sync::Arc::new(
+        datafusion::datasource::MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap(),
+    )
+}

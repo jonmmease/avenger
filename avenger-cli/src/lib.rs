@@ -118,10 +118,7 @@ enum Command {
         /// runs.
         #[arg(long)]
         run: bool,
-        /// Also list each read of `avenger.events` with how it runs at each frame of events:
-        /// `fast` with the front that keeps its state, `grows` with the cost that grows, or
-        /// `batch` with the causes for which it reads every event again.
-        /// Also list statements that keep state on input changes or run only at startup.
+        /// List stream sources and statements that run at startup or on input changes.
         #[arg(long)]
         events: bool,
     },

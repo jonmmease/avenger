@@ -15,7 +15,7 @@ const CLICK_COUNTER: &str = "CREATE COMPONENT click_counter(
 )
 BEGIN
     SET n_clicks = (
-        FROM avenger.events
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -251,7 +251,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "click_counter(id => 'one')",
         ),
         (
-            format!("DECLARE p STRING;\nDECLARE q STRING;\n{PICKER}\nSET q = (FROM avenger.events |> SELECT keys.dots.k |> LIMIT 1);\nFROM one_row |> SELECT picker(&p, id => 'one') AS chart"),
+            format!("DECLARE p STRING;\nDECLARE q STRING;\n{PICKER}\nSET q = (FROM avenger.new_events |> SELECT keys.dots.k |> LIMIT 1);\nFROM one_row |> SELECT picker(&p, id => 'one') AS chart"),
             "The mark `dots` is of the view of the instance `one` of the component picker, and the script reads no field of a mark of an instance: read it in the body of picker, and give the script what it needs through a target",
             "dots",
         ),
@@ -448,7 +448,7 @@ FROM one_row |> SELECT panel(&bins) AS chart";
 /// A component whose body reads the key of the latest click on the marks of its view.
 const PICKER: &str = "CREATE COMPONENT picker(OUT picked STRING) BEGIN
     SET picked = (
-        FROM avenger.events
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'dots'
         |> ORDER BY seq DESC
         |> LIMIT 1
@@ -483,7 +483,7 @@ CREATE COMPONENT timer(OUT last INT64) BEGIN
     DECLARE t INT64 DEFAULT 0;
     SET t = t + 1 OPTIONS (every = 1000, events = TRUE);
     SET last = (
-        FROM avenger.events
+        FROM avenger.new_events
         |> WHERE type = 'set' AND variable = 't'
         |> ORDER BY seq DESC
         |> LIMIT 1
@@ -541,7 +541,7 @@ const STRIP: &str = "CREATE COMPONENT strip(
 )
 BEGIN
     SET n_clicks = (
-        FROM avenger.events
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'dots'
         |> AGGREGATE COUNT(*)
     );
@@ -640,7 +640,7 @@ async fn a_body_reads_the_keys_of_a_mark_of_a_view_over_the_rows_of_its_call() {
     let text = "DECLARE a STRING;
 CREATE COMPONENT picker(OUT picked STRING, k STRING) BEGIN
     SET picked = (
-        FROM avenger.events
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'dots'
         |> ORDER BY seq DESC
         |> LIMIT 1
@@ -699,7 +699,7 @@ END;";
 const MARKER: &str = "CREATE TOOL marker(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
 BEGIN
     SET n_clicks = (
-        FROM avenger.events
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'rule'
         |> AGGREGATE COUNT(*)
     );
@@ -807,7 +807,7 @@ CREATE COMPONENT pill(OUT clicks INT64)
 OPTIONS (orient = 'top')
 BEGIN
     SET clicks = (
-        FROM avenger.events
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'box'
         |> AGGREGATE COUNT(*)
     );
@@ -1172,7 +1172,7 @@ FROM one_row |> WHERE outer_sel |> AGGREGATE COUNT(*) AS n";
 /// A component that picks a value of the rows of its call into its target, whatever the type.
 const ANY_PICKER: &str = "CREATE COMPONENT picker(OUT picked ANY TYPE, k ANY TYPE) BEGIN
     SET picked = (
-        FROM avenger.events
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'dots'
         |> ORDER BY seq DESC
         |> LIMIT 1
@@ -1313,7 +1313,7 @@ CREATE PRIVATE FUNCTION label(n INT64) AS (CONCAT('clicks: ', CAST(n AS STRING))
 CREATE PUBLIC COMPONENT counter(OUT n_clicks INT64)
 BEGIN
     SET n_clicks = (
-        FROM avenger.events
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -1613,7 +1613,7 @@ fn key_counter(options: &str) -> String {
     format!(
         "CREATE COMPONENT key_counter(OUT presses INT64) {options}
 BEGIN
-  SET presses = (FROM avenger.events |> WHERE type = 'key_press' |> AGGREGATE COUNT(*));
+  SET presses = (FROM avenger.new_events |> WHERE type = 'key_press' |> AGGREGATE COUNT(*));
   FROM one_row |> AGGREGATE mark_text(text => 'keys', id => 'label') AS chart;
 END;"
     )
@@ -1713,7 +1713,7 @@ CREATE COMPONENT watcher(OUT last_focus_mark STRING)
 OPTIONS (focusable = TRUE)
 BEGIN
   SET last_focus_mark = (
-    FROM avenger.events
+    FROM avenger.new_events
     |> WHERE type IN ('focus', 'blur')
     |> ORDER BY seq DESC
     |> LIMIT 1
@@ -1728,14 +1728,7 @@ FROM one_row |> SELECT watcher(&seen, id => 'my_watch') AS chart";
         focused: Some("my_watch".to_string()),
         ..Event::default()
     }];
-    let log = avenger_streaming::EventLog::new(avenger_chart::events::schema()).unwrap();
-    log.append(avenger_chart::events::frame(&events))
-        .await
-        .unwrap();
-    let catalog = pass::catalog().with_table(&["avenger", "events"], log.table());
-    let batches = pass::run_in(&pass::session(), &catalog, text)
-        .await
-        .unwrap();
+    let batches = pass::run_delivery(text, &events).await;
     let charts = charts_of(&batches);
     assert_eq!(charts.len(), 1);
     assert!(
@@ -2098,77 +2091,24 @@ async fn exclude_of_an_instance_skips_the_clauses_of_the_marks_of_its_private_pa
     ));
 }
 
-/// The body of a component `counter(OUT n INT64)` that counts the events through a window over
-/// every event, a query that does not run incrementally, and shows the count.
-const WINDOWED_BODY: &str = "
-    SET n = (
-        FROM avenger.events
-        |> EXTEND COUNT(*) OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS seen
-        |> AGGREGATE MAX(seen)
-    );
-    FROM one_row
-    |> SELECT n
-    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(n AS STRING), id => 'label') AS chart;
-";
-
 #[test]
-fn a_warning_of_a_read_of_the_events_in_a_body_of_a_module_stands_at_the_call() {
-    let module = format!(
-        "MODULE windowed;\nCREATE PUBLIC COMPONENT counter(OUT n INT64) BEGIN{WINDOWED_BODY}END;"
-    );
-    let catalog = pass::catalog().with_module(&["windowed"], &module);
-    let text = "DECLARE n INT64;\nIMPORT MODULE windowed;\nFROM one_row |> SELECT windowed.counter(&n, id => 'c') AS chart";
-    let analysis = pass::analysis_in(&catalog, text);
+fn a_component_cannot_read_raw_history_from_a_module() {
+    let module = "MODULE hidden; CREATE PUBLIC COMPONENT counter(OUT n INT64) BEGIN
+        SET n=(FROM avenger.events |> AGGREGATE COUNT(*));
+        FROM one_row |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
+    END;";
+    let catalog = pass::catalog().with_module(&["hidden"], module);
+    let text="DECLARE n INT64; IMPORT MODULE hidden; FROM one_row |> SELECT hidden.counter(&n, id=>'c') AS chart";
+    let a = pass::analysis_in(&catalog, text);
     assert!(
-        analysis.diagnostics.is_empty(),
+        a.diagnostics
+            .iter()
+            .any(|e| e.message.contains("avenger.events is a stream")
+                && text[std::ops::Range::<usize>::from(e.range)].contains("counter")),
         "{:?}",
-        analysis.diagnostics
+        a.diagnostics
     );
-    let warnings: Vec<(String, String)> = (analysis.warnings.iter())
-        .map(|warning| {
-            let range = std::ops::Range::<usize>::from(warning.range);
-            (warning.message.clone(), text[range].to_string())
-        })
-        .collect();
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(
-        warnings[0].0.starts_with(
-            "In counter: This window reads every row of avenger.events, so the query does not run incrementally"
-        ),
-        "{warnings:?}"
-    );
-    assert_eq!(warnings[0].1, "windowed.counter(&n, id => 'c')");
-    let cases = [
-        (
-            format!("DECLARE n INT64;\nCREATE COMPONENT counter(OUT n INT64) BEGIN{WINDOWED_BODY}END;\nFROM one_row |> SELECT counter(&n, id => 'c') AS chart"),
-            "In counter: ",
-            "counter(&n, id => 'c')",
-        ),
-        (
-            "CREATE FUNCTION seen() AS ((FROM avenger.events |> EXTEND COUNT(*) OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS seen |> AGGREGATE MAX(seen)));\nFROM one_row |> SELECT seen() AS n".to_string(),
-            "In seen: ",
-            "seen()",
-        ),
-    ];
-    for (text, prefix, at) in cases {
-        let analysis = pass::analysis(&text);
-        assert!(
-            analysis.diagnostics.is_empty(),
-            "{text}: {:?}",
-            analysis.diagnostics
-        );
-        let warnings: Vec<(String, String)> = (analysis.warnings.iter())
-            .map(|warning| {
-                let range = std::ops::Range::<usize>::from(warning.range);
-                (warning.message.clone(), text[range].to_string())
-            })
-            .collect();
-        assert_eq!(warnings.len(), 1, "{text}: {warnings:?}");
-        assert!(warnings[0].0.starts_with(prefix), "{warnings:?}");
-        assert_eq!(warnings[0].1, at, "{text}");
-    }
 }
-
 #[test]
 fn a_read_of_the_new_events_in_a_view_of_a_module_is_an_error_at_the_call() {
     let module = "MODULE fresh;\nCREATE PUBLIC COMPONENT fresh() BEGIN FROM avenger.new_events |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(COUNT(*) AS STRING), id => 't') AS chart; END;";

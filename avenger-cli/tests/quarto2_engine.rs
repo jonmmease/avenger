@@ -1161,21 +1161,23 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
     let (_directory, root) = project();
     let text = "```{avenger-sql}\n\
         DECLARE picked STRING;\n\
-        SET picked = (FROM avenger.events |> WHERE type = 'click' AND mark_id = 'bars' \
-                      |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.Origin);\n\
+        SET picked = IFNULL((FROM avenger.new_events |> WHERE type = 'click' AND mark_id = 'bars' \
+                      |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.Origin),picked);\n\
         IMPORT MODULE vega_datasets; CREATE TABLE all_cars AS (FROM vega_datasets.cars |> SELECT Origin);\n\
         CREATE TABLE chosen AS (FROM all_cars |> WHERE picked IS NULL OR Origin = picked);\n\
         FROM chosen \
         |> AGGREGATE mark_bar(x => Origin, y => COUNT(*), id => 'bars', keys => ['Origin']) AS chart\n\
         ```\n\n\
         ```{avenger-sql}\n\
-        FROM avenger.events |> WHERE type = 'click' \
+        CREATE TABLE hits (mark_id STRING) AS (FROM avenger.previous.hits
+        |> UNION ALL (FROM avenger.new_events |> WHERE type = 'click' |> SELECT mark_id));
+        FROM hits \
         |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark_id, 'none') AS target \
         |> AGGREGATE mark_bar(x => target, y => clicks) AS chart\n\
         ```\n";
     let graph = graph_of(&root, text);
     assert!(graph.reads_events());
-    assert_eq!(graph.batch_plans(), []);
+
     let charts = || {
         let ran = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
         let chart = |batches: &Vec<arrow::array::RecordBatch>| {
@@ -1201,7 +1203,13 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
         event(types::MOUSE_UP),
         event(types::CLICK),
     ]);
-    assert!(block(graph.push(click)));
+    assert!(block(graph.update(
+        vec![click],
+        None,
+        false,
+        &Default::default(),
+        &Default::default()
+    )));
     let clicked = charts();
     assert_ne!(clicked[0], first[0]);
     assert_ne!(clicked[1], first[1]);

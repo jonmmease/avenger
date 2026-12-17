@@ -35,113 +35,46 @@ fn a_project_without_errors_checks_clean() {
 }
 
 #[test]
-fn a_query_of_the_events_that_does_not_run_incrementally_has_a_warning() {
+fn a_raw_stream_in_a_batch_query_has_a_migration_diagnostic() {
     let (_directory, root) = project();
+    let path = "charts/moves.av.sql";
     std::fs::write(
-        root.join("charts/moves.av.sql"),
-        "FROM avenger.events\n\
-         |> EXTEND LAG(px) OVER (ORDER BY seq) AS last\n\
-         |> AGGREGATE MAX(last) AS last\n",
+        root.join(path),
+        "FROM avenger.events |> AGGREGATE COUNT(*) AS n",
     )
     .unwrap();
-    let (status, stdout, stderr) = avenger(&root, &["check", "charts/moves.av.sql"]);
-    assert_eq!(status, 0, "{stdout}{stderr}");
-    assert_eq!(
-        stdout,
-        "charts/moves.av.sql:2:4: warning: This window reads every row of avenger.events, so the query does not run incrementally: each frame of events reads every event again\n \
-         2 | |> EXTEND LAG(px) OVER (ORDER BY seq) AS last\n   \
-           |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  \
-         = help: For the row before or after, use PREV or NEXT in a MATCH_RECOGNIZE ordered by seq. A window over the result of a front runs incrementally.\n"
-    );
-    // A run with a warning of the events names the flag that lists every read.
-    assert_eq!(
-        stderr,
-        "0 errors, 1 warning\n1 of 1 read of avenger.events is not on the fast path: `avenger check --events` lists every read\n"
-    );
-
-    // As JSON, the warning holds the kind of its cause, and without the flag, no read is listed.
-    let (status, stdout, stderr) = avenger(&root, &["check", "--json", "charts/moves.av.sql"]);
-    assert_eq!(status, 0, "{stdout}{stderr}");
-    assert_eq!(stderr, "");
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(value["diagnostics"][0]["code"], "window");
-    assert_eq!(value["diagnostics"][0]["severity"], "warning");
-    assert!(value.get("events").is_none(), "{value}");
+    let (status, out, err) = avenger(&root, &["check", path]);
+    assert_eq!(status, 1, "{out}{err}");
+    assert!(format!("{out}{err}").contains("NEW_EVENTS(avenger.events)"));
+    let (status, out, err) = avenger(&root, &["check", "--json", path]);
+    assert_eq!(status, 1, "{out}{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["diagnostics"][0]["code"], "raw-stream");
 }
 
 #[test]
-fn check_with_events_lists_each_read_of_the_events_with_how_it_runs() {
+fn check_with_events_lists_stream_sources_and_input_statements() {
     let (_directory, root) = project();
+    let path = "charts/hits.av.sql";
     std::fs::write(
-        root.join("charts/moves.av.sql"),
-        "FROM avenger.events\n\
-         |> EXTEND LAG(px) OVER (ORDER BY seq) AS last\n\
-         |> AGGREGATE MAX(last) AS last\n",
+        root.join(path),
+        "DECLARE n INT64 DEFAULT 0;
+        CREATE EVENT STREAM clicks AS (FROM avenger.events |> WHERE type='click');
+        SET n=n+(FROM NEW_EVENTS(clicks) |> AGGREGATE COUNT(*));
+        FROM one_row |> SELECT n",
     )
     .unwrap();
-    std::fs::write(
-        root.join("charts/hits.av.sql"),
-        "FROM avenger.events\n|> AGGREGATE COUNT(*) AS n GROUP BY type\n",
-    )
-    .unwrap();
-    let files = ["charts/moves.av.sql", "charts/hits.av.sql"];
-
-    // The lines follow the diagnostics, also for a read on the fast path, and the line of the
-    // flag is absent.
-    let (status, stdout, stderr) = avenger(&root, &["check", "--events", files[0], files[1]]);
-    assert_eq!(status, 0, "{stdout}{stderr}");
-    let lines: Vec<&str> = stdout.lines().collect();
-    assert!(
-        lines[0].starts_with("charts/moves.av.sql:2:4: warning: This window reads every row"),
-        "{stdout}"
-    );
-    assert_eq!(
-        lines[lines.len() - 2..],
-        [
-            "charts/hits.av.sql:1:6: events: fast: AGGREGATE front by type",
-            "charts/moves.av.sql:1:6: events: batch: window at 2:4",
-        ],
-        "{stdout}"
-    );
-    assert_eq!(stderr, "0 errors, 1 warning\n");
-
-    // A file without a diagnostic prints only the lines of its reads.
-    let (status, stdout, stderr) = avenger(&root, &["check", "--events", files[1]]);
-    assert_eq!(status, 0, "{stdout}{stderr}");
-    assert_eq!(
-        stdout,
-        "charts/hits.av.sql:1:6: events: fast: AGGREGATE front by type\n"
-    );
-    assert_eq!(stderr, "");
-
-    // As JSON, the reads are the array `events` beside the diagnostics.
-    let (status, stdout, _) = avenger(&root, &["check", "--events", "--json", files[0], files[1]]);
-    assert_eq!(status, 0, "{stdout}");
-    let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(value["diagnostics"].as_array().unwrap().len(), 1);
-    let events = value["events"].as_array().unwrap();
-    assert_eq!(events.len(), 2, "{value}");
-    let fast = &events[0];
-    assert_eq!(fast["path"], "charts/hits.av.sql");
-    assert_eq!(fast["range"]["start"]["line"], 1);
-    assert_eq!(fast["range"]["start"]["column"], 6);
-    assert_eq!(fast["outcome"], "fast");
-    assert_eq!(fast["front"], "aggregate");
-    assert_eq!(fast["variables"], serde_json::json!([]));
-    assert_eq!(fast["bounds"], serde_json::json!([]));
-    assert_eq!(fast["causes"], serde_json::json!([]));
-    assert_eq!(fast["text"], "fast: AGGREGATE front by type");
-    let batch = &events[1];
-    assert_eq!(batch["path"], "charts/moves.av.sql");
-    assert_eq!(batch["outcome"], "batch");
-    assert_eq!(batch["front"], serde_json::Value::Null);
-    let cause = &batch["causes"][0];
-    assert_eq!(cause["code"], "window");
-    assert_eq!(cause["class"], "unsupported");
-    assert_eq!(cause["range"]["start"]["line"], 2);
-    assert_eq!(cause["range"]["start"]["column"], 4);
-    assert_eq!(cause["message"], value["diagnostics"][0]["message"]);
-    assert_eq!(cause["help"], value["diagnostics"][0]["help"]);
+    let (status, out, err) = avenger(&root, &["check", "--events", path]);
+    assert_eq!(status, 0, "{out}{err}");
+    assert!(out.contains("clicks from avenger.events |> WHERE"), "{out}");
+    assert!(out.contains("reads new events from clicks"), "{out}");
+    assert!(out.contains("n runs when its inputs change"), "{out}");
+    let (status, out, err) = avenger(&root, &["check", "--events", "--json", path]);
+    assert_eq!(status, 0, "{out}{err}");
+    let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let events = parsed["events"].as_array().unwrap();
+    assert!(events.iter().any(|e| e["outcome"] == "stream"));
+    assert!(events.iter().any(|e| e["outcome"] == "input"));
 }
 
 #[test]

@@ -1261,7 +1261,7 @@ FROM vega_datasets.cars
 }
 
 /// The latest click on the bars of a chart, as a query of one row.
-const CLICKED: &str = "FROM avenger.events |> WHERE type = 'click' AND mark_id = 'bars' \
+const CLICKED: &str = "FROM avenger.new_events |> WHERE type = 'click' AND mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";
 
 /// The bars of the cars of each origin, with the `id` `bars` and the origin as their key.
@@ -1335,7 +1335,7 @@ async fn a_replay_pass_uses_the_clock_and_combines_the_gesture_with_the_frame() 
     let path = root.join("charts/pass.av.sql");
     std::fs::write(&path, text).unwrap();
     let replay = ReplayClock::new("1970-01-01T00:00:01Z".parse().unwrap());
-    let events = avenger_streaming::EventLog::new(avenger_chart::events::schema()).unwrap();
+    let events = avenger_streaming::EventQueue::new(avenger_chart::events::schema()).unwrap();
     let (mut session, first) = Session::open_replay(path.to_str().unwrap(), &replay, events)
         .await
         .unwrap();
@@ -1357,7 +1357,7 @@ async fn a_replay_pass_uses_the_clock_and_combines_the_gesture_with_the_frame() 
 /// A session of a chart whose query reads the events follows a click on the chart, as the app
 /// of the window captures it: through the value of a `SET`, and through a temporary table.
 /// The chart of the value keeps the click through an edit of its text and through a project
-/// that opens again, since the log of the events holds through both.
+/// that opens again, through a compatible model snapshot.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_click_runs_the_chart_through_a_value_and_through_a_temporary_table() {
     let scripts = [
@@ -1365,7 +1365,7 @@ async fn a_click_runs_the_chart_through_a_value_and_through_a_temporary_table() 
         (
             format!(
                 "DECLARE picked STRING;\n\
-                 SET picked = ({CLICKED} |> SELECT keys.bars.Origin);\n\
+                 SET picked = IFNULL(({CLICKED} |> SELECT keys.bars.Origin), picked);\n\
                  IMPORT MODULE vega_datasets; FROM vega_datasets.cars |> WHERE picked IS NULL OR Origin = picked\n\
                  |> {BARS}\n"
             ),
@@ -1401,7 +1401,7 @@ async fn a_click_runs_the_chart_through_a_value_and_through_a_temporary_table() 
         if index > 0 {
             continue;
         }
-        // An edit of the chart's text builds a new graph over the same log.
+        // An edit of the chart's text keeps the compatible input state.
         let edited = format!("{text}\n");
         let outcomes = edit(&mut session, &root, "charts/clicked.av.sql", &edited).await;
         assert_eq!(kinds(&outcomes), ["ran"], "{text}");
@@ -2369,8 +2369,10 @@ async fn a_paged_output_follows_a_writer_without_a_chart() {
     let path = root.join("charts/rows.av.sql");
     let text = "DECLARE b SELECTION;
         DECLARE n INT64 DEFAULT 0;
+        DECLARE presses INT64 DEFAULT 0;
         SET n = n + 1 OPTIONS (every='frame');
-        SET b = x <= n + (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));
+        SET presses = presses + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*));
+        SET b = x <= n + presses;
         FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x";
     std::fs::write(&path, text).unwrap();
     let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();

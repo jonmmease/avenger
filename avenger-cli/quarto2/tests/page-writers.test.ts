@@ -46,6 +46,7 @@ test("linked elements publish one accepted state across retries, warm-up and rem
       ticksEachFrame = false;
       runs = 0;
       warm() { this.warmed = true; }
+      async update(_frames, _at, input) { return input; }
       focus(id, bytes) { return !!bytes; }
       change(bytes, id) { this.origin = id; return true; }
       async run() {

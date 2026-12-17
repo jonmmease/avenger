@@ -49,10 +49,10 @@ impl Merge {
     pub fn apply(&self, inputs: impl Iterator<Item = Option<Rows>>) -> Result<Option<Rows>> {
         let mut rows = vec![];
         for (program, input) in self.align.iter().zip(inputs) {
-            if let Some(batch) = input {
-                if let Some(projected) = program.apply(batch)? {
-                    rows.push(projected)
-                }
+            if let Some(batch) = input
+                && let Some(projected) = program.apply(batch)?
+            {
+                rows.push(projected);
             }
         }
         if rows.is_empty() {

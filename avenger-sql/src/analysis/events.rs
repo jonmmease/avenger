@@ -1022,7 +1022,12 @@ impl Pass<'_> {
     /// and the script reads the events: the column holds the marks that its statement names.
     pub(super) fn struct_column_help(&self, name: &str) -> Option<String> {
         let column = StructColumn::of(name)?;
-        self.events.as_ref()?;
+        if self.event_reads.is_empty()
+            && self.new_event_reads.is_empty()
+            && self.statement_new_events.is_empty()
+        {
+            return None;
+        }
         let (noun, id) = match column.part() {
             Part::Mark => ("mark", "bars"),
             Part::Facet => ("facet", "panels"),

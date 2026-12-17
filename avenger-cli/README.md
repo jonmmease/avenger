@@ -5,7 +5,7 @@
 ```sh
 avenger check              # the errors and warnings of the project of the current directory
 avenger check --run charts # also run the queries of the charts under charts/
-avenger check --events     # also list how each read of avenger.events runs
+avenger check --events     # list event sources, stages and statement triggers
 avenger fmt                # format the project's scripts and modules in place
 avenger fmt --check        # list the files that need formatting, and change none
 avenger lsp                # serve the Language Server Protocol to an editor
@@ -218,14 +218,15 @@ Run trusted queries with `avenger query --allow-wasm -f area.av.sql`. The grant 
 
 `avenger check [PATH ...]` reports syntax, analysis, file schema and stylesheet diagnostics for the selected files and cells. Use `--run` to exercise the queries. A plain check can succeed even when execution would fail, for example on a cast of a value in a file.
 
-A query of `avenger.events` that reads every event again at each frame, or that runs incrementally at a cost that grows, has a warning at the operator that causes it. With `--events`, `check` also prints one line for each read of `avenger.events` of the chart scripts and the cells, after the diagnostics, as `path:line:column: events: outcome: text`. The text of a read in the body of a function or a component starts with the call, as `In crosshair: `. The outcome is `fast`, with the front that keeps the state of the read, `grows`, with the cost, or `batch`, with the kind and the place of each cause:
+Use `avenger check --events` to see the inputs and stages of each stream and when a statement runs. For example, a counter that reads a stream of clicks produces these entries.
 
 ```text
-charts/hits.av.sql:1:6: events: fast: AGGREGATE front by type
-charts/moves.av.sql:1:6: events: batch: window at 2:4
+charts/hits.av.sql:2:21: events: stream: clicks from avenger.events |> WHERE
+charts/hits.av.sql:3:1: events: input: n runs when its inputs change
+charts/hits.av.sql:3:19: events: stream: reads new events from clicks
 ```
 
-Without `--events`, a run that has a warning of the events prints one more line after its counts, which tells how many reads are not `fast` and names the flag.
+Only a stream declaration can read `FROM avenger.events`. In a statement that holds state, use `NEW_EVENTS(avenger.events)` or `NEW_EVENTS(clicks)` for unread rows. Keep rows in an explicit table if a later query needs them.
 
 `avenger fmt [PATH ...]` formats the selected scripts and modules in the style of `avenger-sql/STYLE.md`, by the role of each file, and the cells of the selected documents as chart scripts, with the rest of each document as it is, and prints the files that it changed. A statement with a syntax error stays as written. With `--check`, it changes no file, prints the files that formatting would change, and fails when there is one.
 
@@ -323,7 +324,7 @@ Each line sends input, asks for a report, or controls playback. Blank lines and 
 | `show charts`, `show rows [N]` | List the charts and their sizes or preview the chosen chart's first data table. |
 | `show variables`, `show selections` | List live state. Use `show variable NAME` or `show selection NAME` for one entry. |
 | `show events` | Print captured rows since the last request for events. |
-| `show query FROM avenger.events \|> AGGREGATE COUNT(*) AS n` | Query current values, tables and event history without advancing the clock. |
+| `show query FROM items \|> AGGREGATE COUNT(*) AS n` | Query current values and tables without advancing the clock. |
 | `shot PATH` | Save the current input chart as PNG, SVG or PDF. |
 | `log off`, `log changes`, `log frames` | Print only requests, also print changes, or print each frame. Set the initial level with `--log`. |
 
@@ -361,8 +362,8 @@ A layered chart can have several data tables. `show rows [N]` previews only the 
 `show rows` and `show query` preview up to 10 rows. To choose a different page size, end `show query` with `|> LIMIT N`. For stable pages, order by a unique key and use `OFFSET` before sending more input. For example, these requests read up to 25 events each from the same point in time.
 
 ```text
-show query FROM avenger.events |> ORDER BY seq |> LIMIT 25
-show query FROM avenger.events |> ORDER BY seq |> LIMIT 25 OFFSET 25
+show query FROM UNNEST(GENERATE_ARRAY(1, 100)) AS n |> ORDER BY n |> LIMIT 25
+show query FROM UNNEST(GENERATE_ARRAY(1, 100)) AS n |> ORDER BY n |> LIMIT 25 OFFSET 25
 ```
 
 In JSON, `total_rows` counts rows returned by the SQL query after any limit and offset. A preview that omits rows sets `truncated` to `true`, gives the omitted count in `more`, and includes a paging `hint`. A complete SQL page has `truncated: false` and `more: 0` even if the source has another page.
@@ -381,7 +382,7 @@ Both `--video-fps` and `--video-scale` require `--record`. Use `--video-fps` to 
 
 Results go to standard output, and the counts of errors and warnings and the errors that keep a command from running go to standard error. Text output has colors on a terminal, and `NO_COLOR` turns them off. A diagnostic prints as `path:line:column: severity: message`, with the line of the text and a marker under its range, and its help after `= help:`. Paths are relative to the current directory when they are under it. Lines and columns start at 1, and a column counts characters. An error of a whole file, such as the failure of a chart's query, has no line and column, and the same error of a cell is at the cell's first line.
 
-`--json` prints one JSON object, whose shape changes only with its `version` field. `check` prints `{"version": 1, "diagnostics": [...]}`, where each diagnostic has `path`, `range` (with `start` and `end` lines and columns and the `bytes` of the range in the file, or `null`), `severity` (`error` or `warning`), `message`, `help`, and `source` (`syntax`, `analysis`, `project`, `loader`, `typst`, `style`, or `run`). A warning of a read of `avenger.events` also has `code`, the kind of its cause, such as `window`. With `--events`, the object of `check` also has `events`, an array with an entry for each read: its `path`, its `range`, its `outcome` (`fast`, `grows`, or `batch`), its `front` (`aggregate`, `distinct`, `limit`, `match-recognize`, or `null`), the `variables` that its front reads, the `bounds` among them, which it reads only as a lower bound of `seq` or of a timestamp, its `causes`, each with `code`, `class` (`grows`, `unsupported`, or `hazard`), `range`, `message`, and `help`, and `text`, the rest of its line. `fmt` prints `{"version": 1, "formatted": [...]}`, or with `--check`, `{"version": 1, "unformatted": [...]}`. `render` prints `{"version": 1, "written": [...]}`, the images that it wrote, and its errors as `check` prints them, with the source `render` for an error of the result or of a picked chart. `tables` and `schema` print the object of `query` with `query`, the text of their query, and `diagnostics`, diagnostics from the listing. `query` prints `{"version": 1, "columns": [...], "rows": [...], "more": false}`, where each column has `name`, `type`, and `chart`, each row is an object, and `more` says whether the limit cut rows off, or with `--explain`, `{"version": 1, "plans": [...]}`, each with `type` and `plan`. `--json` and `--output` both choose what `query` prints, so they don't go together, except with `-o`, where `--json` prints `{"version": 1, "written": [...]}`. A query that fails prints its errors as `check` prints them. `docs` prints `{"version": 1, "entries": [...]}`, where each has `kind`, `name`, and `markdown`, or for a search, `{"version": 1, "results": [...]}`, where each has `name`, `kind`, `summary`, and `alias`, the name of another dialect that found it, or `null`. `complete` prints `{"version": 1, "range": {...}, "items": [...], "more": false}`, where each item has `label`, `kind`, `detail`, and `insert`, and `signature` prints `{"version": 1, "signatures": [...]}`, where each has `label`, `active`, `documentation`, `parameter`, and `parameter_documentation`. `charts` prints `{"version": 1, "charts": [...]}`, where each has `target`, `cell` and `label` (or `null`), `charts`, the names of its columns of charts, and `error`.
+`--json` prints one JSON object, whose shape changes only with its `version` field. `check` prints `{"version": 1, "diagnostics": [...]}`, where each diagnostic has `path`, `range` (with `start` and `end` lines and columns and the `bytes` of the range in the file, or `null`), `severity` (`error` or `warning`), `message`, `help`, and `source` (`syntax`, `analysis`, `project`, `loader`, `typst`, `style`, or `run`). A diagnostic can include a `code` such as `raw-stream`. With `--events`, `check` includes an `events` array. Each entry has a `path`, a `range`, an `outcome` (`stream`, `input` or `initial`) and a `text` description. `fmt` prints `{"version": 1, "formatted": [...]}`, or with `--check`, `{"version": 1, "unformatted": [...]}`. `render` prints `{"version": 1, "written": [...]}`, the images that it wrote, and its errors as `check` prints them, with the source `render` for an error of the result or of a picked chart. `tables` and `schema` print the object of `query` with `query`, the text of their query, and `diagnostics`, diagnostics from the listing. `query` prints `{"version": 1, "columns": [...], "rows": [...], "more": false}`, where each column has `name`, `type`, and `chart`, each row is an object, and `more` says whether the limit cut rows off, or with `--explain`, `{"version": 1, "plans": [...]}`, each with `type` and `plan`. `--json` and `--output` both choose what `query` prints, so they don't go together, except with `-o`, where `--json` prints `{"version": 1, "written": [...]}`. A query that fails prints its errors as `check` prints them. `docs` prints `{"version": 1, "entries": [...]}`, where each has `kind`, `name`, and `markdown`, or for a search, `{"version": 1, "results": [...]}`, where each has `name`, `kind`, `summary`, and `alias`, the name of another dialect that found it, or `null`. `complete` prints `{"version": 1, "range": {...}, "items": [...], "more": false}`, where each item has `label`, `kind`, `detail`, and `insert`, and `signature` prints `{"version": 1, "signatures": [...]}`, where each has `label`, `active`, `documentation`, `parameter`, and `parameter_documentation`. `charts` prints `{"version": 1, "charts": [...]}`, where each has `target`, `cell` and `label` (or `null`), `charts`, the names of its columns of charts, and `error`.
 
 ## Exit status
 
@@ -395,7 +396,7 @@ No command prompts.
 
 ### Migrating local definitions
 
-Remove `TEMP` or `TEMPORARY` from script definitions. In a load, replace `LOAD DATA INTO TEMP TABLE t` with `LOAD DATA INTO t`. A query table holds one result for its readers. Choose `CREATE VIEW` for a query that should expand at each use. The editor offers both fixes for an untyped query table without a schedule. Use `check --events` to inspect the reads of the event log at each definition.
+Remove `TEMP` or `TEMPORARY` from script definitions. In a load, replace `LOAD DATA INTO TEMP TABLE t` with `LOAD DATA INTO t`. A query table holds one result for its readers. Choose `CREATE VIEW` for a query that should expand at each use. The editor offers both fixes for an untyped query table without a schedule. Use `check --events` to inspect stream dependencies and statement triggers.
 
 ## Styles for a script
 

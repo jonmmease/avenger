@@ -146,7 +146,7 @@ For a script, call `load_script_styles` with its SQL text. It loads the default 
 
 `LoadedProject::run_chart` plans the last query and returns a `ChartQuery`. Use `run_part` for a single query. Each script keeps its own file tables. A script cannot read another script’s local definitions.
 
-A project holds the log of the events of its charts, which `load` registers in the session as `avenger.events` with `avenger_sql::register_events`, and `LoadedProject::events` gives it. The live graph of a chart that reads the events, in a query or in the value of a variable, follows the log through `ChartGraph::push`, and a `ChartQuery::collect` reads the rows of the log at its run. `LoadedProject::set_events` has the project read the log of another project in place of its own, and `Loader::events` and `Loader::set_events` do the same for a live project, so a tool that opens a project again keeps the events of its charts.
+A script can declare a stream over `avenger.events`. Each document graph owns its input. A statement that uses `NEW_EVENTS` sees rows since its last successful read. To query history, store the rows you need in a script table. On a compatible reload, `ChartGraph::restore_document` restores cursor positions, unread rows and held state together.
 
 ## Reloading
 

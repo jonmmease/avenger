@@ -5,7 +5,7 @@ use avenger_sql_syntax::{
     ast::{self, AstNode},
     SyntaxKind as K, TextRange,
 };
-use avenger_streaming::declaration::Stream;
+use avenger_streaming::declaration::{MatchOutput, Stream};
 use datafusion::{
     arrow::datatypes::{DataType, Field, Schema},
     common::tree_node::{TreeNode, TreeNodeRecursion},
@@ -20,6 +20,7 @@ pub(super) struct Streams {
     definitions: Vec<(TextRange, Arc<Stream>)>,
     reader: Option<String>,
     derived_reads: Vec<TextRange>,
+    pub(super) descriptions: Vec<(TextRange, String)>,
 }
 
 struct Input {
@@ -113,6 +114,9 @@ impl Pass<'_> {
                 return fail();
             }
         }
+        self.streams
+            .descriptions
+            .push((at, format!("reads new events from {}", stream.name)));
         self.streams.reader = Some(stream.name.clone());
         self.streams.derived_reads.push(at);
         self.statement_new_events.push(at);
@@ -202,12 +206,11 @@ impl Pass<'_> {
         }
         let names = path.names()?;
         if crate::catalog::same_path(&names, &super::EVENTS.map(String::from)) {
-            let schema =
-                avenger_streaming::EventLog::numbered_schema(&avenger_chart::events::schema())
-                    .expect("raw input has no seq field");
-            let old = self.events.replace(Arc::new(EmptyTable::new(schema)));
-            let rows = self.query_source(query);
-            self.events = old;
+            let at = path.syntax().text_range();
+            let (name, definition) =
+                alias_name(source.alias()).unwrap_or_else(|| (names.last().unwrap().clone(), at));
+            let rows = self.events_table(at, name, definition, false);
+            self.record_operator(source.syntax().text_range(), None, &rows);
             return Some(Input {
                 rows,
                 inputs: vec![],
@@ -241,6 +244,42 @@ impl Pass<'_> {
             let name = self.created_table(names.join("."));
             if !self.duplicate_relation(&name, at, &names) {
                 if let Some(stream) = self.resolve_stream(name, &query) {
+                    let source = match stream.inputs.as_slice() {
+                        [] => "avenger.events".to_string(),
+                        [one] => one.name.clone(),
+                        inputs => format!(
+                            "MERGE_EVENTS({})",
+                            inputs
+                                .iter()
+                                .map(|input| input.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    };
+                    let mut stages = vec![];
+                    for stage in query.pipe_operators() {
+                        use ast::PipeOperator::*;
+                        stages.push(match stage {
+                            PipeWhere(_) => "WHERE",
+                            PipeSelect(_) => "SELECT",
+                            PipeExtend(_) => "EXTEND",
+                            PipeMatchRecognize(_) => {
+                                match stream.recognition.as_ref().map(|m| &m.output) {
+                                    Some(MatchOutput::Live { .. }) => "MATCH_RECOGNIZE (live)",
+                                    _ => {
+                                        "MATCH_RECOGNIZE (keeps pending rows until a match closes)"
+                                    }
+                                }
+                            }
+                            _ => continue,
+                        });
+                    }
+                    let mut description = format!("{} from {source}", stream.name);
+                    for stage in stages {
+                        description.push_str(" |> ");
+                        description.push_str(stage);
+                    }
+                    self.streams.descriptions.push((at, description));
                     self.streams.definitions.push((at, Arc::new(stream)));
                 }
             }

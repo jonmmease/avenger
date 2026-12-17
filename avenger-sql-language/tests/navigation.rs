@@ -370,7 +370,7 @@ fn the_names_of_a_recursion_go_to_their_definitions() {
 fn a_call_of_a_component_of_the_script_goes_to_its_definition_and_renames_with_it() {
     let text = "DECLARE clicks INT64;
 CREATE COMPONENT tally(OUT n INT64) BEGIN
-    SET n = (FROM avenger.events |> AGGREGATE COUNT(*));
+    SET n = (FROM avenger.new_events |> AGGREGATE COUNT(*));
     FROM one_row |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart;
 END;
 FROM one_row |> SELECT tally(&clicks) AS chart";
@@ -390,7 +390,7 @@ FROM one_row |> SELECT tally(&clicks) AS chart";
 fn a_call_of_a_component_in_the_view_of_a_component_goes_to_its_definition_and_renames_with_it() {
     let text = "DECLARE t INT64;
 CREATE COMPONENT knob(OUT v INT64) BEGIN
-    SET v = (FROM avenger.events |> AGGREGATE COUNT(*));
+    SET v = (FROM avenger.new_events |> AGGREGATE COUNT(*));
     FROM one_row |> AGGREGATE mark_text(text => CAST(v AS STRING), id => 'thumb') AS chart;
 END;
 CREATE COMPONENT panel(OUT total INT64) BEGIN

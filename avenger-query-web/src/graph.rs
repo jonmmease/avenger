@@ -177,23 +177,6 @@ impl WorkerGraph {
         self.session.borrow().reads_events()
     }
 
-    /// Appends the rows of the frames `frames`, each as a view's `onEvents` gives it, to the
-    /// log of the document's events, in their order, and resolves to whether a table that the
-    /// graph's queries read changed, so the page runs the graph now. The queries take the rows
-    /// of the frames of one call once, so a page gives the frames that it holds together. The
-    /// frames of a page apply in the order of their calls. A page waits for a push before it
-    /// runs the graph, so the run reads the rows of the frames. Rejects for bytes of no frame,
-    /// with no frame of the call in the log, and for a graph that reads no event.
-    pub fn push(&self, frames: Vec<Uint8Array>) -> Promise {
-        let frames: Vec<Vec<u8>> = frames.iter().map(Uint8Array::to_vec).collect();
-        let push = (self.session.borrow()).push(frames.iter().map(Vec::as_slice));
-        future_to_promise(async move {
-            let push = push.map_err(|error| JsError::new(&error))?;
-            let changed = push.run().await.map_err(run_error)?;
-            Ok(JsValue::from_bool(changed))
-        })
-    }
-
     /// Submit frames, current inputs and an optional clock as one operation.
     pub fn update(&self, frames: Vec<Uint8Array>, at: Option<f64>, input: bool) -> Promise {
         let frames: Vec<_> = frames.iter().map(Uint8Array::to_vec).collect();

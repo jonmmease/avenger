@@ -125,9 +125,7 @@ pub struct Diagnostic {
 pub enum Code {
     /// An error of the syntax.
     Syntax(DiagnosticCode),
-    /// A warning of a read of `avenger.events` that does not run incrementally, or that runs
-    /// incrementally at a cost that grows, with the name of the kind of its cause, as `window`
-    /// or `group-per-event`.
+    /// A stream diagnostic code, such as `raw-stream`.
     Events(&'static str),
 }
 
@@ -487,7 +485,12 @@ impl Document {
                     help: diagnostic.help.clone(),
                     severity: Severity::Error,
                     source: Source::Analysis,
-                    code: None,
+                    code: match diagnostic.code {
+                        Some(avenger_sql::analysis::DiagnosticCode::Events(kind)) => {
+                            Some(Code::Events(kind))
+                        }
+                        _ => None,
+                    },
                     fixes: diagnostic.fixes.clone(),
                 }),
         );
@@ -498,12 +501,7 @@ impl Document {
                 help: warning.help.clone(),
                 severity: Severity::Warning,
                 source: Source::Analysis,
-                code: match warning.code {
-                    Some(avenger_sql::analysis::DiagnosticCode::Events(kind)) => {
-                        Some(Code::Events(kind))
-                    }
-                    _ => None,
-                },
+                code: None,
                 fixes: Vec::new(),
             }));
         }

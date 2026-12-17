@@ -156,8 +156,8 @@ CREATE EVENT STREAM strokes AS (
 SET span = ARRAY(
     FROM NEW_EVENTS(strokes) |> ORDER BY seq |> SELECT STRUCT(phase, mass)
 ).ARRAY_REDUCE(
-    span, (s, e) -> IF(e.phase = 'press', STRUCT(e.mass, e.mass),
-        STRUCT(least(s.lo, e.mass), greatest(s.hi, e.mass)))
+    span, (s, e) -> IF(e.phase = 'press', STRUCT(e.mass AS lo, e.mass AS hi),
+        STRUCT(least(s.lo, e.mass) AS lo, greatest(s.hi, e.mass) AS hi))
 );
 
 FROM penguins
@@ -709,7 +709,8 @@ SET round_state = ARRAY(
 ).ARRAY_REDUCE(
     round_state, (s, e) -> CASE
         WHEN e.hit THEN replace_fields(s, e.ts AS ended)
-        WHEN s IS NULL OR s.dismissed THEN STRUCT(e.ts, CAST(NULL AS TIMESTAMP), ARRAY<TIMESTAMP>[], FALSE)
+        WHEN s IS NULL OR s.dismissed THEN STRUCT(e.ts AS began,
+            CAST(NULL AS TIMESTAMP) AS ended, ARRAY<TIMESTAMP>[] AS flaps, FALSE AS dismissed)
         WHEN s.ended IS NOT NULL THEN replace_fields(s, TRUE AS dismissed)
         ELSE replace_fields(s, array_concat(s.flaps, [e.ts]) AS flaps)
     END

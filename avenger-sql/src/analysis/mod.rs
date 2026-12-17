@@ -17,7 +17,6 @@ mod component;
 mod data;
 #[cfg(test)]
 mod ddl;
-mod event_outcomes;
 mod events;
 mod expr;
 mod formats;
@@ -62,7 +61,6 @@ use datafusion::{
 };
 
 pub(crate) use data::StatementTarget;
-pub use event_outcomes::{EventCause, EventCauseClass, EventFront, EventOutcome, EventRead};
 pub use events::{EventFacet, EventMark};
 pub use held::{
     reads_new_events, replace_held, scheduled_reads, stream_of, Held, NewEvents, ScheduledRows,
@@ -151,9 +149,7 @@ impl Diagnostic {
 pub enum DiagnosticCode {
     /// The files of a statement whose catalog reads no files, so that the files have no schema.
     NoFiles,
-    /// A warning of a read of [`EVENTS`] that does not run incrementally, or that runs
-    /// incrementally at a cost that grows, with the kind of its cause, as `window` or
-    /// `group-per-event`.
+    /// An event source used outside a stream declaration.
     Events(&'static str),
 }
 
@@ -192,13 +188,10 @@ pub struct Analysis {
     /// The warnings of the analysis: texts that run but likely do not do what they mean, such as
     /// a mark that filters by a selection that it writes.
     pub warnings: Vec<Diagnostic>,
-    /// The ranges of the reads of [`EVENTS`] and of [`NEW_EVENTS`], in the order of the text. A
-    /// script without one needs no log of events.
+    /// Sources and stages at their declaration or enclosing call, for `check --events`.
+    pub event_descriptions: Vec<(TextRange, String)>,
+    /// Ranges of raw inputs and unread scans in source order.
     pub event_reads: Vec<TextRange>,
-    /// The reads of [`EVENTS`], in the order of the text, each with how it runs at each frame
-    /// of events: on the fast path, at a cost that grows, or as a batch plan over every event.
-    /// A read that is not on the fast path has a warning for each of its causes.
-    pub event_outcomes: Vec<EventRead>,
     /// Statements that retain state without a timer, in script order.
     pub input_statements: Vec<InputStatement>,
     /// The marks of the script that have an `id`, in the order of the text: a read of [`EVENTS`]
@@ -2139,7 +2132,6 @@ pub fn analyze(
     pass.check_ids();
     let instance_reads = pass.instance_reads();
     let widget_variables = pass.check_variables(&mut statements);
-    let event_outcomes = pass.check_event_queries(&statements, &widget_variables);
     let input_statements = pass.input_statements(&statements, &instances, &widget_variables);
     let event_variables = pass.row_variables();
     Analysis {
@@ -2158,13 +2150,16 @@ pub fn analyze(
         widget_variables,
         warnings: pass.warnings,
         shared,
+        event_descriptions: pass.streams.descriptions,
         event_reads: {
-            let reads = pass.event_reads.iter().map(|(_, range, _)| *range);
-            let mut reads: Vec<TextRange> = reads.chain(pass.new_event_reads).collect();
+            let mut reads: Vec<TextRange> = pass
+                .event_reads
+                .into_iter()
+                .chain(pass.new_event_reads)
+                .collect();
             reads.sort_by_key(|range| range.start());
             reads
         },
-        event_outcomes,
         event_marks: pass.marks,
         event_facets: pass.facets,
         event_variables,
@@ -2483,17 +2478,7 @@ pub(crate) struct Pass<'a> {
     /// The index of the statement that the pass plans.
     statement: usize,
     warnings: Vec<Diagnostic>,
-    /// The table of the log of the events, once a statement reads [`EVENTS`], and the name of the
-    /// scan, the range, and the prefix of the warnings of each read: the call and the prefix of
-    /// an instance for a read in a body, as its errors have.
-    events: Option<Arc<dyn datafusion::catalog::TableProvider>>,
-    event_reads: Vec<(datafusion::common::TableReference, TextRange, String)>,
-    /// The pipe operators of the statements since the first read of the events, in the order
-    /// in which the pass planned them: the range of each from its keyword, the prefix of its
-    /// messages, and the plan after it. An operator of a body stands at its call with the
-    /// prefix of the call, as a read does. The warning of a query of the events that does not
-    /// run incrementally stands at the first operator whose plan holds the node of its cause.
-    event_operators: Vec<(TextRange, String, LogicalPlan)>,
+    event_reads: Vec<TextRange>,
     /// The marks and the facets with an `id` of the statements so far, whose fields a read of
     /// the events holds.
     marks: Vec<EventMark>,
@@ -2677,9 +2662,7 @@ impl<'a> Pass<'a> {
             owner_ids: Vec::new(),
             statement: 0,
             warnings: Vec::new(),
-            events: None,
             event_reads: Vec::new(),
-            event_operators: Vec::new(),
             marks: Vec::new(),
             facets: Vec::new(),
             written_ids: Vec::new(),
@@ -2796,10 +2779,6 @@ impl Pass<'_> {
             }
             changing |= group.iter().flat_map(|s| s.plan.plans()).any(|plan| {
                 reads_new_events(plan)
-                    || self
-                        .events
-                        .as_ref()
-                        .is_some_and(|log| avenger_streaming::reads_events(plan, log))
                     || !selection::reads(plan).is_empty()
                     || scheduled_reads(plan).iter().any(|(name, tick)| {
                         (*tick == Tick::Now || names.is_empty()) && tables.contains(name)
@@ -2835,11 +2814,13 @@ impl Pass<'_> {
 
     /// The plans of the statement `stmt` of a script, whose tables of files `data` analyzes.
     fn script_statement(&mut self, stmt: &ast::Stmt, data: &mut DataScript) -> Vec<StatementPlan> {
+        let before = self.diagnostics.len();
         let plans = self.statement_plans(stmt, data);
         // The events since the last tick are those of a statement with a schedule.
         let reads = std::mem::take(&mut self.statement_new_events);
         self.end_stream_reader(&reads);
-        if !script::has_schedule(stmt)
+        if self.diagnostics.len() == before
+            && !script::has_schedule(stmt)
             && !plans.iter().any(|p| {
                 matches!(
                     p,
@@ -2850,7 +2831,7 @@ impl Pass<'_> {
             for range in &reads {
                 self.error(
                     *range,
-                    "NEW_EVENTS needs a statement that keeps its place in the event log. Read it in a variable SET or a typed CREATE TABLE.",
+                    "NEW_EVENTS needs a statement that keeps its place in the stream. Read it in a variable SET or a typed CREATE TABLE.",
                 );
             }
         }

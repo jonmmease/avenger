@@ -14,7 +14,7 @@ use std::{
 use crate::store::ResultStore;
 use avenger_streaming::{
     reuse::{BatchSlot, BatchSlotTable},
-    EventLog,
+    EventQueue,
 };
 use datafusion::{
     arrow::{array::RecordBatch, compute::concat_batches, datatypes::SchemaRef},
@@ -133,7 +133,7 @@ impl TableRows {
 /// and repeated scans use the same binding for the entire evaluation.
 #[derive(Clone)]
 pub struct NewEvents {
-    pub(crate) log: EventLog,
+    pub(crate) log: EventQueue,
     pub(crate) source: Option<Arc<avenger_streaming::producer::Producer>>,
     table: Arc<dyn TableProvider>,
     slot: BatchSlot,
@@ -179,7 +179,7 @@ impl NewEvents {
         self.source.as_ref().is_some_and(|source| source.blocked())
     }
 
-    pub fn new(log: &EventLog) -> Result<Self> {
+    pub fn new(log: &EventQueue) -> Result<Self> {
         let slot = BatchSlot::default();
         Ok(Self {
             log: log.clone(),
@@ -279,6 +279,7 @@ pub struct KeptStatement<T> {
 }
 
 pub struct StreamState {
+    pub(crate) raw: avenger_streaming::QueueState,
     pub(crate) identity: Vec<String>,
     pub(crate) sources: BTreeMap<String, avenger_streaming::producer::Checkpoint>,
     pub(crate) armed: BTreeSet<usize>,
@@ -321,10 +322,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_reader_cannot_restore_a_missing_or_compacted_interval() {
-        let log = EventLog::new(schema()).unwrap();
+        let log = EventQueue::new(schema()).unwrap();
         let old = NewEvents::new(&log).unwrap();
-        log.append_frame(frame(&vec![Event::default(); 3]), false)
-            .await
+        log.append_numbered(frame(&vec![Event::default(); 3]))
             .unwrap();
         log.release(2, "remaining reader");
         let new = NewEvents::new(&log).unwrap();
@@ -340,7 +340,7 @@ mod tests {
     async fn a_reused_plan_reads_each_new_binding() {
         use crate::instrumentation::measure_work;
         use datafusion::prelude::SessionContext;
-        let log = EventLog::new(schema()).unwrap();
+        let log = EventQueue::new(schema()).unwrap();
         let reader = NewEvents::new(&log).unwrap();
         let store = ResultStore::new(StoreConfig {
             budget: 1 << 20,
@@ -355,9 +355,7 @@ mod tests {
             .into_unoptimized_plan();
         let graph = store.compile(&ctx.state(), vec![plan]).unwrap();
         for seq in 1..=3 {
-            log.append_frame(frame(&[Event::default()]), false)
-                .await
-                .unwrap();
+            log.append_numbered(frame(&[Event::default()])).unwrap();
             let binding = reader.fill(&store).unwrap();
             let (run, counts) = measure_work(graph.run(&Default::default())).await;
             let run = run.unwrap();
@@ -373,14 +371,14 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_an_evaluation_releases_its_table_but_not_its_promise() {
-        let log = EventLog::new(schema()).unwrap();
+        let log = EventQueue::new(schema()).unwrap();
         let reader = NewEvents::new(&log).unwrap();
         let store = ResultStore::new(StoreConfig {
             budget: 0,
             max_result: 0,
         });
         let rows = frame(&vec![Event::default(); 4096]);
-        log.append_frame(rows, false).await.unwrap();
+        log.append_numbered(rows).unwrap();
         let mut pending = Box::pin(async {
             let _guard = reader.fill(&store).unwrap();
             futures::future::pending::<()>().await;
@@ -397,6 +395,6 @@ mod tests {
         assert_eq!(reader.read(), 4096);
         log.release(reader.read(), "test");
         assert_eq!(log.retention().unwrap().bytes, 0);
-        assert!(log.events_after(0).await.is_empty());
+        assert_eq!(log.position(), 4096);
     }
 }
