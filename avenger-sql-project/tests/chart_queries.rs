@@ -7245,3 +7245,49 @@ async fn event_stream_completed_matches_cross_batches_and_keep_publication_order
     tick(&graph, 30).await;
     assert_eq!(first_rows(&graph).await, table("a,b,d", &["7,8,1"]));
 }
+
+#[tokio::test]
+async fn event_stream_live_rows_emit_before_release_and_restart_on_a_second_press() {
+    use avenger_chart::events::{frame, types, Event};
+    let text="CREATE EVENT STREAM drags AS (
+        FROM avenger.events |> SELECT type
+        |> MATCH_RECOGNIZE(
+            MEASURES CLASSIFIER() AS phase ALL ROWS PER MATCH
+            PATTERN (press motion* (release | cancel)?)
+            DEFINE press AS type='mouse_down', motion AS type='cursor_moved',
+                release AS type='mouse_up', cancel AS type='mouse_cancel'
+        )
+    );
+    CREATE TABLE seen (id INT64, label INT64) OPTIONS(every='frame') AS (
+        FROM NEW_EVENTS(drags) |> SELECT seq, CASE phase WHEN 'press' THEN 1 WHEN 'motion' THEN 2 WHEN 'release' THEN 3 ELSE 4 END
+    );
+    FROM seen |> ORDER BY id";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    tick(&graph, 0).await;
+    for (i, (event, expected)) in [
+        (types::MOUSE_DOWN, "1,1"),
+        (types::CURSOR_MOVED, "2,2"),
+        (types::MOUSE_DOWN, "3,1"),
+        (types::MOUSE_UP, "4,3"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        graph
+            .push(frame(&[Event {
+                ty: event.into(),
+                ..Event::default()
+            }]))
+            .await
+            .unwrap();
+        tick(&graph, i as u64 + 1).await;
+        assert!(
+            graph.stream_errors().is_empty(),
+            "{:?}",
+            graph.stream_errors()
+        );
+        assert_eq!(first_rows(&graph).await, table("id,label", &[expected]));
+    }
+}

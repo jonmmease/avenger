@@ -371,6 +371,7 @@ fn is_input_seq(plan: &LogicalPlan, col: &datafusion::common::Column) -> bool {
     };
     match plan {
         LogicalPlan::TableScan(_) => index == 0,
+        LogicalPlan::EmptyRelation(_) => col.name.eq_ignore_ascii_case("seq"),
         LogicalPlan::Projection(p) => {
             let mut expr = &p.expr[index];
             while let Expr::Alias(a) = expr {

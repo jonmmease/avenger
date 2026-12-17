@@ -4,6 +4,7 @@
 //! condition, which a front end computes before matching, since GoogleSQL's conditions read only
 //! the current row and its neighbors.
 
+pub mod live;
 pub mod matcher;
 pub(crate) mod node;
 pub mod pattern;
