@@ -68,7 +68,10 @@ try {
   }
   if (!process.env.PROBE_ONLY) {
     for (const name of ["interactive", "widgets", "frames", "crossfilter"]) await report(name);
-    if (mode === "packaged") await report("signal");
+    if (mode === "packaged") {
+      await report("signal");
+      await report("layout");
+    }
     if (process.env.STRESS) {
       await report("flights");
       await report("heavy");
@@ -200,6 +203,26 @@ async function report(name) {
     assert.ok(assets.every(u => !u.search));
   }
   assert.equal(requests.filter(u => u.pathname.endsWith(".graph")).length, Number(graph));
+  if (name === "layout") {
+    // Choose Europe in Grid, then keep it selected through a column and back.
+    const chart = page.locator("avenger-chart").first();
+    const selection = () => chart.evaluate(el => Array.from(el.state({
+      selections: true, variables: false, views: false, modes: false,
+    })));
+    const initial = await selection();
+    await chart.locator("canvas").click({ position: { x: 42, y: 37 } });
+    await page.waitForFunction(() => changes && draws);
+    const selected = await selection();
+    assert.notDeepEqual(selected, initial);
+    const before = await page.evaluate(() => posts);
+    for (const width of [480, 1100]) {
+      await page.setViewportSize({ width, height: 1200 });
+      await page.waitForFunction(narrow =>
+        (document.querySelector("avenger-chart canvas").width < 600) === narrow, width < 600);
+      assert.deepEqual(await selection(), selected);
+      assert.equal(await page.evaluate(() => posts), before);
+    }
+  }
   if (name === "signal") {
     const charts = page.locator("avenger-chart canvas");
     const before = await page.evaluate(() => ({ posts, width: document.querySelector("avenger-chart canvas").width }));
