@@ -129,11 +129,10 @@ impl Host {
         clock: Arc<ReplayClock>,
         options: &render::Options,
         json: bool,
-        history: bool,
     ) -> Result<Self, String> {
-        let mut events = avenger_streaming::EventLog::new(avenger_chart::events::schema())
+        let mut events = avenger_streaming::EventQueue::new(avenger_chart::events::schema())
             .map_err(|error| error.to_string())?;
-        let recorded = events.record(history);
+        let recorded = events.record();
         let (session, outcome) = Session::open_replay(target, &clock, events).await?;
         let initial = session.clauses();
         let (opened, results) = results(outcome)?;

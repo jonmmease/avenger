@@ -5,7 +5,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use avenger_sql_syntax::{
     ast::{self, AstNode, LiteralKind},
-    SyntaxKind, TextRange,
+    TextRange,
 };
 use datafusion::{
     common::{
@@ -155,18 +155,6 @@ impl Pass<'_> {
             let input = rows.clone();
             rows = self.pipe(rows, &operator);
             self.record_operator(operator.syntax().text_range(), Some(&input), &rows);
-            if let (Some(events), Some(plan)) = (&self.events, &rows.plan) {
-                if avenger_streaming::reads_events(plan, events) {
-                    // The range from the keyword of the operator, after its `|>`.
-                    let node = operator.syntax();
-                    let start = (node.children_with_tokens())
-                        .find(|part| part.kind() != SyntaxKind::PIPE && !part.kind().is_trivia())
-                        .map_or(node.text_range().start(), |part| part.text_range().start());
-                    let range = TextRange::new(start, node.text_range().end());
-                    self.event_operators
-                        .push((range, String::new(), plan.clone()));
-                }
-            }
         }
         rows
     }
@@ -635,7 +623,11 @@ impl Pass<'_> {
             }
         }
         if same_path(names, &super::EVENTS.map(String::from)) {
-            return self.events_table(path_range, name, definition, false);
+            let mut diagnostic=super::Diagnostic::new(path_range,
+                "avenger.events is a stream. Use FROM NEW_EVENTS(avenger.events) in a variable SET or typed CREATE TABLE, or start a CREATE EVENT STREAM with FROM avenger.events.");
+            diagnostic.code = Some(super::DiagnosticCode::Events("raw-stream"));
+            self.diagnostics.push(diagnostic);
+            return Rows::failed(vec![], vec![]);
         }
         if same_path(names, &super::NEW_EVENTS.map(String::from)) {
             return self.events_table(path_range, name, definition, true);
@@ -759,13 +751,7 @@ impl Pass<'_> {
         }
     }
 
-    /// The rows of a read of the built-in table [`super::EVENTS`] at `path_range`, with the range
-    /// variable `name`: the columns that every script has, over a scan of the log of the events.
-    /// The log is the catalog's table of that path, which a host that captures events gives it,
-    /// and otherwise a log without events.
-    ///
-    /// With `new`, the read is of [`super::NEW_EVENTS`]: the same columns over a scan of a
-    /// stand-in of the events since the last tick of the statement that the pass plans.
+    /// Raw producer input and unread readers share the event schema and instance bindings.
     pub(super) fn events_table(
         &mut self,
         path_range: TextRange,
@@ -774,20 +760,11 @@ impl Pass<'_> {
         new: bool,
     ) -> Rows {
         use avenger_chart::events;
-        let provider = match &self.events {
-            Some(provider) => provider.clone(),
-            None => {
-                let names = super::EVENTS.map(String::from);
-                let provider = match self.catalog.table(&names) {
-                    Some(table) => table.provider,
-                    None => std::sync::Arc::new(datafusion::datasource::empty::EmptyTable::new(
-                        avenger_streaming::EventLog::numbered_schema(&events::schema())
-                            .expect("raw input has no seq field"),
-                    )),
-                };
-                self.events.insert(provider).clone()
-            }
-        };
+        let provider: std::sync::Arc<dyn datafusion::catalog::TableProvider> =
+            std::sync::Arc::new(datafusion::datasource::empty::EmptyTable::new(
+                avenger_streaming::EventQueue::numbered_schema(&events::schema())
+                    .expect("raw input has no seq field"),
+            ));
         let (provider, path) = match new {
             true => {
                 let stand_in: std::sync::Arc<dyn datafusion::catalog::TableProvider> =
@@ -853,10 +830,13 @@ impl Pass<'_> {
             }
         };
         match new {
-            true => self.statement_new_events.push(path_range),
-            false => self
-                .event_reads
-                .push((qualifier, path_range, String::new())),
+            true => {
+                self.streams
+                    .descriptions
+                    .push((path_range, "reads new events from avenger.events".into()));
+                self.statement_new_events.push(path_range);
+            }
+            false => self.event_reads.push(path_range),
         }
         let vars = vec![RangeVar {
             name,

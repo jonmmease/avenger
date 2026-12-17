@@ -44,13 +44,6 @@ pub struct RunInputs {
     focus: Option<Focus>,
 }
 
-/// The frames of a push, as [`GraphSession::push`] gives them, so a push does not hold the
-/// session while it waits.
-pub struct Push {
-    graph: ChartGraph,
-    frames: Vec<RecordBatch>,
-}
-
 /// The statements of a tick, as [`GraphSession::tick`] gives them, so a tick does not hold the
 /// session while it waits.
 pub struct Tick {
@@ -99,16 +92,6 @@ impl GraphSession {
     /// frames of its views to the graph.
     pub fn reads_events(&self) -> bool {
         self.graph.reads_events()
-    }
-
-    /// The push of the frames `frames`, in their order, each the bytes of an Arrow IPC stream
-    /// of the rows of the events that a view captured, as the view's `onEvents` gives them. It
-    /// fails for bytes of no stream, and then it holds no frame.
-    pub fn push<'a>(&self, frames: impl IntoIterator<Item = &'a [u8]>) -> Result<Push, String> {
-        Ok(Push {
-            graph: self.graph.clone(),
-            frames: Self::decode_frames(frames)?,
-        })
     }
 
     fn decode_frames<'a>(
@@ -341,16 +324,6 @@ impl From<datafusion_common::DataFusionError> for RunError {
         Self::Graph(error.to_string())
     }
 }
-impl Push {
-    /// Appends the rows of the frames to the log of the graph, in their order, as one push,
-    /// which applies them to the graph's queries once. Returns whether a table that the
-    /// graph's queries read changed, so a page runs the graph. It fails for a graph that reads
-    /// no event, and for rows without the columns of the events.
-    pub async fn run(self) -> Result<bool, RunError> {
-        (self.graph.push_frames(self.frames).await).map_err(RunError::from)
-    }
-}
-
 impl Tick {
     /// Runs the statements that are due at the time of the tick, in the order of the
     /// document. Returns whether one gave its variable another value or its table other rows,

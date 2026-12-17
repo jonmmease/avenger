@@ -2649,8 +2649,8 @@ async fn an_instance_of_a_component_counts_the_clicks_on_its_button_in_a_live_gr
     let text = "IMPORT MODULE fixture.*; DECLARE clicks INT64;
 CREATE COMPONENT click_counter(OUT n_clicks INT64)
 BEGIN
-    SET n_clicks = (
-        FROM avenger.events
+    SET n_clicks = IFNULL(n_clicks,0) + (
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -2672,14 +2672,21 @@ FROM host
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     assert!(graph.reads_events());
-    assert_eq!(graph.batch_plans(), []);
     let mut charts = vec![run().await];
     assert_eq!(first_chart(&graph).await, charts[0]);
     // The log holds the id of the instance's mark qualified by the instance.
     for frame in clicks_on("counter.button", 3) {
-        let changed = graph.push(frame).await.unwrap();
-        let want = run().await;
-        assert_eq!(first_chart(&graph).await, want);
+        let changed = graph
+            .update(
+                vec![frame],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        let want = first_chart(&graph).await;
         if charts.last() != Some(&want) {
             assert!(changed);
             charts.push(want);
@@ -2698,8 +2705,8 @@ async fn an_instance_of_a_component_of_a_module_counts_the_clicks_on_its_button(
     let module = "MODULE counters;
 CREATE PUBLIC COMPONENT click_counter(OUT n_clicks INT64)
 BEGIN
-    SET n_clicks = (
-        FROM avenger.events
+    SET n_clicks = IFNULL(n_clicks,0) + (
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -2723,7 +2730,16 @@ FROM one_row
     assert!(graph.reads_events());
     let before = first_chart(&graph).await;
     for frame in clicks_on("counter.button", 2) {
-        graph.push(frame).await.unwrap();
+        graph
+            .update(
+                vec![frame],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
     }
     assert_ne!(first_chart(&graph).await, before);
 }
@@ -2738,8 +2754,8 @@ DECLARE b INT64;
 DECLARE last STRING;
 CREATE COMPONENT click_counter(OUT n_clicks INT64)
 BEGIN
-    SET n_clicks = (
-        FROM avenger.events
+    SET n_clicks = IFNULL(n_clicks,0) + (
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -2750,13 +2766,13 @@ BEGIN
         mark_text(x => value(0.5), y => value(0.5), text => CAST(n AS STRING)),
     ) AS chart;
 END;
-SET last = (
-    FROM avenger.events
+SET last = IFNULL((
+    FROM avenger.new_events
     |> WHERE type = 'click'
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT mark_id
-);
+),last);
 FROM one_row
 |> SELECT FORMAT('%d %d %s', IFNULL(a, 0), IFNULL(b, 0), IFNULL(last, 'none')) AS counts
 |> AGGREGATE vconcat(
@@ -2767,7 +2783,6 @@ FROM one_row
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    assert_eq!(graph.batch_plans(), []);
     let counts = |bytes: Vec<u8>| {
         let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
         let text = (chart.tables().iter())
@@ -2788,14 +2803,32 @@ FROM one_row
         Some("0 0 none")
     );
     for frame in clicks_on("first.button", 2) {
-        graph.push(frame).await.unwrap();
+        graph
+            .update(
+                vec![frame],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
     }
     assert_eq!(
         counts(first_chart(&graph).await).as_deref(),
         Some("2 0 first")
     );
     for frame in clicks_on("second.button", 1) {
-        graph.push(frame).await.unwrap();
+        graph
+            .update(
+                vec![frame],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
     }
     assert_eq!(
         counts(first_chart(&graph).await).as_deref(),
@@ -2811,8 +2844,8 @@ async fn the_view_of_a_component_over_the_rows_of_its_call_counts_the_clicks_on_
     let text = "IMPORT MODULE observed.*; DECLARE a INT64;
 CREATE COMPONENT strip(OUT n_clicks INT64, v INT64)
 BEGIN
-    SET n_clicks = (
-        FROM avenger.events
+    SET n_clicks = IFNULL(n_clicks,0) + (
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'dots'
         |> AGGREGATE COUNT(*)
     );
@@ -2827,7 +2860,6 @@ FROM events
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    assert_eq!(graph.batch_plans(), []);
     let label = |bytes: Vec<u8>| {
         let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
         let text = (chart.tables().iter())
@@ -2848,7 +2880,16 @@ FROM events
         Some("clicks 0 of 6 rows")
     );
     for frame in clicks_on("one.dots", 2) {
-        graph.push(frame).await.unwrap();
+        graph
+            .update(
+                vec![frame],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
     }
     assert_eq!(
         label(first_chart(&graph).await).as_deref(),
@@ -3027,8 +3068,8 @@ async fn the_calls_of_one_id_in_two_charts_show_one_instance_in_a_live_graph() {
     let text = "IMPORT MODULE fixture.*; DECLARE clicks INT64;
 CREATE COMPONENT click_counter(OUT n_clicks INT64)
 BEGIN
-    SET n_clicks = (
-        FROM avenger.events
+    SET n_clicks = IFNULL(n_clicks,0) + (
+        FROM avenger.new_events
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -3073,77 +3114,51 @@ FROM host |> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_bar
     let count = |n: &str| Some(format!("count {n}"));
     assert_eq!(run().await, [count("0"), count("0")]);
     for frame in clicks_on("counter.button", 2) {
-        graph.push(frame).await.unwrap();
+        graph
+            .update(
+                vec![frame],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
     }
     assert_eq!(run().await, [count("2"), count("2")]);
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
 /// The row of the latest click on the bars of `host`, whose key the scripts select.
-const CLICKED: &str = "FROM avenger.events |> WHERE type = 'click' AND mark_id = 'bars' \
+const CLICKED: &str = "FROM avenger.new_events |> WHERE type = 'click' AND mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";
 
-/// A value, a temporary table, and a chart that read the events follow the frames that a host
-/// pushes to the live graph of their document: after each frame, the graph builds the chart of
-/// a run of the script over the log, and no plan of it reads every event again.
+/// Two graphs of the same prepared query own separate sequences.
 #[tokio::test]
-async fn a_live_graph_follows_the_frames_of_the_events() {
-    let texts = [
-        // The value of a variable, which the chart of the mark below it reads.
-        format!(
-            "IMPORT MODULE fixture.*; DECLARE picked STRING;\n\
-             SET picked = ({CLICKED} |> SELECT keys.bars.k);\n\
-             FROM host |> WHERE picked IS NULL OR k = picked \
-             |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
-        ),
-        // A temporary table with columns.
-        format!(
-            "IMPORT MODULE fixture.*; CREATE TABLE picked (k STRING) AS ({CLICKED} |> SELECT keys.bars.k AS k);\n\
-             FROM host |> WHERE k IN (FROM picked |> SELECT k) \
-             |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
-        ),
-        // A chart of the events.
-        "FROM avenger.events |> WHERE type = 'click' \
-         |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark_id, 'none') AS target \
-         |> AGGREGATE mark_bar(x => target, y => clicks) AS chart"
-            .to_string(),
-        // A value that joins a table of the script after a front.
-        format!(
-            "IMPORT MODULE fixture.*; DECLARE total INT64;\n\
-             SET total = ({CLICKED} |> JOIN host AS h ON h.k = keys.bars.k \
-                          |> AGGREGATE SUM(h.v));\n\
-             FROM host |> WHERE total IS NULL OR v <= total \
-             |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
-        ),
-    ];
-    for text in &texts {
-        let (_root, project) = one_partition().await;
-        let run = || async {
-            let query = project.run_chart(CHART, text).await.unwrap();
-            chart_bytes(&query.collect().await.unwrap())
-        };
-        let queries = [project.run_chart(CHART, text).await.unwrap()];
-        let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-        assert!(graph.reads_events(), "{text}");
-        assert_eq!(graph.batch_plans(), [], "{text}");
-        let mut charts = vec![run().await];
-        assert_eq!(first_chart(&graph).await, charts[0], "{text}");
-        for frame in clicks(&["a", "b", "b", "c", "a"]) {
-            let changed = graph.push(frame).await.unwrap();
-            let want = run().await;
-            assert_eq!(first_chart(&graph).await, want, "{text}");
-            if charts.last() != Some(&want) {
-                assert!(changed, "{text}");
-                charts.push(want);
-            }
-        }
-        // The charts follow the clicks: the first chart and those of some clicks.
-        assert!(charts.len() >= 3, "{text}: {} charts", charts.len());
-        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{text}");
-        assert_eq!(project.events().len(), 21);
-    }
+async fn a_document_does_not_inherit_another_documents_events() {
+    let (_root, project) = one_partition().await;
+    let sql="DECLARE n INT64 DEFAULT 0; SET n=n+(FROM avenger.new_events |> AGGREGATE COUNT(*)); FROM one_row |> SELECT n";
+    let queries = [project.run_chart(CHART, sql).await.unwrap()];
+    let first = ChartQuery::chart_graph_of(&queries).unwrap();
+    let second = ChartQuery::chart_graph_of(&queries).unwrap();
+    first
+        .update(
+            clicks(&[]),
+            None,
+            false,
+            &Default::default(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first_rows(&first).await, table("n", &["1"]));
+    assert_eq!(first_rows(&second).await, table("n", &["0"]));
+    assert!(project
+        .session()
+        .table_provider("avenger.events")
+        .await
+        .is_err());
 }
-
 /// The file of the graph of a document whose cells read the events, through a value, through a
 /// temporary table, and in a chart, follows the frames as the live graph of the document does:
 /// after each frame, the graph of the file builds the charts of the live graph, and no plan of
@@ -3155,19 +3170,19 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
     let cells = [
         format!(
             "IMPORT MODULE fixture.*; DECLARE picked STRING;\n\
-             SET picked = ({CLICKED} |> SELECT keys.bars.k);\n\
+             SET picked = IFNULL(({CLICKED} |> SELECT keys.bars.k),picked);\n\
              FROM host |> WHERE picked IS NULL OR k = picked \
              |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
         ),
         format!(
-            "IMPORT MODULE fixture.*; CREATE TABLE chosen (k STRING) AS ({CLICKED} |> SELECT keys.bars.k AS k);\n\
+            "IMPORT MODULE fixture.*; CREATE TABLE chosen (k STRING) AS ({CLICKED} |> SELECT keys.bars.k AS k,seq |> UNION ALL (FROM avenger.previous.chosen |> SELECT k,0) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT k);\n\
              FROM host |> WHERE k NOT IN (FROM chosen |> SELECT k) \
              |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
         ),
-        "FROM avenger.events |> WHERE type = 'click' \
-         |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark_id, 'none') AS target \
-         |> AGGREGATE mark_bar(x => target, y => clicks) AS chart"
-            .to_string(),
+        "CREATE TABLE hits (target STRING) AS (FROM avenger.previous.hits
+         |> UNION ALL (FROM avenger.new_events |> WHERE type='click' |> SELECT IFNULL(mark_id,'none')));
+         FROM hits |> AGGREGATE COUNT(*) AS clicks GROUP BY target
+         |> AGGREGATE mark_bar(x => target, y => clicks) AS chart".to_string(),
     ];
     async fn charts(graph: &ChartGraph) -> Vec<Vec<u8>> {
         let (clauses, values) = (Default::default(), Default::default());
@@ -3183,7 +3198,16 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
     let before = ChartQuery::chart_graph_of(&queries).unwrap();
     let first = charts(&before).await;
     for frame in clicks(&["c"]) {
-        before.push(frame).await.unwrap();
+        before
+            .update(
+                vec![frame],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
     }
     assert_ne!(charts(&before).await, first);
     let encoded = encode(&queries).await;
@@ -3192,7 +3216,6 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let file = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
     assert!(file.reads_events());
-    assert_eq!(file.batch_plans(), []);
     assert_eq!(charts(&file).await, first);
 
     // The live graph of the document in a project without an event.
@@ -3204,8 +3227,28 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
     let live = ChartQuery::chart_graph_of(&queries).unwrap();
     let mut distinct = vec![first];
     for frame in clicks(&["a", "b", "b", "c", "a"]) {
-        let changed = live.push(frame.clone()).await.unwrap();
-        assert_eq!(file.push(frame).await.unwrap(), changed);
+        let changed = live
+            .update(
+                vec![frame.clone()],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            file.update(
+                vec![frame],
+                None,
+                false,
+                &Default::default(),
+                &Default::default()
+            )
+            .await
+            .unwrap(),
+            changed
+        );
         let want = charts(&live).await;
         assert_eq!(charts(&file).await, want);
         if distinct.last() != Some(&want) {
@@ -3234,63 +3277,20 @@ async fn a_chart_that_reads_no_event_runs_nothing_for_a_frame() {
     let chart = first_chart(&graph).await;
     let scanned = scans.load(Ordering::SeqCst);
     for frame in clicks(&["a", "b"]) {
-        assert!(!graph.push(frame).await.unwrap());
+        assert!(!graph
+            .update(
+                vec![frame],
+                None,
+                false,
+                &Default::default(),
+                &Default::default()
+            )
+            .await
+            .unwrap());
     }
     assert_eq!(first_chart(&graph).await, chart);
     assert_eq!(scans.load(Ordering::SeqCst), scanned);
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
-}
-
-/// The table of the events of a session is the table of the project's log after a reload of a
-/// script and after a reload of every script, so a graph that a run builds after them reads the
-/// events before them. A project that takes the log of another has its events.
-#[tokio::test]
-async fn the_log_of_a_project_holds_through_its_reloads() {
-    let (root, mut project) = one_partition().await;
-    let text = "FROM avenger.events |> WHERE type = 'click' \
-                |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark_id, 'none') AS target \
-                |> AGGREGATE mark_bar(x => target, y => clicks) AS chart";
-    async fn registered(project: &LoadedProject) -> bool {
-        let table = project.session().table_provider("avenger.events").await;
-        Arc::ptr_eq(&table.unwrap(), &project.events().table())
-    }
-    assert!(registered(&project).await);
-    let queries = [project.run_chart(CHART, text).await.unwrap()];
-    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    for frame in clicks(&["a", "b"]) {
-        graph.push(frame).await.unwrap();
-    }
-    let before = first_chart(&graph).await;
-    let events = project.events().len();
-    assert_eq!(events, 9);
-
-    let script =
-        "MODULE geo; CREATE PUBLIC EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['regions.csv']);\n";
-    project
-        .reload("modules/geo.av.sql", script.to_string())
-        .await
-        .unwrap();
-    assert!(registered(&project).await);
-    project.reload_all().await.unwrap();
-    assert!(registered(&project).await);
-    assert_eq!(project.events().len(), events);
-    // A graph of a run after the reloads reads the events before them.
-    let queries = [project.run_chart(CHART, text).await.unwrap()];
-    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    assert_eq!(first_chart(&graph).await, before);
-
-    // A project that opens again takes the log, and its charts have the events.
-    let files = ProjectFiles::open(FileSource::directory(root.path()).unwrap())
-        .await
-        .unwrap();
-    let config = datafusion::prelude::SessionConfig::new().with_target_partitions(1);
-    let ctx = SessionContext::new_with_config(config);
-    let mut again = LoadedProject::load(files, ctx).await.unwrap();
-    assert_eq!(again.events().len(), 0);
-    again.set_events(project.events().clone()).unwrap();
-    assert!(registered(&again).await);
-    let query = again.run_chart(CHART, text).await.unwrap();
-    assert_eq!(chart_bytes(&query.collect().await.unwrap()), before);
 }
 
 /// The file of a graph holds a chart over a chain of 60 temporary tables that read the events,
@@ -3300,8 +3300,8 @@ async fn the_log_of_a_project_holds_through_its_reloads() {
 async fn the_file_of_a_graph_holds_a_chart_over_a_long_chain_of_tables() {
     use avenger_query_graph::chart_graph::ChartGraph;
     let mut text = String::from(
-        "CREATE TABLE t0 AS (FROM avenger.events |> WHERE type = 'click' \
-         |> SELECT IFNULL(mark_id, 'none') AS target, 0 AS n);\n",
+        "CREATE TABLE t0 (target STRING,n INT64) AS (FROM avenger.new_events |> WHERE type='click' |> SELECT IFNULL(mark_id,'none'),0);
+",
     );
     for index in 1..=60 {
         let before = index - 1;
@@ -3323,7 +3323,16 @@ async fn the_file_of_a_graph_holds_a_chart_over_a_long_chain_of_tables() {
     let live = ChartQuery::chart_graph_of(&queries).unwrap();
     for graph in [&live, &decoded] {
         for frame in clicks(&["a", "b"]) {
-            graph.push(frame).await.unwrap();
+            graph
+                .update(
+                    vec![frame],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
         }
     }
     assert_eq!(first_chart(&decoded).await, first_chart(&live).await);
@@ -3420,11 +3429,11 @@ DECLARE seen INT64;
 CREATE COMPONENT timer(OUT ticks INT64) BEGIN
     DECLARE t INT64 DEFAULT 0;
     SET t = t + 1 OPTIONS (every = 1000, events = TRUE);
-    SET ticks = (FROM avenger.events |> WHERE type = 'set' AND variable = 't' |> AGGREGATE COUNT(*));
+    SET ticks = IFNULL(ticks,0) + (FROM avenger.new_events |> WHERE type = 'set' AND variable = 't' |> AGGREGATE COUNT(*));
     FROM one_row
     |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(t AS STRING)) AS chart;
 END;
-SET seen = (FROM avenger.events |> WHERE type = 'set' |> AGGREGATE COUNT(*));
+SET seen = IFNULL(seen,0) + (FROM avenger.new_events |> WHERE type = 'set' |> AGGREGATE COUNT(*));
 FROM one_row
 |> SELECT FORMAT('counts %d %d %d', IFNULL(a, -1), IFNULL(b, -1), IFNULL(seen, -1)) AS counts
 |> AGGREGATE vconcat(
@@ -3655,7 +3664,7 @@ async fn a_tick_that_only_moves_the_tick_before_runs_the_charts_that_read_it() {
 #[tokio::test]
 async fn a_scheduled_set_reads_the_events_of_its_tick() {
     let text = "IMPORT MODULE fixture.*; DECLARE seen INT64 DEFAULT 0;\n\
-                SET seen = (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
+                SET seen = IFNULL(seen,0) + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
                 OPTIONS (every = 500);\n\
                 FROM host |> WHERE v <= seen |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
@@ -3666,23 +3675,49 @@ async fn a_scheduled_set_reads_the_events_of_its_tick() {
     }
     for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
         assert!(graph.reads_events(), "{kind}");
-        assert_eq!(graph.batch_plans(), [], "{kind}");
         assert!(first_chart(graph).await == charts[0], "{kind}");
         assert!(!tick(graph, 0).await, "{kind}");
         // Two clicks: the statement does not run for their frames.
         let frames = clicks(&["a"]);
         for frame in &frames[..2] {
-            graph.push(frame.clone()).await.unwrap();
+            graph
+                .update(
+                    vec![frame.clone()],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
             assert!(first_chart(graph).await == charts[0], "{kind}");
         }
-        graph.push(frames[2].clone()).await.unwrap();
+        graph
+            .update(
+                vec![frames[2].clone()],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         assert_eq!(scheduled(graph, "seen"), ScalarValue::from(0_i64), "{kind}");
         assert!(tick(graph, 500).await, "{kind}");
         assert_eq!(scheduled(graph, "seen"), ScalarValue::from(2_i64), "{kind}");
         assert!(first_chart(graph).await == charts[1], "{kind}");
         // A tick without a new click changes nothing.
         assert!(!tick(graph, 1000).await, "{kind}");
-        graph.push(clicks(&[]).remove(0)).await.unwrap();
+        graph
+            .update(
+                vec![clicks(&[]).remove(0)],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         assert!(tick(graph, 1500).await, "{kind}");
         assert!(first_chart(graph).await == charts[2], "{kind}");
         assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
@@ -3696,8 +3731,7 @@ async fn a_variable_that_reads_a_schedule_and_the_events_follows_both() {
     let text = "IMPORT MODULE fixture.*; DECLARE beat INT64 DEFAULT 0;\n\
                 DECLARE level INT64;\n\
                 SET beat = beat + 1 OPTIONS (every = 100, immediate = TRUE);\n\
-                SET level = MOD(beat, 3) \
-                + (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));\n\
+                DECLARE seen INT64 DEFAULT 0; SET seen=seen+(FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*)); SET level=MOD(beat,3)+seen;
                 FROM host |> WHERE v <= level |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -3713,7 +3747,16 @@ async fn a_variable_that_reads_a_schedule_and_the_events_follows_both() {
         assert!(first_chart(graph).await == charts[2], "{kind}");
         // Two clicks, without a tick.
         for (frame, level) in clicks(&["a"]).into_iter().zip([2, 3, 4]) {
-            graph.push(frame).await.unwrap();
+            graph
+                .update(
+                    vec![frame],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
             assert!(first_chart(graph).await == charts[level], "{kind}");
         }
         // The beat is 3, whose rest is 0.
@@ -3731,8 +3774,7 @@ async fn a_frame_between_a_tick_and_its_run_is_in_the_run() {
     let text = "IMPORT MODULE fixture.*; DECLARE beat INT64 DEFAULT 0;\n\
                 DECLARE level INT64;\n\
                 SET beat = beat + 1 OPTIONS (every = 'frame');\n\
-                SET level = beat \
-                + (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));\n\
+                DECLARE seen INT64 DEFAULT 0; SET seen=seen+(FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*)); SET level=beat+seen;
                 FROM host |> WHERE v <= level |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -3749,7 +3791,16 @@ async fn a_frame_between_a_tick_and_its_run_is_in_the_run() {
             let types = frame.column_by_name("type").unwrap().as_string::<i32>();
             types.iter().any(|ty| ty == Some("click"))
         });
-        graph.push(click.unwrap()).await.unwrap();
+        graph
+            .update(
+                vec![click.unwrap()],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         assert!(first_chart(graph).await == charts[3], "{kind}");
         assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
     }
@@ -3872,8 +3923,8 @@ const ROWS: &str = "IMPORT MODULE fixture.*; DECLARE n INT64 DEFAULT 0;\n\
     SET n = n + 1 OPTIONS (every = 1000, events = TRUE);\n\
     SET quiet = quiet + 1 OPTIONS (every = 1000);\n\
     SET twice = n * 2;\n\
-    SET sets = (FROM avenger.events |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
-    SET latest = (FROM avenger.events |> WHERE variable = 'n' |> ORDER BY seq DESC |> LIMIT 1 \
+    SET sets = IFNULL(sets,0) + (FROM avenger.new_events |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
+    SET latest = (FROM avenger.new_events |> WHERE variable = 'n' |> ORDER BY seq DESC |> LIMIT 1 \
     |> SELECT value.n);\n\
     FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
     FROM host |> WHERE v <= sets + IFNULL(latest, 0) - 1 - least + twice - quiet * 2 \
@@ -3939,7 +3990,7 @@ async fn a_new_value_of_a_schedule_that_asks_is_a_row_of_the_events() {
 #[tokio::test]
 async fn a_scheduled_set_that_reads_its_own_rows_runs_at_its_ticks_only() {
     let text = "IMPORT MODULE fixture.*; DECLARE n INT64 DEFAULT 0;\n\
-                SET n = (FROM avenger.events |> WHERE variable = 'n' |> AGGREGATE COUNT(*)) + 1 \
+                SET n = GREATEST(n,1) + (FROM avenger.new_events |> WHERE variable = 'n' |> AGGREGATE COUNT(*)) \
                 OPTIONS (every = 500, immediate = TRUE, events = TRUE);\n\
                 FROM host |> WHERE v <= n |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
@@ -3949,7 +4000,6 @@ async fn a_scheduled_set_that_reads_its_own_rows_runs_at_its_ticks_only() {
         charts.push(chart_with(&project, text, &[("n", n)]).await);
     }
     for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
-        assert_eq!(graph.batch_plans(), [], "{kind}");
         // The start runs the statement, which counts no row, and writes the first.
         for _ in 0..2 {
             assert!(first_chart(graph).await == charts[0], "{kind}");
@@ -3957,7 +4007,16 @@ async fn a_scheduled_set_that_reads_its_own_rows_runs_at_its_ticks_only() {
         }
         assert!(!tick(graph, 0).await, "{kind}");
         for frame in clicks(&["a"]) {
-            graph.push(frame).await.unwrap();
+            graph
+                .update(
+                    vec![frame],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
             assert!(first_chart(graph).await == charts[0], "{kind}");
         }
         for n in 2..=3_i64 {
@@ -3974,18 +4033,17 @@ async fn a_scheduled_set_that_reads_its_own_rows_runs_at_its_ticks_only() {
 #[tokio::test]
 async fn a_row_of_a_scheduled_variable_ends_a_pattern_of_the_clicks() {
     let text = "IMPORT MODULE fixture.*; DECLARE crashed BOOL DEFAULT FALSE;\n\
-        SET crashed = (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) >= 2 \
+        SET crashed = crashed OR (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) >= 2 \
         OPTIONS (every = 500, events = TRUE);\n\
-        CREATE TABLE games AS (\n\
+        CREATE EVENT STREAM finished AS (
           FROM avenger.events\n\
           |> WHERE type = 'click' OR variable = 'crashed'\n\
           |> MATCH_RECOGNIZE(\n\
-               ORDER BY seq\n\
                MEASURES COUNT(flap.seq) AS flaps, MAX(seq) AS ended\n\
                PATTERN (flap+ crash)\n\
                DEFINE flap AS type = 'click', crash AS type = 'set' AND value.crashed\n\
              )\n\
-        );\n\
+        ); CREATE TABLE games (flaps INT64, ended INT64) AS (FROM avenger.previous.games |> UNION ALL (FROM NEW_EVENTS(finished) |> SELECT flaps,ended));
         FROM host\n\
         |> WHERE v <= IFNULL((FROM games |> ORDER BY ended DESC |> LIMIT 1 |> SELECT flaps), 0)\n\
         |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
@@ -4004,7 +4062,16 @@ async fn a_row_of_a_scheduled_variable_ends_a_pattern_of_the_clicks() {
         assert!(!tick(graph, 0).await, "{kind}");
         // Three clicks, with no row of the variable.
         for frame in clicks(&["a", "b"]) {
-            graph.push(frame).await.unwrap();
+            graph
+                .update(
+                    vec![frame],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
         }
         assert!(first_chart(graph).await == none, "{kind}");
         // The tick finds the clicks, and its row ends the match.
@@ -4167,7 +4234,7 @@ const FIRST_SETS: &str = "DECLARE ticks INT64 DEFAULT 0;\n\
     SET soon = soon + 1 OPTIONS (every = 1000, immediate = TRUE);\n\
     SET heard = heard + 1 OPTIONS (every = 1000, events = TRUE);\n\
     SET both = slow * 10 + soon;\n\
-    SET sets = (FROM avenger.events |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
+    SET sets = IFNULL(sets,0) + (FROM avenger.new_events |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
     FROM one_row\n\
     |> SELECT\n\
         ticks,\n\
@@ -4282,7 +4349,16 @@ async fn a_statement_with_a_schedule_reads_the_events_since_its_last_tick() {
         assert_eq!(first_rows(graph).await, table(header, &["0,0"]), "{kind}");
         // Two clicks: no statement runs for their frames.
         for frame in clicks(&["a"]) {
-            graph.push(frame).await.unwrap();
+            graph
+                .update(
+                    vec![frame],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
         }
         assert_eq!(first_rows(graph).await, table(header, &["0,0"]), "{kind}");
         // The table reads the two clicks at its tick, and reads them once.
@@ -4295,7 +4371,16 @@ async fn a_statement_with_a_schedule_reads_the_events_since_its_last_tick() {
         assert_eq!(first_rows(graph).await, table(header, &["2,2"]), "{kind}");
         assert!(!tick(graph, 516).await, "{kind}");
         // One more click, and a tick where both are due.
-        graph.push(clicks(&[]).remove(0)).await.unwrap();
+        graph
+            .update(
+                vec![clicks(&[]).remove(0)],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         assert!(tick(graph, 1000).await, "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["3,3"]), "{kind}");
         assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
@@ -4323,22 +4408,47 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
     let queries = [project.run_chart(CHART, &text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     for frame in clicks(&["a"]) {
-        graph.push(frame).await.unwrap();
+        graph
+            .update(
+                vec![frame],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
     }
+    tick(&graph, 0).await;
     assert_eq!(first_rows(&graph).await, table("marks", &["2"]));
     let kept = graph.scheduled().await;
     // The five events of the frames.
     assert_eq!(kept.rows["marks"].read, Some(5));
 
     // The same script, after one more click: the table holds its two rows, and reads the one.
-    graph.push(clicks(&[]).remove(0)).await.unwrap();
+    graph
+        .update(
+            vec![clicks(&[]).remove(0)],
+            None,
+            false,
+            &Default::default(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+    // A reload snapshots the pending suffix at the delivery boundary.
+    let kept = graph.scheduled().await;
     let queries = [project.run_chart(CHART, &text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    graph.set_scheduled(&kept).await;
+    assert_eq!(kept.rows["marks"].read, Some(5));
+    assert!(graph.restore_document(&kept).await);
+    // The first frame after reload consumes the pending click exactly once.
     assert_eq!(first_rows(&graph).await, table("marks", &["3"]));
-    assert!(!tick(&graph, 0).await);
+    tick(&graph, 1).await;
+    assert_eq!(first_rows(&graph).await, table("marks", &["3"]));
+    assert!(!tick(&graph, 2).await);
 
-    // A different schema creates a new reader at the current sequence.
+    // A different schema starts a fresh document.
     let text = script("id INT64, kind STRING", "seq AS id, type AS kind");
     let queries = [project.run_chart(CHART, &text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
@@ -4346,7 +4456,16 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
     assert_eq!(first_rows(&graph).await, table("marks", &["0"]));
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     assert_eq!(first_rows(&graph).await, table("marks", &["0"]));
-    graph.push_frames(clicks(&[])).await.unwrap();
+    graph
+        .update(
+            clicks(&[]),
+            None,
+            false,
+            &Default::default(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
     tick(&graph, 0).await;
     assert_eq!(first_rows(&graph).await, table("marks", &["1"]));
 }
@@ -4357,25 +4476,41 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
 async fn a_query_that_reads_the_events_and_a_table_with_a_schedule_follows_both() {
     let text = STEPS.replace(
         "FROM steps |> SELECT n |> ORDER BY n",
-        "FROM one_row\n\
-         |> SELECT\n\
-             (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) AS clicks,\n\
+         "DECLARE hits INT64 DEFAULT 0; SET hits=hits+(FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*));
+          FROM one_row |> SELECT hits AS clicks,
              (FROM steps |> AGGREGATE COUNT(*)) AS steps",
     );
     let header = "clicks,steps";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, &text).await.unwrap()];
     for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
-        assert_eq!(graph.batch_plans(), [], "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["0,0"]), "{kind}");
         assert!(!tick(graph, 0).await, "{kind}");
         for frame in clicks(&["a"]) {
-            graph.push(frame).await.unwrap();
+            graph
+                .update(
+                    vec![frame],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
         }
         assert_eq!(first_rows(graph).await, table(header, &["2,0"]), "{kind}");
         assert!(tick(graph, 1000).await, "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["2,1"]), "{kind}");
-        graph.push(clicks(&[]).remove(0)).await.unwrap();
+        graph
+            .update(
+                vec![clicks(&[]).remove(0)],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         assert_eq!(first_rows(graph).await, table(header, &["3,1"]), "{kind}");
     }
 }
@@ -4803,13 +4938,14 @@ async fn two_timers_that_a_state_enables_in_turn_change_the_period_at_once() {
 /// that tick, as the click that enables it, and none from before.
 #[tokio::test]
 async fn a_statement_that_a_click_enables_reads_that_click_and_none_from_before() {
-    let text = "DECLARE seen INT64 DEFAULT 0;\n\
+    let text = "DECLARE seen INT64 DEFAULT 0; DECLARE presses INT64 DEFAULT 0;
+                SET presses=presses+(FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*));
                 SET seen = seen\n\
                     + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*))\n\
                 OPTIONS (\n\
                     every = 1000,\n\
                     immediate = TRUE,\n\
-                    enabled = (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) >= 3\n\
+                enabled = presses >= 3
                 );\n\
                 FROM one_row |> SELECT seen";
     let (_root, project) = one_partition().await;
@@ -4817,20 +4953,56 @@ async fn a_statement_that_a_click_enables_reads_that_click_and_none_from_before(
     for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
         // Two clicks, before the statement is enabled.
         for frame in clicks(&["a"]) {
-            graph.push(frame).await.unwrap();
+            graph
+                .update(
+                    vec![frame],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
         }
         tick(graph, 0).await;
         tick(graph, 16).await;
         assert_eq!(first_rows(graph).await, table("seen", &["0"]), "{kind}");
         // The third click enables the statement, which reads it in this tick.
-        graph.push(clicks(&[]).remove(0)).await.unwrap();
+        graph
+            .update(
+                vec![clicks(&[]).remove(0)],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         assert!(tick(graph, 32).await, "{kind}");
         assert_eq!(first_rows(graph).await, table("seen", &["1"]), "{kind}");
         // The statement then reads the events since its last run, at the end of its period.
-        graph.push(clicks(&[]).remove(0)).await.unwrap();
+        graph
+            .update(
+                vec![clicks(&[]).remove(0)],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         tick(graph, 48).await;
         assert_eq!(first_rows(graph).await, table("seen", &["1"]), "{kind}");
-        graph.push(clicks(&[]).remove(0)).await.unwrap();
+        graph
+            .update(
+                vec![clicks(&[]).remove(0)],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         assert!(tick(graph, 1032).await, "{kind}");
         assert_eq!(first_rows(graph).await, table("seen", &["3"]), "{kind}");
         assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
@@ -4998,19 +5170,19 @@ DECLARE last STRING;
 CREATE COMPONENT knob(OUT clicks INT64, OUT keys INT64, active BOOL NOT AGGREGATE)
 OPTIONS (focusable = TRUE)
 BEGIN
-    SET clicks = (FROM avenger.events |> WHERE type = 'click' AND mark_id = 'thumb' |> AGGREGATE COUNT(*));
-    SET keys = (FROM avenger.events |> WHERE active AND type = 'key_press' |> AGGREGATE COUNT(*));
+    SET clicks = IFNULL(clicks,0) + (FROM avenger.new_events |> WHERE type = 'click' AND mark_id = 'thumb' |> AGGREGATE COUNT(*));
+    SET keys = IFNULL(keys,0) + (FROM avenger.new_events |> WHERE active AND type = 'key_press' |> AGGREGATE COUNT(*));
     FROM one_row
     |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'thumb') AS chart;
 END;
 CREATE COMPONENT span(OUT lo INT64, OUT hi INT64, OUT part STRING, OUT keys INT64)
 OPTIONS (focusable = TRUE)
 BEGIN
-    SET part = (FROM avenger.events |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id);
+    SET part = IFNULL((FROM avenger.new_events |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id),part);
     FROM one_row
     |> SELECT hconcat(knob(&lo, &keys, TRUE, id => 'lo'), knob(&hi, active => FALSE, id => 'hi')) AS chart;
 END;
-SET last = (FROM avenger.events |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id);
+SET last = IFNULL((FROM avenger.new_events |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id),last);
 FROM one_row
 |> SELECT FORMAT('%d %d %s %s %d', IFNULL(lo_n, 0), IFNULL(hi_n, 0), IFNULL(picked, 'none'), IFNULL(last, 'none'), IFNULL(k, 0)) AS counts
 |> AGGREGATE vconcat(
@@ -5040,7 +5212,16 @@ FROM one_row
         Some("0 0 none none 0")
     );
     for frame in clicks_on("r.lo.thumb", 2) {
-        graph.push(frame).await.unwrap();
+        graph
+            .update(
+                vec![frame],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
     }
     assert_eq!(
         counts(first_chart(&graph).await).as_deref(),
@@ -5053,7 +5234,16 @@ FROM one_row
         focused: Some("r".to_string()),
         ..Event::default()
     };
-    graph.push(frame(&[key])).await.unwrap();
+    graph
+        .update(
+            vec![frame(&[key])],
+            None,
+            false,
+            &Default::default(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
     assert_eq!(
         counts(first_chart(&graph).await).as_deref(),
         Some("2 0 lo r 1")
@@ -6152,9 +6342,9 @@ async fn wheel_travel_accumulates_live_and_in_a_baked_graph() {
     let text = "DECLARE dy FLOAT64 DEFAULT 0.0;
                 SET dy = (FROM avenger.new_events
                           |> AGGREGATE IFNULL(SUM(wheel_y), 0.0)) OPTIONS (every = 500);
-                FROM avenger.events
-                |> WHERE type = 'mouse_wheel' AND NOT shift
-                |> AGGREGATE IFNULL(SUM(wheel_x), 0.0) AS total
+                DECLARE total FLOAT64 DEFAULT 0;
+                SET total = total + (FROM avenger.new_events |> WHERE type='mouse_wheel' AND NOT shift |> AGGREGATE IFNULL(SUM(wheel_x),0.0));
+                FROM one_row
                 |> SELECT CAST(4 * total AS INT64) AS quarters, CAST(4 * dy AS INT64) AS recent";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -6168,13 +6358,19 @@ async fn wheel_travel_accumulates_live_and_in_a_baked_graph() {
             (1500, 0.25, -0.25, false, "-1,2", "-1,-1"),
         ] {
             graph
-                .push(frame(&[Event {
-                    ty: types::MOUSE_WHEEL.into(),
-                    wheel_x: Some(x),
-                    wheel_y: Some(y),
-                    shift,
-                    ..Default::default()
-                }]))
+                .update(
+                    vec![frame(&[Event {
+                        ty: types::MOUSE_WHEEL.into(),
+                        wheel_x: Some(x),
+                        wheel_y: Some(y),
+                        shift,
+                        ..Default::default()
+                    }])],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
                 .await
                 .unwrap();
             assert_eq!(first_rows(&graph).await, expected(before));
@@ -6183,7 +6379,6 @@ async fn wheel_travel_accumulates_live_and_in_a_baked_graph() {
         }
         tick(&graph, 2000).await;
         assert_eq!(first_rows(&graph).await, expected("-1,0"));
-        assert_eq!(graph.batch_plans(), []);
         assert!(graph.fallbacks().is_empty());
     }
 }
@@ -6347,9 +6542,8 @@ async fn input_driven_previous_reads_never_schedule_work() {
             (vec![frames[0].clone()], [1, 1, 2, 0]),
             (frames.clone(), [3, 2, 3, 0]),
         ] {
-            graph.push_frames(batch).await.unwrap();
             graph
-                .advance(None, true, &Default::default(), &Default::default())
+                .update(batch, None, true, &Default::default(), &Default::default())
                 .await
                 .unwrap();
             assert_eq!(state(), expected.map(ScalarValue::from));
@@ -6380,9 +6574,14 @@ async fn input_driven_tables_use_the_same_snapshot_as_later_writers() {
         assert_eq!(scheduled(&graph, "n"), ScalarValue::from(1_i64));
         assert_eq!(graph.next_tick(), None);
         for n in [2_i64, 3] {
-            graph.push_frames(clicks(&[])).await.unwrap();
             assert!(graph
-                .advance(None, true, &Default::default(), &Default::default())
+                .update(
+                    clicks(&[]),
+                    None,
+                    true,
+                    &Default::default(),
+                    &Default::default()
+                )
                 .await
                 .unwrap());
             assert_eq!(scheduled(&graph, "n"), ScalarValue::from(n));
@@ -6424,9 +6623,14 @@ async fn input_driven_mixed_clocks_only_advance_on_their_own_dependencies() {
         tick(&graph, 0).await;
         tick(&graph, 100).await;
         for i in [1_i64, 2] {
-            graph.push_frames(clicks(&[])).await.unwrap();
             graph
-                .advance(None, true, &Default::default(), &Default::default())
+                .update(
+                    clicks(&[]),
+                    None,
+                    true,
+                    &Default::default(),
+                    &Default::default(),
+                )
                 .await
                 .unwrap();
             assert_eq!(scheduled(&graph, "total"), ScalarValue::from(1_i64));
@@ -6452,9 +6656,14 @@ async fn input_driven_failure_retries_unread_events_without_replaying_the_prefix
         first_rows(&graph).await;
         let state = || ["a", "b", "c"].map(|name| scheduled(&graph, name));
         for i in 1..=2 {
-            graph.push_frames(clicks(&[])).await.unwrap();
             let result = graph
-                .advance(None, true, &Default::default(), &Default::default())
+                .update(
+                    clicks(&[]),
+                    None,
+                    true,
+                    &Default::default(),
+                    &Default::default(),
+                )
                 .await;
             if i == 1 {
                 assert!(result.is_err());
@@ -6488,13 +6697,11 @@ async fn input_driven_widget_changes_skip_equal_intermediates_and_supply_empty_d
         assert!(graph.variable_reads().contains("least"));
         first_rows(&graph).await;
         for (i, runs, delta) in [(0_i64, 2_i64, 1_i64), (1, 2, 1), (2, 4, 0), (3, 4, 0)] {
-            if i == 0 {
-                graph.push_frames(clicks(&[])).await.unwrap();
-            }
+            let delivery = if i == 0 { clicks(&[]) } else { vec![] };
             let vars =
                 std::collections::BTreeMap::from([("least".to_owned(), ScalarValue::from(i))]);
             graph
-                .advance(None, true, &Default::default(), &vars)
+                .update(delivery, None, true, &Default::default(), &vars)
                 .await
                 .unwrap();
             assert_eq!(scheduled(&graph, "runs"), ScalarValue::from(runs));
@@ -6519,9 +6726,14 @@ async fn input_driven_component_instances_keep_independent_cursors() {
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     for graph in three_graphs(&queries).await {
         first_chart(&graph).await;
-        graph.push_frames(clicks(&[])).await.unwrap();
         graph
-            .advance(None, true, &Default::default(), &Default::default())
+            .update(
+                clicks(&[]),
+                None,
+                true,
+                &Default::default(),
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert_eq!(scheduled(&graph, "one.k"), ScalarValue::from(1_i64));
@@ -6540,9 +6752,14 @@ async fn a_timer_samples_the_last_committed_input_even_without_a_new_gesture() {
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     for graph in three_graphs(&queries).await {
         tick(&graph, 0).await;
-        graph.push_frames(clicks(&[])).await.unwrap();
         graph
-            .advance(None, true, &Default::default(), &Default::default())
+            .update(
+                clicks(&[]),
+                None,
+                true,
+                &Default::default(),
+                &Default::default(),
+            )
             .await
             .unwrap();
         tick(&graph, 50).await;
@@ -6642,7 +6859,7 @@ async fn input_driven_reload_detects_an_edited_csv() {
 }
 
 #[tokio::test]
-async fn input_driven_reload_retains_events_after_a_failed_first_batch() {
+async fn changing_a_failed_input_model_resets_all_reader_claims() {
     let (_root, project) = one_partition().await;
     let text = "DECLARE a,b INT64 DEFAULT 0;
         SET a=(FROM avenger.new_events |> AGGREGATE COUNT(*));
@@ -6650,9 +6867,14 @@ async fn input_driven_reload_retains_events_after_a_failed_first_batch() {
         FROM one_row |> SELECT a,b";
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    graph.push_frames(clicks(&[])).await.unwrap();
     assert!(graph
-        .run(&Default::default(), &Default::default(), None)
+        .update(
+            clicks(&[]),
+            None,
+            false,
+            &Default::default(),
+            &Default::default()
+        )
         .await
         .is_err());
     let kept = graph.scheduled().await;
@@ -6661,8 +6883,8 @@ async fn input_driven_reload_retains_events_after_a_failed_first_batch() {
     let fixed = text.replace("+DIV(1,1-a)", "");
     let queries = [project.run_chart(CHART, &fixed).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    graph.set_scheduled(&kept).await;
-    assert_eq!(first_rows(&graph).await, table("a,b", &["1,1"]));
+    assert!(!graph.restore_document(&kept).await);
+    assert_eq!(first_rows(&graph).await, table("a,b", &["0,0"]));
 }
 
 #[tokio::test]
@@ -6724,9 +6946,8 @@ async fn two_event_readers_observe_one_delivery_across_every_arrow_split() {
                     start = end;
                 }
             }
-            graph.push_frames(frames).await.unwrap();
             graph
-                .advance(None, true, &Default::default(), &Default::default())
+                .update(frames, None, true, &Default::default(), &Default::default())
                 .await
                 .unwrap();
             let picture = first_chart(&graph).await;
@@ -6745,7 +6966,7 @@ async fn two_event_readers_observe_one_delivery_across_every_arrow_split() {
 async fn disabled_timer_releases_idle_deliveries_but_keeps_its_enabling_batch() {
     let text = "DECLARE n, seen INT64 DEFAULT 0;
         SET n = avenger.previous.n + (FROM avenger.new_events |> AGGREGATE COUNT(*));
-        SET seen = (FROM avenger.new_events |> AGGREGATE COUNT(*))
+        SET seen = IFNULL(seen,0) + (FROM avenger.new_events |> AGGREGATE COUNT(*))
           OPTIONS (every=100, enabled=n>50);
         FROM one_row |> SELECT n,seen";
     let (_root, project) = one_partition().await;
@@ -6753,9 +6974,14 @@ async fn disabled_timer_releases_idle_deliveries_but_keeps_its_enabling_batch() 
     for graph in three_graphs(&queries).await {
         tick(&graph, 0).await;
         for i in 1..=50 {
-            graph.push_frames(clicks(&[])).await.unwrap();
             graph
-                .advance(None, true, &Default::default(), &Default::default())
+                .update(
+                    clicks(&[]),
+                    None,
+                    true,
+                    &Default::default(),
+                    &Default::default(),
+                )
                 .await
                 .unwrap();
             let usage = graph.unread_retention().unwrap();
@@ -6790,9 +7016,14 @@ async fn failed_tuple_keeps_its_entire_interval_until_both_values_commit() {
     for graph in three_graphs(&queries).await {
         first_rows(&graph).await;
         for i in 1..=2 {
-            graph.push_frames(clicks(&[])).await.unwrap();
             let result = graph
-                .advance(None, true, &Default::default(), &Default::default())
+                .update(
+                    clicks(&[]),
+                    None,
+                    true,
+                    &Default::default(),
+                    &Default::default(),
+                )
                 .await;
             assert_eq!(result.is_err(), i == 1);
             let usage = graph.unread_retention().unwrap();
@@ -6834,7 +7065,6 @@ async fn an_immediate_write_is_visible_in_the_first_image_exactly_once() {
             expected
         );
     }
-    assert!(project.events().retention().is_none());
     for graph in three_graphs(&queries).await {
         assert_eq!(first_rows(&graph).await, expected);
         tick(&graph, 0).await;
@@ -7050,7 +7280,16 @@ async fn event_stream_readers_share_production_and_consume_independently() {
         let expected = |row| table("n,total", &[row]);
         assert_eq!(first_rows(&graph).await, expected("0,0"));
         tick(&graph, 0).await;
-        graph.push_frames(clicks(&["a"])).await.unwrap();
+        graph
+            .update(
+                clicks(&["a"]),
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         assert!(
             graph.stream_errors().is_empty(),
             "{:?}",
@@ -7083,7 +7322,16 @@ async fn event_stream_failure_is_permanent_and_does_not_stop_siblings() {
     for graph in three_graphs(&queries).await {
         tick(&graph, 0).await;
         for (time, expected) in [(100, "2,0"), (200, "4,0")] {
-            graph.push_frames(clicks(&["a"])).await.unwrap();
+            graph
+                .update(
+                    clicks(&["a"]),
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
             tick(&graph, time).await;
             assert_eq!(
                 graph.stream_errors().len(),
@@ -7110,7 +7358,16 @@ async fn event_stream_merge_orders_by_host_and_promotes_missing_fields() {
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     for graph in three_graphs(&queries).await {
         tick(&graph, 0).await;
-        graph.push_frames(clicks(&["x"])).await.unwrap();
+        graph
+            .update(
+                clicks(&["x"]),
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         tick(&graph, 10).await;
         assert!(
             graph.stream_errors().is_empty(),
@@ -7147,10 +7404,25 @@ async fn event_stream_completed_matches_cross_batches_and_keep_publication_order
     for graph in three_graphs(&queries).await {
         tick(&graph, 0).await;
         let frames = clicks(&["a", "b"]);
-        graph.push(frames[1].slice(0, 1)).await.unwrap();
+        graph
+            .update(
+                vec![frames[1].slice(0, 1)],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         tick(&graph, 10).await;
         graph
-            .push_frames(vec![frames[1].slice(1, 2), frames[3].clone()])
+            .update(
+                vec![frames[1].slice(1, 2), frames[3].clone()],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
             .await
             .unwrap();
         tick(&graph, 20).await;
@@ -7163,7 +7435,16 @@ async fn event_stream_completed_matches_cross_batches_and_keep_publication_order
             first_rows(&graph).await,
             table("a,b,d", &["1,2,1", "4,5,1"])
         );
-        graph.push(frames[1].clone()).await.unwrap();
+        graph
+            .update(
+                vec![frames[1].clone()],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
         tick(&graph, 30).await;
         assert_eq!(first_rows(&graph).await, table("a,b,d", &["7,8,1"]));
     }
@@ -7199,10 +7480,16 @@ async fn event_stream_live_rows_emit_before_release_and_restart_on_a_second_pres
         .enumerate()
         {
             graph
-                .push(frame(&[Event {
-                    ty: event.into(),
-                    ..Event::default()
-                }]))
+                .update(
+                    vec![frame(&[Event {
+                        ty: event.into(),
+                        ..Event::default()
+                    }])],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
                 .await
                 .unwrap();
             tick(&graph, i as u64 + 1).await;
@@ -7274,12 +7561,8 @@ async fn event_stream_controls() {
             }])
         };
         let mut elapsed = vec![];
-        let mut producer = vec![];
         for _ in 0..100 {
             let outside = event(types::CURSOR_MOVED, None);
-            let start = Instant::now();
-            graph.push(outside.clone()).await.unwrap();
-            producer.push(start.elapsed());
             let start = Instant::now();
             let changed = graph
                 .update(
@@ -7306,9 +7589,25 @@ async fn event_stream_controls() {
             .iter()
             .filter_map(|s| s.2.as_ref())
             .all(|s| s.end == 0));
-        producer.sort();
         elapsed.sort();
-        eprintln!("{count} controls, cold {cold:?}, outside move producer median {:?}, update median {:?} p95 {:?}",producer[50],elapsed[50],elapsed[95]);
+        let mut idle = vec![];
+        for _ in 0..100 {
+            let start = Instant::now();
+            let changed = graph
+                .update(
+                    vec![],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+            idle.push(start.elapsed());
+            assert!(!changed);
+        }
+        idle.sort();
+        let start = Instant::now();
         for (ty, target) in [
             (types::CURSOR_MOVED, Some("track0")),
             (types::CURSOR_MOVED, Some("track0")),
@@ -7335,7 +7634,18 @@ async fn event_stream_controls() {
             graph.stream_stats().get(..6),
             graph.has_input_statements()
         );
+        let gesture = start.elapsed();
         assert!(graph.stream_errors().is_empty());
+        let retained: usize = graph
+            .stream_stats()
+            .iter()
+            .filter_map(|s| s.2.map(|r| r.bytes))
+            .sum();
+        assert_eq!(retained, 0, "the readers have consumed the gesture");
+        eprintln!(
+            "{count} controls, cold {cold:?}, idle {:?}, update median {:?} p95 {:?}, gesture to output {gesture:?}, unread {retained} bytes",
+            idle[50], elapsed[50], elapsed[95]
+        );
     }
 }
 
@@ -7352,7 +7662,15 @@ async fn event_stream_reload_keeps_a_pending_press_only_with_the_same_model() {
         ChartQuery::chart_graph_of(&[project.run_chart(CHART, script).await.unwrap()]).unwrap();
     tick(&old, 0).await;
     let frames = clicks(&["x"]);
-    old.push(frames[1].slice(0, 1)).await.unwrap();
+    old.update(
+        vec![frames[1].slice(0, 1)],
+        None,
+        false,
+        &Default::default(),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
     tick(&old, 10).await;
     let state = old.scheduled().await;
     for (source, keep) in [
@@ -7362,7 +7680,15 @@ async fn event_stream_reload_keeps_a_pending_press_only_with_the_same_model() {
         let query = project.run_chart(CHART, &source).await.unwrap();
         let next = ChartQuery::chart_graph_of(&[query]).unwrap();
         assert_eq!(next.restore_document(&state).await, keep);
-        next.push(frames[1].slice(1, 1)).await.unwrap();
+        next.update(
+            vec![frames[1].slice(1, 1)],
+            None,
+            false,
+            &Default::default(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
         tick(&next, 20).await;
         assert_eq!(
             first_rows(&next).await,

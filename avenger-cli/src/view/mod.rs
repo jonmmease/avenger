@@ -20,7 +20,7 @@
 //! errors show in a bar at the bottom of the window and on standard error. The window opens at
 //! once, in front, and says that the project loads until it opens.
 //!
-//! A chart whose query reads `avenger.events` follows the events of the window. While the graph
+//! A chart with a reader of new events follows the events of the window. While the graph
 //! of the session reads the events, the charts of the window capture them, and the window sends
 //! the session the frame of events of each of its frames.
 //!

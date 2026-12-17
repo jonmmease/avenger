@@ -14,12 +14,9 @@
 //! widget. A table that reads a SQL-written selection binds its paged frame
 //! to the same graph inputs as the charts.
 //!
-//! A window follows the events of its charts through the same graph. While the graph reads
-//! `avenger.events`, the window captures the events of its charts and gives the session their
-//! frames. The session pushes each frame to the graph, which appends it to the log of the
-//! project, and runs the graph again when the push changed a table that the graph reads. The
-//! log holds through the edits of the chart's files and through a project that opens again, so
-//! a chart keeps the events of its window. An independent table follows no event.
+//! When a document reads events, the window captures frames and the session delivers them to
+//! the document graph. A compatible edit keeps unread events and the matching model state.
+//! An incompatible edit starts a fresh document.
 //!
 //! A window follows the statements with a schedule of its script, the `SET`s and the temporary
 //! tables, through the same graph, which holds the value or the rows of each one between its
@@ -67,7 +64,7 @@ use avenger_chart_app::ChartChange;
 use avenger_results_egui::{ColumnItem, ColumnSection, RowSource, RowStream};
 use avenger_selection::{Clause, Focus};
 use avenger_sql::analysis::{variable_value, Overrides};
-use avenger_streaming::EventLog;
+use avenger_streaming::EventQueue;
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
     common::ScalarValue,
@@ -136,6 +133,7 @@ pub struct Session {
     chart: String,
     /// A replay starts the schedules at frame zero before the first chart run.
     replay: bool,
+    replay_input: Option<EventQueue>,
     target: Target,
     inputs: Interaction,
     /// The live graph of the chart of the last run, with the schema of the chart's query, of a
@@ -392,7 +390,7 @@ impl Session {
     pub async fn open_replay(
         chart: &str,
         replay: &Arc<ReplayClock>,
-        events: EventLog,
+        events: EventQueue,
     ) -> Result<(Session, Outcome), String> {
         Self::open_with(
             chart,
@@ -422,14 +420,13 @@ impl Session {
 
     /// Opens the project of `chart`, as [`Session::open`] does, or as [`Session::open_single`]
     /// for `single`, with its previous `inputs` and `scheduled` statements with a
-    /// schedule, and `events`, the log of the events of a session before it, which the project
-    /// reads in place of a new log.
+    /// schedule. A replay supplies its own recorder before the initial tick.
     async fn open_with(
         chart: &str,
         single: bool,
         inputs: Interaction,
         scheduled: Scheduled,
-        events: Option<EventLog>,
+        events: Option<EventQueue>,
         replay: Option<&Arc<ReplayClock>>,
     ) -> Result<(Session, Outcome), String> {
         let ctx = match replay {
@@ -454,15 +451,12 @@ impl Session {
             Failure::Usage(error) => error,
             Failure::Reports(reports) => lines(&reports).join("\n"),
         })?;
-        if let Some(events) = events {
-            let set = target.loader.set_events(events).await;
-            set.map_err(|error| error.to_string())?;
-        }
         let mut session = Session {
             #[cfg(feature = "npm")]
             npm,
             chart: chart.to_string(),
             replay: replay.is_some(),
+            replay_input: events,
             target,
             inputs,
             live: None,
@@ -939,11 +933,14 @@ impl Session {
             self.column = None;
             return outcome(&self.target, Planned::Query(query)).await;
         }
-        let (graph, pages) =
-            match ChartQuery::window_graph(std::slice::from_ref(&query), usize::from(chart)) {
-                Ok(parts) => parts,
-                Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
-            };
+        let (graph, pages) = match ChartQuery::window_graph_on(
+            std::slice::from_ref(&query),
+            usize::from(chart),
+            self.replay_input.as_ref(),
+        ) {
+            Ok(parts) => parts,
+            Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
+        };
         if let Err(outcome) = self.prepare_graph(&graph).await {
             return outcome;
         }
@@ -1049,10 +1046,11 @@ impl Session {
         let mut live = None;
         let mut charted = Vec::with_capacity(queries.len());
         if !queries.is_empty() {
-            let (graph, pages) = match ChartQuery::window_graph(&queries, count) {
-                Ok(parts) => parts,
-                Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
-            };
+            let (graph, pages) =
+                match ChartQuery::window_graph_on(&queries, count, self.replay_input.as_ref()) {
+                    Ok(parts) => parts,
+                    Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
+                };
             if let Err(outcome) = self.prepare_graph(&graph).await {
                 return outcome;
             }
@@ -1155,9 +1153,7 @@ impl Session {
             scheduled.extend(graph.scheduled().await);
             inputs.writers = graph.writer_snapshot();
         }
-        // The project that opens reads the log of this one, so its charts keep their events.
-        let events = Some(self.target.loader.events().await);
-        let opened = Session::open_with(&self.chart, self.single, inputs, scheduled, events, None);
+        let opened = Session::open_with(&self.chart, self.single, inputs, scheduled, None, None);
         match opened.await {
             Ok((session, outcome)) => {
                 let restyled = Outcome::Restyled(session.target.stylesheet.clone());

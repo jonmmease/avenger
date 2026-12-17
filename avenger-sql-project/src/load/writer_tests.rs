@@ -885,14 +885,7 @@ async fn cancelling_a_preview_restores_the_last_committed_range() {
         FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird"
     );
     let a = p.analyzed_chart(PATH, &sql).await.unwrap();
-    let reads = &a.script.analysis.event_outcomes;
-    assert!(
-        !reads.is_empty()
-            && reads
-                .iter()
-                .all(|r| r.outcome == avenger_sql::analysis::EventOutcome::Fast),
-        "{reads:?}"
-    );
+    assert!(!a.script.analysis.event_reads.is_empty());
     let all: &[i64] = &[1, 2, 3, 4];
     for graph in graphs(&p, &sql).await {
         assert!(graph.reads_events());
@@ -925,7 +918,16 @@ async fn cancelling_a_preview_restores_the_last_committed_range() {
                 inverted_texts: vec![Some(x.to_string()), Some("1".into())],
                 ..Default::default()
             };
-            graph.push(frame(&[event])).await.unwrap();
+            graph
+                .update(
+                    vec![frame(&[event])],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
             let rows = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
             assert_eq!(result_ids(&rows[2]), want, "{seq} {ty}");
         }
@@ -1001,7 +1003,16 @@ async fn category_toggles_use_the_local_bar_key_and_keep_the_other_instance() {
                 key_texts: vec![Some(key.into())],
                 ..Default::default()
             };
-            assert!(graph.push(frame(&[click])).await.unwrap());
+            assert!(graph
+                .update(
+                    vec![frame(&[click])],
+                    None,
+                    false,
+                    &Default::default(),
+                    &Default::default()
+                )
+                .await
+                .unwrap());
             let result = graph.run(&input, &vars, None).await.unwrap();
             assert_eq!(result_ids(&result[3]), want, "{owner} {key}");
         }
@@ -1077,17 +1088,23 @@ async fn grouped_range_tools_keep_their_siblings_on_live_and_decoded_graphs() {
                     )]),
                 );
                 graph
-                    .push(frame(&[Event {
-                        ty: ty.into(),
-                        ts: seq as i64 * 16667,
-                        button: Some("left".into()),
-                        panel: Some(panel.panel_key()),
-                        px: Some(f64::from(x - 3000) / 5.),
-                        py: Some(10.),
-                        plot_marks: vec![Some(probe.into())],
-                        inverted_texts: vec![Some(x.to_string()), Some("1".into())],
-                        ..Default::default()
-                    }]))
+                    .update(
+                        vec![frame(&[Event {
+                            ty: ty.into(),
+                            ts: seq as i64 * 16667,
+                            button: Some("left".into()),
+                            panel: Some(panel.panel_key()),
+                            px: Some(f64::from(x - 3000) / 5.),
+                            py: Some(10.),
+                            plot_marks: vec![Some(probe.into())],
+                            inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+                            ..Default::default()
+                        }])],
+                        None,
+                        false,
+                        &Default::default(),
+                        &Default::default(),
+                    )
                     .await
                     .unwrap();
                 let rows = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
@@ -1158,7 +1175,16 @@ async fn grouped_range_cost() {
                     })
                     .collect::<Vec<_>>();
                 let start = Instant::now();
-                graph.push(frame(&events)).await.unwrap();
+                graph
+                    .update(
+                        vec![frame(&events)],
+                        None,
+                        false,
+                        &Default::default(),
+                        &Default::default(),
+                    )
+                    .await
+                    .unwrap();
                 let rows = graph.run(&Map::new(), &Map::new(), None).await.unwrap();
                 if i > 0 {
                     times.push(start.elapsed());
@@ -1332,17 +1358,23 @@ async fn grouped_ranges_distinguish_parents_nulls_and_global_replacement() {
                 )
                 .panel_key();
                 graph
-                    .push(frame(&[Event {
-                        ty: ty.into(),
-                        ts: seq as i64 * 16667,
-                        button: Some("left".into()),
-                        panel: Some(key),
-                        px: Some(10. * f64::from(x)),
-                        py: Some(10.),
-                        plot_marks: vec![Some("mass.probe".into())],
-                        inverted_texts: vec![Some(x.to_string()), Some("1".into())],
-                        ..Default::default()
-                    }]))
+                    .update(
+                        vec![frame(&[Event {
+                            ty: ty.into(),
+                            ts: seq as i64 * 16667,
+                            button: Some("left".into()),
+                            panel: Some(key),
+                            px: Some(10. * f64::from(x)),
+                            py: Some(10.),
+                            plot_marks: vec![Some("mass.probe".into())],
+                            inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+                            ..Default::default()
+                        }])],
+                        None,
+                        false,
+                        &Default::default(),
+                        &Default::default(),
+                    )
                     .await
                     .unwrap();
                 let rows = run().await;

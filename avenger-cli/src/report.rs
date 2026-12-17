@@ -1,8 +1,6 @@
 //! The results of the commands, as text for people or as JSON for programs: diagnostics as
 //! `path:line:column: severity: message` with the line of the text, and the files that
-//! formatting changes. With `avenger check --events`, also the reads of `avenger.events` as
-//! `path:line:column: events: outcome: front or causes`, with the call of a read in a body
-//! after the outcome.
+//! formatting changes. With `avenger check --events`, include stream stages and reader triggers.
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -80,36 +78,14 @@ impl Range {
     }
 }
 
-/// A cause for which a read of `avenger.events` is not `fast`, at the place of its warning.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EventCause {
-    /// The kind of the cause, as `window`.
-    pub code: &'static str,
-    /// `grows` or `unsupported` for a reason of a `batch` read, and `hazard` for a cost of a
-    /// read with a front.
-    pub class: &'static str,
-    pub range: Range,
-    pub message: String,
-    pub help: String,
-}
-
-/// A read of `avenger.events` of a file, with how it runs frame by frame of events.
+/// A stream, reader or input statement at its source location.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventRead {
     /// The file on disk.
     pub path: PathBuf,
     /// The read, or the call whose body holds it.
     pub range: Range,
-    /// `fast`, `grows`, or `batch` for a log read. `input` or `initial` for held state.
     pub outcome: &'static str,
-    /// The kind of the front over the read, or `None` for a `batch` read.
-    pub front: Option<&'static str>,
-    /// The variables that the front reads.
-    pub variables: Vec<String>,
-    /// The variables among them that the front reads only as a lower bound.
-    pub bounds: Vec<String>,
-    pub causes: Vec<EventCause>,
-    /// The outcome with the front or the causes, as the text output shows the read.
     pub text: String,
 }
 
@@ -125,8 +101,7 @@ pub struct Report {
     pub help: Option<String>,
     /// What found it: `syntax`, `analysis`, `project`, `loader`, `style`, or `run`.
     pub source: &'static str,
-    /// The kind of the cause of a warning of a read of `avenger.events`, as `window`, and `None`
-    /// for another report.
+    /// A stable diagnostic code, when the analysis provides one.
     pub code: Option<&'static str>,
 }
 
@@ -225,11 +200,7 @@ impl Output {
         self.write_diagnostics(&mut std::io::stdout().lock(), reports);
     }
 
-    /// Prints the result of `avenger check`: `reports` as [`Output::diagnostics`] prints them,
-    /// and the reads of `avenger.events` of the run, `reads`. With `list`, a line for each read
-    /// follows the diagnostics, or as JSON, the array `events`. Without it, when a report is a
-    /// warning of the events, a line after the counts tells how many reads are not `fast` and
-    /// names the flag that lists them.
+    /// With `--events`, include the stream and statement descriptions in the text or JSON.
     pub fn check(&self, reports: Vec<Report>, mut reads: Vec<EventRead>, list: bool) {
         reads.sort_by_key(|read| (self.display(&read.path), read.range.start));
         if self.json {
@@ -244,7 +215,7 @@ impl Output {
             println!("{}", serde_json::Value::Object(object));
             return;
         }
-        let warned = reports.iter().any(|report| report.code.is_some());
+
         let mut out = std::io::stdout().lock();
         self.write_diagnostics(&mut out, reports);
         if list {
@@ -258,46 +229,15 @@ impl Output {
                 );
                 let _ = writeln!(out, "{}: events: {}", self.paint(&place, "1"), read.text);
             }
-        } else if warned {
-            reads.retain(|r| !matches!(r.outcome, "initial" | "input"));
-            let slow = reads.iter().filter(|read| read.outcome != "fast").count();
-            let total = reads.len();
-            let noun = match total {
-                1 => "read",
-                _ => "reads",
-            };
-            let verb = match slow {
-                1 => "is",
-                _ => "are",
-            };
-            eprintln!(
-                "{slow} of {total} {noun} of avenger.events {verb} not on the fast path: `avenger check \
-                 --events` lists every read"
-            );
         }
     }
 
     /// `read` as a value of JSON's `events`.
     fn event_value(&self, read: &EventRead) -> serde_json::Value {
-        let causes: Vec<serde_json::Value> = (read.causes.iter())
-            .map(|cause| {
-                json!({
-                    "code": cause.code,
-                    "class": cause.class,
-                    "range": cause.range.value(),
-                    "message": cause.message,
-                    "help": cause.help,
-                })
-            })
-            .collect();
         json!({
             "path": self.display(&read.path),
             "range": read.range.value(),
             "outcome": read.outcome,
-            "front": read.front,
-            "variables": read.variables,
-            "bounds": read.bounds,
-            "causes": causes,
             "text": read.text,
         })
     }

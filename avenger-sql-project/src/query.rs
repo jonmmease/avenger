@@ -115,8 +115,6 @@ pub struct ChartQuery {
     frame: DataFrame,
     ctx: SessionContext,
     store: ResultStore,
-    /// The log of the events of the project's charts.
-    events: avenger_streaming::EventLog,
     /// The graph of the query, which the first collect compiles. A clone of the query with other
     /// clauses shares the graph, so its collects run the graph that is already cut.
     graph: Arc<OnceLock<QueryGraph>>,
@@ -174,8 +172,7 @@ impl datafusion::catalog::TableProvider for InitialFrame {
             .iter()
             .map(|(name, state)| (name.clone(), state.clauses.clone()))
             .collect();
-        let log = avenger_streaming::EventLog::new(self.0.events.input_schema())?;
-        let (graph, _) = ChartQuery::window_graph_on(std::slice::from_ref(&self.0), 1, Some(&log))?;
+        let (graph, _) = ChartQuery::window_graph(std::slice::from_ref(&self.0), 1)?;
         let plan = graph.initial_plan(&clauses).await?;
         datafusion::datasource::ViewTable::new(plan, None)
             .scan(state, projection, filters, limit)
@@ -188,7 +185,6 @@ impl ChartQuery {
         query: PlannedQuery,
         ctx: &SessionContext,
         store: &ResultStore,
-        events: &avenger_streaming::EventLog,
     ) -> Result<Self> {
         let frame = query.dataframe(ctx).await?;
         Self {
@@ -196,7 +192,6 @@ impl ChartQuery {
             frame,
             ctx: ctx.clone(),
             store: store.clone(),
-            events: events.clone(),
             graph: Arc::new(OnceLock::new()),
         }
         .with_initial_delivery()
@@ -437,12 +432,7 @@ impl ChartQuery {
     /// variable for every query, so the widgets are those of all the queries, as the cells of a
     /// document each hold their own. The value that a `SET` or a `DEFAULT` computes from such a
     /// variable, directly or through another, is a value of the graph, which a run computes
-    /// again, and so is the value of a variable whose plan reads the events of the project's
-    /// log. Every other variable is a constant of the plans that read it, with the value that
-    /// its query's run bound.
-    ///
-    /// The graph takes the log of the project's events. A query or a value that reads
-    /// `avenger.events` follows the frames that a host gives to `ChartGraph::push`.
+    /// again. Other variables keep the value that the run bound.
     ///
     /// A `SET` with a schedule is a value that the graph holds between its ticks. Its plan
     /// reads the variables of its statement by the placeholders of their values, so a run of
@@ -487,10 +477,11 @@ impl ChartQuery {
         Self::window_graph_on(queries, chart_count, None)
     }
 
-    fn window_graph_on(
+    /// A replay can observe every accepted batch independently of the SQL readers.
+    pub fn window_graph_on(
         queries: &[ChartQuery],
         chart_count: usize,
-        private_log: Option<&avenger_streaming::EventLog>,
+        private_log: Option<&avenger_streaming::EventQueue>,
     ) -> Result<(
         avenger_query_graph::chart_graph::ChartGraph,
         Vec<PagedQuery>,
@@ -513,7 +504,14 @@ impl ChartQuery {
         let Some(first) = queries.first() else {
             return plan_err!("a chart graph needs a query");
         };
-        let log = private_log.unwrap_or(&first.events);
+        let fresh;
+        let log = match private_log {
+            Some(log) => log,
+            None => {
+                fresh = avenger_streaming::EventQueue::new(avenger_chart::events::schema())?;
+                &fresh
+            }
+        };
         let mut selections: Vec<ChartSelection> = Vec::new();
         for query in queries {
             for (name, state) in &query.query.selections {
@@ -607,12 +605,6 @@ impl ChartQuery {
                 }
                 Held::NewEvents(_) => events.map(NewEvents::table),
             })?;
-            let plan = match private_log {
-                Some(log) => {
-                    avenger_query_graph::chart_graph::rebind_events(plan, &first.events, log)?
-                }
-                None => plan,
-            };
             // A stand-in that stays would give the rows of no tick, without an error.
             if let Some((name, _)) = scheduled_reads(&plan).first() {
                 return plan_err!(
@@ -725,9 +717,7 @@ impl ChartQuery {
                 }
                 let plan = bake_plan(variable.plan.clone(), &bound, &state)?;
                 let reads = variable_placeholders(&plan);
-                let events = avenger_streaming::reads_events(&plan, &first.events.table());
                 if reads.is_empty()
-                    && !events
                     && scheduled_reads(&plan).is_empty()
                     && avenger_sql::analysis::selection_reads(&plan).is_empty()
                 {

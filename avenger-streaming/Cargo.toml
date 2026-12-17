@@ -3,12 +3,10 @@ name = "avenger-streaming"
 version = "0.1.0"
 edition = "2024"
 license = "BSD-3-Clause"
-description = "Queries over the events of a chart, split into fronts that run frame by frame"
+description = "Incremental event streams and reusable execution for charts"
 readme = "README.md"
 
 [dependencies]
-avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
-avenger-sql-js-functions = {path = "../avenger-sql-js-functions"}
 async-trait = { workspace = true }
 avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 avenger-datafusion-transforms = { path = "../avenger-datafusion-transforms" }
@@ -17,5 +15,3 @@ futures = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-avenger-sql = { path = "../avenger-sql" }
-avenger-sql-syntax = { path = "../avenger-sql-syntax" }

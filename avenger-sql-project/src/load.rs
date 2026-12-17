@@ -43,9 +43,6 @@ pub struct LoadedProject {
     charts: std::sync::Mutex<BTreeMap<String, ChartTables>>,
     /// The results of the chart queries' runs, which later runs reuse.
     store: avenger_query_graph::ResultStore,
-    /// The log of the events of the project's charts, which is the session's table
-    /// `avenger.events`.
-    events: avenger_streaming::EventLog,
     /// The tables of `INFORMATION_SCHEMA`, which only a query of `avenger query` reads.
     information_schema: avenger_sql::catalog::InformationSchema,
 }
@@ -152,7 +149,6 @@ impl LoadedProject {
         mounts: Vec<avenger_sql::catalog::ModuleMount>,
     ) -> Result<Self, ProjectError> {
         avenger_sql::register(&ctx).map_err(ProjectError::Session)?;
-        let events = avenger_sql::register_events(&ctx).map_err(ProjectError::Session)?;
         files.source().register(&ctx);
         let modules = read(&files).await?;
         avenger_sql::catalog::ModuleMount::validate(&mounts, &|n| module_text(&files, &modules, n))
@@ -166,7 +162,6 @@ impl LoadedProject {
             modules,
             charts: Default::default(),
             store: crate::query::store(),
-            events,
             information_schema: Default::default(),
         };
         project.refresh_modules().await;
@@ -180,29 +175,6 @@ impl LoadedProject {
     /// The session that holds the tables of the project.
     pub fn session(&self) -> &SessionContext {
         &self.ctx
-    }
-
-    /// The log of the events of the project's charts, which the session holds as the table
-    /// `avenger.events`. The scripts of the project that read the events scan its table, also
-    /// after a reload, so a host that captures the events of a chart pushes them to the chart's
-    /// graph, which appends them to this log, and the graph of a script that loads again reads
-    /// the log from its start.
-    pub fn events(&self) -> &avenger_streaming::EventLog {
-        &self.events
-    }
-
-    /// Takes `events` as the log of the events of the project's charts, in place of the log of
-    /// the load, and registers its table in the session. A host that opens its project again,
-    /// as after a change of the manifest, gives the new project the log of the project before
-    /// it, so the charts keep their events. The charts that ran before read the log before.
-    pub fn set_events(&mut self, events: avenger_streaming::EventLog) -> Result<(), ProjectError> {
-        avenger_sql::register_event_log(&self.ctx, &events).map_err(ProjectError::Session)?;
-        self.events = events;
-        // The kept analyses of the charts scan the log before, so they go.
-        for chart in (self.charts.get_mut().expect("the tables of the charts")).values_mut() {
-            chart.analyzed = None;
-        }
-        Ok(())
     }
 
     pub fn file_tables(&self) -> Vec<(Files, FilesTable)> {
@@ -504,7 +476,7 @@ impl LoadedProject {
         let fresh = prepared.then(crate::query::store);
         let store = fresh.as_ref().unwrap_or(&self.store);
         for query in queries {
-            results.push(ChartQuery::new(query, &self.ctx, store, &self.events).await?);
+            results.push(ChartQuery::new(query, &self.ctx, store).await?);
         }
         Ok(results)
     }

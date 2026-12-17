@@ -260,7 +260,15 @@ async fn range_tool_trace() {
                 ..Event::default()
             };
             let now = Instant::now();
-            g.push(frame(&[event])).await.unwrap();
+            g.update(
+                vec![frame(&[event])],
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
             let run = g.run_candidate(&empty, &vars, None).await.unwrap();
             assert!(g.accept(&run));
             let elapsed = now.elapsed();

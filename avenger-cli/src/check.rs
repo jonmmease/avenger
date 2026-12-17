@@ -1,8 +1,7 @@
 //! `avenger check`: the errors and warnings of the selected files. A project loads as an editor
 //! loads it, so the loader supplies file schemas, and each file has the
-//! diagnostics of its analysis, the project's, and the loader's. With `--events`, each read of
-//! `avenger.events` of a chart script or a cell has a line that tells how it runs frame by frame
-//! of events. A stylesheet has the errors of
+//! diagnostics of its analysis, the project's, and the loader's. With `--events`, list stream
+//! sources, stages and reader triggers. A stylesheet has the errors of
 //! the load of the entry stylesheet. Each `{avenger-sql}` cell of a Quarto document is a chart
 //! script of the document's project, whose diagnostics are at their places in the document. With
 //! `--run`, each chart script and cell without errors runs too.
@@ -21,7 +20,7 @@ use crate::{
     files::{select, ProjectSelection},
     project::read_chart_files,
     render::{cell_aim, Pick},
-    report::{EventCause, EventRead, Output, Range, Report, Severity},
+    report::{EventRead, Output, Range, Report, Severity},
     Status,
 };
 
@@ -66,33 +65,17 @@ fn event_reads(document: &Document, file: &File) -> Vec<EventRead> {
         );
         Range::at(file.text, bytes)
     };
-    let place = |at: avenger_sql_syntax::TextRange| {
-        let start = range(at).start;
-        format!("{}:{}", start.line, start.column)
-    };
     let Some(analysis) = document.analysis() else {
         return Vec::new();
     };
     let mut reads: Vec<_> = analysis
-        .event_outcomes
+        .event_descriptions
         .iter()
-        .map(|read| EventRead {
+        .map(|(read, description)| EventRead {
             path: file.path.to_path_buf(),
-            range: range(read.range),
-            outcome: read.outcome.name(),
-            front: read.front.as_ref().map(|front| front.name()),
-            variables: read.variables.clone(),
-            bounds: read.bounds.clone(),
-            causes: (read.causes.iter())
-                .map(|cause| EventCause {
-                    code: cause.code,
-                    class: cause.class.name(),
-                    range: range(cause.range),
-                    message: cause.message.clone(),
-                    help: cause.help.clone(),
-                })
-                .collect(),
-            text: read.line(place),
+            range: range(*read),
+            outcome: "stream",
+            text: description.clone(),
         })
         .collect();
     for statement in &analysis.input_statements {
@@ -106,10 +89,6 @@ fn event_reads(document: &Document, file: &File) -> Vec<EventRead> {
             path: file.path.to_path_buf(),
             range: range(statement.range),
             outcome: if current { "input" } else { "initial" },
-            front: None,
-            variables: Vec::new(),
-            bounds: Vec::new(),
-            causes: Vec::new(),
             text: format!("{} {detail}", statement.names.join(", ")),
         });
     }

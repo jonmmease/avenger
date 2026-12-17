@@ -150,12 +150,13 @@ Rendering
   Warnings do not change the exit status.
 
 Query pages
+  Use show events for raw input. SQL can inspect an explicit history table.
   show rows and show query preview up to 10 rows. End with |> LIMIT N
   in show query to choose a page size. Add OFFSET M to skip M rows. Use a
   unique sort key and send no input between pages to keep the order stable.
 
-    show query FROM avenger.events |> ORDER BY seq |> LIMIT 25
-    show query FROM avenger.events |> ORDER BY seq |> LIMIT 25 OFFSET 25
+    show query FROM UNNEST(GENERATE_ARRAY(1, 100)) AS n |> ORDER BY n |> LIMIT 25
+    show query FROM UNNEST(GENERATE_ARRAY(1, 100)) AS n |> ORDER BY n |> LIMIT 25 OFFSET 25
 
   Only a final, outer LIMIT overrides the preview. With --json, total_rows
   counts the result after SQL applies LIMIT and OFFSET. If the preview hides

@@ -2,8 +2,6 @@
 
 #![allow(dead_code)]
 
-pub mod events;
-
 use std::{
     collections::BTreeSet,
     sync::{

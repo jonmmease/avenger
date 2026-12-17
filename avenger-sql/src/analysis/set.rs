@@ -140,9 +140,7 @@ impl Pass<'_> {
         // Each input as the columns of the result, under names of their places.
         let mut plans: Vec<LogicalPlan> = Vec::new();
         for ((rows, _, _), columns) in inputs.iter().zip(&layout.columns) {
-            let Some(plan) = rows.plan.clone() else {
-                return None;
-            };
+            let plan = rows.plan.clone()?;
             let scope = Scope::of(rows, "set operation");
             let exprs: Vec<Expr> = (columns.iter().zip(&types).enumerate())
                 .map(|(position, (index, (ty, arrow)))| {

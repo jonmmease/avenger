@@ -53,7 +53,7 @@ move 300 200
 up
 log off
 show variable regions
-show query FROM avenger.events |> AGGREGATE COUNT(*) AS n
+show query FROM UNNEST(regions) AS region |> AGGREGATE COUNT(*) AS n
 shot tests/output/annotation.svg",
     )
     .unwrap();
@@ -221,13 +221,20 @@ fn a_stream_can_retry_inspections_mid_drag_before_eof() {
     let error = read();
     assert_eq!(error["kind"], "diagnostic");
     assert!(error["message"].as_str().unwrap().contains("oops"));
-    writeln!(
-        input,
-        "show query FROM avenger.events |> WHERE type = 'mouse_down' |> SELECT px"
-    )
-    .unwrap();
+    writeln!(input, "show query FROM avenger.events").unwrap();
+    let error = read();
+    assert_eq!(error["kind"], "diagnostic");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("NEW_EVENTS(avenger.events)"));
+    writeln!(input, "show events").unwrap();
     let query = read();
-    assert_eq!(query["rows"][0]["px"], 45.);
+    assert!(query["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["type"] == "mouse_down" && e["px"] == 45.));
     assert_eq!(query["time"], start["time"]);
 
     writeln!(input, "shot missing/frame.svg").unwrap();
@@ -248,10 +255,10 @@ fn a_stream_can_retry_inspections_mid_drag_before_eof() {
     writeln!(input, "move 75 77; up\nshow events").unwrap();
     let events = read();
     let events = events["events"].as_array().unwrap();
-    for (kind, x) in [("mouse_down", 45.), ("mouse_up", 75.)] {
-        let event = events.iter().find(|e| e["type"] == kind).unwrap();
-        assert_eq!(event["px"], x);
-    }
+    // The earlier inspection has already drained the press.
+    assert!(!events.iter().any(|e| e["type"] == "mouse_down"));
+    let up = events.iter().find(|e| e["type"] == "mouse_up").unwrap();
+    assert_eq!(up["px"], 75.);
     drop(input);
     assert_eq!(read()["status"], 1);
     assert_eq!(child.wait().unwrap().code(), Some(1));
@@ -347,7 +354,7 @@ fn inspection_keeps_marks_and_tables_from_later_cells() {
     fs::write(
         &script,
         "key Space
-show query FROM avenger.events |> WHERE type = 'key_press' |> AGGREGATE COUNT(*) AS presses
+show events
 show query FROM bird |> SELECT foot, head",
     )
     .unwrap();
@@ -363,7 +370,15 @@ show query FROM bird |> SELECT foot, head",
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(out.status.success(), "{stdout}");
     let mut reports = json_lines(&stdout);
-    assert_eq!(reports.next().unwrap()["rows"][0]["presses"], 1);
+    assert_eq!(
+        reports.next().unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "key_press")
+            .count(),
+        1
+    );
     assert!(reports.next().unwrap()["rows"][0]["foot"].is_number());
 }
 
@@ -598,7 +613,7 @@ fn the_bird_table_and_event_log_are_live() {
 wait 50ms
 show variable phase
 show query FROM bird |> SELECT foot, head
-show query FROM avenger.events |> AGGREGATE COUNT(*) AS n
+show events
 show query FROM pipes |> ORDER BY edge",
     )
     .unwrap();
@@ -622,7 +637,10 @@ show query FROM pipes |> ORDER BY edge",
     let bird = reports.next().unwrap();
     let row = &bird["rows"][0];
     assert!(row["head"].as_f64().unwrap() > row["foot"].as_f64().unwrap());
-    assert!(reports.next().unwrap()["rows"][0]["n"].as_u64().unwrap() > 0);
+    assert!(!reports.next().unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert!(reports.next().unwrap()["rows"][0]["middle"].is_number());
 }
 
@@ -771,7 +789,7 @@ fn short_help_points_to_the_full_interaction_reference() {
         "PNG snapshots and video frames use the CPU by default",
         "--wgpu to use a WGPU adapter",
         "--video-fps and --video-scale require --record",
-        "show query FROM avenger.events |> ORDER BY seq |> LIMIT 25 OFFSET 25",
+        "show query FROM UNNEST(GENERATE_ARRAY(1, 100)) AS n |> ORDER BY n |> LIMIT 25 OFFSET 25",
         "truncated",
         "total_rows",
     ] {
@@ -1236,7 +1254,7 @@ fn scroll_replays_both_axes_in_each_wheel_event() {
         "scroll 20 15 3
 scroll 20 15 0 dx -2
 scroll 20 15 -3 dx 1.5 over 3f +shift
-show query FROM avenger.events |> WHERE type = 'mouse_wheel' |> ORDER BY seq |> SELECT wheel_x, wheel_y, shift",
+show events",
     )
     .unwrap();
     let out = interact()
@@ -1247,7 +1265,12 @@ show query FROM avenger.events |> WHERE type = 'mouse_wheel' |> ORDER BY seq |> 
     let output = String::from_utf8(out.stdout).unwrap();
     assert!(out.status.success(), "{output}");
     let report = json_lines(&output).next().unwrap();
-    let rows = report["rows"].as_array().unwrap();
+    let rows: Vec<_> = report["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == "mouse_wheel")
+        .collect();
     assert_eq!(rows.len(), 5);
     for (row, (x, y, shift)) in rows.iter().zip([
         (0., 3., false),
@@ -1258,7 +1281,7 @@ show query FROM avenger.events |> WHERE type = 'mouse_wheel' |> ORDER BY seq |> 
     ]) {
         assert_eq!(row["wheel_x"], x);
         assert_eq!(row["wheel_y"], y);
-        assert_eq!(row["shift"], shift);
+        assert_eq!(row["shift"].as_bool().unwrap_or(false), shift);
     }
 }
 
@@ -1361,7 +1384,7 @@ fn the_first_click_reaches_a_selection_operand_after_the_initial_draw() {
     let target = dir.path().join("clicks.av.sql");
     let script = dir.path().join("steps.txt");
     fs::write(&target,"DECLARE picked SELECTION;
-        SET picked = x <= (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));
+        DECLARE clicks INT64 DEFAULT 0; SET clicks = clicks + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*)); SET picked = x <= clicks;
         FROM UNNEST([1,2,3]) AS x
         |> AGGREGATE mark_symbol(x => x, y => x, opacity => IF(picked, value(1.0), value(0.2))) AS chart").unwrap();
     fs::write(
@@ -1841,7 +1864,11 @@ fn recording_has_independent_frame_and_report_positions() {
 
 #[test]
 fn crossing_panels_records_both_hits_and_the_gap() {
-    let trace = replay(PANELS,"move 140 135\nmove 360 135\nmove 250 135\nshow events\nshow query FROM avenger.events |> SELECT seq, facet.sides.side AS side |> ORDER BY seq");
+    let sql=format!("CREATE TABLE hits(seq INT64,side STRING) AS (
+        FROM avenger.previous.hits |> UNION ALL (FROM avenger.new_events |> SELECT seq,facet.sides.side)
+    );
+{PANELS}");
+    let trace = replay(&sql,"move 140 135\nmove 360 135\nmove 250 135\nshow events\nshow query FROM hits |> ORDER BY seq");
     assert_eq!(trace[0]["events"].as_array().unwrap().len(), 3);
     assert_eq!(
         trace[1]["rows"],
@@ -1912,12 +1939,12 @@ fn pointer_crossings_and_keys_have_the_same_scope_in_siblings_and_panels() {
 
 #[test]
 fn repeated_controls_read_only_their_private_timer_rows() {
-    let sql = PANELS.replace("DECLARE seen", "
-          DECLARE tick, received, total INT64 DEFAULT 0;
+    let sql = PANELS.replace("DECLARE seen", "DECLARE tick, received, total INT64 DEFAULT 0; DECLARE seen")
+          .replace("SET seen", "
           SET tick = tick + IF(hovered = 'thumb', 2, 1) OPTIONS (every = 100, events = TRUE);
-          SET received = (FROM avenger.events |> WHERE type = 'set' AND variable = 'tick' |> AGGREGATE COUNT(*));
-          SET total = (FROM avenger.events |> WHERE type = 'set' |> AGGREGATE IFNULL(SUM(value.tick),0));
-          DECLARE seen");
+          SET received = received + (FROM avenger.new_events |> WHERE type = 'set' AND variable = 'tick' |> AGGREGATE COUNT(*));
+          SET total = total + (FROM avenger.new_events |> WHERE type = 'set' |> AGGREGATE IFNULL(SUM(value.tick),0));
+          SET seen");
     let trace = replay(&sql, "move 140 135\nwait 60f\nshow variables");
     assert_eq!(pair(&trace[0], "tick"), [10, 5]);
     assert_eq!(pair(&trace[0], "received"), [5, 5]);

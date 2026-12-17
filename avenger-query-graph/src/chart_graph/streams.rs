@@ -192,7 +192,7 @@ pub(super) fn encode(
 pub(super) fn decode(
     files: &[StreamFile],
     readers: &[StreamReaderFile],
-    log: Option<&EventLog>,
+    log: Option<&EventQueue>,
     state: &SessionState,
 ) -> Result<Vec<NewEvents>> {
     if files.is_empty() && readers.is_empty() {

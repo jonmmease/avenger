@@ -269,7 +269,7 @@ fn the_strings_of_parameters_that_take_format_patterns_are_formats() {
 fn a_component_and_the_target_that_its_call_writes() {
     let text = "DECLARE clicks INT64;\n\
                 CREATE COMPONENT tally(OUT n INT64) BEGIN\n\
-                SET n = (FROM avenger.events |> AGGREGATE COUNT(*));\n\
+                SET n = (FROM avenger.new_events |> AGGREGATE COUNT(*));\n\
                 FROM one_row |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart;\n\
                 END;\n\
                 FROM one_row |> SELECT tally(&clicks) AS chart";

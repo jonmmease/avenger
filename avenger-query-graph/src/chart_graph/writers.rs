@@ -361,7 +361,6 @@ impl ChartGraph {
         else {
             return plan_err!("a baked graph already holds its writers");
         };
-        let states = states(&self.selections);
         for w in writers {
             let writer = Writer {
                 inputs: Arc::default(),
@@ -374,14 +373,7 @@ impl ChartGraph {
             };
             for plan in w.inputs {
                 let index = self.values.len();
-                let (graph, plan) = compiled(
-                    &mut self.events,
-                    store,
-                    state,
-                    &states,
-                    Owner::Value(index),
-                    plan,
-                )?;
+                let (graph, plan) = compiled(store, state, plan)?;
                 self.values.push(Value {
                     name: writer.recipe.owner.clone(),
                     placeholder: format!("__writer_{index}"),
