@@ -1019,7 +1019,7 @@ FROM p |> UNION ALL (FROM q) |> AGGREGATE mark_symbol(x => species, y => mass) A
         &one(&format!(
             "{}
 DECLARE heavy BOOL DEFAULT TRUE;
-FROM p |> IF heavy THEN (|> WHERE mass > 4000) ELSE (|> WHERE mass <= 4000)
+FROM p |> CASE WHEN heavy THEN (|> WHERE mass > 4000) ELSE (|> WHERE mass <= 4000) END
 |> AGGREGATE mark_symbol(x => species, y => mass) AS chart",
             masses(MASS_OPTIONS)
         ))

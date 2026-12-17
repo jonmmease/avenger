@@ -1,4 +1,4 @@
-//! The pipe `IF`: the branch that each scalar condition selects, the branch of each row of the
+//! The pipe `CASE`: the branch that each scalar condition selects, the branch of each row of the
 //! per-row conditions, the order and the types of the rows, the range variables inside and after
 //! it, and its errors, each at its place.
 
@@ -70,7 +70,7 @@ fn error(text: &str) -> (String, String) {
 
 #[tokio::test]
 async fn each_condition_selects_its_branch() {
-    let branches = "THEN (|> WHERE x = 1) ELSEIF {second} THEN (|> WHERE x = 2) ELSE (|> WHERE x = 3) |> SELECT x";
+    let branches = "THEN (|> WHERE x = 1) WHEN {second} THEN (|> WHERE x = 2) ELSE (|> WHERE x = 3) END |> SELECT x";
     for (first, second, want) in [
         // Literals: a `NULL` condition passes on, as a `FALSE` one does.
         ("TRUE", "TRUE", "1"),
@@ -90,19 +90,19 @@ async fn each_condition_selects_its_branch() {
         ),
     ] {
         let text = format!(
-            "FROM t |> IF {first} {}",
+            "FROM t |> CASE WHEN {first} {}",
             branches.replace("{second}", second)
         );
         assert_eq!(sorted(&text).await, ["x", want], "{text}");
     }
     // A pipe `WITH` name of the same query.
-    let text = "FROM t |> WITH w AS (FROM u |> WHERE x = 4) |> IF EXISTS (FROM w) THEN (|> WHERE x = 1) ELSE () |> SELECT x";
+    let text = "FROM t |> WITH w AS (FROM u |> WHERE x = 4) |> CASE WHEN EXISTS (FROM w) THEN (|> WHERE x = 1) ELSE () END |> SELECT x";
     assert_eq!(sorted(text).await, ["x", "1"], "{text}");
 }
 
 #[tokio::test]
 async fn a_variable_and_a_parameter_select_a_branch() {
-    let text = "DECLARE pick INT64 DEFAULT 1;\nFROM t |> IF pick = 1 THEN (|> WHERE x = 1) ELSEIF pick = 2 THEN (|> WHERE x = 2) ELSE (|> WHERE x = 3) |> SELECT x";
+    let text = "DECLARE pick INT64 DEFAULT 1;\nFROM t |> CASE WHEN pick = 1 THEN (|> WHERE x = 1) WHEN pick = 2 THEN (|> WHERE x = 2) ELSE (|> WHERE x = 3) END |> SELECT x";
     for (pick, want) in [(1, "1"), (2, "2"), (7, "3")] {
         assert_eq!(
             sorted_with(text, &[("pick", pick)]).await,
@@ -110,7 +110,8 @@ async fn a_variable_and_a_parameter_select_a_branch() {
             "{pick}"
         );
     }
-    let text = "FROM t |> IF @pick = 1 THEN (|> WHERE x = 1) ELSE (|> WHERE x = 3) |> SELECT x";
+    let text =
+        "FROM t |> CASE WHEN @pick = 1 THEN (|> WHERE x = 1) ELSE (|> WHERE x = 3) END |> SELECT x";
     let analysis = pass::analysis(text);
     assert!(
         analysis.diagnostics.is_empty(),
@@ -143,25 +144,25 @@ async fn a_variable_and_a_parameter_select_a_branch() {
 async fn the_rows_keep_the_order_of_the_selected_branch() {
     for (text, want) in [
         (
-            "FROM t |> IF TRUE THEN (|> ORDER BY x DESC) ELSE (|> ORDER BY s) |> SELECT x",
+            "FROM t |> CASE WHEN TRUE THEN (|> ORDER BY x DESC) ELSE (|> ORDER BY s) END |> SELECT x",
             vec!["x", "3", "2", "1"],
         ),
-        // An operator after the `IF` keeps the order, and a `LIMIT` takes its first rows.
+        // An operator after the `CASE` keeps the order, and a `LIMIT` takes its first rows.
         (
-            "FROM t |> IF TRUE THEN (|> ORDER BY x DESC) ELSE (|> ORDER BY s) |> WHERE x < 3 |> SELECT x",
+            "FROM t |> CASE WHEN TRUE THEN (|> ORDER BY x DESC) ELSE (|> ORDER BY s) END |> WHERE x < 3 |> SELECT x",
             vec!["x", "2", "1"],
         ),
         (
-            "FROM t |> IF FALSE THEN () ELSE (|> ORDER BY x DESC) |> LIMIT 1 |> SELECT x",
+            "FROM t |> CASE WHEN FALSE THEN () ELSE (|> ORDER BY x DESC) END |> LIMIT 1 |> SELECT x",
             vec!["x", "3"],
         ),
         // A branch keeps the order of the input.
         (
-            "FROM t |> ORDER BY x DESC |> IF TRUE THEN (|> LIMIT 2) ELSE () |> SELECT x",
+            "FROM t |> ORDER BY x DESC |> CASE WHEN TRUE THEN (|> LIMIT 2) ELSE () END |> SELECT x",
             vec!["x", "3", "2"],
         ),
         (
-            "FROM t |> ORDER BY x DESC |> IF TRUE THEN () ELSE () |> SELECT x",
+            "FROM t |> ORDER BY x DESC |> CASE WHEN TRUE THEN () ELSE () END |> SELECT x",
             vec!["x", "3", "2", "1"],
         ),
     ] {
@@ -174,21 +175,21 @@ async fn the_branches_share_names_and_types() {
     for (text, want) in [
         // An empty input still gives the one row of an aggregate.
         (
-            "FROM t |> WHERE x > 10 |> IF TRUE THEN (|> AGGREGATE COUNT(*) AS n) ELSE (|> AGGREGATE COUNT(*) + 100 AS n)",
+            "FROM t |> WHERE x > 10 |> CASE WHEN TRUE THEN (|> AGGREGATE COUNT(*) AS n) ELSE (|> AGGREGATE COUNT(*) + 100 AS n) END",
             vec!["n", "0"],
         ),
         // Each column takes the common type of its columns.
         (
-            "FROM t |> IF TRUE THEN (|> SELECT x) ELSE (|> SELECT 1.5 AS x)",
+            "FROM t |> CASE WHEN TRUE THEN (|> SELECT x) ELSE (|> SELECT 1.5 AS x) END",
             vec!["x", "1.0", "2.0", "3.0"],
         ),
         (
-            "FROM t |> IF FALSE THEN (|> SELECT x) ELSE (|> SELECT 1.5 AS x |> LIMIT 1)",
+            "FROM t |> CASE WHEN FALSE THEN (|> SELECT x) ELSE (|> SELECT 1.5 AS x |> LIMIT 1) END",
             vec!["x", "1.5"],
         ),
-        // A nested `IF`.
+        // A nested `CASE`.
         (
-            "FROM t |> IF TRUE THEN (|> IF FALSE THEN (|> WHERE x = 1) ELSE (|> WHERE x = 2)) ELSE () |> SELECT x",
+            "FROM t |> CASE WHEN TRUE THEN (|> CASE WHEN FALSE THEN (|> WHERE x = 1) ELSE (|> WHERE x = 2) END) ELSE () END |> SELECT x",
             vec!["x", "2"],
         ),
     ] {
@@ -201,22 +202,22 @@ async fn the_range_variables_of_the_input_end_at_the_if() {
     for (text, want) in [
         // Two range variables, with columns of the same names, and a hidden column of one.
         (
-            "FROM t AS a CROSS JOIN u AS b |> DROP s |> IF TRUE THEN (|> WHERE a.x = 1 AND b.x = 2 |> SELECT a.s AS sa, b.s AS sb, b.x) ELSE (|> SELECT 'n' AS sa, 'n' AS sb, 0 AS x)",
+            "FROM t AS a CROSS JOIN u AS b |> DROP s |> CASE WHEN TRUE THEN (|> WHERE a.x = 1 AND b.x = 2 |> SELECT a.s AS sa, b.s AS sb, b.x) ELSE (|> SELECT 'n' AS sa, 'n' AS sb, 0 AS x) END",
             vec!["sa sb x", "a b 2"],
         ),
         (
-            "FROM t AS a |> DROP s |> IF FALSE THEN (|> SELECT 'z' AS s) ELSE (|> SELECT a.s)",
+            "FROM t AS a |> DROP s |> CASE WHEN FALSE THEN (|> SELECT 'z' AS s) ELSE (|> SELECT a.s) END",
             vec!["s", "", "a", "b"],
         ),
         // `AS` names the result again.
         (
-            "FROM t AS a |> IF TRUE THEN () ELSE () |> AS a |> WHERE a.x = 2 |> SELECT a.s",
+            "FROM t AS a |> CASE WHEN TRUE THEN () ELSE () END |> AS a |> WHERE a.x = 2 |> SELECT a.s",
             vec!["s", "b"],
         ),
     ] {
         assert_eq!(sorted(text).await, want, "{text}");
     }
-    let text = "FROM t AS a |> IF TRUE THEN () ELSE () |> SELECT a.x";
+    let text = "FROM t AS a |> CASE WHEN TRUE THEN () ELSE () END |> SELECT a.x";
     assert_eq!(
         error(text),
         (
@@ -233,7 +234,7 @@ async fn the_range_variables_of_the_input_end_at_the_if() {
 
 #[tokio::test]
 async fn an_if_in_a_recursive_term_runs_over_each_run() {
-    let text = "DECLARE step INT64 DEFAULT 1;\nFROM one |> SELECT 0 AS n |> RECURSIVE UNION ALL (|> WHERE n < 3 |> IF step = 1 THEN (|> SELECT n + 1 AS n) ELSE (|> SELECT n + 2 AS n))";
+    let text = "DECLARE step INT64 DEFAULT 1;\nFROM one |> SELECT 0 AS n |> RECURSIVE UNION ALL (|> WHERE n < 3 |> CASE WHEN step = 1 THEN (|> SELECT n + 1 AS n) ELSE (|> SELECT n + 2 AS n) END)";
     assert_eq!(
         sorted_with(text, &[("step", 1)]).await,
         ["n", "0", "1", "2", "3"]
@@ -244,7 +245,7 @@ async fn an_if_in_a_recursive_term_runs_over_each_run() {
     );
     // The rules of the term apply inside each branch.
     assert_eq!(
-        error("FROM one |> SELECT 0 AS n |> RECURSIVE UNION ALL (|> IF TRUE THEN (|> AGGREGATE COUNT(*) AS n) ELSE ())"),
+        error("FROM one |> SELECT 0 AS n |> RECURSIVE UNION ALL (|> CASE WHEN TRUE THEN (|> AGGREGATE COUNT(*) AS n) ELSE () END)"),
         (
             "A subquery containing a recursive reference must not use DISTINCT, GROUP BY, or any aggregate function".into(),
             "(".into()
@@ -257,49 +258,49 @@ fn each_error_is_at_its_place() {
     let enclosing = "avenger-sql runs no pipe IF that reads a column of an enclosing query";
     for (text, message, at) in [
         (
-            "FROM t |> IF 1 THEN () ELSE ()",
+            "FROM t |> CASE WHEN 1 THEN () ELSE () END",
             "Pipe IF condition expression should return type BOOL, but returns INT64",
             "1",
         ),
         (
-            "FROM t |> IF COUNT(*) > 1 THEN () ELSE ()",
+            "FROM t |> CASE WHEN COUNT(*) > 1 THEN () ELSE () END",
             "Aggregate function COUNT not allowed in Pipe IF condition expression",
             "COUNT(*)",
         ),
         (
-            "FROM t |> IF ROW_NUMBER() OVER () = 1 THEN () ELSE ()",
+            "FROM t |> CASE WHEN ROW_NUMBER() OVER () = 1 THEN () ELSE () END",
             "Analytic function ROW_NUMBER not allowed in Pipe IF condition expression",
             "ROW_NUMBER() OVER ()",
         ),
         (
-            "FROM t |> IF TRUE THEN () ELSEIF EXISTS (FROM u |> WHERE u.x = t.x) THEN () ELSE ()",
+            "FROM t |> CASE WHEN TRUE THEN () WHEN EXISTS (FROM u |> WHERE u.x = t.x) THEN () ELSE () END",
             "IF runs no condition with a subquery that reads a column of its input",
             "EXISTS (FROM u |> WHERE u.x = t.x)",
         ),
         (
-            "FROM t |> IF TRUE THEN (|> SELECT x AS size) ELSE (|> SELECT x AS sizes)",
+            "FROM t |> CASE WHEN TRUE THEN (|> SELECT x AS size) ELSE (|> SELECT x AS sizes) END",
             "Branch 2 of IF has column sizes where branch 1 has size",
             "(|> SELECT x AS sizes)",
         ),
         (
-            "FROM t |> IF TRUE THEN (|> SELECT x) ELSEIF FALSE THEN () ELSE ()",
+            "FROM t |> CASE WHEN TRUE THEN (|> SELECT x) WHEN FALSE THEN () ELSE () END",
             "Branch 2 of IF has 2 columns where branch 1 has 1 column",
             "()",
         ),
         (
-            "FROM t |> IF TRUE THEN (|> SELECT x) ELSE (|> SELECT s AS x)",
+            "FROM t |> CASE WHEN TRUE THEN (|> SELECT x) ELSE (|> SELECT s AS x) END",
             "Column x of the branches of IF has incompatible types: INT64, STRING",
-            "IF",
+            "CASE",
         ),
         (
-            "FROM t |> WHERE EXISTS (FROM u |> IF t.x > 1 THEN () ELSE ())",
+            "FROM t |> WHERE EXISTS (FROM u |> CASE WHEN t.x > 1 THEN () ELSE () END)",
             enclosing,
             "t.x > 1",
         ),
         (
-            "FROM t |> WHERE EXISTS (FROM u |> IF TRUE THEN (|> WHERE u.x = t.x) ELSE ())",
+            "FROM t |> WHERE EXISTS (FROM u |> CASE WHEN TRUE THEN (|> WHERE u.x = t.x) ELSE () END)",
             enclosing,
-            "IF",
+            "CASE",
         ),
     ] {
         assert_eq!(error(text), (message.into(), at.into()), "{text}");
@@ -333,7 +334,7 @@ fn an_if_without_else_has_a_fix() {
 #[tokio::test]
 async fn a_branch_runs_a_subquery_that_reads_its_rows() {
     let text =
-        "FROM t |> IF TRUE THEN (|> WHERE EXISTS (FROM u |> WHERE u.x = t.x)) ELSE () |> SELECT x";
+        "FROM t |> CASE WHEN TRUE THEN (|> WHERE EXISTS (FROM u |> WHERE u.x = t.x)) ELSE () END |> SELECT x";
     assert_eq!(sorted(text).await, ["x", "2", "3"], "{text}");
 }
 
@@ -341,7 +342,7 @@ async fn a_branch_runs_a_subquery_that_reads_its_rows() {
 async fn the_if_of_a_view_of_another_script_keeps_its_own_choice() {
     use avenger_sql::library::Library;
     let parse = avenger_sql_syntax::parse_module(
-        "MODULE views; CREATE PUBLIC VIEW v AS FROM t |> IF TRUE THEN (|> WHERE x = 1) ELSE (|> WHERE x = 2)",
+        "MODULE views; CREATE PUBLIC VIEW v AS FROM t |> CASE WHEN TRUE THEN (|> WHERE x = 1) ELSE (|> WHERE x = 2) END",
     );
     let analysis = avenger_sql::analyze_module(
         &parse.syntax(),
@@ -362,8 +363,8 @@ async fn the_if_of_a_view_of_another_script_keeps_its_own_choice() {
         .expect("the plan of the view");
     let view = datafusion::datasource::ViewTable::new(plan, None);
     let catalog = pass::catalog().with_table(&["v"], std::sync::Arc::new(view));
-    // Both IFs are outermost, so their selectors run in the same round of the choice.
-    let text = "FROM t |> IF FALSE THEN (|> WHERE x = 1) ELSE (|> WHERE x = 3) |> SELECT x AS q |> CROSS JOIN v AS w |> SELECT q, w.x AS wx";
+    // Both CASE operators are outermost, so their selectors run in the same round of the choice.
+    let text = "FROM t |> CASE WHEN FALSE THEN (|> WHERE x = 1) ELSE (|> WHERE x = 3) END |> SELECT x AS q |> CROSS JOIN v AS w |> SELECT q, w.x AS wx";
     let batches = (pass::run_in(&pass::session(), &catalog, text).await)
         .unwrap_or_else(|errors| panic!("{errors:?}"));
     let table = pretty_format_batches(&batches).unwrap().to_string();
@@ -374,44 +375,44 @@ async fn the_if_of_a_view_of_another_script_keeps_its_own_choice() {
 async fn a_per_row_condition_sends_each_row_to_one_branch() {
     for (text, want) in [
         (
-            "FROM t |> IF x = 1 THEN (|> SELECT x, 'one' AS w) ELSEIF x = 2 THEN (|> SELECT x, 'two' AS w) ELSE (|> SELECT x, 'other' AS w)",
+            "FROM t |> CASE WHEN x = 1 THEN (|> SELECT x, 'one' AS w) WHEN x = 2 THEN (|> SELECT x, 'two' AS w) ELSE (|> SELECT x, 'other' AS w) END",
             vec!["x w", "1 one", "2 two", "3 other"],
         ),
         // `NULL` passes the row on, as `FALSE` does.
         (
-            "FROM t |> IF s = 'a' THEN (|> SELECT x, 'a' AS w) ELSE (|> SELECT x, 'else' AS w)",
+            "FROM t |> CASE WHEN s = 'a' THEN (|> SELECT x, 'a' AS w) ELSE (|> SELECT x, 'else' AS w) END",
             vec!["x w", "1 a", "2 else", "3 else"],
         ),
         // A row goes to the first branch whose condition holds, and to no other.
         (
-            "FROM t |> IF x >= 2 THEN () ELSEIF x >= 1 THEN () ELSE ()",
+            "FROM t |> CASE WHEN x >= 2 THEN () WHEN x >= 1 THEN () ELSE () END",
             vec!["x s", "1 a", "2 b", "3 "],
         ),
         // A scalar condition after a per-row one stays per-row.
         (
-            "FROM t |> IF x = 1 THEN (|> SELECT x, 'p' AS w) ELSEIF TRUE THEN (|> SELECT x, 's' AS w) ELSE (|> SELECT x, 'e' AS w)",
+            "FROM t |> CASE WHEN x = 1 THEN (|> SELECT x, 'p' AS w) WHEN TRUE THEN (|> SELECT x, 's' AS w) ELSE (|> SELECT x, 'e' AS w) END",
             vec!["x w", "1 p", "2 s", "3 s"],
         ),
         // A branch that no row reaches gives no row of an aggregate, and one with groups needs no
         // guard.
         (
-            "FROM t |> IF x > 10 THEN (|> AGGREGATE COUNT(*) AS n) ELSE (|> AGGREGATE COUNT(*) AS n)",
+            "FROM t |> CASE WHEN x > 10 THEN (|> AGGREGATE COUNT(*) AS n) ELSE (|> AGGREGATE COUNT(*) AS n) END",
             vec!["n", "3"],
         ),
         (
-            "FROM t |> IF x > 1 THEN (|> AGGREGATE COUNT(*) AS n GROUP BY s |> SELECT n) ELSEIF x > 10 THEN (|> AGGREGATE COUNT(*) AS n) ELSE (|> AGGREGATE COUNT(*) + 10 AS n)",
+            "FROM t |> CASE WHEN x > 1 THEN (|> AGGREGATE COUNT(*) AS n GROUP BY s |> SELECT n) WHEN x > 10 THEN (|> AGGREGATE COUNT(*) AS n) ELSE (|> AGGREGATE COUNT(*) + 10 AS n) END",
             vec!["n", "1", "1", "11"],
         ),
         // A branch sees the range variables of the input.
         (
-            "FROM t AS a |> DROP s |> IF a.x = 1 THEN (|> SELECT a.s) ELSE (|> SELECT 'z' AS s)",
+            "FROM t AS a |> DROP s |> CASE WHEN a.x = 1 THEN (|> SELECT a.s) ELSE (|> SELECT 'z' AS s) END",
             vec!["s", "a", "z", "z"],
         ),
     ] {
         assert_eq!(sorted(text).await, want, "{text}");
     }
     // An `ORDER BY` that ends a per-row branch has a warning.
-    let text = "FROM t |> IF x = 1 THEN (|> ORDER BY x) ELSE ()";
+    let text = "FROM t |> CASE WHEN x = 1 THEN (|> ORDER BY x) ELSE () END";
     let analysis = pass::analysis(text);
     let warnings: Vec<(&str, &str)> = (analysis.warnings.iter())
         .map(|warning| {
@@ -430,7 +431,7 @@ async fn a_per_row_condition_sends_each_row_to_one_branch() {
 
 #[tokio::test]
 async fn a_mixed_if_selects_by_its_scalar_conditions_first() {
-    let text = "DECLARE pick INT64 DEFAULT 1;\nFROM t AS a |> IF pick = 1 THEN (|> ORDER BY a.x DESC |> SELECT a.s) ELSEIF a.x = 1 THEN (|> SELECT a.s) ELSE (|> SELECT 'z' AS s)";
+    let text = "DECLARE pick INT64 DEFAULT 1;\nFROM t AS a |> CASE WHEN pick = 1 THEN (|> ORDER BY a.x DESC |> SELECT a.s) WHEN a.x = 1 THEN (|> SELECT a.s) ELSE (|> SELECT 'z' AS s) END";
     // The scalar branch keeps its order, and the per-row part reads the leaf.
     assert_eq!(
         ordered_with(text, &[("pick", 1)]).await,
@@ -441,11 +442,11 @@ async fn a_mixed_if_selects_by_its_scalar_conditions_first() {
         ["s", "a", "z", "z"]
     );
     // A scalar branch over no rows gives its row of an aggregate, and a per-row one gives none.
-    let text = "DECLARE pick INT64 DEFAULT 1;\nFROM t |> WHERE x > 10 |> IF pick = 1 THEN (|> AGGREGATE COUNT(*) AS n) ELSEIF x = 1 THEN (|> AGGREGATE COUNT(*) AS n) ELSE (|> AGGREGATE COUNT(*) + 100 AS n)";
+    let text = "DECLARE pick INT64 DEFAULT 1;\nFROM t |> WHERE x > 10 |> CASE WHEN pick = 1 THEN (|> AGGREGATE COUNT(*) AS n) WHEN x = 1 THEN (|> AGGREGATE COUNT(*) AS n) ELSE (|> AGGREGATE COUNT(*) + 100 AS n) END";
     assert_eq!(sorted_with(text, &[("pick", 1)]).await, ["n", "0"]);
     assert!(sorted_with(text, &[("pick", 2)]).await.is_empty());
-    // A scalar `IF` inside a per-row branch selects by its variable.
-    let text = "DECLARE pick INT64 DEFAULT 1;\nFROM t |> IF x = 1 THEN (|> IF pick = 1 THEN (|> SELECT x, 'a' AS w) ELSE (|> SELECT x, 'b' AS w)) ELSE (|> SELECT x, 'e' AS w)";
+    // A scalar `CASE` inside a per-row branch selects by its variable.
+    let text = "DECLARE pick INT64 DEFAULT 1;\nFROM t |> CASE WHEN x = 1 THEN (|> CASE WHEN pick = 1 THEN (|> SELECT x, 'a' AS w) ELSE (|> SELECT x, 'b' AS w) END) ELSE (|> SELECT x, 'e' AS w) END";
     assert_eq!(
         sorted_with(text, &[("pick", 1)]).await,
         ["x w", "1 a", "2 e", "3 e"]
@@ -461,11 +462,11 @@ fn a_per_row_if_takes_no_input_of_the_recursive_reference() {
     let message = "A per-row IF takes no input that reads the recursive reference";
     for (text, at) in [
         (
-            "FROM one |> SELECT 0 AS n |> RECURSIVE UNION ALL (|> WHERE n < 3 |> IF n = 1 THEN (|> SELECT n + 1 AS n) ELSE (|> SELECT n + 2 AS n))",
+            "FROM one |> SELECT 0 AS n |> RECURSIVE UNION ALL (|> WHERE n < 3 |> CASE WHEN n = 1 THEN (|> SELECT n + 1 AS n) ELSE (|> SELECT n + 2 AS n) END)",
             "n = 1",
         ),
         (
-            "DECLARE pick INT64 DEFAULT 1;\nFROM one |> SELECT 0 AS n |> RECURSIVE UNION ALL (|> WHERE n < 3 |> IF pick = 1 THEN (|> SELECT n + 1 AS n) ELSEIF n > 1 THEN (|> SELECT n + 2 AS n) ELSE (|> SELECT n + 3 AS n))",
+            "DECLARE pick INT64 DEFAULT 1;\nFROM one |> SELECT 0 AS n |> RECURSIVE UNION ALL (|> WHERE n < 3 |> CASE WHEN pick = 1 THEN (|> SELECT n + 1 AS n) WHEN n > 1 THEN (|> SELECT n + 2 AS n) ELSE (|> SELECT n + 3 AS n) END)",
             "n > 1",
         ),
     ] {
@@ -483,16 +484,16 @@ fn a_per_row_condition_takes_no_in_or_exists_of_a_subquery() {
     let message = "A per-row condition of IF takes no IN or EXISTS of a subquery";
     for (text, at) in [
         (
-            "FROM t |> IF x IN (FROM u |> SELECT x) THEN () ELSE ()",
+            "FROM t |> CASE WHEN x IN (FROM u |> SELECT x) THEN () ELSE () END",
             "x IN (FROM u |> SELECT x)",
         ),
         (
-            "FROM t |> IF x = 1 OR x NOT IN (FROM u |> SELECT x) THEN () ELSE ()",
+            "FROM t |> CASE WHEN x = 1 OR x NOT IN (FROM u |> SELECT x) THEN () ELSE () END",
             "x = 1 OR x NOT IN (FROM u |> SELECT x)",
         ),
         // A condition after a per-row one is per-row, so its `EXISTS` is too.
         (
-            "FROM t |> IF x = 1 THEN () ELSEIF EXISTS (FROM u |> WHERE x > 10) THEN () ELSE ()",
+            "FROM t |> CASE WHEN x = 1 THEN () WHEN EXISTS (FROM u |> WHERE x > 10) THEN () ELSE () END",
             "EXISTS (FROM u |> WHERE x > 10)",
         ),
     ] {
@@ -510,32 +511,32 @@ async fn a_per_row_condition_runs_scalar_subqueries_and_nests() {
     for (text, want) in [
         // An `EXISTS` before the first per-row condition is scalar.
         (
-            "FROM t |> IF EXISTS (FROM u |> WHERE x > 10) THEN (|> SELECT x, 'big' AS w) ELSEIF x = 1 THEN (|> SELECT x, 'one' AS w) ELSE (|> SELECT x, 'else' AS w)",
+            "FROM t |> CASE WHEN EXISTS (FROM u |> WHERE x > 10) THEN (|> SELECT x, 'big' AS w) WHEN x = 1 THEN (|> SELECT x, 'one' AS w) ELSE (|> SELECT x, 'else' AS w) END",
             vec!["x w", "1 one", "2 else", "3 else"],
         ),
         (
-            "FROM t |> IF x > (FROM u |> AGGREGATE MIN(x)) THEN (|> SELECT x, 'above' AS w) ELSE (|> SELECT x, 'not' AS w)",
+            "FROM t |> CASE WHEN x > (FROM u |> AGGREGATE MIN(x)) THEN (|> SELECT x, 'above' AS w) ELSE (|> SELECT x, 'not' AS w) END",
             vec!["x w", "1 not", "2 not", "3 above"],
         ),
         // The same over an input that stays shared, which no rule computes again in place.
         (
-            "FROM t |> AGGREGATE COUNT(*) AS c GROUP BY x |> IF x > (FROM u |> AGGREGATE MIN(x)) THEN (|> SELECT x, 'above' AS w) ELSEIF x = (FROM u |> AGGREGATE MIN(x)) THEN (|> SELECT x, 'at' AS w) ELSE (|> SELECT x, 'below' AS w)",
+            "FROM t |> AGGREGATE COUNT(*) AS c GROUP BY x |> CASE WHEN x > (FROM u |> AGGREGATE MIN(x)) THEN (|> SELECT x, 'above' AS w) WHEN x = (FROM u |> AGGREGATE MIN(x)) THEN (|> SELECT x, 'at' AS w) ELSE (|> SELECT x, 'below' AS w) END",
             vec!["x w", "1 below", "2 at", "3 above"],
         ),
-        // A per-row `IF` in a per-row branch.
+        // A per-row `CASE` in a per-row branch.
         (
-            "FROM t |> IF x > 1 THEN (|> IF x = 2 THEN (|> SELECT x, 'two' AS w) ELSE (|> SELECT x, 'three' AS w)) ELSE (|> SELECT x, 'one' AS w)",
+            "FROM t |> CASE WHEN x > 1 THEN (|> CASE WHEN x = 2 THEN (|> SELECT x, 'two' AS w) ELSE (|> SELECT x, 'three' AS w) END) ELSE (|> SELECT x, 'one' AS w) END",
             vec!["x w", "1 one", "2 two", "3 three"],
         ),
         // A subquery of a branch that reads the rows of its arm.
         (
-            "FROM t |> IF x > 1 THEN (|> WHERE EXISTS (FROM u |> WHERE u.x = t.x)) ELSE () |> SELECT x",
+            "FROM t |> CASE WHEN x > 1 THEN (|> WHERE EXISTS (FROM u |> WHERE u.x = t.x)) ELSE () END |> SELECT x",
             vec!["x", "1", "2", "3"],
         ),
     ] {
         assert_eq!(sorted(text).await, want, "{text}");
     }
-    let text = "DECLARE pick INT64 DEFAULT 2;\nFROM t |> IF pick = 1 THEN () ELSEIF x > 2 THEN (|> WHERE EXISTS (FROM u |> WHERE u.x = t.x)) ELSE (|> WHERE x = 1) |> SELECT x";
+    let text = "DECLARE pick INT64 DEFAULT 2;\nFROM t |> CASE WHEN pick = 1 THEN () WHEN x > 2 THEN (|> WHERE EXISTS (FROM u |> WHERE u.x = t.x)) ELSE (|> WHERE x = 1) END |> SELECT x";
     assert_eq!(sorted_with(text, &[("pick", 2)]).await, ["x", "1", "3"]);
 }
 

@@ -690,12 +690,12 @@ fn a_column_keeps_the_description_of_the_column_of_a_table_that_it_carries() {
         ),
         // So does a pipe IF of every branch.
         (
-            "FROM t |> IF TRUE THEN (|> SELECT x) ELSE (|> SELECT x) |> WHERE x > 1",
+            "FROM t |> CASE WHEN TRUE THEN (|> SELECT x) ELSE (|> SELECT x) END |> WHERE x > 1",
             "x",
             x_of_t.clone(),
         ),
         (
-            "FROM t |> IF TRUE THEN (|> SELECT x) ELSE (|> SELECT x + 1 AS x) |> WHERE x > 1",
+            "FROM t |> CASE WHEN TRUE THEN (|> SELECT x) ELSE (|> SELECT x + 1 AS x) END |> WHERE x > 1",
             "x",
             None,
         ),

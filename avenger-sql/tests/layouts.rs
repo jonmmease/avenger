@@ -64,7 +64,7 @@ async fn a_set_operation_takes_strings_of_both_layouts() {
 
 #[tokio::test]
 async fn a_pipe_if_and_a_recursive_union_take_strings_of_both_layouts() {
-    let text = "FROM t |> IF FALSE THEN (|> SELECT s) ELSE (|> SELECT 'z' AS s)";
+    let text = "FROM t |> CASE WHEN FALSE THEN (|> SELECT s) ELSE (|> SELECT 'z' AS s) END";
     assert_eq!(strings(text).await, some(&["z", "z", "z"]));
     let text = "FROM t |> WHERE s = 'a' |> SELECT s |> RECURSIVE UNION ALL (|> WHERE LENGTH(s) < 3 |> SELECT CONCAT(s, 'a') AS s)";
     assert_eq!(strings(text).await, some(&["a", "aa", "aaa"]));
