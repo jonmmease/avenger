@@ -250,43 +250,47 @@ impl Hoist<'_> {
         }
     }
 
-    fn node(&mut self, node: &mut proto::Node, path: &str, parent: &BTreeMap<String, ArrayRef>) {
-        match node.node.as_mut().expect("a valid node has a kind") {
-            Node::Plot(plot) => {
-                let path = format!("{path}.plot");
-                let (declared, partition) = self.declare(&path, parent);
-                plot.partition = declared;
-                for (i, view) in plot.guide_views.iter_mut().enumerate() {
-                    self.node(view, &format!("{path}.guide_views[{i}]"), &partition);
-                }
-                let mut layer = |coord: &str, index: usize, values: &mut Vec<_>| {
-                    *values = self
-                        .declare(&format!("{path}.{coord}.layers[{index}]"), &partition)
-                        .0;
-                };
-                match (plot.coord.as_mut()).expect("a valid plot has a coordinate system") {
-                    Coord::Cartesian(cartesian) => {
-                        for (index, each) in cartesian.layers.iter_mut().enumerate() {
-                            layer("cartesian", index, &mut each.partition);
-                        }
-                    }
-                    Coord::Canvas(canvas) => {
-                        for (index, each) in canvas.layers.iter_mut().enumerate() {
-                            layer("canvas", index, &mut each.partition);
-                        }
-                    }
-                    Coord::Polar(polar) => {
-                        for (index, each) in polar.layers.iter_mut().enumerate() {
-                            layer("polar", index, &mut each.partition);
-                        }
-                    }
-                    Coord::Geo(geo) => {
-                        for (index, each) in geo.layers.iter_mut().enumerate() {
-                            layer("geo", index, &mut each.partition);
-                        }
-                    }
+    fn plot(&mut self, plot: &mut proto::Plot, path: &str, parent: &BTreeMap<String, ArrayRef>) {
+        let (declared, partition) = self.declare(path, parent);
+        plot.partition = declared;
+        for (i, guide) in plot.guides.iter_mut().enumerate() {
+            self.plot(guide, &format!("{path}.guides[{i}]"), &partition);
+        }
+        for (i, view) in plot.guide_views.iter_mut().enumerate() {
+            self.node(view, &format!("{path}.guide_views[{i}]"), &partition);
+        }
+        let mut layer = |coord: &str, index: usize, values: &mut Vec<_>| {
+            *values = self
+                .declare(&format!("{path}.{coord}.layers[{index}]"), &partition)
+                .0;
+        };
+        match (plot.coord.as_mut()).expect("a valid plot has a coordinate system") {
+            Coord::Cartesian(cartesian) => {
+                for (index, each) in cartesian.layers.iter_mut().enumerate() {
+                    layer("cartesian", index, &mut each.partition);
                 }
             }
+            Coord::Canvas(canvas) => {
+                for (index, each) in canvas.layers.iter_mut().enumerate() {
+                    layer("canvas", index, &mut each.partition);
+                }
+            }
+            Coord::Polar(polar) => {
+                for (index, each) in polar.layers.iter_mut().enumerate() {
+                    layer("polar", index, &mut each.partition);
+                }
+            }
+            Coord::Geo(geo) => {
+                for (index, each) in geo.layers.iter_mut().enumerate() {
+                    layer("geo", index, &mut each.partition);
+                }
+            }
+        }
+    }
+
+    fn node(&mut self, node: &mut proto::Node, path: &str, parent: &BTreeMap<String, ArrayRef>) {
+        match node.node.as_mut().expect("a valid node has a kind") {
+            Node::Plot(plot) => self.plot(plot, &format!("{path}.plot"), parent),
             Node::Text(t) => t.partition = self.declare(&format!("{path}.text"), parent).0,
             Node::Empty(empty) => {
                 empty.partition = self.declare(&format!("{path}.empty"), parent).0;

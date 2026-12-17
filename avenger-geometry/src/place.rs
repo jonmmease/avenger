@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 /// Shift a subtree's global z-indices and intersect its clips with a
 /// viewport in the parent's coordinates. The viewport applies to all
-/// descendants, including marks that normally ignore their group's clip.
+/// descendants. A descendant that originally opted out of its group's
+/// clip now obeys the intersection of that clip and the viewport. Put
+/// unconstrained decorations in a separate unclipped sibling group.
 pub fn place_mark(mut mark: SceneMark, offset: i32, clip: Option<Rect>) -> SceneMark {
     if offset != 0 || clip.is_some() {
         position(&mut mark, offset, 0, clip);

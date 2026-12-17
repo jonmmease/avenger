@@ -306,6 +306,16 @@ impl Chart {
             id: id.to_string(),
             kind: kind as i32,
         };
+        // Plot-only concats and wraps keep their per-plot focus rings. A mixed
+        // view needs one box so its labels and padding also belong to the stop.
+        fn contains_box(node: &proto::Node) -> bool {
+            match &node.node {
+                Some(Node::Layout(_) | Node::Text(_)) => true,
+                Some(Node::Concat(p)) => p.children.iter().any(contains_box),
+                Some(Node::Wrap(p)) => p.children.iter().any(contains_box),
+                _ => false,
+            }
+        }
         let mut has_plot = false;
         self.each_plot(&mut |plot| {
             has_plot = true;
@@ -322,10 +332,9 @@ impl Chart {
         });
         let mut root = true;
         self.each_node(&mut |node| {
-            // Existing plot-based concats and wraps keep their per-plot rings.
-            let owns_box = !has_plot || matches!(node.node, Some(Node::Layout(_) | Node::Text(_)));
+            let owns_box = root && (!has_plot || contains_box(node));
             if let Some(view) = node.node.as_mut().and_then(Node::view_mut) {
-                if root && owns_box {
+                if owns_box {
                     view.get_or_insert_with(Default::default);
                 }
                 if let Some(view) = view {

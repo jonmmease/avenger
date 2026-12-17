@@ -546,6 +546,33 @@ async fn the_chart_keeps_the_tab_key_from_its_page_while_a_widget_is_next() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn clicking_below_the_plot_focuses_the_whole_mixed_component() {
+    use avenger_chart::proto::{ScopeKind, TextBox};
+    let chart = column([
+        instance(cars(), "plot", false),
+        Chart::builder(TextBox::new("Frame")).build().unwrap(),
+    ])
+    .with_scope("player", ScopeKind::Component)
+    .focusable();
+    let mut app = capturing(chart).await;
+    let [x, y, w, h] = app.state().plots()[0].rect;
+    send(
+        &mut app,
+        [
+            moved([x + w / 2., y + h + 4.]),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    assert!(app
+        .state_mut()
+        .take_events()
+        .iter()
+        .any(|e| e.ty == types::FOCUS && e.mark_id.as_deref() == Some("player")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_instance_with_private_parts_is_one_stop_with_a_ring_around_the_plots_of_its_parts() {
     let cars = cars();
     let parts = column([
