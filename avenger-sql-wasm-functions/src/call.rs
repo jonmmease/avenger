@@ -1,0 +1,455 @@
+use super::{
+    transfer::{Output, Prepared, Request, Rows},
+    BindingPlan, Budget, Definition, Kind, Lease, Op, Owner, Policy,
+};
+use avenger_sql_external_functions::{argument_bytes, check_allowed, codec, constant};
+use datafusion::{
+    arrow::array::{new_empty_array, ArrayRef},
+    common::{tree_node::Transformed, ScalarValue},
+    prelude::SessionConfig,
+};
+use datafusion::{
+    arrow::datatypes::{DataType, Field, FieldRef},
+    common::{exec_err, tree_node::TreeNode, Result},
+    logical_expr::{
+        expr::{AggregateFunction, WindowFunction, WindowFunctionDefinition},
+        function::{AccumulatorArgs, PartitionEvaluatorArgs, WindowUDFFieldArgs},
+        Accumulator, AggregateUDF, AggregateUDFImpl, ColumnarValue, Expr, LogicalPlan,
+        PartitionEvaluator, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, SortExpr,
+        Volatility, WindowUDF, WindowUDFImpl,
+    },
+};
+
+use std::{collections::HashSet, sync::Arc};
+pub fn register(state: &mut datafusion::execution::context::SessionState) -> Option<Owner> {
+    let policy = state.config().get_extension::<Policy>()?;
+    let owner = Owner::new(policy.0.clone());
+    state.config_mut().set_extension(Arc::new(owner.lease()));
+    Some(owner)
+}
+#[derive(Clone, Debug)]
+struct Bound {
+    lease: Lease,
+    budget: Arc<Budget>,
+    plan: BindingPlan,
+}
+#[derive(Clone, Debug, Default)]
+struct Binding(Option<Arc<Bound>>);
+impl PartialEq for Binding {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_ref().map(Arc::as_ptr) == other.0.as_ref().map(Arc::as_ptr)
+    }
+}
+impl Eq for Binding {}
+impl std::hash::Hash for Binding {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.0.as_ref().map(Arc::as_ptr).hash(h)
+    }
+}
+
+pub fn contains_wasm(plan: &LogicalPlan) -> Result<bool> {
+    avenger_sql_external_functions::visit::visit(plan, &mut HashSet::new(), &mut |e| {
+        Call::of(e).is_some()
+    })
+}
+pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
+    if !contains_wasm(&plan)? {
+        return Ok(plan);
+    }
+    let Some(lease) = config.get_extension::<Lease>() else {
+        return exec_err!("Wasm execution is disabled. Supply an approved Wasm engine");
+    };
+    let Some(budget) = config.get_extension::<Budget>() else {
+        return exec_err!("Missing Wasm operation");
+    };
+    Ok(plan
+        .transform_up_with_subqueries(|node| {
+            node.map_expressions(|expr| {
+                expr.transform_up(|mut expr| {
+                    let Some(call) = Call::of(&expr) else {
+                        return Ok(Transformed::no(expr));
+                    };
+                    let mut call = call.clone();
+
+                    call.specialize(&expr)?;
+                    call.lease = Binding(Some(Arc::new(Bound {
+                        lease: (*lease).clone(),
+                        budget: budget.clone(),
+                        plan: call.definition.bind()?,
+                    })));
+                    call.install(&mut expr);
+                    Ok(Transformed::yes(expr))
+                })
+            })
+        })?
+        .data)
+}
+impl Call {
+    fn binding(&self) -> Result<&Bound> {
+        match self.lease.0.as_deref() {
+            Some(b) => Ok(b),
+            None => self.denied(),
+        }
+    }
+    fn evaluate(&self, cols: &[ColumnarValue], n: usize) -> Result<ArrayRef> {
+        self.binding()?;
+        let d = &self.definition;
+        if d.kind == Kind::Aggregate {
+            return exec_err!("Invalid Wasm aggregate invocation");
+        }
+        let window = d.kind == Kind::Window;
+        if cols.len() != d.params.len() {
+            return exec_err!("Wrong number of Wasm arguments");
+        }
+        if n == 0 {
+            let b = self.binding()?;
+            b.lease.check(&b.budget)?;
+            for (c, p) in cols.iter().zip(&d.params) {
+                codec::check(&p.ty, &c.data_type())?;
+                if matches!(c,ColumnarValue::Array(a) if !a.is_empty()) {
+                    return Err(super::invalid());
+                }
+            }
+            return Ok(new_empty_array(&d.output.arrow()));
+        }
+        let mut chunks = vec![];
+        let mut start = 0;
+        while start < n {
+            let mut count = if window { n } else { (n - start).min(8192) };
+            let b = self.binding()?;
+            b.lease.check(&b.budget)?;
+            let broadcast = cols
+                .iter()
+                .map(|c| matches!(c, ColumnarValue::Scalar(_)))
+                .collect::<Vec<_>>();
+            let mut columns;
+            let prepared = loop {
+                columns = vec![];
+
+                let mut opts = self.options.iter();
+                for (c, p) in cols.iter().zip(&d.params) {
+                    let size = if p.constant { 1 } else { count };
+                    let a = match c {
+                        ColumnarValue::Array(a) if a.len() == n => a.slice(start, size),
+                        ColumnarValue::Scalar(s) => s.to_array()?,
+                        _ => return exec_err!("Wrong Wasm column length"),
+                    };
+                    if p.constant
+                        && opts.next()
+                            != Some(&argument_bytes(&ScalarValue::try_from_array(&a, 0)?)?)
+                    {
+                        return exec_err!("Wasm constant mismatch");
+                    }
+                    columns.push(a);
+                }
+
+                let req = Request {
+                    op: if window { Op::Partition } else { Op::Scalar },
+                    rows: count,
+                    groups: 0,
+                    columns: &columns,
+                    ranges: &[],
+                    states: &[],
+                };
+                match Prepared::new(&b.plan, req, Rows::Broadcast(&broadcast)) {
+                    Ok(call) if window || count == 1 || call.cost() <= 16 << 20 => break call,
+                    Err(datafusion::common::DataFusionError::ResourcesExhausted(_))
+                        if !window && count > 1 =>
+                    {
+                        count /= 2
+                    }
+                    Err(e) => return Err(e),
+                    _ => count /= 2,
+                }
+            };
+            let Output::Column(array) = b.lease.execute(&b.budget, &prepared)? else {
+                return Err(super::invalid());
+            };
+            if array.len() != count || array.data_type() != &d.output.arrow() {
+                return exec_err!("Invalid Wasm result type or row count");
+            }
+            if count == n {
+                return Ok(array);
+            }
+            chunks.push(array);
+            start += count;
+        }
+        Ok(datafusion::arrow::compute::concat(
+            &chunks.iter().map(|v| v.as_ref()).collect::<Vec<_>>(),
+        )?)
+    }
+}
+
+impl Definition {
+    pub fn call(self: &Arc<Self>, respect_nulls: bool) -> Call {
+        Call {
+            lease: Default::default(),
+            options: Vec::new(),
+            definition: self.clone(),
+            respect_nulls,
+            signature: if self.params.is_empty() {
+                Signature::nullary(Volatility::Volatile)
+            } else {
+                Signature::any(self.params.len(), Volatility::Volatile)
+            },
+        }
+    }
+    pub fn expression(
+        self: &Arc<Self>,
+        args: Vec<Expr>,
+        partition: Vec<Expr>,
+        order: Vec<SortExpr>,
+        respect_nulls: bool,
+    ) -> Expr {
+        let call = self.call(respect_nulls);
+        match self.kind {
+            Kind::Scalar => ScalarUDF::from(call).call(args),
+            Kind::Window => {
+                let mut window = WindowFunction::new(
+                    WindowFunctionDefinition::WindowUDF(Arc::new(WindowUDF::from(call))),
+                    args,
+                );
+                window.params.window_frame = datafusion::logical_expr::WindowFrame::new(None);
+                window.params.partition_by = partition;
+                window.params.order_by = order;
+                Expr::WindowFunction(Box::new(window))
+            }
+            Kind::Aggregate => Expr::AggregateFunction(AggregateFunction::new_udf(
+                Arc::new(AggregateUDF::from(call)),
+                args,
+                false,
+                None,
+                vec![],
+                respect_nulls
+                    .then_some(datafusion::logical_expr::expr::NullTreatment::RespectNulls),
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Call {
+    lease: Binding,
+    options: Vec<Vec<u8>>,
+    pub definition: Arc<Definition>,
+    pub respect_nulls: bool,
+    signature: Signature,
+}
+
+impl Call {
+    pub fn of(expr: &Expr) -> Option<&Self> {
+        match expr {
+            Expr::ScalarFunction(f) => f.func.inner().downcast_ref(),
+            Expr::AggregateFunction(f) => f.func.inner().downcast_ref(),
+            Expr::WindowFunction(w) => match &w.fun {
+                WindowFunctionDefinition::WindowUDF(f) => f.inner().downcast_ref(),
+                WindowFunctionDefinition::AggregateUDF(f) => f.inner().downcast_ref(),
+            },
+            _ => None,
+        }
+    }
+    fn denied<T>(&self) -> Result<T> {
+        exec_err!("Wasm execution is disabled for {}", self.definition.name)
+    }
+}
+
+impl Call {
+    fn install(self, expr: &mut Expr) {
+        match expr {
+            Expr::ScalarFunction(f) => f.func = Arc::new(ScalarUDF::from(self)),
+            Expr::AggregateFunction(f) => f.func = Arc::new(AggregateUDF::from(self)),
+            Expr::WindowFunction(w) => {
+                w.fun = WindowFunctionDefinition::WindowUDF(Arc::new(WindowUDF::from(self)))
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+macro_rules! identity {
+    () => {
+        fn name(&self) -> &str {
+            &self.definition.name
+        }
+        fn signature(&self) -> &Signature {
+            &self.signature
+        }
+    };
+}
+impl ScalarUDFImpl for Call {
+    identity!();
+    fn return_type(&self, _: &[DataType]) -> Result<DataType> {
+        Ok(self.definition.output.arrow())
+    }
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        if self.definition.kind != Kind::Scalar {
+            return Err(super::invalid());
+        }
+        let a = self.evaluate(&args.args, args.number_rows)?;
+        if a.len() == 1
+            && args
+                .args
+                .iter()
+                .all(|x| matches!(x, ColumnarValue::Scalar(_)))
+        {
+            Ok(ColumnarValue::Scalar(ScalarValue::try_from_array(&a, 0)?))
+        } else {
+            Ok(ColumnarValue::Array(a))
+        }
+    }
+}
+impl AggregateUDFImpl for Call {
+    identity!();
+    fn return_type(&self, _: &[DataType]) -> Result<DataType> {
+        Ok(self.definition.output.arrow())
+    }
+    fn accumulator(&self, _: AccumulatorArgs) -> Result<Box<dyn Accumulator>> {
+        exec_err!("Wasm aggregate execution is unavailable")
+    }
+}
+impl WindowUDFImpl for Call {
+    identity!();
+    fn field(&self, args: WindowUDFFieldArgs) -> Result<FieldRef> {
+        Ok(Arc::new(Field::new(
+            args.name(),
+            self.definition.output.arrow(),
+            true,
+        )))
+    }
+    fn partition_evaluator(
+        &self,
+        _: PartitionEvaluatorArgs,
+    ) -> Result<Box<dyn PartitionEvaluator>> {
+        if self.definition.kind != Kind::Window {
+            return Err(super::invalid());
+        }
+        if self.lease.0.is_none() {
+            return self.denied();
+        }
+        Ok(Box::new(self.clone()))
+    }
+}
+
+impl PartitionEvaluator for Call {
+    fn evaluate_all(
+        &mut self,
+        values: &[datafusion::arrow::array::ArrayRef],
+        n: usize,
+    ) -> Result<datafusion::arrow::array::ArrayRef> {
+        let columns = values
+            .iter()
+            .cloned()
+            .map(ColumnarValue::Array)
+            .collect::<Vec<_>>();
+        Call::evaluate(self, &columns, n)
+    }
+}
+
+impl Call {
+    fn specialize(&mut self, expr: &Expr) -> Result<()> {
+        let args = match expr {
+            Expr::WindowFunction(w) => {
+                if self.definition.kind != Kind::Window
+                    || !matches!(w.fun, WindowFunctionDefinition::WindowUDF(_))
+                {
+                    return exec_err!("A Wasm aggregate cannot run as a window");
+                }
+                if w.params.null_treatment.is_some()
+                    || w.params.filter.is_some()
+                    || w.params.distinct
+                    || w.params.window_frame != datafusion::logical_expr::WindowFrame::new(None)
+                {
+                    return exec_err!("Wasm windows require the entire partition");
+                }
+                if self
+                    .definition
+                    .order_required
+                    .is_some_and(|required| required == w.params.order_by.is_empty())
+                {
+                    return exec_err!("Invalid ORDER BY for Wasm window {}", self.definition.name);
+                }
+                &w.params.args
+            }
+            Expr::AggregateFunction(a) if self.definition.kind == Kind::Aggregate => &a.params.args,
+            Expr::ScalarFunction(s) if self.definition.kind == Kind::Scalar => &s.args,
+            _ => return exec_err!("Component function used in the wrong SQL role"),
+        };
+        if args.len() != self.definition.params.len() {
+            return exec_err!("Wrong number of Wasm arguments");
+        }
+        self.options.clear();
+        for (p, arg) in self.definition.params.iter().zip(args) {
+            if !p.constant {
+                continue;
+            }
+            let value = constant(arg)?;
+            codec::check(&p.ty, &value.data_type())?;
+            check_allowed(p, &value)?;
+            self.options.push(argument_bytes(&value)?)
+        }
+        Ok(())
+    }
+}
+
+/// The parent owns cancellation. Detached execution tasks hold only a
+/// budget and a lease, so dropping the parent immediately interrupts them.
+#[derive(Debug)]
+pub struct Scope {
+    _owner: Option<Owner>,
+    lease: Arc<Lease>,
+    budget: Arc<Budget>,
+}
+impl Scope {
+    pub fn start(config: &SessionConfig) -> Result<Self> {
+        let Some(policy) = config.get_extension::<Policy>() else {
+            return exec_err!("Wasm execution is disabled. Use --allow-wasm for trusted functions");
+        };
+        let (lease, owner) = if let Some(lease) = config
+            .get_extension::<Lease>()
+            .filter(|lease| lease.matches(&policy))
+        {
+            (lease, None)
+        } else {
+            let owner = Owner::new(policy.0.clone());
+            (Arc::new(owner.lease()), Some(owner))
+        };
+        Ok(Self {
+            _owner: owner,
+            lease,
+            budget: Default::default(),
+        })
+    }
+    pub fn install(&self, config: &mut SessionConfig) {
+        config.set_extension(self.budget.clone());
+        config.set_extension(self.lease.clone());
+    }
+    pub fn cancel(&self) {
+        self.budget
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Release)
+    }
+}
+impl Drop for Scope {
+    fn drop(&mut self) {
+        self.cancel()
+    }
+}
+
+/// Always reserve a JS slot first in mixed jobs. These permits bound
+/// blocking coordinators. Wasmtime separately bounds live instances.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn admit(js: bool, wasm: bool) -> impl Send {
+    use tokio::sync::Semaphore;
+    static JS: Semaphore = Semaphore::const_new(2);
+    static WASM: Semaphore = Semaphore::const_new(4);
+    let a = if js {
+        Some(JS.acquire().await.expect("permanent pool"))
+    } else {
+        None
+    };
+    let b = if wasm {
+        Some(WASM.acquire().await.expect("permanent pool"))
+    } else {
+        None
+    };
+    (a, b)
+}

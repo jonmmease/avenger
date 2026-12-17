@@ -11,3 +11,4 @@ wasmtime = { version = "=49.0.7", default-features = false, features = ["runtime
 
 [dev-dependencies]
 wat = "=1.264.0"
+tokio = {workspace=true,features=["rt","macros"]}
