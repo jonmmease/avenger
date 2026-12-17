@@ -37,6 +37,7 @@ impl Guest for Call {
         }
         for (id, def) in modules {
             def.bind()?;
+            #[cfg(not(target_arch = "wasm32"))]
             def.checked()?;
             if id != &def.id() {
                 return plan_err!("Invalid Wasm definition ID");
