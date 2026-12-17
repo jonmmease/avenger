@@ -621,21 +621,22 @@ impl Session {
         };
         let mut changed = self.inputs.deferred;
         if let Some(graph) = graph {
-            // The frames that waited for the pass are one push, which the graph's queries take once.
-            let input = graph.has_input_statements()
-                && (!frames.is_empty() || !variables.is_empty() || !selections.is_empty());
-            if !frames.is_empty() {
-                match graph.push_frames(frames).await {
-                    Ok(pushed) => changed |= pushed,
-                    Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),
-                }
-            }
-            if at.is_some() || input {
-                let ticked =
-                    graph.advance(at, input, &self.inputs.selections, &self.inputs.variables);
-                match ticked.await {
-                    Ok(ticked) => changed |= ticked,
-                    Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),
+            let input = !variables.is_empty() || !selections.is_empty();
+            match graph
+                .update(
+                    frames,
+                    at,
+                    input,
+                    &self.inputs.selections,
+                    &self.inputs.variables,
+                )
+                .await
+            {
+                Ok(updated) => changed |= updated,
+                Err(error) => {
+                    // Publish any accepted prefix on the next successful pass.
+                    self.inputs.deferred = true;
+                    return Some(Outcome::Failed(failed(self.target.failure(error))));
                 }
             }
         }

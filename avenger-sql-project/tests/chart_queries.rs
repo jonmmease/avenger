@@ -4448,7 +4448,7 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     assert_eq!(first_rows(&graph).await, table("marks", &["0"]));
     graph.push_frames(clicks(&[])).await.unwrap();
-    tick(&graph,0).await;
+    tick(&graph, 0).await;
     assert_eq!(first_rows(&graph).await, table("marks", &["1"]));
 }
 
@@ -4509,11 +4509,9 @@ async fn a_statement_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
         let (clauses, values) = (Default::default(), Default::default());
         let failed = (graph.tick(Duration::from_millis(16), &clauses, &values)).await;
         assert!(failed.is_err(), "{kind}");
-        assert_eq!(
-            first_rows(graph).await,
-            table(header, &["12,3,2"]),
-            "{kind}"
-        );
+        assert_eq!(scheduled(graph, "a"), ScalarValue::from(3_i64));
+        assert_eq!(scheduled(graph, "b"), ScalarValue::from(2_i64));
+        assert!(graph.run(&clauses, &values, None).await.is_err(), "{kind}");
         assert!(tick(graph, 32).await, "{kind}");
         assert_eq!(
             first_rows(graph).await,
@@ -4682,11 +4680,17 @@ async fn a_period_of_zero_ends_its_tick_with_an_error_until_it_gives_a_length() 
             error.contains("`every` of the statement of `n` gave 0"),
             "{kind}: {error}"
         );
-        assert_eq!(first_rows(graph).await, table(header, &["3,1,2"]), "{kind}");
+        assert_eq!(scheduled(graph, "a"), ScalarValue::from(3_i64));
+        assert_eq!(scheduled(graph, "n"), ScalarValue::from(1_i64));
+        assert_eq!(scheduled(graph, "b"), ScalarValue::from(2_i64));
+        assert!(graph.run(&clauses, &values, None).await.is_err(), "{kind}");
         assert_eq!(next_at(graph), None, "{kind}");
         // The next tick computes `every` again, at the place of the statement.
         assert!(failed(250).await.is_err(), "{kind}");
-        assert_eq!(first_rows(graph).await, table(header, &["3,1,2"]), "{kind}");
+        assert_eq!(scheduled(graph, "a"), ScalarValue::from(3_i64));
+        assert_eq!(scheduled(graph, "n"), ScalarValue::from(1_i64));
+        assert_eq!(scheduled(graph, "b"), ScalarValue::from(2_i64));
+        assert!(graph.run(&clauses, &values, None).await.is_err(), "{kind}");
         // `a` is 4: the period of `n` starts here, and `b` runs, which was due.
         assert!(tick(graph, 300).await, "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["4,1,3"]), "{kind}");
@@ -5070,7 +5074,10 @@ async fn a_condition_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
         let (clauses, values) = (Default::default(), Default::default());
         let failed = (graph.tick(Duration::from_millis(32), &clauses, &values)).await;
         assert!(failed.is_err(), "{kind}");
-        assert_eq!(first_rows(graph).await, table(header, &["3,2,2"]), "{kind}");
+        assert_eq!(scheduled(graph, "a"), ScalarValue::from(3_i64));
+        assert_eq!(scheduled(graph, "n"), ScalarValue::from(2_i64));
+        assert_eq!(scheduled(graph, "b"), ScalarValue::from(2_i64));
+        assert!(graph.run(&clauses, &values, None).await.is_err(), "{kind}");
         assert!(tick(graph, 48).await, "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["4,3,3"]), "{kind}");
     }
@@ -6533,7 +6540,12 @@ async fn input_driven_failure_retries_unread_events_without_replaying_the_prefix
             if i == 1 {
                 assert!(result.is_err());
                 assert_eq!(state(), [1_i64, 4, 0].map(ScalarValue::from));
-                assert!(!tick(&graph, 100).await);
+                // A quiet poll retries the failed reader without replaying A.
+                assert!(graph
+                    .advance(None, false, &Default::default(), &Default::default())
+                    .await
+                    .is_err());
+                assert_eq!(state(), [1_i64, 4, 0].map(ScalarValue::from));
             } else {
                 assert!(result.unwrap());
                 assert_eq!(state(), [2_i64, 2, 2].map(ScalarValue::from));
@@ -6832,7 +6844,12 @@ async fn disabled_timer_releases_idle_deliveries_but_keeps_its_enabling_batch() 
         }
         let mut input = clicks(&[]);
         input.extend(clicks(&[]));
-        graph.push_frames(input).await.unwrap();
+        graph
+            .update(input, None, false, &Default::default(), &Default::default())
+            .await
+            .unwrap();
+        let usage = graph.unread_retention().unwrap();
+        assert_eq!((usage.through, usage.end, usage.batches), (50, 52, 2));
         tick(&graph, 10).await;
         let usage = graph.unread_retention().unwrap();
         assert_eq!((usage.through, usage.end, usage.batches), (50, 52, 2));
@@ -6869,5 +6886,228 @@ async fn failed_tuple_keeps_its_entire_interval_until_both_values_commit() {
                 ScalarValue::from(if i == 1 { 0_i64 } else { 2 })
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn an_immediate_write_is_visible_in_the_first_image_exactly_once() {
+    let text = "DECLARE pipe, received INT64 DEFAULT 0;
+        SET pipe=pipe+1 OPTIONS(every=1500,immediate=TRUE,events=TRUE);
+        SET received=avenger.previous.received + (FROM avenger.new_events |> WHERE variable='pipe' |> AGGREGATE COUNT(*));
+        FROM one_row |> SELECT pipe,received";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let expected = table("pipe,received", &["1,1"]);
+    let page = queries[0]
+        .frame()
+        .clone()
+        .limit(0, Some(1))
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(pretty_format_batches(&page).unwrap().to_string(), expected);
+    for _ in 0..2 {
+        assert_eq!(
+            pretty_format_batches(&queries[0].collect().await.unwrap())
+                .unwrap()
+                .to_string(),
+            expected
+        );
+    }
+    assert!(project.events().retention().is_none());
+    for graph in three_graphs(&queries).await {
+        assert_eq!(first_rows(&graph).await, expected);
+        tick(&graph, 0).await;
+        assert_eq!(first_rows(&graph).await, expected);
+        assert_eq!(graph.unread_retention().unwrap().end, 1);
+        tick(&graph, 1500).await;
+        assert_eq!(first_rows(&graph).await, table("pipe,received", &["2,2"]));
+    }
+}
+
+#[tokio::test]
+async fn timer_rows_get_one_input_walk_and_a_new_previous_snapshot() {
+    let text = "DECLARE pulse,a,b,da,db,old_b INT64 DEFAULT 0;
+        SET pulse=pulse+1 OPTIONS(every=200,events=TRUE);
+        SET a=avenger.previous.a+(FROM avenger.new_events |> WHERE type IN ('click','set') |> AGGREGATE COUNT(*));
+        SET da=a-avenger.previous.a + 0 * avenger.previous.da;
+        SET old_b=avenger.previous.b + 0*a + 0*avenger.previous.old_b;
+        SET b=avenger.previous.b+(FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET db=b-avenger.previous.b + 0 * avenger.previous.db;
+        FROM one_row |> SELECT a,b,da,db,old_b";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        graph
+            .update(
+                clicks(&[]),
+                Some(Duration::from_millis(200)),
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            first_rows(&graph).await,
+            table("a,b,da,db,old_b", &["2,1,1,1,1"])
+        );
+        assert_eq!(graph.unread_retention().unwrap().bytes, 0);
+    }
+}
+
+#[tokio::test]
+async fn a_valid_prefix_is_delivered_even_when_the_following_frame_is_malformed() {
+    let text = "DECLARE n INT64 DEFAULT 0;
+        SET n=avenger.previous.n+(FROM avenger.new_events |> AGGREGATE COUNT(*));
+        FROM one_row |> SELECT n";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        let mut frames = clicks(&[]);
+        frames.push(frames[0].project(&[0]).unwrap());
+        frames.extend(clicks(&[]));
+        let none = Default::default();
+        let vars = Default::default();
+        assert!(graph
+            .update(frames, None, false, &none, &vars)
+            .await
+            .is_err());
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::from(1_i64));
+        assert!(!graph
+            .update(vec![], None, false, &none, &vars)
+            .await
+            .unwrap());
+        let a = graph.update(clicks(&[]), None, false, &none, &vars);
+        let b = graph.update(clicks(&[]), None, false, &none, &vars);
+        let (a, b) = tokio::join!(a, b);
+        assert!(a.unwrap() && b.unwrap());
+        assert_eq!(scheduled(&graph, "n"), ScalarValue::from(3_i64));
+    }
+}
+
+#[tokio::test]
+async fn committed_timer_rows_survive_a_failed_model_walk_and_a_quiet_retry() {
+    let text = "DECLARE pulse, click_count, n, received INT64 DEFAULT 0;
+        SET pulse=pulse+1 OPTIONS(every=100, events=TRUE);
+        SET click_count=avenger.previous.click_count+(FROM avenger.new_events
+            |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET n=avenger.previous.n+(FROM avenger.new_events
+            |> AGGREGATE COUNT(*) + DIV(0, COUNT(*)-1));
+        SET received=avenger.previous.received+(FROM avenger.new_events
+            |> WHERE variable='pulse' |> AGGREGATE COUNT(*));
+        FROM one_row |> SELECT pulse,click_count,n,received";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        let clauses = Default::default();
+        let variables = Default::default();
+        tick(&graph, 0).await;
+        let delivery = graph
+            .update(
+                clicks(&[]),
+                Some(Duration::from_millis(100)),
+                false,
+                &clauses,
+                &variables,
+            )
+            .await;
+        assert!(delivery.is_err());
+        assert_eq!(graph.unread_retention().unwrap().end, 2);
+        assert!(graph.run(&clauses, &variables, None).await.is_err());
+        assert!(graph
+            .update(vec![], None, false, &clauses, &variables)
+            .await
+            .unwrap());
+        assert_eq!(
+            first_rows(&graph).await,
+            table("pulse,click_count,n,received", &["1,1,2,1"])
+        );
+        assert_eq!(graph.unread_retention().unwrap().bytes, 0);
+        assert!(!graph
+            .update(vec![], None, false, &clauses, &variables)
+            .await
+            .unwrap());
+        assert_eq!(graph.unread_retention().unwrap().end, 2);
+    }
+}
+
+#[tokio::test]
+async fn a_second_walk_failure_does_not_repeat_a_timer_or_an_earlier_reader() {
+    let text = "DECLARE pulse, received, last_seen INT64 DEFAULT 0;
+        SET pulse=pulse+1 OPTIONS(every=100,events=TRUE);
+        SET received=avenger.previous.received+(FROM avenger.new_events
+            |> WHERE variable='pulse' |> AGGREGATE COUNT(*));
+        SET last_seen=avenger.previous.last_seen+(FROM avenger.new_events
+            |> AGGREGATE COUNT(*) + DIV(0, COUNT(*)-1));
+        FROM one_row |> SELECT pulse,received,last_seen";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        let clauses = Default::default();
+        let variables = Default::default();
+        tick(&graph, 0).await;
+        assert!(graph
+            .tick(Duration::from_millis(100), &clauses, &variables)
+            .await
+            .is_err());
+        assert!(graph
+            .advance(None, false, &clauses, &variables)
+            .await
+            .is_err());
+        assert_eq!(scheduled(&graph, "pulse"), ScalarValue::from(1_i64));
+        assert_eq!(scheduled(&graph, "received"), ScalarValue::from(1_i64));
+        assert_eq!(graph.unread_retention().unwrap().end, 1);
+        graph
+            .update(clicks(&[]), None, false, &clauses, &variables)
+            .await
+            .unwrap();
+        assert_eq!(
+            first_rows(&graph).await,
+            table("pulse,received,last_seen", &["1,1,2"])
+        );
+        assert_eq!(graph.unread_retention().unwrap().bytes, 0);
+    }
+}
+
+#[tokio::test]
+async fn timer_rows_snapshot_previous_tables_and_arm_a_reader_for_the_next_clock() {
+    let text = "DECLARE pulse, received, seen INT64 DEFAULT 0;
+        SET pulse=pulse+1 OPTIONS(every=100,events=TRUE);
+        CREATE TABLE items (i INT64) AS (
+            FROM avenger.previous.items
+            |> UNION ALL (FROM avenger.new_events |> SELECT seq AS i)
+        );
+        SET received=avenger.previous.received+(FROM avenger.new_events
+            |> WHERE variable='pulse' |> AGGREGATE COUNT(*));
+        SET seen=(FROM avenger.new_events |> AGGREGATE COUNT(*))
+            OPTIONS(every=1000,enabled=received>0,immediate=TRUE);
+        FROM one_row |> SELECT
+            (FROM items |> AGGREGATE COUNT(*)) AS n,
+            (FROM avenger.previous.items |> AGGREGATE COUNT(*)) AS old_n,
+            received, seen";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        graph
+            .update(
+                clicks(&[]),
+                Some(Duration::from_millis(100)),
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            first_rows(&graph).await,
+            table("n,old_n,received,seen", &["2,1,1,0"])
+        );
+        tick(&graph, 101).await;
+        assert_eq!(scheduled(&graph, "seen"), ScalarValue::from(2_i64));
+        assert_eq!(graph.unread_retention().unwrap().bytes, 0);
     }
 }

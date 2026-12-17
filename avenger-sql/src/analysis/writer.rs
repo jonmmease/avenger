@@ -53,9 +53,14 @@ impl PlannedWriter {
         values: &HashMap<String, ScalarValue>,
         ctx: &SessionContext,
         initial: &States,
+        deferred: bool,
     ) -> Result<Self> {
         let plan = BoundClause::bind(plan, tables)?;
-        let output = plan.evaluate(ctx, initial, values, held).await?;
+        let output = if deferred {
+            plan.recipe.clear()
+        } else {
+            plan.evaluate(ctx, initial, values, held).await?
+        };
         Ok(Self {
             position: 0,
             output,

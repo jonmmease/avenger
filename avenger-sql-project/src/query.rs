@@ -147,6 +147,42 @@ impl PagedQuery {
     }
 }
 
+/// The query and debugger paths can execute a DataFrame directly. Delay the
+/// initial delivery until the scan so schema inspection remains side-effect free.
+#[derive(Debug)]
+struct InitialFrame(ChartQuery);
+
+#[async_trait::async_trait]
+impl datafusion::catalog::TableProvider for InitialFrame {
+    fn schema(&self) -> SchemaRef {
+        self.0.schema()
+    }
+    fn table_type(&self) -> datafusion::datasource::TableType {
+        datafusion::datasource::TableType::View
+    }
+    async fn scan(
+        &self,
+        state: &dyn datafusion::catalog::Session,
+        projection: Option<&Vec<usize>>,
+        filters: &[datafusion::logical_expr::Expr],
+        limit: Option<usize>,
+    ) -> Result<Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
+        let clauses = self
+            .0
+            .query
+            .selections
+            .iter()
+            .map(|(name, state)| (name.clone(), state.clauses.clone()))
+            .collect();
+        let log = avenger_streaming::EventLog::new(self.0.events.input_schema())?;
+        let (graph, _) = ChartQuery::window_graph_on(std::slice::from_ref(&self.0), 1, Some(&log))?;
+        let plan = graph.initial_plan(&clauses).await?;
+        datafusion::datasource::ViewTable::new(plan, None)
+            .scan(state, projection, filters, limit)
+            .await
+    }
+}
+
 impl ChartQuery {
     pub(crate) async fn new(
         query: PlannedQuery,
@@ -155,14 +191,22 @@ impl ChartQuery {
         events: &avenger_streaming::EventLog,
     ) -> Result<Self> {
         let frame = query.dataframe(ctx).await?;
-        Ok(Self {
+        Self {
             query,
             frame,
             ctx: ctx.clone(),
             store: store.clone(),
             events: events.clone(),
             graph: Arc::new(OnceLock::new()),
-        })
+        }
+        .with_initial_delivery()
+    }
+
+    fn with_initial_delivery(mut self) -> Result<Self> {
+        if self.query.needs_initial_delivery() {
+            self.frame = self.ctx.read_table(Arc::new(InitialFrame(self.clone())))?;
+        }
+        Ok(self)
     }
 
     /// Bind a new query to the frame's values and the live scheduled table providers.
@@ -331,7 +375,7 @@ impl ChartQuery {
             self.graph = Arc::new(OnceLock::new());
         }
         self.frame = self.query.dataframe(&self.ctx).await?;
-        Ok(self)
+        self.with_initial_delivery()
     }
 
     /// The rows of the query as a frame, unrun.
@@ -351,6 +395,9 @@ impl ChartQuery {
 
     /// The rows of the query, run through the project's store, as [`ChartQuery`] describes.
     pub async fn collect(&self) -> Result<Vec<RecordBatch>> {
+        if self.query.needs_initial_delivery() {
+            return self.frame.clone().collect().await;
+        }
         let graph = match self.graph.get() {
             Some(graph) => graph.clone(),
             None => {
@@ -437,6 +484,17 @@ impl ChartQuery {
         avenger_query_graph::chart_graph::ChartGraph,
         Vec<PagedQuery>,
     )> {
+        Self::window_graph_on(queries, chart_count, None)
+    }
+
+    fn window_graph_on(
+        queries: &[ChartQuery],
+        chart_count: usize,
+        private_log: Option<&avenger_streaming::EventLog>,
+    ) -> Result<(
+        avenger_query_graph::chart_graph::ChartGraph,
+        Vec<PagedQuery>,
+    )> {
         use std::collections::{BTreeSet, HashMap};
 
         use avenger_query_graph::chart_graph::{
@@ -455,6 +513,7 @@ impl ChartQuery {
         let Some(first) = queries.first() else {
             return plan_err!("a chart graph needs a query");
         };
+        let log = private_log.unwrap_or(&first.events);
         let mut selections: Vec<ChartSelection> = Vec::new();
         for query in queries {
             for (name, state) in &query.query.selections {
@@ -509,6 +568,7 @@ impl ChartQuery {
         // Only the original coordinated, empty-input pass can seed startup.
         // A query edited by a host already has a different native snapshot.
         let handoff = !by_position.is_empty()
+            && !queries.iter().any(|q| q.query.needs_initial_delivery())
             && queries.iter().all(|q| {
                 q.query.selections.iter().all(|(name, s)| {
                     s.clauses.iter().all(|c| {
@@ -546,6 +606,12 @@ impl ChartQuery {
                 }
                 Held::NewEvents(_) => events.map(NewEvents::table),
             })?;
+            let plan = match private_log {
+                Some(log) => {
+                    avenger_query_graph::chart_graph::rebind_events(plan, &first.events, log)?
+                }
+                None => plan,
+            };
             // A stand-in that stays would give the rows of no tick, without an error.
             if let Some((name, _)) = scheduled_reads(&plan).first() {
                 return plan_err!(
@@ -762,7 +828,7 @@ impl ChartQuery {
             let mut new_events: Option<NewEvents> = None;
             let mut since = |plan: &LogicalPlan| -> Result<Option<NewEvents>> {
                 if reads_new_events(plan) && new_events.is_none() {
-                    new_events = Some(NewEvents::new(&first.events)?);
+                    new_events = Some(NewEvents::new(log)?);
                 }
                 Ok(new_events.clone().filter(|_| reads_new_events(plan)))
             };
@@ -899,7 +965,7 @@ impl ChartQuery {
             plans,
             ParamValues::Map(HashMap::new()),
             selections,
-            Some(&first.events),
+            Some(log),
         )?
         .with_variables(variables, values)?
         .with_tables(tables)?

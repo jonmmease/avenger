@@ -834,7 +834,12 @@ struct Held {
     restored: HashMap<usize, InputState>,
     timed_sample: HashMap<Of, bool>,
     started: bool,
+    // A failed evaluation leaves its cursor and change key untouched.
+    pending: Option<Pending>,
     log: i64,
+    // A disabled timer can become eligible during an input-only pass. Pin
+    // that interval without starting its deadline or firing it until a tick.
+    armed: BTreeSet<usize>,
     enabled: BTreeSet<usize>,
     starts: HashMap<usize, Duration>,
     lengths: HashMap<usize, Duration>,
@@ -842,6 +847,13 @@ struct Held {
     previous: HashMap<String, ScalarValue>,
     moved: BTreeSet<usize>,
     ticked: Option<Ticked>,
+}
+
+// A retry continues the failed snapshot unless new input has arrived. Timer
+// rows published after a failed model walk are themselves new input.
+struct Pending {
+    snapshot: bool,
+    writes: Option<RecordBatch>,
 }
 
 /// Resolved once per graph. Keep source addresses local to this graph.
@@ -1190,7 +1202,7 @@ struct Inspection {
 pub struct ChartGraph {
     wasm_owner: Option<avenger_sql_wasm_functions::Owner>,
     writers: Vec<Writer>,
-    serial: Arc<futures::lock::Mutex<()>>,
+    serial: Arc<tokio::sync::Mutex<()>>,
     graph: Option<QueryGraph>,
     charts: Vec<Chart>,
     selections: Vec<ChartSelection>,
@@ -1289,6 +1301,11 @@ fn scans_replaced(plan: LogicalPlan, swaps: &[Swap]) -> Result<LogicalPlan> {
         Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
     })
     .data()
+}
+
+/// Point history scans at the private session used for a one-shot output.
+pub fn rebind_events(plan: LogicalPlan, from: &EventLog, to: &EventLog) -> Result<LogicalPlan> {
+    scans_replaced(plan, &[(from.table(), to.table())])
 }
 
 /// The names of the placeholders of the states of `selections`, without `$`.
@@ -1709,11 +1726,21 @@ impl ChartGraph {
     /// A frame without the columns of the log's events ends the push with an error: the
     /// frames before it stay in the log, and the frames after it do not join it.
     pub async fn push_frames(&self, frames: Vec<RecordBatch>) -> Result<bool> {
+        let lane = self.serial.clone().lock_owned().await;
+        let graph = self.clone();
+        task::detached(async move {
+            let _lane = lane;
+            graph.append(frames).await
+        })
+        .await?
+    }
+
+    async fn append(&self, frames: Vec<RecordBatch>) -> Result<bool> {
         let Some(events) = &self.events else {
             return plan_err!("a graph without a log of events takes no frame");
         };
         let history = !events.plans.is_empty() || events.log.inspects_history();
-        let changed = task::detached(events.clone().push(frames, history)).await??;
+        let changed = events.clone().push(frames, history).await?;
         if self.has_writers() {
             self.invalidate();
         }
@@ -1772,6 +1799,29 @@ impl ChartGraph {
     /// reads a changing input. This preserves the initial sample across unrelated
     /// edits. Each decoded graph has its own mutable providers.
     pub async fn bake(&self, session: &SessionState) -> Result<ChartGraph> {
+        if self.is_baked() {
+            return Ok(self.clone());
+        }
+        if !self.reads_events() && self.tables.is_empty() && !self.immediate_writes() {
+            return self.bake_live(session, None).await;
+        }
+        let image = self.fresh()?;
+        let log = image.events.as_ref().map(|e| e.log.clone());
+        image.bake_live(session, log).await
+    }
+
+    fn immediate_writes(&self) -> bool {
+        self.schedules()
+            .any(|s| s.events && (s.every == Every::Frame || s.immediate))
+    }
+
+    /// An independent live session with the same plans and initial values.
+    /// In particular it never inherits an observer or consumes a live reader.
+    fn fresh(&self) -> Result<Self> {
+        self.fresh_with_sources().map(|(graph, _)| graph)
+    }
+
+    fn fresh_with_sources(&self) -> Result<(Self, Vec<Swap>)> {
         let Source::Live {
             store,
             state,
@@ -1780,14 +1830,11 @@ impl ChartGraph {
             scheduled,
         } = &self.source
         else {
-            return Ok(self.clone());
+            return plan_err!("a fresh live graph requires live plans");
         };
         let read = self.new_events();
         let events =
             (self.events.as_ref()).filter(|events| !events.plans.is_empty() || !read.is_empty());
-        if events.is_none() && self.tables.is_empty() {
-            return self.bake_live(session, None).await;
-        }
         // This graph over a new log and new tables of what a graph holds between its ticks,
         // whose bake reads no event and no row.
         let mut swaps: Vec<Swap> = Vec::new();
@@ -1906,10 +1953,7 @@ impl ChartGraph {
                 })
             })
             .collect::<Result<_>>()?;
-        graph
-            .with_writers(writers, FirstDraw::default())?
-            .bake_live(session, log)
-            .await
+        Ok((graph.with_writers(writers, FirstDraw::default())?, swaps))
     }
 
     /// The tables that the graph holds between the ticks of its statements on a schedule, as
@@ -1994,7 +2038,13 @@ impl ChartGraph {
         // computes from them.
         let (none, first) = (BTreeMap::new(), BTreeMap::new());
         let mut done = Walked::default();
-        let inputs = (self.walk(&none, &first, Pass::First, &mut done)).await?;
+        let initialize = self.immediate_writes();
+        let inputs = if initialize {
+            self.start(&none, &first, Some(Duration::ZERO)).await?;
+            self.inputs(&none, &first).await?.0
+        } else {
+            self.walk(&none, &first, Pass::First, &mut done).await?
+        };
         for table in &mut live_tables {
             if table.schedule.every == Every::OnChange {
                 table.first = Some(table.rows.rows().await);
@@ -2036,7 +2086,13 @@ impl ChartGraph {
         // Writer plans travel even if their guard is initially false. Retain
         // every expression below them and snapshot only the fixed source scans.
         let first_writer = writers.first().map_or(values.len(), |w| w.first_input);
-        let lazy = plans.len() + first_writer..plans.len() + values.len();
+        let lazy = if initialize {
+            // The disposable graph already executed the schedules. Do not
+            // evaluate the next tick (or a disabled writer) to build the file.
+            plans.len()..nodes.tops.len()
+        } else {
+            plans.len() + first_writer..plans.len() + values.len()
+        };
         let mut deferred = vec![false; count];
         for &top in &nodes.tops[lazy.clone()] {
             deferred[top] = true;
@@ -2167,8 +2223,22 @@ impl ChartGraph {
             let node = &nodes.nodes[*top];
             if lazy.contains(&position) {
                 let plan = with_params(bake.assemble(*top, &mut tables)?, constant(node), params)?;
-                firsts.push(ScalarValue::try_from(plan.schema().field(0).data_type())?);
-                baked_values.push(Some(plan));
+                if position < plans.len() + values.len() {
+                    // The disposable first pass already computed ordinary
+                    // assignments. Use real values for portable plan checks.
+                    let value = &self.values[position - plans.len()];
+                    let first = match params {
+                        ParamValues::Map(map) if initialize => map.get(&value.placeholder),
+                        _ => None,
+                    };
+                    firsts.push(match first {
+                        Some(bound) => bound.value.clone(),
+                        None => ScalarValue::try_from(plan.schema().field(0).data_type())?,
+                    });
+                    baked_values.push(Some(plan));
+                } else {
+                    baked_scheduled.push(Some(plan));
+                }
                 continue;
             }
             let Some(first) = &bake.results[*top] else {
@@ -2201,7 +2271,7 @@ impl ChartGraph {
                 baked_scheduled.push(plan);
             }
         }
-        let values = (self.values.iter().zip(firsts))
+        let mut values: Vec<_> = (self.values.iter().zip(firsts))
             .map(|(value, first)| Value {
                 // A value with a schedule has its value before the first run.
                 first: match value.schedule {
@@ -2212,6 +2282,35 @@ impl ChartGraph {
                 ..value.clone()
             })
             .collect();
+        // Keep the picture but open on cold providers. The live and decoded
+        // cases start from the same DECLARE values and empty event sources.
+        let mut log = log;
+        if initialize {
+            let (cold, swaps) = self.fresh_with_sources()?;
+            for plan in baked
+                .iter_mut()
+                .chain(baked_values.iter_mut().flatten())
+                .chain(baked_scheduled.iter_mut().flatten())
+            {
+                *plan = scans_replaced(plan.clone(), &swaps)?;
+            }
+            for (v, initial) in values.iter_mut().zip(cold.values) {
+                v.new_events = initial.new_events;
+            }
+            for t in &mut live_tables {
+                let initial = cold
+                    .tables
+                    .iter()
+                    .find(|other| other.name == t.name)
+                    .expect("same table");
+                t.rows = initial.rows.clone();
+                t.new_events = initial.new_events.clone();
+                if t.first.is_some() {
+                    t.first = Some(Vec::new());
+                }
+            }
+            log = cold.events.map(|e| e.log);
+        }
         Self::baked(
             session,
             tables.tables,
@@ -2971,6 +3070,9 @@ impl ChartGraph {
     /// a volatile or a stable function, takes no rows, and each run computes it. A value with a
     /// schedule takes none: its first value is no result of its plan.
     fn seed(&self) -> Result<()> {
+        if self.immediate_writes() {
+            return Ok(());
+        }
         let inputs = self.first_inputs()?;
         // Only install keys for materializations actually present in the
         // holders. A first interaction may already change an upstream table.
@@ -3284,6 +3386,9 @@ impl ChartGraph {
                         done.changed |= self.step(index, &params, &selections, seed).await?;
                         self.renew(table.schedule, at, &params, &selections).await?;
                     }
+                } else if matches!(pass, Pass::Input) && table.new_events.is_some() {
+                    self.arm_reader(table.schedule, &params, &selections)
+                        .await?;
                 }
                 index += 1;
                 continue;
@@ -3355,6 +3460,10 @@ impl ChartGraph {
                         self.freeze_input(done, &mut params).await?;
                     }
                     due.then_some(at)
+                }
+                Pass::Input if events.is_some() => {
+                    self.arm_reader(schedule, &params, &selections).await?;
+                    None
                 }
                 Pass::Input | Pass::First | Pass::Hold => None,
             };
@@ -3615,6 +3724,28 @@ impl ChartGraph {
         Ok(key)
     }
 
+    async fn arm_reader(
+        &self,
+        schedule: Schedule,
+        params: &HashMap<String, ScalarAndMetadata>,
+        selections: &BTreeMap<String, SelectionState>,
+    ) -> Result<()> {
+        let Some(position) = schedule.enabled else {
+            return Ok(());
+        };
+        if self.held().enabled.contains(&schedule.statement) {
+            return Ok(());
+        }
+        let enabled = self.computed(position, params, selections).await?;
+        let mut held = self.held();
+        if enabled == ScalarValue::Boolean(Some(true)) {
+            held.armed.insert(schedule.statement);
+        } else {
+            held.armed.remove(&schedule.statement);
+        }
+        Ok(())
+    }
+
     /// Whether the statement of `schedule` runs in a tick at the time `at`, which the start
     /// of a run does not have, at the place of the statement, with the parameters `params`
     /// and the states `selections` of the selections. `events` is the events since the last
@@ -3663,6 +3794,7 @@ impl ChartGraph {
         };
         if !on {
             let mut held = self.held();
+            held.armed.remove(&statement);
             held.enabled.remove(&statement);
             held.starts.remove(&statement);
             held.lengths.remove(&statement);
@@ -3671,7 +3803,7 @@ impl ChartGraph {
         let turned = {
             let mut held = self.held();
             let turned = held.enabled.insert(statement);
-            if let (true, Some(events)) = (turned, events) {
+            if let (true, Some(events)) = (turned && !held.armed.remove(&statement), events) {
                 events.set_read(events.read().max(held.log));
             }
             turned
@@ -3833,7 +3965,10 @@ impl ChartGraph {
         let mut through = end;
         let mut holder = "current delivery";
         for (schedule, reader, name) in values.chain(tables) {
-            if schedule.every != Every::Input && !held.enabled.contains(&schedule.statement) {
+            if schedule.every != Every::Input
+                && !held.enabled.contains(&schedule.statement)
+                && !held.armed.contains(&schedule.statement)
+            {
                 reader.set_read(end);
             } else if reader.read() < through {
                 through = reader.read();
@@ -4005,7 +4140,17 @@ impl ChartGraph {
                 ..Event::default()
             });
         }
-        self.push(frame(&events)).await
+        let writes = frame(&events);
+        if let Err(error) = self.append(vec![writes.clone()]).await {
+            // These values have already committed. Never replay the clock
+            // walk to recover them or let later host input overtake them.
+            self.held().pending = Some(Pending {
+                snapshot: true,
+                writes: Some(writes),
+            });
+            return Err(error);
+        }
+        Ok(true)
     }
 
     /// What the graph holds of its statements on a schedule.
@@ -4080,30 +4225,58 @@ impl ChartGraph {
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
         pass: Pass,
+        fresh: bool,
     ) -> Result<bool> {
-        self.held().ticked = None;
+        let pending = {
+            let mut held = self.held();
+            held.ticked = None;
+            held.pending.take()
+        };
         let clock = matches!(pass, Pass::Tick(_));
         let read = clock && self.begin(false).await;
         let mut done = Walked {
-            deferred_input: self.has_input_statements(),
+            deferred_input: pending.as_ref().map_or_else(
+                || self.has_input_statements(),
+                |retry| fresh || retry.snapshot,
+            ),
             ..Default::default()
         };
-        let walked = (self.walk(clauses, variables, pass, &mut done)).await;
-        let changes = self.store.changes();
-        let wrote = self.write_rows(done.rows).await?;
-        let walked = walked?;
+        let walked = self.walk(clauses, variables, pass, &mut done).await;
+        // Successful writers before a failure already committed. Publish their
+        // rows exactly once even though evaluation of the suffix has to wait.
+        let wrote = self.write_rows(std::mem::take(&mut done.rows)).await?;
+        let mut inputs = walked.inspect_err(|_| {
+            self.held().pending = Some(Pending {
+                snapshot: wrote || done.deferred_input,
+                writes: None,
+            });
+        })?;
+        let mut changed = read || done.changed || pending.is_some();
+        if wrote {
+            // One more walk. No clock deadlines or recursive timer writes.
+            done = Walked {
+                deferred_input: self.has_input_statements(),
+                ..Default::default()
+            };
+            inputs = self
+                .walk(clauses, variables, Pass::Input, &mut done)
+                .await
+                .inspect_err(|_| {
+                    self.held().pending = Some(Pending {
+                        snapshot: done.deferred_input,
+                        writes: None,
+                    });
+                })?;
+            changed = true;
+        }
         self.finish_delivery();
-        let changed = read || wrote || done.changed;
-        // A tick that changes nothing is followed by no run, and keeps no inputs that a later
-        // run would take. The rows that the tick wrote to the log are a change, which the next
-        // run reads.
         if changed || self.has_writers() {
             self.held().ticked = Some(Ticked {
                 history: done.history,
                 clauses: fingerprints(clauses),
                 variables: variables.clone(),
-                changes,
-                inputs: walked,
+                changes: self.store.changes(),
+                inputs,
             });
         }
         Ok(changed)
@@ -4128,7 +4301,10 @@ impl ChartGraph {
         if std::mem::replace(&mut self.held().started, true) {
             return Ok(None);
         }
-        Ok(Some(self.ticked(clauses, variables, Pass::Tick(at)).await?))
+        Ok(Some(
+            self.ticked(clauses, variables, Pass::Tick(at), true)
+                .await?,
+        ))
     }
 
     /// Whether the host must deliver input batches even without a timer.
@@ -4185,9 +4361,8 @@ impl ChartGraph {
     /// it first runs when its first period ends.
     ///
     /// The new values of the schedules with [`ChartSchedule::events`] are rows of the log after
-    /// the statements of the tick ran, in one frame, so no statement of the tick reads a row of
-    /// the tick, and a row runs no statement: a statement that reads its own rows reads them at
-    /// its next tick.
+    /// the first walk. One input-only walk delivers them before drawing. A timer
+    /// reads its own rows at its next eligible tick.
     pub async fn tick(
         &self,
         at: Duration,
@@ -4206,10 +4381,72 @@ impl ChartGraph {
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<bool> {
+        self.update(Vec::new(), at, input, clauses, variables).await
+    }
+
+    /// A complete host delivery. Acquire in submission order, then keep the
+    /// lane until the work finishes even if the waiter drops its future.
+    pub async fn update(
+        &self,
+        frames: Vec<RecordBatch>,
+        at: Option<Duration>,
+        input: bool,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+        variables: &BTreeMap<String, ScalarValue>,
+    ) -> Result<bool> {
+        let lane = self.serial.clone().lock_owned().await;
+        let graph = self.clone();
+        let clauses = clauses.clone();
+        let variables = variables.clone();
+        task::detached(async move {
+            let _lane = lane;
+            let writes = graph.held().pending.as_ref().and_then(|p| p.writes.clone());
+            if let Some(writes) = writes {
+                graph.append(vec![writes]).await?;
+                graph.held().pending.as_mut().unwrap().writes = None;
+            }
+            let before = graph.events.as_ref().map(|e| e.log.position());
+            let appended = if frames.is_empty() {
+                Ok(false)
+            } else {
+                graph.append(frames).await
+            };
+            let accepted = before != graph.events.as_ref().map(|e| e.log.position());
+            // A schema error after a valid prefix must not strand the prefix.
+            // Changes already submitted by widgets and a due clock are
+            // independent of a refused frame, including a full unread queue.
+            if appended.is_err() && !accepted && !input && at.is_none() {
+                return appended;
+            }
+            let changed = graph
+                .advance_locked(at, input || accepted, &clauses, &variables)
+                .await?;
+            appended.map(|pushed| changed || pushed)
+        })
+        .await?
+    }
+
+    async fn advance_locked(
+        &self,
+        at: Option<Duration>,
+        input: bool,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+        variables: &BTreeMap<String, ScalarValue>,
+    ) -> Result<bool> {
         let clock = at.is_some_and(|t| !self.idle(t));
-        let idle = !(clock || input && self.has_input_statements());
-        let _pass = if self.has_writers() {
-            let pass = self.serial.lock().await;
+        let arm = || {
+            self.values
+                .iter()
+                .any(|v| v.new_events.is_some() && v.schedule.is_some_and(|s| s.enabled.is_some()))
+                || self
+                    .tables
+                    .iter()
+                    .any(|t| t.new_events.is_some() && t.schedule.enabled.is_some())
+        };
+        let idle = !(clock
+            || input && (self.has_input_statements() || arm())
+            || self.held().pending.is_some());
+        if self.has_writers() {
             // An idle poll of the very same inputs must not supersede a
             // candidate that the host has yet to accept.
             if idle {
@@ -4220,14 +4457,14 @@ impl ChartGraph {
                     .as_ref()
                     .filter(|t| t.matches(changes, clauses, variables))
                 {
-                    return Ok(t.history.differs(&held.accepted));
+                    let changed = t.history.differs(&held.accepted);
+                    drop(held);
+                    self.finish_delivery();
+                    return Ok(changed);
                 }
             }
             self.invalidate();
-            Some(pass)
-        } else {
-            None
-        };
+        }
         if let Some(changed) = self.start(clauses, variables, at).await? {
             return Ok(changed);
         }
@@ -4244,6 +4481,7 @@ impl ChartGraph {
             clauses,
             variables,
             if clock { Pass::Tick(at) } else { Pass::Input },
+            clock || input,
         )
         .await
     }
@@ -4320,6 +4558,7 @@ impl ChartGraph {
         plan: LogicalPlan,
         clauses: &BTreeMap<String, Vec<Clause>>,
     ) -> Result<Vec<RecordBatch>> {
+        let _lane = self.serial.lock().await;
         let params = self
             .inspection
             .as_ref()
@@ -4344,6 +4583,7 @@ impl ChartGraph {
     /// with the number of the log's events that the runs of its statement have read, and
     /// with the start of the period of its statement.
     pub async fn scheduled(&self) -> Scheduled {
+        let _lane = self.serial.lock().await;
         let (enabled, starts, lengths, inputs) = {
             let held = self.held();
             (
@@ -4417,6 +4657,7 @@ impl ChartGraph {
     /// what it holds. The period of a statement that takes what `kept` holds goes on from its start,
     /// on the clock of the ticks of the graph before, which is the clock of this graph's.
     pub async fn set_scheduled(&self, kept: &Scheduled) {
+        let _lane = self.serial.lock().await;
         self.invalidate();
         if !kept.values.is_empty() || !kept.rows.is_empty() {
             self.held().first = None;
@@ -4686,12 +4927,36 @@ impl ChartGraph {
             }
             return Ok(result.batches);
         }
-        self.start(clauses, variables, None).await?;
+        let _lane = self.draw_lane(clauses, variables).await?;
         if self.graph.is_none() {
             return self.render(Inputs::default(), None).await;
         }
         let (inputs, _) = self.inputs(clauses, variables).await?;
         self.render(inputs, focus).await
+    }
+
+    // A first draw may start the graph. Keep initialization together on
+    // cancellation and transfer ownership back to the renderer afterwards.
+    async fn draw_lane(
+        &self,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+        variables: &BTreeMap<String, ScalarValue>,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        let lane = self.serial.clone().lock_owned().await;
+        if self.held().pending.is_some() {
+            return plan_err!("input evaluation is unfinished. Retry the update before drawing");
+        }
+        if self.held().started || self.schedules().next().is_none() {
+            return Ok(lane);
+        }
+        let graph = self.clone();
+        let clauses = clauses.clone();
+        let variables = variables.clone();
+        task::detached(async move {
+            graph.start(&clauses, &variables, None).await?;
+            Ok(lane)
+        })
+        .await?
     }
 
     async fn render(
