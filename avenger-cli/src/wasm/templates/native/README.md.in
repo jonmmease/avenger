@@ -1,0 +1,39 @@
+# Build a square function
+
+Install Conan 2.35, CMake 3.24 or later, Ninja, wit-bindgen 0.62.0 and
+WASI SDK 35. Set WASI_SDK_PATH to the SDK directory. Use a private Conan home so the WASI setting stays local to this project.
+Run these commands here once, starting with a new directory.
+
+```sh
+export CONAN_HOME="$PWD/.conan2"
+mkdir "$CONAN_HOME"
+cp settings_user.yml "$CONAN_HOME/"
+conan profile detect
+```
+
+Keep WASI_SDK_PATH and CONAN_HOME set for each build. Run these commands in this directory.
+
+```sh
+conan install . -pr:h ./wasi -pr:b default --build=missing -of build \
+  -c:h tools.cmake.cmaketoolchain:user_presets= --lockfile=conan.lock
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/build/conan_toolchain.cmake" \
+  -DCONAN_GENERATORS="$PWD/build"
+cmake --build build
+avenger wasm check build/dist/square.wasm
+```
+
+Edit api.wit and update the export in the guest source. CMake regenerates
+the bindings. To add a dependency, list it under [requires] in conanfile.txt.
+Run `conan lock create . -pr:h ./wasi -pr:b default --lockfile=conan.lock --lockfile-partial --lockfile-clean --lockfile-out=conan.lock`,
+then rerun the commands above in a fresh build directory. Commit the updated lock. Some packages need
+a WASI recipe or explicit CMake target selection.
+
+If the component still imports WASI services, install wasi-virt and change
+the last line of CMakeLists.txt to `finish_component(guest square VIRTUALIZE)`.
+This runs WASI Virt with its default restrictions. Check the final file again.
+
+Copy build/dist/square.wasm to functions/square.wasm in your Avenger project.
+Try the SQL in usage.av.sql with `avenger check` in a temporary copy of the
+project. Commit the finished file with the chart. Use `--allow-wasm` only
+with code you trust. Readers need no compiler or Conan installation.

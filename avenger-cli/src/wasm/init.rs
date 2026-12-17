@@ -7,6 +7,8 @@ use std::{
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum Language {
     Rust,
+    C,
+    Cpp,
 }
 
 type File = (&'static str, &'static [u8]);
@@ -34,6 +36,29 @@ fn files(language: Language) -> Vec<File> {
             template!("rust", "README.md"),
             template!("rust", "src/lib.rs"),
         ]),
+        Language::C | Language::Cpp => {
+            out.extend_from_slice(&[
+                template!("native", ".gitignore"),
+                template!("native", "README.md"),
+                template!("native", "FinishComponent.cmake"),
+                template!("native", "conanfile.txt"),
+                template!("native", "conan.lock"),
+                template!("native", "settings_user.yml"),
+            ]);
+            if matches!(language, Language::C) {
+                out.extend_from_slice(&[
+                    template!("c", "CMakeLists.txt"),
+                    template!("c", "guest.c"),
+                    template!("c", "wasi"),
+                ]);
+            } else {
+                out.extend_from_slice(&[
+                    template!("cpp", "CMakeLists.txt"),
+                    template!("cpp", "guest.cpp"),
+                    template!("cpp", "wasi"),
+                ]);
+            }
+        }
     }
     out
 }
