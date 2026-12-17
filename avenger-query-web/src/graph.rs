@@ -6,6 +6,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+use avenger_sql_wasm_functions_browser::Registration as WasmRegistration;
 use js_sys::{Array, Promise, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -32,7 +33,7 @@ fn run_error(error: RunError) -> JsValue {
 pub struct WorkerGraph {
     session: Rc<RefCell<GraphSession>>,
     _owner: Option<crate::browser::Registration>,
-    _wasm: Option<crate::wasm::Registration>,
+    _wasm: Option<WasmRegistration>,
 }
 
 #[wasm_bindgen]
@@ -154,7 +155,7 @@ impl WorkerGraph {
         let wasm = if modules.is_empty() {
             None
         } else {
-            let (owner, policy) = crate::wasm::Registration::new(functions);
+            let (owner, policy) = WasmRegistration::new(functions);
             avenger_query_graph::wasm::install_published(&mut state, modules, policy)
                 .map_err(|_| invalid())?;
             Some(owner)

@@ -1,0 +1,13 @@
+[package]
+name = "avenger-sql-wasm-functions-browser"
+version = "0.1.0"
+edition = "2021"
+description = "Browser execution of WebAssembly components for Avenger SQL functions"
+license = "BSD-3-Clause"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
+datafusion-common.workspace = true
+heck = "0.5"
+js-sys = "0.3.107"
+wasm-bindgen = "0.2.130"

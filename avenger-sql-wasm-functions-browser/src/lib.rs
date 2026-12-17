@@ -1,5 +1,7 @@
-//! Only generation numbers cross the DataFusion executor boundary. Mutable
-//! handles are private to this worker and are never borrowed across a call.
+//! Runs SQL functions through jco's JavaScript bindings in a browser worker.
+//! DataFusion holds a registration ID. The worker owns the JavaScript handles.
+#![cfg(target_arch = "wasm32")]
+
 use avenger_sql_wasm_functions::{
     transfer::{Atom, Lift, Lower, Output, Prepared},
     Budget, Executor, Instance, Lease, Policy, Type,
@@ -13,8 +15,9 @@ use std::{
 };
 use wasm_bindgen::{JsCast, JsValue};
 
+/// Marks a failed component call in the DataFusion error chain.
 #[derive(Debug)]
-pub(crate) struct Failure;
+pub struct Failure;
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Wasm component call failed")
@@ -128,8 +131,12 @@ thread_local! {
     static FACTORIES:RefCell<BTreeMap<u64,BTreeMap<String,Function>>>=const{RefCell::new(BTreeMap::new())};
     static IDLE:RefCell<VecDeque<Idle>>=const{RefCell::new(VecDeque::new())};
 }
-pub(crate) struct Registration(u64);
+
+/// Owns the component factories and idle instances for one graph in this worker.
+pub struct Registration(u64);
 impl Registration {
+    /// Register factories by SQL function ID. Keep the registration alive while
+    /// the graph uses the returned execution policy.
     pub fn new(factories: BTreeMap<String, Function>) -> (Self, Policy) {
         let key = NEXT.with(|n| {
             let key = n.get() + 1;

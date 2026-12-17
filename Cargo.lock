@@ -1386,9 +1386,9 @@ dependencies = [
  "avenger-sql",
  "avenger-sql-js-functions",
  "avenger-sql-wasm-functions",
+ "avenger-sql-wasm-functions-browser",
  "datafusion",
  "datafusion-common",
- "heck",
  "js-sys",
  "serde_json",
  "tokio",
@@ -1719,6 +1719,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "avenger-sql-wasm-functions-browser"
+version = "0.1.0"
+dependencies = [
+ "avenger-sql-wasm-functions",
+ "datafusion-common",
+ "heck",
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]

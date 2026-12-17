@@ -2,6 +2,7 @@
 members = [
     "avenger-sql-wasm-functions-interface",
     "avenger-sql-wasm-functions-wasmtime",
+    "avenger-sql-wasm-functions-browser",
     "avenger-sql-external-functions",
     "avenger-sql-wasm-functions",
     "avenger-sql-js-functions-npm",

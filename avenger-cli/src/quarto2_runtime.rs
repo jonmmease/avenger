@@ -303,6 +303,7 @@ mod tests {
         "avenger-sql-external-functions",
         "avenger-sql-wasm-functions-interface",
         "avenger-sql-wasm-functions",
+        "avenger-sql-wasm-functions-browser",
         "avenger-lock",
         "avenger-streaming",
         "avenger-chart-datafusion",

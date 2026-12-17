@@ -299,7 +299,7 @@ impl From<datafusion_common::DataFusionError> for RunError {
                     return Some(RunError::Guest(failure.clone()));
                 }
                 #[cfg(target_arch = "wasm32")]
-                if cause.is::<crate::wasm::Failure>() {
+                if cause.is::<avenger_sql_wasm_functions_browser::Failure>() {
                     return Some(RunError::Wasm);
                 }
                 if let Some(DataFusionError::Collection(errors)) =

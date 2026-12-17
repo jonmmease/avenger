@@ -11,7 +11,6 @@ readme = "README.md"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-avenger-sql-wasm-functions={path="../avenger-sql-wasm-functions"}
 avenger-sql-js-functions = {path="../avenger-sql-js-functions"}
 arrow = { workspace = true }
 avenger-chart = { path = "../avenger-chart" }
@@ -23,7 +22,8 @@ avenger-sql = { path = "../avenger-sql" }
 datafusion-common = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-heck = "0.5"
+avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
+avenger-sql-wasm-functions-browser = { path = "../avenger-sql-wasm-functions-browser" }
 serde_json.workspace = true
 web-sys = { version="0.3", features=["DedicatedWorkerGlobalScope"] }
 js-sys = "0.3.107"
