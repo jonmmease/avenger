@@ -21,6 +21,8 @@ mod front;
 mod fronts;
 mod hazards;
 mod log;
+mod unread;
+pub use unread::Retention;
 mod matching;
 mod planned;
 pub mod reuse;

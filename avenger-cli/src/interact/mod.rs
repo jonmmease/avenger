@@ -206,7 +206,13 @@ async fn play_script(
     let stream = options.script() == "-";
     let clock = ReplayClock::new(start);
     let target = options.target();
-    let host = match Host::open(target, clock, &render, json).await {
+    // Stdin can request a history query at any point. A file containing
+    // only frame logs or event reports needs no historical SQL table.
+    let history = stream
+        || buffer
+            .iter()
+            .any(|line| matches!(line.step, Step::Show(Report::Query { .. })));
+    let host = match Host::open(target, clock, &render, json, history).await {
         Ok(host) => host,
         Err(e) => {
             let file = target.split(['#', ':']).next().unwrap_or_default();

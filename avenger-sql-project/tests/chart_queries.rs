@@ -3622,7 +3622,7 @@ async fn a_counter_adds_one_at_each_tick_and_at_no_run_between() {
                     let kept = avenger_query_graph::chart_graph::KeptStatement {
                         held: value.clone(),
                         previous: None,
-                        read: 0,
+                        read: None,
                         enabled: true,
                         start: start.map(Duration::from_millis),
                         period: None,
@@ -4407,7 +4407,7 @@ async fn a_statement_with_a_schedule_reads_the_events_since_its_last_tick() {
 /// a schedule: a table keeps its rows while its columns are those of the rows, and a statement
 /// that reads the events since its last tick reads on from its place in the log. The first
 /// tick of the graph then runs the statement, which is of each frame. A table of other columns
-/// starts without a row, and reads every event so far.
+/// starts at creation, without reconstructing rows from consumed events.
 #[tokio::test]
 async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
     let script = |columns: &str, select: &str| {
@@ -4429,7 +4429,7 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
     assert_eq!(first_rows(&graph).await, table("marks", &["2"]));
     let kept = graph.scheduled().await;
     // The five events of the frames.
-    assert_eq!(kept.rows["marks"].read, 5);
+    assert_eq!(kept.rows["marks"].read, Some(5));
 
     // The same script, after one more click: the table holds its two rows, and reads the one.
     graph.push(clicks(&[]).remove(0)).await.unwrap();
@@ -4439,14 +4439,17 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
     assert_eq!(first_rows(&graph).await, table("marks", &["3"]));
     assert!(!tick(&graph, 0).await);
 
-    // A table of other columns starts without a row, from every event so far.
+    // A different schema creates a new reader at the current sequence.
     let text = script("id INT64, kind STRING", "seq AS id, type AS kind");
     let queries = [project.run_chart(CHART, &text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     graph.set_scheduled(&kept).await;
-    assert_eq!(first_rows(&graph).await, table("marks", &["3"]));
+    assert_eq!(first_rows(&graph).await, table("marks", &["0"]));
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    assert_eq!(first_rows(&graph).await, table("marks", &["3"]));
+    assert_eq!(first_rows(&graph).await, table("marks", &["0"]));
+    graph.push_frames(clicks(&[])).await.unwrap();
+    tick(&graph,0).await;
+    assert_eq!(first_rows(&graph).await, table("marks", &["1"]));
 }
 
 /// A query that reads the events and a table with a schedule follows both: the frames of the
@@ -6722,8 +6725,8 @@ async fn input_driven_reload_retains_events_after_a_failed_first_batch() {
         .await
         .is_err());
     let kept = graph.scheduled().await;
-    assert_eq!(kept.values["a"].read, 1);
-    assert_eq!(kept.values["b"].read, 0);
+    assert_eq!(kept.values["a"].read, Some(1));
+    assert_eq!(kept.values["b"].read, Some(0));
     let fixed = text.replace("+DIV(1,1-a)", "");
     let queries = [project.run_chart(CHART, &fixed).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
@@ -6802,6 +6805,68 @@ async fn two_event_readers_observe_one_delivery_across_every_arrow_split() {
             assert_eq!(
                 scheduled(&graph, "positions"),
                 ScalarValue::from(5 * count * (5 * count + 1) / 2)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn disabled_timer_releases_idle_deliveries_but_keeps_its_enabling_batch() {
+    let text = "DECLARE n, seen INT64 DEFAULT 0;
+        SET n = avenger.previous.n + (FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET seen = (FROM avenger.new_events |> AGGREGATE COUNT(*))
+          OPTIONS (every=100, enabled=n>50);
+        FROM one_row |> SELECT n,seen";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        for i in 1..=50 {
+            graph.push_frames(clicks(&[])).await.unwrap();
+            graph
+                .advance(None, true, &Default::default(), &Default::default())
+                .await
+                .unwrap();
+            let usage = graph.unread_retention().unwrap();
+            assert_eq!((usage.through, usage.end, usage.bytes), (i, i, 0));
+        }
+        let mut input = clicks(&[]);
+        input.extend(clicks(&[]));
+        graph.push_frames(input).await.unwrap();
+        tick(&graph, 10).await;
+        let usage = graph.unread_retention().unwrap();
+        assert_eq!((usage.through, usage.end, usage.batches), (50, 52, 2));
+        assert_eq!(scheduled(&graph, "seen"), ScalarValue::from(0_i64));
+        tick(&graph, 110).await;
+        assert_eq!(scheduled(&graph, "seen"), ScalarValue::from(2_i64));
+        assert_eq!(graph.unread_retention().unwrap().bytes, 0);
+    }
+}
+
+#[tokio::test]
+async fn failed_tuple_keeps_its_entire_interval_until_both_values_commit() {
+    let text = "DECLARE a,b INT64 DEFAULT 0;
+        SET (a,b) = ((FROM avenger.new_events |> AGGREGATE COUNT(*)),
+            DIV(6,1-(FROM avenger.new_events |> AGGREGATE COUNT(*))));
+        FROM one_row |> SELECT a,b";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        first_rows(&graph).await;
+        for i in 1..=2 {
+            graph.push_frames(clicks(&[])).await.unwrap();
+            let result = graph
+                .advance(None, true, &Default::default(), &Default::default())
+                .await;
+            assert_eq!(result.is_err(), i == 1);
+            let usage = graph.unread_retention().unwrap();
+            let retained = graph.scheduled().await;
+            assert_eq!(retained.values["a"].read, retained.values["b"].read);
+            assert_eq!(Some(usage.through), retained.values["a"].read);
+            assert_eq!(usage.bytes > 0, i == 1);
+            assert_eq!(
+                scheduled(&graph, "a"),
+                ScalarValue::from(if i == 1 { 0_i64 } else { 2 })
             );
         }
     }

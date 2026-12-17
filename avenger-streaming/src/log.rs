@@ -40,11 +40,14 @@ pub struct EventLog {
 /// Draining this handle never advances a SQL reader. A fresh log (e.g. bake) has
 /// no observer. Replay attaches one before the initial tick.
 #[derive(Clone, Default)]
-pub struct EventRecording(Arc<Mutex<Vec<RecordBatch>>>);
+pub struct EventRecording {
+    pending: Arc<Mutex<Vec<RecordBatch>>>,
+    history: bool,
+}
 
 impl EventRecording {
     pub fn take(&self) -> Vec<RecordBatch> {
-        std::mem::take(&mut *self.0.lock().unwrap())
+        std::mem::take(&mut *self.pending.lock().unwrap())
     }
 }
 
@@ -58,6 +61,11 @@ struct Inner {
     /// The `seq` of the next event, and the first of the small batches at the end of the
     /// table, which change while the table's lock is held.
     next: AtomicI64,
+    // Legacy scans use offsets into retained history. A reload can start
+    // keeping history after an unread-only prefix has already been released.
+    history_len: AtomicUsize,
+    unread: Mutex<Option<crate::unread::Unread>>,
+    unread_limit: usize,
     small_from: AtomicUsize,
     /// The places in the table's columns of `seq` and of each timestamp column, whose extents
     /// the log holds.
@@ -99,6 +107,12 @@ const SMALL_BATCHES: usize = 64;
 impl EventLog {
     /// A log of events with the columns of `schema`, which has no column `seq`.
     pub fn new(schema: SchemaRef) -> Result<EventLog> {
+        Self::with_unread_limit(schema, 256 * 1024 * 1024)
+    }
+
+    /// Limit only the rows promised to unread readers. Legacy history and an
+    /// explicit recording have independent lifetimes.
+    pub fn with_unread_limit(schema: SchemaRef, unread_limit: usize) -> Result<EventLog> {
         if schema.field_with_name(SEQ).is_ok() {
             return plan_err!("the log numbers its events in `{SEQ}`, which the events can't have");
         }
@@ -121,6 +135,9 @@ impl EventLog {
                 table,
                 provider,
                 next: AtomicI64::new(1),
+                history_len: AtomicUsize::new(0),
+                unread: Mutex::default(),
+                unread_limit,
                 small_from: AtomicUsize::new(0),
                 extent_columns,
                 extents: Mutex::new(Vec::new()),
@@ -131,8 +148,15 @@ impl EventLog {
     }
 
     /// Capture the numbered rows appended through this handle and its clones.
-    pub fn record(&mut self) -> EventRecording {
-        self.recording.get_or_insert_default().clone()
+    /// Set `history` if a later SQL inspection may also read the raw table.
+    pub fn record(&mut self, history: bool) -> EventRecording {
+        let recording = self.recording.get_or_insert_default();
+        recording.history = history;
+        recording.clone()
+    }
+
+    pub fn inspects_history(&self) -> bool {
+        self.recording.as_ref().is_some_and(|r| r.history)
     }
 
     pub(crate) fn keyed_templates(&self, session: String) -> Arc<KeyedTemplates> {
@@ -161,9 +185,46 @@ impl EventLog {
         self.inner.provider.clone()
     }
 
-    /// The number of events so far.
+    /// Last public sequence number. Never narrowed to a host index.
+    pub fn position(&self) -> i64 {
+        self.inner.next.load(Ordering::SeqCst) - 1
+    }
+
+    /// A new statement starts at its creation boundary. A compatible handoff
+    /// can restore an older cursor while the queue still covers it.
+    pub fn subscribe(&self) -> i64 {
+        let mut queue = self.inner.unread.lock().unwrap();
+        let position = self.position();
+        queue.get_or_insert_with(|| crate::unread::Unread::new(position, self.inner.unread_limit));
+        position
+    }
+
+    pub fn retention(&self) -> Option<crate::Retention> {
+        self.inner
+            .unread
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|q| q.usage())
+    }
+
+    pub fn unread(&self, after: i64, end: i64) -> Result<Vec<RecordBatch>> {
+        let queue = self.inner.unread.lock().unwrap();
+        let Some(queue) = queue.as_ref() else {
+            return plan_err!("avenger.events has no unread reader");
+        };
+        queue.interval(after, end)
+    }
+
+    pub fn release(&self, through: i64, reader: &str) {
+        if let Some(queue) = self.inner.unread.lock().unwrap().as_mut() {
+            queue.release(through, reader);
+        }
+    }
+
+    /// Number of rows in a legacy history scan.
     pub fn len(&self) -> usize {
-        (self.inner.next.load(Ordering::SeqCst) - 1) as usize
+        self.inner.history_len.load(Ordering::SeqCst)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -173,6 +234,11 @@ impl EventLog {
     /// Appends a frame's events, in the order of arrival, with the columns of
     /// [`EventLog::input_schema`], and numbers them from the next `seq`. Returns their `seq`.
     pub async fn append(&self, events: RecordBatch) -> Result<Range<i64>> {
+        self.append_frame(events, true).await
+    }
+
+    /// A graph with only unread consumers does not populate the history table.
+    pub async fn append_frame(&self, events: RecordBatch, history: bool) -> Result<Range<i64>> {
         let input = &self.inner.input;
         let fits = events.num_columns() == input.fields().len()
             && (events.schema().fields().iter().zip(input.fields())).all(|(found, want)| {
@@ -187,17 +253,40 @@ impl EventLog {
         }
         let mut batches = self.inner.table.batches[0].write().await;
         let first = self.inner.next.load(Ordering::SeqCst);
-        let count = events.num_rows() as i64;
+        let Some(next) = i64::try_from(events.num_rows())
+            .ok()
+            .and_then(|n| first.checked_add(n))
+        else {
+            return datafusion::common::exec_err!("avenger.events sequence exhausted");
+        };
+        let count = next - first;
         if count == 0 {
             return Ok(first..first);
         }
-        let seq: ArrayRef = Arc::new(Int64Array::from_iter_values(first..first + count));
+        let seq: ArrayRef = Arc::new(Int64Array::from_iter_values(first..next));
         let mut columns = vec![seq];
         columns.extend(events.columns().iter().cloned());
         // The table's schema checks that a column that can't be NULL has no NULL.
         let batch = RecordBatch::try_new(self.inner.schema.clone(), columns)?;
+        let mut queue = self.inner.unread.lock().unwrap();
+        let publish = |queue: &mut Option<crate::unread::Unread>| -> Result<()> {
+            if let Some(queue) = queue {
+                queue.append(&batch)?;
+            }
+            self.inner.next.store(next, Ordering::SeqCst);
+            if let Some(recording) = &self.recording {
+                recording.pending.lock().unwrap().push(batch.clone());
+            }
+            Ok(())
+        };
+        if !history {
+            publish(&mut queue)?;
+            return Ok(first..next);
+        }
+        let Some(len) = self.len().checked_add(batch.num_rows()) else {
+            return datafusion::common::exec_err!("event history exceeds address space");
+        };
         let batch_extents = self.extents_of(&batch)?;
-        let captured = self.recording.as_ref().map(|r| (r, batch.clone()));
         let mut extents = self.inner.extents.lock().expect("the extents of the log");
         // Each frame appends a few events, and a plan reads many small batches slowly, so the
         // log merges the small batches at the end of the table into one.
@@ -214,6 +303,7 @@ impl EventLog {
             let mut extent_parts: Vec<Extents> = extents[small_from..].to_vec();
             extent_parts.push(batch_extents);
             let merged_extents = union(&extent_parts);
+            publish(&mut queue)?;
             batches.truncate(small_from);
             batches.push(merged);
             extents.truncate(small_from);
@@ -222,14 +312,12 @@ impl EventLog {
                 self.inner.small_from.store(batches.len(), Ordering::SeqCst);
             }
         } else {
+            publish(&mut queue)?;
             batches.push(batch);
             extents.push(batch_extents);
         }
-        self.inner.next.store(first + count, Ordering::SeqCst);
-        if let Some((recording, rows)) = captured {
-            recording.0.lock().unwrap().push(rows);
-        }
-        Ok(first..first + count)
+        self.inner.history_len.store(len, Ordering::SeqCst);
+        Ok(first..next)
     }
 
     /// The run of the front of `key` that a plan over the log holds (if it has not evicted final
@@ -327,6 +415,26 @@ mod tests {
     use futures::executor::block_on;
 
     use super::*;
+
+    #[test]
+    fn history_offsets_do_not_count_an_unread_only_prefix() {
+        let rows =
+            RecordBatch::try_from_iter([("v", Arc::new(Int64Array::from(vec![1, 2])) as ArrayRef)])
+                .unwrap();
+        let log = EventLog::new(rows.schema()).unwrap();
+        block_on(log.append_frame(rows.clone(), false)).unwrap();
+        assert!(log.is_empty());
+        assert_eq!(log.position(), 2);
+        assert_eq!(block_on(log.append(rows)).unwrap(), 3..5);
+        assert_eq!(log.len(), 2);
+        assert_eq!(
+            block_on(log.events_after(1))[0]
+                .column(0)
+                .as_primitive::<Int64Type>()
+                .value(0),
+            4
+        );
+    }
 
     #[test]
     fn the_extents_of_a_batch_hold_the_values_of_its_rows_as_the_log_merges_batches() {

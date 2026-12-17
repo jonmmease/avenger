@@ -5,13 +5,17 @@ use std::{
     collections::BTreeMap,
     fmt,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicI64, Ordering},
         Arc,
     },
     time::Duration,
 };
 
-use avenger_streaming::EventLog;
+use crate::store::ResultStore;
+use avenger_streaming::{
+    reuse::{BatchSlot, BatchSlotTable},
+    EventLog,
+};
 use datafusion::{
     arrow::{array::RecordBatch, compute::concat_batches, datatypes::SchemaRef},
     catalog::TableProvider,
@@ -125,16 +129,35 @@ impl TableRows {
     }
 }
 
-/// The events since the last tick of a statement on a schedule, which a graph holds as a table
-/// that the plan of the statement scans: before a run of the statement, the graph gives the
-/// table the events of its log after those that the latest run read. The first run reads every
-/// event so far. Clones share the table and the place in the log.
+/// One statement owns one cursor and one temporary binding. Tuple members
+/// and repeated scans use the same binding for the entire evaluation.
 #[derive(Clone)]
 pub struct NewEvents {
     log: EventLog,
-    table: Arc<MemTable>,
-    /// The number of the log's events that the runs of the statement have read.
-    read: Arc<AtomicUsize>,
+    table: Arc<dyn TableProvider>,
+    slot: BatchSlot,
+    read: Arc<AtomicI64>,
+}
+
+pub(crate) struct Binding<'a> {
+    reader: &'a NewEvents,
+    store: &'a ResultStore,
+    end: i64,
+}
+
+impl Binding<'_> {
+    pub fn commit(self) {
+        self.reader.set_read(self.end);
+    }
+}
+
+impl Drop for Binding<'_> {
+    fn drop(&mut self) {
+        self.reader.slot.lock().unwrap().clear();
+        // Release results that can otherwise pin sliced input buffers. The
+        // input key depends on the source position, never on this version.
+        self.store.provider_changed(&self.reader.table);
+    }
 }
 
 impl fmt::Debug for NewEvents {
@@ -145,43 +168,48 @@ impl fmt::Debug for NewEvents {
 }
 
 impl NewEvents {
-    /// The events since the last tick of a statement, over the log `log`, of which the
-    /// statement has read no event.
     pub fn new(log: &EventLog) -> Result<Self> {
+        let slot = BatchSlot::default();
         Ok(Self {
             log: log.clone(),
-            table: empty(&log.schema())?,
-            read: Arc::default(),
+            table: Arc::new(BatchSlotTable::new(log.schema(), slot.clone())),
+            slot,
+            read: Arc::new(AtomicI64::new(log.subscribe())),
         })
     }
 
-    /// The table of the events, with the columns of the log's table.
     pub fn table(&self) -> Arc<dyn TableProvider> {
         self.table.clone()
     }
 
-    /// The number of the log's events that the runs of the statement have read.
-    pub(crate) fn read(&self) -> usize {
+    pub(crate) fn read(&self) -> i64 {
         self.read.load(Ordering::SeqCst)
     }
 
-    /// Sets the number of the log's events that the runs of the statement have read, as after
-    /// a run, or as a host does that kept the number across a reload of its document.
-    pub(crate) fn set_read(&self, read: usize) {
-        self.read.store(read.min(self.log.len()), Ordering::SeqCst);
+    pub(crate) fn set_read(&self, read: i64) {
+        self.read.store(read, Ordering::SeqCst);
     }
 
-    /// Gives the table the events of the log that no run of the statement has read. Returns
-    /// whether the rows of the table differ from those that it held, and the number of the
-    /// log's events that a run of the statement over the table has read.
-    pub(crate) async fn fill(&self) -> (bool, usize) {
-        let read = self.read();
-        let events = self.log.events_after(read).await;
-        let rows: usize = events.iter().map(RecordBatch::num_rows).sum();
-        let mut held = self.table.batches[0].write().await;
-        let changed = !(held.is_empty() && events.is_empty());
-        *held = events;
-        (changed, read + rows)
+    /// An added or long-absent reader is a new subscription. Only resume
+    /// when the source still owns the whole interval it was promised.
+    pub(crate) fn restore(&self, read: Option<i64>) {
+        if let (Some(read), Some(retained)) = (read, self.log.retention()) {
+            if (retained.through..=retained.end).contains(&read) {
+                self.set_read(read);
+            }
+        }
+    }
+
+    pub(crate) fn fill<'a>(&'a self, store: &'a ResultStore) -> Result<Binding<'a>> {
+        let end = self.log.position();
+        let rows = self.log.unread(self.read(), end)?;
+        *self.slot.lock().unwrap() = rows;
+        store.provider_changed(&self.table);
+        Ok(Binding {
+            reader: self,
+            store,
+            end,
+        })
     }
 
     /// Whether `other` is these events, as a clone is.
@@ -214,7 +242,7 @@ pub struct InputState {
 
 /// What a graph holds of one statement on a schedule: the value of its variable or the rows of
 /// its table, `held`, the number `read` of the log's events that the runs of the statement
-/// have read, which is 0 for a statement that does not read the events since its last tick,
+/// have read, absent for a statement without an unread cursor,
 /// whether a tick found the statement `enabled`, the time `start` where its period of
 /// milliseconds started, on the clock of the host's ticks, once a tick gave the graph a time,
 /// and the length `period` of the period in progress of a statement whose plan gives it.
@@ -226,7 +254,7 @@ pub struct KeptStatement<T> {
     pub held: T,
     /// Snapshot visible to readers before the next input batch.
     pub previous: Option<T>,
-    pub read: usize,
+    pub read: Option<i64>,
     pub enabled: bool,
     pub start: Option<Duration>,
     pub period: Option<Duration>,
@@ -238,7 +266,103 @@ pub struct KeptStatement<T> {
 impl Scheduled {
     /// Adds what `later` holds, in place of what this holds of the same names.
     pub fn extend(&mut self, later: Scheduled) {
+        // Keep the values of temporarily absent declarations, but a removed
+        // reader no longer owns a claim on this source.
+        for value in self.values.values_mut() {
+            value.read = None;
+        }
+        for table in self.rows.values_mut() {
+            table.read = None;
+        }
         self.values.extend(later.values);
         self.rows.extend(later.rows);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::StoreConfig;
+    use avenger_chart::events::{frame, schema, Event};
+
+    #[tokio::test]
+    async fn a_new_reader_cannot_restore_a_missing_or_compacted_interval() {
+        let log = EventLog::new(schema()).unwrap();
+        let old = NewEvents::new(&log).unwrap();
+        log.append_frame(frame(&vec![Event::default(); 3]), false)
+            .await
+            .unwrap();
+        log.release(2, "remaining reader");
+        let new = NewEvents::new(&log).unwrap();
+        new.restore(None);
+        assert_eq!(new.read(), 3);
+        new.restore(Some(old.read()));
+        assert_eq!(new.read(), 3);
+        new.restore(Some(2));
+        assert_eq!(new.read(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_reused_plan_reads_each_new_binding() {
+        use crate::instrumentation::measure_work;
+        use datafusion::prelude::SessionContext;
+        let log = EventLog::new(schema()).unwrap();
+        let reader = NewEvents::new(&log).unwrap();
+        let store = ResultStore::new(StoreConfig {
+            budget: 1 << 20,
+            max_result: 1 << 20,
+        });
+        let ctx = SessionContext::new();
+        ctx.register_table("incoming", reader.table()).unwrap();
+        let plan = ctx
+            .sql("SELECT seq FROM incoming WHERE seq > 0")
+            .await
+            .unwrap()
+            .into_unoptimized_plan();
+        let graph = store.compile(&ctx.state(), vec![plan]).unwrap();
+        for seq in 1..=3 {
+            log.append_frame(frame(&[Event::default()]), false)
+                .await
+                .unwrap();
+            let binding = reader.fill(&store).unwrap();
+            let (run, counts) = measure_work(graph.run(&Default::default())).await;
+            let run = run.unwrap();
+            assert_eq!(
+                ScalarValue::try_from_array(run.batches[0][0].column(0), 0).unwrap(),
+                ScalarValue::from(seq as i64)
+            );
+            assert!(counts.execute > 0);
+            assert_eq!(counts.physical > 0, seq == 1);
+            binding.commit();
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_an_evaluation_releases_its_table_but_not_its_promise() {
+        let log = EventLog::new(schema()).unwrap();
+        let reader = NewEvents::new(&log).unwrap();
+        let store = ResultStore::new(StoreConfig {
+            budget: 0,
+            max_result: 0,
+        });
+        let rows = frame(&vec![Event::default(); 4096]);
+        log.append_frame(rows, false).await.unwrap();
+        let mut pending = Box::pin(async {
+            let _guard = reader.fill(&store).unwrap();
+            futures::future::pending::<()>().await;
+        });
+        assert!(futures::poll!(&mut pending).is_pending());
+        assert_eq!(reader.slot.lock().unwrap().len(), 1);
+        drop(pending);
+        assert!(reader.slot.lock().unwrap().is_empty());
+        assert_eq!(reader.read(), 0);
+        let held = log.retention().unwrap();
+        assert!(held.bytes > 0);
+        reader.fill(&store).unwrap().commit();
+        assert!(reader.slot.lock().unwrap().is_empty());
+        assert_eq!(reader.read(), 4096);
+        log.release(reader.read(), "test");
+        assert_eq!(log.retention().unwrap().bytes, 0);
+        assert!(log.events_after(0).await.is_empty());
     }
 }
