@@ -25,7 +25,7 @@ pub fn validate(pattern: &Pattern) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Row {
     flags: Vec<bool>,
     seen: Vec<u64>,
@@ -34,6 +34,7 @@ struct Row {
 
 /// Offsets returned by this interpreter are absolute within the filtered
 /// input. The caller owns payloads and may drop everything before `start`.
+#[derive(Clone)]
 pub struct Resume {
     program: Program,
     rows: VecDeque<Row>,

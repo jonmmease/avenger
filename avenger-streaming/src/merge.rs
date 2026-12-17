@@ -25,6 +25,12 @@ pub(super) struct Merge {
     next: AtomicI64,
 }
 impl Merge {
+    pub(super) fn checkpoint(&self) -> i64 {
+        self.next.load(Ordering::Relaxed)
+    }
+    pub(super) fn restore(&self, n: i64) {
+        self.next.store(n, Ordering::Relaxed)
+    }
     pub fn new(plan: &LogicalPlan, align: &[LogicalPlan]) -> Result<Self> {
         let mut scan = plan;
         while let [input] = scan.inputs().as_slice() {

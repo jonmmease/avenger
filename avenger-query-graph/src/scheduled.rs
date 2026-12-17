@@ -2,7 +2,7 @@
 //! a previous result and can read events since the last tick.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     sync::{
         atomic::{AtomicI64, Ordering},
@@ -236,6 +236,9 @@ impl NewEvents {
 /// its start, through an edit of its file.
 #[derive(Clone, Debug, Default)]
 pub struct Scheduled {
+    /// Present for a stream document. Only a complete definition match can
+    /// restore a document that owns a pending gesture.
+    pub streams: Option<Arc<StreamState>>,
     /// What the graph holds of each variable of a `SET` with a schedule, by the name of the
     /// variable, with its value.
     pub values: BTreeMap<String, KeptStatement<ScalarValue>>,
@@ -275,9 +278,28 @@ pub struct KeptStatement<T> {
     pub input: Option<InputState>,
 }
 
+pub struct StreamState {
+    pub(crate) identity: Vec<String>,
+    pub(crate) sources: BTreeMap<String, avenger_streaming::producer::Checkpoint>,
+    pub(crate) armed: BTreeSet<usize>,
+    pub(crate) position: i64,
+}
+
+impl fmt::Debug for StreamState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamState")
+            .field("sources", &self.sources.keys())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Scheduled {
     /// Adds what `later` holds, in place of what this holds of the same names.
     pub fn extend(&mut self, later: Scheduled) {
+        if self.streams.is_some() || later.streams.is_some() {
+            *self = later;
+            return;
+        }
         // Keep the values of temporarily absent declarations, but a removed
         // reader no longer owns a claim on this source.
         for value in self.values.values_mut() {

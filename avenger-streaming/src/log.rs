@@ -502,3 +502,16 @@ mod tests {
         assert_eq!(rest[0].1, batches[0].1);
     }
 }
+
+/// A private stream's unread suffix and absolute sequence at a delivery boundary.
+#[derive(Clone)]
+pub(crate) struct QueueState(i64, Option<crate::unread::Unread>);
+impl EventLog {
+    pub(crate) fn checkpoint(&self) -> QueueState {
+        QueueState(self.position(), self.inner.unread.lock().unwrap().clone())
+    }
+    pub(crate) fn restore(&self, state: &QueueState) {
+        *self.inner.unread.lock().unwrap() = state.1.clone();
+        self.inner.next.store(state.0 + 1, Ordering::SeqCst);
+    }
+}

@@ -299,3 +299,38 @@ impl Measures {
         )?)
     }
 }
+
+#[derive(Clone)]
+pub(super) struct Checkpoint {
+    previous: Vec<(usize, ArrayRef)>,
+    pending: Pending,
+}
+#[derive(Clone)]
+enum Pending {
+    Live(avenger_datafusion_transforms::match_recognize::live::Live),
+    Completed(Resume, VecDeque<RecordBatch>),
+}
+impl Machine {
+    pub(super) fn checkpoint(&self) -> Checkpoint {
+        let pending = match &self.output {
+            Output::Live { state, .. } => Pending::Live(state.clone()),
+            Output::Completed(m) => Pending::Completed(m.matcher.clone(), m.retained.clone()),
+        };
+        Checkpoint {
+            previous: self.previous.clone(),
+            pending,
+        }
+    }
+    pub(super) fn restore(&mut self, state: &Checkpoint) {
+        self.previous = state.previous.clone();
+        match (&mut self.output, &state.pending) {
+            (Output::Live { state, .. }, Pending::Live(old)) => *state = old.clone(),
+            (Output::Completed(m), Pending::Completed(old, rows)) => {
+                m.matcher = old.clone();
+                m.retained = rows.clone();
+                m.bytes = rows.iter().map(RecordBatch::get_array_memory_size).sum();
+            }
+            _ => unreachable!("reload verified the recognition mode"),
+        }
+    }
+}

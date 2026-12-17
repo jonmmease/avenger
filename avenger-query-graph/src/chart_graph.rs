@@ -792,7 +792,7 @@ struct Table {
 /// schedule, its period, the position among the graph's values of the plan of its condition
 /// `enabled`, when it has one, whether the statement also runs in the tick where it is
 /// enabled, and whether a new value of its variable is a row of the events.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Schedule {
     statement: usize,
     every: Every,
@@ -803,7 +803,7 @@ struct Schedule {
 
 /// The period of a statement, as [`Period`] is, with the position among the graph's values of
 /// the plan that gives a period its length.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Every {
     OnChange,
     /// Run once at startup and on changes to current inputs.
@@ -4691,6 +4691,20 @@ impl ChartGraph {
             previous_inputs.insert(statement, self.input_state(statement, key).await);
         }
         let mut kept = Scheduled::default();
+        let producers = self.producers();
+        if !producers.is_empty() {
+            let mut sources = BTreeMap::new();
+            for p in producers {
+                sources.insert(p.spec.name.clone(), p.checkpoint().await);
+            }
+            let held = self.held();
+            kept.streams = Some(Arc::new(crate::scheduled::StreamState {
+                identity: self.stream_identity(),
+                sources,
+                armed: held.armed.clone(),
+                position: held.log,
+            }));
+        }
         let values = self.scheduled_values();
         for value in &self.values {
             let (Some(schedule), Some(current)) = (value.schedule, values.get(&value.name)) else {
@@ -4749,7 +4763,33 @@ impl ChartGraph {
     /// what it holds. The period of a statement that takes what `kept` holds goes on from its start,
     /// on the clock of the ticks of the graph before, which is the clock of this graph's.
     pub async fn set_scheduled(&self, kept: &Scheduled) {
+        self.restore_document(kept).await;
+    }
+
+    /// False means the candidate must start fresh, including its writers.
+    pub async fn restore_document(&self, kept: &Scheduled) -> bool {
         let _lane = self.serial.lock().await;
+        if let Some(previous) = &kept.streams {
+            let sources = self.producers();
+            if previous.identity != self.stream_identity()
+                || sources.len() != previous.sources.len()
+                || sources
+                    .iter()
+                    .any(|p| !previous.sources.contains_key(&p.spec.name))
+            {
+                return false;
+            }
+            for source in sources {
+                source.restore(&previous.sources[&source.spec.name]).await;
+            }
+            self.block_dependents();
+            let mut held = self.held();
+            held.armed = previous.armed.clone();
+            held.log = previous.position;
+        } else if (!kept.values.is_empty() || !kept.rows.is_empty()) && !self.producers().is_empty()
+        {
+            return false;
+        }
         self.invalidate();
         if !kept.values.is_empty() || !kept.rows.is_empty() {
             self.held().first = None;
@@ -4801,6 +4841,7 @@ impl ChartGraph {
                 events.restore(kept.read);
             }
         }
+        true
     }
 
     /// Gives the statement of `schedule` the place in its schedule that `kept` holds of it:
