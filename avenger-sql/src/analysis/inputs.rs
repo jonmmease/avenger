@@ -256,40 +256,23 @@ impl Pass<'_> {
 
     pub(super) fn check_input_feedback(&mut self, statements: &[Statement]) {
         for instance in self.inputs.consumers.clone() {
-            let Some(plan) = self.inputs.rows[&instance].plan.as_ref() else {
+            let Some(plan) = self
+                .inputs
+                .rows
+                .get(&instance)
+                .and_then(|r| r.plan.as_ref())
+            else {
                 continue;
             };
-            let mut ids = super::placeholders(plan);
-            let mut tables = HashSet::new();
-            let extend = |plan: &LogicalPlan, tables: &mut HashSet<String>| {
-                tables.extend(
-                    super::held::scheduled_reads(plan)
-                        .into_iter()
-                        .filter_map(|(n, t)| (t == Tick::Now).then_some(n)),
-                );
-            };
-            extend(plan, &mut tables);
             let root = self.root_instance(instance);
             let caller = &self.instances[root];
-            // A DEFAULT or an explicit previous read is a snapshot.
-            for stmt in statements
-                .iter()
-                .rev()
-                .filter(|s| Some(s.index) < caller.statement)
-            {
-                let plan = match &stmt.plan {
-                    StatementPlan::Variable {
-                        id,
-                        plan,
-                        default: false,
-                        ..
-                    } if ids.contains(id) => plan,
-                    StatementPlan::Table { name, plan, .. } if tables.contains(name) => plan,
-                    _ => continue,
-                };
-                ids.extend(super::placeholders(plan));
-                extend(plan, &mut tables);
-            }
+            let Some(at) = caller.statement else {
+                continue;
+            };
+            let ids = current_dependencies(
+                plan,
+                &statements[..statements.partition_point(|s| s.index < at)],
+            );
             let aggregate = |i: usize| {
                 self.instances[i]
                     .call
@@ -311,6 +294,46 @@ impl Pass<'_> {
             }
         }
     }
+}
+
+/// Walk backwards through the values visible to this call. Each assignment
+/// replaces the previous version. All expressions in a tuple see the same
+/// earlier state. Defaults and explicit previous reads stop the walk.
+fn current_dependencies(input: &LogicalPlan, before: &[Statement]) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let mut pending = HashSet::new();
+    let mut tables = HashSet::new();
+    let mut include =
+        |plan: &LogicalPlan, pending: &mut HashSet<String>, tables: &mut HashSet<String>| {
+            let reads = super::placeholders(plan);
+            ids.extend(reads.iter().cloned());
+            pending.extend(reads);
+            tables.extend(
+                super::held::scheduled_reads(plan)
+                    .into_iter()
+                    .filter_map(|(name, tick)| (tick == Tick::Now).then_some(name)),
+            );
+        };
+    include(input, &mut pending, &mut tables);
+    for group in before.chunk_by(|a, b| a.index == b.index).rev() {
+        if pending.is_empty() && tables.is_empty() {
+            break;
+        }
+        let plans: Vec<_> = group
+            .iter()
+            .filter_map(|stmt| match &stmt.plan {
+                StatementPlan::Variable {
+                    id, plan, default, ..
+                } if pending.remove(id) => (!default).then_some(plan),
+                StatementPlan::Table { name, plan, .. } if tables.remove(name) => Some(plan),
+                _ => None,
+            })
+            .collect();
+        for plan in plans {
+            include(plan, &mut pending, &mut tables);
+        }
+    }
+    ids
 }
 
 fn self_contained(plan: &LogicalPlan) -> bool {

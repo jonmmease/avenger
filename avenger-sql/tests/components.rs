@@ -3065,3 +3065,31 @@ fn state_rows_allow_an_input_driven_table_only_with_declared_columns() {
         "{errors:?}"
     );
 }
+
+#[test]
+fn state_rows_follow_only_the_last_assignment_of_an_upstream_filter() {
+    for (assignments, feedback) in [
+        ("SET limit_x=n; SET limit_x=2;", false),
+        ("SET limit_x=2; SET limit_x=n;", true),
+        ("SET limit_x=n; SET (limit_x,other)=(other,2);", false),
+        // Both outputs read the tuple expression, including the old filter.
+        ("SET limit_x=n; SET (limit_x,other)=(other,limit_x);", true),
+        ("SET limit_x=n; SET limit_x=limit_x+1;", true),
+    ] {
+        let text = format!(
+            "DECLARE n,limit_x,other INT64 DEFAULT 1; {INPUT_SUMMARY}
+            {assignments} FROM t |> WHERE x>=limit_x |> AGGREGATE tally(&n,x) AS chart"
+        );
+        let errors = pass::errors(&text);
+        if feedback {
+            assert!(
+                errors
+                    .iter()
+                    .any(|(m, _)| m.contains("in the same aggregate")),
+                "{text}: {errors:?}"
+            );
+        } else {
+            assert!(errors.is_empty(), "{text}: {errors:?}");
+        }
+    }
+}
