@@ -194,6 +194,19 @@ impl WorkerGraph {
         })
     }
 
+    /// Submit frames, current inputs and an optional clock as one operation.
+    pub fn update(&self, frames: Vec<Uint8Array>, at: Option<f64>, input: bool) -> Promise {
+        let frames: Vec<_> = frames.iter().map(Uint8Array::to_vec).collect();
+        let update = self
+            .session
+            .borrow()
+            .update(frames.iter().map(Vec::as_slice), at, input);
+        future_to_promise(async move {
+            let update = update.map_err(|e| JsError::new(&e))?;
+            Ok(JsValue::from_bool(update.run().await.map_err(run_error)?))
+        })
+    }
+
     /// Whether input batches advance held SQL state.
     #[wasm_bindgen(getter,js_name=hasInputStatements)]
     pub fn has_input_statements(&self) -> bool {

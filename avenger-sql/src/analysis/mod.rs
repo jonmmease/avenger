@@ -652,7 +652,7 @@ impl Analysis {
                 )
             })
             .collect();
-        let bound = self
+        let (bound, deferred) = self
             .bind(
                 indices.iter().map(|&i| &self.statements[i]),
                 tables,
@@ -751,6 +751,7 @@ impl Analysis {
                     }
                 }
                 Ok(PlannedQuery {
+                    deferred,
                     params: param_values(&last_values(&variables)),
                     selections,
                     named_selections,
@@ -1095,7 +1096,7 @@ impl Analysis {
         let last = self.last_query().unwrap_or(self.statements.len());
         let statements = &self.statements[..last];
         let mut variables: Vec<(String, datafusion::scalar::ScalarValue)> = Vec::new();
-        let bound = (self.bind(statements.iter(), tables, ctx, overrides)).await?;
+        let (bound, _) = self.bind(statements.iter(), tables, ctx, overrides).await?;
         for PlannedVariable { name, value, .. } in Bound::split(bound).0 {
             // A `SET` gives the variable of its `DECLARE` a new value, in its place.
             match variables.iter_mut().find(|(other, _)| *other == name) {
@@ -1146,7 +1147,7 @@ impl Analysis {
         tables: &crate::data::ScriptTables,
         ctx: &datafusion::prelude::SessionContext,
         overrides: &Overrides,
-    ) -> datafusion::common::Result<Vec<Bound>> {
+    ) -> datafusion::common::Result<(Vec<Bound>, bool)> {
         use datafusion::scalar::ScalarValue;
         let mut values: std::collections::HashMap<String, ScalarValue> = Default::default();
         let mut variables = Vec::new();
@@ -1164,58 +1165,74 @@ impl Analysis {
         let mut at = None;
         // Whether the statement at hand is enabled, which its plans share.
         let mut on = true;
+        // Graph startup owns the complete delivery when a timer can publish
+        // at frame zero. Bind types and defaults here without sampling live
+        // input or running a dependent expression against a partial snapshot.
+        let statements: Vec<_> = statements.collect();
+        let deferred = overrides.is_empty()
+            && statements.iter().any(|statement| match &statement.plan {
+                StatementPlan::Variable {
+                    every: Some(every),
+                    events: true,
+                    immediate,
+                    ..
+                } => every.runs_first(*immediate),
+                _ => false,
+            });
+        let mut dynamic = std::collections::HashSet::new();
         for statement in statements {
             if at != Some(statement.index) {
                 values.extend(assigned.drain(..));
                 initial.extend(initial_assigned.drain(..));
                 at = Some(statement.index);
-                on = match &statement.plan {
-                    StatementPlan::Variable {
-                        enabled: Some(enabled),
-                        ..
-                    } => {
-                        let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
-                        holds(
-                            writer::bind_reads(enabled, &initial_selections)?,
-                            &values,
-                            ctx,
-                        )
-                        .await?
-                    }
-                    StatementPlan::Table {
-                        name,
-                        schema,
-                        enabled: Some(enabled),
-                        ..
-                    } => {
-                        // The table of the statement has no row before its first run.
-                        let mut held = held.clone();
-                        held.push(PlannedTable {
-                            before: 0,
-                            provider: std::sync::Arc::new(
-                                datafusion::datasource::MemTable::try_new(
-                                    schema.clone(),
-                                    vec![vec![]],
-                                )?,
-                            ),
-                            name: name.clone(),
-                            schema: schema.clone(),
-                            plan: enabled.clone(),
-                            every: Every::Frame,
-                            immediate: false,
-                            enabled: None,
-                            rows: Vec::new(),
-                        });
-                        let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
-                        holds(
-                            writer::bind_reads(enabled, &initial_selections)?,
-                            &values,
-                            ctx,
-                        )
-                        .await?
-                    }
-                    _ => true,
-                };
+                on = !deferred
+                    && match &statement.plan {
+                        StatementPlan::Variable {
+                            enabled: Some(enabled),
+                            ..
+                        } => {
+                            let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
+                            holds(
+                                writer::bind_reads(enabled, &initial_selections)?,
+                                &values,
+                                ctx,
+                            )
+                            .await?
+                        }
+                        StatementPlan::Table {
+                            name,
+                            schema,
+                            enabled: Some(enabled),
+                            ..
+                        } => {
+                            // The table of the statement has no row before its first run.
+                            let mut held = held.clone();
+                            held.push(PlannedTable {
+                                before: 0,
+                                provider: std::sync::Arc::new(
+                                    datafusion::datasource::MemTable::try_new(
+                                        schema.clone(),
+                                        vec![vec![]],
+                                    )?,
+                                ),
+                                name: name.clone(),
+                                schema: schema.clone(),
+                                plan: enabled.clone(),
+                                every: Every::Frame,
+                                immediate: false,
+                                enabled: None,
+                                rows: Vec::new(),
+                            });
+                            let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
+                            holds(
+                                writer::bind_reads(enabled, &initial_selections)?,
+                                &values,
+                                ctx,
+                            )
+                            .await?
+                        }
+                        _ => true,
+                    };
             }
             if let StatementPlan::Clause(plan) = &statement.plan {
                 let writer = writer::PlannedWriter::bind(
@@ -1225,6 +1242,7 @@ impl Analysis {
                     &values,
                     ctx,
                     &initial_selections,
+                    deferred,
                 )
                 .await?;
                 variables.push(Bound::Writer(writer));
@@ -1262,7 +1280,23 @@ impl Analysis {
                         Some(one_value(&held_plan, before, &initial, ctx).await?)
                     }
                 };
+                let dependent = deferred
+                    && !*default
+                    && (!scheduled_reads(&plan).is_empty()
+                        || self
+                            .event_reads
+                            .iter()
+                            .any(|&r| statement.range.contains_range(r))
+                        || placeholders(&plan).iter().any(|p| dynamic.contains(p))
+                        || !selection::reads(&plan).is_empty());
+                if deferred && (every.is_some() || dependent) {
+                    dynamic.insert(id.clone());
+                    dynamic.insert(previous_id(name));
+                }
                 let value = match (overrides.get(name), &unchanged) {
+                    _ if dependent && every.is_none() => {
+                        ScalarValue::try_from(plan.schema().field(0).data_type())?
+                    }
                     (Some(value), _) => value.clone(),
                     (None, Some(unchanged)) if *default => unchanged.clone(),
                     (None, _) => one_value(&held_plan, before, &values, ctx).await?,
@@ -1338,7 +1372,7 @@ impl Analysis {
                 variables.push(Bound::Table(table));
             }
         }
-        Ok(variables)
+        Ok((variables, deferred))
     }
 
     /// The rows of the last query of the script, as [`Analysis::dataframe`] plans them, or no
@@ -1364,6 +1398,7 @@ impl Analysis {
 /// [`selection_placeholder`] names, and then `params` as the plan's parameters.
 #[derive(Clone, Debug)]
 pub struct PlannedQuery {
+    deferred: bool,
     writers: Vec<writer::PlannedWriter>,
     // Producers used only by a writer after this output. They participate in
     // snapshot refresh but never replace this query's scalar or table versions.
@@ -1627,6 +1662,11 @@ pub struct PlannedSchedule {
 }
 
 impl PlannedQuery {
+    /// The initial model needs a graph delivery before it can be drawn.
+    pub fn needs_initial_delivery(&self) -> bool {
+        self.deferred
+    }
+
     /// Whether this output depends on a SQL-written selection.
     pub fn has_selection_writers(&self) -> bool {
         !self.writers.is_empty()

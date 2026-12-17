@@ -525,6 +525,30 @@ impl ChartGraph {
         let Some(inputs) = &held.delivered else {
             return plan_err!("no accepted writer inputs");
         };
+        Self::bind_inputs(plan, inputs)
+    }
+
+    /// A lazy one-shot output, for hosts that page or limit a result. Initialize
+    /// a private model without running the output query or altering the live log.
+    /// The caller constructs this graph on a private log, with fresh readers.
+    pub async fn initial_plan(
+        self,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+    ) -> Result<LogicalPlan> {
+        let graph = self;
+        let Source::Live { plans, .. } = &graph.source else {
+            unreachable!()
+        };
+        let [plan] = plans.as_slice() else {
+            return plan_err!("expected one live output");
+        };
+        let variables = BTreeMap::new();
+        graph.start(clauses, &variables, None).await?;
+        let (inputs, _) = graph.inputs(clauses, &variables).await?;
+        Self::bind_inputs(plan.clone(), &inputs)
+    }
+
+    fn bind_inputs(plan: LogicalPlan, inputs: &Inputs) -> Result<LogicalPlan> {
         let states: Vec<_> = inputs
             .selections
             .iter()
@@ -783,8 +807,7 @@ impl ChartGraph {
         focus: Option<&Focus>,
     ) -> Result<ChartRun> {
         let generation = self.invalidate();
-        let _pass = self.serial.lock().await;
-        self.start(clauses, variables, None).await?;
+        let _pass = self.draw_lane(clauses, variables).await?;
         let (inputs, history) = self.inputs(clauses, variables).await?;
         let mut batches = self.render(inputs, focus).await?;
         if self.has_writers() {

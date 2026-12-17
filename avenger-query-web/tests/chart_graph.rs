@@ -506,7 +506,14 @@ mod session {
         let frames: Vec<Vec<u8>> = (super::clicks(&["c", "a"]).iter())
             .map(|rows| frame_bytes(rows).unwrap())
             .collect();
-        let push = session.push(frames.iter().map(Vec::as_slice)).unwrap();
+        // Transport errors reject the whole envelope before append.
+        assert!(session
+            .update([frames[0].as_slice(), b"no stream"], None, false)
+            .is_err());
+        assert_eq!(charts(&session).await, super::charts(&direct).await);
+        let push = session
+            .update(frames.iter().map(Vec::as_slice), Some(0.), false)
+            .unwrap();
         assert!(push.run().await.unwrap());
         for rows in super::clicks(&["c", "a"]) {
             direct

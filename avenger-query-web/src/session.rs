@@ -54,6 +54,7 @@ pub struct Push {
 /// The statements of a tick, as [`GraphSession::tick`] gives them, so a tick does not hold the
 /// session while it waits.
 pub struct Tick {
+    frames: Vec<RecordBatch>,
     graph: ChartGraph,
     at: Option<Duration>,
     input: bool,
@@ -104,6 +105,15 @@ impl GraphSession {
     /// of the rows of the events that a view captured, as the view's `onEvents` gives them. It
     /// fails for bytes of no stream, and then it holds no frame.
     pub fn push<'a>(&self, frames: impl IntoIterator<Item = &'a [u8]>) -> Result<Push, String> {
+        Ok(Push {
+            graph: self.graph.clone(),
+            frames: Self::decode_frames(frames)?,
+        })
+    }
+
+    fn decode_frames<'a>(
+        frames: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Result<Vec<RecordBatch>, String> {
         let mut batches = Vec::new();
         for bytes in frames {
             let reader = StreamReader::try_new(bytes, None).map_err(|error| error.to_string())?;
@@ -111,10 +121,7 @@ impl GraphSession {
                 batches.push(batch.map_err(|error| error.to_string())?);
             }
         }
-        Ok(Push {
-            graph: self.graph.clone(),
-            frames: batches,
-        })
+        Ok(batches)
     }
 
     /// Whether the graph wants a tick at each frame that the page draws, as it does for a
@@ -150,6 +157,7 @@ impl GraphSession {
     /// Capture inputs after the worker applies all reports for the batch.
     pub fn advance(&self, at: Option<f64>, input: bool) -> Tick {
         Tick {
+            frames: Vec::new(),
             graph: self.graph.clone(),
             at: at.map(|t| {
                 Duration::from_secs_f64(if t.is_finite() { t.max(0.) / 1000. } else { 0. })
@@ -158,6 +166,19 @@ impl GraphSession {
             clauses: self.clauses.clone(),
             variables: self.variables.clone(),
         }
+    }
+
+    /// Decode the entire transport envelope before submitting anything.
+    /// A malformed IPC stream cannot partially advance the graph.
+    pub fn update<'a>(
+        &self,
+        frames: impl IntoIterator<Item = &'a [u8]>,
+        at: Option<f64>,
+        input: bool,
+    ) -> Result<Tick, String> {
+        let mut tick = self.advance(at, input);
+        tick.frames = Self::decode_frames(frames)?;
+        Ok(tick)
     }
 
     /// The latest focus of the views.
@@ -333,7 +354,13 @@ impl Tick {
     /// statement with `immediate`, and starts the periods.
     pub async fn run(self) -> Result<bool, RunError> {
         (self.graph)
-            .advance(self.at, self.input, &self.clauses, &self.variables)
+            .update(
+                self.frames,
+                self.at,
+                self.input,
+                &self.clauses,
+                &self.variables,
+            )
             .await
             .map_err(RunError::from)
     }

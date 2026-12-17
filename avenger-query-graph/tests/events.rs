@@ -714,7 +714,7 @@ fn gated() -> (
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_push_while_a_run_computes_leaves_no_result_of_the_rows_before_it() {
+async fn a_push_waits_for_the_current_draw_then_invalidates_its_result() {
     let ctx = context();
     let log = log();
     let (table, released, scans) = gated();
@@ -728,13 +728,14 @@ async fn a_push_while_a_run_computes_leaves_no_result_of_the_rows_before_it() {
         tokio::spawn(async move { graph.run(&none(), &none(), None).await })
     };
     until(|| scans.load(Ordering::SeqCst) == 1).await;
-    // The push ends while the run waits, and tells the host to run again.
-    assert!(graph.push(event("click")).await.unwrap());
+    // A draw holds the lane until its last scan completes.
+    let mut pending = Box::pin(graph.push(event("click")));
+    assert!(futures::poll!(&mut pending).is_pending());
     released.send_replace(true);
+    assert!(pending.await.unwrap());
     let rows_of = |batches: &[RecordBatch]| rows(batches);
     let first = running.await.unwrap().unwrap();
-    // The run returns the rows of one event or of two, and the store keeps neither.
-    assert!(["1|1.0", "2|1.0"].contains(&rows_of(&first[0])[0].as_str()));
+    assert_eq!(rows_of(&first[0]), ["1|1.0"]);
     let inner = graph.graph().unwrap();
     let next = inner.run(&Inputs::default()).await.unwrap();
     assert!(!outcomes(&next).contains(&"hit"), "{:?}", outcomes(&next));
@@ -776,12 +777,15 @@ async fn a_change_of_a_variable_while_a_run_computes_leaves_no_result_of_the_row
     };
     let first = run(380.0);
     until(|| scans.load(Ordering::SeqCst) == 1).await;
-    // A newer run gives the front another value while the first waits.
-    let second = run(420.0);
-    until(|| scans.load(Ordering::SeqCst) == 2).await;
+    // A second draw cannot rebind the shared front under the first.
+    let values = BTreeMap::from([("min_x".to_string(), ScalarValue::Float64(Some(420.0)))]);
+    let clauses = none();
+    let mut second = Box::pin(graph.run(&clauses, &values, None));
+    assert!(futures::poll!(&mut second).is_pending());
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
     released.send_replace(true);
-    first.await.unwrap().unwrap();
-    assert_eq!(rows(&second.await.unwrap().unwrap()[0]), want(420.0).await);
+    assert_eq!(rows(&first.await.unwrap().unwrap()[0]), want(380.0).await);
+    assert_eq!(rows(&second.await.unwrap()[0]), want(420.0).await);
     assert_ne!(want(380.0).await, want(420.0).await);
     // Each value has its rows again, and no run reads a result of the other's front.
     assert_eq!(

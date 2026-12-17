@@ -10,6 +10,7 @@ readme = "README.md"
 avenger-sql-external-functions = { path = "../avenger-sql-external-functions" }
 avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
 sha2 = "0.10"
+tokio = { workspace = true, features = ["sync"] }
 avenger-sql-js-functions = { path = "../avenger-sql-js-functions" }
 async-trait = { workspace = true }
 # The rows of the events that the graph writes for the new values of its schedules.
@@ -34,7 +35,7 @@ prost-build = { workspace = true }
 protoc-bin-vendored = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { workspace = true, features = ["rt","sync"] }
+tokio = { workspace = true, features = ["rt"] }
 
 # A page runs the computations on its event loop.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

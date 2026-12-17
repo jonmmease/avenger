@@ -6,6 +6,7 @@ description = "Projects of avenger-sql: the manifest, the file source, the roles
 readme = "README.md"
 
 [dependencies]
+async-trait = { workspace = true }
 avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
 avenger-sql-wasm-functions-interface = { path = "../avenger-sql-wasm-functions-interface", features = ["inspect"] }
 futures.workspace = true
@@ -44,7 +45,6 @@ avenger-sql-wasm-functions-wasmtime = { path = "../avenger-sql-wasm-functions-wa
 avenger-sql-js-functions-quickjs = { path = "../avenger-sql-js-functions-quickjs" }
 # The tables of avenger-sql's tests, which the tests of the guide's examples include.
 arrow = { workspace = true }
-async-trait = { workspace = true }
 avenger-chart = { path = "../avenger-chart" }
 # The tests of compressed data files read them.
 avenger-sql = { path = "../avenger-sql", features = ["compression"] }

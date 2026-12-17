@@ -243,7 +243,7 @@ function warn(reply, phase, error) {
 async function step(session, { inputs, frames, at }, reply) {
   const { graph } = session;
   let warm = false;
-  let input = frames.length > 0;
+  let input = !!session.pendingInput;
   for (const { view, origin, bytes } of inputs) {
     if (view === undefined) {
       // Apply every change even when an earlier change already needs a run.
@@ -260,25 +260,19 @@ async function step(session, { inputs, frames, at }, reply) {
       }
     }
   }
-  // Either operation can fail after committing a prefix. Reconcile once,
-  // without replaying events or running a scheduled statement twice.
-  if (frames.length) {
-    try {
-      session.dirty = (await graph.push(frames)) || session.dirty;
-    } catch (error) {
-      warn(reply, "push", error);
-      session.dirty = true;
-    }
-  }
-  const advance = input && graph.hasInputStatements;
-  if (advance || at !== undefined) {
-    try {
-      const changed = await (advance ? graph.advance(at) : graph.tick(at));
-      session.dirty ||= changed;
-    } catch (error) {
-      warn(reply, "tick", error);
-      session.dirty = true;
-    }
+  // Submit the entire delivery once, even if only a disabled timer is
+  // listening. Never publish a partial model or replay an accepted prefix.
+  try {
+    const changed = await graph.update(frames, at, input);
+    session.pendingInput = false;
+    session.dirty ||= changed;
+  } catch (error) {
+    // IPC decoding can reject the envelope before the graph saw the
+    // widget changes. Keep their wake-up, never replay the frames.
+    session.pendingInput = input;
+    warn(reply, frames.length ? "push" : "tick", error);
+    session.dirty = true;
+    return;
   }
   if (!session.dirty) {
     // Warming the focus must not consume a pending SQL writer result.
