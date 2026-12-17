@@ -21,6 +21,7 @@ use datafusion::{
 };
 
 use std::{collections::HashSet, sync::Arc};
+mod aggregate;
 pub fn register(state: &mut datafusion::execution::context::SessionState) -> Option<Owner> {
     let policy = state.config().get_extension::<Policy>()?;
     let owner = Owner::new(policy.0.clone());
@@ -298,12 +299,40 @@ impl ScalarUDFImpl for Call {
     }
 }
 impl AggregateUDFImpl for Call {
+    fn supports_null_handling_clause(&self) -> bool {
+        true
+    }
     identity!();
     fn return_type(&self, _: &[DataType]) -> Result<DataType> {
         Ok(self.definition.output.arrow())
     }
-    fn accumulator(&self, _: AccumulatorArgs) -> Result<Box<dyn Accumulator>> {
-        exec_err!("Wasm aggregate execution is unavailable")
+    fn accumulator(&self, args: AccumulatorArgs) -> Result<Box<dyn Accumulator>> {
+        if args.is_distinct || !args.order_bys.is_empty() {
+            return exec_err!("Unsupported Wasm aggregate modifier");
+        }
+        Ok(Box::new(aggregate::Groups::new(self.clone())?))
+    }
+    fn state_fields(
+        &self,
+        args: datafusion::logical_expr::function::StateFieldsArgs,
+    ) -> Result<Vec<FieldRef>> {
+        Ok(vec![Arc::new(Field::new(
+            format!("{}[wasm]", args.name),
+            DataType::Binary,
+            false,
+        ))])
+    }
+    fn groups_accumulator_supported(&self, args: AccumulatorArgs) -> bool {
+        !args.is_distinct && args.order_bys.is_empty()
+    }
+    fn create_groups_accumulator(
+        &self,
+        args: AccumulatorArgs,
+    ) -> Result<Box<dyn datafusion::logical_expr::GroupsAccumulator>> {
+        if !self.groups_accumulator_supported(args) {
+            return exec_err!("Unsupported Wasm aggregate modifier");
+        }
+        Ok(Box::new(aggregate::Groups::new(self.clone())?))
     }
 }
 impl WindowUDFImpl for Call {
@@ -369,7 +398,18 @@ impl Call {
                 }
                 &w.params.args
             }
-            Expr::AggregateFunction(a) if self.definition.kind == Kind::Aggregate => &a.params.args,
+            Expr::AggregateFunction(a) if self.definition.kind == Kind::Aggregate => {
+                if a.params.distinct || !a.params.order_by.is_empty() {
+                    return exec_err!("Unsupported Wasm aggregate modifier");
+                }
+                if let Some(treatment) = &a.params.null_treatment {
+                    self.respect_nulls = matches!(
+                        treatment,
+                        datafusion::logical_expr::expr::NullTreatment::RespectNulls
+                    );
+                }
+                &a.params.args
+            }
             Expr::ScalarFunction(s) if self.definition.kind == Kind::Scalar => &s.args,
             _ => return exec_err!("Component function used in the wrong SQL role"),
         };
