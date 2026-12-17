@@ -625,60 +625,8 @@ impl Document {
         }
         if tables {
             self.tables(&root, start, scope, &mut items);
-            let context = before.as_ref().and_then(|token| token.parent());
-            let component = |node: &SyntaxNode| {
-                node.ancestors()
-                    .find(|n| n.kind() == SyntaxKind::COMPONENT_BODY)
-            };
-            let owner = context.as_ref().and_then(component);
-            let producer = context.is_some_and(|node| {
-                node.ancestors()
-                    .any(|n| n.kind() == SyntaxKind::CREATE_EVENT_STREAM_STMT)
-            });
-            if producer {
-                items.simple(
-                    "avenger.events".into(),
-                    CompletionKind::Table,
-                    None,
-                    rank::COLUMN,
-                );
-                items.simple(
-                    "MERGE_EVENTS".into(),
-                    CompletionKind::Query,
-                    None,
-                    rank::COLUMN,
-                );
-            } else {
-                items.simple(
-                    "NEW_EVENTS(avenger.events)".into(),
-                    CompletionKind::Query,
-                    Some("new input events".into()),
-                    rank::COLUMN,
-                );
-            }
-            for stream in root
-                .descendants()
-                .filter_map(ast::CreateEventStreamStmt::cast)
-            {
-                if stream.syntax().text_range().end() > start
-                    || component(stream.syntax()).is_some_and(|body| Some(&body) != owner.as_ref())
-                {
-                    continue;
-                }
-                if let Some(names) = stream.path().and_then(|p| p.names()) {
-                    let name = crate::quote(&names.join("."));
-                    let label = if producer {
-                        name
-                    } else {
-                        format!("NEW_EVENTS({name})")
-                    };
-                    items.simple(
-                        label,
-                        CompletionKind::Query,
-                        Some("event stream".into()),
-                        rank::COLUMN,
-                    );
-                }
+            if let Some(token) = &before {
+                event_sources(&root, token, start, &mut items);
             }
         }
         if tables || table_functions {
@@ -2382,6 +2330,72 @@ fn struct_fields(ty: &DataType) -> Option<Vec<(String, String)>> {
                 .collect(),
         ),
         _ => None,
+    }
+}
+
+/// Only a stream definition can read a producer directly. A SET or a typed table
+/// can keep a cursor across deliveries and read NEW_EVENTS, even in a subquery.
+fn event_sources(root: &SyntaxNode, before: &SyntaxToken, start: Offset, items: &mut Items) {
+    let Some(producer) = before
+        .parent_ancestors()
+        .find_map(|node| match ast::Stmt::cast(node)? {
+            ast::Stmt::CreateEventStreamStmt(_) => Some(true),
+            ast::Stmt::SetStmt(_) => Some(false),
+            ast::Stmt::CreateTableStmt(table) if table.column_list().is_some() => Some(false),
+            _ => None,
+        })
+    else {
+        return;
+    };
+    let component = |node: &SyntaxNode| {
+        node.ancestors()
+            .find(|n| n.kind() == SyntaxKind::COMPONENT_BODY)
+    };
+    let owner = before.parent().as_ref().and_then(component);
+    if producer {
+        items.simple(
+            "avenger.events".into(),
+            CompletionKind::Table,
+            None,
+            rank::COLUMN,
+        );
+        items.simple(
+            "MERGE_EVENTS".into(),
+            CompletionKind::Query,
+            None,
+            rank::COLUMN,
+        );
+    } else {
+        items.simple(
+            "NEW_EVENTS(avenger.events)".into(),
+            CompletionKind::Query,
+            Some("new input events".into()),
+            rank::COLUMN,
+        );
+    }
+    for stream in root
+        .descendants()
+        .filter_map(ast::CreateEventStreamStmt::cast)
+    {
+        if stream.syntax().text_range().end() > start
+            || component(stream.syntax()).is_some_and(|body| Some(&body) != owner.as_ref())
+        {
+            continue;
+        }
+        if let Some(names) = stream.path().and_then(|p| p.names()) {
+            let name = crate::quote(&names.join("."));
+            let label = if producer {
+                name
+            } else {
+                format!("NEW_EVENTS({name})")
+            };
+            items.simple(
+                label,
+                CompletionKind::Query,
+                Some("event stream".into()),
+                rank::COLUMN,
+            );
+        }
     }
 }
 
