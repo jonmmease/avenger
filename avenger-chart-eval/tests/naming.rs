@@ -21,11 +21,6 @@ const FILLED: &str = "a setting of the mark that chooses between filling and out
 
 /// The style fields that are not a leaf of their node by name, with the reason.
 const EXCEPTIONS: &[(&str, &str, &str)] = &[
-    (
-        "Layout",
-        "wrap_mode",
-        "The CSS extension uses the -avenger- prefix.",
-    ),
     ("LayoutItem", "row", "The start line is grid-row-start."),
     (
         "LayoutItem",

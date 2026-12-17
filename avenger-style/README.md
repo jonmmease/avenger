@@ -113,7 +113,7 @@ The direct children of `plot[type=layout]` are plots, widgets and reserved blank
 
 A `layout` or `text_box` can have a background and border on its own, in a composition or as an overlay. Use `plot-area` to decorate the drawing rectangle inside a coordinate plot.
 
-A row is the default. Set `flex-direction: column` for a single column. The `flex` shorthand accepts `auto`, `none` or all three values for growth, shrinkage and basis. Use `-avenger-wrap-mode: column` to place one item on each line when a wrapping row runs out of room. Use `-avenger-flex-length` for a fixed slot. A hidden child keeps its place only when its chart reserves a slot.
+A row is the default. Set `flex-direction: column` for a single column. The `flex` shorthand accepts `auto`, `none` or all three values for growth, shrinkage and basis. Set `flex-wrap: wrap` to break a row across lines. Use `-avenger-flex-length` for a fixed slot. A hidden child keeps its place only when its chart reserves a slot.
 
 ## Selectors
 
@@ -239,7 +239,6 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `align` | `true \| false \| auto \| left \| center \| right` | `auto` | no | `plot-area`, `mark` |
 | `flex-direction` | `row \| column` | `row` | no | `plot` |
 | `flex-wrap` | `nowrap \| wrap` | `nowrap` | no | `plot` |
-| `-avenger-wrap-mode` | `greedy \| column` | `greedy` | no | `plot` |
 | `grid-template-columns` | `none \| [ auto \| <length [0,∞]> \| <positive-fr> ]+` | `none` | no | `plot` |
 | `grid-template-rows` | `none \| [ auto \| <length [0,∞]> \| <positive-fr> ]+` | `none` | no | `plot` |
 | `grid-column-start` | `auto \| <positive-integer>` | `auto` | no | `plot`, `widget`, `empty` |

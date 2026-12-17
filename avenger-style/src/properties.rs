@@ -241,7 +241,6 @@ properties! {
     Align = "align", false, Syntax::Any(&[Syntax::Boolean, Syntax::Keywords(&["auto", "left", "center", "right"])]), "auto", &[PlotArea, Mark];
     FlexDirection = "flex-direction", false, Syntax::Keywords(&["row", "column"]), "row", PLOT;
     FlexWrap = "flex-wrap", false, Syntax::Keywords(&["nowrap", "wrap"]), "nowrap", PLOT;
-    WrapMode = "-avenger-wrap-mode", false, Syntax::Keywords(&["greedy", "column"]), "greedy", PLOT;
     GridTemplateColumns = "grid-template-columns", false, Syntax::GridTemplate, "none", PLOT;
     GridTemplateRows = "grid-template-rows", false, Syntax::GridTemplate, "none", PLOT;
     GridColumnStart = "grid-column-start", false, Syntax::GridStart, "auto", ITEMS;

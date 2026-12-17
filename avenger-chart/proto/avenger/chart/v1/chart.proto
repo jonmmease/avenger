@@ -566,11 +566,6 @@ enum FlexWrap {
   FLEX_WRAP_NOWRAP = 1;
   FLEX_WRAP_WRAP = 2;
 }
-enum WrapMode {
-  WRAP_MODE_UNSPECIFIED = 0;
-  WRAP_MODE_GREEDY = 1;
-  WRAP_MODE_COLUMN = 2;
-}
 enum LayoutDisplay {
   LAYOUT_DISPLAY_UNSPECIFIED = 0;
   LAYOUT_DISPLAY_FLEX = 1;
@@ -623,8 +618,6 @@ message Layout {
   CrossAlignment align_items = 13;
   // Distribute spare space along the flex main axis or across grid columns.
   JustifyContent justify_content = 14;
-  // Wrap greedily or switch to a single column if the row cannot fit.
-  WrapMode wrap_mode = 15;
   // The name of the container.
   string id = 16;
   // The role for styling and events.

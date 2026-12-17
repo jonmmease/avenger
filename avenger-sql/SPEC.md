@@ -439,7 +439,7 @@ FROM UNNEST(['Apples', 'Blood oranges', 'Cherries']) AS fruit
    ) AS chart
 ```
 
-- `layout_agg` keeps each item's options with its chart through sorting. Break ties in `ORDER BY` for a stable order. A wrapping row starts a new line before the next item would overflow, then distributes spare width on each line. Set `wrap_mode => 'column'` to switch to one item per line when the row no longer fits.
+- `layout_agg` keeps each item's options with its chart through sorting. Break ties in `ORDER BY` for a stable order. A wrapping row starts a new line before the next item would overflow, then distributes spare width on each line. Use a container rule to switch to a column at a chosen width.
 - `gap` and `padding` default to zero. Override them with `row_gap`, `column_gap` or a side such as `padding_top`. `justify_content` positions items along the main axis. Use `'space_between'` to push the first and last items to the edges. `align_items` defaults to `'stretch'` across the line. Use `'start'`, `'center'` or `'end'` to fit children to their contents.
 - Wrap a direct child in `item` to size its box, including guides. For example, `layout(icon, item(slider, flex_grow => 1), label)` gives the slider the spare width. `flex_basis` accepts pixels or `'auto'` for the measured size. Growth defaults to 0 and shrinkage to 1. Use `min_width` and `max_width` for a row, or `min_height` and `max_height` for a column. For a fixed slot use `item(icon, length => 14)` alone. Content can overflow a fixed slot. `align_self` overrides the cross-axis alignment for one item.
 - Both functions omit NULL children. `item(NULL, reserve => TRUE, length => 64)` keeps a blank slot with no hit target. A child hidden by `display: none` follows the same rule.

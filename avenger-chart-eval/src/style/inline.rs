@@ -35,7 +35,6 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
             "flex_direction",
             "flex_wrap",
             "display",
-            "wrap_mode",
             "columns",
             "grid_template_columns",
             "grid_template_rows",
@@ -1410,16 +1409,6 @@ pub(crate) fn layout(tree: &mut Styled, node: NodeId, p: &proto::Layout) {
         match p.flex_wrap() {
             proto::FlexWrap::Wrap => Some("wrap"),
             proto::FlexWrap::Nowrap => Some("nowrap"),
-            _ => None,
-        },
-    );
-    keyword(
-        tree,
-        node,
-        Property::WrapMode,
-        match p.wrap_mode() {
-            proto::WrapMode::Column => Some("column"),
-            proto::WrapMode::Greedy => Some("greedy"),
             _ => None,
         },
     );

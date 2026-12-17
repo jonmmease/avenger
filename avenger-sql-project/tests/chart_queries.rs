@@ -1336,7 +1336,7 @@ async fn layout_keys_and_grouped_text_survive_baking() {
       layer(mark_canvas_rect(x=>1,y=>1,width=>12,height=>12,interactive=>FALSE),width=>14,height=>14),
       item(text_box(label), flex_grow => id),padding=>4,id=>'choice',keys=>['id'],interactive=>TRUE
     ) AS item GROUP BY id,label
-    |> AGGREGATE layout_agg(item, flex_wrap => 'wrap', wrap_mode => 'column', align_items => 'end' ORDER BY id DESC) AS chart";
+    |> AGGREGATE layout_agg(item, flex_wrap => 'wrap', align_items => 'end' ORDER BY id DESC) AS chart";
     let (_root, project) = one_partition().await;
     let query = project.run_chart(CHART, sql).await.unwrap();
     for graph in three_graphs(&[query]).await {
@@ -1351,7 +1351,7 @@ async fn layout_keys_and_grouped_text_survive_baking() {
         let Some(Node::Layout(flow)) = &c.root().node else {
             panic!("flow")
         };
-        assert_eq!(flow.wrap_mode(), avenger_chart::proto::WrapMode::Column);
+        assert_eq!(flow.flex_wrap(), avenger_chart::proto::FlexWrap::Wrap);
         assert_eq!(
             flow.align_items(),
             avenger_chart::proto::CrossAlignment::End

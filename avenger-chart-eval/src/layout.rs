@@ -1007,11 +1007,7 @@ impl Lowering<'_> {
                 let mut flex = if column {
                     Flex::column()
                 } else if style.keyword(Property::FlexWrap) == Some("wrap") {
-                    Flex::wrap(if style.keyword(Property::WrapMode) == Some("column") {
-                        FlexWrap::OnePerLine
-                    } else {
-                        FlexWrap::Greedy
-                    })
+                    Flex::wrap(FlexWrap::Greedy)
                 } else {
                     Flex::row()
                 }

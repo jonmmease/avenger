@@ -575,58 +575,41 @@ fn titles_of_compositions_run_along_their_side() {
 
 #[test]
 fn layout_reflows_at_the_padded_breakpoint() {
-    use avenger_chart::proto::{FlexWrap, Layout, TextBox, WrapMode};
-    for wrap in [WrapMode::Greedy, WrapMode::Column] {
-        let items = ["a", "b", "c"].map(|name| {
-            Layout::builder()
-                .gap(6.)
-                .id(name)
-                .interactive(true)
-                .children([TextBox::new(name).min_width(60.)])
-        });
-        let chart = Chart::builder(
-            Layout::builder()
-                .flex_wrap(FlexWrap::Wrap)
-                .gap(6.)
-                .children(items)
-                .wrap_mode(wrap)
-                .padding(4.),
-        )
-        .padding_left(0.)
-        .padding_right(0.)
-        .padding_top(0.)
-        .padding_bottom(0.)
-        .build()
-        .unwrap();
-        let mut eval = evaluator(&chart);
-        for width in [200., 199., 200.] {
-            let evaluated = eval.evaluate(&host([width, 200.])).unwrap();
-            let boxes = evaluated.boxes;
-            assert_eq!(boxes.len(), 3);
-            let rects = boxes.iter().map(|b| b.rect).collect::<Vec<_>>();
-            let [x, y, w, h] = rects[0];
-            assert_eq!([x, y, w], [4., 4., 60.], "{rects:?}");
-            assert_eq!(
-                rects[1][0],
-                if width == 200. || wrap == WrapMode::Greedy {
-                    70.
-                } else {
-                    4.
-                },
-                "{rects:?}"
-            );
-            assert_eq!(
-                rects[2][1],
-                if width == 200. {
-                    4.
-                } else if wrap == WrapMode::Greedy {
-                    4. + h + 6.
-                } else {
-                    4. + 2. * (h + 6.)
-                },
-                "{rects:?}"
-            );
-        }
+    use avenger_chart::proto::{FlexWrap, Layout, TextBox};
+    let items = ["a", "b", "c"].map(|name| {
+        Layout::builder()
+            .gap(6.)
+            .id(name)
+            .interactive(true)
+            .children([TextBox::new(name).min_width(60.)])
+    });
+    let chart = Chart::builder(
+        Layout::builder()
+            .flex_wrap(FlexWrap::Wrap)
+            .gap(6.)
+            .children(items)
+            .padding(4.),
+    )
+    .padding_left(0.)
+    .padding_right(0.)
+    .padding_top(0.)
+    .padding_bottom(0.)
+    .build()
+    .unwrap();
+    let mut eval = evaluator(&chart);
+    for width in [200., 199., 200.] {
+        let evaluated = eval.evaluate(&host([width, 200.])).unwrap();
+        let boxes = evaluated.boxes;
+        assert_eq!(boxes.len(), 3);
+        let rects = boxes.iter().map(|b| b.rect).collect::<Vec<_>>();
+        let [x, y, w, h] = rects[0];
+        assert_eq!([x, y, w], [4., 4., 60.], "{rects:?}");
+        assert_eq!(rects[1][0], 70., "{rects:?}");
+        assert_eq!(
+            rects[2][1],
+            if width == 200. { 4. } else { 4. + h + 6. },
+            "{rects:?}"
+        );
     }
 }
 
