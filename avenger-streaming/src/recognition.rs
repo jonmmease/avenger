@@ -1,0 +1,235 @@
+//! DEFINE runs once per surviving row. Only finalized rows enter the
+//! reusable, single-partition aggregate plan for MEASURES.
+use super::{Program, Rows};
+use crate::{
+    declaration::Recognition,
+    reuse::{BatchSlot, BatchSlotTable, Reusable},
+};
+use avenger_datafusion_transforms::match_recognize::resume::Resume;
+use datafusion::{
+    arrow::{
+        array::{
+            Array, ArrayRef, AsArray, Int64Array, RecordBatch, StringArray, UInt32Array,
+            new_null_array,
+        },
+        compute::{concat, concat_batches, sort_to_indices, take, take_record_batch},
+        datatypes::{Int64Type, SchemaRef},
+    },
+    common::{
+        DataFusionError, Result, exec_err,
+        tree_node::{Transformed, TreeNode},
+    },
+    datasource::provider_as_source,
+    logical_expr::LogicalPlan,
+    prelude::SessionContext,
+};
+use std::{collections::VecDeque, sync::Arc};
+
+pub(super) struct Machine {
+    pre: Program,
+    flags: Program,
+    schema: SchemaRef,
+    previous: Vec<(usize, ArrayRef)>,
+    names: Vec<String>,
+    matcher: Resume,
+    retained: VecDeque<RecordBatch>,
+    bytes: usize,
+    measures: Measures,
+}
+
+fn input_schema(plan: &LogicalPlan) -> SchemaRef {
+    let mut node = plan;
+    while let [input] = node.inputs().as_slice() {
+        node = input;
+    }
+    Arc::new(node.schema().as_arrow().clone())
+}
+
+impl Machine {
+    pub(super) fn new(spec: &Recognition) -> Result<Self> {
+        let previous = spec
+            .previous
+            .iter()
+            .map(|&i| {
+                (
+                    i,
+                    new_null_array(spec.input.schema().field(i).data_type(), 1),
+                )
+            })
+            .collect();
+        Ok(Self {
+            pre: Program::compile(&spec.input)?,
+            flags: Program::compile(&spec.defined)?,
+            schema: input_schema(&spec.defined),
+            previous,
+            names: spec.names.clone(),
+            matcher: Resume::new(&spec.pattern).map_err(DataFusionError::Plan)?,
+            retained: VecDeque::new(),
+            bytes: 0,
+            measures: Measures::new(&spec.measures)?,
+        })
+    }
+
+    fn conditions(&mut self, rows: &Rows) -> Result<RecordBatch> {
+        let n = rows.batch.num_rows();
+        let mut columns = rows.batch.columns().to_vec();
+        for (index, last) in &mut self.previous {
+            let current = rows.batch.column(*index);
+            let shifted = concat(&[last.as_ref(), current.slice(0, n - 1).as_ref()])?;
+            *last = take(current, &UInt32Array::from(vec![(n - 1) as u32]), None)?;
+            columns.push(shifted);
+        }
+        let input = Rows {
+            batch: RecordBatch::try_new(self.schema.clone(), columns)?,
+            host: rows.host.clone(),
+        };
+        Ok(self
+            .flags
+            .apply(input)?
+            .expect("DEFINE preserves all rows")
+            .batch)
+    }
+
+    pub(super) async fn apply(&mut self, input: Rows) -> Result<Option<Rows>> {
+        let Some(rows) = self.pre.apply(input)? else {
+            return Ok(None);
+        };
+        let flags = self.conditions(&rows)?;
+        let mut matches = vec![];
+        let mut hosts = vec![];
+        let base = self.matcher.start();
+        let n = rows.batch.num_rows();
+        for i in 0..n {
+            let meets = flags
+                .columns()
+                .iter()
+                .map(|c| c.is_valid(i) && c.as_boolean().value(i))
+                .collect();
+            self.matcher.feed(meets, &mut matches);
+            hosts.resize(matches.len(), rows.host.value(i));
+            if self.matcher.retained_bytes() > 256 * 1024 * 1024 {
+                return exec_err!("Stream matcher exceeded its memory budget");
+            }
+        }
+        self.bytes += rows.batch.get_array_memory_size();
+        self.retained.push_back(rows.batch);
+        let mut settled = self.matcher.start() - base;
+        let mut pieces = vec![];
+        while settled > 0 {
+            let batch = self
+                .retained
+                .pop_front()
+                .expect("one payload per eligible row");
+            self.bytes -= batch.get_array_memory_size();
+            let consumed = settled.min(batch.num_rows());
+            if !matches.is_empty() {
+                pieces.push(batch.slice(0, consumed))
+            }
+            if consumed < batch.num_rows() {
+                let rest = batch.slice(consumed, batch.num_rows() - consumed);
+                self.bytes += rest.get_array_memory_size();
+                self.retained.push_front(rest)
+            }
+            settled -= consumed;
+        }
+        if self.bytes + self.matcher.retained_bytes() > 256 * 1024 * 1024 {
+            return exec_err!("Unsettled stream matches exceeded their memory budget");
+        }
+        if matches.is_empty() {
+            return Ok(None);
+        }
+        let payload = concat_batches(&pieces[0].schema(), &pieces)?;
+        let mut indices = vec![];
+        let mut positions = vec![];
+        let mut numbers = vec![];
+        let mut classes = vec![];
+        for m in matches {
+            for (j, label) in m.variables.into_iter().enumerate() {
+                let row = m.start + j;
+                indices.push((row - base) as u32);
+                positions.push((row + 1) as i64);
+                numbers.push(m.number as i64);
+                classes.push(self.names[label].as_str());
+            }
+        }
+        let mut columns = take_record_batch(&payload, &UInt32Array::from(indices))?
+            .columns()
+            .to_vec();
+        columns.push(Arc::new(Int64Array::from(positions)));
+        columns.push(Arc::new(Int64Array::from(numbers)));
+        columns.push(Arc::new(StringArray::from(classes)));
+        let batch = self.measures.run(columns).await?;
+        if batch.num_rows() != hosts.len() {
+            return exec_err!("Expected one row per settled match");
+        }
+        Ok(Some(Rows {
+            batch,
+            host: Int64Array::from(hosts),
+        }))
+    }
+}
+
+struct Measures {
+    slot: BatchSlot,
+    schema: SchemaRef,
+    plan: LogicalPlan,
+    state: datafusion::execution::context::SessionState,
+    physical: Option<Arc<Reusable>>,
+}
+struct Clear(BatchSlot);
+impl Drop for Clear {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().clear()
+    }
+}
+
+impl Measures {
+    fn new(plan: &LogicalPlan) -> Result<Self> {
+        let slot = BatchSlot::default();
+        let schema = input_schema(plan);
+        let table = Arc::new(BatchSlotTable::new(schema.clone(), slot.clone()));
+        let plan = plan
+            .clone()
+            .transform_up(|node| match node {
+                LogicalPlan::TableScan(mut scan) => {
+                    scan.source = provider_as_source(table.clone());
+                    Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
+                }
+                _ => Ok(Transformed::no(node)),
+            })?
+            .data;
+        let state = crate::small::small_state(&SessionContext::new().state());
+        Ok(Self {
+            slot,
+            schema,
+            plan,
+            state,
+            physical: None,
+        })
+    }
+    async fn run(&mut self, columns: Vec<ArrayRef>) -> Result<RecordBatch> {
+        let batch = RecordBatch::try_new(self.schema.clone(), columns)?;
+        let _clear = Clear(self.slot.clone());
+        self.slot.lock().unwrap().push(batch);
+        if self.physical.is_none() {
+            self.physical = Some(Reusable::new(
+                self.state.create_physical_plan(&self.plan).await?,
+            ));
+        }
+        let lease = self
+            .physical
+            .as_ref()
+            .unwrap()
+            .take()
+            .expect("a machine has exclusive access");
+        let result = lease.collect(self.state.task_ctx()).await?;
+        let all = concat_batches(&lease.physical().schema(), &result)?;
+        let last = all.num_columns() - 1;
+        let ordinals = all.column(last).as_primitive::<Int64Type>();
+        let order = sort_to_indices(ordinals, None, None)?;
+        Ok(take_record_batch(
+            &all.project(&(0..last).collect::<Vec<_>>())?,
+            &order,
+        )?)
+    }
+}

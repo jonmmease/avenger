@@ -7204,3 +7204,44 @@ async fn event_stream_merge_orders_by_host_and_promotes_missing_fields() {
         )
     );
 }
+
+#[tokio::test]
+async fn event_stream_completed_matches_cross_batches_and_keep_publication_order() {
+    let text="CREATE EVENT STREAM gestures AS (
+        FROM avenger.events |> SELECT type,seq AS original
+        |> MATCH_RECOGNIZE (
+            MEASURES FIRST(press.original) AS began, LAST(release.original) AS ended
+            PATTERN (press release)
+            DEFINE press AS type='mouse_down', release AS type='mouse_up' AND PREV(type)='mouse_down'
+        )
+        |> EXTEND ended-began AS distance
+    );
+    CREATE TABLE seen (a INT64, b INT64, d INT64) OPTIONS(every='frame') AS (
+       FROM NEW_EVENTS(gestures) |> SELECT began,ended,distance
+    );
+    FROM seen |> ORDER BY a";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    tick(&graph, 0).await;
+    let frames = clicks(&["a", "b"]);
+    graph.push(frames[1].slice(0, 1)).await.unwrap();
+    tick(&graph, 10).await;
+    graph
+        .push_frames(vec![frames[1].slice(1, 2), frames[3].clone()])
+        .await
+        .unwrap();
+    tick(&graph, 20).await;
+    assert!(
+        graph.stream_errors().is_empty(),
+        "{:?}",
+        graph.stream_errors()
+    );
+    assert_eq!(
+        first_rows(&graph).await,
+        table("a,b,d", &["1,2,1", "4,5,1"])
+    );
+    graph.push(frames[1].clone()).await.unwrap();
+    tick(&graph, 30).await;
+    assert_eq!(first_rows(&graph).await, table("a,b,d", &["7,8,1"]));
+}

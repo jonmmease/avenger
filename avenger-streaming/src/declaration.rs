@@ -12,5 +12,16 @@ pub struct Stream {
     /// Row-local operations over a single typed input. The final projection
     /// produces only the payload. The runtime supplies the sequence.
     pub plan: LogicalPlan,
+    pub recognition: Option<Recognition>,
     pub schema: SchemaRef,
+}
+
+#[derive(Clone, Debug)]
+pub struct Recognition {
+    pub input: LogicalPlan,
+    pub defined: LogicalPlan,
+    pub previous: Vec<usize>,
+    pub names: Vec<String>,
+    pub pattern: avenger_datafusion_transforms::match_recognize::Pattern,
+    pub measures: LogicalPlan,
 }

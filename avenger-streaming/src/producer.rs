@@ -22,6 +22,8 @@ use std::{
 
 #[path = "merge.rs"]
 mod merge;
+#[path = "recognition.rs"]
+mod recognition;
 
 type Scalar = Arc<dyn PhysicalExpr>;
 enum Stage {
@@ -38,7 +40,7 @@ impl Program {
         let mut cursor = plan;
         loop {
             match cursor {
-                LogicalPlan::TableScan(_) => break,
+                LogicalPlan::TableScan(_) | LogicalPlan::EmptyRelation(_) => break,
                 LogicalPlan::Projection(p) => {
                     let exprs = p
                         .expr
@@ -111,6 +113,7 @@ pub struct Producer {
     pub spec: Arc<Stream>,
     pub log: EventLog,
     inputs: Vec<Arc<Producer>>,
+    machine: Option<futures::lock::Mutex<Option<recognition::Machine>>>,
     program: Program,
     merge: Option<merge::Merge>,
     fault: OnceLock<Arc<str>>,
@@ -128,7 +131,10 @@ impl Producers {
             if spec.inputs.len() != spec.align.len() {
                 return plan_err!("Each MERGE_EVENTS input needs a projection");
             }
-            Some(merge::Merge::new(&spec.plan, &spec.align)?)
+            Some(merge::Merge::new(
+                spec.recognition.as_ref().map_or(&spec.plan, |m| &m.input),
+                &spec.align,
+            )?)
         } else {
             None
         };
@@ -141,6 +147,12 @@ impl Producers {
         let source = Arc::new(Producer {
             spec: spec.clone(),
             inputs,
+            machine: spec
+                .recognition
+                .as_ref()
+                .map(recognition::Machine::new)
+                .transpose()?
+                .map(|m| futures::lock::Mutex::new(Some(m))),
             program: Program::compile(&spec.plan)?,
             merge,
             log: EventLog::new(Arc::new(payload))?,
@@ -186,6 +198,20 @@ impl Producer {
         };
         let Some(input) = input else { return Ok(None) };
         self.executions.fetch_add(1, Ordering::Relaxed);
+        let input = if let Some(machine) = &self.machine {
+            let mut state = machine.lock().await;
+            let Some(output) = state
+                .as_mut()
+                .expect("a healthy matcher")
+                .apply(input)
+                .await?
+            else {
+                return Ok(None);
+            };
+            output
+        } else {
+            input
+        };
         let Some(mut rows) = self.program.apply(input)? else {
             return Ok(None);
         };
@@ -218,6 +244,9 @@ pub async fn deliver(order: &[Arc<Producer>], frames: &[RecordBatch]) -> Result<
         }
         if let Some(cause) = source.inputs.iter().find_map(|p| p.fault.get()) {
             let _ = source.fault.set(cause.clone());
+            if let Some(m) = &source.machine {
+                m.lock().await.take();
+            }
             continue;
         }
         match source.run(&raw, &results).await {
@@ -233,6 +262,9 @@ pub async fn deliver(order: &[Arc<Producer>], frames: &[RecordBatch]) -> Result<
                     raw.host.value(raw.host.len() - 1)
                 );
                 let _ = source.fault.set(message.into());
+                if let Some(m) = &source.machine {
+                    m.lock().await.take();
+                }
                 changed = true;
             }
         }

@@ -186,6 +186,11 @@ impl Panel {
             .map(|s| self.bind_stream(s))
             .collect::<Result<_>>()?;
         bound.plan = self.plan(&stream.plan)?;
+        if let Some(m) = &mut bound.recognition {
+            m.input = self.plan(&m.input)?;
+            m.defined = self.plan(&m.defined)?;
+            m.measures = self.plan(&m.measures)?;
+        }
         Ok(Arc::new(bound))
     }
 
