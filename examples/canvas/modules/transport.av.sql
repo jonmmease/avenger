@@ -31,7 +31,7 @@ BEGIN
 
   FROM one_row
   |> SELECT current_frame AS frame_number
-  |> AGGREGATE flex_row(
+  |> AGGREGATE layout(
        layer(
          mark_canvas_rect(x => 0, y => 0, width => 48, height => 24,
                           corner_radius => 5, fill => '#176b63', id => 'reset'),
@@ -39,7 +39,7 @@ BEGIN
                           fill => 'white', interactive => FALSE),
          width => 48, height => 24
        ),
-       flex(
+       item(
            layer(
              mark_rule(y => value(0.5), stroke => '#8fbcb4', stroke_width => 3),
              mark_symbol(x => x(frame_number, scale => scale(domain => [0, 100]), axis => FALSE),
@@ -47,9 +47,9 @@ BEGIN
                          fill => '#176b63', id => 'thumb', coord => cartesian(inset_x => 7)),
              min_width => 64, preferred_width => 200, height => 24
            ),
-           grow => 1,
+           flex_grow => 1
        ),
        text_box(current_frame, measure_over => [888], text_align => 'end'),
-       padding => 4, gap => 10
+       align_items => 'center', padding => 4, gap => 10
      ) AS chart;
 END;
