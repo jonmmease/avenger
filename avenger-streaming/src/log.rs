@@ -244,6 +244,15 @@ impl EventLog {
 
     /// A graph with only unread consumers does not populate the history table.
     pub async fn append_frame(&self, events: RecordBatch, history: bool) -> Result<Range<i64>> {
+        Ok(self.append_numbered(events, history).await?.0)
+    }
+
+    /// Give the producer graph the exact immutable batch that was accepted.
+    pub async fn append_numbered(
+        &self,
+        events: RecordBatch,
+        history: bool,
+    ) -> Result<(Range<i64>, RecordBatch)> {
         let input = &self.inner.input;
         let fits = events.num_columns() == input.fields().len()
             && (events.schema().fields().iter().zip(input.fields())).all(|(found, want)| {
@@ -266,7 +275,7 @@ impl EventLog {
         };
         let count = next - first;
         if count == 0 {
-            return Ok(first..first);
+            return Ok((first..first, RecordBatch::new_empty(self.schema())));
         }
         let seq: ArrayRef = Arc::new(Int64Array::from_iter_values(first..next));
         let mut columns = vec![seq];
@@ -286,7 +295,7 @@ impl EventLog {
         };
         if !history {
             publish(&mut queue)?;
-            return Ok(first..next);
+            return Ok((first..next, batch));
         }
         let Some(len) = self.len().checked_add(batch.num_rows()) else {
             return datafusion::common::exec_err!("event history exceeds address space");
@@ -318,11 +327,11 @@ impl EventLog {
             }
         } else {
             publish(&mut queue)?;
-            batches.push(batch);
+            batches.push(batch.clone());
             extents.push(batch_extents);
         }
         self.inner.history_len.store(len, Ordering::SeqCst);
-        Ok(first..next)
+        Ok((first..next, batch))
     }
 
     /// The run of the front of `key` that a plan over the log holds (if it has not evicted final

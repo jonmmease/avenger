@@ -22,6 +22,7 @@ mod front;
 mod fronts;
 mod hazards;
 mod log;
+pub mod producer;
 mod unread;
 pub use unread::Retention;
 mod matching;

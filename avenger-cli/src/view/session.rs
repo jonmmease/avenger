@@ -163,6 +163,8 @@ pub struct Session {
 /// Native inputs and the last accepted delivery survive a reload.
 #[derive(Default, Clone)]
 struct Interaction {
+    // A diagnostic can change on a delivery whose visible rows stay equal.
+    stream_errors: BTreeSet<String>,
     selections: BTreeMap<String, Vec<Clause>>,
     variables: BTreeMap<String, ScalarValue>,
     writers: WriterSnapshot,
@@ -632,7 +634,16 @@ impl Session {
                 )
                 .await
             {
-                Ok(updated) => changed |= updated,
+                Ok(updated) => {
+                    changed |= updated;
+                    if updated {
+                        let errors = graph.stream_errors();
+                        for message in errors.difference(&self.inputs.stream_errors) {
+                            eprintln!("{message}");
+                        }
+                        self.inputs.stream_errors = errors;
+                    }
+                }
                 Err(error) => {
                     // Publish any accepted prefix on the next successful pass.
                     self.inputs.deferred = true;

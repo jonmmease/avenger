@@ -579,6 +579,7 @@ impl ChartQuery {
                 })
             });
         let mut first_draw = FirstDraw::default();
+        let mut event_producers = avenger_streaming::producer::Producers::default();
         let mut computed_first = HashMap::new();
         let mut writers = Vec::new();
         for schedule in queries.iter().flat_map(|q| &q.query.schedules) {
@@ -828,10 +829,10 @@ impl ChartQuery {
             let mut new_events: Option<NewEvents> = None;
             let mut since = |plan: &LogicalPlan| -> Result<Option<NewEvents>> {
                 if reads_new_events(plan) && new_events.is_none() {
-                    if avenger_sql::analysis::stream_of(plan).is_some() {
-                        return plan_err!("This build cannot run a derived event stream");
-                    }
-                    new_events = Some(NewEvents::new(log)?);
+                    new_events = Some(match avenger_sql::analysis::stream_of(plan) {
+                        Some(spec) => NewEvents::derived(event_producers.resolve(&spec)?)?,
+                        None => NewEvents::new(log)?,
+                    });
                 }
                 Ok(new_events.clone().filter(|_| reads_new_events(plan)))
             };

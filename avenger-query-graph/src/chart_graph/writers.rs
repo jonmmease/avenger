@@ -438,6 +438,17 @@ impl ChartGraph {
         self.computed(slot, params, selections).await
     }
 
+    pub(super) fn retained_writer(&self, writer: &Writer) -> Clause {
+        let name = &writer.recipe.selection;
+        self.held()
+            .accepted
+            .effective
+            .get(name)
+            .and_then(|rows| rows.iter().find(|row| writer.recipe.owns(name, row)))
+            .cloned()
+            .unwrap_or_else(|| writer.recipe.clear())
+    }
+
     pub(super) async fn evaluate_writer(
         &self,
         writer: &Writer,

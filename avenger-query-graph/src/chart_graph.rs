@@ -86,6 +86,7 @@ use crate::{
     task,
 };
 
+mod blocked;
 mod writers;
 pub use writers::{ChartRun, ChartWriter, FirstDraw, WriterSnapshot};
 use writers::{History, Writer};
@@ -823,6 +824,7 @@ enum Every {
 /// tick changed what a chart reads, until a run or the next tick takes them.
 #[derive(Default)]
 struct Held {
+    blocked: Arc<blocked::Blocked>,
     first: Option<FirstDraw>,
     generation: u64,
     accepted: History,
@@ -863,6 +865,7 @@ struct InputReads {
     sources: Vec<usize>,
     tables: BTreeSet<usize>,
     log: bool,
+    reader: Option<NewEvents>,
     definition: u64,
 }
 
@@ -1119,13 +1122,24 @@ impl Events {
     ///
     /// A frame that the log refuses ends the step with its error: the frames before it stay
     /// in the log and apply to the fronts, and the frames after it do not join the log.
-    async fn push(self, frames: Vec<RecordBatch>, history: bool) -> Result<bool> {
+    async fn push(
+        self,
+        frames: Vec<RecordBatch>,
+        history: bool,
+        producers: Vec<Arc<avenger_streaming::producer::Producer>>,
+    ) -> Result<bool> {
+        let mut accepted = vec![];
         let mut fronts = self.fronts.lock().await;
         let mut appended = false;
         let mut refused = None;
         for frame in frames.into_iter().filter(|frame| frame.num_rows() > 0) {
-            match self.log.append_frame(frame, history).await {
-                Ok(_) => appended = true,
+            match self.log.append_numbered(frame, history).await {
+                Ok((_, rows)) => {
+                    appended = true;
+                    if !producers.is_empty() {
+                        accepted.push(rows)
+                    }
+                }
                 Err(error) => {
                     refused = Some(error);
                     break;
@@ -1137,7 +1151,7 @@ impl Events {
             // does, reads the new rows.
             self.store.provider_changed(&self.log.table());
         }
-        let mut changed = false;
+        let mut changed = avenger_streaming::producer::deliver(&producers, &accepted).await?;
         for (_, fronts) in fronts.iter_mut().filter(|_| appended) {
             match fronts.apply().await {
                 Ok(tables) => {
@@ -1672,6 +1686,39 @@ impl ChartGraph {
         found
     }
 
+    fn producers(&self) -> Vec<Arc<avenger_streaming::producer::Producer>> {
+        let mut order = vec![];
+        for reader in self.new_events() {
+            if let Some(source) = &reader.source {
+                source.register(&mut order)
+            }
+        }
+        order
+    }
+
+    /// Root failures persist for the lifetime of the session. Descendants
+    /// blocked by the same cause share its diagnostic.
+    pub fn stream_errors(&self) -> BTreeSet<String> {
+        self.producers()
+            .iter()
+            .filter_map(|source| source.fault().map(str::to_owned))
+            .collect()
+    }
+
+    /// Counts help hosts distinguish shared queues from transient edges.
+    pub fn stream_stats(&self) -> Vec<(String, u64, Option<avenger_streaming::Retention>)> {
+        self.producers()
+            .iter()
+            .map(|source| {
+                (
+                    source.spec.name.clone(),
+                    source.executions(),
+                    source.log.retention(),
+                )
+            })
+            .collect()
+    }
+
     /// Whether a plan of a chart, of a value, or of a table with a schedule reads the events of
     /// the graph's log, or the events since the last tick of its statement, so a host captures
     /// the events of its charts and pushes them.
@@ -1740,7 +1787,13 @@ impl ChartGraph {
             return plan_err!("a graph without a log of events takes no frame");
         };
         let history = !events.plans.is_empty() || events.log.inspects_history();
-        let changed = events.clone().push(frames, history).await?;
+        let changed = events
+            .clone()
+            .push(frames, history, self.producers())
+            .await?;
+        if changed && self.producers().iter().any(|source| source.blocked()) {
+            self.block_dependents()
+        }
         if self.has_writers() {
             self.invalidate();
         }
@@ -1846,12 +1899,16 @@ impl ChartGraph {
             }
             None => None,
         };
+        let mut producers = avenger_streaming::producer::Producers::default();
         let mut new_events = Vec::with_capacity(read.len());
         for old in &read {
             let Some(log) = &log else {
                 return internal_err!("a statement reads the events of a graph without a log");
             };
-            let new = NewEvents::new(log)?;
+            let new = match &old.source {
+                Some(source) => NewEvents::derived(producers.resolve(&source.spec)?)?,
+                None => NewEvents::new(log)?,
+            };
             swaps.push((old.table(), new.table()));
             new_events.push(new);
         }
@@ -2535,6 +2592,9 @@ impl ChartGraph {
         let mut used: Vec<usize> = Vec::new();
         let log = self.events.as_ref().map(|events| &events.log);
         let new_events = self.new_events();
+        if new_events.iter().any(|reader| reader.source.is_some()) {
+            return plan_err!("This build cannot bake a derived event stream");
+        }
         // The position of the events since the last tick of a statement among the file's.
         let events_at = |events: &Option<NewEvents>| {
             let events = events.as_ref()?;
@@ -3320,6 +3380,7 @@ impl ChartGraph {
                     && self.events.as_ref().is_none_or(|e| e.log.position() == 0)
             })
         };
+        let blocked = self.held().blocked.clone();
         let mut outputs = Vec::with_capacity(self.writers.len());
         let mut index = 0;
         let mut position = 0;
@@ -3331,6 +3392,10 @@ impl ChartGraph {
                 .get(outputs.len())
                 .filter(|w| w.values_before == position && w.tables_before == index)
             {
+                if blocked.writers.contains(&outputs.len()) {
+                    outputs.push(self.retained_writer(w));
+                    continue;
+                }
                 let clause = match &handoff {
                     Some(draw) => {
                         let output = &draw.outputs[outputs.len()];
@@ -3354,6 +3419,10 @@ impl ChartGraph {
                 .get(index)
                 .filter(|table| table.values == position)
             {
+                if blocked.statements.contains(&table.schedule.statement) {
+                    index += 1;
+                    continue;
+                }
                 let seed = handoff.as_ref().map(|d| d.tables[index].as_slice());
                 if table.schedule.every == Every::OnChange {
                     done.changed |= self.step(index, &params, &selections, seed).await?;
@@ -3430,6 +3499,10 @@ impl ChartGraph {
                 params.insert(value.placeholder.clone(), current.clone().into());
             }
             let events = group.iter().find_map(|value| value.new_events.as_ref());
+            if blocked.statements.contains(&schedule.statement) {
+                position = end;
+                continue;
+            }
             let mut input = None;
             let turn = match pass {
                 Pass::Tick(_) | Pass::Input if schedule.every == Every::Input => {
@@ -3631,6 +3704,9 @@ impl ChartGraph {
             };
             name.hash(&mut definition);
             inputs.log |= delta.is_some();
+            if let Some(reader) = delta {
+                inputs.reader = Some(reader.clone());
+            }
             if let Some(events) = &self.events {
                 for front in events.plans.iter().filter(|p| of.holds(p.owner)) {
                     inputs.log = true;
@@ -3696,7 +3772,11 @@ impl ChartGraph {
             .clone();
         let mut key = InputKey::default();
         if inputs.log {
-            key.log = self.events.as_ref().map(|events| events.log.position());
+            key.log = inputs
+                .reader
+                .as_ref()
+                .map(|r| r.log.position())
+                .or_else(|| self.events.as_ref().map(|events| events.log.position()));
         }
         for name in &inputs.reads.params {
             if let Some(value) = params.get(name.trim_start_matches('$')) {
@@ -3804,7 +3884,9 @@ impl ChartGraph {
             let mut held = self.held();
             let turned = held.enabled.insert(statement);
             if let (true, Some(events)) = (turned && !held.armed.remove(&statement), events) {
-                events.set_read(events.read().max(held.log));
+                if events.source.is_none() {
+                    events.set_read(events.read().max(held.log));
+                }
             }
             turned
         };
@@ -3962,20 +4044,26 @@ impl ChartGraph {
             .tables
             .iter()
             .filter_map(|t| Some((t.schedule, t.new_events.as_ref()?, t.name.as_str())));
-        let mut through = end;
-        let mut holder = "current delivery";
+        let mut floors = HashMap::new();
         for (schedule, reader, name) in values.chain(tables) {
-            if schedule.every != Every::Input
-                && !held.enabled.contains(&schedule.statement)
-                && !held.armed.contains(&schedule.statement)
+            let end = reader.log.position();
+            let (_, through, holder) = floors
+                .entry(reader.source.as_ref().map(Arc::as_ptr))
+                .or_insert((&reader.log, end, "current delivery"));
+            if held.blocked.statements.contains(&schedule.statement)
+                || (schedule.every != Every::Input
+                    && !held.enabled.contains(&schedule.statement)
+                    && !held.armed.contains(&schedule.statement))
             {
                 reader.set_read(end);
-            } else if reader.read() < through {
-                through = reader.read();
-                holder = name;
+            } else if reader.read() < *through {
+                *through = reader.read();
+                *holder = name;
             }
         }
-        events.log.release(through, holder);
+        for (_, (log, through, holder)) in floors {
+            log.release(through, holder)
+        }
     }
 
     /// Shared capacity retained for unread statements, excluding history and recordings.
@@ -4163,9 +4251,18 @@ impl ChartGraph {
     /// The schedules of the graph's statements on a schedule. A statement of several
     /// variables gives its schedule once for each of them.
     fn schedules(&self) -> impl Iterator<Item = Schedule> + '_ {
-        (self.values.iter().filter_map(|value| value.schedule))
-            .chain(self.tables.iter().map(|table| table.schedule))
-            .filter(|s| s.every != Every::OnChange)
+        (self
+            .values
+            .iter()
+            .filter(|v| !v.new_events.as_ref().is_some_and(NewEvents::blocked))
+            .filter_map(|value| value.schedule))
+        .chain(
+            self.tables
+                .iter()
+                .filter(|t| !t.new_events.as_ref().is_some_and(NewEvents::blocked))
+                .map(|table| table.schedule),
+        )
+        .filter(|s| s.every != Every::OnChange)
     }
 
     /// When the graph next wants a tick, or `None` for a graph without a statement on a
@@ -4181,6 +4278,9 @@ impl ChartGraph {
         let held = self.held();
         let mut next: Option<Duration> = None;
         for schedule in self.schedules() {
+            if held.blocked.statements.contains(&schedule.statement) {
+                continue;
+            }
             if schedule.enabled.is_some() {
                 return Some(NextTick::Frame);
             }
