@@ -2563,7 +2563,7 @@ async fn the_charts_of_a_case_follow_the_variable_of_a_widget() {
         ),
         (
             "a mixed CASE",
-            "IMPORT MODULE observed.*; FROM events |> CASE WHEN least > 4 THEN (|> SELECT 'big' AS k, v) \
+            "IMPORT MODULE observed.*; FROM events |> IF FALSE THEN (|> CROSS JOIN missing) |> CASE WHEN least > 4 THEN (|> SELECT 'big' AS k, v) \
              WHEN v >= 3 THEN (|> SELECT 'hi' AS k, v) ELSE (|> SELECT 'lo' AS k, v) END",
         ),
     ];

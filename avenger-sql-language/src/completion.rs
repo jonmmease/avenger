@@ -190,6 +190,18 @@ impl Items {
         }
     }
 
+    fn guard_name(&mut self, label: String, kind: CompletionKind) {
+        self.push(CompletionItem {
+            filter: None,
+            sort: sort(rank::VARIABLE, &label),
+            insert: quote(&label),
+            label,
+            kind,
+            detail: None,
+            documentation: None,
+        });
+    }
+
     fn simple(&mut self, label: String, kind: CompletionKind, detail: Option<String>, rank: u8) {
         self.described(label, kind, detail, None, rank);
     }
@@ -283,6 +295,69 @@ impl Document {
         let quote = quoted.map(|(_, closed)| closed);
         let before = token_before(&root, start);
         let scope = before.as_ref().and_then(|token| self.scope_at(token));
+
+        if let Some(token) = before.as_ref().filter(|token| static_guard(token)) {
+            let mut values = false;
+            for expected in expected_at(&self.text, start, self.role) {
+                match expected {
+                    Expected::Expression => values = true,
+                    Expected::Type => {
+                        for ty in ["BOOL", "STRING", "INT64", "FLOAT64"] {
+                            items.simple(ty.into(), CompletionKind::Type, None, rank::KEYWORD);
+                        }
+                    }
+                    Expected::Keyword(kind) => {
+                        let word = keyword(kind);
+                        if matches!(
+                            word.as_str(),
+                            "THEN" | "OR" | "AND" | "NOT" | "IS" | "NULL" | "AS"
+                        ) {
+                            items.simple(word, CompletionKind::Keyword, None, rank::KEYWORD);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if values {
+                for word in ["TRUE", "FALSE", "NULL", "CAST", "SAFE_CAST"] {
+                    items.simple(word.into(), CompletionKind::Keyword, None, rank::KEYWORD);
+                }
+                if let Some(f) = token
+                    .parent_ancestors()
+                    .find_map(ast::CreateFunctionStmt::cast)
+                    .filter(|f| {
+                        matches!(
+                            f.function_kind(),
+                            ast::FunctionKind::Scalar | ast::FunctionKind::Table
+                        )
+                    })
+                {
+                    for param in f.param_list().into_iter().flat_map(|p| p.parameters()) {
+                        if matches!(
+                            param.param_type(),
+                            Some(ast::ParamType::TableType(_) | ast::ParamType::AnyTable(_))
+                        ) {
+                            continue;
+                        }
+                        if let Some(name) = param.name().and_then(|name| name.text()) {
+                            items.guard_name(name, CompletionKind::Variable);
+                        }
+                    }
+                }
+                if self.role == Role::Module {
+                    for create in root.descendants().filter_map(ast::CreateConstantStmt::cast) {
+                        if let Some(name) = create
+                            .name_path()
+                            .and_then(|path| path.names())
+                            .and_then(|names| names.into_iter().next())
+                        {
+                            items.guard_name(name, CompletionKind::Constant);
+                        }
+                    }
+                }
+            }
+            return finish(range, replace, items, quote);
+        }
 
         // The first target of a replacement belongs to the input struct.
         if let Some(token) = before.as_ref().filter(|t| t.kind() == SyntaxKind::AS_KW) {
@@ -2470,4 +2545,22 @@ fn range_variable_item(range_variable: &RangeVariable) -> CompletionItem {
         detail: Some(format!("{} columns", range_variable.columns.len())),
         documentation: None,
     }
+}
+
+/// The nearest arm owns the cursor until its THEN. Its subpipeline has ordinary SQL scope.
+pub(crate) fn static_guard(token: &SyntaxToken) -> bool {
+    for node in token.parent_ancestors() {
+        match node.kind() {
+            SyntaxKind::SUBPIPELINE | SyntaxKind::IF_ELSE => return false,
+            SyntaxKind::PIPE_IF | SyntaxKind::IF_ELSE_IF => {
+                return token.kind() != SyntaxKind::PIPE
+                    && !node.children_with_tokens().any(|child| {
+                        child.kind() == SyntaxKind::THEN_KW
+                            && child.text_range().end() <= token.text_range().end()
+                    });
+            }
+            _ => {}
+        }
+    }
+    false
 }

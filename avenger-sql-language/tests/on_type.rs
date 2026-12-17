@@ -227,3 +227,19 @@ fn a_pipe_operator_completes_with_its_pipe_where_one_can_come() {
         );
     }
 }
+
+#[test]
+fn a_pipe_case_aligns_end_with_case() {
+    assert_eq!(
+        typed("FROM t\n|> CASE\n  $0", '\n'),
+        "FROM t\n|> CASE\n    "
+    );
+    assert_eq!(
+        typed("FROM t\n|> CASE\n    WHEN a THEN ()\n    END;$0", ';'),
+        "FROM t\n|> CASE\n    WHEN a THEN ()\n   END;"
+    );
+    assert_eq!(
+        typed("FROM t\n|> CASE\n    WHEN a THEN ()\nEND $0|> LIMIT 1", ' '),
+        "FROM t\n|> CASE\n    WHEN a THEN ()\n   END |> LIMIT 1"
+    );
+}
