@@ -15,7 +15,7 @@ const CLICK_COUNTER: &str = "CREATE COMPONENT click_counter(
 )
 BEGIN
     SET n_clicks = (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -251,7 +251,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "click_counter(id => 'one')",
         ),
         (
-            format!("DECLARE p STRING;\nDECLARE q STRING;\n{PICKER}\nSET q = (FROM avenger.new_events |> SELECT keys.dots.k |> LIMIT 1);\nFROM one_row |> SELECT picker(&p, id => 'one') AS chart"),
+            format!("DECLARE p STRING;\nDECLARE q STRING;\n{PICKER}\nSET q = (FROM NEW_EVENTS(avenger.events) |> SELECT keys.dots.k |> LIMIT 1);\nFROM one_row |> SELECT picker(&p, id => 'one') AS chart"),
             "The mark `dots` is of the view of the instance `one` of the component picker, and the script reads no field of a mark of an instance: read it in the body of picker, and give the script what it needs through a target",
             "dots",
         ),
@@ -448,7 +448,7 @@ FROM one_row |> SELECT panel(&bins) AS chart";
 /// A component whose body reads the key of the latest click on the marks of its view.
 const PICKER: &str = "CREATE COMPONENT picker(OUT picked STRING) BEGIN
     SET picked = (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'dots'
         |> ORDER BY seq DESC
         |> LIMIT 1
@@ -483,7 +483,7 @@ CREATE COMPONENT timer(OUT last INT64) BEGIN
     DECLARE t INT64 DEFAULT 0;
     SET t = t + 1 OPTIONS (every = 1000, events = TRUE);
     SET last = (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'set' AND variable = 't'
         |> ORDER BY seq DESC
         |> LIMIT 1
@@ -541,7 +541,7 @@ const STRIP: &str = "CREATE COMPONENT strip(
 )
 BEGIN
     SET n_clicks = (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'dots'
         |> AGGREGATE COUNT(*)
     );
@@ -640,7 +640,7 @@ async fn a_body_reads_the_keys_of_a_mark_of_a_view_over_the_rows_of_its_call() {
     let text = "DECLARE a STRING;
 CREATE COMPONENT picker(OUT picked STRING, k STRING) BEGIN
     SET picked = (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'dots'
         |> ORDER BY seq DESC
         |> LIMIT 1
@@ -699,7 +699,7 @@ END;";
 const MARKER: &str = "CREATE TOOL marker(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
 BEGIN
     SET n_clicks = (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'rule'
         |> AGGREGATE COUNT(*)
     );
@@ -807,7 +807,7 @@ CREATE COMPONENT pill(OUT clicks INT64)
 OPTIONS (orient = 'top')
 BEGIN
     SET clicks = (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'box'
         |> AGGREGATE COUNT(*)
     );
@@ -1172,7 +1172,7 @@ FROM one_row |> WHERE outer_sel |> AGGREGATE COUNT(*) AS n";
 /// A component that picks a value of the rows of its call into its target, whatever the type.
 const ANY_PICKER: &str = "CREATE COMPONENT picker(OUT picked ANY TYPE, k ANY TYPE) BEGIN
     SET picked = (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'dots'
         |> ORDER BY seq DESC
         |> LIMIT 1
@@ -1313,7 +1313,7 @@ CREATE PRIVATE FUNCTION label(n INT64) AS (CONCAT('clicks: ', CAST(n AS STRING))
 CREATE PUBLIC COMPONENT counter(OUT n_clicks INT64)
 BEGIN
     SET n_clicks = (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -1613,7 +1613,7 @@ fn key_counter(options: &str) -> String {
     format!(
         "CREATE COMPONENT key_counter(OUT presses INT64) {options}
 BEGIN
-  SET presses = (FROM avenger.new_events |> WHERE type = 'key_press' |> AGGREGATE COUNT(*));
+  SET presses = (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'key_press' |> AGGREGATE COUNT(*));
   FROM one_row |> AGGREGATE mark_text(text => 'keys', id => 'label') AS chart;
 END;"
     )
@@ -1713,7 +1713,7 @@ CREATE COMPONENT watcher(OUT last_focus_mark STRING)
 OPTIONS (focusable = TRUE)
 BEGIN
   SET last_focus_mark = (
-    FROM avenger.new_events
+    FROM NEW_EVENTS(avenger.events)
     |> WHERE type IN ('focus', 'blur')
     |> ORDER BY seq DESC
     |> LIMIT 1
@@ -2111,7 +2111,7 @@ fn a_component_cannot_read_raw_history_from_a_module() {
 }
 #[test]
 fn a_read_of_the_new_events_in_a_view_of_a_module_is_an_error_at_the_call() {
-    let module = "MODULE fresh;\nCREATE PUBLIC COMPONENT fresh() BEGIN FROM avenger.new_events |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(COUNT(*) AS STRING), id => 't') AS chart; END;";
+    let module = "MODULE fresh;\nCREATE PUBLIC COMPONENT fresh() BEGIN FROM NEW_EVENTS(avenger.events) |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(COUNT(*) AS STRING), id => 't') AS chart; END;";
     let catalog = pass::catalog().with_module(&["fresh"], module);
     let text = "IMPORT MODULE fresh;\nFROM one_row |> SELECT fresh.fresh(id => 'f') AS chart";
     let analysis = pass::analysis_in(&catalog, text);

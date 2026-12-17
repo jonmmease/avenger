@@ -60,6 +60,8 @@ fn reject_invalid_sources_and_operations() {
 fn one_source_per_statement() {
     for (body,expected) in [
         ("FROM presses","no batch history"),
+        ("SET n = (FROM NEW_EVENTS(presses) |> AGGREGATE COUNT(*)) + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))","already reads NEW_EVENTS(presses)"),
+        ("SET n = (FROM NEW_EVENTS(Avenger.Events) |> AGGREGATE COUNT(*)) + (FROM NEW_EVENTS(keys) |> AGGREGATE COUNT(*))","already reads NEW_EVENTS(avenger.events)"),
         ("FROM NEW_EVENTS(presses)","keeps its place"),
         ("FROM NEW_EVENTS(presses,keys)","exactly one"),
         ("FROM MERGE_EVENTS(presses,keys)","belongs in"),

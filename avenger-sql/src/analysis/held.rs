@@ -23,10 +23,6 @@ use datafusion::{
 /// as the latest tick began.
 pub const PREVIOUS: [&str; 2] = ["avenger", "previous"];
 
-/// The path of the built-in table of the events since the last tick of the statement with a
-/// schedule that reads it, with the columns of [`super::EVENTS`].
-pub const NEW_EVENTS: [&str; 2] = ["avenger", "new_events"];
-
 /// Which rows of a materialized table a read takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tick {
@@ -96,7 +92,7 @@ impl TableProvider for ScheduledRows {
     }
 }
 
-/// The stand-in of [`NEW_EVENTS`] in the plan of a statement with a schedule: a scan of it
+/// The stand-in of `NEW_EVENTS(source)` in the plan of a statement with a schedule: a scan of it
 /// reads the table `log` of every event so far, as the first tick of the statement does.
 #[derive(Clone, Debug)]
 pub struct NewEvents {
@@ -206,7 +202,7 @@ pub fn scheduled_reads(plan: &LogicalPlan) -> Vec<(String, Tick)> {
     reads.into_iter().collect()
 }
 
-/// Whether `plan` scans [`NEW_EVENTS`], in its subqueries too.
+/// Whether `plan` scans `NEW_EVENTS(source)`, in its subqueries too.
 pub fn reads_new_events(plan: &LogicalPlan) -> bool {
     let mut reads = false;
     each_held(plan, |held| reads |= matches!(held, Held::NewEvents(_)));

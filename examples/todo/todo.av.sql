@@ -14,7 +14,7 @@ DECLARE started BOOL DEFAULT FALSE;
 CREATE TABLE tasks (task_id INT64, description STRING, done BOOL, pos INT64) AS (
     FROM avenger.previous.tasks AS tasks
     |> LEFT JOIN (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND button = 'left' AND mark_id = 'toggle'
         |> SELECT keys.toggle.task_id AS hit
         |> AGGREGATE count(*) AS presses GROUP BY hit
@@ -31,7 +31,7 @@ CREATE TABLE tasks (task_id INT64, description STRING, done BOOL, pos INT64) AS 
         if(mod(ifnull(presses, 0), 2) = 1, NOT done, done) AS done,
         pos,
     |> LEFT JOIN (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND button = 'left' AND mark_id = 'remove'
         |> SELECT keys.remove.task_id AS gone
        ) AS deletes ON task_id = deletes.gone
@@ -62,14 +62,14 @@ SET editing = CASE
     WHEN submissions > avenger.previous.seen THEN NULL
     WHEN avenger.previous.editing IS NOT NULL
         AND (
-            FROM avenger.new_events
+            FROM NEW_EVENTS(avenger.events)
             |> WHERE type = 'key_press' AND key = 'Escape' AND focused = 'editor'
             |> AGGREGATE count(*)
         )
             > 0 THEN NULL
     WHEN avenger.previous.editing IS NOT NULL THEN avenger.previous.editing
     ELSE (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'double_click' AND button = 'left' AND mark_id = 'description'
         |> JOIN tasks ON keys.description.task_id = tasks.task_id
         |> ORDER BY seq DESC

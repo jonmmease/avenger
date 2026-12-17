@@ -2650,7 +2650,7 @@ async fn an_instance_of_a_component_counts_the_clicks_on_its_button_in_a_live_gr
 CREATE COMPONENT click_counter(OUT n_clicks INT64)
 BEGIN
     SET n_clicks = IFNULL(n_clicks,0) + (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -2706,7 +2706,7 @@ async fn an_instance_of_a_component_of_a_module_counts_the_clicks_on_its_button(
 CREATE PUBLIC COMPONENT click_counter(OUT n_clicks INT64)
 BEGIN
     SET n_clicks = IFNULL(n_clicks,0) + (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -2755,7 +2755,7 @@ DECLARE last STRING;
 CREATE COMPONENT click_counter(OUT n_clicks INT64)
 BEGIN
     SET n_clicks = IFNULL(n_clicks,0) + (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -2767,7 +2767,7 @@ BEGIN
     ) AS chart;
 END;
 SET last = IFNULL((
-    FROM avenger.new_events
+    FROM NEW_EVENTS(avenger.events)
     |> WHERE type = 'click'
     |> ORDER BY seq DESC
     |> LIMIT 1
@@ -2845,7 +2845,7 @@ async fn the_view_of_a_component_over_the_rows_of_its_call_counts_the_clicks_on_
 CREATE COMPONENT strip(OUT n_clicks INT64, v INT64)
 BEGIN
     SET n_clicks = IFNULL(n_clicks,0) + (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'dots'
         |> AGGREGATE COUNT(*)
     );
@@ -3069,7 +3069,7 @@ async fn the_calls_of_one_id_in_two_charts_show_one_instance_in_a_live_graph() {
 CREATE COMPONENT click_counter(OUT n_clicks INT64)
 BEGIN
     SET n_clicks = IFNULL(n_clicks,0) + (
-        FROM avenger.new_events
+        FROM NEW_EVENTS(avenger.events)
         |> WHERE type = 'click' AND mark_id = 'button'
         |> AGGREGATE COUNT(*)
     );
@@ -3130,14 +3130,15 @@ FROM host |> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_bar
 }
 
 /// The row of the latest click on the bars of `host`, whose key the scripts select.
-const CLICKED: &str = "FROM avenger.new_events |> WHERE type = 'click' AND mark_id = 'bars' \
+const CLICKED: &str =
+    "FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' AND mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";
 
 /// Two graphs of the same prepared query own separate sequences.
 #[tokio::test]
 async fn a_document_does_not_inherit_another_documents_events() {
     let (_root, project) = one_partition().await;
-    let sql="DECLARE n INT64 DEFAULT 0; SET n=n+(FROM avenger.new_events |> AGGREGATE COUNT(*)); FROM one_row |> SELECT n";
+    let sql="DECLARE n INT64 DEFAULT 0; SET n=n+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*)); FROM one_row |> SELECT n";
     let queries = [project.run_chart(CHART, sql).await.unwrap()];
     let first = ChartQuery::chart_graph_of(&queries).unwrap();
     let second = ChartQuery::chart_graph_of(&queries).unwrap();
@@ -3180,7 +3181,7 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
              |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
         ),
         "CREATE TABLE hits (target STRING) AS (FROM avenger.previous.hits
-         |> UNION ALL (FROM avenger.new_events |> WHERE type='click' |> SELECT IFNULL(mark_id,'none')));
+         |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> SELECT IFNULL(mark_id,'none')));
          FROM hits |> AGGREGATE COUNT(*) AS clicks GROUP BY target
          |> AGGREGATE mark_bar(x => target, y => clicks) AS chart".to_string(),
     ];
@@ -3300,7 +3301,7 @@ async fn a_chart_that_reads_no_event_runs_nothing_for_a_frame() {
 async fn the_file_of_a_graph_holds_a_chart_over_a_long_chain_of_tables() {
     use avenger_query_graph::chart_graph::ChartGraph;
     let mut text = String::from(
-        "CREATE TABLE t0 (target STRING,n INT64) AS (FROM avenger.new_events |> WHERE type='click' |> SELECT IFNULL(mark_id,'none'),0);
+        "CREATE TABLE t0 (target STRING,n INT64) AS (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> SELECT IFNULL(mark_id,'none'),0);
 ",
     );
     for index in 1..=60 {
@@ -3429,11 +3430,11 @@ DECLARE seen INT64;
 CREATE COMPONENT timer(OUT ticks INT64) BEGIN
     DECLARE t INT64 DEFAULT 0;
     SET t = t + 1 OPTIONS (every = 1000, events = TRUE);
-    SET ticks = IFNULL(ticks,0) + (FROM avenger.new_events |> WHERE type = 'set' AND variable = 't' |> AGGREGATE COUNT(*));
+    SET ticks = IFNULL(ticks,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' AND variable = 't' |> AGGREGATE COUNT(*));
     FROM one_row
     |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(t AS STRING)) AS chart;
 END;
-SET seen = IFNULL(seen,0) + (FROM avenger.new_events |> WHERE type = 'set' |> AGGREGATE COUNT(*));
+SET seen = IFNULL(seen,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' |> AGGREGATE COUNT(*));
 FROM one_row
 |> SELECT FORMAT('counts %d %d %d', IFNULL(a, -1), IFNULL(b, -1), IFNULL(seen, -1)) AS counts
 |> AGGREGATE vconcat(
@@ -3663,7 +3664,7 @@ async fn a_tick_that_only_moves_the_tick_before_runs_the_charts_that_read_it() {
 #[tokio::test]
 async fn a_scheduled_set_reads_the_events_of_its_tick() {
     let text = "IMPORT MODULE fixture.*; DECLARE seen INT64 DEFAULT 0;\n\
-                SET seen = IFNULL(seen,0) + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
+                SET seen = IFNULL(seen,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
                 OPTIONS (every = 500);\n\
                 FROM host |> WHERE v <= seen |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
@@ -3730,7 +3731,7 @@ async fn a_variable_that_reads_a_schedule_and_the_events_follows_both() {
     let text = "IMPORT MODULE fixture.*; DECLARE beat INT64 DEFAULT 0;\n\
                 DECLARE level INT64;\n\
                 SET beat = beat + 1 OPTIONS (every = 100, immediate = TRUE);\n\
-                DECLARE seen INT64 DEFAULT 0; SET seen=seen+(FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*)); SET level=MOD(beat,3)+seen;
+                DECLARE seen INT64 DEFAULT 0; SET seen=seen+(FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*)); SET level=MOD(beat,3)+seen;
                 FROM host |> WHERE v <= level |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -3773,7 +3774,7 @@ async fn a_frame_between_a_tick_and_its_run_is_in_the_run() {
     let text = "IMPORT MODULE fixture.*; DECLARE beat INT64 DEFAULT 0;\n\
                 DECLARE level INT64;\n\
                 SET beat = beat + 1 OPTIONS (every = 'frame');\n\
-                DECLARE seen INT64 DEFAULT 0; SET seen=seen+(FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*)); SET level=beat+seen;
+                DECLARE seen INT64 DEFAULT 0; SET seen=seen+(FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*)); SET level=beat+seen;
                 FROM host |> WHERE v <= level |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -3922,8 +3923,8 @@ const ROWS: &str = "IMPORT MODULE fixture.*; DECLARE n INT64 DEFAULT 0;\n\
     SET n = n + 1 OPTIONS (every = 1000, events = TRUE);\n\
     SET quiet = quiet + 1 OPTIONS (every = 1000);\n\
     SET twice = n * 2;\n\
-    SET sets = IFNULL(sets,0) + (FROM avenger.new_events |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
-    SET latest = (FROM avenger.new_events |> WHERE variable = 'n' |> ORDER BY seq DESC |> LIMIT 1 \
+    SET sets = IFNULL(sets,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
+    SET latest = (FROM NEW_EVENTS(avenger.events) |> WHERE variable = 'n' |> ORDER BY seq DESC |> LIMIT 1 \
     |> SELECT value.n);\n\
     FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
     FROM host |> WHERE v <= sets + IFNULL(latest, 0) - 1 - least + twice - quiet * 2 \
@@ -3989,7 +3990,7 @@ async fn a_new_value_of_a_schedule_that_asks_is_a_row_of_the_events() {
 #[tokio::test]
 async fn a_scheduled_set_that_reads_its_own_rows_runs_at_its_ticks_only() {
     let text = "IMPORT MODULE fixture.*; DECLARE n INT64 DEFAULT 0;\n\
-                SET n = GREATEST(n,1) + (FROM avenger.new_events |> WHERE variable = 'n' |> AGGREGATE COUNT(*)) \
+                SET n = GREATEST(n,1) + (FROM NEW_EVENTS(avenger.events) |> WHERE variable = 'n' |> AGGREGATE COUNT(*)) \
                 OPTIONS (every = 500, immediate = TRUE, events = TRUE);\n\
                 FROM host |> WHERE v <= n |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
@@ -4032,7 +4033,7 @@ async fn a_scheduled_set_that_reads_its_own_rows_runs_at_its_ticks_only() {
 #[tokio::test]
 async fn a_row_of_a_scheduled_variable_ends_a_pattern_of_the_clicks() {
     let text = "IMPORT MODULE fixture.*; DECLARE crashed BOOL DEFAULT FALSE;\n\
-        SET crashed = crashed OR (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) >= 2 \
+        SET crashed = crashed OR (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)) >= 2 \
         OPTIONS (every = 500, events = TRUE);\n\
         CREATE EVENT STREAM finished AS (
           FROM avenger.events\n\
@@ -4233,7 +4234,7 @@ const FIRST_SETS: &str = "DECLARE ticks INT64 DEFAULT 0;\n\
     SET soon = soon + 1 OPTIONS (every = 1000, immediate = TRUE);\n\
     SET heard = heard + 1 OPTIONS (every = 1000, events = TRUE);\n\
     SET both = slow * 10 + soon;\n\
-    SET sets = IFNULL(sets,0) + (FROM avenger.new_events |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
+    SET sets = IFNULL(sets,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
     FROM one_row\n\
     |> SELECT\n\
         ticks,\n\
@@ -4321,19 +4322,19 @@ async fn a_run_that_happens_once_is_the_first_tick_of_a_graph() {
     }
 }
 
-/// A statement with a schedule that reads `avenger.new_events` reads the events since its own
+/// A statement with a schedule that reads `NEW_EVENTS(avenger.events)` reads the events since its own
 /// last tick, a table and a `SET` each from its own place in the log, and its first tick reads
 /// every event so far. A frame of events runs no statement.
 #[tokio::test]
 async fn a_statement_with_a_schedule_reads_the_events_since_its_last_tick() {
     let text = "DECLARE clicks INT64 DEFAULT 0;\n\
                 SET clicks = clicks \
-                + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
+                + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)) \
                 OPTIONS (every = 500);\n\
                 CREATE TABLE marks (id INT64, kind STRING) OPTIONS (every = 'frame') AS (\n\
                     FROM avenger.previous.marks\n\
                     |> UNION ALL (\n\
-                        FROM avenger.new_events\n\
+                        FROM NEW_EVENTS(avenger.events)\n\
                         |> WHERE type = 'click'\n\
                         |> SELECT seq AS id, type AS kind\n\
                     )\n\
@@ -4393,7 +4394,7 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
         format!(
             "CREATE TABLE marks ({columns}) OPTIONS (every = 'frame') AS (\n\
                  FROM avenger.previous.marks\n\
-                 |> UNION ALL (FROM avenger.new_events |> WHERE type = 'click' |> SELECT {select})\n\
+                 |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> SELECT {select})\n\
              );\n\
              FROM marks |> AGGREGATE COUNT(*) AS marks"
         )
@@ -4456,7 +4457,7 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
 async fn a_query_that_reads_the_events_and_a_table_with_a_schedule_follows_both() {
     let text = STEPS.replace(
         "FROM steps |> SELECT n |> ORDER BY n",
-         "DECLARE hits INT64 DEFAULT 0; SET hits=hits+(FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*));
+         "DECLARE hits INT64 DEFAULT 0; SET hits=hits+(FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
           FROM one_row |> SELECT hits AS clicks,
              (FROM steps |> AGGREGATE COUNT(*)) AS steps",
     );
@@ -4919,9 +4920,9 @@ async fn two_timers_that_a_state_enables_in_turn_change_the_period_at_once() {
 #[tokio::test]
 async fn a_statement_that_a_click_enables_reads_that_click_and_none_from_before() {
     let text = "DECLARE seen INT64 DEFAULT 0; DECLARE presses INT64 DEFAULT 0;
-                SET presses=presses+(FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*));
+                SET presses=presses+(FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
                 SET seen = seen\n\
-                    + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*))\n\
+                    + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*))\n\
                 OPTIONS (\n\
                     every = 1000,\n\
                     immediate = TRUE,\n\
@@ -5150,19 +5151,19 @@ DECLARE last STRING;
 CREATE COMPONENT knob(OUT clicks INT64, OUT keys INT64, active BOOL NOT AGGREGATE)
 OPTIONS (focusable = TRUE)
 BEGIN
-    SET clicks = IFNULL(clicks,0) + (FROM avenger.new_events |> WHERE type = 'click' AND mark_id = 'thumb' |> AGGREGATE COUNT(*));
-    SET keys = IFNULL(keys,0) + (FROM avenger.new_events |> WHERE active AND type = 'key_press' |> AGGREGATE COUNT(*));
+    SET clicks = IFNULL(clicks,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' AND mark_id = 'thumb' |> AGGREGATE COUNT(*));
+    SET keys = IFNULL(keys,0) + (FROM NEW_EVENTS(avenger.events) |> WHERE active AND type = 'key_press' |> AGGREGATE COUNT(*));
     FROM one_row
     |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'thumb') AS chart;
 END;
 CREATE COMPONENT span(OUT lo INT64, OUT hi INT64, OUT part STRING, OUT keys INT64)
 OPTIONS (focusable = TRUE)
 BEGIN
-    SET part = IFNULL((FROM avenger.new_events |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id),part);
+    SET part = IFNULL((FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id),part);
     FROM one_row
     |> SELECT hconcat(knob(&lo, &keys, TRUE, id => 'lo'), knob(&hi, active => FALSE, id => 'hi')) AS chart;
 END;
-SET last = IFNULL((FROM avenger.new_events |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id),last);
+SET last = IFNULL((FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id),last);
 FROM one_row
 |> SELECT FORMAT('%d %d %s %s %d', IFNULL(lo_n, 0), IFNULL(hi_n, 0), IFNULL(picked, 'none'), IFNULL(last, 'none'), IFNULL(k, 0)) AS counts
 |> AGGREGATE vconcat(
@@ -6436,10 +6437,10 @@ async fn a_file_change_refreshes_only_tables_that_read_the_changed_rows() {
 async fn wheel_travel_accumulates_live_and_in_a_baked_graph() {
     use avenger_chart::events::{frame, types, Event};
     let text = "DECLARE dy FLOAT64 DEFAULT 0.0;
-                SET dy = (FROM avenger.new_events
+                SET dy = (FROM NEW_EVENTS(avenger.events)
                           |> AGGREGATE IFNULL(SUM(wheel_y), 0.0)) OPTIONS (every = 500);
                 DECLARE total FLOAT64 DEFAULT 0;
-                SET total = total + (FROM avenger.new_events |> WHERE type='mouse_wheel' AND NOT shift |> AGGREGATE IFNULL(SUM(wheel_x),0.0));
+                SET total = total + (FROM NEW_EVENTS(avenger.events) |> WHERE type='mouse_wheel' AND NOT shift |> AGGREGATE IFNULL(SUM(wheel_x),0.0));
                 FROM one_row
                 |> SELECT CAST(4 * total AS INT64) AS quarters, CAST(4 * dy AS INT64) AS recent";
     let (_root, project) = one_partition().await;
@@ -6620,7 +6621,7 @@ async fn text_input_seed_survives_a_saved_graph_without_writing_the_output() {
 async fn input_driven_previous_reads_never_schedule_work() {
     let text = "IMPORT MODULE fixture.*;
         DECLARE x, delta, runs, initial INT64 DEFAULT 0;
-        SET x = avenger.previous.x + (FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET x = avenger.previous.x + (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
         SET (delta, runs) = (x - avenger.previous.x, avenger.previous.runs + 1);
         SET initial = avenger.previous.x;
         FROM host |> WHERE v <= x + delta + runs + initial |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
@@ -6658,7 +6659,7 @@ async fn input_driven_tables_use_the_same_snapshot_as_later_writers() {
         CREATE TABLE items (i INT64) AS (
             FROM avenger.previous.items
             |> UNION ALL (FROM one_row |> WHERE NOT avenger.previous.started |> SELECT 1 AS i)
-            |> UNION ALL (FROM avenger.new_events |> WHERE type='click' |> SELECT 2 AS i)
+            |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> SELECT 2 AS i)
         );
         SET n = (FROM items |> AGGREGATE COUNT(*)) + 0 * avenger.previous.n;
         SET started = TRUE;
@@ -6709,7 +6710,7 @@ async fn input_driven_mixed_clocks_only_advance_on_their_own_dependencies() {
     let text = "IMPORT MODULE fixture.*;
         DECLARE time_step, n, old_time, total INT64 DEFAULT 0;
         SET time_step = time_step + 1 OPTIONS(every=100);
-        SET n = avenger.previous.n + (FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET n = avenger.previous.n + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
         SET old_time = avenger.previous.time_step + 0 * n + 0 * avenger.previous.old_time;
         SET total = time_step + avenger.previous.total;
         FROM host |> WHERE v <= n + total + old_time |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
@@ -6742,9 +6743,9 @@ async fn input_driven_mixed_clocks_only_advance_on_their_own_dependencies() {
 #[tokio::test]
 async fn input_driven_failure_retries_unread_events_without_replaying_the_prefix() {
     let text = "DECLARE a, b, c INT64 DEFAULT 0;
-        SET a=avenger.previous.a+(FROM avenger.new_events |> AGGREGATE COUNT(*));
-        SET b=avenger.previous.b+(FROM avenger.new_events |> AGGREGATE COUNT(*))+DIV(4,1-a);
-        SET c=avenger.previous.c+(FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET a=avenger.previous.a+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
+        SET b=avenger.previous.b+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))+DIV(4,1-a);
+        SET c=avenger.previous.c+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
         FROM one_row |> SELECT a,b,c";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -6784,7 +6785,7 @@ async fn input_driven_widget_changes_skip_equal_intermediates_and_supply_empty_d
         IMPORT MODULE avenger.controls.*;
         DECLARE least, bucket, runs, last_delta INT64 DEFAULT 0;
         SET bucket=DIV(least,2);
-        SET (runs,last_delta)=(avenger.previous.runs+1+bucket,(FROM avenger.new_events |> AGGREGATE COUNT(*)));
+        SET (runs,last_delta)=(avenger.previous.runs+1+bucket,(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*)));
         FROM host |> AGGREGATE slider(&least,domain=>[0,5]) AS controls;
         FROM one_row |> SELECT runs,last_delta";
     let (_root, project) = one_partition().await;
@@ -6812,7 +6813,7 @@ async fn input_driven_component_instances_keep_independent_cursors() {
         DECLARE a,b INT64;
         CREATE COMPONENT ticker(OUT n INT64, step INT64 NOT AGGREGATE) BEGIN
           DECLARE k INT64 DEFAULT 0;
-          SET k=avenger.previous.k + step * (FROM avenger.new_events |> AGGREGATE COUNT(*));
+          SET k=avenger.previous.k + step * (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
           SET n=k;
           FROM one_row |> AGGREGATE mark_text(x=>value(0.5),y=>value(0.5),text=>CAST(k AS STRING)) AS chart;
         END;
@@ -6840,7 +6841,7 @@ async fn input_driven_component_instances_keep_independent_cursors() {
 #[tokio::test]
 async fn a_timer_samples_the_last_committed_input_even_without_a_new_gesture() {
     let text = "DECLARE x, sampled, fast INT64 DEFAULT 0;
-        SET x=avenger.previous.x+(FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET x=avenger.previous.x+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
         SET fast=fast+1 OPTIONS(every=50);
         SET sampled=avenger.previous.x OPTIONS(every=100);
         FROM one_row |> SELECT x,sampled,fast,avenger.previous.x AS old_x";
@@ -6958,8 +6959,8 @@ async fn input_driven_reload_detects_an_edited_csv() {
 async fn reload_keeps_committed_values_after_an_input_error() {
     let (_root, project) = one_partition().await;
     let text = "DECLARE a,b INT64 DEFAULT 0;
-        SET a=(FROM avenger.new_events |> AGGREGATE COUNT(*));
-        SET b=(FROM avenger.new_events |> AGGREGATE COUNT(*))+DIV(1,1-a);
+        SET a=(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
+        SET b=(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))+DIV(1,1-a);
         FROM one_row |> SELECT a,b";
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
@@ -7023,8 +7024,8 @@ async fn two_event_readers_observe_one_delivery_across_every_arrow_split() {
     use datafusion::arrow::compute::concat_batches;
     let text = "IMPORT MODULE fixture.*;
         DECLARE n, positions INT64 DEFAULT 0;
-        SET n = avenger.previous.n + (FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*));
-        SET positions = avenger.previous.positions + IFNULL((FROM avenger.new_events |> AGGREGATE SUM(seq)),0);
+        SET n = avenger.previous.n + (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET positions = avenger.previous.positions + IFNULL((FROM NEW_EVENTS(avenger.events) |> AGGREGATE SUM(seq)),0);
         FROM host |> WHERE v <= n + positions |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7061,8 +7062,8 @@ async fn two_event_readers_observe_one_delivery_across_every_arrow_split() {
 #[tokio::test]
 async fn disabled_timer_releases_idle_deliveries_but_keeps_its_enabling_batch() {
     let text = "DECLARE n, seen INT64 DEFAULT 0;
-        SET n = avenger.previous.n + (FROM avenger.new_events |> AGGREGATE COUNT(*));
-        SET seen = IFNULL(seen,0) + (FROM avenger.new_events |> AGGREGATE COUNT(*))
+        SET n = avenger.previous.n + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
+        SET seen = IFNULL(seen,0) + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))
           OPTIONS (every=100, enabled=n>50);
         FROM one_row |> SELECT n,seen";
     let (_root, project) = one_partition().await;
@@ -7104,8 +7105,8 @@ async fn disabled_timer_releases_idle_deliveries_but_keeps_its_enabling_batch() 
 #[tokio::test]
 async fn failed_tuple_keeps_its_entire_interval_until_both_values_commit() {
     let text = "DECLARE a,b INT64 DEFAULT 0;
-        SET (a,b) = ((FROM avenger.new_events |> AGGREGATE COUNT(*)),
-            DIV(6,1-(FROM avenger.new_events |> AGGREGATE COUNT(*))));
+        SET (a,b) = ((FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*)),
+            DIV(6,1-(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))));
         FROM one_row |> SELECT a,b";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7141,7 +7142,7 @@ async fn failed_tuple_keeps_its_entire_interval_until_both_values_commit() {
 async fn an_immediate_write_is_visible_in_the_first_image_exactly_once() {
     let text = "DECLARE pipe, received INT64 DEFAULT 0;
         SET pipe=pipe+1 OPTIONS(every=1500,immediate=TRUE,events=TRUE);
-        SET received=avenger.previous.received + (FROM avenger.new_events |> WHERE variable='pipe' |> AGGREGATE COUNT(*));
+        SET received=avenger.previous.received + (FROM NEW_EVENTS(avenger.events) |> WHERE variable='pipe' |> AGGREGATE COUNT(*));
         FROM one_row |> SELECT pipe,received";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7177,10 +7178,10 @@ async fn an_immediate_write_is_visible_in_the_first_image_exactly_once() {
 async fn timer_rows_get_one_input_walk_and_a_new_previous_snapshot() {
     let text = "DECLARE pulse,a,b,da,db,old_b INT64 DEFAULT 0;
         SET pulse=pulse+1 OPTIONS(every=200,events=TRUE);
-        SET a=avenger.previous.a+(FROM avenger.new_events |> WHERE type IN ('click','set') |> AGGREGATE COUNT(*));
+        SET a=avenger.previous.a+(FROM NEW_EVENTS(avenger.events) |> WHERE type IN ('click','set') |> AGGREGATE COUNT(*));
         SET da=a-avenger.previous.a + 0 * avenger.previous.da;
         SET old_b=avenger.previous.b + 0*a + 0*avenger.previous.old_b;
-        SET b=avenger.previous.b+(FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*));
+        SET b=avenger.previous.b+(FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
         SET db=b-avenger.previous.b + 0 * avenger.previous.db;
         FROM one_row |> SELECT a,b,da,db,old_b";
     let (_root, project) = one_partition().await;
@@ -7208,7 +7209,7 @@ async fn timer_rows_get_one_input_walk_and_a_new_previous_snapshot() {
 #[tokio::test]
 async fn a_valid_prefix_is_delivered_even_when_the_following_frame_is_malformed() {
     let text = "DECLARE n INT64 DEFAULT 0;
-        SET n=avenger.previous.n+(FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET n=avenger.previous.n+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
         FROM one_row |> SELECT n";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -7243,7 +7244,7 @@ async fn a_stream_fault_in_an_accepted_prefix_blocks_its_reader_before_the_next_
         );
         SET stable = stable + 1 + (FROM NEW_EVENTS(broken) |> AGGREGATE COUNT(*))
             OPTIONS (every='frame');
-        SET n = n + (FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET n = n + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
         SET sibling = sibling + 1 OPTIONS (every='frame');
         FROM one_row |> SELECT n, stable, sibling";
     let (_root, project) = one_partition().await;
@@ -7277,11 +7278,11 @@ async fn a_stream_fault_in_an_accepted_prefix_blocks_its_reader_before_the_next_
 async fn committed_timer_rows_survive_a_failed_model_walk_and_a_quiet_retry() {
     let text = "DECLARE pulse, click_count, n, received INT64 DEFAULT 0;
         SET pulse=pulse+1 OPTIONS(every=100, events=TRUE);
-        SET click_count=avenger.previous.click_count+(FROM avenger.new_events
+        SET click_count=avenger.previous.click_count+(FROM NEW_EVENTS(avenger.events)
             |> WHERE type='click' |> AGGREGATE COUNT(*));
-        SET n=avenger.previous.n+(FROM avenger.new_events
+        SET n=avenger.previous.n+(FROM NEW_EVENTS(avenger.events)
             |> AGGREGATE COUNT(*) + DIV(0, COUNT(*)-1));
-        SET received=avenger.previous.received+(FROM avenger.new_events
+        SET received=avenger.previous.received+(FROM NEW_EVENTS(avenger.events)
             |> WHERE variable='pulse' |> AGGREGATE COUNT(*));
         FROM one_row |> SELECT pulse,click_count,n,received";
     let (_root, project) = one_partition().await;
@@ -7323,9 +7324,9 @@ async fn committed_timer_rows_survive_a_failed_model_walk_and_a_quiet_retry() {
 async fn a_second_walk_failure_does_not_repeat_a_timer_or_an_earlier_reader() {
     let text = "DECLARE pulse, received, last_seen INT64 DEFAULT 0;
         SET pulse=pulse+1 OPTIONS(every=100,events=TRUE);
-        SET received=avenger.previous.received+(FROM avenger.new_events
+        SET received=avenger.previous.received+(FROM NEW_EVENTS(avenger.events)
             |> WHERE variable='pulse' |> AGGREGATE COUNT(*));
-        SET last_seen=avenger.previous.last_seen+(FROM avenger.new_events
+        SET last_seen=avenger.previous.last_seen+(FROM NEW_EVENTS(avenger.events)
             |> AGGREGATE COUNT(*) + DIV(0, COUNT(*)-1));
         FROM one_row |> SELECT pulse,received,last_seen";
     let (_root, project) = one_partition().await;
@@ -7363,11 +7364,11 @@ async fn timer_rows_snapshot_previous_tables_and_arm_a_reader_for_the_next_clock
         SET pulse=pulse+1 OPTIONS(every=100,events=TRUE);
         CREATE TABLE items (i INT64) AS (
             FROM avenger.previous.items
-            |> UNION ALL (FROM avenger.new_events |> SELECT seq AS i)
+            |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> SELECT seq AS i)
         );
-        SET received=avenger.previous.received+(FROM avenger.new_events
+        SET received=avenger.previous.received+(FROM NEW_EVENTS(avenger.events)
             |> WHERE variable='pulse' |> AGGREGATE COUNT(*));
-        SET seen=(FROM avenger.new_events |> AGGREGATE COUNT(*))
+        SET seen=(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))
             OPTIONS(every=1000,enabled=received>0,immediate=TRUE);
         FROM one_row |> SELECT
             (FROM items |> AGGREGATE COUNT(*)) AS n,

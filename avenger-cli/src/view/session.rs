@@ -1567,8 +1567,8 @@ mod tests {
         let text = "DECLARE edits, hits, total, frames INT64 DEFAULT 0;
             CREATE EVENT STREAM taps AS (FROM avenger.events |> WHERE type = 'click');
             SET hits = hits + (FROM NEW_EVENTS(taps) |> AGGREGATE COUNT(*));
-            SET edits = edits + (FROM avenger.new_events |> WHERE type = 'reload' |> AGGREGATE COUNT(*));
-            SET total = total + (FROM avenger.new_events |> AGGREGATE COUNT(*));
+            SET edits = edits + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'reload' |> AGGREGATE COUNT(*));
+            SET total = total + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
             SET frames = frames + 1 OPTIONS (every = 'frame');
             FROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x, y => edits+hits+total+frames) AS chart";
         std::fs::write(&path, text).unwrap();

@@ -986,7 +986,7 @@ FROM penguins
 fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script() {
     // The marks with keys after `keys.`, each with the struct of its keys.
     let (completions, _) = complete(&format!(
-        "{EVENT_MARKS}FROM avenger.new_events |> SELECT keys.$0"
+        "{EVENT_MARKS}FROM NEW_EVENTS(avenger.events) |> SELECT keys.$0"
     ));
     assert_eq!(labels(&completions, CompletionKind::Field), ["dots"]);
     let dots = item(&completions, "dots").unwrap();
@@ -994,7 +994,7 @@ fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script()
     // Every mark with an `id` after `inverted.`, behind a range variable too, and beside a
     // mark that the statement names, whose column holds only that mark.
     let (completions, _) = complete(&format!(
-        "{EVENT_MARKS}FROM avenger.new_events AS e |> WHERE e.inverted.dots.x > 1 |> SELECT e.inverted.$0"
+        "{EVENT_MARKS}FROM NEW_EVENTS(avenger.events) AS e |> WHERE e.inverted.dots.x > 1 |> SELECT e.inverted.$0"
     ));
     assert_eq!(
         labels(&completions, CompletionKind::Field),
@@ -1008,7 +1008,7 @@ fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script()
     // The same after a struct column of the events since the last tick of a statement.
     let (completions, _) = complete(&format!(
         "{EVENT_MARKS}CREATE TABLE picked (species STRING) OPTIONS (every = 'frame') AS (
-  FROM avenger.new_events |> WHERE type = 'click' |> SELECT keys.$0
+  FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> SELECT keys.$0
 )"
     ));
     assert_eq!(labels(&completions, CompletionKind::Field), ["dots"]);
@@ -1018,7 +1018,7 @@ fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script()
     // The facets with an `id` after `facet.`, each with the struct of its key, also of a
     // statement below the read.
     let (completions, _) = complete(
-        "FROM avenger.new_events |> SELECT facet.$0;
+        "FROM NEW_EVENTS(avenger.events) |> SELECT facet.$0;
 FROM penguins
 |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, id => 'dots') AS chart
    GROUP BY island, species
@@ -1033,7 +1033,7 @@ FROM penguins
     let (completions, _) = complete(
         "DECLARE gap FLOAT64 DEFAULT 0.5;
 DECLARE n INT64 DEFAULT 0;
-FROM avenger.new_events |> SELECT value.$0;
+FROM NEW_EVENTS(avenger.events) |> SELECT value.$0;
 SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
 SET n = n + 1 OPTIONS (every = 1000);",
     );

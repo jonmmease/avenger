@@ -229,7 +229,7 @@ on new input. A chart reads the state a variable or typed table keeps.
 
 ## Keep state between interactions
 
-Use `avenger.previous.name` to read the state at the start of an update. A read of `avenger.new_events` supplies the events since that statement last ran. Without a timer the statement runs once at startup and when its current inputs change. A previous read alone never wakes it. See [state that changes on input](SPEC.md#state-that-changes-on-input) and the [todo list](../examples/todo/README.md).
+Use `avenger.previous.name` to read the state at the start of an update. Use `NEW_EVENTS(avenger.events)` for raw input or `NEW_EVENTS(name)` for a derived stream. Each statement reads the rows since its last successful run. Without a timer the statement runs once at startup and when its current inputs change. A previous read alone never wakes it. See [state that changes on input](SPEC.md#state-that-changes-on-input) and the [todo list](../examples/todo/README.md).
 
 ## Variables on a schedule
 
@@ -291,7 +291,7 @@ A piece falls each second, and each 10 milliseconds while `fast` holds. `moves` 
 - A period starts in the tick where the condition turns true. When the condition turns false and then true again, a period starts again, and the time that passed before is not kept.
 - A statement first runs one period after the tick that enabled it. A statement without `enabled` is enabled at the first tick of its script. `immediate = TRUE` also runs the statement in the tick that enabled it, as a move at the press of a key and then at each period while the key is down. `immediate` takes `TRUE` or `FALSE`, and no other expression.
 - An option is computed at the place of its statement in the tick, as the value of the statement is, and its reads follow the rules of that value. A read of a variable or a table whose statement stands above gives the value or the rows of this tick, so a statement that a state enables runs in the tick where the state changes when the `SET` of the state stands above it. A read of the variable of its own statement gives the value that the variable holds: `enabled = NOT done` on the `SET` of `done` is a statement that runs once. A read of a statement on a schedule that stands below is `avenger.previous.name`.
-- An option is any expression of its type, a subquery over a table among them, as `enabled = (FROM pieces |> AGGREGATE COUNT(*)) > 0`. It does not read `avenger.new_events`. An option that fails is a statement that fails: the tick ends there with the error, the statement keeps its value, and the statements above it keep theirs.
+- An option is any expression of its type, a subquery over a table among them, as `enabled = (FROM pieces |> AGGREGATE COUNT(*)) > 0`. An option cannot read `NEW_EVENTS`. An option that fails is a statement that fails: the tick ends there with the error, the statement keeps its value, and the statements above it keep theirs.
 - A statement that must know that a timer ran stands below the timer and compares its variable with the value of the tick before, as `fell` above.
 - A statement that is not enabled keeps its value, and goes on from it when it is enabled again. A script that starts a state from new writes that in its values, as an `IF` on `state = 'play' AND avenger.previous.state != 'play'` below the `SET` of the state.
 - The time is that of the ticks of the host: a condition that turns true between two frames starts its period at the next frame. A host ticks at each frame while the script has a statement with `enabled`, or a period that waits for a number, since the test of a condition is in a tick.
@@ -307,7 +307,7 @@ SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
 
 CREATE TABLE recent (seq INT64, ts TIMESTAMP, sample FLOAT64) AS (
     FROM avenger.previous.recent
-    |> UNION ALL (FROM avenger.new_events |> WHERE variable = 'gap' |> SELECT seq, ts, value.gap)
+    |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> WHERE variable = 'gap' |> SELECT seq, ts, value.gap)
     |> ORDER BY seq DESC |> LIMIT 3
 );
 FROM recent
@@ -335,7 +335,7 @@ OPTIONS (every = 'frame') AS (
   |> SELECT id, x, y + speed AS y, speed + gravity AS speed
   |> WHERE y < 400
   |> UNION ALL (
-       FROM avenger.new_events
+       FROM NEW_EVENTS(avenger.events)
        |> WHERE type = 'click'
        |> SELECT seq AS id, px AS x, py AS y, 0.0 AS speed
      )
@@ -353,7 +353,7 @@ A click adds a ball at the pointer. Each frame moves every ball by its speed and
 - `avenger.previous.name` in a `FROM` is the rows that the table `name` with a schedule held when the latest tick began. Any statement reads it, above the table or below it, and the table's own query. In an expression, `avenger.previous.name` is the value that the variable `name` of a `SET` with a schedule had when the latest tick began, which is the first value of the variable before the first tick. The path ignores case, and a name without a schedule there is an error.
 - The table has no row before its first run, and `avenger.previous.name` has no row in that run. A table with a period of milliseconds and without `immediate` has no row for its first period, in a page and in an image. While its statement is not enabled, the table keeps its rows. A branch of the query gives the table its first rows, beside the step: a branch that an event guards, as the clicks above, or that a variable guards, as `FROM one_row |> WHERE NOT avenger.previous.started |> SELECT ...` with `SET started = TRUE OPTIONS (every = 'frame')`. The variable keeps the branch to the first run, where a test of the table for no row would give the first rows again when the table loses its last row.
 - A tick runs the statements with a schedule that are due, tables and `SET`s, in the order of the script. Before the first one, the host keeps the rows of each table and the value of each variable as those of before the tick. A statement then reads the new rows and the new values of the statements above it by their plain names, and the kept ones through `avenger.previous`. So two tables that read each other through `avenger.previous` step from the same state, whichever stands first.
-- `avenger.new_events` has the columns of `avenger.events`, the fields of the marks among them, and holds the events since the latest run of the statement that reads it. The first run of a statement without `enabled` reads every event so far, and each event reaches the statement in one run. A statement gets no event that arrived while it was not enabled: in the tick that enables it, it reads the events that the host pushed for that tick, and none from before. So a statement that a click enables, with `immediate = TRUE`, reads that click, and a statement that must read each event has no `enabled`. A variable `SET` or a typed temporary table can consume these events with or without an explicit schedule.
+- `NEW_EVENTS(source)` returns rows from the input stream since the last successful run of the statement that reads it. The raw input `NEW_EVENTS(avenger.events)` includes the fields of the marks. A new reader starts at the current position, including after a [live edit](SPEC.md#live-edits). A statement gets no event that arrived while it was not enabled: in the tick that enables it, it reads the events that the host pushed for that tick, and none from before. So a statement that a click enables, with `immediate = TRUE`, reads that click, and a statement that must read each event has no `enabled`. A variable `SET` or a typed temporary table can consume these events with or without an explicit schedule.
 - What reads the table runs again when a run changed its rows, and a run that gives the rows that the table holds runs nothing. A query without a schedule that reads `avenger.previous` runs again when the kept rows or values changed.
 - A run that fails ends its tick with its error. The table keeps the rows that it held, the statements below it do not run in that tick, and the statements above it keep their new rows and values.
 - A run that happens once, as `avenger render` and `avenger query` do, is the first tick: it runs each enabled statement of `'frame'` or with `immediate = TRUE`, in the order of the script, and a table whose statement does not run there has no row. `PlannedQuery::run_plan` gives the plan of the query over the rows of that run of each table. The rows of before are none there, and the events are those of the log, which has none.

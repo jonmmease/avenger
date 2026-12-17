@@ -18,8 +18,7 @@ use std::{collections::HashSet, sync::Arc};
 #[derive(Default)]
 pub(super) struct Streams {
     definitions: Vec<(TextRange, Arc<Stream>)>,
-    reader: Option<String>,
-    derived_reads: Vec<TextRange>,
+    pub(super) reader: Option<String>,
     pub(super) descriptions: Vec<(TextRange, String)>,
 }
 
@@ -36,18 +35,6 @@ impl Pass<'_> {
             .iter()
             .find(|(_, s)| s.name.eq_ignore_ascii_case(name))
             .cloned()
-    }
-
-    pub(super) fn end_stream_reader(&mut self, reads: &[TextRange]) {
-        if let Some(source) = self.streams.reader.take() {
-            if let Some(range) = reads
-                .iter()
-                .find(|r| !self.streams.derived_reads.contains(r))
-            {
-                self.error(*range,format!("This statement already reads NEW_EVENTS({source}). Merge its inputs in one stream."));
-            }
-        }
-        self.streams.derived_reads.clear();
     }
 
     pub(super) fn stream_reference(&mut self, path: &ast::Path) -> Option<Arc<Stream>> {
@@ -99,27 +86,39 @@ impl Pass<'_> {
             self.error(at, "NEW_EVENTS takes exactly one event stream name");
             return fail();
         };
-        let names = path.names().unwrap_or_default();
-        let (name, definition) =
-            alias_name(source.alias()).unwrap_or_else(|| ("NEW_EVENTS".into(), at));
-        if crate::catalog::same_path(&names, &super::EVENTS.map(String::from)) {
-            return self.events_table(path.syntax().text_range(), name, definition, true);
+        if !self.module_context.is_empty() && self.relations.iter().any(|r| r.visiting) {
+            self.error(at, "A module table or view cannot depend on runtime events");
+            return fail();
         }
-        let Some(stream) = self.stream_reference(path) else {
+        let names = path.names().unwrap_or_default();
+        let stream = if crate::catalog::same_path(&names, &super::EVENTS.map(String::from)) {
+            None
+        } else if let Some(stream) = self.stream_reference(path) {
+            Some(stream)
+        } else {
             return fail();
         };
+        let input = stream
+            .as_ref()
+            .map_or("avenger.events", |s| s.name.as_str());
         if let Some(first) = &self.streams.reader {
-            if *first != stream.name {
-                self.error(at,format!("This statement already reads NEW_EVENTS({first}). Merge its inputs in one stream."));
+            if first != input {
+                self.error(at, format!(
+                    "This statement already reads NEW_EVENTS({first}). Merge its inputs in one stream."
+                ));
                 return fail();
             }
         }
         self.streams
             .descriptions
-            .push((at, format!("reads new events from {}", stream.name)));
-        self.streams.reader = Some(stream.name.clone());
-        self.streams.derived_reads.push(at);
+            .push((at, format!("reads new events from {input}")));
+        self.streams.reader = Some(input.to_owned());
         self.statement_new_events.push(at);
+        let (name, definition) =
+            alias_name(source.alias()).unwrap_or_else(|| ("NEW_EVENTS".into(), at));
+        let Some(stream) = stream else {
+            return self.events_table(path.syntax().text_range(), name, definition, true);
+        };
         self.scan_rows(
             Arc::new(NewEvents::derived(stream)),
             &[],
@@ -209,6 +208,7 @@ impl Pass<'_> {
             let at = path.syntax().text_range();
             let (name, definition) =
                 alias_name(source.alias()).unwrap_or_else(|| (names.last().unwrap().clone(), at));
+            self.event_reads.push(at);
             let rows = self.events_table(at, name, definition, false);
             self.record_operator(source.syntax().text_range(), None, &rows);
             return Some(Input {

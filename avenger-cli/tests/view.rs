@@ -1261,7 +1261,8 @@ FROM vega_datasets.cars
 }
 
 /// The latest click on the bars of a chart, as a query of one row.
-const CLICKED: &str = "FROM avenger.new_events |> WHERE type = 'click' AND mark_id = 'bars' \
+const CLICKED: &str =
+    "FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' AND mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";
 
 /// The bars of the cars of each origin, with the `id` `bars` and the origin as their key.
@@ -2371,7 +2372,7 @@ async fn a_paged_output_follows_a_writer_without_a_chart() {
         DECLARE n INT64 DEFAULT 0;
         DECLARE presses INT64 DEFAULT 0;
         SET n = n + 1 OPTIONS (every='frame');
-        SET presses = presses + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*));
+        SET presses = presses + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*));
         SET b = x <= n + presses;
         FROM UNNEST([1,2,3]) AS x |> WHERE b |> SELECT x";
     std::fs::write(&path, text).unwrap();

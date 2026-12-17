@@ -617,12 +617,12 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
         ),
         // The events since the last tick are those of a statement with a schedule.
         (
-            "FROM avenger.new_events |> SELECT seq".into(),
+            "FROM NEW_EVENTS(avenger.events) |> SELECT seq".into(),
             "NEW_EVENTS needs a statement",
-            "avenger.new_events",
+            "NEW_EVENTS(avenger.events)",
         ),
         (
-            "CREATE TABLE clicks AS (FROM avenger.new_events |> SELECT seq);\n\
+            "CREATE TABLE clicks AS (FROM NEW_EVENTS(avenger.events) |> SELECT seq);\n\
              CREATE TABLE steps (n INT64) OPTIONS (every = 16) AS (\
              FROM clicks |> SELECT seq AS n);\nFROM steps"
                 .into(),
@@ -646,12 +646,12 @@ fn a_statement_with_a_schedule_reads_the_new_events() {
     use avenger_sql::analysis::reads_new_events;
     let analysis = pass::analysis(
         "DECLARE clicks INT64 DEFAULT 0;\n\
-         SET clicks = clicks + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE count(*))\n\
+         SET clicks = clicks + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE count(*))\n\
              OPTIONS (every = 'frame');\n\
          CREATE TABLE balls (id INT64, stamp TIMESTAMP) OPTIONS (every = 'frame') AS (\n\
              FROM avenger.previous.balls\n\
              |> UNION ALL (\n\
-                 FROM avenger.new_events\n\
+                 FROM NEW_EVENTS(avenger.events)\n\
                  |> WHERE type = 'click'\n\
                  |> SELECT seq AS id, ts AS stamp\n\
              )\n\
@@ -838,10 +838,10 @@ fn a_period_is_a_literal_or_an_expression_of_whole_milliseconds() {
         // The events since the last tick are those of a run of the statement.
         (
             "DECLARE n INT64;\n\
-             SET n = 1 OPTIONS (every = (FROM avenger.new_events |> AGGREGATE 100 + count(*)));\n\
+             SET n = 1 OPTIONS (every = (FROM NEW_EVENTS(avenger.events) |> AGGREGATE 100 + count(*)));\n\
              FROM one_row |> SELECT n",
-            "`every` does not read avenger.new_events",
-            "avenger.new_events",
+            "`every` cannot read NEW_EVENTS",
+            "NEW_EVENTS(avenger.events)",
         ),
     ];
     for (text, message, at) in cases {
@@ -980,11 +980,11 @@ fn a_schedule_takes_a_condition() {
             "DECLARE n INT64;\n\
              SET n = 1 OPTIONS (\n\
                  every = 100,\n\
-                 enabled = (FROM avenger.new_events |> AGGREGATE count(*)) > 0\n\
+                 enabled = (FROM NEW_EVENTS(avenger.events) |> AGGREGATE count(*)) > 0\n\
              );\n\
              FROM one_row |> SELECT n",
-            "`enabled` does not read avenger.new_events",
-            "avenger.new_events",
+            "`enabled` cannot read NEW_EVENTS",
+            "NEW_EVENTS(avenger.events)",
         ),
     ];
     for (text, message, at) in cases {
@@ -1118,7 +1118,7 @@ fn inferred_schedules_follow_resolved_names_and_tuple_members() {
 
 #[test]
 fn an_inferred_table_checks_channel_options() {
-    let errors=pass::errors("CREATE TABLE clicks (seq INT64 OPTIONS (title = 'Seq')) AS (FROM avenger.new_events |> SELECT seq); FROM clicks");
+    let errors=pass::errors("CREATE TABLE clicks (seq INT64 OPTIONS (title = 'Seq')) AS (FROM NEW_EVENTS(avenger.events) |> SELECT seq); FROM clicks");
     assert!(
         errors
             .iter()

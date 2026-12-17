@@ -651,7 +651,7 @@ fn check_explains_input_driven_and_initial_only_assignments() {
         root.join(file),
         "DECLARE x, y INT64 DEFAULT 0;
         DECLARE k INT64 DEFAULT 2;
-        SET x=avenger.previous.x+(FROM avenger.new_events |> AGGREGATE COUNT(*));
+        SET x=avenger.previous.x+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
         CREATE TABLE constants AS (FROM one_row |> SELECT k AS v);
         SET y=avenger.previous.x + k + (FROM constants |> AGGREGATE MAX(v));
         FROM one_row |> SELECT x,y",

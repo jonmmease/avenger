@@ -64,7 +64,7 @@ pub(crate) use data::StatementTarget;
 pub use events::{EventFacet, EventMark};
 pub use held::{
     reads_new_events, replace_held, scheduled_reads, stream_of, Held, NewEvents, ScheduledRows,
-    Tick, NEW_EVENTS, PREVIOUS,
+    Tick, PREVIOUS,
 };
 pub use model::{
     match_recognize_part, CallForm, Column, ConstructorUse, Definition, EnumValue, FieldBase,
@@ -2391,7 +2391,7 @@ pub(crate) struct Pass<'a> {
     /// The temporary tables with a schedule of the script, above the statement that the pass
     /// plans and below it.
     scheduled: Vec<ScheduledTable>,
-    /// The ranges of the reads of [`NEW_EVENTS`]: of the statement that the pass plans, which
+    /// The ranges of the reads of `NEW_EVENTS(source)`: of the statement that the pass plans, which
     /// `script_statement` checks, and of the statements so far.
     statement_new_events: Vec<TextRange>,
     streams: streams::Streams,
@@ -2818,7 +2818,7 @@ impl Pass<'_> {
         let plans = self.statement_plans(stmt, data);
         // The events since the last tick are those of a statement with a schedule.
         let reads = std::mem::take(&mut self.statement_new_events);
-        self.end_stream_reader(&reads);
+        self.streams.reader = None;
         if self.diagnostics.len() == before
             && !script::has_schedule(stmt)
             && !plans.iter().any(|p| {

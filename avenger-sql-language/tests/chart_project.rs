@@ -162,13 +162,26 @@ fn a_chart_whose_files_the_loader_has_not_read_has_no_errors_at_them() {
 
 #[test]
 fn input_state_uses_the_same_scope_and_schema_checks_as_the_runner() {
-    let valid="DECLARE x INT64 DEFAULT 0; SET x=avenger.previous.x+(FROM avenger.new_events |> AGGREGATE COUNT(*)); FROM one_row |> SELECT x";
+    let valid="DECLARE x INT64 DEFAULT 0; SET x=avenger.previous.x+(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*)); FROM one_row |> SELECT x";
     let project = project_with(&[], valid);
     assert_eq!(project.diagnostics(SALES), Vec::new());
-    let invalid = "CREATE TABLE clicks AS (FROM avenger.new_events |> SELECT seq); FROM clicks";
+    let invalid =
+        "CREATE TABLE clicks AS (FROM NEW_EVENTS(avenger.events) |> SELECT seq); FROM clicks";
     let errors = project_with(&[], invalid).diagnostics(SALES);
     assert!(
         errors.iter().any(|d| d.message.contains("column list")),
         "{errors:?}"
+    );
+}
+
+#[test]
+fn a_bare_new_events_table_points_to_the_stream_reader() {
+    let text = "DECLARE n INT64; SET n = (FROM avenger.new_events |> AGGREGATE COUNT(*));";
+    let diagnostics = project_with(&[], text).diagnostics(SALES);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.message.contains("FROM NEW_EVENTS(avenger.events)")),
+        "{diagnostics:?}"
     );
 }

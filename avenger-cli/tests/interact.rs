@@ -1384,7 +1384,7 @@ fn the_first_click_reaches_a_selection_operand_after_the_initial_draw() {
     let target = dir.path().join("clicks.av.sql");
     let script = dir.path().join("steps.txt");
     fs::write(&target,"DECLARE picked SELECTION;
-        DECLARE clicks INT64 DEFAULT 0; SET clicks = clicks + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*)); SET picked = x <= clicks;
+        DECLARE clicks INT64 DEFAULT 0; SET clicks = clicks + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*)); SET picked = x <= clicks;
         FROM UNNEST([1,2,3]) AS x
         |> AGGREGATE mark_symbol(x => x, y => x, opacity => IF(picked, value(1.0), value(0.2))) AS chart").unwrap();
     fs::write(
@@ -1865,7 +1865,7 @@ fn recording_has_independent_frame_and_report_positions() {
 #[test]
 fn crossing_panels_records_both_hits_and_the_gap() {
     let sql=format!("CREATE TABLE hits(seq INT64,side STRING) AS (
-        FROM avenger.previous.hits |> UNION ALL (FROM avenger.new_events |> SELECT seq,facet.sides.side)
+        FROM avenger.previous.hits |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> SELECT seq,facet.sides.side)
     );
 {PANELS}");
     let trace = replay(&sql,"move 140 135\nmove 360 135\nmove 250 135\nshow events\nshow query FROM hits |> ORDER BY seq");
@@ -1879,7 +1879,7 @@ fn crossing_panels_records_both_hits_and_the_gap() {
 #[test]
 fn pager_and_playback_respond_to_real_keys() {
     let pager = "DECLARE page INT64 DEFAULT 0;
-        SET page = avenger.previous.page + (FROM avenger.new_events
+        SET page = avenger.previous.page + (FROM NEW_EVENTS(avenger.events)
           |> WHERE type='key_press' AND key='ArrowRight' |> AGGREGATE COUNT(*));
         FROM UNNEST([1,2]) AS n |> AGGREGATE mark_symbol(x=>n,y=>page) AS chart";
     let trace = replay(
@@ -1925,8 +1925,8 @@ fn pointer_crossings_and_keys_have_the_same_scope_in_siblings_and_panels() {
     ] {
         let sql = source.replace("BEGIN", "BEGIN
             DECLARE clicks, hits INT64 DEFAULT 0;
-            SET clicks = avenger.previous.clicks + (FROM avenger.new_events |> WHERE type='click' |> AGGREGATE COUNT(*));
-            SET hits = avenger.previous.hits + (FROM avenger.new_events |> WHERE type='click' AND mark_id='thumb' |> AGGREGATE COUNT(*));");
+            SET clicks = avenger.previous.clicks + (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+            SET hits = avenger.previous.hits + (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' AND mark_id='thumb' |> AGGREGATE COUNT(*));");
         let trace = replay(&sql,&format!("move {a}\nshow variables\nmove {b}\nshow variables\nmove {gap}\nshow variables\nclick {a}\nmove {b}\nkey ArrowRight\nshow variables"));
         assert_eq!(pair(&trace[0], "hovered"), ["thumb", ""]);
         assert_eq!(pair(&trace[1], "hovered"), ["", "thumb"]);
@@ -1942,8 +1942,8 @@ fn repeated_controls_read_only_their_private_timer_rows() {
     let sql = PANELS.replace("DECLARE seen", "DECLARE tick, received, total INT64 DEFAULT 0; DECLARE seen")
           .replace("SET seen", "
           SET tick = tick + IF(hovered = 'thumb', 2, 1) OPTIONS (every = 100, events = TRUE);
-          SET received = received + (FROM avenger.new_events |> WHERE type = 'set' AND variable = 'tick' |> AGGREGATE COUNT(*));
-          SET total = total + (FROM avenger.new_events |> WHERE type = 'set' |> AGGREGATE IFNULL(SUM(value.tick),0));
+          SET received = received + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' AND variable = 'tick' |> AGGREGATE COUNT(*));
+          SET total = total + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'set' |> AGGREGATE IFNULL(SUM(value.tick),0));
           SET seen");
     let trace = replay(&sql, "move 140 135\nwait 60f\nshow variables");
     assert_eq!(pair(&trace[0], "tick"), [10, 5]);
