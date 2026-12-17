@@ -210,13 +210,13 @@ fn grids(declared: &Declared, covers: [bool; 2]) -> [Option<PixelGrid>; 2] {
 fn focus_at(state: &ChartAppState, at: [f32; 2], trees: &SceneTrees<'_>) -> Option<SelectionFocus> {
     let mut found = None;
     for (area, rect) in areas(state, Form::Points, true) {
-        if rect.contains(at) && brush_hit(state, &area, at, Some(trees)) {
+        if rect.contains(at) && brush_hit(state, &area, at, trees) {
             found = focus_of(state, &area, Form::Points).or(found);
         }
     }
     for covers in [[true, false], [false, true], [true, true]] {
         for (area, rect) in areas(state, Form::Interval(covers), true) {
-            if rect.contains(at) && brush_hit(state, &area, at, Some(trees)) {
+            if rect.contains(at) && brush_hit(state, &area, at, trees) {
                 found = focus_of(state, &area, Form::Interval(covers)).or(found);
             }
         }
@@ -430,12 +430,7 @@ fn areas(state: &ChartAppState, kind: Form, active: bool) -> Vec<(Area, Rect)> {
         .collect()
 }
 
-fn brush_hit(
-    state: &ChartAppState,
-    area: &Area,
-    at: [f32; 2],
-    trees: Option<&SceneTrees<'_>>,
-) -> bool {
+fn brush_hit(state: &ChartAppState, area: &Area, at: [f32; 2], trees: &SceneTrees<'_>) -> bool {
     crate::events::tool_hit(state, &area.0, at, trees)
 }
 

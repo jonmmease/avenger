@@ -2186,6 +2186,8 @@ async fn clipping_a_foreground_preserves_the_projection_origin_of_its_brush() {
             .pixels([table.column(0), table.column(1)])
             .unwrap();
         let start = [x + px.value(0), y + py.value(0)];
+        send(&mut app, [moved(start)]).await;
+        assert_eq!(app.cursor(), avenger_common::cursor::CursorIcon::Crosshair);
         send(&mut app, drag(start, [x + 150., y + 95.])).await;
         let clauses = brush(&app);
         assert_eq!(clauses.len(), 1);

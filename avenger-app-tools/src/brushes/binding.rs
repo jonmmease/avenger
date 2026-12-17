@@ -57,7 +57,7 @@ where
         &self,
         app: &State,
         at: [f32; 2],
-        trees: Option<&avenger_eventstream::manager::SceneTrees<'_>>,
+        trees: &avenger_eventstream::manager::SceneTrees<'_>,
     ) -> Vec<(A, Rect)> {
         if (self.active)(app) {
             let mut areas = self.usable_areas(app);

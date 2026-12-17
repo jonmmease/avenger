@@ -508,12 +508,7 @@ where
     }
 
     /// The box that a press at `at` would edit, in the last area that has one there.
-    fn target(
-        &self,
-        app: &State,
-        at: [f32; 2],
-        trees: Option<&SceneTrees<'_>>,
-    ) -> Option<Target<A>> {
+    fn target(&self, app: &State, at: [f32; 2], trees: &SceneTrees<'_>) -> Option<Target<A>> {
         (self
             .binding
             .pressable_areas(app, at, trees)
@@ -543,7 +538,7 @@ where
         &self,
         app: &State,
         at: [f32; 2],
-        trees: Option<&SceneTrees<'_>>,
+        trees: &SceneTrees<'_>,
     ) -> Option<(A, [f32; 2], [f64; 2])> {
         (self.binding.pressable_areas(app, at, trees).into_iter()).find_map(|(key, area)| {
             if !area.contains(at) {
@@ -961,7 +956,7 @@ where
         Box::new(IntervalState::<A>::default())
     }
 
-    fn claim(&self, app: &State, at: [f32; 2], trees: Option<&SceneTrees<'_>>) -> Option<Claim> {
+    fn claim(&self, app: &State, at: [f32; 2], trees: &SceneTrees<'_>) -> Option<Claim> {
         if let Some(target) = self.target(app, at, trees) {
             return Some(Claim::Edit(target.cursor));
         }
@@ -979,10 +974,10 @@ where
     ) {
         state_mut::<IntervalState<A>>(own).gesture = match claim {
             Claim::Edit(_) => {
-                (self.target(app, at, Some(trees))).and_then(|target| self.edit(app, target))
+                (self.target(app, at, trees)).and_then(|target| self.edit(app, target))
             }
             Claim::New => self
-                .new_area(app, at, Some(trees))
+                .new_area(app, at, trees)
                 .map(|(key, pointer, position)| Gesture {
                     op: Op::New,
                     cursor: CursorIcon::Crosshair,
@@ -1031,9 +1026,15 @@ where
         Some(gesture.cursor)
     }
 
-    fn hover(&self, app: &State, own: &mut Own, at: Option<[f32; 2]>) -> bool {
+    fn hover(
+        &self,
+        app: &State,
+        own: &mut Own,
+        at: Option<[f32; 2]>,
+        trees: &SceneTrees<'_>,
+    ) -> bool {
         let hot = at
-            .and_then(|at| self.target(app, at, None))
+            .and_then(|at| self.target(app, at, trees))
             .map(|target| target.key);
         let own = state_mut::<IntervalState<A>>(own);
         let changed = own.hot != hot;

@@ -12,7 +12,6 @@ pub mod tooltips;
 /// navigation tool doesn't pan, and a brush treats the release as a click.
 const CLICK_DISTANCE: f32 = 4.0;
 
-/// Optional hit test for a tool area. The scene trees are available on input,
-/// but not when the host only asks which cursor to display.
+/// Test a tool area against the scene under a press or hover.
 pub type AreaHit<State, K> =
-    fn(&State, &K, [f32; 2], Option<&avenger_eventstream::manager::SceneTrees<'_>>) -> bool;
+    fn(&State, &K, [f32; 2], &avenger_eventstream::manager::SceneTrees<'_>) -> bool;

@@ -470,7 +470,7 @@ pub(crate) fn tool_hit(
     state: &ChartAppState,
     owner: &Identity,
     at: [f32; 2],
-    trees: Option<&avenger_eventstream::manager::SceneTrees<'_>>,
+    trees: &avenger_eventstream::manager::SceneTrees<'_>,
 ) -> bool {
     use avenger_geometry::query::{Query, QueryShape, Relation};
     let Some((index, plot)) = state.tool_plot(owner) else {
@@ -485,15 +485,10 @@ pub(crate) fn tool_hit(
     if state.boxes.is_empty() && !state.plots.iter().any(|p| p.order > 0) {
         return true;
     }
-    let hits = trees.map(|trees| {
-        let tree = trees.below().first().unwrap_or(trees);
-        let query = Query::new(QueryShape::Point(at), Relation::Intersects).limit(1);
-        tree.query(&query)
-    });
-    let name = hits
-        .as_ref()
-        .and_then(|hits| hits.first())
-        .map(|h| h.mark_instance.name.as_str());
+    let tree = trees.below().first().unwrap_or(trees);
+    let query = Query::new(QueryShape::Point(at), Relation::Intersects).limit(1);
+    let hits = tree.query(&query);
+    let name = hits.first().map(|h| h.mark_instance.name.as_str());
     matches!(targets(state, at, name), (Some(i), None) if i == index)
 }
 

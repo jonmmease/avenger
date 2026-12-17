@@ -389,7 +389,7 @@ where
                     && self
                         .view
                         .hit_test()
-                        .is_none_or(|hit| hit(app, key, at, Some(trees)))
+                        .is_none_or(|hit| hit(app, key, at, trees))
             })
         };
         match (self.gesture, event) {

@@ -257,7 +257,7 @@ where
         }
         let areas: Vec<A> = ((self.areas)(app).into_iter())
             .filter(|(key, rect)| {
-                rect.contains(at) && self.hit.is_none_or(|hit| hit(app, key, at, Some(trees)))
+                rect.contains(at) && self.hit.is_none_or(|hit| hit(app, key, at, trees))
             })
             .map(|(area, _)| area)
             .collect();

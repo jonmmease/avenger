@@ -54,7 +54,7 @@ pub(crate) trait ErasedBrush<State>: Send + Sync {
 
     /// What a left-button press at `at` would do, or `None` when the brush is inactive or the
     /// press lies outside its areas.
-    fn claim(&self, _app: &State, _at: [f32; 2], _trees: Option<&SceneTrees<'_>>) -> Option<Claim> {
+    fn claim(&self, _app: &State, _at: [f32; 2], _trees: &SceneTrees<'_>) -> Option<Claim> {
         None
     }
 
@@ -99,7 +99,13 @@ pub(crate) trait ErasedBrush<State>: Send + Sync {
     }
 
     /// Follow the pointer, or its absence, outside a gesture. Return whether the drawing changed.
-    fn hover(&self, _app: &State, _own: &mut Own, _at: Option<[f32; 2]>) -> bool {
+    fn hover(
+        &self,
+        _app: &State,
+        _own: &mut Own,
+        _at: Option<[f32; 2]>,
+        _trees: &SceneTrees<'_>,
+    ) -> bool {
         false
     }
 

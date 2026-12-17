@@ -311,12 +311,7 @@ where
     }
 
     /// The first area where a press at `at` would draw a path.
-    fn new_area(
-        &self,
-        app: &State,
-        at: [f32; 2],
-        trees: Option<&SceneTrees<'_>>,
-    ) -> Option<(A, Rect)> {
+    fn new_area(&self, app: &State, at: [f32; 2], trees: &SceneTrees<'_>) -> Option<(A, Rect)> {
         (self.binding.pressable_areas(app, at, trees).into_iter())
             .find(|(key, area)| area.contains(at) && self.area_coords(app, key, *area).is_some())
     }
@@ -522,7 +517,7 @@ where
         Box::new(LassoState::<A, I>::default())
     }
 
-    fn claim(&self, app: &State, at: [f32; 2], trees: Option<&SceneTrees<'_>>) -> Option<Claim> {
+    fn claim(&self, app: &State, at: [f32; 2], trees: &SceneTrees<'_>) -> Option<Claim> {
         self.new_area(app, at, trees).map(|_| Claim::New)
     }
 
@@ -536,27 +531,25 @@ where
         shift: bool,
         trees: &SceneTrees<'_>,
     ) {
-        let gesture = self
-            .new_area(app, at, Some(trees))
-            .and_then(|(area, rect)| {
-                let coords = self.area_coords(app, &area, rect)?;
-                let centers = (self.instances)(app, &area)
-                    .centers(trees.below(), rect)
-                    .ok();
-                let centers = centers.map(|centers| {
-                    (centers.into_iter())
-                        .map(|(id, center)| (id, local(center, rect)))
-                        .collect()
-                });
-                Some(LassoGesture {
-                    change: self.binding.change(app, area),
-                    adds: shift,
-                    area: rect,
-                    coords,
-                    path: vec![local_clamped(at, rect)],
-                    targets: centers.map(Targets::new),
-                })
+        let gesture = self.new_area(app, at, trees).and_then(|(area, rect)| {
+            let coords = self.area_coords(app, &area, rect)?;
+            let centers = (self.instances)(app, &area)
+                .centers(trees.below(), rect)
+                .ok();
+            let centers = centers.map(|centers| {
+                (centers.into_iter())
+                    .map(|(id, center)| (id, local(center, rect)))
+                    .collect()
             });
+            Some(LassoGesture {
+                change: self.binding.change(app, area),
+                adds: shift,
+                area: rect,
+                coords,
+                path: vec![local_clamped(at, rect)],
+                targets: centers.map(Targets::new),
+            })
+        });
         state_mut::<LassoState<A, I>>(own).gesture = gesture;
     }
 
