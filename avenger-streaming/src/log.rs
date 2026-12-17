@@ -110,15 +110,20 @@ impl EventLog {
         Self::with_unread_limit(schema, 256 * 1024 * 1024)
     }
 
-    /// Limit only the rows promised to unread readers. Legacy history and an
-    /// explicit recording have independent lifetimes.
-    pub fn with_unread_limit(schema: SchemaRef, unread_limit: usize) -> Result<EventLog> {
+    /// Resolve a declaration without instantiating a table or a queue.
+    pub fn numbered_schema(schema: &SchemaRef) -> Result<SchemaRef> {
         if schema.field_with_name(SEQ).is_ok() {
             return plan_err!("the log numbers its events in `{SEQ}`, which the events can't have");
         }
         let mut fields = vec![Arc::new(Field::new(SEQ, DataType::Int64, false))];
         fields.extend(schema.fields().iter().cloned());
-        let table_schema = Arc::new(Schema::new(fields));
+        Ok(Arc::new(Schema::new(fields)))
+    }
+
+    /// Limit only the rows promised to unread readers. Legacy history and an
+    /// explicit recording have independent lifetimes.
+    pub fn with_unread_limit(schema: SchemaRef, unread_limit: usize) -> Result<EventLog> {
+        let table_schema = Self::numbered_schema(&schema)?;
         let table = Arc::new(MemTable::try_new(table_schema.clone(), vec![vec![]])?);
         let provider: Arc<dyn TableProvider> = table.clone();
         let extent_columns = (table_schema.fields().iter().enumerate())

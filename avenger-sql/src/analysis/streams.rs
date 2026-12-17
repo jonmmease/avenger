@@ -1,0 +1,389 @@
+//! Resolve declarations once. A reader carries its source definition in the
+//! same typed placeholder as a raw unread scan. A declaration is never a table.
+use super::{model::Definition, query::alias_name, rows::Rows, NewEvents, Pass, StatementPlan};
+use avenger_sql_syntax::{
+    ast::{self, AstNode},
+    SyntaxKind as K, TextRange,
+};
+use avenger_streaming::declaration::Stream;
+use datafusion::{
+    arrow::datatypes::{DataType, Field, Schema},
+    common::tree_node::{TreeNode, TreeNodeRecursion},
+    common::ExprSchema,
+    datasource::empty::EmptyTable,
+    logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder, Volatility},
+};
+use std::{collections::HashSet, sync::Arc};
+
+#[derive(Default)]
+pub(super) struct Streams {
+    definitions: Vec<(TextRange, Arc<Stream>)>,
+    reader: Option<String>,
+    derived_reads: Vec<TextRange>,
+}
+
+struct Input {
+    rows: Rows,
+    inputs: Vec<Arc<Stream>>,
+    align: Vec<LogicalPlan>,
+}
+
+impl Pass<'_> {
+    pub(super) fn stream_named(&self, name: &str) -> Option<(TextRange, Arc<Stream>)> {
+        self.streams
+            .definitions
+            .iter()
+            .find(|(_, s)| s.name.eq_ignore_ascii_case(name))
+            .cloned()
+    }
+
+    pub(super) fn end_stream_reader(&mut self, reads: &[TextRange]) {
+        if let Some(source) = self.streams.reader.take() {
+            if let Some(range) = reads
+                .iter()
+                .find(|r| !self.streams.derived_reads.contains(r))
+            {
+                self.error(*range,format!("This statement already reads NEW_EVENTS({source}). Merge its inputs in one stream."));
+            }
+        }
+        self.streams.derived_reads.clear();
+    }
+
+    pub(super) fn stream_reference(&mut self, path: &ast::Path) -> Option<Arc<Stream>> {
+        let names = path.names()?;
+        let at = path.syntax().text_range();
+        let name = names.join(".");
+        if let Some((definition, stream)) = self
+            .read_table(&name)
+            .and_then(|key| self.stream_named(&key))
+        {
+            self.use_name(
+                at,
+                Definition::Query {
+                    name: stream.name.clone(),
+                    definition: Some(definition),
+                },
+            );
+            return Some(stream);
+        }
+        self.error(at, format!("Expected an earlier event stream named `{name}`. Declare it before this reference."));
+        None
+    }
+
+    pub(super) fn stream_arguments(&mut self, source: &ast::TvfSource) -> Option<Vec<ast::Path>> {
+        source
+            .arg_list()?
+            .arguments()
+            .map(|arg| {
+                if let ast::Argument::Arg(a) = &arg {
+                    if a.amp().is_none() && a.replacement_path().is_none() {
+                        if let Some(ast::Expr::PathExpr(p)) = a.expr() {
+                            return p.path();
+                        }
+                    }
+                }
+                self.error(arg.syntax().text_range(), "Expected an event stream name");
+                None
+            })
+            .collect()
+    }
+
+    pub(super) fn stream_reader(&mut self, source: &ast::TvfSource) -> Rows {
+        let fail = || Rows::failed(vec![], vec![]);
+        let at = source.syntax().text_range();
+        let Some(paths) = self.stream_arguments(source) else {
+            return fail();
+        };
+        let [path] = paths.as_slice() else {
+            self.error(at, "NEW_EVENTS takes exactly one event stream name");
+            return fail();
+        };
+        let names = path.names().unwrap_or_default();
+        let (name, definition) =
+            alias_name(source.alias()).unwrap_or_else(|| ("NEW_EVENTS".into(), at));
+        if crate::catalog::same_path(&names, &super::EVENTS.map(String::from)) {
+            return self.events_table(path.syntax().text_range(), name, definition, true);
+        }
+        let Some(stream) = self.stream_reference(path) else {
+            return fail();
+        };
+        if let Some(first) = &self.streams.reader {
+            if *first != stream.name {
+                self.error(at,format!("This statement already reads NEW_EVENTS({first}). Merge its inputs in one stream."));
+                return fail();
+            }
+        }
+        self.streams.reader = Some(stream.name.clone());
+        self.streams.derived_reads.push(at);
+        self.statement_new_events.push(at);
+        self.scan_rows(
+            Arc::new(NewEvents::derived(stream)),
+            &[],
+            name,
+            definition,
+            at,
+        )
+    }
+
+    fn stream_input(&mut self, query: &ast::Query) -> Option<Input> {
+        let at = query.syntax().text_range();
+        let source = query.from_clause().and_then(|f| f.source());
+        if let Some(ast::Source::TvfSource(tvf)) = &source {
+            if tvf.lateral_kw().is_none()
+                && tvf
+                    .path()?
+                    .names()?
+                    .join(".")
+                    .eq_ignore_ascii_case("merge_events")
+            {
+                let paths = self.stream_arguments(tvf)?;
+                if paths.len() < 2 {
+                    self.error(
+                        at,
+                        "MERGE_EVENTS needs at least two different earlier streams",
+                    );
+                    return None;
+                }
+                let mut seen = HashSet::new();
+                let mut inputs = vec![];
+                let mut sources = vec![];
+                for path in paths {
+                    let stream = self.stream_reference(&path)?;
+                    let range = path.syntax().text_range();
+                    if !seen.insert(stream.name.clone()) {
+                        self.error(range, "Use each input of MERGE_EVENTS only once");
+                        return None;
+                    }
+                    let mut rows = self.scan_rows(
+                        Arc::new(EmptyTable::new(stream.schema.clone())),
+                        &[],
+                        stream.name.clone(),
+                        range,
+                        range,
+                    );
+                    rows.columns.remove(0);
+                    sources.push((rows, stream.name.clone(), range));
+                    inputs.push(stream);
+                }
+                let align = self.merge_columns(&sources, at)?;
+                let mut fields = vec![Field::new("seq", DataType::Int64, false)];
+                for (i, f) in align[0].schema().fields().iter().enumerate() {
+                    fields.push(
+                        f.as_ref()
+                            .clone()
+                            .with_nullable(align.iter().any(|p| p.schema().field(i).is_nullable())),
+                    );
+                }
+                let (name, definition) =
+                    alias_name(tvf.alias()).unwrap_or_else(|| ("MERGE_EVENTS".into(), at));
+                let rows = self.scan_rows(
+                    Arc::new(EmptyTable::new(Arc::new(Schema::new(fields)))),
+                    &[],
+                    name,
+                    definition,
+                    at,
+                );
+                self.record_operator(tvf.syntax().text_range(), None, &rows);
+                return Some(Input {
+                    rows,
+                    inputs,
+                    align,
+                });
+            }
+        }
+        let Some(ast::Source::TableSource(source)) = source else {
+            self.error(at,"Start a stream with FROM avenger.events, an earlier stream or MERGE_EVENTS. Use pipe MATCH_RECOGNIZE for gestures.");
+            return None;
+        };
+        let path = source.path()?;
+        if source.with_offset().is_some() || source.lateral_kw().is_some() {
+            self.error(at, "Use a stream name without LATERAL or WITH OFFSET");
+            return None;
+        }
+        let names = path.names()?;
+        if crate::catalog::same_path(&names, &super::EVENTS.map(String::from)) {
+            let schema =
+                avenger_streaming::EventLog::numbered_schema(&avenger_chart::events::schema())
+                    .expect("raw input has no seq field");
+            let old = self.events.replace(Arc::new(EmptyTable::new(schema)));
+            let rows = self.query_source(query);
+            self.events = old;
+            return Some(Input {
+                rows,
+                inputs: vec![],
+                align: vec![],
+            });
+        }
+        let stream = self.stream_reference(&path)?;
+        let at = path.syntax().text_range();
+        let (name, definition) =
+            alias_name(source.alias()).unwrap_or_else(|| (names.join("."), at));
+        let rows = self.scan_rows(
+            Arc::new(EmptyTable::new(stream.schema.clone())),
+            &[],
+            name,
+            definition,
+            at,
+        );
+        self.record_operator(source.syntax().text_range(), None, &rows);
+        Some(Input {
+            rows,
+            inputs: vec![stream],
+            align: vec![],
+        })
+    }
+
+    pub(super) fn create_stream(&mut self, stmt: &ast::CreateEventStreamStmt) -> StatementPlan {
+        if let (Some(path), Some(query)) = (stmt.path(), stmt.paren_query().and_then(|q| q.query()))
+        {
+            let at = path.syntax().text_range();
+            let names = path.names().unwrap_or_default();
+            let name = self.created_table(names.join("."));
+            if !self.duplicate_relation(&name, at, &names) {
+                if let Some(stream) = self.resolve_stream(name, &query) {
+                    self.streams.definitions.push((at, Arc::new(stream)));
+                }
+            }
+        }
+        StatementPlan::Definition
+    }
+
+    fn resolve_stream(&mut self, name: String, query: &ast::Query) -> Option<Stream> {
+        let Input {
+            mut rows,
+            inputs,
+            align,
+        } = self.stream_input(query)?;
+        let at = query.syntax().text_range();
+        for op in query.pipe_operators() {
+            use ast::PipeOperator::*;
+            let range = op.syntax().text_range();
+            match &op {
+                PipeWhere(_) | PipeExtend(_) => (),
+                PipeSelect(select) if select.distinct_kw().is_none() => (),
+                PipeMatchRecognize(m) => {
+                    let c = m.match_recognize_clause()?;
+                    if let Some(order) = c.order_by() {
+                        self.error(
+                            order.syntax().text_range(),
+                            "Stream matches follow seq. Remove ORDER BY.",
+                        );
+                    } else if let Some(node) = c.syntax().children().find(|n| {
+                        matches!(n.kind(), K::PARTITION_BY | K::AFTER_MATCH_SKIP | K::OPTIONS)
+                    }) {
+                        self.error(node.text_range(),"Remove this clause. Stream matches use a single partition and fixed match priority.");
+                    } else {
+                        self.error(
+                            range,
+                            "Stream pattern execution is not available in this build",
+                        );
+                    }
+                    return None;
+                }
+                _ => {
+                    self.error(range,"An event stream supports WHERE, EXTEND, SELECT and one pipe MATCH_RECOGNIZE. Use NEW_EVENTS in a batch statement for other operators.");
+                    return None;
+                }
+            }
+            if let Some(bad) = op
+                .syntax()
+                .descendants()
+                .find(|n| matches!(n.kind(), K::QUERY | K::WINDOW_CLAUSE | K::OVER_CLAUSE))
+            {
+                self.error(
+                    bad.text_range(),
+                    "Subqueries and windows require a batch statement",
+                );
+                return None;
+            }
+            rows = self.operators(rows, std::iter::once(op));
+            if let Some(plan) = &rows.plan {
+                if let Err(reason) = check_ops(plan) {
+                    self.error(range, reason);
+                    return None;
+                }
+            }
+        }
+        let plan = rows.plan?;
+        let mut names = HashSet::new();
+        let mut exprs = vec![];
+        let mut fields = vec![Field::new("seq", DataType::Int64, false)];
+        for col in rows.columns {
+            if col.name.is_empty() || !names.insert(col.name.to_ascii_lowercase()) {
+                self.error(
+                    col.definition.unwrap_or(at),
+                    "Each event field needs a distinct name. Use AS to name the field.",
+                );
+                return None;
+            }
+            if col.name.eq_ignore_ascii_case("seq") {
+                if col.column.name != "seq" || !is_input_seq(&plan, &col.column) {
+                    self.error(
+                        col.definition.unwrap_or(at),
+                        "A stream assigns its own seq. Rename the computed field.",
+                    );
+                    return None;
+                }
+                continue;
+            }
+            let field = plan.schema().field_from_column(&col.column).ok()?;
+            fields.push(field.as_ref().clone().with_name(&col.name));
+            exprs.push(Expr::Column(col.column).alias(col.name));
+        }
+        let plan = LogicalPlanBuilder::from(plan)
+            .project(exprs)
+            .and_then(|b| b.build())
+            .map_err(|e| self.datafusion_error(at, e))
+            .ok()?;
+        Some(Stream {
+            name,
+            inputs,
+            align,
+            plan,
+            schema: Arc::new(Schema::new(fields)),
+        })
+    }
+}
+
+fn is_input_seq(plan: &LogicalPlan, col: &datafusion::common::Column) -> bool {
+    let Ok(index) = plan.schema().index_of_column(col) else {
+        return false;
+    };
+    match plan {
+        LogicalPlan::TableScan(_) => index == 0,
+        LogicalPlan::Projection(p) => {
+            let mut expr = &p.expr[index];
+            while let Expr::Alias(a) = expr {
+                expr = &a.expr;
+            }
+            matches!(expr,Expr::Column(c) if is_input_seq(&p.input,c))
+        }
+        LogicalPlan::Filter(f) => is_input_seq(&f.input, col),
+        _ => false,
+    }
+}
+
+fn check_ops(plan: &LogicalPlan) -> Result<(), String> {
+    let mut current = plan;
+    loop {
+        let input=match current {
+            LogicalPlan::TableScan(_)=>return Ok(()),
+            LogicalPlan::Projection(p)=>&p.input,
+            LogicalPlan::Filter(f)=>&f.input,
+            _=>return Err("Only row-local expressions can define a stream. Move aggregation, windows and sorting into a batch statement.".into())
+        };
+        for e in current.expressions() {
+            e.apply(|expr| {
+                let allowed=match expr {
+                    Expr::Placeholder(p)=>p.id.starts_with("$__avenger_panel") || p.id.starts_with("$__avenger_event_variable:"),
+                    Expr::ScalarFunction(f)=>f.func.signature().volatility==Volatility::Immutable,
+                    Expr::OuterReferenceColumn(..)|Expr::ScalarSubquery(_)|Expr::Exists(_)|Expr::InSubquery(_)|Expr::AggregateFunction(_)|Expr::WindowFunction(_)|Expr::Unnest(_)|Expr::ScalarVariable(..)=>false,
+                    _=>true
+                };
+                if !allowed { return datafusion::common::plan_err!("A stream expression can read only input fields and immutable values. Move `{expr}` into a batch statement."); }
+                Ok(TreeNodeRecursion::Continue)
+            }).map_err(|e|e.to_string())?;
+        }
+        current = input;
+    }
+}

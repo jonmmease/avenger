@@ -47,6 +47,137 @@ enum Kind {
 }
 
 impl Pass<'_> {
+    pub(super) fn merge_columns(
+        &mut self,
+        inputs: &[(Rows, String, TextRange)],
+        range: TextRange,
+    ) -> Option<Vec<LogicalPlan>> {
+        let text = "MERGE_EVENTS";
+        let layout = if inputs.iter().all(|(rows, _, _)| rows.columns.is_empty()) {
+            Layout {
+                names: vec![],
+                columns: vec![vec![]; inputs.len()],
+            }
+        } else {
+            self.layout(inputs, Names::Full, None, text, range)?
+        };
+        self.aligned_inputs(
+            inputs,
+            &layout,
+            Names::Full,
+            (Kind::Union, true),
+            text,
+            range,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn aligned_inputs(
+        &mut self,
+        inputs: &[(Rows, String, TextRange)],
+        layout: &Layout,
+        names: Names,
+        operation: (Kind, bool),
+        text: &str,
+        range: TextRange,
+        merge: bool,
+    ) -> Option<Vec<LogicalPlan>> {
+        let (kind, all) = operation;
+        // The common type of each column of the result.
+        if inputs.iter().any(|(rows, _, _)| rows.plan.is_none()) {
+            return None;
+        }
+        let mut types = Vec::new();
+        for (position, (name, _)) in layout.names.iter().enumerate() {
+            let what = match names {
+                Names::Position => format!("Column {}", position + 1),
+                _ => format!("Column {name}"),
+            };
+            let mut observed = Vec::new();
+            let mut arrows = Vec::new();
+            for ((rows, _, _), columns) in inputs.iter().zip(&layout.columns) {
+                let Some(index) = columns[position] else {
+                    observed.push((Ty::Null, true));
+                    continue;
+                };
+                let arrow = rows.ty(&rows.columns[index]).expect("a column of the plan");
+                arrows.push(arrow.clone());
+                match Ty::of_arrow(&arrow) {
+                    Some(ty) => observed.push((ty, false)),
+                    None => {
+                        self.error(
+                            range,
+                            format!("{what} in {text} has the type {arrow}, which avenger-sql doesn't take"),
+                        );
+                        return None;
+                    }
+                }
+            }
+            match supertype(&observed) {
+                Some(ty) => {
+                    if !(kind == Kind::Union && all)
+                        && self.interval_key(&ty, range, text).is_none()
+                    {
+                        return None;
+                    }
+                    let arrow = super::expr::common_arrow(&ty, &arrows);
+                    types.push((ty, arrow));
+                }
+                None => {
+                    let shown: Vec<String> = (observed.iter())
+                        .filter(|(ty, _)| *ty != Ty::Null)
+                        .map(|(ty, _)| ty.to_string())
+                        .collect();
+                    self.error(
+                        if merge {inputs.iter().zip(&layout.columns).rfind(|(_, c)|c[position].is_some()).map_or(range,|((_,_,at),_)|*at)} else {range},
+                        if merge { format!("{what} in MERGE_EVENTS({}) has incompatible types {}. Cast or rename the column.", inputs.iter().map(|(_,name,_)|name.as_str()).collect::<Vec<_>>().join(", "),shown.join(", ")) } else {format!("{what} in {text} has incompatible types: {}",shown.join(", "))},
+                    );
+                    return None;
+                }
+            }
+        }
+        // Each input as the columns of the result, under names of their places.
+        let mut plans: Vec<LogicalPlan> = Vec::new();
+        for ((rows, _, _), columns) in inputs.iter().zip(&layout.columns) {
+            let Some(plan) = rows.plan.clone() else {
+                return None;
+            };
+            let scope = Scope::of(rows, "set operation");
+            let exprs: Vec<Expr> = (columns.iter().zip(&types).enumerate())
+                .map(|(position, (index, (ty, arrow)))| {
+                    let value = match index {
+                        Some(index) => Expr::Column(rows.columns[*index].column.clone()),
+                        None => Expr::Literal(ScalarValue::Null, None),
+                    };
+                    let value = (self.conform_to(value, ty, arrow, scope)).expect("a typed column");
+                    if merge {
+                        value.alias(&layout.names[position].0)
+                    } else {
+                        value.alias(format!("$set{}", position + 1))
+                    }
+                })
+                .collect();
+            let projected = LogicalPlanBuilder::from(plan)
+                .project(exprs)
+                .and_then(|b| b.build());
+            // INTERSECT ALL and EXCEPT ALL match the copies of a row by their numbers, so a row
+            // stays as many times as GoogleSQL keeps it.
+            let projected = match (kind, all) {
+                (Kind::Intersect | Kind::Except, true) => projected.and_then(numbered),
+                _ => projected,
+            };
+            match projected {
+                Ok(plan) => plans.push(plan),
+                Err(error) => {
+                    self.datafusion_error(range, error);
+                    return None;
+                }
+            }
+        }
+        Some(plans)
+    }
+
     pub(super) fn set_operation(
         &mut self,
         rows: Rows,
@@ -137,96 +268,11 @@ impl Pass<'_> {
             })
             .collect();
         let failed = || Rows::failed(columns.clone(), Vec::new());
-        // The common type of each column of the result.
-        if inputs.iter().any(|(rows, _, _)| rows.plan.is_none()) {
+        let Some(plans) =
+            self.aligned_inputs(&inputs, &layout, names, (kind, all), &text, range, false)
+        else {
             return failed();
-        }
-        let mut types = Vec::new();
-        for (position, (name, _)) in layout.names.iter().enumerate() {
-            let what = match names {
-                Names::Position => format!("Column {}", position + 1),
-                _ => format!("Column {name}"),
-            };
-            let mut observed = Vec::new();
-            let mut arrows = Vec::new();
-            for ((rows, _, _), columns) in inputs.iter().zip(&layout.columns) {
-                let Some(index) = columns[position] else {
-                    observed.push((Ty::Null, true));
-                    continue;
-                };
-                let arrow = rows.ty(&rows.columns[index]).expect("a column of the plan");
-                arrows.push(arrow.clone());
-                match Ty::of_arrow(&arrow) {
-                    Some(ty) => observed.push((ty, false)),
-                    None => {
-                        self.error(
-                            range,
-                            format!("{what} in {text} has the type {arrow}, which avenger-sql doesn't take"),
-                        );
-                        return failed();
-                    }
-                }
-            }
-            match supertype(&observed) {
-                Some(ty) => {
-                    if !(kind == Kind::Union && all)
-                        && self.interval_key(&ty, range, &text).is_none()
-                    {
-                        return failed();
-                    }
-                    let arrow = super::expr::common_arrow(&ty, &arrows);
-                    types.push((ty, arrow));
-                }
-                None => {
-                    let shown: Vec<String> = (observed.iter())
-                        .filter(|(ty, _)| *ty != Ty::Null)
-                        .map(|(ty, _)| ty.to_string())
-                        .collect();
-                    self.error(
-                        range,
-                        format!(
-                            "{what} in {text} has incompatible types: {}",
-                            shown.join(", ")
-                        ),
-                    );
-                    return failed();
-                }
-            }
-        }
-        // Each input as the columns of the result, under names of their places.
-        let mut plans: Vec<LogicalPlan> = Vec::new();
-        for ((rows, _, _), columns) in inputs.iter().zip(&layout.columns) {
-            let Some(plan) = rows.plan.clone() else {
-                return failed();
-            };
-            let scope = Scope::of(rows, "set operation");
-            let exprs: Vec<Expr> = (columns.iter().zip(&types).enumerate())
-                .map(|(position, (index, (ty, arrow)))| {
-                    let value = match index {
-                        Some(index) => Expr::Column(rows.columns[*index].column.clone()),
-                        None => Expr::Literal(ScalarValue::Null, None),
-                    };
-                    let value = (self.conform_to(value, ty, arrow, scope)).expect("a typed column");
-                    value.alias(format!("$set{}", position + 1))
-                })
-                .collect();
-            let projected = LogicalPlanBuilder::from(plan)
-                .project(exprs)
-                .and_then(|b| b.build());
-            // INTERSECT ALL and EXCEPT ALL match the copies of a row by their numbers, so a row
-            // stays as many times as GoogleSQL keeps it.
-            let projected = match (kind, all) {
-                (Kind::Intersect | Kind::Except, true) => projected.and_then(numbered),
-                _ => projected,
-            };
-            match projected {
-                Ok(plan) => plans.push(plan),
-                Err(error) => {
-                    self.datafusion_error(range, error);
-                    return failed();
-                }
-            }
-        }
+        };
         let mut plans = plans.into_iter();
         let mut plan = plans.next().expect("the rows");
         for right in plans {

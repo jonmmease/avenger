@@ -618,7 +618,7 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
         // The events since the last tick are those of a statement with a schedule.
         (
             "FROM avenger.new_events |> SELECT seq".into(),
-            "avenger.new_events needs a statement",
+            "NEW_EVENTS needs a statement",
             "avenger.new_events",
         ),
         (

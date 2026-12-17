@@ -507,6 +507,49 @@ impl Document {
         }
         if tables {
             self.tables(&root, start, scope, &mut items);
+            let producer = before
+                .as_ref()
+                .and_then(|token| token.parent())
+                .is_some_and(|node| {
+                    node.ancestors()
+                        .any(|n| n.kind() == SyntaxKind::CREATE_EVENT_STREAM_STMT)
+                });
+            if producer {
+                items.simple(
+                    "avenger.events".into(),
+                    CompletionKind::Table,
+                    None,
+                    rank::COLUMN,
+                );
+                items.simple(
+                    "MERGE_EVENTS".into(),
+                    CompletionKind::Query,
+                    None,
+                    rank::COLUMN,
+                );
+            }
+            for stream in root
+                .descendants()
+                .filter_map(ast::CreateEventStreamStmt::cast)
+            {
+                if stream.syntax().text_range().end() > start {
+                    continue;
+                }
+                if let Some(names) = stream.path().and_then(|p| p.names()) {
+                    let name = crate::quote(&names.join("."));
+                    let label = if producer {
+                        name
+                    } else {
+                        format!("NEW_EVENTS({name})")
+                    };
+                    items.simple(
+                        label,
+                        CompletionKind::Query,
+                        Some("event stream".into()),
+                        rank::COLUMN,
+                    );
+                }
+            }
         }
         if tables || table_functions {
             // A pipe `CALL` passes its input to a table parameter.

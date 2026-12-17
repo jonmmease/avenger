@@ -42,6 +42,7 @@ mod reshape;
 mod rows;
 mod script;
 mod selection;
+mod streams;
 pub use selection::reads as selection_reads;
 mod selection_checks;
 mod selection_set;
@@ -64,8 +65,8 @@ pub(crate) use data::StatementTarget;
 pub use event_outcomes::{EventCause, EventCauseClass, EventFront, EventOutcome, EventRead};
 pub use events::{EventFacet, EventMark};
 pub use held::{
-    reads_new_events, replace_held, scheduled_reads, Held, NewEvents, ScheduledRows, Tick,
-    NEW_EVENTS, PREVIOUS,
+    reads_new_events, replace_held, scheduled_reads, stream_of, Held, NewEvents, ScheduledRows,
+    Tick, NEW_EVENTS, PREVIOUS,
 };
 pub use model::{
     match_recognize_part, CallForm, Column, ConstructorUse, Definition, EnumValue, FieldBase,
@@ -2398,6 +2399,7 @@ pub(crate) struct Pass<'a> {
     /// The ranges of the reads of [`NEW_EVENTS`]: of the statement that the pass plans, which
     /// `script_statement` checks, and of the statements so far.
     statement_new_events: Vec<TextRange>,
+    streams: streams::Streams,
     new_event_reads: Vec<TextRange>,
     /// The reads of the values of the tick before of variables, each with the name of its
     /// variable, its range, and the instance whose body reads it, which `check_variables`
@@ -2639,6 +2641,7 @@ impl<'a> Pass<'a> {
             options,
             scheduled: Vec::new(),
             statement_new_events: Vec::new(),
+            streams: Default::default(),
             new_event_reads: Vec::new(),
             previous_reads: Vec::new(),
             defaults: Vec::new(),
@@ -2835,6 +2838,7 @@ impl Pass<'_> {
         let plans = self.statement_plans(stmt, data);
         // The events since the last tick are those of a statement with a schedule.
         let reads = std::mem::take(&mut self.statement_new_events);
+        self.end_stream_reader(&reads);
         if !script::has_schedule(stmt)
             && !plans.iter().any(|p| {
                 matches!(
@@ -2846,7 +2850,7 @@ impl Pass<'_> {
             for range in &reads {
                 self.error(
                     *range,
-                    "avenger.new_events needs a statement that keeps its place in the event log. Read it in a variable SET or a typed CREATE TABLE, or use avenger.events for the full log.",
+                    "NEW_EVENTS needs a statement that keeps its place in the event log. Read it in a variable SET or a typed CREATE TABLE.",
                 );
             }
         }
@@ -2865,13 +2869,7 @@ impl Pass<'_> {
             ast::Stmt::DeclareStmt(declare) => self.declare(declare),
             ast::Stmt::SetStmt(set) => self.set_variable(set),
             ast::Stmt::CreateTableStmt(create) => vec![self.create_table(create)],
-            ast::Stmt::CreateEventStreamStmt(create) => {
-                self.error(
-                    create.syntax().text_range(),
-                    "This build cannot execute event stream declarations yet",
-                );
-                Vec::new()
-            }
+            ast::Stmt::CreateEventStreamStmt(create) => vec![self.create_stream(create)],
             ast::Stmt::CreateFunctionStmt(create) => {
                 self.create_function(create, None);
                 vec![StatementPlan::Definition]

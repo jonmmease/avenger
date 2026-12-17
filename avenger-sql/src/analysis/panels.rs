@@ -174,8 +174,33 @@ struct Panel {
 }
 
 impl Panel {
+    fn bind_stream(
+        &self,
+        stream: &avenger_streaming::declaration::Stream,
+    ) -> Result<Arc<avenger_streaming::declaration::Stream>> {
+        let mut bound = stream.clone();
+        bound.name = format!("{}@{:?}", stream.name, self.partition);
+        bound.inputs = stream
+            .inputs
+            .iter()
+            .map(|s| self.bind_stream(s))
+            .collect::<Result<_>>()?;
+        bound.plan = self.plan(&stream.plan)?;
+        Ok(Arc::new(bound))
+    }
+
     fn plan(&self, plan: &LogicalPlan) -> Result<LogicalPlan> {
+        let source = match held::stream_of(plan) {
+            Some(stream) => Some(Arc::new(held::NewEvents::derived(
+                self.bind_stream(&stream)?,
+            ))),
+            None => None,
+        };
         let plan = held::replace_held(plan, |leaf| {
+            if let Held::NewEvents(reader) = leaf {
+                reader.stream.as_ref()?;
+                return Some(source.clone()?);
+            }
             let Held::Rows(rows) = leaf else { return None };
             let name = self.names.get(rows.name())?;
             Some(Arc::new(ScheduledRows::new(

@@ -17,6 +17,7 @@
 //! applied the log's events, the rest gives the rows of the batch plan over every event so far.
 
 pub mod chain;
+pub mod declaration;
 mod front;
 mod fronts;
 mod hazards;

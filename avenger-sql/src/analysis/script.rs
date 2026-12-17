@@ -1582,7 +1582,19 @@ impl Pass<'_> {
         )))
     }
 
-    fn duplicate_relation(&mut self, name: &str, at: TextRange, names: &[String]) -> bool {
+    pub(super) fn duplicate_relation(
+        &mut self,
+        name: &str,
+        at: TextRange,
+        names: &[String],
+    ) -> bool {
+        if let Some((first, _)) = self.stream_named(name) {
+            self.error(
+                at,
+                format!("An event stream named `{name}` already exists at {first:?}"),
+            );
+            return true;
+        }
         if let Some(table) = self
             .temp_tables
             .iter()
@@ -4150,6 +4162,17 @@ impl Pass<'_> {
             return failed;
         };
         let function = function.filter(|f| f.kind == Kind::Table);
+        if function.is_none() {
+            if let [name] = names.as_slice() {
+                if name.eq_ignore_ascii_case("new_events") {
+                    return self.stream_reader(source);
+                }
+                if name.eq_ignore_ascii_case("merge_events") {
+                    self.error(range,"MERGE_EVENTS belongs in CREATE EVENT STREAM. Consume the result with NEW_EVENTS.");
+                    return failed;
+                }
+            }
+        }
         if function.is_none()
             && matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("impute"))
         {
