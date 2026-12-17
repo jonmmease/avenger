@@ -527,7 +527,7 @@ pub fn coercion(from: &Ty, literal: bool, to: &Ty) -> Option<u32> {
         (Ty::Struct(a), Ty::Struct(b)) if a.len() == b.len() => {
             let mut total = 0;
             for ((an, at), (bn, bt)) in a.iter().zip(b) {
-                let anonymous = |name: &str| name.starts_with("_field_");
+                let anonymous = |name: &str| name.is_empty() || name.starts_with("_field_");
                 if !an.eq_ignore_ascii_case(bn) && !anonymous(an) && !anonymous(bn) {
                     return None;
                 }
