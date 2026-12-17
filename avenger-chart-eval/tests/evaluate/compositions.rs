@@ -1006,7 +1006,7 @@ fn grid_templates_from_sql_and_css_give_the_same_slots() {
     let out = natural.evaluate(&HostInputs::default()).unwrap();
     assert_eq!(out.boxes[1].rect, [110., 0., 8., 8.]);
     let mut dormant = grid_eval(
-        row().columns(3),
+        row().grid_template_columns(vec![Track::builder(); 3]),
         "@container (width >= 600px) { .dashboard {display:grid} }",
     );
     assert_eq!(rects(&mut dormant, 599.)[1][0], 8.);

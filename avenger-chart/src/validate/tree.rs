@@ -1281,17 +1281,6 @@ impl proto::Layout {
     /// Check declarations shared by SQL binding and chart validation. The
     /// active direction and wrapping combination depends on the cascade.
     pub(crate) fn check_options(&self, path: &str) -> Result<()> {
-        if let Some(n) = self.columns {
-            if self.grid_template_columns.is_some() {
-                return Err(fail(path, "choose columns or grid_template_columns"));
-            }
-            if n == 0 || n as usize > crate::grid::MAX_TRACKS {
-                return Err(fail(
-                    path,
-                    format!("columns must be between 1 and {}", crate::grid::MAX_TRACKS),
-                ));
-            }
-        }
         for (name, template) in [
             ("grid_template_columns", &self.grid_template_columns),
             ("grid_template_rows", &self.grid_template_rows),

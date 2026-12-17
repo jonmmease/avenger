@@ -435,7 +435,7 @@ vconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_
   title: Boolean -> display; Typst markup -> text; title(...)
   classes: array of string
   role: string
-layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padding, padding_top, padding_right, padding_bottom, padding_left, align_items, justify_content, id, role, classes, interactive, keys, columns, grid_template_columns, grid_template_rows, justify_items, position, top, right, bottom, left, anchor_name, position_anchor, position_area)
+layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padding, padding_top, padding_right, padding_bottom, padding_left, align_items, justify_content, id, role, classes, interactive, keys, grid_template_columns, grid_template_rows, justify_items, position, top, right, bottom, left, anchor_name, position_anchor, position_area)
   display: one of flex, none, grid
   flex_direction: one of row, column
   flex_wrap: one of nowrap, wrap
@@ -454,7 +454,6 @@ layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padd
   classes: array of string
   interactive: Boolean
   keys: array of string
-  columns: integer
   grid_template_columns: array of track(...); array of number -> length
   grid_template_rows: array of track(...); array of number -> length
   justify_items: one of start, center, end, stretch

@@ -631,8 +631,6 @@ message Layout {
   repeated PartitionValue key_values = 21;
   repeated PartitionValue partition = 22;
   ViewScope view_scope = 23;
-  // Number of automatic columns. Choose this or grid_template_columns. Requires display grid to take effect.
-  optional uint32 columns = 24;
   // Grid columns, e.g. [track(240), track(fr => 1)]. Set display to grid in SQL or CSS to use them.
   GridTemplate grid_template_columns = 25 [(avenger.chart.v1.element) = "track"];
   // Grid rows. Omit to grow automatic rows as needed. Requires display grid to take effect.

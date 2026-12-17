@@ -680,15 +680,11 @@ async fn layout_slots_keep_empty_charts_and_drop_null_children() {
         ("text_box(1,measure_over=>['hello'])", "measure_over"),
         ("text_box(1,measure_over=>[1.5])", "measure_over"),
         ("text_box(1,min_width=>n)", "constant"),
-        ("layout(text_box(1), columns=>0)", "columns"),
         (
             "layout(text_box(1), grid_template_rows=>[])",
             "grid_template_rows",
         ),
-        (
-            "layout(text_box(1), columns=>2, grid_template_columns=>[track()])",
-            "columns",
-        ),
+        ("layout(text_box(1), columns=>2)", "columns"),
         (
             "layout(text_box(1), grid_template_columns=>[track(fr=>1,max=>2)])",
             "max",

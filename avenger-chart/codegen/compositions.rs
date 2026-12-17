@@ -55,7 +55,7 @@ const SPECS: [Spec; 7] = [
         kind: "Layout",
         node: "Layout",
         omit: &[],
-        doc: "Arrange independent children in a row by default. Use flex_direction => 'column' for a column or flex_wrap => 'wrap' for a wrapping row. Use item(child, flex_grow => 1) to grow one child. Use display => 'grid' with columns or grid_template_columns for a grid. NULL children are omitted unless reserved.",
+        doc: "Arrange independent children in a row by default. Use flex_direction => 'column' for a column or flex_wrap => 'wrap' for a wrapping row. Use item(child, flex_grow => 1) to grow one child. Use display => 'grid' with grid_template_columns => [track(), track()] for two automatic columns. NULL children are omitted unless reserved.",
     },
     Spec {
         name: "facet_row",

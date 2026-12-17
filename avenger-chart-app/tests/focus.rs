@@ -736,7 +736,7 @@ async fn layout_tab_order_includes_a_plotless_concat_after_a_plot() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn layout_reserved_blanks_are_not_tab_stops() {
-    use avenger_chart::proto::{Empty, Layout, LayoutItem, NodeBuilder, ScopeKind, TextBox};
+    use avenger_chart::proto::{Empty, Layout, LayoutItem, NodeBuilder, ScopeKind, TextBox, Track};
     let button = |id: &str| {
         Chart::builder(Layout::builder().padding(4.).children([TextBox::new(id)]))
             .build()
@@ -748,7 +748,7 @@ async fn layout_reserved_blanks_are_not_tab_stops() {
         Layout::builder()
             .gap(8.)
             .classes(["buttons"])
-            .columns(3)
+            .grid_template_columns(vec![Track::builder(); 3])
             .children([
                 NodeBuilder::from(button("back")).item(LayoutItem::builder().row(1).column(3)),
                 NodeBuilder::from(Empty::builder()).item(

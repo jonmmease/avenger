@@ -35,7 +35,6 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
             "flex_direction",
             "flex_wrap",
             "display",
-            "columns",
             "grid_template_columns",
             "grid_template_rows",
             "position",
@@ -1325,13 +1324,6 @@ pub(crate) fn layout(tree: &mut Styled, node: NodeId, p: &proto::Layout) {
         Value,
     };
     use proto::track::Size;
-    if let Some(n) = p.columns {
-        tree.set_inline(
-            node,
-            Property::GridTemplateColumns,
-            Value::Sequence(vec![Value::Keyword("auto"); n as usize]),
-        );
-    }
     for (prop, template) in [
         (Property::GridTemplateColumns, &p.grid_template_columns),
         (Property::GridTemplateRows, &p.grid_template_rows),
