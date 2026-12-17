@@ -1348,11 +1348,12 @@ fn scalar_composition(spec: &'static Composition) -> Function {
              aggregate of the same name with `_agg` composes the charts of a group.",
         )
         .family(Family::Composition);
-    function = child_param(
-        function,
-        spec,
-        "The charts to compose, in their order. A `NULL` chart is no child.",
-    );
+        let doc = if spec.kind.is_layout() {
+            "Omit the charts to make a styleable box, as in `layout()` or `layout(classes => ['swatch'])`. If all supplied charts are NULL, the result is empty unless an item reserves a slot."
+        } else {
+            "The charts to compose, in their order. A `NULL` chart is no child."
+        };
+        function = child_param(function, spec, doc);
     let mut args = vec![FormArg {
         arity: Arity::Repeated,
         ..any("chart", true)

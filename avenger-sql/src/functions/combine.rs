@@ -143,7 +143,7 @@ impl ScalarUDFImpl for CombineFunction {
         let Some(charts) = rest.get(keys..) else {
             return plan_err!("{name}() is missing a key column");
         };
-        if charts.is_empty() {
+        if charts.is_empty() && !self.spec.kind.is_layout() {
             return plan_err!("{name}() takes at least one chart");
         }
         for (index, field) in charts.iter().enumerate() {

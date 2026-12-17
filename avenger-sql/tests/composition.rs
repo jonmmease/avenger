@@ -822,8 +822,25 @@ async fn layout_agg_keeps_reserved_nulls_in_order() {
 }
 
 #[tokio::test]
+async fn layout_without_child_arguments_keeps_a_styleable_box() {
+    use proto::node::Node;
+    let bare = chart("FROM UNNEST([1]) AS n |> SELECT layout() AS chart").await;
+    assert!(matches!(&bare.root().node, Some(Node::Layout(p)) if p.children.is_empty()));
+
+    let swatch =
+        chart("FROM UNNEST([1]) AS n |> SELECT layout(classes => ['swatch']) AS chart").await;
+    assert!(
+        matches!(&swatch.root().node, Some(Node::Layout(p)) if p.children.is_empty() && p.classes == ["swatch"])
+    );
+    assert!(error("FROM UNNEST([1]) AS n |> SELECT hconcat() AS chart")
+        .await
+        .contains("at least one chart"));
+}
+
+#[tokio::test]
 async fn layout_without_retained_children_is_empty() {
     for query in [
+        "FROM UNNEST([1]) AS n |> SELECT layout(NULL) AS chart",
         "FROM UNNEST([1]) AS n |> SELECT layout(NULL,item(NULL,reserve=>FALSE)) AS chart",
         "FROM UNNEST([1,2]) AS n |> AGGREGATE layout_agg(NULL) AS chart",
         "FROM UNNEST([1]) AS n |> WHERE FALSE |> AGGREGATE layout_agg(item(text_box(n),flex_grow=>n)) AS chart",

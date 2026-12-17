@@ -55,6 +55,33 @@ fn svg_size(svg: &str) -> [f32; 2] {
 }
 
 #[test]
+fn a_childless_layout_paints_a_swatch_in_flex_and_grid() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(root.join("avenger.toml"), "").unwrap();
+    std::fs::create_dir(root.join("styles")).unwrap();
+    std::fs::write(
+        root.join("styles/main.css"),
+        ".swatch { padding:8px; background:#196a68; border:1px solid #e69131 }",
+    )
+    .unwrap();
+    for mode in ["flex", "grid"] {
+        let sql = format!(
+            "FROM UNNEST([1]) AS n |> SELECT layout(
+            item(layout(classes => ['swatch']), flex_basis => 40, flex_shrink => 0),
+            layout(), display => '{mode}', grid_template_columns => [track(40), track()]
+        ) AS chart;"
+        );
+        std::fs::write(root.join("swatch.av.sql"), sql).unwrap();
+        let (code, _, error) = avenger(root, &["render", "swatch.av.sql", "-o", "swatch.svg"]);
+        assert_eq!(code, 0, "{mode}: {error}");
+        let svg = std::fs::read_to_string(root.join("swatch.svg")).unwrap();
+        assert!(svg.contains("#196a68") && svg.contains("#e69131"), "{mode}");
+        assert!(svg_size(&svg)[1] >= 16.);
+    }
+}
+
+#[test]
 fn natural_height_includes_controls_that_wrap_at_the_final_width() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

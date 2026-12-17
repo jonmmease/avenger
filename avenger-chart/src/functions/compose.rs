@@ -110,6 +110,7 @@ impl Composition {
     }
 
     /// Compose one row. The layout key values precede the children in the bound call.
+    /// A scalar layout with no child arguments creates a styleable box.
     pub fn compose_row(
         &self,
         children: Vec<Child>,
@@ -161,6 +162,9 @@ impl Composition {
             })?;
             return self.facet(column, children, order, &options, syntaxes);
         }
+        // Only compose_row supplies keys (possibly an empty list). Distinguish
+        // layout() from layout(NULL) and from an aggregate with no rows.
+        let empty_box = kind.is_layout() && keys.is_some() && children.is_empty();
         let mut items = Vec::new();
         let mut charts = Vec::new();
         for child in children {
@@ -174,7 +178,7 @@ impl Composition {
             }
             charts.push(chart);
         }
-        if charts.is_empty() {
+        if charts.is_empty() && !empty_box {
             return empty(syntaxes);
         }
         // An instance of a component has one state, which its chart shows in one place.
