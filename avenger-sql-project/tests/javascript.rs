@@ -901,13 +901,16 @@ async fn table_generator_obeys_policy_and_checks_all_return_fields() {
             .is_err());
     }
     let denied = project(SessionContext::new()).await;
-    assert!(denied
-        .run_chart("series", sql)
-        .await
-        .unwrap()
-        .collect()
-        .await
-        .is_err());
+    // A graph already holds an execution slot. Concurrent denials must
+    // complete without each graph waiting to acquire a second one.
+    let a = denied.run_chart("series", sql).await.unwrap();
+    let b = denied.run_chart("series2", sql).await.unwrap();
+    for result in futures::future::join_all([a.collect(), b.collect()]).await {
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("JavaScript execution is disabled"));
+    }
 }
 
 #[tokio::test]

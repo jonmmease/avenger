@@ -1,6 +1,7 @@
 //! One bounded invocation over all input batches, or one invocation of a generator.
 use crate::{ValueType, MAX_BYTES};
 use async_trait::async_trait;
+use avenger_datafusion_shared::local_columns;
 use datafusion::{
     arrow::{
         array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, UInt32Array},
@@ -9,9 +10,8 @@ use datafusion::{
     },
     catalog::Session,
     common::{
-        exec_err, plan_err,
-        tree_node::{TreeNode, TreeNodeRecursion},
-        Column, DFSchema, DFSchemaRef, ExprSchema, Result,
+        exec_err, plan_err, tree_node::TreeNodeRecursion, Column, DFSchema, DFSchemaRef,
+        ExprSchema, Result,
     },
     execution::{memory_pool::MemoryConsumer, SendableRecordBatchStream, TaskContext},
     logical_expr::{
@@ -707,20 +707,6 @@ impl datafusion::optimizer::OptimizerRule for Prune {
             plan.with_new_exprs(plan.expressions(), vec![child])?,
         ))
     }
-}
-
-fn local_columns(expr: &Expr) -> bool {
-    !expr
-        .exists(|e| {
-            Ok(matches!(
-                e,
-                Expr::ScalarSubquery(_)
-                    | Expr::InSubquery(_)
-                    | Expr::Exists(_)
-                    | Expr::OuterReferenceColumn(..)
-            ))
-        })
-        .unwrap_or(true)
 }
 
 /// The declaration has no concrete widths, caller aliases or source ordinals.
