@@ -1,6 +1,6 @@
 #![cfg(feature = "inspect")]
 
-use avenger_wasm_component::{inspect, Type};
+use avenger_sql_wasm_functions_interface::{inspect, Type};
 
 #[test]
 fn resolve_roles_before_type_matching() {

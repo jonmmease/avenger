@@ -1,5 +1,5 @@
 [package]
-name = "avenger-js-npm"
+name = "avenger-sql-js-functions-npm"
 version = "0.1.0"
 edition = "2024"
 
@@ -9,8 +9,8 @@ oxc_parser = "0.152"
 oxc_semantic = "0.152"
 oxc_ast = "0.152"
 oxc_span = "0.152"
-avenger-js = { path = "../avenger-js" }
-avenger-js-analysis = { path = "../avenger-js-analysis" }
+avenger-sql-js-functions = { path = "../avenger-sql-js-functions" }
+avenger-sql-js-functions-analysis = { path = "../avenger-sql-js-functions-analysis" }
 rolldown = "=1.2.12"
 avenger-lock = { path = "../avenger-lock" }
 anyhow = "1"

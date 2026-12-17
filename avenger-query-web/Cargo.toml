@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 avenger-sql-wasm-functions={path="../avenger-sql-wasm-functions"}
-avenger-js = {path="../avenger-js"}
+avenger-sql-js-functions = {path="../avenger-sql-js-functions"}
 arrow = { workspace = true }
 avenger-chart = { path = "../avenger-chart" }
 avenger-chart-app = { path = "../avenger-chart-app" }

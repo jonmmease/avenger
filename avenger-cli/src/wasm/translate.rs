@@ -1,6 +1,6 @@
 //! Translate an inspected component without running it or invoking Node.
 use anyhow::{ensure, Context, Result};
-use avenger_wasm_component::{Checked, Type};
+use avenger_sql_wasm_functions_interface::{Checked, Type};
 use heck::ToLowerCamelCase;
 use js_component_bindgen::{transpile, InstantiationMode, TranspileOpts};
 use oxc_allocator::Allocator;
@@ -216,8 +216,9 @@ impl<'a> Visit<'a> for Exports {
 }
 #[test]
 fn demo_bindings() -> Result<()> {
-    let guest = avenger_wasm_component::inspect(
-        include_bytes!("../../../avenger-wasm-component/tests/fixtures/demo.wasm").to_vec(),
+    let guest = avenger_sql_wasm_functions_interface::inspect(
+        include_bytes!("../../../avenger-sql-wasm-functions-interface/tests/fixtures/demo.wasm")
+            .to_vec(),
     )?;
     let output = translate(&guest)?;
     assert_eq!(

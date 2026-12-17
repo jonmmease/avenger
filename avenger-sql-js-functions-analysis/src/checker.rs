@@ -1,4 +1,4 @@
-use avenger_js::{Definition, Kind, EXPORTS};
+use avenger_sql_js_functions::{Definition, Kind, EXPORTS};
 use oxc_allocator::Allocator;
 use oxc_ast::{ast::*, AstKind};
 use oxc_parser::Parser;
@@ -182,7 +182,7 @@ fn inspect(def: &Definition) -> Result<(String, Vec<String>), Problem> {
             ),
         ));
     }
-    if let avenger_js::Source::Pending(requests) = &def.origin {
+    if let avenger_sql_js_functions::Source::Pending(requests) = &def.origin {
         return crate::libraries::lower(&checked.semantic, source.as_str(), requests).map_err(
             |mut e| {
                 e.offset = e.offset.saturating_sub(prefix).min(def.source.byte_len());

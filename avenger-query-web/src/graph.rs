@@ -60,10 +60,12 @@ impl WorkerGraph {
         if js.len() > MAX_JS_DESCRIPTORS || wasm.len() > MAX_WASM_DESCRIPTORS {
             return Err(bad());
         }
-        let javascript: std::collections::BTreeMap<String, avenger_js::Definition> =
+        let javascript: std::collections::BTreeMap<String, avenger_sql_js_functions::Definition> =
             serde_json::from_str(js).map_err(|_| bad())?;
         for (id, def) in javascript {
-            if !matches!(def.source, avenger_js::Body::Published { .. }) || id != def.id() {
+            if !matches!(def.source, avenger_sql_js_functions::Body::Published { .. })
+                || id != def.id()
+            {
                 return Err(bad());
             }
             def.validate().map_err(|_| bad())?;
@@ -104,12 +106,12 @@ impl WorkerGraph {
         {
             return Err(invalid());
         }
-        let defs: std::collections::BTreeMap<String, avenger_js::Definition> =
+        let defs: std::collections::BTreeMap<String, avenger_sql_js_functions::Definition> =
             serde_json::from_str(descriptors).map_err(|_| invalid())?;
         let mut modules = javascript::Modules::new();
         let mut functions = std::collections::BTreeMap::new();
         for (id, def) in defs {
-            if !matches!(def.source, avenger_js::Body::Published { .. }) {
+            if !matches!(def.source, avenger_sql_js_functions::Body::Published { .. }) {
                 return Err(invalid());
             }
             functions.insert(

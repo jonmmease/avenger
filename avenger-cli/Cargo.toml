@@ -15,9 +15,9 @@ path = "src/main.rs"
 [features]
 component-publisher = ["dep:oxc_ast","dep:oxc_ast_visit","dep:oxc_allocator","dep:oxc_codegen","dep:oxc_minifier","dep:oxc_parser","dep:oxc_span","dep:heck","dep:js-component-bindgen","dep:wasmparser"]
 default = ["javascript","npm","wasm", "component-publisher"]
-wasm = ["dep:avenger-wasmtime"]
-npm = ["javascript","dep:avenger-js-npm"]
-javascript = ["dep:avenger-js-quickjs"]
+wasm = ["dep:avenger-sql-wasm-functions-wasmtime"]
+npm = ["javascript","dep:avenger-sql-js-functions-npm"]
+javascript = ["dep:avenger-sql-js-functions-quickjs"]
 
 [dependencies]
 oxc_ast = { version = "=0.152.0", optional = true }
@@ -33,12 +33,12 @@ js-component-bindgen = { version = "=2.19.1", optional = true }
 
 anyhow.workspace = true
 avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
-avenger-wasm-component = { path = "../avenger-wasm-component", features = ["inspect"] }
-avenger-wasmtime = { path="../avenger-wasmtime", optional=true }
-avenger-js-npm = { path = "../avenger-js-npm", optional=true }
-avenger-js = { path = "../avenger-js" }
-avenger-js-analysis = { path = "../avenger-js-analysis" }
-avenger-js-quickjs = { path = "../avenger-js-quickjs", optional = true }
+avenger-sql-wasm-functions-interface = { path = "../avenger-sql-wasm-functions-interface", features = ["inspect"] }
+avenger-sql-wasm-functions-wasmtime = { path="../avenger-sql-wasm-functions-wasmtime", optional=true }
+avenger-sql-js-functions-npm = { path = "../avenger-sql-js-functions-npm", optional=true }
+avenger-sql-js-functions = { path = "../avenger-sql-js-functions" }
+avenger-sql-js-functions-analysis = { path = "../avenger-sql-js-functions-analysis" }
+avenger-sql-js-functions-quickjs = { path = "../avenger-sql-js-functions-quickjs", optional = true }
 avenger-app = { path = "../avenger-app" }
 avenger-eventstream = { path = "../avenger-eventstream" }
 chrono = { workspace = true }

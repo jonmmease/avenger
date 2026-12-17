@@ -3,16 +3,18 @@ use avenger_sql_wasm_functions::{
     transfer::{Output, Prepared, Request, Rows},
     Budget, Definition, Instance, Kind, Op, Owner, Parameter, ValueType,
 };
-use avenger_wasm_component::inspect;
-use avenger_wasmtime::Runtime;
+use avenger_sql_wasm_functions_interface::inspect;
+use avenger_sql_wasm_functions_wasmtime::Runtime;
 use datafusion::{
     arrow::array::{ArrayRef, Float64Array},
     common::Result,
 };
 use std::sync::Arc;
 
-const RUST: &[u8] = include_bytes!("../../avenger-wasm-component/tests/fixtures/demo.wasm");
-const CPP: &[u8] = include_bytes!("../../avenger-wasm-component/tests/fixtures/closed.wasm");
+const RUST: &[u8] =
+    include_bytes!("../../avenger-sql-wasm-functions-interface/tests/fixtures/demo.wasm");
+const CPP: &[u8] =
+    include_bytes!("../../avenger-sql-wasm-functions-interface/tests/fixtures/closed.wasm");
 fn square(instance: Instance) -> Arc<Definition> {
     let m = inspect(RUST).unwrap();
     let entry = "avenger:demo/functions#square";

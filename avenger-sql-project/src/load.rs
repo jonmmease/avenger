@@ -408,7 +408,10 @@ impl LoadedProject {
             return Ok(Cow::Borrowed(chart));
         }
         let config = self.ctx.state().config().clone();
-        if config.get_extension::<avenger_js::Policy>().is_none() {
+        if config
+            .get_extension::<avenger_sql_js_functions::Policy>()
+            .is_none()
+        {
             return datafusion::common::exec_err!("JavaScript execution is disabled. Use --allow-js only for a trusted project and its dependencies.");
         }
         let Some(service) = config.get_extension::<crate::JavaScriptPreparer>() else {

@@ -8,7 +8,7 @@ readme = "README.md"
 
 [dependencies]
 avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
-avenger-js = {path = "../avenger-js"}
+avenger-sql-js-functions = {path = "../avenger-sql-js-functions"}
 async-trait = { workspace = true }
 avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 avenger-datafusion-transforms = { path = "../avenger-datafusion-transforms" }

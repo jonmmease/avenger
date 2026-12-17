@@ -239,7 +239,10 @@ impl Catalog for EditorSources {
     fn javascript(&self, path: &str) -> Option<&str> {
         self.scripts.javascript(path)
     }
-    fn wasm(&self, path: &str) -> Option<Result<Arc<avenger_wasm_component::Checked>, String>> {
+    fn wasm(
+        &self,
+        path: &str,
+    ) -> Option<Result<Arc<avenger_sql_wasm_functions_interface::Checked>, String>> {
         use futures::FutureExt;
         let mut catalog = self.binaries.lock().ok()?;
         if let Some(entry) = catalog.wasm(path) {

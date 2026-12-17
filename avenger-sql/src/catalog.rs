@@ -185,7 +185,8 @@ pub trait Catalog {
     fn wasm(
         &self,
         _path: &str,
-    ) -> Option<std::result::Result<Arc<avenger_wasm_component::Checked>, String>> {
+    ) -> Option<std::result::Result<Arc<avenger_sql_wasm_functions_interface::Checked>, String>>
+    {
         None
     }
     /// A project-relative ESM source snapshot. SQL-only hosts have no file resolver.

@@ -299,7 +299,7 @@ pub(super) const FUNCTION_BODY: &str = "the function's body";
 
 #[derive(Clone, Debug)]
 pub(crate) enum External {
-    Js(Arc<avenger_js::Definition>),
+    Js(Arc<avenger_sql_js_functions::Definition>),
     Wasm(Arc<avenger_sql_wasm_functions::Definition>),
 }
 impl External {
@@ -2284,7 +2284,8 @@ impl Pass<'_> {
             if let (Some(values), Some(default), Some(at)) = (&values, &default, parameter.expr()) {
                 let accepted = if create.js_language().is_some() || create.wasm_language().is_some()
                 {
-                    avenger_js::constant(default).is_ok_and(|v| js_allowed(values, &v))
+                    avenger_sql_js_functions::constant(default)
+                        .is_ok_and(|v| js_allowed(values, &v))
                 } else {
                     literal_value(default).is_some_and(|default| values.contains(&default))
                 };
@@ -2424,7 +2425,7 @@ impl Pass<'_> {
         function: &TempFunction,
         create: &ast::CreateFunctionStmt,
     ) -> Option<External> {
-        use avenger_js::{Definition, Parameter, ValueType};
+        use avenger_sql_js_functions::{Definition, Parameter, ValueType};
         fn js_type(ty: &Ty) -> Option<ValueType> {
             Some(match ty {
                 Ty::Bool => ValueType::Boolean,
@@ -2523,7 +2524,7 @@ impl Pass<'_> {
                 );
                 return None;
             }
-            if !wasm && !avenger_js::binding_name(&p.name) {
+            if !wasm && !avenger_sql_js_functions::binding_name(&p.name) {
                 self.error(at, "Expected a strict JavaScript parameter name");
                 return None;
             }
@@ -2547,7 +2548,7 @@ impl Pass<'_> {
                     .map(|allowed| {
                         allowed
                             .iter()
-                            .map(avenger_js::option_bytes)
+                            .map(avenger_sql_js_functions::option_bytes)
                             .collect::<datafusion::common::Result<Vec<_>>>()
                     })
                     .transpose()
@@ -2662,7 +2663,7 @@ impl Pass<'_> {
             },
             None => decoded.text.clone(),
         };
-        if source.len() > avenger_js::SOURCE_LIMIT {
+        if source.len() > avenger_sql_js_functions::SOURCE_LIMIT {
             self.error(at, "JavaScript source exceeds 256 KiB");
             return None;
         }
@@ -2672,15 +2673,15 @@ impl Pass<'_> {
             params,
             output,
             origin: match file {
-                Some(path) => avenger_js::Source::File(path),
-                None if function.libraries.is_empty() => avenger_js::Source::Inline,
-                None => avenger_js::Source::Pending(function.libraries.clone()),
+                Some(path) => avenger_sql_js_functions::Source::File(path),
+                None if function.libraries.is_empty() => avenger_sql_js_functions::Source::Inline,
+                None => avenger_sql_js_functions::Source::Pending(function.libraries.clone()),
             },
             source: source.into(),
             kind: match function.kind {
-                Kind::Window => avenger_js::Kind::Window,
-                Kind::Scalar => avenger_js::Kind::Scalar,
-                Kind::Aggregate => avenger_js::Kind::Aggregate,
+                Kind::Window => avenger_sql_js_functions::Kind::Window,
+                Kind::Scalar => avenger_sql_js_functions::Kind::Scalar,
+                Kind::Aggregate => avenger_sql_js_functions::Kind::Aggregate,
                 Kind::Table => return None,
             },
             order_required: match function.order_by {
@@ -2693,14 +2694,14 @@ impl Pass<'_> {
             .map_err(|e| self.error(at, e.to_string()))
             .ok()?;
         #[cfg(not(target_arch = "wasm32"))]
-        match avenger_js_analysis::check(&def) {
+        match avenger_sql_js_functions_analysis::check(&def) {
             Ok(unused) => {
                 for request in unused {
                     self.warnings.push(super::Diagnostic::new(at,format!("Unused JavaScript library {request}. Remove it to avoid fetching the package.")));
                 }
             }
             Err(e) => {
-                if let avenger_js::Source::File(file) = &def.origin {
+                if let avenger_sql_js_functions::Source::File(file) = &def.origin {
                     self.error(
                         at,
                         format!("JavaScript in {file} at byte {}: {}", e.offset, e.message),
@@ -3509,7 +3510,7 @@ impl Pass<'_> {
             }
             let coerced = self.coerce_to(planned, want, scope)?;
             let Some(value) = (if js {
-                avenger_js::constant(&coerced).ok()
+                avenger_sql_js_functions::constant(&coerced).ok()
             } else {
                 literal_value(&coerced)
             }) else {
@@ -3942,7 +3943,8 @@ impl Pass<'_> {
             if param.not_aggregate
                 && given
                 && !one_value(&value)
-                && !(function.external.is_some() && avenger_js::constant(&value).is_ok())
+                && !(function.external.is_some()
+                    && avenger_sql_js_functions::constant(&value).is_ok())
             {
                 self.error(
                     at,
@@ -3959,7 +3961,7 @@ impl Pass<'_> {
             // checks it.
             let value = match (&param.values, given) {
                 (Some(allowed), true) if function.external.is_some() => {
-                    if let Ok(v) = avenger_js::constant(&value) {
+                    if let Ok(v) = avenger_sql_js_functions::constant(&value) {
                         if !js_allowed(allowed, &v) {
                             self.error(at, takes_one_of(&param.name, allowed));
                             return None;
@@ -5503,12 +5505,12 @@ fn name_range(stmt: &ast::Stmt) -> TextRange {
 }
 
 fn js_allowed(values: &[ScalarValue], value: &ScalarValue) -> bool {
-    let Ok(bytes) = avenger_js::option_bytes(value) else {
+    let Ok(bytes) = avenger_sql_js_functions::option_bytes(value) else {
         return false;
     };
     values
         .iter()
-        .any(|v| avenger_js::option_bytes(v).is_ok_and(|b| b == bytes))
+        .any(|v| avenger_sql_js_functions::option_bytes(v).is_ok_and(|b| b == bytes))
 }
 
 /// Whether `value`, an argument in its parameter's type, is one value for the call: a literal,

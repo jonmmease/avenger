@@ -60,7 +60,7 @@ async fn discover(files: &ProjectFiles) -> Result<BTreeSet<String>, String> {
     Ok(roots)
 }
 
-fn owners(pins: &avenger_js_npm::Npm, id: &str) -> Vec<String> {
+fn owners(pins: &avenger_sql_js_functions_npm::Npm, id: &str) -> Vec<String> {
     pins.specifiers
         .iter()
         .filter_map(|(req, root)| {
@@ -72,7 +72,7 @@ fn owners(pins: &avenger_js_npm::Npm, id: &str) -> Vec<String> {
         .collect()
 }
 
-fn report(graph: &avenger_js_npm::Resolved) -> Vec<serde_json::Value> {
+fn report(graph: &avenger_sql_js_functions_npm::Resolved) -> Vec<serde_json::Value> {
     use serde_json::json;
     let old = &graph.original;
     let new = &graph.pins;
@@ -110,8 +110,11 @@ fn report(graph: &avenger_js_npm::Resolved) -> Vec<serde_json::Value> {
     changes
 }
 
-fn stale(root: &Path, pins: &avenger_js_npm::Npm) -> Result<BTreeSet<String>, String> {
-    use avenger_js_npm::{filename, VENDOR};
+fn stale(
+    root: &Path,
+    pins: &avenger_sql_js_functions_npm::Npm,
+) -> Result<BTreeSet<String>, String> {
+    use avenger_sql_js_functions_npm::{filename, VENDOR};
     let mut unused = BTreeSet::new();
     let mut path = root.to_path_buf();
     for part in VENDOR.split('/') {
@@ -147,7 +150,7 @@ pub(crate) async fn run(
     update: Option<(Option<String>, Vec<String>)>,
     out: &Output,
 ) -> Result<Status, String> {
-    use avenger_js_npm::Action;
+    use avenger_sql_js_functions_npm::Action;
     let path = path
         .unwrap_or_else(|| Path::new("."))
         .canonicalize()
@@ -173,7 +176,7 @@ pub(crate) async fn run(
             let (id, hash) = value
                 .split_once('=')
                 .ok_or("Expected --accept-rebuild ID=sha512-BASE64")?;
-            avenger_js_npm::filename(hash).map_err(|e| e.to_string())?;
+            avenger_sql_js_functions_npm::filename(hash).map_err(|e| e.to_string())?;
             if accept.insert(id.to_owned(), hash.to_owned()).is_some() {
                 return Err(format!("Duplicate rebuild approval for {id}"));
             }
@@ -209,7 +212,7 @@ pub(crate) async fn run(
             println!(
                 "Verified {} modules in {}",
                 graph.pins.modules.len(),
-                avenger_js_npm::VENDOR
+                avenger_sql_js_functions_npm::VENDOR
             )
         } else if changes.is_empty() {
             println!("No changes to avenger.lock")

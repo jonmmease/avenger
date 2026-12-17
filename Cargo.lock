@@ -828,10 +828,6 @@ dependencies = [
  "avenger-eventstream",
  "avenger-fonts",
  "avenger-image",
- "avenger-js",
- "avenger-js-analysis",
- "avenger-js-npm",
- "avenger-js-quickjs",
  "avenger-pdf",
  "avenger-png",
  "avenger-query-graph",
@@ -839,16 +835,20 @@ dependencies = [
  "avenger-scenegraph",
  "avenger-selection",
  "avenger-sql",
+ "avenger-sql-js-functions",
+ "avenger-sql-js-functions-analysis",
+ "avenger-sql-js-functions-npm",
+ "avenger-sql-js-functions-quickjs",
  "avenger-sql-language",
  "avenger-sql-project",
  "avenger-sql-syntax",
  "avenger-sql-wasm-functions",
+ "avenger-sql-wasm-functions-interface",
+ "avenger-sql-wasm-functions-wasmtime",
  "avenger-streaming",
  "avenger-style",
  "avenger-svg",
  "avenger-typst-label",
- "avenger-wasm-component",
- "avenger-wasmtime",
  "avenger-wgpu",
  "base64 0.22.1",
  "cc",
@@ -1259,73 +1259,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "avenger-js"
-version = "0.1.0"
-dependencies = [
- "arrow-schema",
- "avenger-datafusion-shared",
- "avenger-sql-external-functions",
- "datafusion",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "avenger-js-analysis"
-version = "0.1.0"
-dependencies = [
- "avenger-js",
- "avenger-lock",
- "getrandom 0.3.4",
- "oxc_allocator",
- "oxc_ast",
- "oxc_parser",
- "oxc_semantic",
- "oxc_span",
-]
-
-[[package]]
-name = "avenger-js-npm"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "avenger-js",
- "avenger-js-analysis",
- "avenger-lock",
- "base64 0.22.1",
- "datafusion",
- "futures",
- "oxc_allocator",
- "oxc_ast",
- "oxc_parser",
- "oxc_semantic",
- "oxc_span",
- "reqwest",
- "rolldown",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "avenger-js-quickjs"
-version = "0.1.0"
-dependencies = [
- "avenger-js",
- "avenger-js-analysis",
- "jiff",
- "llrt_intl",
- "llrt_url",
- "llrt_util",
- "llrt_utils",
- "rquickjs",
-]
-
-[[package]]
 name = "avenger-layout"
 version = "0.1.0"
 dependencies = [
@@ -1420,12 +1353,12 @@ dependencies = [
  "avenger-datafusion-recursive",
  "avenger-datafusion-shared",
  "avenger-datafusion-transforms",
- "avenger-js",
  "avenger-scales",
  "avenger-selection",
  "avenger-selection-datafusion",
  "avenger-sql",
  "avenger-sql-external-functions",
+ "avenger-sql-js-functions",
  "avenger-sql-syntax",
  "avenger-sql-wasm-functions",
  "avenger-streaming",
@@ -1449,11 +1382,11 @@ dependencies = [
  "avenger-chart",
  "avenger-chart-app",
  "avenger-chart-web",
- "avenger-js",
  "avenger-query-graph",
  "avenger-scales",
  "avenger-selection",
  "avenger-sql",
+ "avenger-sql-js-functions",
  "avenger-sql-wasm-functions",
  "datafusion",
  "datafusion-common",
@@ -1611,8 +1544,6 @@ dependencies = [
  "avenger-format-datetime-googlesql",
  "avenger-format-locales-d3",
  "avenger-format-number-googlesql",
- "avenger-js",
- "avenger-js-analysis",
  "avenger-lock",
  "avenger-render-fixtures",
  "avenger-scales",
@@ -1620,14 +1551,16 @@ dependencies = [
  "avenger-selection",
  "avenger-selection-datafusion",
  "avenger-sql-external-functions",
+ "avenger-sql-js-functions",
+ "avenger-sql-js-functions-analysis",
  "avenger-sql-syntax",
  "avenger-sql-wasm-functions",
+ "avenger-sql-wasm-functions-interface",
+ "avenger-sql-wasm-functions-wasmtime",
  "avenger-streaming",
  "avenger-style",
  "avenger-svg",
  "avenger-typst-label",
- "avenger-wasm-component",
- "avenger-wasmtime",
  "chrono",
  "datafusion",
  "farmhash2",
@@ -1654,6 +1587,73 @@ dependencies = [
 ]
 
 [[package]]
+name = "avenger-sql-js-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-schema",
+ "avenger-datafusion-shared",
+ "avenger-sql-external-functions",
+ "datafusion",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "avenger-sql-js-functions-analysis"
+version = "0.1.0"
+dependencies = [
+ "avenger-lock",
+ "avenger-sql-js-functions",
+ "getrandom 0.3.4",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+]
+
+[[package]]
+name = "avenger-sql-js-functions-npm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "avenger-lock",
+ "avenger-sql-js-functions",
+ "avenger-sql-js-functions-analysis",
+ "base64 0.22.1",
+ "datafusion",
+ "futures",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+ "reqwest",
+ "rolldown",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "avenger-sql-js-functions-quickjs"
+version = "0.1.0"
+dependencies = [
+ "avenger-sql-js-functions",
+ "avenger-sql-js-functions-analysis",
+ "jiff",
+ "llrt_intl",
+ "llrt_url",
+ "llrt_util",
+ "llrt_utils",
+ "rquickjs",
+]
+
+[[package]]
 name = "avenger-sql-language"
 version = "0.1.0"
 dependencies = [
@@ -1673,19 +1673,19 @@ dependencies = [
  "avenger-chart",
  "avenger-format-datetime-googlesql",
  "avenger-format-number-googlesql",
- "avenger-js",
- "avenger-js-quickjs",
  "avenger-query-graph",
  "avenger-selection",
  "avenger-sql",
+ "avenger-sql-js-functions",
+ "avenger-sql-js-functions-quickjs",
  "avenger-sql-language",
  "avenger-sql-syntax",
  "avenger-sql-wasm-functions",
+ "avenger-sql-wasm-functions-interface",
+ "avenger-sql-wasm-functions-wasmtime",
  "avenger-streaming",
  "avenger-style",
  "avenger-typst-label",
- "avenger-wasm-component",
- "avenger-wasmtime",
  "bytes",
  "datafusion",
  "futures",
@@ -1715,12 +1715,35 @@ name = "avenger-sql-wasm-functions"
 version = "0.1.0"
 dependencies = [
  "avenger-sql-external-functions",
- "avenger-wasm-component",
+ "avenger-sql-wasm-functions-interface",
  "datafusion",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "avenger-sql-wasm-functions-interface"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "sha2",
+ "wasmparser 0.258.3",
+ "wat",
+]
+
+[[package]]
+name = "avenger-sql-wasm-functions-wasmtime"
+version = "0.1.0"
+dependencies = [
+ "avenger-sql-wasm-functions",
+ "avenger-sql-wasm-functions-interface",
+ "datafusion",
+ "tokio",
+ "wasmtime",
+ "wat",
 ]
 
 [[package]]
@@ -1752,8 +1775,8 @@ dependencies = [
  "async-trait",
  "avenger-datafusion-shared",
  "avenger-datafusion-transforms",
- "avenger-js",
  "avenger-sql",
+ "avenger-sql-js-functions",
  "avenger-sql-syntax",
  "avenger-sql-wasm-functions",
  "datafusion",
@@ -1868,29 +1891,6 @@ dependencies = [
  "tiny-skia 0.12.0",
  "tracing",
  "usvg",
-]
-
-[[package]]
-name = "avenger-wasm-component"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
- "sha2",
- "wasmparser 0.258.3",
- "wat",
-]
-
-[[package]]
-name = "avenger-wasmtime"
-version = "0.1.0"
-dependencies = [
- "avenger-sql-wasm-functions",
- "avenger-wasm-component",
- "datafusion",
- "tokio",
- "wasmtime",
- "wat",
 ]
 
 [[package]]

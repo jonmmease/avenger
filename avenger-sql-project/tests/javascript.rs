@@ -71,8 +71,9 @@ async fn javascript_is_checked_but_never_runs_during_analysis() {
 }
 
 fn authorized() -> SessionContext {
-    let config = datafusion::prelude::SessionConfig::new()
-        .with_extension(std::sync::Arc::new(avenger_js_quickjs::policy()));
+    let config = datafusion::prelude::SessionConfig::new().with_extension(std::sync::Arc::new(
+        avenger_sql_js_functions_quickjs::policy(),
+    ));
     SessionContext::new_with_config(config)
 }
 
@@ -139,7 +140,9 @@ async fn authorized_scalar_queries_preserve_sql_types_and_fail_atomically() {
 
 #[tokio::test]
 async fn interrupts_a_loop_and_discards_the_engine() {
-    let policy = avenger_js_quickjs::policy_with_timeout(std::time::Duration::from_millis(100));
+    let policy = avenger_sql_js_functions_quickjs::policy_with_timeout(
+        std::time::Duration::from_millis(100),
+    );
     let config =
         datafusion::prelude::SessionConfig::new().with_extension(std::sync::Arc::new(policy));
     let p = project(SessionContext::new_with_config(config)).await;
@@ -290,7 +293,9 @@ async fn aggregate_merges_partials_across_partitions() {
     let config = datafusion::prelude::SessionConfig::new()
         .with_target_partitions(4)
         .with_batch_size(128)
-        .with_extension(std::sync::Arc::new(avenger_js_quickjs::policy()));
+        .with_extension(std::sync::Arc::new(
+            avenger_sql_js_functions_quickjs::policy(),
+        ));
     let p = project(SessionContext::new_with_config(config)).await;
     let sql = r#"CREATE AGGREGATE FUNCTION js_count(x INT64, opt BYTES NOT AGGREGATE) RETURNS INT64 LANGUAGE js AS r"""
         function consume(opt){if(opt[0]!==97) throw Error("shared option");opt[0]=0}
@@ -373,7 +378,7 @@ async fn baked_javascript_requires_the_exact_host_approved_package() {
     let mut baked = live.bake(&ctx.state()).await.unwrap();
     assert!(baked.encode().await.is_err());
     let modules = baked
-        .authorize_export(avenger_js_quickjs::policy())
+        .authorize_export(avenger_sql_js_functions_quickjs::policy())
         .unwrap();
     assert_eq!(modules.len(), 3);
     let file = baked.encode().await.unwrap();
@@ -384,7 +389,7 @@ async fn baked_javascript_requires_the_exact_host_approved_package() {
         &mut state,
         modules,
         Some(javascript::digest(&file.bytes)),
-        avenger_js_quickjs::policy(),
+        avenger_sql_js_functions_quickjs::policy(),
     )
     .unwrap();
     let decoded = ChartGraph::decode(&file.bytes, &state).unwrap();
@@ -463,10 +468,10 @@ async fn library_preparation_precedes_variables_and_table_materialization() {
             Ok(defs
                 .into_iter()
                 .map(|(id, def)| {
-                    let module = avenger_js::Definition {
+                    let module = avenger_sql_js_functions::Definition {
                         source: format!("export default function(x) {{return x + {step}n;}}")
                             .into(),
-                        origin: avenger_js::Source::Bundle,
+                        origin: avenger_sql_js_functions::Source::Bundle,
                         ..def.as_ref().clone()
                     };
                     (id, Arc::new(module))
@@ -475,7 +480,7 @@ async fn library_preparation_precedes_variables_and_table_materialization() {
         })
     }));
     let config = datafusion::prelude::SessionConfig::new()
-        .with_extension(Arc::new(avenger_js_quickjs::policy()))
+        .with_extension(Arc::new(avenger_sql_js_functions_quickjs::policy()))
         .with_extension(Arc::new(service));
     let p = project(SessionContext::new_with_config(config)).await;
     let sql = r#"DECLARE delta INT64;

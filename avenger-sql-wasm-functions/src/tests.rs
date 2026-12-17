@@ -1,12 +1,14 @@
 use super::*;
-use avenger_wasm_component::inspect;
+use avenger_sql_wasm_functions_interface::inspect;
 use datafusion::arrow::array::{ArrayRef, Float64Array, ListArray};
 use datafusion::arrow::datatypes::Float64Type;
 use transfer::{Prepared, Request, Rows};
 
 fn def(kind: Kind) -> Definition {
-    let m = inspect(&include_bytes!("../../avenger-wasm-component/tests/fixtures/demo.wasm")[..])
-        .unwrap();
+    let m = inspect(
+        &include_bytes!("../../avenger-sql-wasm-functions-interface/tests/fixtures/demo.wasm")[..],
+    )
+    .unwrap();
     let entry = match kind {
         Kind::Scalar => "avenger:demo/functions#square",
         Kind::Window => "avenger:demo/functions#project",

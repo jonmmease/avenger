@@ -96,7 +96,7 @@ async function render(name, source, publish = true) {
 try {
   await writeFile(join(project, "avenger.toml"), "");
   await copyFile(
-    join(repo, "avenger-wasm-component/tests/fixtures/demo.wasm"),
+    join(repo, "avenger-sql-wasm-functions-interface/tests/fixtures/demo.wasm"),
     join(project, "demo.wasm"),
   );
   const source = [

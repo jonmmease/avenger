@@ -121,7 +121,7 @@ pub fn validate(d: &Definition) -> Result<()> {
             {
                 return exec_err!(
                     "Invalid Wasm aggregate phase {}",
-                    avenger_wasm_component::PHASES[i]
+                    avenger_sql_wasm_functions_interface::PHASES[i]
                 );
             }
             if constants == 1 {

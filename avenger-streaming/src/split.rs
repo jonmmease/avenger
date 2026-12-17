@@ -643,7 +643,7 @@ pub fn split(
             "Wasm functions require batch evaluation",
         )]);
     }
-    if avenger_js::contains_js(plan).unwrap_or(true) {
+    if avenger_sql_js_functions::contains_js(plan).unwrap_or(true) {
         return Err(vec![Reason::new(
             Kind::JavaScript,
             None,

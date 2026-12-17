@@ -1,5 +1,5 @@
 //! One lazily started owner thread per session. Only owned bytes cross the queue.
-use avenger_js::{Definition, Executor, Failure, Policy, BRIDGE, MAX_BYTES};
+use avenger_sql_js_functions::{Definition, Executor, Failure, Policy, BRIDGE, MAX_BYTES};
 use rquickjs::{Array, Context, Function, Module, Persistent, Runtime, TypedArray};
 use std::{
     sync::{
@@ -49,7 +49,7 @@ impl Executor for Native {
         &self,
         def: Arc<Definition>,
         input: Vec<u8>,
-        operation: &avenger_js::Operation,
+        operation: &avenger_sql_js_functions::Operation,
     ) -> Reply {
         let deadline = *operation.start.get_or_init(std::time::Instant::now) + self.timeout;
         let cancel = operation.cancelled.clone();
@@ -134,7 +134,7 @@ struct Engine {
     runtime: Runtime,
 }
 fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
-    if matches!(job.def.origin, avenger_js::Source::Pending(_)) {
+    if matches!(job.def.origin, avenger_sql_js_functions::Source::Pending(_)) {
         return Err(job.def.failure("preparation", "unresolved npm libraries"));
     }
     let id = job.def.id();
@@ -149,7 +149,7 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
     let fresh = slot.as_ref().is_none_or(|e| e.id != id);
     if fresh {
         *slot = None;
-        avenger_js_analysis::check(&job.def).map_err(|_| compile())?;
+        avenger_sql_js_functions_analysis::check(&job.def).map_err(|_| compile())?;
         let runtime = Runtime::new().map_err(|_| compile())?;
         runtime.set_memory_limit(128 * 1024 * 1024);
         runtime.set_max_stack_size(512 * 1024);

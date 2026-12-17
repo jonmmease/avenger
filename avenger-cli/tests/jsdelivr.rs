@@ -12,12 +12,12 @@ fn vendor_replay_requires_project_bytes() {
     let digest = Sha512::digest(src);
     use base64::{engine::general_purpose::STANDARD, Engine};
     let integrity = format!("sha512-{}", STANDARD.encode(digest));
-    let hash = avenger_js_npm::filename(&integrity).unwrap();
+    let hash = avenger_sql_js_functions_npm::filename(&integrity).unwrap();
     fs::write(root.join("avenger.lock"),format!("version=0\n[npm.specifiers]\na='a@1.0.0'\n[npm.modules.'a@1.0.0']\nsize={}\nintegrity='{integrity}'\n",src.len())).unwrap();
     let cache = root.join("cache/npm/jsdelivr");
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join(&hash), src).unwrap();
-    let file = root.join(avenger_js_npm::VENDOR).join(&hash);
+    let file = root.join(avenger_sql_js_functions_npm::VENDOR).join(&hash);
     let sql="CREATE FUNCTION f(x FLOAT64) RETURNS FLOAT64 LANGUAGE js OPTIONS(library=['a']) AS 'return libraries[\"a\"].timesTwo(x)'; FROM UNNEST([4.0]) AS x |> SELECT f(x) AS answer;";
     let run = |args: &[&str], cache: bool| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_avenger"));
