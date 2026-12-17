@@ -47,3 +47,41 @@ fn check_typed_bodies_at_declaration() {
     let errors = pass::errors("CREATE TABLE FUNCTION f(n INT64) RETURNS TABLE<s STRUCT<INT64>> AS (FROM one |> SELECT STRUCT(n AS a) AS s); FROM f(1)");
     assert!(errors.is_empty(), "{errors:?}");
 }
+#[tokio::test]
+async fn specialize_columns_before_checking_the_body() {
+    let decl="CREATE TABLE FUNCTION f(k COLUMN<FLOAT64> OF src, src ANY TABLE, omit COLUMNS OF src DEFAULT []) RETURNS TABLE<src.* EXCEPT (omit)> AS (FROM src |> SELECT x);";
+    for q in [
+        "FROM f(omit => [s], k => x, src => TABLE u)",
+        "FROM u |> CALL f(x, s)",
+        "FROM f(x, (FROM u |> SELECT x))",
+    ] {
+        let batches = pass::run(&format!("{decl} {q}")).await.unwrap();
+        assert_eq!(
+            batches[0].schema().field(0).data_type(),
+            &datafusion::arrow::datatypes::DataType::Int64
+        );
+    }
+    for (args, msg) in [
+        ("x, TABLE u, [s, s]", "repeated"),
+        ("s, TABLE u", "requires"),
+        ("k => x, TABLE u", "positional"),
+        ("x+1, TABLE u", "unqualified"),
+        ("x, TABLE u, [x, s]", "at least one"),
+    ] {
+        let errors = pass::errors(&format!("{decl} FROM f({args})"));
+        assert!(
+            errors.iter().any(|e| e.0.contains(msg)),
+            "{args} {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_relation_parameter_shadows_the_callers_with_name() {
+    let sql = "CREATE TABLE FUNCTION inner_fn(src ANY TABLE) RETURNS TABLE<src.*> AS (FROM src);
+        CREATE TABLE FUNCTION outer_fn(w ANY TABLE) AS (FROM inner_fn(TABLE w));
+        FROM one |> WITH w AS (FROM one |> SELECT 99 AS bad)
+        |> JOIN outer_fn(TABLE u) AS f ON TRUE |> SELECT f.s";
+    let batches = pass::run(sql).await.unwrap();
+    assert_eq!(batches[0].num_rows(), 3);
+}

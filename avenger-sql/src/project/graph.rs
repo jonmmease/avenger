@@ -3,10 +3,10 @@ use crate::catalog::{references, same_path, Reference};
 use avenger_sql_syntax::{ast, ast::AstNode, SyntaxNode, TextRange};
 pub fn table_reads(root: &SyntaxNode) -> Vec<Reference> {
     let scopes = with_scopes(root);
-    // The paths of the tables in `FROM` and `JOIN`, which the names of a pipe `WITH` can name.
+    // All three relation forms see the same pipe WITH scope.
     let sources: Vec<TextRange> = (root.descendants())
-        .filter_map(ast::TableSource::cast)
-        .filter_map(|source| Some(source.path()?.range()))
+        .filter_map(relation_path)
+        .map(|p| p.range())
         .collect();
     let mut reads = references(root).tables;
     reads.retain(|reference| {
@@ -27,21 +27,12 @@ pub fn table_paths(root: &SyntaxNode) -> Vec<Reference> {
     let scopes = with_scopes(root);
     let mut paths = Vec::new();
     for node in root.descendants() {
-        let (path, source) = if let Some(source) = ast::TableSource::cast(node.clone()) {
-            (source.path(), true)
-        } else if let Some(arg) = ast::TableArg::cast(node.clone()) {
-            (arg.path(), false)
-        } else if let Some(arg) = ast::NamedTableArg::cast(node.clone()) {
-            (arg.path(), false)
-        } else {
-            continue;
-        };
+        let path = relation_path(node);
         let Some((path, names)) = path.and_then(|path| Some((path.range(), path.names()?))) else {
             continue;
         };
-        let with = source
-            && (scopes.iter())
-                .any(|(with, scope)| scope.contains_range(path) && same_path(with, &names));
+        let with = (scopes.iter())
+            .any(|(with, scope)| scope.contains_range(path) && same_path(with, &names));
         if !with {
             paths.push(Reference { names, range: path });
         }
@@ -100,4 +91,14 @@ pub(crate) fn pipe_with_scopes(root: &SyntaxNode) -> Vec<(Vec<String>, TextRange
         }
     }
     scopes
+}
+
+fn relation_path(node: SyntaxNode) -> Option<ast::Path> {
+    if let Some(source) = ast::TableSource::cast(node.clone()) {
+        source.path()
+    } else if let Some(arg) = ast::TableArg::cast(node.clone()) {
+        arg.path()
+    } else {
+        ast::NamedTableArg::cast(node)?.path()
+    }
 }

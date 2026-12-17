@@ -270,6 +270,15 @@ impl Parser<'_> {
         marker.complete(self, NAME_LIST);
     }
 
+    pub(super) fn column_alias(&mut self) {
+        let marker = self.start();
+        self.bump_keyword();
+        self.bump();
+        self.name_ref(NameRole::Parameter);
+        self.expect(R_PAREN, "`)`");
+        marker.complete(self, COLUMN_ALIAS);
+    }
+
     /// `[AS] alias`, where an alias without `AS` is a name that isn't reserved.
     pub(super) fn alias(&mut self, role: NameRole) -> bool {
         if self.at_keyword("AS") {

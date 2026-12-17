@@ -750,7 +750,11 @@ impl Validator {
     fn table_type(&mut self, node: &SyntaxNode) {
         let table = cast::<ast::TableType>(node);
         let fields: Vec<_> = table.struct_fields().collect();
-        if !fields.is_empty() && fields.iter().all(|field| field.name().is_some()) {
+        if (table.return_star().is_some() || !fields.is_empty())
+            && fields
+                .iter()
+                .all(|field| field.name().is_some() || field.column_alias().is_some())
+        {
             return;
         }
         let Some(lt) = table.lt() else { return };

@@ -471,6 +471,43 @@ impl Pass<'_> {
         }
     }
 
+    /// Resolve the common WITH scope of a FROM source and a TABLE argument.
+    pub(super) fn with_table(
+        &mut self,
+        names: &[String],
+        path_range: TextRange,
+        name: String,
+        definition: TextRange,
+    ) -> Option<Rows> {
+        // A name of a pipe `WITH` is one name, and the name of a recursive view, in its own
+        // query, is the path of the view.
+        let found = (self.with_names.iter().rev())
+            .find(|with| match names {
+                [single] => with.name.eq_ignore_ascii_case(single),
+                _ => with.recursion.is_some() && with.name.eq_ignore_ascii_case(&names.join(".")),
+            })
+            .cloned();
+        if let Some(with) = found {
+            self.use_name(
+                path_range,
+                Definition::Query {
+                    name: with.name.clone(),
+                    definition: Some(with.definition),
+                },
+            );
+            let read = match with.recursion {
+                Some(index) => self.read_recursion(index, path_range),
+                None => true,
+            };
+            let rows = self.close(with.rows, Some((name, definition)), false, path_range);
+            return Some(match read {
+                true => rows,
+                false => rows.fail(),
+            });
+        }
+        None
+    }
+
     /// A table of the catalog, with the range variable of its alias or its name.
     fn table(&mut self, source: &ast::TableSource) -> Rows {
         let Some(path) = source.path() else {
@@ -494,31 +531,8 @@ impl Pass<'_> {
         }
         let (name, definition) = alias_name(source.alias())
             .unwrap_or_else(|| (names.last().cloned().unwrap_or_default(), path_range));
-        // A name of a pipe `WITH` is one name, and the name of a recursive view, in its own
-        // query, is the path of the view.
-        let found = (self.with_names.iter().rev())
-            .find(|with| match names.as_slice() {
-                [single] => with.name.eq_ignore_ascii_case(single),
-                _ => with.recursion.is_some() && with.name.eq_ignore_ascii_case(&names.join(".")),
-            })
-            .cloned();
-        if let Some(with) = found {
-            self.use_name(
-                path_range,
-                Definition::Query {
-                    name: with.name.clone(),
-                    definition: Some(with.definition),
-                },
-            );
-            let read = match with.recursion {
-                Some(index) => self.read_recursion(index, path_range),
-                None => true,
-            };
-            let rows = self.close(with.rows, Some((name, definition)), false, path_range);
-            return match read {
-                true => rows,
-                false => rows.fail(),
-            };
+        if let Some(rows) = self.with_table(&names, path_range, name.clone(), definition) {
+            return rows;
         }
         // The rows of a table with a schedule as the latest tick began, whose name stands
         // after `avenger.previous`.

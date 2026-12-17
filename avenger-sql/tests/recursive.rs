@@ -435,16 +435,16 @@ fn the_rules_reach_a_table_function_and_the_alias_of_the_input() {
         pass::errors(text)[0],
         ("Table not found: r".to_string(), "r".to_string())
     );
-    // A table argument is not a reference.
-    let text = "CREATE TABLE FUNCTION same(src ANY TABLE) AS (FROM src); FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (FROM same(TABLE r)) AS r";
-    assert!(
-        pass::errors(text)
-            .iter()
-            .any(|(message, _)| message
-                .contains("Recursive union subquery must contain a reference")),
-        "{:?}",
-        pass::errors(text)
-    );
+    for input in ["TABLE r", "src => TABLE r", "(FROM r)"] {
+        let text = format!("CREATE TABLE FUNCTION same(src ANY TABLE) AS (FROM src); FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (FROM same({input})) AS r");
+        let errors = pass::errors(&text);
+        assert!(
+            errors
+                .iter()
+                .any(|(message, _)| message.contains("argument to a table-valued function")),
+            "{input}: {errors:?}"
+        );
+    }
 }
 
 /// A query parameter in the term, and as a bound of the depth, stays a placeholder of the plan.

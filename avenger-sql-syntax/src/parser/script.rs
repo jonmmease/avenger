@@ -1201,7 +1201,7 @@ impl Parser<'_> {
                     let table = self.start();
                     self.expect_keyword("TABLE");
                     if self.expect(LT, "`<`") {
-                        self.table_columns();
+                        self.table_columns(true);
                     }
                     table.complete(self, TABLE_TYPE);
                     returns.complete(self, RETURNS_CLAUSE);
@@ -1361,6 +1361,7 @@ impl Parser<'_> {
                 self.nth(2),
                 COMMA | R_PAREN | L_PAREN | LT | SEMICOLON | EOF
             )
+            && !(table && self.selector_at(1))
             && !["DEFAULT", "COLUMN", "NOT", "OPTIONS", "AS"]
                 .iter()
                 .any(|word| self.keyword_at(2, word))
@@ -1382,7 +1383,13 @@ impl Parser<'_> {
         if self.current() == WORD && self.nth(1) == DOT {
             return self.unsupported_parameter(marker, "a parameter's name is one name");
         }
-        self.name(NameRole::Parameter);
+        if table && self.keyword_at(0, "IN") && self.selector_at(1) {
+            let name = self.start();
+            self.bump();
+            name.complete(self, NAME);
+        } else {
+            self.name(NameRole::Parameter);
+        }
         // `ANY` starts a templated type, and GoogleSQL rejects any other word after it.
         if self.at_keyword("ANY")
             && !["TYPE", "TABLE", "PROTO", "ENUM", "STRUCT", "ARRAY"]
@@ -1408,7 +1415,21 @@ impl Parser<'_> {
                 "avenger-sql's templated parameters are ANY TYPE and ANY TABLE",
             );
         }
-        if self.at_keywords(&["ANY", "TYPE"]) {
+        if table && self.selector_at(0) {
+            let marker = self.start();
+            self.bump_keyword();
+            if self.eat_keyword("NAME") {
+                marker.complete(self, OUTPUT_NAME_TYPE);
+            } else {
+                if self.eat(LT) {
+                    self.ty();
+                    self.expect(GT, "`>`");
+                }
+                self.expect_keyword("OF");
+                self.name_ref(NameRole::Parameter);
+                marker.complete(self, SELECTOR_TYPE);
+            }
+        } else if self.at_keywords(&["ANY", "TYPE"]) {
             let any = self.start();
             self.eat_keywords(&["ANY", "TYPE"]);
             any.complete(self, ANY_TYPE);
@@ -1424,7 +1445,7 @@ impl Parser<'_> {
             let table = self.start();
             self.bump_keyword();
             self.bump();
-            self.table_columns();
+            self.table_columns(false);
             table.complete(self, TABLE_TYPE);
         } else {
             self.ty();
@@ -1443,16 +1464,38 @@ impl Parser<'_> {
         marker.complete(self, PARAMETER);
     }
 
+    fn selector_at(&self, n: usize) -> bool {
+        (self.keyword_at(n, "COLUMN") && self.keyword_at(n + 1, "NAME"))
+            || ((self.keyword_at(n, "COLUMN") || self.keyword_at(n, "COLUMNS"))
+                && (self.nth(n + 1) == LT || self.keyword_at(n + 1, "OF")))
+    }
+
     /// The columns of `TABLE<...>`, after `<` and through `>`. The validation pass checks that
     /// each has a name.
-    fn table_columns(&mut self) {
+    fn table_columns(&mut self, result: bool) {
+        if result && self.at_ident() && self.nth(1) == DOT && self.nth(2) == STAR {
+            let star = self.start();
+            self.name_ref(NameRole::Parameter);
+            self.bump();
+            self.bump();
+            if self.eat_keyword("EXCEPT") {
+                self.name_list(NameRole::Parameter);
+            }
+            star.complete(self, RETURN_STAR);
+            if !self.eat(COMMA) {
+                self.expect(GT, "`>`");
+                return;
+            }
+        }
         if self.eat(GT) {
             return;
         }
         loop {
             let named = self.at_ident() && !matches!(self.nth(1), COMMA | GT | L_PAREN | LT);
             let field = self.start();
-            if named {
+            if result && self.keyword_at(0, "COLUMN") && self.nth(1) == L_PAREN {
+                self.column_alias();
+            } else if named {
                 self.name(NameRole::Column);
             }
             self.ty();

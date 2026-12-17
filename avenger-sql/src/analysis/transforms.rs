@@ -481,6 +481,10 @@ impl Pass<'_> {
                 return Rows::failed(Vec::new(), Vec::new());
             }
         };
+        if let Some(at) = self.reference(&input) {
+            self.error(at, super::recursive::CALL);
+            return input.fail();
+        }
         let alias = alias_name(source.alias()).or_else(|| Some(("impute".to_string(), path_range)));
         self.impute(input, arguments, alias, path_range, range)
     }

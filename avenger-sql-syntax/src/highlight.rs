@@ -248,11 +248,14 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
         FIELD_EXPR => NameRole::Field,
         NAME_LIST => match parent.parent().map(|node| node.kind()) {
             Some(SET_STMT) => NameRole::Variable,
+            Some(RETURN_STAR) => NameRole::Parameter,
             _ => NameRole::Column,
         },
         SET_STMT => NameRole::Variable,
         PIPE_DROP | ASSIGNMENT | RENAME_ITEM | ALTER_COLUMN => NameRole::Column,
-        NAMED_ARG | NAMED_TABLE_ARG | LAMBDA_ARG => NameRole::Parameter,
+        SELECTOR_TYPE | RETURN_STAR | COLUMN_ALIAS | NAMED_ARG | NAMED_TABLE_ARG | LAMBDA_ARG => {
+            NameRole::Parameter
+        }
         OVER_CLAUSE | WINDOW_SPEC | NAMED_WINDOW => NameRole::Window,
         INTERVAL_EXPR => NameRole::DatePart,
         PATTERN_VARIABLE => NameRole::PatternVariable,
