@@ -787,8 +787,8 @@ async fn a_drag_from_a_mark_of_a_guide_keeps_the_guide() {
     drag_guide(true).await;
 }
 
-async fn drag_guide(in_stack: bool) {
-    use avenger_chart::proto::{Direction, Panel, ScopeKind, TextBox};
+async fn drag_guide(in_layout: bool) {
+    use avenger_chart::proto::{Layout, ScopeKind, TextBox};
     let knobs = RecordBatch::try_from_iter([
         (
             "v",
@@ -805,8 +805,8 @@ async fn drag_guide(in_stack: bool) {
         SymbolMark::builder().x("v").y("y"),
     )
     .id("knob")]);
-    let (guide, mark) = if in_stack {
-        let row = Panel::new(Direction::Row).padding(4.).children([
+    let (guide, mark) = if in_layout {
+        let row = Layout::builder().padding(4.).children([
             NodeBuilder::from(TextBox::new("Start")),
             slider.width(120.).height(32.).into(),
             TextBox::new("End").into(),
@@ -843,7 +843,7 @@ async fn drag_guide(in_stack: bool) {
         top >= host_top + host_height,
         "{top} under {host_top} + {host_height}"
     );
-    if in_stack {
+    if in_layout {
         assert!(left > host_left && left + width < host_left + host_width);
     } else {
         assert_eq!((left, width), (host_left, host_width));
@@ -1173,16 +1173,16 @@ async fn layout_hits_include_padding_and_gaps_but_skip_space_between_items() {
     .padding_top(0.)
     .build()
     .unwrap();
-    check_stack_hits(chart.clone(), false).await;
+    check_layout_hits(chart.clone(), false).await;
     let view = chart
         .with_scope("picker", avenger_chart::proto::ScopeKind::Component)
         .as_guide(avenger_chart::proto::Side::Bottom)
         .unwrap();
     let host = Plot::cartesian(CartesianPlot::new([points(cars())]).no_guides());
-    check_stack_hits(Chart::builder(host.overlay([view])).build().unwrap(), true).await;
+    check_layout_hits(Chart::builder(host.overlay([view])).build().unwrap(), true).await;
 }
 
-async fn check_stack_hits(chart: Chart, hosted: bool) {
+async fn check_layout_hits(chart: Chart, hosted: bool) {
     let mut app = capturing(chart).await;
     let (left, top, id) = if hosted {
         let [x, y, _, height] = app.state().plots()[0].rect;

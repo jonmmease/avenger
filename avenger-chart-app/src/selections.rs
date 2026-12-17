@@ -440,7 +440,8 @@ fn brush_hit(
 }
 
 fn brush_clip(state: &ChartAppState, area: &Area) -> Option<Rect> {
-    state.tool_plot(&area.0)?.clip
+    let (_, plot) = state.tool_plot(&area.0)?;
+    plot.clip
 }
 
 /// The coordinates of the owner of `area`, which convert the data of its positional dimensions to

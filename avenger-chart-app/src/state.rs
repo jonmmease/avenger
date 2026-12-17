@@ -639,10 +639,11 @@ impl ChartAppState {
     }
 
     /// Find a tool's plot without assembling its mark and tooltip lists on each pointer move.
-    pub(crate) fn tool_plot(&self, owner: &Identity) -> Option<&EvaluatedPlot> {
+    pub(crate) fn tool_plot(&self, owner: &Identity) -> Option<(usize, &EvaluatedPlot)> {
         self.plots
             .iter()
-            .find(|p| &p.identity == owner || p.layers.iter().any(|l| &l.identity == owner))
+            .enumerate()
+            .find(|(_, p)| &p.identity == owner || p.layers.iter().any(|l| &l.identity == owner))
     }
 
     /// The declaration of the last evaluation whose owner is `owner`.

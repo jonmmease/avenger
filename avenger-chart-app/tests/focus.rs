@@ -826,7 +826,7 @@ async fn a_component_receives_focus_through_its_foreground_mark() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hosted_label_and_slider_each_get_one_focus_stop() {
-    use avenger_chart::proto::{Panel, ScopeKind, Side, TextBox};
+    use avenger_chart::proto::{Layout, ScopeKind, Side, TextBox};
     let host = Plot::cartesian([CartesianLayer::symbol(
         cars(),
         SymbolMark::builder().x("weight"),
@@ -838,14 +838,14 @@ async fn a_hosted_label_and_slider_each_get_one_focus_stop() {
             .unwrap()
     };
     let label = own(
-        Chart::builder(Panel::new(Direction::Row).children([TextBox::new("check")]))
+        Chart::builder(Layout::builder().children([TextBox::new("check")]))
             .build()
             .unwrap(),
         "check",
     );
     let slider = own(
         Chart::builder(
-            Panel::new(Direction::Row).children([
+            Layout::builder().children([
                 NodeBuilder::from(TextBox::new("Frame")),
                 Plot::cartesian([CartesianLayer::symbol(
                     cars(),

@@ -473,12 +473,13 @@ pub(crate) fn tool_hit(
     trees: Option<&avenger_eventstream::manager::SceneTrees<'_>>,
 ) -> bool {
     use avenger_geometry::query::{Query, QueryShape, Relation};
-    let Some(plot) = state.tool_plot(owner) else {
+    let Some((index, plot)) = state.tool_plot(owner) else {
         return false;
     };
-    if !plot.input_bounds().is_some_and(|[lo, hi]| {
-        (0..2).all(|i| (lo[i]..=hi[i]).contains(&(at[i] - plot.rect[i])))
-    }) {
+    if !plot
+        .input_bounds()
+        .is_some_and(|[lo, hi]| (0..2).all(|i| (lo[i]..=hi[i]).contains(&(at[i] - plot.rect[i]))))
+    {
         return false;
     }
     if state.boxes.is_empty() && !state.plots.iter().any(|p| p.order > 0) {
@@ -489,8 +490,11 @@ pub(crate) fn tool_hit(
         let query = Query::new(QueryShape::Point(at), Relation::Intersects).limit(1);
         tree.query(&query)
     });
-    let name = hits.as_ref().and_then(|hits| hits.first()).map(|h| h.mark_instance.name.as_str());
-    matches!(targets(state, at, name), (Some(i), None) if std::ptr::eq(&state.plots[i],plot))
+    let name = hits
+        .as_ref()
+        .and_then(|hits| hits.first())
+        .map(|h| h.mark_instance.name.as_str());
+    matches!(targets(state, at, name), (Some(i), None) if i == index)
 }
 
 fn layout_at(state: &ChartAppState, at: [f32; 2]) -> Option<&EvaluatedBox> {

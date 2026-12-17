@@ -2176,8 +2176,17 @@ async fn clipping_a_foreground_preserves_the_projection_origin_of_its_brush() {
         .build()
         .unwrap();
         let (mut app, _, _) = app(chart).await;
-        let [x, y, _, _] = app.state().plots()[1].rect;
-        send(&mut app, drag([x + 40., y + 25.], [x + 120., y + 95.])).await;
+        // A foreground accepts a new press only on one of its marks.
+        // Drag from the same visible symbol with and without left clipping.
+        let front = &app.state().plots()[1];
+        let [x, y, _, _] = front.rect;
+        let table = cars().slice(1, 1);
+        let [px, py] = front
+            .coords
+            .pixels([table.column(0), table.column(1)])
+            .unwrap();
+        let start = [x + px.value(0), y + py.value(0)];
+        send(&mut app, drag(start, [x + 150., y + 95.])).await;
         let clauses = brush(&app);
         assert_eq!(clauses.len(), 1);
         let ends: Vec<_> = clauses[0]

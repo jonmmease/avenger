@@ -145,10 +145,7 @@ fn navigated(
     accepts: impl Fn(&ChartAppState, usize) -> bool,
 ) -> Vec<(Identity, Rect)> {
     (state.declaring())
-        .filter(|declared| {
-            declared.plot_tools
-                && accepts(state, declared.index)
-        })
+        .filter(|declared| declared.plot_tools && accepts(state, declared.index))
         .filter_map(|declared| {
             navigation_of(state, declared.owner)?;
             let [x, y, w, h] = declared.plot.rect;
