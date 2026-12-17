@@ -87,8 +87,7 @@ impl EventQueue {
         self.inner.next.load(Ordering::SeqCst) - 1
     }
 
-    /// A new statement starts at its creation boundary. A compatible handoff
-    /// can restore an older cursor while the queue still covers it.
+    /// A new reader sees only rows published after it subscribes.
     pub fn subscribe(&self) -> i64 {
         let mut queue = self.inner.unread.lock().unwrap();
         let position = self.position();
@@ -158,18 +157,16 @@ impl EventQueue {
         }
         Ok(batch)
     }
-}
-/// A private stream's unread suffix and absolute sequence at a delivery boundary.
-#[derive(Clone)]
-pub struct QueueState(i64, Option<crate::unread::Unread>);
-impl EventQueue {
-    pub fn checkpoint(&self) -> QueueState {
-        let unread = self.inner.unread.lock().unwrap();
-        QueueState(self.position(), unread.clone())
-    }
-    pub fn restore(&self, state: &QueueState) {
+
+    /// Continue numbering on a newly built queue. No unread rows cross a reload.
+    pub fn resume_at(&self, position: i64) {
         let mut unread = self.inner.unread.lock().unwrap();
-        *unread = state.1.clone();
-        self.inner.next.store(state.0 + 1, Ordering::SeqCst);
+        if unread.is_some() {
+            *unread = Some(crate::unread::Unread::new(
+                position,
+                self.inner.unread_limit,
+            ));
+        }
+        self.inner.next.store(position + 1, Ordering::SeqCst);
     }
 }

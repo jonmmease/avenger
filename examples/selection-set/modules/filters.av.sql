@@ -67,12 +67,13 @@ BEGIN
         abort AS type IN ('mouse_cancel', 'key_press')
     )
   );
-  CREATE EVENT STREAM clears AS (
+  CREATE EVENT STREAM commands AS (
     FROM avenger.events
-    |> WHERE type = 'double_click' AND button = 'left' AND inverted.probe.x IS NOT NULL
-    |> SELECT 'clear' AS phase
+    |> WHERE type = 'reload'
+        OR (type = 'double_click' AND button = 'left' AND inverted.probe.x IS NOT NULL)
+    |> SELECT IF(type = 'reload', 'reload', 'clear') AS phase
   );
-  CREATE EVENT STREAM changes AS (FROM MERGE_EVENTS(pulls, clears));
+  CREATE EVENT STREAM changes AS (FROM MERGE_EVENTS(pulls, commands));
 
   -- Keep the committed bounds through a draft. Crossing the threshold
   -- once counts as a drag even if the pointer returns to the press.
@@ -83,6 +84,7 @@ BEGIN
     brush,
     (s, e) -> CASE
       WHEN e.phase = 'clear' THEN NULL
+      WHEN e.phase = 'reload' THEN REPLACE_FIELDS(s, FALSE AS held)
       WHEN e.phase = 'press' THEN STRUCT(s.a, s.b, TRUE, e.x_pos, e.px,
           e.part, s.a, s.b, e.xmin, e.xmax, e.x_pos, FALSE)
       WHEN e.phase = 'abort' THEN REPLACE_FIELDS(s, s.old_a AS a, s.old_b AS b, FALSE AS held)
@@ -105,11 +107,11 @@ BEGIN
 
   CREATE EVENT STREAM hover_changes AS (
     FROM avenger.events
-    |> WHERE type IN ('cursor_moved', 'cursor_left', 'mouse_up')
-    |> SELECT IFNULL(mark_id IN ('probe', 'edge'), FALSE) AS over_handle
+    |> WHERE type IN ('cursor_moved', 'cursor_left', 'mouse_up', 'reload')
+    |> SELECT type, IFNULL(mark_id IN ('probe', 'edge'), FALSE) AS over_handle
     |> MATCH_RECOGNIZE(
       ALL ROWS PER MATCH PATTERN (changed)
-      DEFINE changed AS over_handle != IFNULL(PREV(over_handle), FALSE)
+      DEFINE changed AS type = 'reload' OR over_handle != IFNULL(PREV(over_handle), FALSE)
     )
   );
   SET hovered = IFNULL((

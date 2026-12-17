@@ -3530,7 +3530,6 @@ async fn a_counter_adds_one_at_each_tick_and_at_no_run_between() {
                     let kept = avenger_query_graph::chart_graph::KeptStatement {
                         held: value.clone(),
                         previous: None,
-                        read: None,
                         enabled: true,
                         start: start.map(Duration::from_millis),
                         period: None,
@@ -4387,11 +4386,7 @@ async fn a_statement_with_a_schedule_reads_the_events_since_its_last_tick() {
     }
 }
 
-/// A graph takes what the graph of its document before a reload held of its statements with
-/// a schedule: a table keeps its rows while its columns are those of the rows, and a statement
-/// that reads the events since its last tick reads on from its place in the log. The first
-/// tick of the graph then runs the statement, which is of each frame. A table of other columns
-/// starts at creation, without reconstructing rows from consumed events.
+/// Only committed rows with compatible columns survive an edit.
 #[tokio::test]
 async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
     let script = |columns: &str, select: &str| {
@@ -4421,40 +4416,25 @@ async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
     }
     tick(&graph, 0).await;
     assert_eq!(first_rows(&graph).await, table("marks", &["2"]));
-    let kept = graph.scheduled().await;
-    // The five events of the frames.
-    assert_eq!(kept.rows["marks"].read, Some(5));
 
-    // The same script, after one more click: the table holds its two rows, and reads the one.
-    graph
-        .update(
-            vec![clicks(&[]).remove(0)],
-            None,
-            false,
-            &Default::default(),
-            &Default::default(),
-        )
-        .await
-        .unwrap();
-    // A reload snapshots the pending suffix at the delivery boundary.
+    // The last click is waiting for the next frame when the edit arrives.
+    deliver_input(&graph, clicks(&[]).remove(0)).await.unwrap();
     let kept = graph.scheduled().await;
     let queries = [project.run_chart(CHART, &text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    assert_eq!(kept.rows["marks"].read, Some(5));
-    assert!(graph.restore_document(&kept).await);
-    // The redraw preserves the pending click for the first host frame.
+    graph.set_scheduled(&kept).await;
+    // An unread click is dropped. Committed rows remain.
     assert_eq!(first_rows(&graph).await, table("marks", &["2"]));
     tick(&graph, 1).await;
-    assert_eq!(first_rows(&graph).await, table("marks", &["3"]));
+    assert_eq!(first_rows(&graph).await, table("marks", &["2"]));
     assert!(!tick(&graph, 2).await);
 
-    // A different schema starts a fresh document.
+    // A different schema starts an empty table. A click between the
+    // rebuild and the first host frame still belongs to the new reader.
     let text = script("id INT64, kind STRING", "seq AS id, type AS kind");
     let queries = [project.run_chart(CHART, &text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     graph.set_scheduled(&kept).await;
-    assert_eq!(first_rows(&graph).await, table("marks", &["0"]));
-    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     assert_eq!(first_rows(&graph).await, table("marks", &["0"]));
     graph
         .update(
@@ -5377,6 +5357,54 @@ async fn push_slider(
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
+async fn reload_graph(
+    old: &avenger_query_graph::chart_graph::ChartGraph,
+    next: &avenger_query_graph::chart_graph::ChartGraph,
+) {
+    use avenger_chart::events::{frame, types, Event};
+    next.set_scheduled(&old.scheduled().await).await;
+    deliver_input(
+        next,
+        frame(&[Event {
+            ty: types::RELOAD.into(),
+            ..Default::default()
+        }]),
+    )
+    .await
+    .unwrap();
+    assert!(next.stream_errors().is_empty());
+}
+
+#[tokio::test]
+async fn a_slider_ends_a_drag_at_its_current_value_on_reload() {
+    use avenger_chart::events::types;
+    let args = "step => 1, domain => [0.0, 10.0]";
+    let old = slider_graph(args).await;
+    let mut e = SliderEvents::new([0.0, 10.0]);
+    push_slider(
+        &old,
+        vec![vec![
+            e.press(3.0, "thumb"),
+            e.pointer(types::CURSOR_MOVED, 5.0, Some("thumb")),
+        ]],
+        &[5.0],
+    )
+    .await;
+    let next = slider_graph(args).await;
+    reload_graph(&old, &next).await;
+    assert_eq!(scheduled(&next, "mass.hovered"), ScalarValue::from(false));
+    assert_eq!(scheduled(&next, "mass.dragging"), ScalarValue::from(false));
+    push_slider(
+        &next,
+        vec![
+            vec![e.move_to(8.0), e.release(8.0)],
+            vec![e.key("ArrowRight", "mass")],
+        ],
+        &[5.0, 6.0],
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn the_keys_of_a_focused_slider_step_its_value_inside_its_domain_at_each_press() {
     let graph = slider_graph("step => 1, domain => [0.0, 10.0], readout => TRUE").await;
@@ -5728,6 +5756,13 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(50.0, 80.0)])
         readout(first_chart(&graph).await).as_deref(),
         Some("at 22.5 45.0")
     );
+    let reloaded =
+        ChartQuery::chart_graph_of(&[project.run_chart(CHART, text).await.unwrap()]).unwrap();
+    reload_graph(&graph, &reloaded).await;
+    assert_eq!(
+        readout(first_chart(&reloaded).await).as_deref(),
+        Some("at none none")
+    );
     // Leaving the plot clears an unpinned crosshair.
     deliver_input(
         &graph,
@@ -5805,6 +5840,63 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(50.0, 80.0)])
         Some("at 18.0 28.0")
     );
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn reloading_playback_keeps_the_deadline_and_ends_a_scrub() {
+    use avenger_chart::events::{frame, types};
+    let text = "DECLARE yr FLOAT64 DEFAULT 10;
+        IMPORT MODULE avenger.controls;
+        FROM UNNEST([10.0, 30.0]) AS col_yr
+        |> AGGREGATE controls.playback(&yr, col_yr, step => 5, every => 200, id => 'mass') AS chart";
+    let (_root, project) = one_partition().await;
+    let build = || async {
+        ChartQuery::chart_graph_of(&[project.run_chart(CHART, text).await.unwrap()]).unwrap()
+    };
+    let mut e = SliderEvents::new([10.0, 30.0]);
+    let old = build().await;
+    deliver_input(&old, frame(&[e.key("Space", "mass")]))
+        .await
+        .unwrap();
+    tick(&old, 1000).await;
+    let playing = build().await;
+    reload_graph(&old, &playing).await;
+    assert_eq!(scheduled(&playing, "mass.ring"), ScalarValue::from(false));
+    tick(&playing, 1199).await;
+    assert_eq!(scheduled(&playing, "yr"), ScalarValue::from(10.0));
+    tick(&playing, 1200).await;
+    assert_eq!(scheduled(&playing, "yr"), ScalarValue::from(15.0));
+
+    deliver_input(
+        &playing,
+        frame(&[
+            e.press(17.0, "track"),
+            e.pointer(types::CURSOR_MOVED, 22.0, Some("thumb")),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        scheduled(&playing, "mass.dragging"),
+        ScalarValue::from(true)
+    );
+    assert_eq!(scheduled(&playing, "mass.hovered").to_string(), "thumb");
+    let paused = build().await;
+    reload_graph(&playing, &paused).await;
+    assert_eq!(
+        scheduled(&paused, "mass.dragging"),
+        ScalarValue::from(false)
+    );
+    assert_eq!(scheduled(&paused, "mass.hovered").to_string(), "");
+    assert_eq!(scheduled(&paused, "mass.playing"), ScalarValue::from(false));
+    deliver_input(&paused, frame(&[e.move_to(30.0), e.release(30.0)]))
+        .await
+        .unwrap();
+    assert_eq!(scheduled(&paused, "yr"), ScalarValue::from(20.0));
+    deliver_input(&paused, frame(&[e.key("ArrowRight", "mass")]))
+        .await
+        .unwrap();
+    assert_eq!(scheduled(&paused, "yr"), ScalarValue::from(25.0));
 }
 
 #[tokio::test]
@@ -6863,7 +6955,7 @@ async fn input_driven_reload_detects_an_edited_csv() {
 }
 
 #[tokio::test]
-async fn changing_a_failed_input_model_resets_all_reader_claims() {
+async fn reload_keeps_committed_values_after_an_input_error() {
     let (_root, project) = one_partition().await;
     let text = "DECLARE a,b INT64 DEFAULT 0;
         SET a=(FROM avenger.new_events |> AGGREGATE COUNT(*));
@@ -6882,13 +6974,13 @@ async fn changing_a_failed_input_model_resets_all_reader_claims() {
         .await
         .is_err());
     let kept = graph.scheduled().await;
-    assert_eq!(kept.values["a"].read, Some(1));
-    assert_eq!(kept.values["b"].read, Some(0));
+    // The first SET committed. The failed second SET still owns an unread row.
+    assert_eq!(graph.unread_retention().unwrap().through, 0);
     let fixed = text.replace("+DIV(1,1-a)", "");
     let queries = [project.run_chart(CHART, &fixed).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    assert!(!graph.restore_document(&kept).await);
-    assert_eq!(first_rows(&graph).await, table("a,b", &["0,0"]));
+    graph.set_scheduled(&kept).await;
+    assert_eq!(first_rows(&graph).await, table("a,b", &["1,0"]));
 }
 
 #[tokio::test]
@@ -7031,9 +7123,11 @@ async fn failed_tuple_keeps_its_entire_interval_until_both_values_commit() {
                 .await;
             assert_eq!(result.is_err(), i == 1);
             let usage = graph.unread_retention().unwrap();
-            let retained = graph.scheduled().await;
-            assert_eq!(retained.values["a"].read, retained.values["b"].read);
-            assert_eq!(Some(usage.through), retained.values["a"].read);
+            assert_eq!(usage.through, if i == 1 { 0 } else { 2 });
+            assert_eq!(
+                scheduled(&graph, "b"),
+                ScalarValue::from(if i == 1 { 6_i64 } else { -6 })
+            );
             assert_eq!(usage.bytes > 0, i == 1);
             assert_eq!(
                 scheduled(&graph, "a"),
@@ -7351,7 +7445,7 @@ async fn event_stream_readers_share_production_and_consume_independently() {
 }
 
 #[tokio::test]
-async fn event_stream_failure_is_permanent_and_does_not_stop_siblings() {
+async fn event_stream_failure_spares_siblings_and_lasts_until_reload() {
     let text = "DECLARE n INT64 DEFAULT 0;
                 DECLARE held INT64 DEFAULT 7;
                 CREATE EVENT STREAM broken AS (FROM avenger.events |> SELECT CAST(type AS INT64) AS id);
@@ -7385,16 +7479,21 @@ async fn event_stream_failure_is_permanent_and_does_not_stop_siblings() {
         }
         assert_eq!(graph.stream_stats()[0].1, 1);
     }
-    let restored = ChartQuery::chart_graph_of(&queries).unwrap();
     let old = ChartQuery::chart_graph_of(&queries).unwrap();
     tick(&old, 0).await;
     deliver_input(&old, clicks(&[]).remove(0)).await.unwrap();
-    assert!(restored.restore_document(&old.scheduled().await).await);
-    assert_eq!(restored.stream_errors(), old.stream_errors());
-    assert_eq!(restored.next_tick(), old.next_tick());
+    assert_eq!(old.stream_errors().len(), 1);
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let restored = ChartQuery::chart_graph_of(&queries).unwrap();
+    restored.set_scheduled(&old.scheduled().await).await;
+    assert!(restored.stream_errors().is_empty());
     assert_eq!(first_rows(&restored).await, first_rows(&old).await);
     tick(&restored, 100).await;
-    assert_eq!(first_rows(&restored).await, table("n,held", &["1,0"]));
+    assert_eq!(first_rows(&restored).await, table("n,held", &["0,0"]));
+    deliver_input(&restored, clicks(&[]).remove(0))
+        .await
+        .unwrap();
+    assert_eq!(restored.stream_errors().len(), 1);
 }
 
 #[tokio::test]
@@ -7732,7 +7831,7 @@ async fn event_stream_controls() {
 }
 
 #[tokio::test]
-async fn event_stream_reload_keeps_a_pending_press_only_with_the_same_model() {
+async fn event_stream_reload_drops_a_pending_press() {
     let script = "DECLARE n INT64 DEFAULT 0;
         CREATE EVENT STREAM pairs AS (FROM avenger.events |> MATCH_RECOGNIZE(
             MEASURES FIRST(seq) AS id PATTERN (press release)
@@ -7744,39 +7843,20 @@ async fn event_stream_reload_keeps_a_pending_press_only_with_the_same_model() {
         ChartQuery::chart_graph_of(&[project.run_chart(CHART, script).await.unwrap()]).unwrap();
     tick(&old, 0).await;
     let frames = clicks(&["x"]);
-    old.update(
-        vec![frames[1].slice(0, 1)],
-        None,
-        false,
-        &Default::default(),
-        &Default::default(),
-    )
-    .await
-    .unwrap();
+    deliver_input(&old, frames[1].slice(0, 1)).await.unwrap();
     tick(&old, 10).await;
     let state = old.scheduled().await;
-    for (source, keep) in [
-        (format!("{script} |> WHERE TRUE"), true),
-        (script.replace("mouse_down", "mouse_cancel"), false),
-    ] {
-        let query = project.run_chart(CHART, &source).await.unwrap();
-        let next = ChartQuery::chart_graph_of(&[query]).unwrap();
-        assert_eq!(next.restore_document(&state).await, keep);
-        next.update(
-            vec![frames[1].slice(1, 1)],
-            None,
-            false,
-            &Default::default(),
-            &Default::default(),
-        )
-        .await
-        .unwrap();
-        tick(&next, 20).await;
-        assert_eq!(
-            first_rows(&next).await,
-            table("n", &[if keep { "1" } else { "0" }])
-        );
-    }
+    let edit = format!("{script} |> WHERE TRUE");
+    let query = project.run_chart(CHART, &edit).await.unwrap();
+    let next = ChartQuery::chart_graph_of(&[query]).unwrap();
+    next.set_scheduled(&state).await;
+    // Even a presentation-only edit breaks the match. A fresh pair still works.
+    deliver_input(&next, frames[1].slice(1, 1)).await.unwrap();
+    tick(&next, 20).await;
+    assert_eq!(first_rows(&next).await, table("n", &["0"]));
+    deliver_input(&next, frames[1].slice(0, 2)).await.unwrap();
+    tick(&next, 30).await;
+    assert_eq!(first_rows(&next).await, table("n", &["1"]));
 }
 
 #[tokio::test]
@@ -7793,8 +7873,45 @@ async fn redrawing_a_reloaded_stream_does_not_tick_the_model() {
     let edit = format!("{script} |> WHERE TRUE");
     let next =
         ChartQuery::chart_graph_of(&[project.run_chart(CHART, &edit).await.unwrap()]).unwrap();
-    assert!(next.restore_document(&state).await);
+    next.set_scheduled(&state).await;
     assert_eq!(first_rows(&next).await, table("n", &["1"]));
     tick(&next, 10).await;
     assert_eq!(first_rows(&next).await, table("n", &["2"]));
+}
+
+#[tokio::test]
+async fn reload_continues_raw_merge_and_output_sequences_independently() {
+    let text = "CREATE EVENT STREAM a AS (FROM avenger.events |> WHERE type = 'click' |> SELECT seq AS origin, type);
+              CREATE EVENT STREAM b AS (FROM avenger.events |> SELECT seq AS origin, type);
+              CREATE EVENT STREAM c AS (FROM MERGE_EVENTS(a,b) |> WHERE type='click' |> SELECT seq AS merged, origin);
+              CREATE TABLE hits (id INT64, at_merge INT64, at_host INT64) AS (
+                  FROM avenger.previous.hits |> UNION ALL (FROM NEW_EVENTS(c) |> SELECT seq, merged, origin)
+              );
+              FROM hits |> ORDER BY id";
+    let (_root, project) = one_partition().await;
+    let make = || async {
+        ChartQuery::chart_graph_of(&[project.run_chart(CHART, text).await.unwrap()]).unwrap()
+    };
+    let old = make().await;
+    tick(&old, 0).await;
+    deliver_input(&old, clicks(&[]).remove(0)).await.unwrap();
+    assert_eq!(
+        first_rows(&old).await,
+        table("id,at_merge,at_host", &["1,1,1", "2,2,1"])
+    );
+    let restored = make().await;
+    // The reload row reaches the merge via b but c filters it out.
+    reload_graph(&old, &restored).await;
+    assert_eq!(
+        first_rows(&restored).await,
+        table("id,at_merge,at_host", &["1,1,1", "2,2,1"])
+    );
+    deliver_input(&restored, clicks(&[]).remove(0))
+        .await
+        .unwrap();
+    let answer = first_rows(&restored).await;
+    assert_eq!(
+        answer,
+        table("id,at_merge,at_host", &["1,1,1", "2,2,1", "3,4,3", "4,5,3"])
+    );
 }

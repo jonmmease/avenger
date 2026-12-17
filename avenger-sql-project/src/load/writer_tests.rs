@@ -936,6 +936,67 @@ async fn cancelling_a_preview_restores_the_last_committed_range() {
 }
 
 #[tokio::test]
+async fn reload_ends_a_brush_drag_and_keeps_its_visible_range() {
+    use avenger_chart::events::{frame, types, Event};
+    let p = filters_project().await;
+    let sql = format!("{RANGE_HOST} FROM birds |> WHERE picked |> SELECT bird |> ORDER BY bird");
+    let build = || async { ChartQuery::chart_graph_of(&outputs(&p, &sql).await.unwrap()).unwrap() };
+    let pointer = |ty: &str, x: f64| Event {
+        ty: ty.into(),
+        button: Some("left".into()),
+        px: Some((x - 3000.) / 5.),
+        py: Some(50.),
+        plot_marks: vec![Some("mass.probe".into())],
+        inverted_texts: vec![Some(x.to_string()), Some("1".into())],
+        ..Default::default()
+    };
+    let old = build().await;
+    old.run(&Map::new(), &Map::new(), None).await.unwrap();
+    let mut over = pointer(types::CURSOR_MOVED, 3900.);
+    over.mark_id = Some("mass.edge".into());
+    old.update(
+        vec![frame(&[pointer(types::MOUSE_DOWN, 4400.), over])],
+        None,
+        false,
+        &Map::new(),
+        &Map::new(),
+    )
+    .await
+    .unwrap();
+    let rows = old.run(&Map::new(), &Map::new(), None).await.unwrap();
+    assert_eq!(result_ids(&rows[1]), [2]);
+
+    let check = |graph: &ChartGraph, active: bool| {
+        let values = graph.scheduled_values();
+        assert_eq!(values["mass.hovered"], ScalarValue::from(active));
+        let ScalarValue::Struct(state) = &values["mass.brush"] else {
+            panic!("missing brush")
+        };
+        let held = state.column_by_name("held").unwrap();
+        assert_eq!(
+            ScalarValue::try_from_array(held, 0).unwrap(),
+            ScalarValue::from(active)
+        );
+    };
+    check(&old, true);
+    let next = build().await;
+    next.set_scheduled(&old.scheduled().await).await;
+    next.restore_writers(&old.writer_snapshot());
+    let reload = Event {
+        ty: types::RELOAD.into(),
+        ..Default::default()
+    };
+    for event in [reload, pointer(types::MOUSE_UP, 3300.)] {
+        next.update(vec![frame(&[event])], None, false, &Map::new(), &Map::new())
+            .await
+            .unwrap();
+        let rows = next.run(&Map::new(), &Map::new(), None).await.unwrap();
+        assert_eq!(result_ids(&rows[1]), [2]);
+        check(&next, false);
+    }
+}
+
+#[tokio::test]
 #[ignore = "generate the range tool fixtures for avenger-query-graph's brush_trace"]
 async fn bake_range_trace() {
     let p = filters_project().await;

@@ -955,7 +955,7 @@ IMPORT MODULE fixture.*;
 
 Use [`avenger interact`](../avenger-cli/README.md#scripted-interaction) to replay input offscreen, inspect event rows and selections, and record a chart. The command advances the clock of scheduled statements with the script.
 
-The built-in stream `avenger.events` supplies pointer, keyboard and scheduled variable events.
+The built-in stream `avenger.events` supplies pointer, keyboard, focus, reload and scheduled variable events.
 A stream consumes new rows in order. An ordinary query reads a finite input. Use
 `NEW_EVENTS(source)` in a variable `SET` or a typed table to connect the two.
 
@@ -977,7 +977,7 @@ FROM penguins
 |> AGGREGATE mark_bar(x => species, y => COUNT(*), id => 'bars', keys => ['species']) AS chart
 ```
 
-- A row has `seq`, the place of its event from 1, `ts`, its time, and `type`: `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, `double_click`, `focus`, `blur`, or `set`, the row of a variable below. It has the `button` of a press, a release, or a click, the `key` of a key event, the modifier keys `shift`, `alt`, `ctrl`, and `meta`, and whether a tool of the chart `consumed` the input. `px` and `py` are the position of the pointer in the pixels of its chart, `mark_id` is the `id` of the mark under the pointer, `mark_type` the mark function that drew it, as `mark_symbol`, and `mark_role` the roles from the root of the chart down to the mark, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role. `instance` is the index of the instance there. `focused` is the `id` of the focusable component instance or of the widget that has the keyboard focus before the event, or after the move in a `focus` or a `blur` row, or `NULL`.
+- A row has `seq`, the place of its event from 1, `ts`, its time, and `type`: `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, `double_click`, `focus`, `blur`, `reload`, or `set`, the row of a variable below. It has the `button` of a press, a release, or a click, the `key` of a key event, the modifier keys `shift`, `alt`, `ctrl`, and `meta`, and whether a tool of the chart `consumed` the input. `px` and `py` are the position of the pointer in the pixels of its chart, `mark_id` is the `id` of the mark under the pointer, `mark_type` the mark function that drew it, as `mark_symbol`, and `mark_role` the roles from the root of the chart down to the mark, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role. `instance` is the index of the instance there. `focused` is the `id` of the focusable component instance or of the widget that has the keyboard focus before the event, or after the move in a `focus` or a `blur` row, or `NULL`.
 - After `py`, `wheel_x` and `wheel_y` are the horizontal and vertical amounts of a `mouse_wheel` row in notches, as `FLOAT64`. One line or 100 logical pixels is one notch. Positive amounts move content right and down respectively. Both values are present, including zero for a stationary axis. Other rows have `NULL` in both columns. A pinch on a page gives vertical travel of one notch for each factor of 1.2 by which the fingers spread. The amounts have no navigation limit.
 - Consecutive wheel rows of one chart with the same `shift`, `alt`, `ctrl` and `meta` combine until the host takes the rows. The row holds the sum on each axis, even when it is zero, and `consumed` is true if any input was consumed. All other input fields come from the latest row. An intervening move or any other row starts a new run. The log gives each combined row one `seq`. A native window takes rows once per frame. A browser can take rows after each input, so row counts can differ for the same travel.
 - A mark with an `id` has a field of its name in three struct columns. `keys.bars` holds the `keys` of the mark `bars`, with the names and the types of their columns, in the rows of an event on an instance of the mark. `inverted.bars` holds the position of the pointer through the scales of the mark, as `inverted.bars.x`, in the rows of an event in a plot that draws the mark, on an instance or not. `domain.bars` holds the domains of the scales of its positions, as arrays, in the same rows and in key rows while its instance has the keyboard focus, and a navigation changes them from the row after its input. A facet with an `id` has a field in the struct column `facet`, as `facet.panels.island`, which holds the key of the panel of the event.
@@ -1027,6 +1027,25 @@ A grouped component sees pointer movement across panels. Start a gesture on a lo
 using `mark_id`, or test a local inverted position for a plot background. The instance
 can then observe the release outside its panel. Keyboard rows follow focus. Scheduled
 writes inside a component stay private to their instance.
+
+### Live edits
+
+When `avenger view` rebuilds a document after an edit, it keeps compatible variable
+values, table rows, selections and timer deadlines. Each named stream continues its
+`seq` numbering so new rows can append to a table that stores earlier events. The
+new streams start with empty queues and fresh pattern matchers. Unread events,
+partial matches, `PREV` history and producer failures end with the old graph.
+
+The first input to the rebuilt graph is one `type = 'reload'` row in `avenger.events`.
+Every component instance can see it. It has no pointer target or key. An unfiltered
+`COUNT(*)` over `avenger.new_events` includes this row. Input-driven statements can
+respond before the first redraw. Frame and timer statements wait for their next tick.
+
+Use this event to clear transient state that a variable would otherwise keep.
+For example, [playback](src/library/standard/avenger/controls.av.sql) ends an active
+drag at its current value. A reload while playing leaves the timer running.
+Opening a document for the first time, changing only its styles or rejecting a
+failed edit sends no `reload` to the live graph.
 
 ### Scheduled events
 

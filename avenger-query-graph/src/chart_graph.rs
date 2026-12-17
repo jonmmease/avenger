@@ -1434,7 +1434,7 @@ impl ChartGraph {
     }
 
     /// The dependency order changes only when the graph acquires readers.
-    /// Share it across all subsequent deliveries, draws and checkpoints.
+    /// Share it across all subsequent deliveries, draws and reloads.
     fn bind_streams(&mut self) {
         let mut order = vec![];
         for source in self.readers().filter_map(|reader| reader.source.as_ref()) {
@@ -3481,8 +3481,8 @@ impl ChartGraph {
         let turned = {
             let mut held = self.held();
             let turned = held.enabled.insert(statement);
-            if let (true, Some(events)) = (turned && !held.armed.remove(&statement), events) {
-                if events.source.is_none() {
+            if turned && schedule.enabled.is_some() && !held.armed.remove(&statement) {
+                if let Some(events) = events.filter(|reader| reader.source.is_none()) {
                     events.set_read(events.read().max(held.log));
                 }
             }
@@ -3648,8 +3648,11 @@ impl ChartGraph {
             let (_, through, holder) = floors
                 .entry(reader.source.as_ref().map(Arc::as_ptr))
                 .or_insert((&reader.log, end, "current delivery"));
+            // A new unconditional reader owns its rows immediately, even
+            // between a reload and the first host tick of its schedule.
             if held.blocked.statements.contains(&schedule.statement)
                 || (schedule.every != Every::Input
+                    && schedule.enabled.is_some()
                     && !held.enabled.contains(&schedule.statement)
                     && !held.armed.contains(&schedule.statement))
             {
@@ -4256,10 +4259,8 @@ impl ChartGraph {
         Ok(run.batches.remove(0))
     }
 
-    /// What the graph holds of its statements on a schedule: the value of each variable of a
-    /// `SET`, as [`ChartGraph::scheduled_values`] gives it, and the rows of each table, each
-    /// with the number of the log's events that the runs of its statement have read, and
-    /// with the start of the period of its statement.
+    /// Save the committed model, timer periods and sequence numbers at a
+    /// delivery boundary. Each new graph starts with fresh subscriptions.
     pub async fn scheduled(&self) -> Scheduled {
         let _lane = self.serial.lock().await;
         let (enabled, starts, lengths, inputs) = {
@@ -4271,28 +4272,23 @@ impl ChartGraph {
                 held.input_keys.clone(),
             )
         };
-        // finish_delivery has already advanced every disabled reader.
         let mut previous_inputs = HashMap::new();
         for (&statement, key) in &inputs {
             previous_inputs.insert(statement, self.input_state(statement, key).await);
         }
-        let mut kept = Scheduled::default();
-        let producers = self.producers();
-        if let Some(events) = self.events.as_ref().filter(|_| self.reads_events()) {
-            let mut sources = BTreeMap::new();
-            for p in producers {
-                sources.insert(p.spec.name.clone(), p.checkpoint().await);
-            }
-            let held = self.held();
-            kept.streams = Some(Arc::new(crate::scheduled::StreamState {
-                identity: self.stream_identity(),
-                raw: events.log.checkpoint(),
-                sources,
-                armed: held.armed.clone(),
-                started: held.started,
-                position: held.log,
-            }));
-        }
+        let mut kept = Scheduled {
+            event_seq: Some(
+                self.events
+                    .as_ref()
+                    .map_or(0, |events| events.log.position()),
+            ),
+            streams: self
+                .producers()
+                .iter()
+                .map(|p| (p.spec.name.clone(), p.sequences()))
+                .collect(),
+            ..Default::default()
+        };
         let values = self.scheduled_values();
         for value in &self.values {
             let (Some(schedule), Some(current)) = (value.schedule, values.get(&value.name)) else {
@@ -4312,7 +4308,6 @@ impl ChartGraph {
                             .cloned()
                             .or_else(|| value.first.clone())
                     }),
-                read: value.new_events.as_ref().map(NewEvents::read),
                 enabled: enabled.contains(&schedule.statement),
                 start: starts.get(&schedule.statement).copied(),
                 period: lengths.get(&schedule.statement).copied(),
@@ -4332,7 +4327,6 @@ impl ChartGraph {
                 } else {
                     None
                 },
-                read: table.new_events.as_ref().map(NewEvents::read),
                 enabled: enabled.contains(&statement),
                 start: starts.get(&statement).copied(),
                 period: lengths.get(&statement).copied(),
@@ -4342,46 +4336,26 @@ impl ChartGraph {
         kept
     }
 
-    /// Gives the statements on a schedule what `kept` holds of them, by the names of their
-    /// variables and of their tables, as a host does that kept it from the graph of the
-    /// document before a reload. A value of another type than its variable's is left out, and
-    /// so are the rows of other columns than their table's: such a statement starts as the
-    /// document writes it, its first run reads every event so far, and its period starts at
-    /// the next tick. The start of the graph then runs the statements of the first tick from
-    /// what it holds. The period of a statement that takes what `kept` holds goes on from its start,
-    /// on the clock of the ticks of the graph before, which is the clock of this graph's.
+    /// Restore compatible values and rows by name on a newly built graph.
+    /// Timers keep their deadlines. Stream readers start at the new boundary
+    /// so that no unread input or partial gesture crosses the edit.
     pub async fn set_scheduled(&self, kept: &Scheduled) {
-        self.restore_document(kept).await;
-    }
-
-    /// False means the candidate must start fresh, including its writers.
-    pub async fn restore_document(&self, kept: &Scheduled) -> bool {
         let _lane = self.serial.lock().await;
-        if let Some(previous) = &kept.streams {
-            let sources = self.producers();
-            if previous.identity != self.stream_identity()
-                || sources.len() != previous.sources.len()
-                || sources
-                    .iter()
-                    .any(|p| !previous.sources.contains_key(&p.spec.name))
-            {
-                return false;
+        if let (Some(events), Some(position)) = (&self.events, kept.event_seq) {
+            events.log.resume_at(position);
+            for source in self.producers() {
+                if let Some(seq) = kept.streams.get(&source.spec.name) {
+                    source.resume_at(*seq);
+                }
             }
-            let Some(events) = &self.events else {
-                return false;
-            };
-            events.log.restore(&previous.raw);
-            for source in sources {
-                source.restore(&previous.sources[&source.spec.name]).await;
+            for reader in self.readers() {
+                reader.set_read(reader.log.position());
             }
             let mut held = self.held();
-            // Redrawing the same model is not another frame. Its next
-            // host tick will resume the clock and the pending gestures.
-            held.started = previous.started;
-            held.armed = previous.armed.clone();
-            held.log = previous.position;
-        } else if (!kept.values.is_empty() || !kept.rows.is_empty()) && self.reads_events() {
-            return false;
+            // The host delivers `reload` as input before the first draw.
+            // That delivery must not advance frame schedules.
+            held.started = self.reads_events();
+            held.log = position;
         }
         self.invalidate();
         if !kept.values.is_empty() || !kept.rows.is_empty() {
@@ -4403,9 +4377,6 @@ impl ChartGraph {
                     self.held().previous.insert(id.clone(), previous.clone());
                 }
                 self.keep_schedule(schedule, kept);
-                if let Some(events) = &value.new_events {
-                    events.restore(kept.read);
-                }
             }
         }
         for (index, table) in self.tables.iter().enumerate() {
@@ -4430,14 +4401,7 @@ impl ChartGraph {
                 }
             }
             self.keep_schedule(table.schedule, kept);
-            if let Some(events) = &table.new_events {
-                events.restore(kept.read);
-            }
         }
-        if kept.streams.is_some() {
-            self.block_dependents();
-        }
-        true
     }
 
     /// Gives the statement of `schedule` the place in its schedule that `kept` holds of it:

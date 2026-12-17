@@ -47,9 +47,9 @@ BEGIN
 
     CREATE EVENT STREAM buttons AS (
       FROM avenger.events AS e
-      |> WHERE (type = 'key_press' AND key IN (
+      |> WHERE type = 'reload' OR (type = 'key_press' AND key IN (
           'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'))
-      |> SELECT key AS action,
+      |> SELECT IF(type = 'reload', 'interrupted', key) AS action,
         e.domain.track.x[SAFE_OFFSET(0)] AS captured_low,
         e.domain.track.x[SAFE_OFFSET(1)] AS captured_high
     );
@@ -100,11 +100,11 @@ BEGIN
 
     CREATE EVENT STREAM hover_changes AS (
       FROM avenger.events
-      |> WHERE type IN ('cursor_moved', 'cursor_left')
-      |> SELECT type = 'cursor_moved' AND IFNULL(mark_id = 'thumb', FALSE) AS target
+      |> WHERE type IN ('cursor_moved', 'cursor_left', 'reload')
+      |> SELECT type, type = 'cursor_moved' AND IFNULL(mark_id = 'thumb', FALSE) AS target
       |> MATCH_RECOGNIZE(
         ALL ROWS PER MATCH PATTERN (changed)
-        DEFINE changed AS target != IFNULL(PREV(target), FALSE)
+        DEFINE changed AS type = 'reload' OR target != IFNULL(PREV(target), FALSE)
       )
     );
     SET hovered = IFNULL((
@@ -113,7 +113,7 @@ BEGIN
 
     CREATE EVENT STREAM focus_changes AS (
       FROM avenger.events
-      |> WHERE type IN ('focus', 'blur', 'key_press', 'mouse_down')
+      |> WHERE type IN ('focus', 'blur', 'key_press', 'mouse_down', 'reload')
         AND (type != 'key_press' OR key NOT IN ('Alt', 'CapsLock', 'Control', 'Shift', 'Super'))
       |> SELECT type = 'key_press' OR (type = 'focus' AND IFNULL(key = 'Tab', FALSE)) AS visible
     );

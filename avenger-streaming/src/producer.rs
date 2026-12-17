@@ -179,7 +179,29 @@ impl Producers {
     }
 }
 
+/// The merge numbers its inputs before filtering. Both that number and the
+/// final output `seq` can appear in tables kept across edits.
+#[derive(Clone, Copy, Debug)]
+pub struct Sequences {
+    output: i64,
+    next_merged: Option<i64>,
+}
+
 impl Producer {
+    pub fn sequences(&self) -> Sequences {
+        Sequences {
+            output: self.log.position(),
+            next_merged: self.merge.as_ref().map(merge::Merge::next_seq),
+        }
+    }
+
+    pub fn resume_at(&self, sequences: Sequences) {
+        self.log.resume_at(sequences.output);
+        if let (Some(merge), Some(next)) = (&self.merge, sequences.next_merged) {
+            merge.set_next_seq(next);
+        }
+    }
+
     pub fn inputs(&self) -> &[Arc<Producer>] {
         &self.inputs
     }
@@ -293,47 +315,4 @@ pub async fn deliver(order: &[Arc<Producer>], frames: &[RecordBatch]) -> Result<
         }
     }
     Ok(changed)
-}
-
-/// Opaque state of one source. Do not share mutable cursors or expression
-/// slots with the candidate while it is being validated.
-#[derive(Clone)]
-pub struct Checkpoint {
-    queue: crate::log::QueueState,
-    merge: Option<i64>,
-    machine: Option<recognition::Checkpoint>,
-    fault: Option<Arc<str>>,
-}
-impl Producer {
-    pub async fn checkpoint(&self) -> Checkpoint {
-        Checkpoint {
-            queue: self.log.checkpoint(),
-            merge: self.merge.as_ref().map(merge::Merge::checkpoint),
-            machine: match &self.machine {
-                Some(m) => m
-                    .lock()
-                    .await
-                    .as_ref()
-                    .map(recognition::Machine::checkpoint),
-                None => None,
-            },
-            fault: self.fault.get().cloned(),
-        }
-    }
-    pub async fn restore(&self, state: &Checkpoint) {
-        self.log.restore(&state.queue);
-        if let (Some(m), Some(n)) = (&self.merge, state.merge) {
-            m.restore(n)
-        }
-        if let Some(f) = &state.fault {
-            let _ = self.fault.set(f.clone());
-            if let Some(m) = &self.machine {
-                m.lock().await.take();
-            }
-        } else if let (Some(m), Some(saved)) = (&self.machine, &state.machine)
-            && let Some(machine) = m.lock().await.as_mut()
-        {
-            machine.restore(saved);
-        }
-    }
 }
