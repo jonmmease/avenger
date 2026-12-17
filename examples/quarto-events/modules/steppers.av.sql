@@ -18,77 +18,36 @@ CREATE PRIVATE COMPONENT knob(
 )
 OPTIONS (focusable = TRUE)
 BEGIN
-    SET v = (
-        FROM one_row
-        |> WITH RECURSIVE
-            gestures AS (
-                FROM avenger.events
-                |> WHERE (type = 'click' AND (mark_id IS NOT NULL OR (shared AND focused IS NOT NULL)))
-                    OR (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp'))
-                    OR (shared AND type = 'focus')
-                |> EXTEND
-                    CASE
-                        WHEN type = 'click' AND mark_id = 'up' THEN 1
-                        WHEN type = 'click' AND mark_id = 'down' THEN -1
-                        WHEN type = 'key_press' AND key IN ('ArrowRight', 'ArrowUp') THEN 1
-                        WHEN type = 'key_press' THEN -1
-                        ELSE 0
-                    END AS delta
-                |> MATCH_RECOGNIZE(
-                    ORDER BY seq
-                    MEASURES
-                        MIN(seq) AS began,
-                        ANY_VALUE(type) AS kind,
-                        ANY_VALUE(mark_id) AS mark,
-                        ANY_VALUE(focused) AS who,
-                        SUM(delta) AS delta
-                    PATTERN (up_key+ | down_key+ | other)
-                    DEFINE
-                        up_key AS type = 'key_press' AND delta > 0,
-                        down_key AS type = 'key_press' AND delta < 0,
-                        other AS TRUE
-                )
-            ),
-            host AS (
-                FROM gestures
-                |> WHERE kind IN ('focus', 'key_press')
-                |> AGGREGATE MIN(who) AS id
-            ),
-            actions AS (
-                FROM gestures
-                |> CROSS JOIN host
-                |> WHERE (kind = 'click' AND mark IS NOT NULL)
-                    OR (shared AND kind = 'click' AND mark IS NULL AND who = host.id)
-                    OR kind = 'key_press'
-                |> EXTEND
-                    CASE
-                        WHEN kind = 'click' AND mark IS NOT NULL THEN 'own'
-                        WHEN kind = 'click' THEN 'sibling'
-                        ELSE 'key'
-                    END AS owner
-                |> EXTEND SUM(IF(owner != 'key', 1, 0)) OVER (ORDER BY began) AS grp
-                |> EXTEND FIRST_VALUE(IF(owner != 'key', owner, NULL)) OVER (PARTITION BY grp ORDER BY began) AS last_click
-                |> WHERE (owner = 'own' AND delta != 0)
-                    OR (owner = 'key' AND (last_click = 'own' OR (last_click IS NULL AND active)))
-            ),
-            runs AS (
-                FROM actions
-                |> EXTEND IFNULL(SIGN(delta) != LAG(SIGN(delta)) OVER (ORDER BY began), TRUE) AS turns
-                |> EXTEND SUM(IF(turns, 1, 0)) OVER (ORDER BY began) AS n
-                |> AGGREGATE SUM(delta) AS delta GROUP BY n
-            ),
-            walk AS (
-                FROM one_row
-                |> SELECT 0 AS n, GREATEST(low, LEAST(high, start)) AS v
-                |> UNION ALL (
-                    FROM walk
-                    |> JOIN runs ON runs.n = walk.n + 1
-                    |> SELECT walk.n + 1 AS n, GREATEST(low, LEAST(high, walk.v + runs.delta * step)) AS v
-                )
-            )
-        |> CROSS JOIN (FROM walk |> ORDER BY n DESC |> LIMIT 1 |> SELECT v)
-        |> SELECT v
+    DECLARE amount FLOAT64;
+    DECLARE current_knob BOOL;
+    DECLARE host_id STRING;
+    CREATE EVENT STREAM actions AS (
+        FROM avenger.events
+        |> WHERE type IN ('click', 'focus')
+          OR (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp'))
+        |> SELECT type AS kind, mark_id AS mark, focused AS who,
+            CASE
+              WHEN type = 'click' AND mark_id = 'up' THEN 1
+              WHEN type = 'click' AND mark_id = 'down' THEN -1
+              WHEN type = 'key_press' AND key IN ('ArrowRight', 'ArrowUp') THEN 1
+              WHEN type = 'key_press' THEN -1
+              ELSE 0
+            END AS delta
     );
+    SET (amount, current_knob, host_id) = ARRAY(
+        FROM NEW_EVENTS(actions) |> ORDER BY seq |> SELECT STRUCT(kind, mark, who, delta)
+    ).ARRAY_REDUCE(
+        STRUCT(GREATEST(low, LEAST(high, IFNULL(amount, start))) AS pos,
+            IFNULL(current_knob, active) AS chosen, host_id AS host),
+        (s, e) -> STRUCT(
+            IF((e.kind = 'click' AND e.mark IS NOT NULL) OR (e.kind = 'key_press' AND s.chosen),
+                GREATEST(low, LEAST(high, s.pos + e.delta * step)), s.pos),
+            CASE WHEN e.kind = 'click' AND e.mark IS NOT NULL THEN TRUE
+                 WHEN shared AND e.kind = 'click' AND e.who = s.host THEN FALSE
+                 ELSE s.chosen END,
+            IF(e.kind IN ('key_press', 'focus'), e.who, s.host))
+    );
+    SET v = amount;
     FROM one_row
     |> SELECT FORMAT('%s %.0f', label, v) AS shown
     |> AGGREGATE layer(

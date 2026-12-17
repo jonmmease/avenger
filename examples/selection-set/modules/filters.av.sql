@@ -11,12 +11,16 @@ CREATE PUBLIC TABLE birds AS (
 
 CREATE PUBLIC COMPONENT category_picker(INOUT sel SELECTION, category STRING COLUMN)
 BEGIN
-  DECLARE picked ARRAY<STRING>;
-  SET picked = ARRAY(
+  DECLARE picked ARRAY<STRING> DEFAULT [];
+  CREATE EVENT STREAM taps AS (
     FROM avenger.events
     |> WHERE type = 'click' AND button = 'left' AND mark_id = 'bars'
     |> SELECT keys.bars.category AS label
     |> WHERE label IS NOT NULL
+  );
+  SET picked = ARRAY(
+    FROM NEW_EVENTS(taps)
+    |> UNION ALL (FROM UNNEST(picked) AS label |> SELECT 0 AS seq, label)
     |> AGGREGATE COUNT(*) AS clicks GROUP BY label
     |> WHERE MOD(clicks, 2) = 1
     |> SELECT label
@@ -45,65 +49,72 @@ BEGIN
   DECLARE dragging BOOL;
   DECLARE hovered BOOL;
 
-  -- The band and its edges carry the bounds at the start of the drag.
-  -- Keep those keys from the press even when the pointer leaves the band.
-  SET (lo, hi, dragging) = (
-    FROM one_row
-    |> LEFT JOIN (
-      FROM avenger.events
-      |> WHERE (type IN ('mouse_down', 'mouse_up', 'double_click') AND button = 'left')
+  DECLARE brush STRUCT<a FLOAT64, b FLOAT64, held BOOL, anchor FLOAT64, origin FLOAT64,
+      part STRING, old_a FLOAT64, old_b FLOAT64, xmin FLOAT64, xmax FLOAT64, tip FLOAT64, moved BOOL>;
+
+  CREATE EVENT STREAM pulls AS (
+    FROM avenger.events
+    |> WHERE (type IN ('mouse_down', 'mouse_up') AND button = 'left')
         OR (type = 'cursor_moved' AND inverted.probe.x IS NOT NULL)
         OR type = 'mouse_cancel' OR (type = 'key_press' AND key = 'Escape')
-      |> EXTEND
-          COALESCE(keys.probe.band_lo, keys.edge.band_lo) AS old_lo,
-          COALESCE(keys.probe.band_hi, keys.edge.band_hi) AS old_hi,
-          domain.probe.x[SAFE_OFFSET(0)] AS xmin,
-          domain.probe.x[SAFE_OFFSET(1)] AS xmax
-      |> MATCH_RECOGNIZE(
-        ORDER BY seq
-        MEASURES
-          MIN(seq) AS began,
-          ANY_VALUE(press.mark_id) AS part,
-          ANY_VALUE(press.old_lo) AS start_lo, ANY_VALUE(press.old_hi) AS start_hi,
-          ANY_VALUE(press.xmin) AS domain_lo, ANY_VALUE(press.xmax) AS domain_hi,
-          ANY_VALUE(press.inverted.probe.x) AS anchor,
-          COALESCE(LAST(release.inverted.probe.x), LAST(move.inverted.probe.x)) AS tip,
-          -- Once the pointer travels more than four pixels, returning to
-          -- the press still ends a drag, not a click.
-          GREATEST(MAX(px) - ANY_VALUE(press.px), ANY_VALUE(press.px) - MIN(px)) > 4 AS moved,
-          COUNT(release.seq) + COUNT(clear.seq) > 0 AS finished,
-          COUNT(abort.seq) AS cancelled
-        PATTERN (press move* (release | abort)? | clear)
-        DEFINE
-          press AS type = 'mouse_down' AND inverted.probe.x IS NOT NULL,
-          move AS type = 'cursor_moved',
-          release AS type = 'mouse_up',
-          abort AS type IN ('mouse_cancel', 'key_press'),
-          clear AS type = 'double_click' AND inverted.probe.x IS NOT NULL
-      )
-      -- A press or cancellation leaves the previous interval in place.
-      |> WHERE cancelled = 0 AND (moved OR finished)
-      |> ORDER BY began DESC
-      |> LIMIT 1
-    ) AS drag ON TRUE
-    -- A move preserves the width. A resize fixes the farther edge.
-    |> EXTEND
-        GREATEST(domain_lo - start_lo, LEAST(tip - anchor, domain_hi - start_hi)) AS delta,
-        IF(part = 'edge', IF(anchor - start_lo < start_hi - anchor, start_hi, start_lo), anchor) AS fixed
-    |> SELECT AS STRUCT
-        IF(moved, IF(part = 'probe', start_lo + delta, LEAST(fixed, tip)), NULL),
-        IF(moved, IF(part = 'probe', start_hi + delta, GREATEST(fixed, tip)), NULL),
-        IFNULL(NOT finished, FALSE)
+    |> SELECT type, mark_id AS part, px, inverted.probe.x AS x_pos,
+      domain.probe.x[SAFE_OFFSET(0)] AS xmin, domain.probe.x[SAFE_OFFSET(1)] AS xmax
+    |> MATCH_RECOGNIZE(
+      MEASURES CLASSIFIER() AS phase ALL ROWS PER MATCH
+      PATTERN (press motion* (release | abort)?)
+      DEFINE press AS type = 'mouse_down' AND x_pos IS NOT NULL,
+        motion AS type = 'cursor_moved', release AS type = 'mouse_up',
+        abort AS type IN ('mouse_cancel', 'key_press')
+    )
   );
+  CREATE EVENT STREAM clears AS (
+    FROM avenger.events
+    |> WHERE type = 'double_click' AND button = 'left' AND inverted.probe.x IS NOT NULL
+    |> SELECT 'clear' AS phase
+  );
+  CREATE EVENT STREAM changes AS (FROM MERGE_EVENTS(pulls, clears));
+
+  -- Keep the committed bounds through a draft. Crossing the threshold
+  -- once counts as a drag even if the pointer returns to the press.
+  SET brush = ARRAY(
+    FROM NEW_EVENTS(changes) |> ORDER BY seq
+    |> SELECT STRUCT(part, phase, px, x_pos, xmin, xmax)
+  ).ARRAY_REDUCE(
+    brush,
+    (s, e) -> CASE
+      WHEN e.phase = 'clear' THEN NULL
+      WHEN e.phase = 'press' THEN STRUCT(s.a, s.b, TRUE, e.x_pos, e.px,
+          e.part, s.a, s.b, e.xmin, e.xmax, e.x_pos, FALSE)
+      WHEN e.phase = 'abort' THEN REPLACE_FIELDS(s, s.old_a AS a, s.old_b AS b, FALSE AS held)
+      WHEN e.phase = 'release' AND NOT s.moved AND ABS(e.px - s.origin) <= 4 THEN NULL
+      WHEN NOT s.moved AND ABS(e.px - s.origin) <= 4 THEN s
+      ELSE REPLACE_FIELDS(s, e.phase != 'release' AS held, TRUE AS moved,
+        IFNULL(e.x_pos, s.tip) AS tip,
+        IF(s.part = 'probe',
+          s.old_a + GREATEST(s.xmin - s.old_a, LEAST(IFNULL(e.x_pos, s.tip) - s.anchor, s.xmax - s.old_b)),
+          LEAST(IF(s.part = 'edge', IF(s.anchor - s.old_a < s.old_b - s.anchor, s.old_b, s.old_a),
+            s.anchor), IFNULL(e.x_pos, s.tip))) AS a,
+        IF(s.part = 'probe',
+          s.old_b + GREATEST(s.xmin - s.old_a, LEAST(IFNULL(e.x_pos, s.tip) - s.anchor, s.xmax - s.old_b)),
+          GREATEST(IF(s.part = 'edge', IF(s.anchor - s.old_a < s.old_b - s.anchor, s.old_b, s.old_a),
+            s.anchor), IFNULL(e.x_pos, s.tip))) AS b)
+    END
+  );
+  SET (lo, hi, dragging) = STRUCT(brush.a, brush.b, IFNULL(brush.held AND brush.moved, FALSE));
   SET sel = IF(lo IS NOT NULL, v BETWEEN lo AND hi, NULL) OPTIONS (id = 'range');
 
-  SET hovered = IFNULL((
+  CREATE EVENT STREAM hover_changes AS (
     FROM avenger.events
     |> WHERE type IN ('cursor_moved', 'cursor_left', 'mouse_up')
-    |> ORDER BY seq DESC
-    |> LIMIT 1
-    |> SELECT mark_id IN ('probe', 'edge')
-  ), FALSE);
+    |> SELECT IFNULL(mark_id IN ('probe', 'edge'), FALSE) AS over_handle
+    |> MATCH_RECOGNIZE(
+      ALL ROWS PER MATCH PATTERN (changed)
+      DEFINE changed AS over_handle != IFNULL(PREV(over_handle), FALSE)
+    )
+  );
+  SET hovered = IFNULL((
+    FROM NEW_EVENTS(hover_changes) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT over_handle
+  ), hovered);
 
   -- The band supplies the host x scale even before it has any rows.
   -- Each visible line has a wider invisible target for grabbing the edge.

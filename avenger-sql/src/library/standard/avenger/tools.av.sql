@@ -40,68 +40,42 @@ BEGIN
   DECLARE y_lo FLOAT64;
   DECLARE y_hi FLOAT64;
 
-  -- Left clicks on the plot toggle pinning on and off.
-  SET (px, py, pinned, px_lo, px_hi, py_lo, py_hi) = (
-    FROM one_row
-    |> LEFT JOIN (
-      FROM avenger.events
-      |> WHERE pin AND type = 'click' AND button = 'left'
-        AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL
-      |> MATCH_RECOGNIZE(
-        ORDER BY seq
-        MEASURES
-          MIN(seq) AS began,
-          LAST(tap.inverted.probe.x) AS px,
-          LAST(tap.inverted.probe.y) AS py,
-          MOD(COUNT(tap.seq), 2) = 1 AS is_pinned,
-          LAST(tap.domain.probe.x[SAFE_OFFSET(0)]) AS px_lo,
-          LAST(tap.domain.probe.x[SAFE_OFFSET(1)]) AS px_hi,
-          LAST(tap.domain.probe.y[SAFE_OFFSET(0)]) AS py_lo,
-          LAST(tap.domain.probe.y[SAFE_OFFSET(1)]) AS py_hi
-        PATTERN (tap+)
-        DEFINE
-          tap AS TRUE
-      )
-      |> ORDER BY began DESC
-      |> LIMIT 1
-      |> WHERE is_pinned
-      |> SELECT px, py, is_pinned, px_lo, px_hi, py_lo, py_hi
-    ) AS p ON TRUE
-    |> SELECT AS STRUCT
-      px,
-      py,
-      IFNULL(is_pinned, FALSE),
-      px_lo,
-      px_hi,
-      py_lo,
-      py_hi
+  DECLARE hover_point STRUCT<hx FLOAT64, hy FLOAT64, lx FLOAT64, ux FLOAT64, ly FLOAT64, uy FLOAT64>;
+
+  CREATE EVENT STREAM taps AS (
+    FROM avenger.events
+    |> WHERE type = 'click' AND button = 'left'
+      AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL
+    |> SELECT inverted.probe.x AS cx, inverted.probe.y AS cy,
+      domain.probe.x[SAFE_OFFSET(0)] AS lx, domain.probe.x[SAFE_OFFSET(1)] AS ux,
+      domain.probe.y[SAFE_OFFSET(0)] AS ly, domain.probe.y[SAFE_OFFSET(1)] AS uy
+  );
+  SET (px, py, pinned, px_lo, px_hi, py_lo, py_hi) = ARRAY(
+    FROM NEW_EVENTS(taps) |> WHERE pin |> ORDER BY seq |> SELECT STRUCT(cx, cy, lx, ux, ly, uy)
+  ).ARRAY_REDUCE(
+    STRUCT(px, py, pin AND pinned AS locked, px_lo, px_hi, py_lo, py_hi),
+    (s, e) -> STRUCT(e.cx, e.cy, NOT s.locked, e.lx, e.ux, e.ly, e.uy)
   );
 
-  -- The latest pointer move over the plot, cleared when the pointer leaves.
-  SET (x, y, x_lo, x_hi, y_lo, y_hi) = (
-    FROM one_row
-    |> LEFT JOIN (
-      FROM avenger.events
-      |> WHERE type IN ('cursor_moved', 'cursor_left')
-      |> ORDER BY seq DESC
-      |> LIMIT 1
-      |> WHERE type = 'cursor_moved'
-        AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL
-      |> SELECT
-        inverted.probe.x AS hx,
-        inverted.probe.y AS hy,
-        domain.probe.x[SAFE_OFFSET(0)] AS hx_lo,
-        domain.probe.x[SAFE_OFFSET(1)] AS hx_hi,
-        domain.probe.y[SAFE_OFFSET(0)] AS hy_lo,
-        domain.probe.y[SAFE_OFFSET(1)] AS hy_hi
-    ) AS h ON TRUE
-    |> SELECT AS STRUCT
-      IF(pinned, px, hx),
-      IF(pinned, py, hy),
-      IF(pinned, COALESCE(px_lo, hx_lo), hx_lo),
-      IF(pinned, COALESCE(px_hi, hx_hi), hx_hi),
-      IF(pinned, COALESCE(py_lo, hy_lo), hy_lo),
-      IF(pinned, COALESCE(py_hi, hy_hi), hy_hi)
+  -- Track hover while pinned, so unpinning reveals the current pointer.
+  CREATE EVENT STREAM moves AS (
+    FROM avenger.events
+    |> WHERE type IN ('cursor_moved', 'cursor_left')
+    |> EXTEND type = 'cursor_moved' AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL AS inside
+    |> SELECT IF(inside, inverted.probe.x, NULL) AS hx, IF(inside, inverted.probe.y, NULL) AS hy,
+      domain.probe.x[SAFE_OFFSET(0)] AS lx, domain.probe.x[SAFE_OFFSET(1)] AS ux,
+      domain.probe.y[SAFE_OFFSET(0)] AS ly, domain.probe.y[SAFE_OFFSET(1)] AS uy
+  );
+  SET hover_point = IFNULL((
+    FROM NEW_EVENTS(moves) |> ORDER BY seq DESC |> LIMIT 1
+    |> SELECT AS STRUCT hx, hy, lx, ux, ly, uy
+  ), hover_point);
+  SET (x, y, x_lo, x_hi, y_lo, y_hi) = STRUCT(
+    IF(pinned, px, hover_point.hx), IF(pinned, py, hover_point.hy),
+    IF(pinned, COALESCE(px_lo, hover_point.lx), hover_point.lx),
+    IF(pinned, COALESCE(px_hi, hover_point.ux), hover_point.ux),
+    IF(pinned, COALESCE(py_lo, hover_point.ly), hover_point.ly),
+    IF(pinned, COALESCE(py_hi, hover_point.uy), hover_point.uy)
   );
 
   FROM (

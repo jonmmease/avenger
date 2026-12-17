@@ -1,6 +1,6 @@
 # Charts that read their events in a Quarto page
 
-An avenger-sql project of one document whose charts read `avenger.events`, the table of the events of the pointer and of the keyboard on the charts of a script. Each query reduces the events to what its chart needs, so the charts follow a click or a drag in a window of `avenger view`, and in a Quarto 2 page, which runs the queries in the browser without a server. The last two examples are games, which also run on schedules: a `SET` with `OPTIONS (every = ...)` runs again at each period.
+The charts in this document share one raw event stream. Each example chooses which gestures to recognize and what state to keep.
 
 The document has nine examples:
 
@@ -14,7 +14,7 @@ The document has nine examples:
 - A game of pairs. A click turns a card of sixteen face up, and a pattern over the clicks cuts them into turns of two cards. A turn of two cards with one symbol is a pair, which stays face up, and a click on a found card is no click of a turn. A clock on a schedule, ten times a second, sets one boolean: whether the latest turn is under a second old. Two cards that differ turn back when it changes, and the ticks between run nothing else. The backs of the cards and the faces of the cards that are up come from two queries in one plot, so a card that is face down has no text over it, and a click reaches the card.
 - A game of a bird and pipes. A click or a press of the space bar starts the game and each later one throws the bird up, so its height is a sum over the times between its flaps, with no state between the frames. Three statements run on schedules. The time of each frame moves the bird and the pipes. A chance at the start of a game and every second and a half after has `events = TRUE`, so each of its values is a row of the events, and each row since the start is a pipe. The two are enabled only while a game is in progress, so outside a game neither runs. The crash is computed in each frame and has `events = TRUE` too, so the frame of the collision writes one row. One pattern over the clicks and that row finds the start, the flaps, the crash, and the click that returns to the start. The marks of the sky, the pipes, the bird, and the words come from four queries in one plot, and each names the domain of its scales, 0 to 100.
 
-Each query of the events keeps the latest click or the latest drag with `ORDER BY ... DESC |> LIMIT 1`, so it runs incrementally: a frame of events costs it the new events, at any length of the session. `avenger check` gives a warning for a read of the events that does not.
+The controls read unread actions in sequence order. Drawings keep an explicit edit history. The bird game retains only its current round.
 
 ## Files
 
@@ -59,4 +59,4 @@ The example has no way to save its rectangles or its shapes: they are rows that 
 | `penguins` | 344 | The [Palmer penguins](https://allisonhorst.github.io/palmerpenguins/), from Dr. Kristen Gorman and the Palmer Station, Antarctica LTER | CC0 |
 | The image of the annotation | | [PNG transparency demonstration](https://commons.wikimedia.org/wiki/File:PNG_transparency_demonstration_1.png), by Daniel G., Ed g2s, and CyberShadow, which the chart loads from Wikimedia Commons | CC BY-SA 3.0 |
 
-The bird game shares the typed `latest_game` table across readers. The `game`, `bird` and `pipes` views expand at their uses. Check the streaming plan with `avenger check --events reports/events.av.qmd`. The latest match supplies the game state and the start time bounds the pipe aggregate.
+The bird game shares the `latest_game` view across readers. The `game`, `bird` and `pipes` views expand at their uses. Check the streaming plan with `avenger check --events reports/events.av.qmd`. The latest match supplies the game state and the start time bounds the pipe aggregate.

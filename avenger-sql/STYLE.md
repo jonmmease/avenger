@@ -48,8 +48,8 @@ This is the layout of avenger-sql scripts, which nests by a unit of 4 spaces. av
   ```sql
   CREATE COMPONENT counter(OUT clicks INT64, color STRING DEFAULT 'red' NOT AGGREGATE)
   BEGIN
-      SET clicks = (
-          FROM avenger.events
+      SET clicks = IFNULL(clicks, 0) + (
+          FROM avenger.new_events
           |> WHERE type = 'click'
           |> AGGREGATE COUNT(*)
       );
