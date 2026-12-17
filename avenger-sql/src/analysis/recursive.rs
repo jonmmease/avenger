@@ -68,7 +68,7 @@ struct DepthOf {
 }
 
 /// A recursion whose term the pass plans.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Recursion {
     /// The alias of the operator.
     alias: Option<String>,
@@ -172,7 +172,7 @@ impl Pass<'_> {
             return failed;
         }
         let union_range = union.syntax().text_range();
-        if let Some(read) = table_reads(query.syntax(), path)
+        if let Some(read) = table_reads(self, query.syntax(), path)
             .into_iter()
             .find(|read| read.end() <= union_range.start())
         {
@@ -664,7 +664,7 @@ impl Pass<'_> {
                     found = recursion.read;
                     return Ok(TreeNodeRecursion::Stop);
                 }
-                // The leaf of a pipe `IF` whose input holds the reference.
+                // The leaf of a pipe `CASE` whose input holds the reference.
                 let leaf = (self.if_references.iter().rev())
                     .find(|(leaf, _)| scan.table_name.table() == leaf);
                 if let Some((_, read)) = leaf {
@@ -687,6 +687,7 @@ impl Pass<'_> {
         rows: Rows,
     ) -> Rows {
         let message = match operator {
+            ast::PipeOperator::PipeIf(_) => return rows,
             ast::PipeOperator::PipeAggregate(_) | ast::PipeOperator::PipeDistinct(_) => AGGREGATE,
             ast::PipeOperator::PipeSelect(op) if op.distinct_kw().is_some() => AGGREGATE,
             ast::PipeOperator::PipeLimit(_) => LIMIT,
@@ -741,12 +742,13 @@ fn named(mut rows: Rows, alias: Option<&(String, TextRange)>) -> Rows {
 /// the reads of a name of a pipe `WITH` inside `node` that hides `path`, as in GoogleSQL. The
 /// alias of a recursive union hides no name here, as GoogleSQL takes a read of a name in the term
 /// of a query of that name as a read of the query.
-pub(super) fn table_reads(node: &SyntaxNode, path: &[String]) -> Vec<TextRange> {
+pub(super) fn table_reads(pass: &Pass, node: &SyntaxNode, path: &[String]) -> Vec<TextRange> {
     let hidden: Vec<TextRange> = (pipe_with_scopes(node).into_iter())
         .filter(|(names, _)| same_path(names, path))
         .map(|(_, scope)| scope)
         .collect();
     (node.descendants().filter_map(ast::TableSource::cast))
+        .filter(|source| pass.selected(node, source.syntax()))
         .filter_map(|source| {
             let read = source.path()?;
             same_path(&read.names()?, path).then(|| read.range())

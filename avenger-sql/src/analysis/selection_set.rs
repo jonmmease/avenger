@@ -60,14 +60,18 @@ pub(super) fn input_type(test: ClauseTest, plan: &LogicalPlan) -> &DataType {
 
 /// Reserve explicit names even when their statement follows a generated name.
 /// Keep allocation separate from the counter for anonymous marks.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Ids {
     reserved: HashSet<String>,
     by_statement: HashMap<(Option<usize>, TextRange), String>,
 }
 
 impl Ids {
-    pub(super) fn reserve(stmts: &[ast::Stmt], instances: &[super::component::Instance]) -> Self {
+    pub(super) fn reserve(
+        stmts: &[ast::Stmt],
+        instances: &[super::component::Instance],
+        active: &super::pipe_if::Active,
+    ) -> Self {
         let mut ids = Self::default();
         let selections: HashMap<_, _> = stmts
             .iter()
@@ -80,7 +84,7 @@ impl Ids {
             .collect();
         ids.reserved
             .extend(instances.iter().map(|i| i.id.to_ascii_lowercase()));
-        ids.scope(stmts, &selections, None, "");
+        ids.scope(stmts, &selections, None, "", active);
         for (index, instance) in instances.iter().enumerate() {
             let Some(body) = &instance.body else { continue };
             let Some(create) = body
@@ -103,6 +107,7 @@ impl Ids {
                 &targets,
                 Some(index),
                 &format!("{}.", instance.id),
+                active,
             );
         }
         ids
@@ -114,6 +119,7 @@ impl Ids {
         selections: &HashMap<String, String>,
         instance: Option<usize>,
         prefix: &str,
+        active: &super::pipe_if::Active,
     ) {
         if selections.is_empty() {
             return;
@@ -145,7 +151,7 @@ impl Ids {
                     writers.push((set.syntax().text_range(), name, explicit));
                 }
             }
-            for node in stmt.syntax().descendants() {
+            for node in stmt.syntax().descendants().filter(|n| active.contains(n)) {
                 let value = if let Some(call) = ast::CallExpr::cast(node.clone()) {
                     named(call.arg_list().as_ref(), "id")
                 } else if let Some(entry) = ast::OptionEntry::cast(node) {

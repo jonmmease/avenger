@@ -688,7 +688,7 @@ fn a_column_keeps_the_description_of_the_column_of_a_table_that_it_carries() {
             "x",
             None,
         ),
-        // So does a pipe IF of every branch.
+        // So does a pipe CASE of every branch.
         (
             "FROM t |> CASE WHEN TRUE THEN (|> SELECT x) ELSE (|> SELECT x) END |> WHERE x > 1",
             "x",

@@ -1794,7 +1794,7 @@ impl Pass<'_> {
             if self.ended_var(&first, &scope) {
                 let at = refs[0].syntax().text_range();
                 self.report(at, super::pipe_case::ENDED)
-                    .help(format!("add `|> AS {first}` after the IF"));
+                    .help(format!("add `|> AS {first}` after the CASE"));
                 return None;
             }
             if self.group_rows_param(&first) {

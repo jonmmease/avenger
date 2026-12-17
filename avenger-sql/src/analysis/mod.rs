@@ -31,6 +31,7 @@ mod module;
 mod nested;
 mod panels;
 mod pipe_case;
+mod pipe_if;
 mod print;
 mod query;
 mod records;
@@ -412,6 +413,7 @@ pub(crate) struct ScheduledTable {
 fn scheduled_tables(
     entries: &[component::Entry],
     instances: &[component::Instance],
+    active: &pipe_if::Active,
 ) -> Vec<ScheduledTable> {
     use avenger_sql_syntax::ast::CreateStmt;
     // Previous rows need a schema even when their reader precedes the definition.
@@ -428,6 +430,7 @@ fn scheduled_tables(
             .syntax()
             .descendants()
             .filter_map(ast::TableSource::cast)
+            .filter(|source| active.contains(source.syntax()))
         {
             let Some(path) = source.path().and_then(|p| p.names()) else {
                 continue;
@@ -2005,6 +2008,7 @@ pub fn analyze(
     let mut records = events::Records::default();
     let mut strict = false;
     let mut rounds = 0;
+    let mut active = pipe_if::Active::default();
     let round = loop {
         rounds += 1;
         let round = Round::run(
@@ -2013,9 +2017,15 @@ pub fn analyze(
             catalog,
             library,
             options,
-            &records,
-            strict,
+            (&records, strict),
+            &active,
         );
+        if active.discover(&round.pass.active_arms) {
+            records = events::Records::default();
+            rounds = 0;
+            strict = false;
+            continue;
+        }
         let settled =
             round.waits == 0 && (!round.pass.used_known || round.pass.recorded == records);
         if strict || settled {
@@ -2189,10 +2199,11 @@ impl<'a> Round<'a> {
         catalog: &'a dyn Catalog,
         library: &'a Library,
         options: &'a Options,
-        known: &events::Records,
-        strict: bool,
+        (known, strict): (&events::Records, bool),
+        active: &pipe_if::Active,
     ) -> Self {
         let mut pass = Pass::new(root, catalog, library, options);
+        pass.active = active.clone();
         pass.known = known.clone();
         pass.strict = strict;
         let mut round = Round {
@@ -2223,18 +2234,18 @@ impl<'a> Round<'a> {
             None => callables.clone(),
             Some(module) => component::module_callables(module, &modules, library),
         };
-        let (instances, entries) = component::instances(stmts, &callables, &scope);
-        pass.scheduled = scheduled_tables(&entries, &instances);
-        pass.written_ids = component::written_ids(stmts, &instances, &entries, library);
+        let (instances, entries) = component::instances(stmts, &callables, &scope, active);
+        pass.scheduled = scheduled_tables(&entries, &instances, active);
+        pass.written_ids = component::written_ids(stmts, &instances, &entries, library, active);
         pass.bindings = vec![None; instances.len()];
-        pass.selection_set_ids = selection_set::Ids::reserve(stmts, &instances);
+        pass.selection_set_ids = selection_set::Ids::reserve(stmts, &instances, active);
         pass.instances = instances;
         round.instances = entries.iter().map(component::Entry::instance).collect();
         pass.row_variables = events::row_variables(stmts);
         if strict {
             pass.shapes = (entries.iter())
                 .map(|entry| match entry.statement() {
-                    Some(stmt) => events::shapes(std::slice::from_ref(stmt)).remove(0),
+                    Some(stmt) => events::shapes(std::slice::from_ref(stmt), active).remove(0),
                     None => events::Shape::default(),
                 })
                 .collect();
@@ -2288,7 +2299,7 @@ impl<'a> Round<'a> {
                         pass.instance = None;
                         continue;
                     }
-                    pass.named = events::named_parts(stmt.syntax());
+                    pass.named = events::named_parts(stmt.syntax(), active);
                     let (prefix, at) = pass.instance_errors(*instance);
                     // The body reads the values of the instance's parameters.
                     let params = (pass.bindings[*instance].as_ref())
@@ -2304,7 +2315,7 @@ impl<'a> Round<'a> {
                 }
                 component::Entry::Script(stmt) => {
                     script_index += 1;
-                    pass.named = events::named_parts(stmt.syntax());
+                    pass.named = events::named_parts(stmt.syntax(), active);
                     let planned = pass.script_statement(stmt, &mut round.data);
                     (stmt.syntax().text_range(), planned)
                 }
@@ -2381,7 +2392,16 @@ impl<'a> Round<'a> {
 }
 
 /// The state of the pass over a script.
+#[derive(Clone)]
 pub(crate) struct Pass<'a> {
+    static_args: Vec<(String, pipe_if::Origin)>,
+    conditional_bodies: bool,
+    /// Number of independent diagnostics before a formal postponed a schema.
+    deferred: Option<usize>,
+    inline_depth: usize,
+    guard_errors: Vec<(usize, TextRange)>,
+    active_arms: Vec<ast::Subpipeline>,
+    active: pipe_if::Active,
     panels: Vec<panels::Template>,
     /// A project shares the generation across charts. A direct call shares it across imports.
     module_tables: crate::data::ModuleTables,
@@ -2584,15 +2604,15 @@ pub(crate) struct Pass<'a> {
     group_rows: Vec<group_rows::Frame>,
     /// Key qualifiers remain visible through arguments when a function hides the caller's frames.
     caller_group_keys: Vec<String>,
-    /// A hash of the text of the script, which the names of its pipe `IF`s hold: the plan of a
-    /// view of another script can meet a plan of this one, and the names of their `IF`s differ.
+    /// A hash of the text of the script, which the names of its pipe `CASE`s hold: the plan of a
+    /// view of another script can meet a plan of this one, and the names of their `CASE`s differ.
     script: String,
-    /// The pipe `IF`s whose branches the pass plans over an input that holds the reference of a
+    /// The pipe `CASE`s whose branches the pass plans over an input that holds the reference of a
     /// recursion, innermost last: the names of their leaves, and where the term reads the
     /// reference.
     if_references: Vec<(String, TextRange)>,
-    /// The pipe `IF`s whose results the pass planned: the qualifier of the columns of each result,
-    /// and the names of the range variables of its input, which a read after the `IF` lacks.
+    /// The pipe `CASE`s whose results the pass planned: the qualifier of the columns of each result,
+    /// and the names of the range variables of its input, which a read after the `CASE` lacks.
     ended_vars: Vec<(String, Vec<String>)>,
 }
 
@@ -2619,6 +2639,13 @@ impl<'a> Pass<'a> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         root.text().to_string().hash(&mut hasher);
         let mut pass = Pass {
+            static_args: Vec::new(),
+            conditional_bodies: pipe_if::has_conditional_body(root),
+            deferred: None,
+            inline_depth: 0,
+            guard_errors: Vec::new(),
+            active_arms: Vec::new(),
+            active: pipe_if::Active::default(),
             module_tables: catalog.module_tables(),
             script: format!("{:08x}", hasher.finish() as u32),
             catalog,

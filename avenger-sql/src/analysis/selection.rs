@@ -435,7 +435,7 @@ impl Pass<'_> {
         };
         let stray: Vec<(TextRange, TextRange, Option<TextRange>, Option<TextRange>)> = (root
             .descendants())
-        .filter(|node| !unplanned(node))
+        .filter(|node| !unplanned(node) && self.active.contains(node))
         .filter(|node| matches!(node.kind(), SyntaxKind::ARG | SyntaxKind::NAMED_ARG))
         .filter_map(|node| {
             let amp = marker(&node)?;

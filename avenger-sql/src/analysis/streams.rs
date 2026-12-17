@@ -15,7 +15,7 @@ use datafusion::{
 };
 use std::{collections::HashSet, sync::Arc};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Streams {
     definitions: Vec<(TextRange, Arc<Stream>)>,
     pub(super) reader: Option<String>,

@@ -719,7 +719,8 @@ impl Pass<'_> {
         for index in order {
             let (name, definition, named, query) = &entries[index];
             let path = std::slice::from_ref(name);
-            let own = recursive && !super::recursive::table_reads(query.syntax(), path).is_empty();
+            let own =
+                recursive && !super::recursive::table_reads(self, query.syntax(), path).is_empty();
             let errors = self.diagnostics.len();
             let query_rows = match (own, named.with_depth()) {
                 (true, depth) => self.recursive_query(query, path, *definition, depth),
@@ -767,7 +768,7 @@ impl Pass<'_> {
                     .filter(|(other, (name, ..))| {
                         let path = std::slice::from_ref(name);
                         *other != index
-                            && !super::recursive::table_reads(query.syntax(), path).is_empty()
+                            && !super::recursive::table_reads(self, query.syntax(), path).is_empty()
                     })
                     .map(|(other, _)| other)
                     .collect()

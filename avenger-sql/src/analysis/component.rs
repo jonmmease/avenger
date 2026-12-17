@@ -500,11 +500,13 @@ fn called_component<'c>(call: &ast::CallExpr, callables: &'c [Callable]) -> Opti
 fn calls_in<'c>(
     node: &avenger_sql_syntax::SyntaxNode,
     callables: &'c [Callable],
+    active: &super::pipe_if::Active,
 ) -> Vec<(&'c Callable, ast::CallExpr)> {
     if callables.is_empty() {
         return Vec::new();
     }
     (node.descendants().filter_map(ast::CallExpr::cast))
+        .filter(|call| active.contains(call.syntax()))
         .filter_map(|call| Some((called_component(&call, callables)?, call)))
         .collect()
 }
@@ -542,6 +544,7 @@ fn local_id(
 /// The instances and the entries of the statement loop that [`instances`] collects.
 #[derive(Default)]
 struct Collected {
+    active: super::pipe_if::Active,
     instances: Vec<Instance>,
     entries: Vec<Entry>,
     /// The components whose views the collection is in, by their modules and their names, so
@@ -625,7 +628,11 @@ impl Collected {
         };
         let inner = scope(callable);
         self.chain.push(key);
-        self.calls(Some(index), calls_in(view.syntax(), &inner), scope);
+        self.calls(
+            Some(index),
+            calls_in(view.syntax(), &inner, &self.active),
+            scope,
+        );
         self.chain.pop();
     }
 }
@@ -639,11 +646,15 @@ pub(super) fn instances(
     stmts: &[ast::Stmt],
     callables: &[Callable],
     scope: &dyn Fn(&Callable) -> Vec<Callable>,
+    active: &super::pipe_if::Active,
 ) -> (Vec<Instance>, Vec<Entry>) {
-    let mut collected = Collected::default();
+    let mut collected = Collected {
+        active: active.clone(),
+        ..Default::default()
+    };
     let calls = |stmt: &ast::Stmt| match stmt {
         ast::Stmt::CreateComponentStmt(_) => Vec::new(),
-        _ => calls_in(stmt.syntax(), callables),
+        _ => calls_in(stmt.syntax(), callables, active),
     };
     // The ids of the script's calls, of all of its statements, which no generated id takes.
     let explicit: Vec<String> = (stmts.iter().flat_map(calls))
@@ -700,13 +711,14 @@ pub(super) fn written_ids(
     instances: &[Instance],
     entries: &[Entry],
     library: &crate::library::Library,
+    active: &super::pipe_if::Active,
 ) -> Vec<(String, usize, super::events::Part)> {
     let script: Vec<usize> = (entries.iter().enumerate())
         .filter(|(_, entry)| matches!(entry, Entry::Script(_)))
         .map(|(index, _)| index)
         .collect();
     let mut found: Vec<(String, usize, super::events::Part)> =
-        (super::events::written_ids(stmts, library).into_iter())
+        (super::events::written_ids(stmts, library, active).into_iter())
             .filter(|(_, at, _)| !matches!(stmts[*at], ast::Stmt::CreateComponentStmt(_)))
             .map(|(id, at, part)| (id, script[at], part))
             .collect();
@@ -726,7 +738,7 @@ pub(super) fn written_ids(
         let wrapped = vec![ast::Stmt::Query(view)];
         let qualifier = &instances[*instance].id;
         found.extend(
-            (super::events::written_ids(&wrapped, library).into_iter())
+            (super::events::written_ids(&wrapped, library, active).into_iter())
                 .map(|(id, _, part)| (format!("{qualifier}.{id}"), caller, part)),
         );
     }
@@ -1019,7 +1031,7 @@ impl super::Pass<'_> {
         let (statements, view) = split_view(&body);
         let early = (statements.iter())
             .flat_map(|stmt| stmt.syntax().descendants().filter_map(ast::CallExpr::cast))
-            .find(|call| is_component(self, call));
+            .find(|call| self.selected(body.syntax(), call.syntax()) && is_component(self, call));
         if let Some(call) = early {
             self.report(
                 call.syntax().text_range(),
@@ -1076,8 +1088,10 @@ impl super::Pass<'_> {
         // The view reads the rows of the call through `GROUP ROWS`, which a component without
         // row parameters has no columns of.
         let reads_rows = |node: &avenger_sql_syntax::SyntaxNode| {
-            (node.descendants())
-                .find(|node| node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE)
+            (node.descendants()).find(|n| {
+                n.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE
+                    && self.selected(node, n)
+            })
         };
         let view_rows = view.as_ref().and_then(|view| reads_rows(view.syntax()));
         // COLUMN can identify a selection field without reading any rows.
@@ -1377,6 +1391,7 @@ impl super::Pass<'_> {
         };
         let calls = |node: &avenger_sql_syntax::SyntaxNode| -> Vec<(String, TextRange)> {
             (node.descendants().filter_map(ast::CallExpr::cast))
+                .filter(|call| self.selected(node, call.syntax()))
                 .filter_map(|call| {
                     let path = call.path()?.names()?;
                     let [one] = path.as_slice() else {
@@ -1960,7 +1975,8 @@ impl super::Pass<'_> {
         let Some(view) = outer.view() else {
             return;
         };
-        let marks = super::events::written_ids(&[ast::Stmt::Query(view)], self.library);
+        let marks =
+            super::events::written_ids(&[ast::Stmt::Query(view)], self.library, &self.active);
         if (marks.iter()).any(|(id, _, _)| id.eq_ignore_ascii_case(&local)) {
             self.report(
                 range,
@@ -2561,6 +2577,7 @@ impl super::Pass<'_> {
         let view = definition.view()?;
         let (prefix, at) = (format!("In {}: ", definition.name), range);
         let saved_instance = self.instance.replace(instance);
+        let saved_origins = std::mem::take(&mut self.static_args);
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
@@ -2575,6 +2592,7 @@ impl super::Pass<'_> {
         self.with_names = saved_with;
         self.outers = saved_outers;
         self.params = saved_params;
+        self.static_args = saved_origins;
         self.instance = saved_instance;
         if rows.plan.is_some() && !gives_chart(&rows) {
             self.error(
@@ -2756,9 +2774,10 @@ impl super::Pass<'_> {
             }
             return self.scalar_view(definition, instance, bound, range);
         }
-        let rows = self.begin_body_rows(view.syntax(), columns, scope, None)?;
+        let rows = self.begin_body_rows(definition.reads_rows, columns, scope, None)?;
         let (prefix, at) = (format!("In {}: ", definition.name), range);
         let saved_instance = self.instance.replace(instance);
+        let saved_origins = std::mem::take(&mut self.static_args);
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
@@ -2801,6 +2820,7 @@ impl super::Pass<'_> {
         self.outers = saved_outers;
         self.param_records = saved_records;
         self.params = saved_params;
+        self.static_args = saved_origins;
         self.instance = saved_instance;
         self.check_records(&made);
         value
