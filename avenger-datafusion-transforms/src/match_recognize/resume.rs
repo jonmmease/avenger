@@ -25,7 +25,7 @@ pub fn validate(pattern: &Pattern) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 struct Row {
     flags: Vec<bool>,
     seen: Vec<u64>,
@@ -34,7 +34,6 @@ struct Row {
 
 /// Offsets returned by this interpreter are absolute within the filtered
 /// input. The caller owns payloads and may drop everything before `start`.
-#[derive(Clone)]
 pub struct Resume {
     program: Program,
     rows: VecDeque<Row>,
@@ -77,9 +76,27 @@ impl Resume {
         self.offset = 0;
         self.pc = 0;
         self.alternatives.clear();
+        // Give back exceptional allocations when a long gesture settles.
+        // Keep the usual small buffers across matches.
+        if self.rows.len() <= 1 {
+            if self.rows.capacity() > 1024 {
+                self.rows.shrink_to_fit();
+            }
+            if self.alternatives.capacity() > 1024 {
+                self.alternatives.shrink_to_fit();
+            }
+        }
     }
 
-    pub fn feed(&mut self, flags: Vec<bool>, out: &mut Vec<Match>) {
+    /// A single row can explore many alternatives before it settles. Stop
+    /// inside that walk if the state outgrows the producer's budget. An
+    /// error is terminal for this matcher.
+    pub fn feed(
+        &mut self,
+        flags: Vec<bool>,
+        out: &mut Vec<Match>,
+        limit: usize,
+    ) -> Result<(), &'static str> {
         if self.rows.is_empty() {
             self.rows.push_back(Row::default())
         }
@@ -87,9 +104,12 @@ impl Resume {
         self.rows.back_mut().unwrap().flags = flags;
         self.rows.push_back(Row::default());
         while self.rows.len() > 1 {
+            if self.retained_bytes() > limit {
+                return Err("Stream matcher exceeded its memory budget");
+            }
             let inst = self.program.insts[self.pc];
             if matches!(inst, Inst::Label(_)) && self.offset + 1 == self.rows.len() {
-                return;
+                return Ok(());
             }
             let row = &mut self.rows[self.offset];
             let word = self.pc / 64;
@@ -146,6 +166,7 @@ impl Resume {
                 self.advance(1)
             }
         }
+        Ok(())
     }
 }
 
@@ -174,7 +195,9 @@ mod tests {
                     let mut out = vec![];
                     let meets = |i: usize, v: usize| i < 6 && bits & (1 << (2 * i + v)) != 0;
                     for i in 0..7 {
-                        machine.feed(vec![meets(i, 0), meets(i, 1)], &mut out);
+                        machine
+                            .feed(vec![meets(i, 0), meets(i, 1)], &mut out, usize::MAX)
+                            .unwrap();
                         let reference = matches(&p, i + 1, meets, Skip::PastLastRow, false);
                         assert!(reference.starts_with(&out));
                         if i == 6 {
@@ -187,12 +210,34 @@ mod tests {
     }
 
     #[test]
+    fn long_matches_release_their_buffers_and_respect_the_limit() {
+        let pattern = Pattern::Repeat {
+            body: Box::new(Pattern::Variable(0)),
+            min: 1,
+            max: None,
+            greedy: true,
+        };
+        let mut machine = Resume::new(&pattern).unwrap();
+        let mut out = vec![];
+        for _ in 0..4096 {
+            machine.feed(vec![true], &mut out, usize::MAX).unwrap();
+        }
+        machine.feed(vec![false], &mut out, usize::MAX).unwrap();
+        assert_eq!(out[0].variables.len(), 4096);
+        assert!(machine.retained_bytes() < 4096);
+
+        let mut alternatives =
+            Resume::new(&Pattern::Alternation(vec![Pattern::Variable(0); 4096])).unwrap();
+        assert!(alternatives.feed(vec![false], &mut out, 1024).is_err());
+    }
+
+    #[test]
     fn no_word_limit() {
         let mut m =
             Resume::new(&Pattern::Concat((0..130).map(Pattern::Variable).collect())).unwrap();
         let mut out = vec![];
         for _ in 0..130 {
-            m.feed(vec![true; 130], &mut out)
+            m.feed(vec![true; 130], &mut out, usize::MAX).unwrap()
         }
         assert_eq!(out[0].variables, (0..130).collect::<Vec<_>>());
     }

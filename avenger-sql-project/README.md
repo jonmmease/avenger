@@ -146,7 +146,7 @@ For a script, call `load_script_styles` with its SQL text. It loads the default 
 
 `LoadedProject::run_chart` plans the last query and returns a `ChartQuery`. Use `run_part` for a single query. Each script keeps its own file tables. A script cannot read another script’s local definitions.
 
-A script can declare a stream over `avenger.events`. Each document graph owns its input. A statement that uses `NEW_EVENTS` sees rows since its last successful read. To query history, store the rows you need in a script table. On a compatible reload, `ChartGraph::restore_document` restores cursor positions, unread rows and held state together.
+A script can declare a stream over `avenger.events`. Each document graph owns its input. A statement that uses `NEW_EVENTS` sees rows since its last successful read. To query history, store the rows you need in a script table. On a live edit, `ChartGraph::set_scheduled` restores compatible values, table rows and sequence numbers. Readers and pattern matchers start fresh.
 
 ## Reloading
 

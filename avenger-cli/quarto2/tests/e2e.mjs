@@ -181,6 +181,14 @@ assert.match(fixed, /<img src="static.av_files\/figure-html\/[^"]+\.svg"[^>]*sty
 cpSync(join(here, "fixtures", "frames.av.qmd"), join(project, "frames.av.qmd"));
 run("q2", ["render", "frames.av.qmd"]);
 assert.match(readFileSync(join(project, "frames.av.html"), "utf8"), /<avenger-chart [^>]*graph="/);
+if (!baseline) {
+  cpSync(join(here, "fixtures", "streams.av.qmd"), join(project, "streams.av.qmd"));
+  run("q2", ["render", "streams.av.qmd"]);
+  const streams = readFileSync(join(project, "streams.av.html"), "utf8");
+  const readers = [...streams.matchAll(/<avenger-chart [^>]*graph="([^"]+)" output="(\d+)"/g)];
+  assert.deepEqual(readers.map(m => m[2]), ["0", "1"]);
+  assert.equal(readers[0][1], readers[1][1]);
+}
 // Optional large reports for the browser responsiveness check.
 if (process.env.STRESS) {
   const example = join(here, "../../../examples/quarto-crossfilter");

@@ -27,7 +27,7 @@ fn values(table: &str) -> Vec<String> {
 
 #[test]
 fn a_read_has_the_columns_that_every_script_reads() {
-    let plan = projection("FROM avenger.new_events");
+    let plan = projection("FROM NEW_EVENTS(avenger.events)");
     let columns: Vec<String> = (plan.schema().fields().iter())
         .map(|field| format!("{} {}", field.name(), field.data_type()))
         .collect();
@@ -75,11 +75,11 @@ fn a_read_has_the_columns_that_every_script_reads() {
 #[tokio::test]
 async fn before_any_event_a_table_has_no_row_and_a_value_is_null() {
     let script = "DECLARE latest STRING;\n\
-                  SET latest = (FROM avenger.new_events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT type);\n\
+                  SET latest = (FROM NEW_EVENTS(avenger.events) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT type);\n\
                   FROM one_row |> SELECT latest IS NULL AS none";
     assert_eq!(values(&table(script).await), ["true"]);
     let script = "DECLARE clicks INT64;\n\
-                  SET clicks = (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*));\n\
+                  SET clicks = (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*));\n\
                   FROM one_row |> SELECT clicks";
     assert_eq!(values(&table(script).await), ["0"]);
 }
@@ -132,7 +132,7 @@ fn event(
 /// assert the exact field shapes without declaring the expected types in SQL.
 fn statement(text: &str) -> String {
     let (prefix, body) = text.rsplit_once(';').unwrap_or(("", text));
-    if !body.to_lowercase().contains("from avenger.new_events") {
+    if !body.to_lowercase().contains("from new_events(") {
         return text.to_string();
     }
     let prefix = if prefix.is_empty() {
@@ -217,7 +217,7 @@ fn a_read_holds_the_fields_of_the_marks_that_its_statement_names() {
     // The keys have the names and the types of their columns, and a position has a
     // floating-point number for a numeric column and the type of another column.
     let found = columns(&format!(
-        "{MARKS}FROM avenger.new_events |> SELECT keys.dots, inverted.dots, inverted.bars"
+        "{MARKS}FROM NEW_EVENTS(avenger.events) |> SELECT keys.dots, inverted.dots, inverted.bars"
     ));
     assert_eq!(
         found,
@@ -230,11 +230,11 @@ fn a_read_holds_the_fields_of_the_marks_that_its_statement_names() {
     // A statement has a struct column only where it names a mark in it, and a field only of
     // the marks that it names.
     let found = columns(&format!(
-        "{MARKS}FROM avenger.new_events |> WHERE keys.bars.species = 'Adelie' |> SELECT keys"
+        "{MARKS}FROM NEW_EVENTS(avenger.events) |> WHERE keys.bars.species = 'Adelie' |> SELECT keys"
     ));
     assert_eq!(found, ["keys {bars: {species: Utf8}}"]);
     let errors = pass::errors(&statement(&format!(
-        "{MARKS}FROM avenger.new_events |> SELECT inverted"
+        "{MARKS}FROM NEW_EVENTS(avenger.events) |> SELECT inverted"
     )));
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].1, "inverted");
@@ -247,7 +247,7 @@ fn a_read_holds_the_fields_of_the_marks_that_its_statement_names() {
               longitude => bill_length_mm, latitude => bill_depth_mm, id => 'quakes',
               coord => geo(projection => 'equal_earth')
             ) AS chart;
-         FROM avenger.new_events |> SELECT inverted.wedges, inverted.quakes",
+         FROM NEW_EVENTS(avenger.events) |> SELECT inverted.wedges, inverted.quakes",
     );
     assert_eq!(
         found,
@@ -265,7 +265,7 @@ FROM penguins
 |> AGGREGATE mark_symbol(
      x => bill_length_mm, y => bill_depth_mm, id => 'my-dots', keys => ['species', 'island']
    ) AS chart;
-FROM avenger.new_events AS e
+FROM NEW_EVENTS(avenger.events) AS e
 |> SELECT e.keys.`my-dots`.species, E.Keys.`MY-DOTS`.island AS place, e.inverted.`my-dots`.*";
     assert_eq!(
         columns(script),
@@ -273,7 +273,7 @@ FROM avenger.new_events AS e
     );
     // The measures of a pattern read the fields behind its variables.
     let script = format!(
-        "{MARKS}FROM avenger.new_events
+        "{MARKS}FROM NEW_EVENTS(avenger.events)
 |> MATCH_RECOGNIZE(
      ORDER BY seq
      MEASURES
@@ -305,7 +305,7 @@ async fn a_field_is_set_in_the_rows_of_its_mark() {
     let rows = table_in(
         &catalog,
         &format!(
-            "{MARKS}FROM avenger.new_events
+            "{MARKS}FROM NEW_EVENTS(avenger.events)
 |> SELECT seq, keys.dots.species AS dot, keys.dots.body_mass_g AS mass, keys.bars.species AS bar
 |> ORDER BY seq"
         ),
@@ -328,7 +328,7 @@ async fn a_field_is_set_in_the_rows_of_its_mark() {
     let rows = table_in(
         &catalog,
         &format!(
-            "{MARKS}FROM avenger.new_events
+            "{MARKS}FROM NEW_EVENTS(avenger.events)
 |> SELECT seq, inverted.dots.x, inverted.dots.y, inverted.bars.x AS bar, inverted.bars.y AS count,
      inverted.dots IS NULL AS outside
 |> ORDER BY seq"
@@ -353,7 +353,7 @@ async fn a_field_is_set_in_the_rows_of_its_mark() {
 async fn a_read_holds_the_domains_of_the_positions_of_the_marks_that_it_names() {
     // A domain is an array of the type of the position.
     let found = columns(&format!(
-        "{MARKS}FROM avenger.new_events |> SELECT domain.dots, domain.bars"
+        "{MARKS}FROM NEW_EVENTS(avenger.events) |> SELECT domain.dots, domain.bars"
     ));
     assert_eq!(
         found,
@@ -383,7 +383,7 @@ async fn a_read_holds_the_domains_of_the_positions_of_the_marks_that_it_names() 
     let rows = table_in(
         &events,
         &format!(
-            "{MARKS}FROM avenger.new_events
+            "{MARKS}FROM NEW_EVENTS(avenger.events)
 |> SELECT seq, domain.dots.x, ARRAY_LENGTH(domain.dots.y) AS islands, domain.bars IS NULL AS no_bars
 |> ORDER BY seq"
         ),
@@ -409,7 +409,7 @@ FROM penguins
 FROM penguins
 |> AGGREGATE mark_text(x => species, text => species, id => 'crumbs', keys => ['species'])
    AS chart;
-FROM avenger.new_events
+FROM NEW_EVENTS(avenger.events)
 |> SELECT COALESCE(keys.bars, keys.crumbs).species AS species";
     assert_eq!(columns(script), ["species Utf8"]);
 }
@@ -435,7 +435,7 @@ FROM t
      x > 1 AS b
 |> AGGREGATE mark_symbol(x => x, y => f, id => 'dots', keys => ['x', 's', 'd', 'moment', 'f', 'b'])
    AS chart;
-FROM avenger.new_events
+FROM NEW_EVENTS(avenger.events)
 |> SELECT
      keys.dots.x = 9007199254740993 AS x,
      keys.dots.s = 'a|b, c' AS s,
@@ -482,7 +482,7 @@ FROM t
 FROM t
 |> EXTEND TIMESTAMP '2024-02-29 13:45:10.123456+00' AS moment
 |> AGGREGATE mark_symbol(x => moment, y => s, id => 'moments') AS chart;
-FROM avenger.new_events
+FROM NEW_EVENTS(avenger.events)
 |> SELECT
      inverted.days.x = TIMESTAMP '2024-02-29 06:00:00+00' AS day,
      inverted.days.y = 0.1 + 0.2 AS number,
@@ -525,7 +525,7 @@ fn error(text: &str) -> (String, String) {
 fn a_path_that_names_no_field_has_the_reason_at_the_name() {
     // A name that is the id of no mark.
     let (at, message) = error(&format!(
-        "{MARKS}FROM avenger.new_events |> SELECT keys.dot.species"
+        "{MARKS}FROM NEW_EVENTS(avenger.events) |> SELECT keys.dot.species"
     ));
     assert_eq!(at, "dot");
     assert_eq!(
@@ -534,11 +534,11 @@ fn a_path_that_names_no_field_has_the_reason_at_the_name() {
     );
     // Beside a mark that the statement names, and behind a range variable.
     let (at, _) = error(&format!(
-        "{MARKS}FROM avenger.new_events AS e |> SELECT e.inverted.dots.x, e.inverted.lines.x"
+        "{MARKS}FROM NEW_EVENTS(avenger.events) AS e |> SELECT e.inverted.dots.x, e.inverted.lines.x"
     ));
     assert_eq!(at, "lines");
     let (at, message) =
-        error("FROM avenger.new_events |> WHERE inverted.dots.x > 1 |> AGGREGATE COUNT(*)");
+        error("FROM NEW_EVENTS(avenger.events) |> WHERE inverted.dots.x > 1 |> AGGREGATE COUNT(*)");
     assert_eq!(at, "dots");
     assert!(
         message.ends_with("the script defines no mark with an `id`"),
@@ -563,7 +563,7 @@ fn a_path_that_names_no_field_has_the_reason_at_the_name() {
     let lines = "FROM penguins
          |> AGGREGATE mark_line(x => bill_length_mm, y => bill_depth_mm, id => 'lines') AS chart;";
     let (at, message) = error(&format!(
-        "{lines}FROM avenger.new_events |> SELECT inverted.lines.x, keys.lines"
+        "{lines}FROM NEW_EVENTS(avenger.events) |> SELECT inverted.lines.x, keys.lines"
     ));
     assert_eq!(at, "lines");
     assert_eq!(
@@ -572,7 +572,7 @@ fn a_path_that_names_no_field_has_the_reason_at_the_name() {
     );
     // A field of a mark that the mark does not have keeps its error.
     let (at, message) = error(&format!(
-        "{MARKS}FROM avenger.new_events |> SELECT keys.dots.island"
+        "{MARKS}FROM NEW_EVENTS(avenger.events) |> SELECT keys.dots.island"
     ));
     assert_eq!(at, "island");
     assert!(
@@ -591,7 +591,7 @@ fn two_marks_of_one_id_have_one_field_when_they_have_the_same_fields() {
                 ) AS chart;"
         )
     };
-    let read = "FROM avenger.new_events |> SELECT keys.dots.species";
+    let read = "FROM NEW_EVENTS(avenger.events) |> SELECT keys.dots.species";
     let same = format!(
         "{}{}{read}",
         mark("dots", "species"),
@@ -599,7 +599,7 @@ fn two_marks_of_one_id_have_one_field_when_they_have_the_same_fields() {
     );
     assert_eq!(columns(&same), ["species Utf8"]);
     let (at, message) = error(&format!(
-        "{}{}FROM avenger.new_events |> SELECT keys.dots",
+        "{}{}FROM NEW_EVENTS(avenger.events) |> SELECT keys.dots",
         mark("dots", "species"),
         mark("dots", "island")
     ));
@@ -626,13 +626,13 @@ fn a_struct_column_without_a_mark_has_the_help_of_its_rule() {
     let help = ": a read of avenger.events has the column `keys` in a statement that names a mark in it, as `keys.bars`, so the statement that reads avenger.events names the mark";
     // An alias of the whole struct names no mark.
     let (at, message) = error(&format!(
-        "{MARKS}FROM avenger.new_events |> EXTEND keys AS k |> SELECT k.bars.species"
+        "{MARKS}FROM NEW_EVENTS(avenger.events) |> EXTEND keys AS k |> SELECT k.bars.species"
     ));
     assert_eq!(at, "keys");
     assert_eq!(message, format!("Unrecognized name: keys{help}"));
     // A temporary table has the columns of its own statement.
     let (at, message) = error(&format!(
-        "{MARKS}CREATE TABLE clicks (seq INT64) AS (FROM avenger.new_events |> SELECT seq);
+        "{MARKS}CREATE TABLE clicks (seq INT64) AS (FROM NEW_EVENTS(avenger.events) |> SELECT seq);
          FROM clicks |> SELECT keys.bars.species"
     ));
     assert_eq!(at, "keys");
@@ -654,7 +654,7 @@ fn bars(filter: &str) -> String {
 }
 
 /// The latest click on the bars, as a query of one value.
-const PICKED: &str = "FROM avenger.new_events
+const PICKED: &str = "FROM NEW_EVENTS(avenger.events)
 |> WHERE type = 'click' AND mark_id = 'bars'
 |> ORDER BY seq DESC
 |> LIMIT 1
@@ -705,7 +705,7 @@ async fn a_chart_reads_a_typed_variable_whose_set_names_the_mark_of_the_chart() 
 fn a_chart_reads_a_table_with_columns_whose_query_names_the_mark_of_the_chart() {
     let script = format!(
         "CREATE TABLE clicks (seq INT64, species STRING) AS (
-           FROM avenger.new_events
+           FROM NEW_EVENTS(avenger.events)
            |> WHERE type = 'click'
            |> SELECT seq, keys.bars.species AS species
          );
@@ -717,7 +717,7 @@ fn a_chart_reads_a_table_with_columns_whose_query_names_the_mark_of_the_chart() 
     assert_eq!(pass::errors(&script), []);
     let script = format!(
         "CREATE TABLE clicks (species STRING) AS (
-           FROM avenger.new_events |> WHERE type = 'click' |> SELECT keys.bars.species AS species
+           FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> SELECT keys.bars.species AS species
          );
          {};
          FROM clicks |> AGGREGATE COUNT(*) AS n GROUP BY species",
@@ -733,13 +733,13 @@ fn a_read_waits_for_a_mark_above_it_whose_statement_waits() {
     // of the dots, and the bars read the table.
     let script = "\
 DECLARE choice STRING;
-SET choice=(FROM avenger.new_events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.species);
+SET choice=(FROM NEW_EVENTS(avenger.events) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.species);
 FROM penguins |> WHERE species = choice
 |> AGGREGATE mark_symbol(
      x => bill_length_mm, y => bill_depth_mm, id => 'dots', keys => ['body_mass_g']
    ) AS chart;
 CREATE TABLE picked (mass FLOAT64) AS (
-  FROM avenger.new_events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.dots.body_mass_g
+  FROM NEW_EVENTS(avenger.events) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.dots.body_mass_g
 );
 FROM penguins
 |> WHERE body_mass_g > (FROM picked |> SELECT mass)
@@ -779,7 +779,7 @@ fn a_cycle_with_no_declaration_has_the_declaration_to_add() {
     // A way of tables without columns from the statement of the mark back to the read.
     let errors = pass::errors(&format!(
         "CREATE TABLE clicks AS (
-           FROM avenger.new_events
+           FROM NEW_EVENTS(avenger.events)
            |> WHERE type = 'click'
            |> SELECT seq, keys.bars.species AS species
          );
@@ -841,7 +841,7 @@ fn a_read_holds_the_key_of_each_facet_that_its_statement_names() {
     // A row facet around a column facet, each with the name and the type of its key.
     let found = columns(&format!(
         "{PANELS};
-         FROM avenger.new_events |> SELECT facet.by_sex, facet.by_island.island, facet"
+         FROM NEW_EVENTS(avenger.events) |> SELECT facet.by_sex, facet.by_island.island, facet"
     ));
     assert_eq!(
         found,
@@ -860,12 +860,12 @@ fn a_read_holds_the_key_of_each_facet_that_its_statement_names() {
               GROUP BY heavy
          );
          FROM charts |> AGGREGATE facet_wrap(chart, heavy, id => 'weights') AS chart;
-         FROM avenger.new_events |> SELECT facet.weights",
+         FROM NEW_EVENTS(avenger.events) |> SELECT facet.weights",
     );
     assert_eq!(found, ["weights {heavy: Boolean}"]);
     // A facet below the read.
     let found = columns(&format!(
-        "CREATE TABLE panels (island STRING) AS (FROM avenger.new_events |> SELECT facet.by_island.island);
+        "CREATE TABLE panels (island STRING) AS (FROM NEW_EVENTS(avenger.events) |> SELECT facet.by_island.island);
          {PANELS};
          FROM panels"
     ));
@@ -877,7 +877,7 @@ fn a_read_holds_the_key_of_each_facet_that_its_statement_names() {
          |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart
             GROUP BY island
          |> AGGREGATE facet_column(chart, island) AS chart;
-         FROM avenger.new_events |> SELECT *",
+         FROM NEW_EVENTS(avenger.events) |> SELECT *",
     );
     assert!(plan.schema().field_with_unqualified_name("facet").is_err());
 }
@@ -901,7 +901,7 @@ async fn a_field_of_a_facet_is_set_in_the_rows_of_its_panels() {
         &catalog,
         &format!(
             "{PANELS};
-             FROM avenger.new_events
+             FROM NEW_EVENTS(avenger.events)
              |> SELECT
                   seq, facet.by_sex.sex, facet.by_island.island, facet.by_sex IS NULL AS outside
              |> ORDER BY seq"
@@ -917,7 +917,7 @@ async fn a_field_of_a_facet_is_set_in_the_rows_of_its_panels() {
 fn a_faceted_chart_reads_a_typed_variable_whose_set_names_its_facet() {
     let script = "DECLARE picked STRING;
          SET picked = (
-           FROM avenger.new_events
+           FROM NEW_EVENTS(avenger.events)
            |> WHERE type = 'click'
            |> ORDER BY seq DESC
            |> LIMIT 1
@@ -957,7 +957,7 @@ fn a_path_that_names_no_facet_has_the_reason_at_the_name() {
     // A name that is the id of no facet.
     let (at, message) = error(&format!(
         "{PANELS};
-         FROM avenger.new_events |> SELECT facet.by_species"
+         FROM NEW_EVENTS(avenger.events) |> SELECT facet.by_species"
     ));
     assert_eq!(at, "by_species");
     assert_eq!(
@@ -967,7 +967,7 @@ fn a_path_that_names_no_facet_has_the_reason_at_the_name() {
     // The id of a mark.
     let (at, message) = error(&format!(
         "{PANELS};
-         FROM avenger.new_events |> SELECT facet.dots"
+         FROM NEW_EVENTS(avenger.events) |> SELECT facet.dots"
     ));
     assert_eq!(at, "dots");
     assert!(
@@ -985,7 +985,7 @@ fn a_path_that_names_no_facet_has_the_reason_at_the_name() {
              |> AGGREGATE facet_column(chart, {key}, id => 'panels') AS chart;"
         )
     };
-    let read = "FROM avenger.new_events |> SELECT facet.panels";
+    let read = "FROM NEW_EVENTS(avenger.events) |> SELECT facet.panels";
     let (at, message) = error(&format!("{}{}{read}", facet("island"), facet("sex")));
     assert_eq!(at, "panels");
     assert_eq!(
@@ -999,7 +999,7 @@ fn a_path_that_names_no_facet_has_the_reason_at_the_name() {
     // The whole struct behind an alias has the help of the rule.
     let (at, message) = error(&format!(
         "{PANELS};
-         FROM avenger.new_events |> EXTEND facet AS f |> SELECT f.by_island"
+         FROM NEW_EVENTS(avenger.events) |> EXTEND facet AS f |> SELECT f.by_island"
     ));
     assert_eq!(at, "facet");
     assert_eq!(
@@ -1016,7 +1016,7 @@ DECLARE crashed BOOL DEFAULT FALSE;
 DECLARE since TIMESTAMP;
 DECLARE n INT64 DEFAULT 0;
 SET since = (
-  FROM avenger.new_events
+  FROM NEW_EVENTS(avenger.events)
   |> WHERE type = 'click' OR (variable = 'crashed' AND value.crashed)
   |> ORDER BY seq DESC
   |> LIMIT 1
@@ -1043,7 +1043,7 @@ fn a_read_holds_the_value_of_each_variable_that_its_statement_names() {
     // it, whatever the case of the name.
     assert_eq!(
         columns(&format!(
-            "{ROWS}FROM avenger.new_events AS e
+            "{ROWS}FROM NEW_EVENTS(avenger.events) AS e
 |> WHERE variable = 'gap'
 |> SELECT ts, variable, value.gap, e.value.Crashed AS crashed"
         )),
@@ -1058,13 +1058,13 @@ fn a_read_holds_the_value_of_each_variable_that_its_statement_names() {
     // variable reads the struct of the variables that it names.
     assert_eq!(
         columns(&format!(
-            "{ROWS}FROM avenger.new_events |> WHERE value.gap > 0.5 |> SELECT value"
+            "{ROWS}FROM NEW_EVENTS(avenger.events) |> WHERE value.gap > 0.5 |> SELECT value"
         )),
         ["value {gap: Float64}"]
     );
     // The chart function `value` stands beside the column.
     let analysis = pass::analysis(&format!(
-        "{ROWS}CREATE TABLE samples (gap FLOAT64) AS (FROM avenger.new_events
+        "{ROWS}CREATE TABLE samples (gap FLOAT64) AS (FROM NEW_EVENTS(avenger.events)
             |> WHERE variable = 'gap' |> SELECT value.gap);
         FROM samples |> AGGREGATE mark_symbol(x => gap, y => value(0.5)) AS chart"
     ));
@@ -1096,7 +1096,7 @@ async fn a_field_of_a_variable_is_set_in_the_rows_of_its_variable() {
     let rows = table_in(
         &catalog,
         &format!(
-            "{ROWS}FROM avenger.new_events
+            "{ROWS}FROM NEW_EVENTS(avenger.events)
 |> SELECT seq, type, variable, value.gap = 0.1 + 0.2 AS gap, value.crashed AS crashed
 |> ORDER BY seq"
         ),
@@ -1122,7 +1122,7 @@ DECLARE day DATE;
 DECLARE beat TIMESTAMP;
 SET (count, name, day, beat) = (1, 'a', CURRENT_DATE(), CURRENT_TIMESTAMP())
   OPTIONS (every = 1000, events = TRUE);
-FROM avenger.new_events
+FROM NEW_EVENTS(avenger.events)
 |> AGGREGATE
      LOGICAL_OR(value.count = 9007199254740993) AS count,
      LOGICAL_OR(value.name = 'a|b, c') AS name,
@@ -1157,7 +1157,7 @@ FROM avenger.new_events
 fn a_path_that_names_a_variable_without_rows_has_the_reason_at_the_name() {
     // A name that is no variable.
     let (at, message) = error(&format!(
-        "{ROWS}FROM avenger.new_events |> SELECT value.gaps"
+        "{ROWS}FROM NEW_EVENTS(avenger.events) |> SELECT value.gaps"
     ));
     assert_eq!(at, "gaps");
     assert_eq!(
@@ -1170,17 +1170,17 @@ fn a_path_that_names_a_variable_without_rows_has_the_reason_at_the_name() {
     let slider = "FROM t |> AGGREGATE slider(&level, domain => [0, 9]) AS chart;";
     for (script, name) in [
         (
-            format!("{ROWS}FROM avenger.new_events |> SELECT value.n"),
+            format!("{ROWS}FROM NEW_EVENTS(avenger.events) |> SELECT value.n"),
             "n",
         ),
         (
-            format!("{ROWS}FROM avenger.new_events |> SELECT value.since"),
+            format!("{ROWS}FROM NEW_EVENTS(avenger.events) |> SELECT value.since"),
             "since",
         ),
         (
             format!(
                 "DECLARE level INT64 DEFAULT 1;\nIMPORT MODULE avenger.controls.*;\n{slider}\n\
-                 FROM avenger.new_events |> SELECT value.level"
+                 FROM NEW_EVENTS(avenger.events) |> SELECT value.level"
             ),
             "level",
         ),
@@ -1202,7 +1202,7 @@ fn a_path_that_names_a_variable_without_rows_has_the_reason_at_the_name() {
 async fn a_set_that_reads_its_own_variable_in_a_read_of_the_events_runs_with_a_chart() {
     let script = "DECLARE v INT64 DEFAULT 5;
          SET v = IFNULL((
-           FROM avenger.new_events
+           FROM NEW_EVENTS(avenger.events)
            |> WHERE type = 'click'
            |> ORDER BY seq DESC
            |> LIMIT 1

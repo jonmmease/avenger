@@ -60,7 +60,7 @@ BEGIN
   -- Track hover while pinned, so unpinning reveals the current pointer.
   CREATE EVENT STREAM moves AS (
     FROM avenger.events
-    |> WHERE type IN ('cursor_moved', 'cursor_left')
+    |> WHERE type IN ('cursor_moved', 'cursor_left', 'reload')
     |> EXTEND type = 'cursor_moved' AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL AS inside
     |> SELECT IF(inside, inverted.probe.x, NULL) AS hx, IF(inside, inverted.probe.y, NULL) AS hy,
       domain.probe.x[SAFE_OFFSET(0)] AS lx, domain.probe.x[SAFE_OFFSET(1)] AS ux,

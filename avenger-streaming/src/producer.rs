@@ -20,9 +20,7 @@ use std::{
     },
 };
 
-#[path = "merge.rs"]
 mod merge;
-#[path = "recognition.rs"]
 mod recognition;
 
 type Scalar = Arc<dyn PhysicalExpr>;
@@ -74,11 +72,11 @@ impl Program {
         Ok(Self(stages))
     }
     fn apply(&self, mut rows: Rows) -> Result<Option<Rows>> {
+        if rows.batch.num_rows() == 0 {
+            return Ok(None);
+        }
         for stage in &self.0 {
             let n = rows.batch.num_rows();
-            if n == 0 {
-                return Ok(None);
-            }
             match stage {
                 Stage::Map(schema, exprs) => {
                     let arrays = exprs
@@ -151,7 +149,16 @@ impl Producers {
             .iter()
             .map(|p| self.resolve(p))
             .collect::<Result<_>>()?;
-        let payload = Schema::new(spec.schema.fields()[1..].to_vec());
+        let Some((seq, fields)) = spec.schema.fields().split_first() else {
+            return plan_err!("A stream requires a seq column");
+        };
+        if seq.name() != crate::SEQ
+            || seq.data_type() != &datafusion::arrow::datatypes::DataType::Int64
+            || seq.is_nullable()
+        {
+            return plan_err!("A stream must begin with a non-null INT64 seq");
+        }
+        let payload = Schema::new(fields.to_vec());
         let source = Arc::new(Producer {
             spec: spec.clone(),
             inputs,
@@ -172,7 +179,29 @@ impl Producers {
     }
 }
 
+/// The merge numbers its inputs before filtering. Both that number and the
+/// final output `seq` can appear in tables kept across edits.
+#[derive(Clone, Copy, Debug)]
+pub struct Sequences {
+    output: i64,
+    next_merged: Option<i64>,
+}
+
 impl Producer {
+    pub fn sequences(&self) -> Sequences {
+        Sequences {
+            output: self.log.position(),
+            next_merged: self.merge.as_ref().map(merge::Merge::next_seq),
+        }
+    }
+
+    pub fn resume_at(&self, sequences: Sequences) {
+        self.log.resume_at(sequences.output);
+        if let (Some(merge), Some(next)) = (&self.merge, sequences.next_merged) {
+            merge.set_next_seq(next);
+        }
+    }
+
     pub fn inputs(&self) -> &[Arc<Producer>] {
         &self.inputs
     }
@@ -235,7 +264,7 @@ impl Producer {
 /// Run sources in topological order. A failure propagates even through a
 /// silent branch. Publish a source only after its entire delivery succeeds.
 pub async fn deliver(order: &[Arc<Producer>], frames: &[RecordBatch]) -> Result<bool> {
-    if frames.is_empty() || order.is_empty() {
+    if order.is_empty() || frames.iter().all(|frame| frame.num_rows() == 0) {
         return Ok(false);
     }
     let batch = if frames.len() == 1 {
@@ -243,10 +272,14 @@ pub async fn deliver(order: &[Arc<Producer>], frames: &[RecordBatch]) -> Result<
     } else {
         concat_batches(&frames[0].schema(), frames)?
     };
-    let host = batch
-        .column(0)
-        .as_primitive::<datafusion::arrow::datatypes::Int64Type>()
-        .clone();
+    let Some(host) = batch
+        .columns()
+        .first()
+        .and_then(|column| column.as_primitive_opt::<datafusion::arrow::datatypes::Int64Type>())
+        .cloned()
+    else {
+        return plan_err!("Event delivery requires a numbered input");
+    };
     let raw = Rows { batch, host };
     let mut results = HashMap::with_capacity(order.len());
     let mut changed = false;
@@ -282,47 +315,4 @@ pub async fn deliver(order: &[Arc<Producer>], frames: &[RecordBatch]) -> Result<
         }
     }
     Ok(changed)
-}
-
-/// Opaque state of one source. Do not share mutable cursors or expression
-/// slots with the candidate while it is being validated.
-#[derive(Clone)]
-pub struct Checkpoint {
-    queue: crate::log::QueueState,
-    merge: Option<i64>,
-    machine: Option<recognition::Checkpoint>,
-    fault: Option<Arc<str>>,
-}
-impl Producer {
-    pub async fn checkpoint(&self) -> Checkpoint {
-        Checkpoint {
-            queue: self.log.checkpoint(),
-            merge: self.merge.as_ref().map(merge::Merge::checkpoint),
-            machine: match &self.machine {
-                Some(m) => m
-                    .lock()
-                    .await
-                    .as_ref()
-                    .map(recognition::Machine::checkpoint),
-                None => None,
-            },
-            fault: self.fault.get().cloned(),
-        }
-    }
-    pub async fn restore(&self, state: &Checkpoint) {
-        self.log.restore(&state.queue);
-        if let (Some(m), Some(n)) = (&self.merge, state.merge) {
-            m.restore(n)
-        }
-        if let Some(f) = &state.fault {
-            let _ = self.fault.set(f.clone());
-            if let Some(m) = &self.machine {
-                m.lock().await.take();
-            }
-        } else if let (Some(m), Some(saved)) = (&self.machine, &state.machine)
-            && let Some(machine) = m.lock().await.as_mut()
-        {
-            machine.restore(saved);
-        }
-    }
 }

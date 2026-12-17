@@ -2,7 +2,6 @@
 //! so no event needs a correction if the next row closes the gesture.
 use super::Pattern;
 
-#[derive(Clone)]
 pub struct Live {
     start: usize,
     motion: Option<usize>,

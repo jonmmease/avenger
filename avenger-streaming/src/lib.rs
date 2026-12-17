@@ -7,4 +7,4 @@ mod unread;
 pub use unread::Retention;
 pub mod reuse;
 pub mod small;
-pub use log::{EventQueue, EventRecording, QueueState, SEQ};
+pub use log::{EventQueue, EventRecording, SEQ};

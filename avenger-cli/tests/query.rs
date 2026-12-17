@@ -249,7 +249,7 @@ fn query_prints_rows_as_a_table_csv_json_or_the_object_of_json() {
 fn a_query_of_the_events_gives_the_state_before_any_event() {
     let (_directory, root) = project();
     // A table has no row.
-    let rows = "CREATE TABLE empty (seq INT64, type STRING, px FLOAT64) AS (FROM avenger.new_events |> SELECT seq, type, px); FROM empty";
+    let rows = "CREATE TABLE empty (seq INT64, type STRING, px FLOAT64) AS (FROM NEW_EVENTS(avenger.events) |> SELECT seq, type, px); FROM empty";
     let (status, csv, stderr) = text(&root, &["query", "--output", "csv", rows]);
     assert_eq!(
         (status, csv.as_str(), stderr.as_str()),
@@ -258,8 +258,8 @@ fn a_query_of_the_events_gives_the_state_before_any_event() {
     // A value is NULL, and an aggregate has its value over no row.
     let value = "DECLARE latest STRING;\n\
                  DECLARE clicks INT64;\n\
-                 SET latest = (FROM avenger.new_events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT type);\n\
-                 SET clicks = (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*));\n\
+                 SET latest = (FROM NEW_EVENTS(avenger.events) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT type);\n\
+                 SET clicks = (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> AGGREGATE COUNT(*));\n\
                  FROM one_row |> SELECT latest, IFNULL(latest, 'none') AS shown, clicks";
     let (status, json, stderr) = text(&root, &["query", "--output", "json", value]);
     assert_eq!((status, stderr.as_str()), (0, ""));

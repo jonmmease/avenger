@@ -97,6 +97,8 @@ impl ChartGraph {
         }
         let mut held = self.held();
         held.starts.retain(|id, _| !blocked.statements.contains(id));
+        held.lengths
+            .retain(|id, _| !blocked.statements.contains(id));
         held.armed.retain(|id| !blocked.statements.contains(id));
         held.enabled.retain(|id| !blocked.statements.contains(id));
         held.blocked = Arc::new(blocked);

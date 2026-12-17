@@ -866,7 +866,7 @@ impl Pass<'_> {
             self.error(
                 *read,
                 format!(
-                    "`{name}` does not read avenger.new_events. Use a variable SET or a typed CREATE TABLE to keep the state this option needs."
+                    "`{name}` cannot read NEW_EVENTS. Use a variable SET or a typed CREATE TABLE to keep the state this option needs."
                 ),
             );
         }

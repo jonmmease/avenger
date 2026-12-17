@@ -20,10 +20,14 @@ use datafusion::{
         tree_node::{Transformed, TreeNode},
     },
     datasource::provider_as_source,
+    execution::SessionState,
     logical_expr::LogicalPlan,
     prelude::SessionContext,
 };
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, LazyLock},
+};
 
 pub(super) struct Machine {
     pre: Program,
@@ -57,6 +61,13 @@ fn input_schema(plan: &LogicalPlan) -> SchemaRef {
 
 impl Machine {
     pub(super) fn new(spec: &Recognition) -> Result<Self> {
+        if spec
+            .previous
+            .iter()
+            .any(|&i| i >= spec.input.schema().fields().len())
+        {
+            return datafusion::common::plan_err!("PREV refers to a missing stream column");
+        }
         let previous = spec
             .previous
             .iter()
@@ -106,11 +117,10 @@ impl Machine {
             batch: RecordBatch::try_new(self.schema.clone(), columns)?,
             host: rows.host.clone(),
         };
-        Ok(self
-            .flags
-            .apply(input)?
-            .expect("DEFINE preserves all rows")
-            .batch)
+        match self.flags.apply(input)? {
+            Some(flags) if flags.batch.num_rows() == n => Ok(flags.batch),
+            _ => exec_err!("DEFINE must preserve all stream rows"),
+        }
     }
 
     pub(super) async fn apply(&mut self, input: Rows) -> Result<Option<Rows>> {
@@ -161,6 +171,7 @@ impl Completed {
         flags: RecordBatch,
         names: &[String],
     ) -> Result<Option<Rows>> {
+        const BUDGET: usize = 256 * 1024 * 1024;
         let mut matches = vec![];
         let mut hosts = vec![];
         let base = self.matcher.start();
@@ -171,11 +182,10 @@ impl Completed {
                 .iter()
                 .map(|c| c.is_valid(i) && c.as_boolean().value(i))
                 .collect();
-            self.matcher.feed(meets, &mut matches);
+            self.matcher
+                .feed(meets, &mut matches, BUDGET)
+                .map_err(|message| DataFusionError::Execution(message.into()))?;
             hosts.resize(matches.len(), rows.host.value(i));
-            if self.matcher.retained_bytes() > 256 * 1024 * 1024 {
-                return exec_err!("Stream matcher exceeded its memory budget");
-            }
         }
         self.bytes += rows.batch.get_array_memory_size();
         self.retained.push_back(rows.batch);
@@ -192,13 +202,23 @@ impl Completed {
                 pieces.push(batch.slice(0, consumed))
             }
             if consumed < batch.num_rows() {
-                let rest = batch.slice(consumed, batch.num_rows() - consumed);
+                // Slices keep all of the input buffers alive. Copy a short
+                // tail so a pending press need not retain a whole delivery.
+                let remaining = batch.num_rows() - consumed;
+                let rest = if remaining < consumed {
+                    take_record_batch(
+                        &batch,
+                        &UInt32Array::from_iter_values(consumed as u32..batch.num_rows() as u32),
+                    )?
+                } else {
+                    batch.slice(consumed, remaining)
+                };
                 self.bytes += rest.get_array_memory_size();
                 self.retained.push_front(rest)
             }
             settled -= consumed;
         }
-        if self.bytes + self.matcher.retained_bytes() > 256 * 1024 * 1024 {
+        if self.bytes + self.matcher.retained_bytes() > BUDGET {
             return exec_err!("Unsettled stream matches exceeded their memory budget");
         }
         if matches.is_empty() {
@@ -239,7 +259,6 @@ struct Measures {
     slot: BatchSlot,
     schema: SchemaRef,
     plan: LogicalPlan,
-    state: datafusion::execution::context::SessionState,
     physical: Option<Arc<Reusable>>,
 }
 struct Clear(BatchSlot);
@@ -264,23 +283,30 @@ impl Measures {
                 _ => Ok(Transformed::no(node)),
             })?
             .data;
-        let state = crate::small::small_state(&SessionContext::new().state());
+        if !plan.schema().fields().last().is_some_and(|f| {
+            f.data_type() == &datafusion::arrow::datatypes::DataType::Int64 && !f.is_nullable()
+        }) {
+            return datafusion::common::plan_err!(
+                "Completed stream measures require a non-null INT64 match ordinal"
+            );
+        }
         Ok(Self {
             slot,
             schema,
             plan,
-            state,
             physical: None,
         })
     }
     async fn run(&mut self, columns: Vec<ArrayRef>) -> Result<RecordBatch> {
+        // Only the immutable planning configuration is shared. The input slot,
+        // physical plan and its lease belong to this matcher.
+        static STATE: LazyLock<SessionState> =
+            LazyLock::new(|| crate::small::small_state(&SessionContext::new().state()));
         let batch = RecordBatch::try_new(self.schema.clone(), columns)?;
         let _clear = Clear(self.slot.clone());
         self.slot.lock().unwrap().push(batch);
         if self.physical.is_none() {
-            self.physical = Some(Reusable::new(
-                self.state.create_physical_plan(&self.plan).await?,
-            ));
+            self.physical = Some(Reusable::new(STATE.create_physical_plan(&self.plan).await?));
         }
         let lease = self
             .physical
@@ -288,7 +314,7 @@ impl Measures {
             .unwrap()
             .take()
             .expect("a machine has exclusive access");
-        let result = lease.collect(self.state.task_ctx()).await?;
+        let result = lease.collect(STATE.task_ctx()).await?;
         let all = concat_batches(&lease.physical().schema(), &result)?;
         let last = all.num_columns() - 1;
         let ordinals = all.column(last).as_primitive::<Int64Type>();
@@ -300,37 +326,24 @@ impl Measures {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Checkpoint {
-    previous: Vec<(usize, ArrayRef)>,
-    pending: Pending,
-}
-#[derive(Clone)]
-enum Pending {
-    Live(avenger_datafusion_transforms::match_recognize::live::Live),
-    Completed(Resume, VecDeque<RecordBatch>),
-}
-impl Machine {
-    pub(super) fn checkpoint(&self) -> Checkpoint {
-        let pending = match &self.output {
-            Output::Live { state, .. } => Pending::Live(state.clone()),
-            Output::Completed(m) => Pending::Completed(m.matcher.clone(), m.retained.clone()),
-        };
-        Checkpoint {
-            previous: self.previous.clone(),
-            pending,
-        }
-    }
-    pub(super) fn restore(&mut self, state: &Checkpoint) {
-        self.previous = state.previous.clone();
-        match (&mut self.output, &state.pending) {
-            (Output::Live { state, .. }, Pending::Live(old)) => *state = old.clone(),
-            (Output::Completed(m), Pending::Completed(old, rows)) => {
-                m.matcher = old.clone();
-                m.retained = rows.clone();
-                m.bytes = rows.iter().map(RecordBatch::get_array_memory_size).sum();
-            }
-            _ => unreachable!("reload verified the recognition mode"),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion::logical_expr::{LogicalPlanBuilder, lit};
+
+    #[test]
+    fn invalid_measure_ordinals_are_rejected_before_running_the_plan() {
+        for columns in [
+            vec![],
+            vec![lit("text")],
+            vec![lit(datafusion::scalar::ScalarValue::Int64(None))],
+        ] {
+            let plan = LogicalPlanBuilder::empty(false)
+                .project(columns)
+                .unwrap()
+                .build()
+                .unwrap();
+            assert!(Measures::new(&plan).is_err());
         }
     }
 }

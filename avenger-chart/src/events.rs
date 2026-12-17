@@ -117,6 +117,8 @@ pub mod types {
     pub const FOCUS: &str = "focus";
     /// An instance of a component loses the keyboard focus.
     pub const BLUR: &str = "blur";
+    /// The live document was rebuilt after an edit.
+    pub const RELOAD: &str = "reload";
     /// A new value of a variable, which no input of a window is.
     pub const SET: &str = "set";
 }

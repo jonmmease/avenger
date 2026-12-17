@@ -76,11 +76,6 @@ async fn project_census(root: &Path) {
             .unwrap_or_else(|e| panic!("{path} {e}"));
         assert!(!queries.is_empty(), "{path}");
         let graph = ChartQuery::chart_graph_of(&queries).unwrap_or_else(|e| panic!("{path} {e}"));
-        eprintln!(
-            "{path}: {} cells, reads events: {}",
-            queries.len(),
-            graph.reads_events()
-        );
         if path.ends_with("events.av.qmd") || path.ends_with("stdlib_demo.av.sql") {
             assert!(graph.reads_events(), "{path}");
         }

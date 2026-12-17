@@ -2,7 +2,7 @@
 //! a previous result and can read events since the last tick.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt,
     sync::{
         atomic::{AtomicI64, Ordering},
@@ -13,6 +13,7 @@ use std::{
 
 use crate::store::ResultStore;
 use avenger_streaming::{
+    producer::Sequences,
     reuse::{BatchSlot, BatchSlotTable},
     EventQueue,
 };
@@ -202,16 +203,6 @@ impl NewEvents {
         self.read.store(read, Ordering::SeqCst);
     }
 
-    /// An added or long-absent reader is a new subscription. Only resume
-    /// when the source still owns the whole interval it was promised.
-    pub(crate) fn restore(&self, read: Option<i64>) {
-        if let (Some(read), Some(retained)) = (read, self.log.retention()) {
-            if (retained.through..=retained.end).contains(&read) {
-                self.set_read(read);
-            }
-        }
-    }
-
     pub(crate) fn fill<'a>(&'a self, store: &'a ResultStore) -> Result<Binding<'a>> {
         let end = self.log.position();
         let rows = self.log.unread(self.read(), end)?;
@@ -230,15 +221,15 @@ impl NewEvents {
     }
 }
 
-/// What a graph holds of its statements on a schedule between their ticks, as a host keeps it
-/// across a reload of its document, for the graph of the document after the reload: the
-/// counter of a document goes on, its tables keep their rows, and each period goes on from
-/// its start, through an edit of its file.
+/// The document state a host can take to a new graph after an edit.
+/// Unread rows, partial matches and producer errors belong to the old graph.
 #[derive(Clone, Debug, Default)]
 pub struct Scheduled {
-    /// Present for a stream document. Only a complete definition match can
-    /// restore a document that owns a pending gesture.
-    pub streams: Option<Arc<StreamState>>,
+    /// Last raw `seq`, including zero for a document that has seen no events.
+    /// Absent on the initial open, before a host has saved any graph.
+    pub event_seq: Option<i64>,
+    /// Last sequence positions by fully qualified stream name.
+    pub streams: BTreeMap<String, Sequences>,
     /// What the graph holds of each variable of a `SET` with a schedule, by the name of the
     /// variable, with its value.
     pub values: BTreeMap<String, KeptStatement<ScalarValue>>,
@@ -255,21 +246,14 @@ pub struct InputState {
     pub(crate) tables: BTreeMap<String, Vec<RecordBatch>>,
 }
 
-/// What a graph holds of one statement on a schedule: the value of its variable or the rows of
-/// its table, `held`, the number `read` of the log's events that the runs of the statement
-/// have read, absent for a statement without an unread cursor,
-/// whether a tick found the statement `enabled`, the time `start` where its period of
-/// milliseconds started, on the clock of the host's ticks, once a tick gave the graph a time,
-/// and the length `period` of the period in progress of a statement whose plan gives it.
-///
-/// A statement that was enabled stays so in the graph that takes this: the first tick of
-/// that graph does not run it for its `immediate`, and its period goes on.
+/// The committed value or table rows and the current timer period on the
+/// host's clock. A timer that was already enabled keeps its deadline and
+/// skips `immediate` on the first tick after an edit.
 #[derive(Clone, Debug)]
 pub struct KeptStatement<T> {
     pub held: T,
     /// Snapshot visible to readers before the next input batch.
     pub previous: Option<T>,
-    pub read: Option<i64>,
     pub enabled: bool,
     pub start: Option<Duration>,
     pub period: Option<Duration>,
@@ -278,37 +262,12 @@ pub struct KeptStatement<T> {
     pub input: Option<InputState>,
 }
 
-pub struct StreamState {
-    pub(crate) raw: avenger_streaming::QueueState,
-    pub(crate) identity: Vec<String>,
-    pub(crate) sources: BTreeMap<String, avenger_streaming::producer::Checkpoint>,
-    pub(crate) armed: BTreeSet<usize>,
-    pub(crate) position: i64,
-}
-
-impl fmt::Debug for StreamState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StreamState")
-            .field("sources", &self.sources.keys())
-            .finish_non_exhaustive()
-    }
-}
-
 impl Scheduled {
     /// Adds what `later` holds, in place of what this holds of the same names.
     pub fn extend(&mut self, later: Scheduled) {
-        if self.streams.is_some() || later.streams.is_some() {
-            *self = later;
-            return;
-        }
-        // Keep the values of temporarily absent declarations, but a removed
-        // reader no longer owns a claim on this source.
-        for value in self.values.values_mut() {
-            value.read = None;
-        }
-        for table in self.rows.values_mut() {
-            table.read = None;
-        }
+        // An edit can temporarily remove a stream or all event readers.
+        self.event_seq = self.event_seq.max(later.event_seq);
+        self.streams.extend(later.streams);
         self.values.extend(later.values);
         self.rows.extend(later.rows);
     }
@@ -319,22 +278,6 @@ mod tests {
     use super::*;
     use crate::store::StoreConfig;
     use avenger_chart::events::{frame, schema, Event};
-
-    #[tokio::test]
-    async fn a_new_reader_cannot_restore_a_missing_or_compacted_interval() {
-        let log = EventQueue::new(schema()).unwrap();
-        let old = NewEvents::new(&log).unwrap();
-        log.append_numbered(frame(&vec![Event::default(); 3]))
-            .unwrap();
-        log.release(2, "remaining reader");
-        let new = NewEvents::new(&log).unwrap();
-        new.restore(None);
-        assert_eq!(new.read(), 3);
-        new.restore(Some(old.read()));
-        assert_eq!(new.read(), 3);
-        new.restore(Some(2));
-        assert_eq!(new.read(), 2);
-    }
 
     #[tokio::test]
     async fn a_reused_plan_reads_each_new_binding() {

@@ -199,6 +199,7 @@ async function respond(request) {
       reply.inputDriven = graph.hasInputStatements;
       reply.writes = graph.writes;
       publish(session, await graph.run(), reply);
+      reportStreamErrors(session, reply);
     } else if (kind === "step") {
       await step(sessions.get(id), request, reply);
     } else if (kind === "close") {
@@ -240,10 +241,21 @@ function warn(reply, phase, error) {
   if (!reply.warnings.includes(phase)) reply.warnings.push(phase);
 }
 
+// An accepted prefix can fault a producer even when the update rejects a later frame.
+function reportStreamErrors(session, reply) {
+  for (const message of session.graph.streamErrors ?? []) {
+    session.streamErrors ??= new Set();
+    if (session.streamErrors.has(message)) continue;
+    session.streamErrors.add(message);
+    // Like other graph errors, send a phase to the page, not the query data.
+    warn(reply, "stream", message);
+  }
+}
+
 async function step(session, { inputs, frames, at }, reply) {
   const { graph } = session;
   let warm = false;
-  let input = frames.length > 0;
+  let input = !!session.pendingInput;
   for (const { view, origin, bytes } of inputs) {
     if (view === undefined) {
       // Apply every change even when an earlier change already needs a run.
@@ -260,25 +272,21 @@ async function step(session, { inputs, frames, at }, reply) {
       }
     }
   }
-  // Either operation can fail after committing a prefix. Reconcile once,
-  // without replaying events or running a scheduled statement twice.
-  if (frames.length) {
-    try {
-      session.dirty = (await graph.push(frames)) || session.dirty;
-    } catch (error) {
-      warn(reply, "push", error);
-      session.dirty = true;
-    }
-  }
-  const advance = input && graph.hasInputStatements;
-  if (advance || at !== undefined) {
-    try {
-      const changed = await (advance ? graph.advance(at) : graph.tick(at));
-      session.dirty ||= changed;
-    } catch (error) {
-      warn(reply, "tick", error);
-      session.dirty = true;
-    }
+  // Submit the entire delivery once, even if only a disabled timer is
+  // listening. Never publish a partial model or replay an accepted prefix.
+  try {
+    const changed = await graph.update(frames, at, input);
+    if (changed) reportStreamErrors(session, reply);
+    session.pendingInput = false;
+    session.dirty ||= changed;
+  } catch (error) {
+    // IPC decoding can reject the envelope before the graph saw the
+    // widget changes. Keep their wake-up, never replay the frames.
+    session.pendingInput = input;
+    reportStreamErrors(session, reply);
+    warn(reply, frames.length ? "push" : "tick", error);
+    session.dirty = true;
+    return;
   }
   if (!session.dirty) {
     // Warming the focus must not consume a pending SQL writer result.

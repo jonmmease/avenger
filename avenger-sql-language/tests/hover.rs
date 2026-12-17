@@ -468,10 +468,10 @@ fn hover_shows_the_fields_of_a_mark_in_a_struct_column_of_the_events() {
          |> AGGREGATE mark_symbol(
               x => bill_length_mm, y => island, id => 'dots', keys => ['species']
             ) AS chart;
-         FROM avenger.new_events
-         |> ORDER BY seq DESC
-         |> LIMIT 1
-         |> SELECT keys.dots.species, inverted.dots.y",
+         CREATE EVENT STREAM hits AS (
+           FROM avenger.events
+           |> SELECT keys.dots.species, inverted.dots.y
+         );",
     );
     assert!(
         document.diagnostics().is_empty(),

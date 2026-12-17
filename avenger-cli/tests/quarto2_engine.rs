@@ -1161,7 +1161,7 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
     let (_directory, root) = project();
     let text = "```{avenger-sql}\n\
         DECLARE picked STRING;\n\
-        SET picked = IFNULL((FROM avenger.new_events |> WHERE type = 'click' AND mark_id = 'bars' \
+        SET picked = IFNULL((FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' AND mark_id = 'bars' \
                       |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.Origin),picked);\n\
         IMPORT MODULE vega_datasets; CREATE TABLE all_cars AS (FROM vega_datasets.cars |> SELECT Origin);\n\
         CREATE TABLE chosen AS (FROM all_cars |> WHERE picked IS NULL OR Origin = picked);\n\
@@ -1170,7 +1170,7 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
         ```\n\n\
         ```{avenger-sql}\n\
         CREATE TABLE hits (mark_id STRING) AS (FROM avenger.previous.hits
-        |> UNION ALL (FROM avenger.new_events |> WHERE type = 'click' |> SELECT mark_id));
+        |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'click' |> SELECT mark_id));
         FROM hits \
         |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark_id, 'none') AS target \
         |> AGGREGATE mark_bar(x => target, y => clicks) AS chart\n\

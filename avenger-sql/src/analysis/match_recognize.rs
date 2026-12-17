@@ -520,11 +520,11 @@ impl Pass<'_> {
                         let [Expr::Column(c), Expr::Literal(ScalarValue::Int64(Some(1)), _)] = args
                         else {
                             return datafusion::common::plan_err!(
-                                "Stream navigation requires PREV(column) without an offset"
+                                "Use PREV on a single input column without an offset. Project expressions into a column before MATCH_RECOGNIZE."
                             );
                         };
                         let index = input.schema().index_of_column(c)?;
-                        let field = format!("$prev{index}");
+                        let field = unused_name(input.schema(), &format!("$prev{index}"));
                         if !previous.contains(&index) {
                             previous.push(index);
                             extra.push(Field::new(
@@ -559,7 +559,12 @@ impl Pass<'_> {
                 None => None,
                 Some(measures) => {
                     let items = measures.measures().collect::<Vec<_>>();
-                    let valid = matches!(items.as_slice(),[m] if matches!(m.expr(),Some(ast::Expr::CallExpr(ref c)) if c.path()?.names()?.join(".").eq_ignore_ascii_case("CLASSIFIER")&&c.receiver().is_none()&&c.arg_list()?.arguments().next().is_none()&&c.arg_list()?.star_arg().is_none()));
+                    let valid = match items.as_slice() {
+                        [item] => matches!(item.expr(), Some(ast::Expr::CallExpr(c))
+                            if c.path().and_then(|p| p.names()).is_some_and(|n| n.join(".").eq_ignore_ascii_case("CLASSIFIER"))
+                                && c.arg_list().is_some_and(|a| a.arguments().next().is_none() && a.star_arg().is_none())),
+                        _ => false,
+                    };
                     if !valid {
                         self.error(measures.syntax().text_range(),"Omit MEASURES or use MEASURES CLASSIFIER() AS phase with ALL ROWS PER MATCH.");
                         return None;

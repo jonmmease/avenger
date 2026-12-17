@@ -199,6 +199,7 @@ async function respond(request) {
       reply.inputDriven = graph.hasInputStatements;
       reply.writes = graph.writes;
       publish(session, await graph.run(), reply);
+      reportStreamErrors(session, reply);
     } else if (kind === "step") {
       await step(sessions.get(id), request, reply);
     } else if (kind === "close") {
@@ -240,6 +241,17 @@ function warn(reply, phase, error) {
   if (!reply.warnings.includes(phase)) reply.warnings.push(phase);
 }
 
+// An accepted prefix can fault a producer even when the update rejects a later frame.
+function reportStreamErrors(session, reply) {
+  for (const message of session.graph.streamErrors ?? []) {
+    session.streamErrors ??= new Set();
+    if (session.streamErrors.has(message)) continue;
+    session.streamErrors.add(message);
+    // Like other graph errors, send a phase to the page, not the query data.
+    warn(reply, "stream", message);
+  }
+}
+
 async function step(session, { inputs, frames, at }, reply) {
   const { graph } = session;
   let warm = false;
@@ -264,21 +276,14 @@ async function step(session, { inputs, frames, at }, reply) {
   // listening. Never publish a partial model or replay an accepted prefix.
   try {
     const changed = await graph.update(frames, at, input);
-    if (changed) {
-      session.streamErrors ??= new Set();
-      for (const message of graph.streamErrors ?? []) {
-        if (session.streamErrors.has(message)) continue;
-        session.streamErrors.add(message);
-        console.warn(message);
-        reply.warnings.push(message);
-      }
-    }
+    if (changed) reportStreamErrors(session, reply);
     session.pendingInput = false;
     session.dirty ||= changed;
   } catch (error) {
     // IPC decoding can reject the envelope before the graph saw the
     // widget changes. Keep their wake-up, never replay the frames.
     session.pendingInput = input;
+    reportStreamErrors(session, reply);
     warn(reply, frames.length ? "push" : "tick", error);
     session.dirty = true;
     return;

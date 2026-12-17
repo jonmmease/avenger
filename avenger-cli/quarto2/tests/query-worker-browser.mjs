@@ -75,6 +75,7 @@ try {
     if (mode !== "baseline") {
       await standalone();
       await twoGraphs();
+      await streamFailure();
       await blocked();
     }
   }
@@ -305,6 +306,50 @@ async function twoGraphs() {
   assert.equal(await page.evaluate(() => new Set(
     [...document.querySelectorAll("avenger-chart")].map(el => el.group),
   ).size), 2);
+  await page.close();
+}
+
+// The two components share one document. A bad conversion in the first producer
+// reports once. The second component merges live presses with completed
+// matches. Wait for each press to publish before sending its release.
+async function streamFailure() {
+  const page = await browser.newPage();
+  const diagnostics = [];
+  page.on("console", message => {
+    if (message.text().includes("Event stream broken.presses failed")) diagnostics.push(message.text());
+  });
+  await page.addInitScript(() => {
+    window.streamWarnings = [];
+    window.updates = [];
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("message", ({ data }) => {
+          if (data.kind !== "step") return;
+          streamWarnings.push(...data.warnings);
+          for (const [index] of data.outputs ?? []) updates.push(index);
+        });
+      }
+    };
+  });
+  await page.goto(base + "/streams.av.html");
+  await page.waitForFunction(() => {
+    const charts = [...document.querySelectorAll("avenger-chart")];
+    return charts.length === 2 && charts.every(el => el.drawn);
+  });
+  const canvas = page.locator("avenger-chart canvas").last();
+  await canvas.hover();
+  for (const n of [1, 3]) {
+    await page.mouse.down();
+    await page.waitForFunction(n => updates.length >= n, n);
+    await page.mouse.up();
+    await page.waitForFunction(n => updates.length > n, n);
+  }
+  await page.waitForFunction(() => streamWarnings.includes("stream"));
+  assert.deepEqual(await page.evaluate(() => updates), [1, 1, 1, 1]);
+  const warnings = await page.evaluate(() => streamWarnings);
+  assert.deepEqual(warnings, ["stream"]);
+  assert.equal(diagnostics.length, 1);
   await page.close();
 }
 

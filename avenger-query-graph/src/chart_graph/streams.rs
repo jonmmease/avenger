@@ -4,7 +4,7 @@ use super::*;
 use avenger_datafusion_transforms::codec::{decode_pattern, encode_pattern};
 use avenger_streaming::{
     declaration::{MatchOutput, Recognition, Stream},
-    producer::{Producer, Producers},
+    producer::Producers,
 };
 use datafusion::datasource::empty::EmptyTable;
 use proto::{RecognitionFile, StreamFile, StreamPlanFile, StreamReaderFile};
@@ -306,80 +306,4 @@ pub(super) fn decode(
         return Err(invalid("unreachable stream in graph"));
     }
     Ok(result)
-}
-
-impl ChartGraph {
-    /// Compare the resolved inputs and model, excluding presentation plans.
-    /// Include the expression trees after expansion, reader ownership, merge
-    /// order and panel bindings. No cursor or current model value belongs here.
-    pub(super) fn stream_identity(&self) -> Vec<String> {
-        let mut identity = Vec::new();
-        let show = |p: &LogicalPlan| p.display_indent_schema().to_string();
-        let mut sources = self.producers();
-        sources.sort_by(|a, b| a.spec.name.cmp(&b.spec.name));
-        for p in sources {
-            let s = &p.spec;
-            let upstream = s.inputs.iter().map(|u| u.name.as_str()).collect::<Vec<_>>();
-            identity.push(format!(
-                "{:?} {:?} {:?} {}",
-                s.name,
-                upstream,
-                s.schema,
-                show(&s.plan)
-            ));
-            identity.extend(s.align.iter().map(show));
-            if let Some(m) = &s.recognition {
-                identity.push(format!(
-                    "{:?} {:?} {:?} {} {}",
-                    m.names,
-                    m.pattern,
-                    m.previous,
-                    show(&m.input),
-                    show(&m.defined)
-                ));
-                identity.push(match &m.output {
-                    MatchOutput::Completed(plan) => show(plan),
-                    MatchOutput::Live { classifier } => format!("live {classifier:?}"),
-                });
-            }
-        }
-        let reader = |r: &Option<NewEvents>| {
-            r.as_ref()
-                .map(|r| r.source.as_ref().map(|s| s.spec.name.clone()))
-        };
-        for v in &self.values {
-            identity.push(format!(
-                "{} {} {:?} {:?} {:?}",
-                v.name,
-                v.placeholder,
-                v.schedule,
-                reader(&v.new_events),
-                v.first
-            ));
-        }
-        for t in &self.tables {
-            identity.push(format!(
-                "{} {:?} {:?} {:?}",
-                t.name,
-                t.schedule,
-                reader(&t.new_events),
-                t.rows.schema()
-            ));
-        }
-        for w in &self.writers {
-            identity.push(format!(
-                "{:?} {} {}",
-                w.recipe, w.values_before, w.tables_before
-            ));
-        }
-        match &self.source {
-            Source::Live {
-                values, scheduled, ..
-            } => identity.extend(values.iter().chain(scheduled).map(show)),
-            Source::Baked {
-                values, scheduled, ..
-            } => identity.extend(values.iter().chain(scheduled).flatten().map(show)),
-        }
-        identity
-    }
 }

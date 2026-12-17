@@ -25,10 +25,10 @@ pub(super) struct Merge {
     next: AtomicI64,
 }
 impl Merge {
-    pub(super) fn checkpoint(&self) -> i64 {
+    pub(super) fn next_seq(&self) -> i64 {
         self.next.load(Ordering::Relaxed)
     }
-    pub(super) fn restore(&self, n: i64) {
+    pub(super) fn set_next_seq(&self, n: i64) {
         self.next.store(n, Ordering::Relaxed)
     }
     pub fn new(plan: &LogicalPlan, align: &[LogicalPlan]) -> Result<Self> {
@@ -38,6 +38,20 @@ impl Merge {
         }
         if !matches!(scan, LogicalPlan::TableScan(_)) {
             return plan_err!("MERGE_EVENTS expects one input schema");
+        }
+        let Some((seq, payload)) = scan.schema().fields().split_first() else {
+            return plan_err!("MERGE_EVENTS needs a seq column");
+        };
+        if seq.data_type() != &datafusion::arrow::datatypes::DataType::Int64
+            || align.iter().any(|p| {
+                !p.schema()
+                    .fields()
+                    .iter()
+                    .map(|field| field.data_type())
+                    .eq(payload.iter().map(|field| field.data_type()))
+            })
+        {
+            return plan_err!("MERGE_EVENTS projections must agree with the merged schema");
         }
         Ok(Self {
             align: align.iter().map(Program::compile).collect::<Result<_>>()?,
@@ -58,12 +72,24 @@ impl Merge {
         if rows.is_empty() {
             return Ok(None);
         }
-        let order = positions(&rows.iter().map(|r| &r.host).collect::<Vec<_>>());
+        let count = rows.iter().map(|r| r.host.len()).sum::<usize>();
         let first = self.next.load(Ordering::Relaxed);
         let end = first
-            .checked_add(order.len() as i64)
+            .checked_add(count as i64)
             .ok_or_else(|| exec_datafusion_err!("MERGE_EVENTS sequence exhausted"))?;
         let seq = Int64Array::from_iter_values(first..end);
+        // With one active input only the public sequence changes.
+        if let [row] = rows.as_slice() {
+            let mut columns = vec![Arc::new(seq) as datafusion::arrow::array::ArrayRef];
+            columns.extend_from_slice(row.batch.columns());
+            let batch = RecordBatch::try_new(self.schema.clone(), columns)?;
+            self.next.store(end, Ordering::Relaxed);
+            return Ok(Some(Rows {
+                batch,
+                host: row.host.clone(),
+            }));
+        }
+        let order = positions(&rows.iter().map(|r| &r.host).collect::<Vec<_>>());
         let host = Int64Array::from_iter_values(
             order
                 .iter()

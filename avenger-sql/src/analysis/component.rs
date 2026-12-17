@@ -2828,7 +2828,7 @@ pub(super) const KEYBOARD_TYPES: [&str; 4] = {
     ]
 };
 
-/// Whether `node` mentions `avenger.events` or `avenger.new_events`.
+/// Whether `node` mentions `avenger.events`, including inside `NEW_EVENTS`.
 fn mentions_events(node: &avenger_sql_syntax::SyntaxNode) -> bool {
     (node.descendants().filter_map(ast::Path::cast))
         .filter_map(|path| path.names())
@@ -2837,8 +2837,7 @@ fn mentions_events(node: &avenger_sql_syntax::SyntaxNode) -> bool {
                 names.as_slice(),
                 [schema, table]
                     if schema.eq_ignore_ascii_case("avenger")
-                        && (table.eq_ignore_ascii_case("events")
-                            || table.eq_ignore_ascii_case("new_events"))
+                        && table.eq_ignore_ascii_case("events")
             )
         })
 }

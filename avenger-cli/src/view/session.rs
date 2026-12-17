@@ -208,6 +208,14 @@ impl Interaction {
         Ok((selections, variables))
     }
 
+    fn report_stream_errors(&mut self, graph: &ChartGraph) {
+        let errors = graph.stream_errors();
+        for message in errors.difference(&self.stream_errors) {
+            eprintln!("{message}");
+        }
+        self.stream_errors = errors;
+    }
+
     async fn render(
         &mut self,
         graph: &ChartGraph,
@@ -216,15 +224,20 @@ impl Interaction {
     ) -> datafusion::common::Result<Option<Vec<Vec<RecordBatch>>>> {
         let retry = std::mem::take(&mut self.deferred);
         if !graph.has_writers() {
-            return graph
-                .run(&self.selections, &self.variables, focus)
-                .await
-                .map(Some);
+            let result = graph.run(&self.selections, &self.variables, focus).await;
+            if first {
+                self.report_stream_errors(graph);
+            }
+            return result.map(Some);
         }
         loop {
-            let run = graph
+            let result = graph
                 .run_candidate(&self.selections, &self.variables, focus)
-                .await?;
+                .await;
+            if first {
+                self.report_stream_errors(graph);
+            }
+            let run = result?;
             if let Some(pending) = &self.pending {
                 if graph.has_input_statements() || graph.reads_events() {
                     // The next pass owns the whole gesture and its frame range.
@@ -364,6 +377,19 @@ fn style_edit(parsed: &avenger_sql_syntax::Parse) -> Option<(Vec<String>, Vec<St
         .map(|s| s.syntax().text().to_string().trim().to_owned())
         .collect();
     Some((sheets, sql))
+}
+
+impl Outcome {
+    fn failed(&self) -> bool {
+        match self {
+            Self::Failed(_) => true,
+            Self::Column(column) => column
+                .sections
+                .iter()
+                .any(|(_, section)| matches!(section, Section::Failed(_))),
+            _ => false,
+        }
+    }
 }
 
 impl Session {
@@ -618,7 +644,7 @@ impl Session {
         let mut changed = self.inputs.deferred;
         if let Some(graph) = graph {
             let input = !variables.is_empty() || !selections.is_empty();
-            match graph
+            let result = graph
                 .update(
                     frames,
                     at,
@@ -626,18 +652,12 @@ impl Session {
                     &self.inputs.selections,
                     &self.inputs.variables,
                 )
-                .await
-            {
-                Ok(updated) => {
-                    changed |= updated;
-                    if updated {
-                        let errors = graph.stream_errors();
-                        for message in errors.difference(&self.inputs.stream_errors) {
-                            eprintln!("{message}");
-                        }
-                        self.inputs.stream_errors = errors;
-                    }
-                }
+                .await;
+            if !matches!(result, Ok(false)) {
+                self.inputs.report_stream_errors(&graph);
+            }
+            match result {
+                Ok(updated) => changed |= updated,
                 Err(error) => {
                     // Publish any accepted prefix on the next successful pass.
                     self.inputs.deferred = true;
@@ -848,9 +868,7 @@ impl Session {
     pub async fn run(&mut self) -> Outcome {
         let before = self.inputs.delivered.clone();
         let outcome = self.reload().await;
-        if !matches!(outcome, Outcome::Failed(_))
-            && !self.graph().is_some_and(ChartGraph::has_writers)
-        {
+        if !outcome.failed() && !self.graph().is_some_and(ChartGraph::has_writers) {
             self.inputs.delivered.clear();
             self.inputs.writers = WriterSnapshot::default();
         }
@@ -870,9 +888,7 @@ impl Session {
         let inputs = self.inputs.clone();
         let rows = self.rows.clone();
         let result = self.candidate(old_column.as_ref()).await;
-        let failed = matches!(&result, Outcome::Failed(_))
-            || matches!(&result,Outcome::Column(c) if c.sections.iter().any(|(_,s)| matches!(s,Section::Failed(_))));
-        if failed && (old_live.is_some() || old_column.is_some()) {
+        if result.failed() && (old_live.is_some() || old_column.is_some()) {
             self.live = old_live;
             self.column = old_column;
             self.inputs = inputs;
@@ -964,13 +980,28 @@ impl Session {
 
     async fn prepare_graph(&mut self, graph: &ChartGraph) -> Result<(), Outcome> {
         self.fit_variables(graph);
-        if graph.restore_document(&self.scheduled).await {
-            graph.restore_writers(&self.inputs.writers);
-        } else {
-            self.scheduled = Scheduled::default();
-            self.inputs.writers = WriterSnapshot::default();
-            self.inputs.stream_errors.clear();
-            eprintln!("Event stream or model definitions changed. Restarting the document from its initial state.");
+        graph.set_scheduled(&self.scheduled).await;
+        graph.restore_writers(&self.inputs.writers);
+        self.inputs.stream_errors.clear();
+        if self.scheduled.event_seq.is_some() && graph.reads_events() {
+            use avenger_chart::events::{frame, types, Event};
+            // Only the candidate receives the signal. Failed edits leave
+            // the old graph and its active gestures untouched.
+            let event = Event {
+                ty: types::RELOAD.into(),
+                ts: chrono::Utc::now().timestamp_micros(),
+                ..Event::default()
+            };
+            graph
+                .update(
+                    vec![frame(&[event])],
+                    None,
+                    false,
+                    &self.inputs.selections,
+                    &self.inputs.variables,
+                )
+                .await
+                .map_err(|error| Outcome::Failed(failed(self.target.failure(error))))?;
         }
         // Replay opens on frame zero. Give the first tick its time before run()
         // can start the schedules without a time, so periods start at zero too.
@@ -1155,6 +1186,11 @@ impl Session {
         }
         let opened = Session::open_with(&self.chart, self.single, inputs, scheduled, None, None);
         match opened.await {
+            Ok((_, outcome))
+                if outcome.failed() && (self.live.is_some() || self.column.is_some()) =>
+            {
+                vec![outcome]
+            }
             Ok((session, outcome)) => {
                 let restyled = Outcome::Restyled(session.target.stylesheet.clone());
                 *self = session;
@@ -1435,6 +1471,35 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn the_initial_draw_reports_a_stream_failure_from_an_immediate_timer() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("avenger.toml"), "").unwrap();
+        std::fs::create_dir(dir.path().join("charts")).unwrap();
+        let path = dir.path().join("charts/timer.av.sql");
+        std::fs::write(
+            &path,
+            "DECLARE p, n INT64 DEFAULT 0;
+            SET p = p + 1 OPTIONS (every = 1000, immediate = TRUE, events = TRUE);
+            CREATE EVENT STREAM bad AS (FROM avenger.events |> WHERE type = 'set'
+                |> SELECT CAST(type AS INT64) AS x);
+            SET n = n + (FROM NEW_EVENTS(bad) |> AGGREGATE COUNT(*));
+            FROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x, y => n) AS chart",
+        )
+        .unwrap();
+        let (session, first) = Session::open_single(path.to_str().unwrap()).await.unwrap();
+        if let Outcome::Failed(errors) = first {
+            panic!("{errors:?}");
+        }
+        assert_eq!(session.inputs.stream_errors.len(), 1);
+        assert!(session
+            .inputs
+            .stream_errors
+            .first()
+            .unwrap()
+            .contains("bad"));
+    }
+
+    #[tokio::test]
     async fn a_pending_widget_report_supersedes_the_candidate_without_repeating_the_update() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("avenger.toml"), "").unwrap();
@@ -1486,5 +1551,63 @@ mod tests {
             session.graph().unwrap().scheduled_values()["runs"],
             ScalarValue::from(6_i64)
         );
+    }
+
+    #[tokio::test]
+    async fn a_successful_rebuild_delivers_one_reload_without_ticking_the_clock() {
+        use avenger_chart::events::{frame, types, Event};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("avenger.toml"), "").unwrap();
+        std::fs::create_dir(dir.path().join("charts")).unwrap();
+        let path = dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("charts/reload.av.sql");
+        let text = "DECLARE edits, hits, total, frames INT64 DEFAULT 0;
+            CREATE EVENT STREAM taps AS (FROM avenger.events |> WHERE type = 'click');
+            SET hits = hits + (FROM NEW_EVENTS(taps) |> AGGREGATE COUNT(*));
+            SET edits = edits + (FROM NEW_EVENTS(avenger.events) |> WHERE type = 'reload' |> AGGREGATE COUNT(*));
+            SET total = total + (FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*));
+            SET frames = frames + 1 OPTIONS (every = 'frame');
+            FROM UNNEST([1,2]) AS x |> AGGREGATE mark_symbol(x => x, y => edits+hits+total+frames) AS chart";
+        std::fs::write(&path, text).unwrap();
+        let (mut session, first) = Session::open_single(path.to_str().unwrap()).await.unwrap();
+        if let Outcome::Failed(errors) = first {
+            panic!("{errors:?}");
+        }
+        let check = |session: &Session, edits: i64, hits: i64| {
+            let v = session.graph().unwrap().scheduled_values();
+            assert_eq!(v["frames"], ScalarValue::from(1_i64));
+            assert_eq!(v["edits"], ScalarValue::from(edits));
+            assert_eq!(v["hits"], ScalarValue::from(hits));
+            assert_eq!(v["total"], ScalarValue::from(edits + hits));
+        };
+        let click = || {
+            vec![frame(&[Event {
+                ty: types::CLICK.into(),
+                ..Event::default()
+            }])]
+        };
+        let paths = std::slice::from_ref(&path);
+        check(&session, 0, 0);
+        session.pushed(click()).await;
+        check(&session, 0, 1);
+
+        // Editing the producer keeps its consumer's accumulated count.
+        let edit = text.replace("type = 'click'", "type IN ('click', 'double_click')");
+        std::fs::write(&path, edit).unwrap();
+        assert!(!session.changed(paths).await.iter().any(Outcome::failed));
+        check(&session, 1, 1);
+
+        std::fs::write(&path, "SELECT !").unwrap();
+        assert!(session.changed(paths).await.iter().any(Outcome::failed));
+        assert!(session.reopen().await.iter().any(Outcome::failed));
+        session.pushed(click()).await;
+        check(&session, 1, 2);
+
+        std::fs::write(&path, text).unwrap();
+        assert!(!session.reopen().await.iter().any(Outcome::failed));
+        check(&session, 2, 2);
     }
 }

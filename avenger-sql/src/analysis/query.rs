@@ -604,8 +604,7 @@ impl Pass<'_> {
         definition: TextRange,
     ) -> Rows {
         if !self.module_context.is_empty()
-            && (same_path(names, &super::EVENTS.map(String::from))
-                || same_path(names, &super::NEW_EVENTS.map(String::from)))
+            && same_path(names, &super::EVENTS.map(String::from))
             && self.relations.iter().any(|r| r.visiting)
         {
             self.error(
@@ -629,8 +628,14 @@ impl Pass<'_> {
             self.diagnostics.push(diagnostic);
             return Rows::failed(vec![], vec![]);
         }
-        if same_path(names, &super::NEW_EVENTS.map(String::from)) {
-            return self.events_table(path_range, name, definition, true);
+        if matches!(names, [schema, table] if schema.eq_ignore_ascii_case("avenger")
+            && table.eq_ignore_ascii_case("new_events"))
+        {
+            self.error(
+                path_range,
+                "Use FROM NEW_EVENTS(avenger.events) to read new input rows.",
+            );
+            return Rows::failed(vec![], vec![]);
         }
         // A table with a schedule that no temporary table of the statements above names: the
         // read stands in the query of the table, or above its statement.
@@ -757,26 +762,22 @@ impl Pass<'_> {
         path_range: TextRange,
         name: String,
         definition: TextRange,
-        new: bool,
+        unread: bool,
     ) -> Rows {
         use avenger_chart::events;
-        let provider: std::sync::Arc<dyn datafusion::catalog::TableProvider> =
-            std::sync::Arc::new(datafusion::datasource::empty::EmptyTable::new(
-                avenger_streaming::EventQueue::numbered_schema(&events::schema())
-                    .expect("raw input has no seq field"),
-            ));
-        let (provider, path) = match new {
-            true => {
-                let stand_in: std::sync::Arc<dyn datafusion::catalog::TableProvider> =
-                    std::sync::Arc::new(super::NewEvents::new(provider));
-                (stand_in, super::NEW_EVENTS)
-            }
-            false => (provider, super::EVENTS),
+        let provider = Arc::new(datafusion::datasource::empty::EmptyTable::new(
+            avenger_streaming::EventQueue::numbered_schema(&events::schema())
+                .expect("raw input has no seq field"),
+        ));
+        let provider: Arc<dyn datafusion::catalog::TableProvider> = if unread {
+            Arc::new(super::NewEvents::new(provider))
+        } else {
+            provider
         };
         self.use_name(
             path_range,
             Definition::Table {
-                names: path.map(String::from).to_vec(),
+                names: super::EVENTS.map(String::from).to_vec(),
             },
         );
         let qualifier = self.qualifiers.fresh(&name);
@@ -829,15 +830,6 @@ impl Pass<'_> {
                 return Rows::failed(Vec::new(), Vec::new());
             }
         };
-        match new {
-            true => {
-                self.streams
-                    .descriptions
-                    .push((path_range, "reads new events from avenger.events".into()));
-                self.statement_new_events.push(path_range);
-            }
-            false => self.event_reads.push(path_range),
-        }
         let vars = vec![RangeVar {
             name,
             definition: Some(definition),

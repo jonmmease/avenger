@@ -63,12 +63,15 @@ BEGIN
     |> SELECT phase AS action, pointed, captured_low, captured_high
   );
 
+  -- A fresh scrub matcher cannot finish a drag from before an edit.
+  -- End the drag at its current value, leaving ordinary playback alone.
   CREATE EVENT STREAM buttons AS (
     FROM avenger.events AS e
-    |> WHERE (type = 'click' AND button = 'left' AND mark_id IN ('prev', 'play', 'next'))
+    |> WHERE type = 'reload'
+      OR (type = 'click' AND button = 'left' AND mark_id IN ('prev', 'play', 'next'))
       OR (type = 'key_press' AND key IN (
         'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'Space'))
-    |> SELECT IF(type = 'click', mark_id, key) AS action,
+    |> SELECT CASE type WHEN 'reload' THEN 'interrupted' WHEN 'click' THEN mark_id ELSE key END AS action,
       e.domain.track.x[SAFE_OFFSET(0)] AS captured_low,
       e.domain.track.x[SAFE_OFFSET(1)] AS captured_high
   );
@@ -132,11 +135,11 @@ BEGIN
 
   CREATE EVENT STREAM hover_changes AS (
     FROM avenger.events
-    |> WHERE type IN ('cursor_moved', 'cursor_left')
-    |> SELECT IF(type = 'cursor_moved', IFNULL(mark_id, ''), '') AS target
+    |> WHERE type IN ('cursor_moved', 'cursor_left', 'reload')
+    |> SELECT type, IF(type = 'cursor_moved', IFNULL(mark_id, ''), '') AS target
     |> MATCH_RECOGNIZE(
       ALL ROWS PER MATCH PATTERN (changed)
-      DEFINE changed AS target != IFNULL(PREV(target), '')
+      DEFINE changed AS type = 'reload' OR target != IFNULL(PREV(target), '')
     )
   );
   SET hovered = IFNULL((
@@ -145,9 +148,9 @@ BEGIN
 
   CREATE EVENT STREAM focus_changes AS (
     FROM avenger.events
-    |> WHERE type IN ('focus', 'blur', 'key_press', 'mouse_down')
+    |> WHERE type IN ('focus', 'blur', 'key_press', 'mouse_down', 'reload')
       AND (type != 'key_press' OR key NOT IN ('Alt', 'CapsLock', 'Control', 'Shift', 'Super'))
-    |> SELECT type = 'key_press' OR (type = 'focus' AND key = 'Tab') AS visible
+    |> SELECT type = 'key_press' OR (type = 'focus' AND IFNULL(key = 'Tab', FALSE)) AS visible
   );
   SET ring = IFNULL((
     FROM NEW_EVENTS(focus_changes) |> ORDER BY seq DESC |> LIMIT 1 |> SELECT visible
