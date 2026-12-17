@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "avenger-wasm-component",
+    "avenger-wasmtime",
     "avenger-sql-external-functions",
     "avenger-sql-wasm-functions",
     "avenger-js-npm",

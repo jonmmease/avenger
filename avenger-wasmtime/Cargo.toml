@@ -1,0 +1,13 @@
+[package]
+name = "avenger-wasmtime"
+version = "0.1.0"
+edition = "2021"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
+avenger-wasm-component = { path = "../avenger-wasm-component", features = ["inspect"] }
+datafusion.workspace = true
+wasmtime = { version = "=49.0.7", default-features = false, features = ["runtime", "std", "cranelift", "component-model", "anyhow", "gc-drc"] }
+
+[dev-dependencies]
+wat = "=1.264.0"
