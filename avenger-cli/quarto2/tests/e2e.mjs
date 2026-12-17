@@ -52,7 +52,9 @@ const blocks = [...page.matchAll(/<code class="[^"]*\bavenger-sql\b[^"]*">([\s\S
 const text = (html) => html.replace(/<[^>]+>/g, "");
 assert.ok(!blocks.some((block) => text(block).includes("nope")), "the code of an `echo: false` cell");
 // The grammar of avenger-sql highlights the echoed code.
-assert.match(blocks[1], /class="hl-keyword"/);
+for (const word of ["IF", "CASE", "WHEN", "END"]) {
+  assert.ok(blocks[1].includes(`class="hl-keyword">${word}<`), blocks[1]);
+}
 assert.match(blocks[1], /class="hl-function"/);
 const figures = readdirSync(join(project, "report.av_files", "figure-html"));
 assert.equal(figures.filter((name) => name.endsWith(".svg")).length, 1);

@@ -161,13 +161,17 @@ fn a_result_of_rows_draws_as_a_table() {
     let (_directory, root) = project();
     let document = root.join("report.av.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin |> SELECT Origin, cars\n```\n";
+    let text = "```{avenger-sql}\nIMPORT MODULE summaries.*; FROM heavy_by_origin |> IF TRUE THEN (|> SELECT Origin, cars) ELSE (|> SELECT missing) |> CASE WHEN cars > 0 THEN (|> SELECT 'included' AS Origin, cars) ELSE (|> WHERE FALSE) END\n```\n";
     let (status, response) = engine(&request(&document, text));
     assert_eq!(status, 0, "{response}");
     let svg = response["cells"][0]["outputs"][0]["data"]["image/svg+xml"]
         .as_str()
         .unwrap();
-    assert!(svg.contains("Origin"), "{}", &svg[..200]);
+    assert!(
+        svg.contains("Origin") && svg.contains("included"),
+        "{}",
+        &svg[..200]
+    );
 }
 
 /// The SVG of the output `output` of the cell `cell` of `response`.
