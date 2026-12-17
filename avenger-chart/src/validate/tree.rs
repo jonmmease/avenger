@@ -83,6 +83,14 @@ impl Checker<'_> {
                 classes(&t.classes, path)?;
                 role(&t.role, path)?;
                 non_negative(t.min_width.map(f64::from), path)?;
+                non_negative(
+                    t.border_width.map(f64::from),
+                    &format!("{path}.border_width"),
+                )?;
+                non_negative(
+                    t.border_radius.map(f64::from),
+                    &format!("{path}.border_radius"),
+                )?;
                 positive(t.font_size.map(f64::from), path)?;
                 let value = self.values.scalar(t.value.as_ref(), path)?;
                 if let Some(candidates) = &t.measure_over {
@@ -1316,6 +1324,8 @@ impl proto::Layout {
             }
         }
         for (name, value) in [
+            ("border_width", self.border_width),
+            ("border_radius", self.border_radius),
             ("row_gap", self.row_gap),
             ("column_gap", self.column_gap),
             ("padding_top", self.padding_top),

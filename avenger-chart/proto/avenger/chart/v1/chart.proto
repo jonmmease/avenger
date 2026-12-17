@@ -653,6 +653,14 @@ message Layout {
   string position_anchor = 34;
   // Use center to center unpinned axes or none for normal alignment.
   string position_area = 35;
+  // CSS background color of the box.
+  string background = 36;
+  // CSS border color. Setting a color also sets the border style to solid.
+  string border_color = 37;
+  // Border width in CSS pixels. Zero hides the border.
+  optional float border_width = 38;
+  // Corner radius in CSS pixels. Zero gives square corners.
+  optional float border_radius = 39;
 }
 
 message LayoutItem {
@@ -722,4 +730,12 @@ message TextBox {
   repeated string classes = 13;
   repeated PartitionValue partition = 14;
   ViewScope view_scope = 15;
+  // CSS background color of the box.
+  string background = 16;
+  // CSS border color. Setting a color also sets the border style to solid.
+  string border_color = 17;
+  // Border width in CSS pixels. Zero hides the border.
+  optional float border_width = 18;
+  // Corner radius in CSS pixels. Zero gives square corners.
+  optional float border_radius = 19;
 }

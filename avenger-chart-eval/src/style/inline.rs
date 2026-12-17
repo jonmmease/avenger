@@ -46,6 +46,10 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
             "position_anchor",
             "position_area",
             "justify_items",
+            "background",
+            "border_color",
+            "border_width",
+            "border_radius",
         ],
     ),
     (
@@ -82,6 +86,10 @@ pub const STYLE_FIELDS: &[(&str, &[Element], &[&str])] = &[
         "TextBox",
         &[Element::Plot],
         &[
+            "background",
+            "border_color",
+            "border_width",
+            "border_radius",
             "text_align",
             "font_family",
             "font_size",
@@ -564,22 +572,23 @@ fn guide_labels(tree: &mut Styled, node: NodeId, labels: Option<&proto::Labels>)
     px(tree, node, Property::Margin, labels.margin);
 }
 
-/// The box behind a legend or an attribution, as `background`, `border-color` with a solid
-/// `border-style`, `border-radius`, and `padding` of its node.
+/// Inline decoration shared by layouts, text boxes, legends and attributions.
 fn boxed(
     tree: &mut Styled,
     node: NodeId,
     background: &str,
     border_color: &str,
+    border_width: Option<f32>,
     border_radius: Option<f32>,
     padding: Option<f32>,
 ) {
     color(tree, node, Property::Background, background);
-    // A border color draws a solid border, whose width the styles give.
+    // A color supplies a solid border. Its width can still come from CSS.
     if !border_color.is_empty() {
         color(tree, node, Property::BorderColor, border_color);
         set(tree, node, Property::BorderStyle, "solid");
     }
+    px(tree, node, Property::BorderWidth, border_width);
     px(tree, node, Property::BorderRadius, border_radius);
     for property in [
         Property::PaddingTop,
@@ -1164,6 +1173,7 @@ fn legend_box(tree: &mut Styled, node: NodeId, legend: &proto::Legend) {
         node,
         &legend.background,
         &legend.border_color,
+        None,
         legend.border_radius,
         legend.padding,
     );
@@ -1254,6 +1264,7 @@ pub(crate) fn attribution(tree: &mut Styled, node: NodeId, attribution: &proto::
         node,
         &attribution.background,
         &attribution.border_color,
+        None,
         attribution.border_radius,
         attribution.padding,
     );
@@ -1324,6 +1335,15 @@ pub(crate) fn layout(tree: &mut Styled, node: NodeId, p: &proto::Layout) {
         Value,
     };
     use proto::track::Size;
+    boxed(
+        tree,
+        node,
+        &p.background,
+        &p.border_color,
+        p.border_width,
+        p.border_radius,
+        None,
+    );
     for (prop, template) in [
         (Property::GridTemplateColumns, &p.grid_template_columns),
         (Property::GridTemplateRows, &p.grid_template_rows),
@@ -1507,6 +1527,15 @@ pub(crate) fn item(tree: &mut Styled, node: NodeId, p: &proto::LayoutItem) {
 }
 
 pub(crate) fn text_box(tree: &mut Styled, node: NodeId, p: &proto::TextBox) {
+    boxed(
+        tree,
+        node,
+        &p.background,
+        &p.border_color,
+        p.border_width,
+        p.border_radius,
+        None,
+    );
     font(
         tree,
         node,

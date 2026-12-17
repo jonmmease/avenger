@@ -111,7 +111,7 @@ The direct children of `plot[type=layout]` are plots, widgets and reserved blank
 .tools > plot > plot-area { background: white; }
 ```
 
-A `layout` or `text_box` can have a background and border on its own, in a composition or as an overlay. Use `plot-area` to decorate the drawing rectangle inside a coordinate plot.
+A `layout` or `text_box` can have a background and border on its own, in a composition or as an overlay. The SQL options `background`, `border_color`, `border_width` and `border_radius` on `layout`, `layout_agg` and `text_box` set the corresponding CSS properties. An explicit border color also sets `border-style: solid`. A stylesheet can supply omitted properties or override inline values with `!important`. Use `plot-area` to decorate the drawing rectangle inside a coordinate plot.
 
 A row is the default. Set `flex-direction: column` for a single column. The `flex` shorthand accepts `auto`, `none` or all three values for growth, shrinkage and basis. Set `flex-wrap: wrap` to break a row across lines. Use `flex: 0 0 100px` for a 100-pixel basis without growth or shrinkage. Minimum and maximum sizes still apply. A hidden child keeps its place only when its chart reserves a slot.
 

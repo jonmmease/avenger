@@ -680,6 +680,8 @@ async fn layout_slots_keep_empty_charts_and_drop_null_children() {
         ("text_box(1,measure_over=>['hello'])", "measure_over"),
         ("text_box(1,measure_over=>[1.5])", "measure_over"),
         ("text_box(1,min_width=>n)", "constant"),
+        ("text_box(1, border_radius => -1)", "border_radius"),
+        ("layout(border_width => -1)", "border_width"),
         (
             "layout(text_box(1), grid_template_rows=>[])",
             "grid_template_rows",
@@ -819,6 +821,34 @@ async fn layout_agg_keeps_reserved_nulls_in_order() {
         .map(|n| n.item.as_ref().unwrap().basis.unwrap())
         .collect::<Vec<_>>();
     assert_eq!(bases, [FlexBasis(1.), FlexBasis(3.)]);
+}
+
+#[tokio::test]
+async fn layout_aggregate_and_text_keep_inline_decoration_and_zero_widths() {
+    use proto::node::Node;
+    let c = chart(
+        "FROM UNNEST([1]) AS n |> AGGREGATE layout_agg(
+        text_box(n, background=>'navy', border_color=>'white', border_width=>2, border_radius=>0),
+        background=>'white', border_color=>'navy', border_width=>0, border_radius=>8
+    ) AS chart",
+    )
+    .await;
+    let Some(Node::Layout(p)) = &c.root().node else {
+        panic!()
+    };
+    assert_eq!(
+        (p.background.as_str(), p.border_color.as_str()),
+        ("white", "navy")
+    );
+    assert_eq!((p.border_width, p.border_radius), (Some(0.), Some(8.)));
+    let Some(Node::Text(t)) = &p.children[0].node else {
+        panic!()
+    };
+    assert_eq!(
+        (t.background.as_str(), t.border_color.as_str()),
+        ("navy", "white")
+    );
+    assert_eq!((t.border_width, t.border_radius), (Some(2.), Some(0.)));
 }
 
 #[tokio::test]

@@ -55,6 +55,43 @@ fn svg_size(svg: &str) -> [f32; 2] {
 }
 
 #[test]
+fn inline_layout_and_text_decoration_follow_the_cascade() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("avenger.toml"), "").unwrap();
+    std::fs::write(
+        root.join("boxes.av.sql"),
+        "FROM UNNEST([1]) AS n |> SELECT layout(
+        text_box('OK', classes=>['label'], background=>'#cedafa', border_color=>'#27396c'),
+        classes=>['panel'], padding=>16, background=>'#eafffa',
+        border_color=>'#307568', border_width=>3, border_radius=>12) AS chart;",
+    )
+    .unwrap();
+    let render = || {
+        let (code, _, error) = avenger(root, &["render", "boxes.av.sql", "-o", "boxes.svg"]);
+        assert_eq!(code, 0, "{error}");
+        std::fs::read_to_string(root.join("boxes.svg")).unwrap()
+    };
+    let plain = render();
+    for color in ["#cedafa", "#27396c", "#eafffa", "#307568"] {
+        assert!(plain.contains(color), "{color}");
+    }
+    assert!(plain.contains(r#"stroke-width="3""#));
+    std::fs::create_dir(root.join("styles")).unwrap();
+    std::fs::write(
+        root.join("styles/main.css"),
+        ".label { background: #efb277 !important; border-width: 4px }
+         .panel { background: #994411; border-width: 0 !important }",
+    )
+    .unwrap();
+    let styled = render();
+    assert!(styled.contains("#efb277") && !styled.contains("#cedafa"));
+    assert!(styled.contains("#eafffa") && !styled.contains("#994411"));
+    assert!(!styled.contains("#307568") && styled.contains("#27396c"));
+    assert!(styled.contains(r#"stroke-width="4""#));
+}
+
+#[test]
 fn a_childless_layout_paints_a_swatch_in_flex_and_grid() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

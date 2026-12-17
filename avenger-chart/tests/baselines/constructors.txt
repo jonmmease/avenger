@@ -385,7 +385,7 @@ selection_domain.fallback(value, explicit, summary)
   value (positional): Boolean -> explicit; integer -> explicit; float -> explicit; string -> explicit; array -> explicit; struct -> explicit; other -> explicit
   explicit: any constant
   summary: any constant
-text_box(value, measure_over, min_width, syntax, format, text_align, font_family, font_size, font_weight, color, id, role, classes)
+text_box(value, measure_over, min_width, syntax, format, text_align, font_family, font_size, font_weight, color, id, role, classes, background, border_color, border_width, border_radius)
   min_width: number
   syntax: one of plain, plain_lines, typst
   format: format pattern
@@ -397,6 +397,10 @@ text_box(value, measure_over, min_width, syntax, format, text_align, font_family
   id: string
   role: string
   classes: array of string
+  background: string
+  border_color: string
+  border_width: number
+  border_radius: number
 layer(chart, id, title, attribution, tools, resolve, width, height, classes, role, max_width, max_height, min_width, min_height, preferred_width, preferred_height)
   id: string
   title: Boolean -> display; Typst markup -> text; title(...)
@@ -435,7 +439,7 @@ vconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_
   title: Boolean -> display; Typst markup -> text; title(...)
   classes: array of string
   role: string
-layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padding, padding_top, padding_right, padding_bottom, padding_left, align_items, justify_content, id, role, classes, interactive, keys, grid_template_columns, grid_template_rows, justify_items, position, top, right, bottom, left, anchor_name, position_anchor, position_area)
+layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padding, padding_top, padding_right, padding_bottom, padding_left, align_items, justify_content, id, role, classes, interactive, keys, grid_template_columns, grid_template_rows, justify_items, position, top, right, bottom, left, anchor_name, position_anchor, position_area, background, border_color, border_width, border_radius)
   display: one of flex, none, grid
   flex_direction: one of row, column
   flex_wrap: one of nowrap, wrap
@@ -465,6 +469,10 @@ layout(chart, display, flex_direction, flex_wrap, gap, row_gap, column_gap, padd
   anchor_name: string
   position_anchor: string
   position_area: string
+  background: string
+  border_color: string
+  border_width: number
+  border_radius: number
 facet_row(chart, key, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, facet, classes, role)
   id: string
   resolve: resolve(...)
