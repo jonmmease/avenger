@@ -310,7 +310,8 @@ async function twoGraphs() {
 }
 
 // The two components share one document. A bad conversion in the first producer
-// reports once. Both clicks must still reach the second component.
+// reports once. The second component merges live presses with completed
+// matches. Wait for each press to publish before sending its release.
 async function streamFailure() {
   const page = await browser.newPage();
   const diagnostics = [];
@@ -337,11 +338,15 @@ async function streamFailure() {
     return charts.length === 2 && charts.every(el => el.drawn);
   });
   const canvas = page.locator("avenger-chart canvas").last();
-  for (const n of [1, 2]) {
-    await canvas.click();
+  await canvas.hover();
+  for (const n of [1, 3]) {
+    await page.mouse.down();
     await page.waitForFunction(n => updates.length >= n, n);
+    await page.mouse.up();
+    await page.waitForFunction(n => updates.length > n, n);
   }
-  assert.deepEqual(await page.evaluate(() => updates), [1, 1]);
+  await page.waitForFunction(() => streamWarnings.includes("stream"));
+  assert.deepEqual(await page.evaluate(() => updates), [1, 1, 1, 1]);
   const warnings = await page.evaluate(() => streamWarnings);
   assert.deepEqual(warnings, ["stream"]);
   assert.equal(diagnostics.length, 1);

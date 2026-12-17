@@ -21,15 +21,32 @@ FROM one_row |> SELECT failed_count(id => 'broken') AS chart
 
 ```{avenger-sql}
 #| echo: false
-CREATE COMPONENT click_count()
+CREATE COMPONENT gesture_count()
 BEGIN
-    DECLARE clicks INT64 DEFAULT 0;
-    CREATE EVENT STREAM presses AS (
-        FROM avenger.events |> WHERE type = 'click' |> SELECT seq
+    DECLARE transitions INT64 DEFAULT 0;
+    CREATE EVENT STREAM phases AS (
+        FROM avenger.events
+        |> WHERE type IN ('mouse_down', 'mouse_up')
+        |> SELECT type
+        |> MATCH_RECOGNIZE(
+            MEASURES CLASSIFIER() AS phase ALL ROWS PER MATCH
+            PATTERN (press release?)
+            DEFINE press AS type = 'mouse_down', release AS type = 'mouse_up'
+        )
     );
-    SET clicks = clicks + (FROM NEW_EVENTS(presses) |> AGGREGATE COUNT(*));
+    CREATE EVENT STREAM starts AS (FROM phases |> WHERE phase = 'press' |> SELECT seq);
+    CREATE EVENT STREAM pairs AS (
+        FROM phases
+        |> MATCH_RECOGNIZE(
+            MEASURES FIRST(seq) AS began
+            PATTERN (a b)
+            DEFINE a AS phase = 'press', b AS phase = 'release'
+        )
+    );
+    CREATE EVENT STREAM changes AS (FROM MERGE_EVENTS(starts, pairs));
+    SET transitions = transitions + (FROM NEW_EVENTS(changes) |> AGGREGATE COUNT(*));
     FROM one_row
-    |> AGGREGATE mark_text(text => CONCAT('Clicks ', CAST(clicks AS STRING)), width => 240, height => 80) AS chart;
+    |> AGGREGATE mark_text(text => CONCAT('Transitions ', CAST(transitions AS STRING)), width => 240, height => 80) AS chart;
 END;
-FROM one_row |> SELECT click_count(id => 'healthy') AS chart
+FROM one_row |> SELECT gesture_count(id => 'healthy') AS chart
 ```
