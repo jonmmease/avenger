@@ -1,0 +1,15 @@
+[package]
+name = "avenger-sql-wasm-functions"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+avenger-sql-external-functions = { path = "../avenger-sql-external-functions" }
+avenger-wasm-component = { path = "../avenger-wasm-component" }
+datafusion.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+
+[dev-dependencies]
+avenger-wasm-component = { path = "../avenger-wasm-component", features = ["inspect"] }

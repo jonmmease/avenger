@@ -1,0 +1,9 @@
+[package]
+name = "avenger-sql-external-functions"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde.workspace = true
+datafusion.workspace = true
+avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
