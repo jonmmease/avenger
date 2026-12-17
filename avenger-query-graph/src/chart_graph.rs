@@ -40,7 +40,7 @@ use avenger_common::time::{SystemTime, UNIX_EPOCH};
 use avenger_selection::{Clause, Resolution, SelectionState};
 pub use avenger_selection::{Focus, FocusDimension};
 use avenger_selection_datafusion::preaggregate;
-use avenger_streaming::EventQueue;
+use avenger_streaming::{producer::Producer, EventQueue};
 use datafusion::{
     arrow::{
         array::{AsArray, RecordBatch},
@@ -985,7 +985,18 @@ enum Of {
 #[derive(Clone)]
 struct Events {
     log: EventQueue,
+    producers: Arc<[Arc<Producer>]>,
 }
+
+impl Events {
+    fn new(log: EventQueue) -> Self {
+        Self {
+            log,
+            producers: Arc::default(),
+        }
+    }
+}
+
 /// The final binding of a script variable at the point being inspected.
 pub enum InspectionBinding {
     Constant(ScalarValue),
@@ -1126,7 +1137,7 @@ impl ChartGraph {
         let mut registered = state.clone();
         let wasm_owner = avenger_sql_wasm_functions::register(&mut registered);
         let state = &registered;
-        let events = events.cloned().map(|log| Events { log });
+        let events = events.cloned().map(Events::new);
         let joined = plans
             .into_iter()
             .map(subqueries_as_joins)
@@ -1280,6 +1291,7 @@ impl ChartGraph {
             plans.push(plan);
         }
         self.variables = variables;
+        self.bind_streams();
         Ok(self)
     }
 
@@ -1399,22 +1411,21 @@ impl ChartGraph {
             });
             plans.push(plan);
         }
+        self.bind_streams();
         Ok(self)
     }
 
-    /// The events since the last tick of each statement on a schedule that reads them, once
-    /// each.
+    fn readers(&self) -> impl Iterator<Item = &NewEvents> {
+        self.values
+            .iter()
+            .filter_map(|v| v.new_events.as_ref())
+            .chain(self.tables.iter().filter_map(|t| t.new_events.as_ref()))
+    }
+
+    /// One binding per statement. A tuple can share the same binding.
     fn new_events(&self) -> Vec<&NewEvents> {
-        let values = self
-            .values
-            .iter()
-            .filter_map(|value| value.new_events.as_ref());
-        let tables = self
-            .tables
-            .iter()
-            .filter_map(|table| table.new_events.as_ref());
         let mut found: Vec<&NewEvents> = Vec::new();
-        for events in values.chain(tables) {
+        for events in self.readers() {
             if !found.iter().any(|known| known.same(events)) {
                 found.push(events);
             }
@@ -1422,14 +1433,20 @@ impl ChartGraph {
         found
     }
 
-    fn producers(&self) -> Vec<Arc<avenger_streaming::producer::Producer>> {
+    /// The dependency order changes only when the graph acquires readers.
+    /// Share it across all subsequent deliveries, draws and checkpoints.
+    fn bind_streams(&mut self) {
         let mut order = vec![];
-        for reader in self.new_events() {
-            if let Some(source) = &reader.source {
-                source.register(&mut order)
-            }
+        for source in self.readers().filter_map(|reader| reader.source.as_ref()) {
+            source.register(&mut order);
         }
-        order
+        if let Some(events) = &mut self.events {
+            events.producers = order.into();
+        }
+    }
+
+    fn producers(&self) -> &[Arc<Producer>] {
+        self.events.as_ref().map_or(&[], |events| &events.producers)
     }
 
     /// Root failures persist for the lifetime of the session. Descendants
@@ -1457,13 +1474,13 @@ impl ChartGraph {
 
     /// Whether this document has a reader of raw or derived events.
     pub fn reads_events(&self) -> bool {
-        !self.new_events().is_empty()
+        self.readers().next().is_some()
     }
     async fn append(&self, frames: Vec<RecordBatch>) -> Result<bool> {
         let Some(events) = &self.events else {
             return plan_err!("a graph without a log of events takes no frame");
         };
-        let producers = self.producers();
+        let producers = &events.producers;
         let mut accepted = vec![];
         let mut refused = None;
         for frame in frames.into_iter().filter(|frame| frame.num_rows() > 0) {
@@ -1478,7 +1495,7 @@ impl ChartGraph {
         }
         // A bad frame cannot undo an earlier append. Install any faults in
         // the accepted prefix before the model or a later clock can run.
-        let faulted = avenger_streaming::producer::deliver(&producers, &accepted).await?;
+        let faulted = avenger_streaming::producer::deliver(producers, &accepted).await?;
         if faulted {
             self.block_dependents();
         }
@@ -2078,7 +2095,7 @@ impl ChartGraph {
         let wasm_owner = avenger_sql_wasm_functions::register(&mut registered);
         let state = &registered;
         let store = ResultStore::new(STORE);
-        let events = log.map(|log| Events { log });
+        let events = log.map(Events::new);
         for index in 0..plans.len() {
             if !charts.iter().any(|chart| chart.plan == Some(index)) {
                 return internal_err!("the plan {index} of a baked graph is of no chart");
@@ -2124,8 +2141,8 @@ impl ChartGraph {
         for writer in &mut graph.writers {
             writer.reset_inputs();
         }
-        let read = !graph.new_events().is_empty();
-        graph.events = events.filter(|_| read);
+        graph.events = events.filter(|_| graph.reads_events());
+        graph.bind_streams();
         graph.seed()?;
         Ok(graph)
     }
@@ -2236,7 +2253,7 @@ impl ChartGraph {
         let mut used: Vec<usize> = Vec::new();
         let log = self.events.as_ref().map(|events| &events.log);
         let new_events = self.new_events();
-        let (streams, readers) = streams::encode(&self.producers(), &new_events, state)?;
+        let (streams, readers) = streams::encode(self.producers(), &new_events, state)?;
         // The position of the events since the last tick of a statement among the file's.
         let events_at = |events: &Option<NewEvents>| {
             let events = events.as_ref()?;

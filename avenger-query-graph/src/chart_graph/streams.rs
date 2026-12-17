@@ -4,7 +4,7 @@ use super::*;
 use avenger_datafusion_transforms::codec::{decode_pattern, encode_pattern};
 use avenger_streaming::{
     declaration::{MatchOutput, Recognition, Stream},
-    producer::{Producer, Producers},
+    producer::Producers,
 };
 use datafusion::datasource::empty::EmptyTable;
 use proto::{RecognitionFile, StreamFile, StreamPlanFile, StreamReaderFile};
@@ -315,7 +315,7 @@ impl ChartGraph {
     pub(super) fn stream_identity(&self) -> Vec<String> {
         let mut identity = Vec::new();
         let show = |p: &LogicalPlan| p.display_indent_schema().to_string();
-        let mut sources = self.producers();
+        let mut sources = self.producers().to_vec();
         sources.sort_by(|a, b| a.spec.name.cmp(&b.spec.name));
         for p in sources {
             let s = &p.spec;
