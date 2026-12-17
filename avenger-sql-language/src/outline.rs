@@ -435,6 +435,13 @@ fn keywords(node: &SyntaxNode) -> Vec<SyntaxToken> {
         .filter_map(|element| element.into_token())
         .filter(|token| !token.kind().is_trivia())
         .take_while(|token| token.kind() == SyntaxKind::PIPE || token.kind().is_keyword())
+        .take(
+            if matches!(node.kind(), SyntaxKind::PIPE_IF | SyntaxKind::PIPE_CASE) {
+                2
+            } else {
+                usize::MAX
+            },
+        )
         .collect()
 }
 

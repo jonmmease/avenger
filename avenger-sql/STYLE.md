@@ -99,7 +99,7 @@ This is the layout of avenger-sql scripts, which nests by a unit of 4 spaces. av
      ) AS o ON o.id = penguins.owner
   ```
 
-- A subpipeline, the term of a `RECURSIVE UNION` or a branch of an `IF`, stays on one line when it holds one pipe operator and fits. Otherwise, it breaks as a parenthesized query does, and each `|>` starts a line of its own.
+- A subpipeline, the term of a `RECURSIVE UNION` or a branch of `IF` or `CASE`, stays on one line when it holds one pipe operator and fits. Otherwise, it breaks as a parenthesized query does, and each `|>` starts a line of its own.
 
   ```sql
   |> RECURSIVE UNION ALL (
@@ -111,12 +111,17 @@ This is the layout of avenger-sql scripts, which nests by a unit of 4 spaces. av
 - An `IF` stays on one line when it fits. Otherwise, each `ELSEIF` and `ELSE` starts a line, at the place of the closing parenthesis of a subpipeline.
 
   ```sql
-  |> IF @by_name THEN (|> AGGREGATE AVG(delay) AS delay GROUP BY name AS label)
-     ELSEIF @by_month THEN (
-      |> AGGREGATE AVG(delay) AS delay GROUP BY month AS label
-      |> ORDER BY label
-     )
-     ELSE (|> AGGREGATE AVG(delay) AS delay GROUP BY carrier AS label)
+  |> IF detail THEN () ELSE (|> AGGREGATE COUNT(*) AS total)
+  ```
+
+- When a pipe `CASE` breaks, put each `WHEN` and `ELSE` on its own line and align `END` with `CASE`.
+
+  ```sql
+  |> CASE
+      WHEN @by_name THEN (|> AGGREGATE AVG(delay) AS delay GROUP BY name AS label)
+      WHEN @by_month THEN (|> AGGREGATE AVG(delay) AS delay GROUP BY month AS label)
+      ELSE (|> AGGREGATE AVG(delay) AS delay GROUP BY carrier AS label)
+     END
   ```
 
 ## Calls and lists in brackets

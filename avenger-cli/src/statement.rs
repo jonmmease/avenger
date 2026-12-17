@@ -415,6 +415,16 @@ fn operators(text: &str, query: &ast::Query) -> Vec<Operator> {
             let pipe = tokens.next()?;
             let keywords: Vec<String> = tokens
                 .take_while(|token| token.kind().is_keyword())
+                .take(
+                    if matches!(
+                        operator,
+                        ast::PipeOperator::PipeIf(_) | ast::PipeOperator::PipeCase(_)
+                    ) {
+                        1
+                    } else {
+                        usize::MAX
+                    },
+                )
                 .map(|token| token.text().to_uppercase())
                 .collect();
             let start = usize::from(pipe.text_range().start());

@@ -540,7 +540,26 @@ fn a_pipe_if_completes_its_keywords() {
     };
     assert!(keywords("FROM penguins |> $0").contains(&"IF".to_string()));
     assert!(keywords("FROM penguins |> IF bill_length_mm > 40 $0").contains(&"THEN".to_string()));
-    // A branch takes another condition or the `ELSE` that an `IF` requires, and nothing else.
+    assert!(keywords("FROM penguins |> $0").contains(&"CASE".into()));
+    assert!(keywords("FROM penguins |> CASE $0").contains(&"WHEN".into()));
+    let after = keywords("FROM penguins |> CASE WHEN TRUE THEN () $0");
+    for word in ["WHEN", "ELSE", "END"] {
+        assert!(after.iter().any(|w| w == word), "{after:?}");
+    }
+    let (known, _) = complete("DECLARE detail BOOL; FROM penguins |> IF $0");
+    assert!(labels(&known, CompletionKind::Keyword).contains(&"TRUE"));
+    assert!(!known
+        .items
+        .iter()
+        .any(|i| matches!(i.label.as_str(), "detail" | "species" | "RAND")));
+    let (params, _) = complete(
+        "CREATE TABLE FUNCTION f(src ANY TABLE, flag BOOL) AS (FROM src |> IF $0 THEN ())",
+    );
+    assert!(params.items.iter().any(|i| i.label == "flag"));
+    assert!(!params.items.iter().any(|i| i.label == "src"));
+    let (runtime, _) = complete("DECLARE detail BOOL; FROM penguins |> CASE WHEN $0");
+    assert!(runtime.items.iter().any(|i| i.label == "species"));
+    assert!(runtime.items.iter().any(|i| i.label == "detail"));
     for text in [
         "FROM penguins |> IF bill_length_mm > 40 THEN () $0",
         "FROM penguins |> IF bill_length_mm > 40 THEN () ELSEIF bill_length_mm > 30 THEN () $0",

@@ -18,7 +18,7 @@ use avenger_sql_syntax::{indent, TextEdit, TextRange};
 use crate::{Document, Offset};
 
 /// The characters after which [`Document::on_type`] can edit, the first of them first.
-pub const ON_TYPE_TRIGGERS: [char; 5] = ['\n', ')', ']', '>', ' '];
+pub const ON_TYPE_TRIGGERS: [char; 6] = ['\n', ')', ']', '>', ' ', ';'];
 
 /// The range of the bytes `start..end`.
 fn range(start: usize, end: usize) -> TextRange {
@@ -35,7 +35,13 @@ fn leading(line: &str) -> usize {
 fn clause_keywords(typed: &str) -> bool {
     let words: Vec<&str> = typed.split(' ').filter(|word| !word.is_empty()).collect();
     match words.as_slice() {
-        [word] if word.eq_ignore_ascii_case("AND") || word.eq_ignore_ascii_case("OR") => true,
+        [word]
+            if ["AND", "OR", "WHEN", "END"]
+                .iter()
+                .any(|kw| word.eq_ignore_ascii_case(kw)) =>
+        {
+            true
+        }
         [first, rest @ ..] => {
             avenger_sql_syntax::indent::starts_operator_clause(first)
                 && typed.chars().all(|c| c.is_ascii_alphabetic() || c == ' ')
@@ -95,6 +101,7 @@ impl Document {
             '\n' => true,
             ')' | ']' => typed.len() == 1 && typed.starts_with(ch),
             '>' => typed == "|>",
+            ';' => typed.eq_ignore_ascii_case("END;"),
             ' ' => clause_keywords(typed),
             _ => false,
         };

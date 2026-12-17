@@ -142,8 +142,8 @@ The statement takes a string literal in a script or a Quarto cell. All cells of 
 
 - `LOAD DATA INTO t` creates `t`, or appends to a `t` that an earlier `LOAD DATA` or `CREATE TABLE ... AS` of the script creates. `LOAD DATA OVERWRITE t` creates `t`, which no earlier statement of the script defines.
 - The options of files, in an external table's `OPTIONS (...)` and in `FROM FILES (...)`: `format` (`CSV`, `NEWLINE_DELIMITED_JSON` or `JSON`, `PARQUET`, `AVRO`, `ARROW`) and `uris` are required. CSV files take `skip_leading_rows` (0 or 1), `field_delimiter`, `quote`, `null_marker`, and `allow_quoted_newlines`, CSV and JSON files take `compression` (`GZIP`, `BZIP2`, `XZ`, `ZSTD`), and `hive_partition_uri_prefix`, the path of a directory, goes with `WITH PARTITION COLUMNS`. Without a list, `WITH PARTITION COLUMNS` reads the keys of the paths after the prefix, as `year=2025/month=01/`, each of the type that all its values have, as BigQuery detects them: `INT64`, else `DATE`, as `2025-01-31`, else `TIMESTAMP`, as `2025-01-31 16:00:00+00`, else `STRING`, so `month=01` is the `INT64` 1. `description` is an option of the table, in the `OPTIONS (...)` of `LOAD DATA`, a view, a table, or a schema. Other options of BigQuery's are errors.
-- A column of a column list or of `WITH PARTITION COLUMNS (...)` takes `OPTIONS (description = '...')`, as `(region STRING OPTIONS (description = 'The sales region'))`, and `ALTER TABLE t ALTER COLUMN c SET OPTIONS (description = '...'), ...` describes the columns of a table without a column list. `ALTER VIEW v ALTER COLUMN c SET OPTIONS (...), ...` describes the columns of a view, such as a column that the view's query computes. Each goes after the statement that defines its table or view in the same script and before the first statement that reads it, and `description = NULL` removes a description. Neither takes another action, and `ALTER TABLE` of a view and `ALTER VIEW` of a table are errors. A query keeps the description of a column that it reads, through a rename, a join, a key of `GROUP BY`, a pipe `WITH`, a column list, and a view, and a set operation and a pipe `IF` keep a description that every input gives. A computed column, an aggregate, `|> SET` of the column, and a recursive query have none.
-- A column's `OPTIONS` also take the options of a chart, beyond BigQuery: `title`, a string, and `scale`, `axis`, and `legend`, each a value that the option of a channel function takes, as `(amount FLOAT64 OPTIONS (title = 'Amount', scale = 'log', axis = axis(grid => FALSE)))`. Each value is a constant, so a variable or a query parameter in one is an error. `ALTER COLUMN ... SET OPTIONS` sets them as it sets a description, and `NULL` removes one. A query keeps them as a SQL function's body keeps the record of an argument: through reads, renames, joins, keys of `GROUP BY`, views, a column list, whose own options win, the calls that keep their scale, and a set operation or a pipe `IF` whose inputs agree on them. A mark channel that shows the column takes each option that its channel function takes, as its own, and skips the rest, as `axis` on `color`. The mark's own options win, and so do the options of an argument of a SQL function. Their style fields rank as a mark's own do: above a project's stylesheet, and below its `!important` rules. A column of a table with a schedule takes only a description.
+- A column of a column list or of `WITH PARTITION COLUMNS (...)` takes `OPTIONS (description = '...')`, as `(region STRING OPTIONS (description = 'The sales region'))`, and `ALTER TABLE t ALTER COLUMN c SET OPTIONS (description = '...'), ...` describes the columns of a table without a column list. `ALTER VIEW v ALTER COLUMN c SET OPTIONS (...), ...` describes the columns of a view, such as a column that the view's query computes. Each goes after the statement that defines its table or view in the same script and before the first statement that reads it, and `description = NULL` removes a description. Neither takes another action, and `ALTER TABLE` of a view and `ALTER VIEW` of a table are errors. A query keeps the description of a column that it reads, through a rename, a join, a key of `GROUP BY`, a pipe `WITH`, a column list, and a view, and a set operation and a pipe `CASE` keep a description that every input gives. A computed column, an aggregate, `|> SET` of the column, and a recursive query have none.
+- A column's `OPTIONS` also take the options of a chart, beyond BigQuery: `title`, a string, and `scale`, `axis`, and `legend`, each a value that the option of a channel function takes, as `(amount FLOAT64 OPTIONS (title = 'Amount', scale = 'log', axis = axis(grid => FALSE)))`. Each value is a constant, so a variable or a query parameter in one is an error. `ALTER COLUMN ... SET OPTIONS` sets them as it sets a description, and `NULL` removes one. A query keeps them as a SQL function's body keeps the record of an argument: through reads, renames, joins, keys of `GROUP BY`, views, a column list, whose own options win, the calls that keep their scale, and a set operation or a pipe `CASE` whose inputs agree on them. A mark channel that shows the column takes each option that its channel function takes, as its own, and skips the rest, as `axis` on `color`. The mark's own options win, and so do the options of an argument of a SQL function. Their style fields rank as a mark's own do: above a project's stylesheet, and below its `!important` rules. A column of a table with a schedule takes only a description.
 - A URI is a path or a `file:` URL with one `*` at most, and a URL of another scheme is an error. A path separates its names with `/` or `\`, and `?` and `#` are characters of its names, while a `file:` URL follows the syntax of URLs, so a `?` or a `#` in it starts its query or its fragment. The loader reads a relative path from the project's data root, `data` by default, wherever the file that writes the URI is, and decides whether it reads an absolute path, a path above that root, or a `file:` URL. The `*` matches any text in the name of a file in the directory before it, so no `/` or `\` follows it, and `[` and `?` are characters of the name. A URI that ends with `/` or `\` reads the files of its directory with the format's extension, as `.csv` or `.csv.gz`. Neither reads the files of a subdirectory. A URI that names a directory without a `/` or `\` at its end is an error, as is a URI that matches no file. A table without a column list takes the schema of its files: the first rows of the first CSV or JSON file that is not empty name and type its columns, the first row of a CSV file names them, and a JSON file whose first character is `[` is an array of objects. `null_marker` other than `''` is an error, since DataFusion's CSV reader reads only an empty field as null.
 
 A script can read files directly with `CREATE EXTERNAL TABLE` and `LOAD DATA INTO` or `LOAD DATA OVERWRITE`. These definitions belong to the script. File paths start at the project data root.
@@ -904,21 +904,44 @@ FROM cells
 
 ## Choices of a pipeline
 
-`|> IF condition THEN (subpipeline) [ELSEIF condition THEN (subpipeline) ...] ELSE (subpipeline)` runs the rows of its input through a branch. `ELSE` is required, and `ELSE ()` passes the rows through. The branches give the same names of columns in the same order, and each column takes the common type of its branches, as in a set operation. A branch reads the range variables of the input, and the rows after the operator have none, so `|> AS name` names them. A variable, which a checkbox can set, switches a chart between the rows and their means:
+Use `IF` to choose which operators the analyzer plans. Use `CASE` to choose a result when a query runs. In both forms the first true condition wins. False and null continue to the next condition. An omitted `ELSE` passes through the input, just like `ELSE ()`.
+
+### Analysis-time IF
+
+`|> IF condition THEN (subpipeline) [ELSEIF condition THEN (subpipeline) ...] [ELSE (subpipeline)]`
+
+All conditions must be constant Boolean expressions. The analyzer checks every condition and evaluates them in order until one is true. It parses every branch and resolves names and types only in the selected branch. The selected operators can change the columns, keep an alias or sort the result as they would directly in the pipeline.
+
+```sql
+CREATE TABLE FUNCTION choose_shape(src ANY TABLE, detail BOOL DEFAULT FALSE) AS (
+    FROM src
+    |> IF detail THEN () ELSE (|> AGGREGATE COUNT(*) AS total)
+);
+
+FROM UNNEST([1, 2]) AS n |> CALL choose_shape(detail => TRUE)
+```
+
+A condition can use literals, module constants and SQL scalar or table function parameters bound to constant arguments, including defaults. Use `BOOL`, `INT64`, `FLOAT64`, `STRING` and `NULL` with parentheses, arithmetic, comparisons, `NOT`, `AND`, `OR`, `IS [NOT] NULL`, `CAST` and `SAFE_CAST`. A column, a declared variable, a query parameter, a subquery or a function call requires a runtime choice.
+
+### Runtime CASE
+
+`|> CASE WHEN condition THEN (subpipeline) [WHEN condition THEN (subpipeline) ...] [ELSE (subpipeline)] END`
+
+The branches give the same names of columns in the same order, and each column takes the common type of its branches, as in a set operation. A branch reads the range variables of the input, and the rows after the operator have none, so `|> AS name` names them. A variable, which a checkbox can set, switches a chart between the rows and their means:
 
 ```sql
 IMPORT MODULE fixture.*;
 DECLARE detail BOOL DEFAULT FALSE;
 FROM penguins
-|> IF detail THEN (|> SELECT species, body_mass_g)
-   ELSE (|> AGGREGATE AVG(body_mass_g) AS body_mass_g GROUP BY species)
+|> CASE WHEN detail THEN (|> SELECT species, body_mass_g)
+   ELSE (|> AGGREGATE AVG(body_mass_g) AS body_mass_g GROUP BY species) END
 |> AGGREGATE mark_symbol(x => species, y => body_mass_g) AS chart
 ```
 
 - A condition that reads no column of the input and calls no volatile function outside a subquery is scalar: a declared variable, a query parameter, or a subquery, such as `(FROM penguins |> AGGREGATE COUNT(*)) > 10000`. The scalar conditions choose one branch for every row before the rows run, and only that branch runs, on an input of no rows too. The rows keep the order of the branch.
 - A condition that reads a column of the input is per-row, and so is each condition after it. Each row goes to the branch of the first condition that holds, and `FALSE` and `NULL` pass it on. The rows of every branch come out with no order, and an `ORDER BY` that ends a per-row branch has a warning. A branch that no row reaches gives no rows, even an aggregate without groups. When scalar conditions come first, they choose first, and the per-row conditions run when none of them holds.
-- A subquery of a condition doesn't read a column of the input. A per-row condition holds no `IN` or `EXISTS` of a subquery: join the rows of the subquery before the `IF`, and test a column of the join. An aggregate or a window function in a condition is an error outside a subquery.
-- A per-row `IF` doesn't take the rows of the last run of a recursion, so a recursive term writes such a choice with `CASE` or `WHERE`. An `IF` doesn't read a column of the query around it.
+- A subquery of a condition doesn't read a column of the input. A per-row condition holds no `IN` or `EXISTS` of a subquery: join the rows of the subquery before the pipe `CASE`, and test a column of the join. An aggregate or a window function in a condition is an error outside a subquery.
+- A per-row pipe `CASE` doesn't take the rows of the last run of a recursion, so a recursive term writes such a choice with a `CASE` expression or `WHERE`. A pipe `CASE` doesn't read a column of the query around it.
 
 ## Rows of a group
 

@@ -32,7 +32,7 @@ async function check() {
       const [file] = document.querySelector("input").files;
       const path = "charts/test.av.sql";
       const probe = "charts/edit.av.sql";
-      const text = "IMPORT MODULE sources.*; FROM flights |> AGGREGATE SUM(DISTANCE) AS n |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart";
+      const text = "IMPORT MODULE sources.*; FROM flights |> IF TRUE THEN (|> AGGREGATE SUM(DISTANCE) AS n) ELSE (|> SELECT absent) |> CASE WHEN FALSE THEN (|> WHERE FALSE) WHEN n IS NULL THEN (|> WHERE FALSE) END |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart";
       const project = await openProject("sales", {
         "avenger.toml": "",
         "data/flights.parquet": new Uint8Array(await file.arrayBuffer()),
@@ -51,6 +51,12 @@ async function check() {
       const [chart] = await project.charts(path);
       if (!(await stale)) throw Error("An obsolete preview survived replacement");
       if (!(await project.language("hover", path, text.indexOf("SUM") + 1))) throw Error("Missing hover");
+
+      const guard = await project.language("completions", path, text.indexOf("TRUE"));
+      if (!guard.items.some(i => i.label === "TRUE") || guard.items.some(i => i.label === "DISTANCE"))
+        throw Error("Static IF guard completions");
+      const errors = await project.language("diagnostics", path);
+      if (errors.length) throw Error(JSON.stringify(errors));
 
       const restart = project.restartLanguage();
       const completion = await project.language("completions", path, text.indexOf("DISTANCE"));

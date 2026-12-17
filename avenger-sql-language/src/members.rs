@@ -771,6 +771,7 @@ impl Project {
             .path()
             .and_then(|path| path.names())
             .unwrap_or_default();
+        let guard = crate::completion::static_guard(&dot);
         let members: Vec<CompletionItem> = (self.exports(&names).iter())
             .filter(|export| match (host_array, self.export_is_tool(export)) {
                 (Some(HostArray::Tools), Some(true)) => true,
@@ -781,6 +782,7 @@ impl Project {
                 (None, _) => true,
             })
             .filter_map(|export| self.export_item(export))
+            .filter(|item| !guard || item.kind == CompletionKind::Constant)
             .collect();
         let labels: Vec<String> = members
             .iter()
@@ -868,7 +870,18 @@ impl Project {
             .and_then(|node| host_array_of(&node, &document.library));
         let in_tools = host_array == Some(HostArray::Tools);
         let in_controls = host_array == Some(HostArray::Controls);
+        let guard = token_before(&document.root(), completions.range.start())
+            .as_ref()
+            .is_some_and(crate::completion::static_guard);
         let offers = |kind: &CompletionKind| {
+            if guard {
+                // The document offers Boolean literals only at the start of a value.
+                return *kind == CompletionKind::Constant
+                    && completions
+                        .items
+                        .iter()
+                        .any(|i| i.kind == CompletionKind::Keyword && i.label == "TRUE");
+            }
             if *kind == CompletionKind::Table {
                 return completions.items.iter().any(|i| {
                     matches!(i.kind, CompletionKind::Table | CompletionKind::Query)

@@ -433,6 +433,24 @@ fn the_references_of_a_member_hold_its_bare_names_and_not_an_alias() {
 #[test]
 fn an_import_completes_the_members_of_its_module_and_a_bare_name_its_imports() {
     let mut project = bare_project();
+    for (guard, expected) in [
+        ("", true),
+        ("TRUE ", false),
+        ("CAST(1 AS ", false),
+        ("1 IS ", false),
+    ] {
+        let source = format!("IMPORT MODULE climate.*; FROM one_row |> IF {guard}");
+        project.add(TYPING, FileRole::Chart, &source);
+        let items = project
+            .completions(TYPING, (source.len() as u32).into())
+            .items;
+        assert_eq!(
+            items.iter().any(|i| i.label == "freezing"),
+            expected,
+            "{source}"
+        );
+        assert!(!items.iter().any(|i| i.label == "warm"));
+    }
     let typing = "IMPORT MODULE climate.\n";
     project.add(TYPING, FileRole::Chart, typing);
     let offset = at(&project, TYPING, "climate.", 0, "climate.".len());
