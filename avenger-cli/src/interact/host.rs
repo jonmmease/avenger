@@ -259,6 +259,7 @@ impl Host {
         inputs: &[Input],
         index: u64,
         count: u64,
+        mut timing: Option<&mut super::profile::Timing>,
     ) -> Result<Vec<usize>, String> {
         let now = self
             .origin
@@ -290,7 +291,18 @@ impl Host {
         // Opening the session already ran the schedules for frame zero.
         let at = (!elapsed.is_zero() && self.session.next_tick().is_some()).then_some(elapsed);
         let mut changed = Vec::new();
-        if let Some(outcome) = self.session.pass_from(reports.changes, frames, at).await {
+        let split = timing.as_deref_mut().map(|t| {
+            t.input(captured.len());
+            &mut t.update_end
+        });
+        let outcome = self
+            .session
+            .pass_with_timing(reports.changes, frames, at, split)
+            .await;
+        if let Some(t) = timing {
+            t.results();
+        }
+        if let Some(outcome) = outcome {
             let published = match &outcome {
                 Outcome::Published { change, .. } => Some(change.selections.clone()),
                 _ => None,

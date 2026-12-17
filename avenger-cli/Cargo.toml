@@ -92,6 +92,14 @@ avenger-wgpu = { path = "../avenger-wgpu" }
 image = { workspace = true, features = ["jpeg"] }
 resvg = { workspace = true }
 
+hdrhistogram = { version = "7.6", default-features = false }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+rustix = { version = "1", features = ["time"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [build-dependencies]
 cc = "1"
 

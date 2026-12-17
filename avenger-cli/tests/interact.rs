@@ -1950,3 +1950,84 @@ fn repeated_controls_read_only_their_private_timer_rows() {
     assert_eq!(pair(&trace[0], "received"), [5, 5]);
     assert_eq!(pair(&trace[0], "total"), [30, 15]);
 }
+
+#[test]
+fn profiling_preserves_replay_and_counts_only_completed_steps() {
+    let dir = project();
+    let target = dir.path().join("profile.av.sql");
+    let script = dir.path().join("steps.txt");
+    fs::write(&target, SIMPLE).unwrap();
+    fs::write(
+        &script,
+        "show charts\nrepeat 2\nrepeat 2\nwait 3f\nend\nkey Space\nend\nmove 80 90\nshow events",
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        let out = interact()
+            .arg(&target)
+            .arg("--script")
+            .arg(&script)
+            .args(["--fps", "60", "--log", "frames", "--json"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        json_lines(std::str::from_utf8(&out.stdout).unwrap()).collect::<Vec<_>>()
+    };
+    let mut measured = run(&["--profile"]);
+    let summary = measured.remove(measured.len() - 2);
+    assert_eq!(measured, run(&[]));
+    assert_eq!(summary["kind"], "profile");
+    assert_eq!(summary["frames"], 17);
+    assert_eq!(summary["metrics"]["wall"]["count"], 17);
+    assert!(summary["input_frames"].as_u64().unwrap() > 0);
+    assert_eq!(
+        summary["metrics"]["with_input"]["count"],
+        summary["input_frames"]
+    );
+    assert!(summary["metrics"].get("recording").is_none());
+    let slow = summary["slowest"].as_array().unwrap();
+    assert_eq!(slow.len(), 5);
+    assert!(slow
+        .windows(2)
+        .all(|w| w[0]["wall_ms"].as_f64() >= w[1]["wall_ms"].as_f64()));
+    for frame in slow {
+        assert!(matches!(frame["line"].as_u64(), Some(4 | 6 | 8)));
+        let sum: f64 = ["input_ms", "update_ms", "results_ms", "prepare_ms"]
+            .iter()
+            .map(|&key| frame[key].as_f64().unwrap())
+            .sum();
+        assert!((frame["wall_ms"].as_f64().unwrap() - sum).abs() < 1e-7);
+    }
+}
+
+#[test]
+fn profiling_an_empty_session_has_no_percentages() {
+    let dir = project();
+    let target = dir.path().join("profile.av.sql");
+    fs::write(&target, SIMPLE).unwrap();
+    let run = |extra: &[&str]| {
+        interact()
+            .arg(&target)
+            .args(["--script", "-", "--profile"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["--json"]);
+    assert!(out.status.success());
+    let messages = json_lines(std::str::from_utf8(&out.stdout).unwrap()).collect::<Vec<_>>();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["frames"], 0);
+    assert!(messages[0]["over_budget_pct"].is_null());
+    assert!(messages[0]["metrics"]["wall"]["p99_ms"].is_null());
+    assert_eq!(messages[1]["kind"], "end");
+    let out = run(&[]);
+    assert!(out.status.success() && out.stdout.is_empty());
+    let summary = String::from_utf8(out.stderr).unwrap();
+    assert!(summary.contains("0 frames") && !summary.contains('%'));
+}

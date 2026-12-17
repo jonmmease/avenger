@@ -4,6 +4,7 @@ mod cursor;
 mod encoder;
 mod host;
 mod input;
+mod profile;
 mod report;
 mod script;
 mod video;
@@ -38,6 +39,9 @@ pub(crate) struct Options {
     /// Use WGPU for PNG snapshots and video frames. The default is CPU rendering.
     #[arg(long)]
     wgpu: bool,
+    /// Report offscreen frame timings and the five slowest updates at the end of playback.
+    #[arg(long)]
+    profile: bool,
     /// Logical input size, WxH.
     #[arg(long)]
     size: Option<String>,
@@ -220,6 +224,7 @@ async fn play_script(
         }
     };
     let mut player = Player {
+        profile: options.profile.then(|| profile::Profile::new(options)),
         recorder: None,
         record_failed: false,
         recovered: false,
@@ -333,6 +338,9 @@ async fn play_script(
             println!("wrote {}  {frames} frames  {duration:.3}s", path.display());
         }
     }
+    if let Some(profile) = player.profile {
+        profile.report(options, &player.host, json);
+    }
     Ok(u8::from(player.recovered))
 }
 
@@ -388,6 +396,7 @@ fn json_diagnostic(report: crate::report::Report) {
 
 struct Player<'a> {
     host: Host,
+    profile: Option<profile::Profile>,
     recorder: Option<video::Recorder>,
     record_failed: bool,
     /// Playback continued after a diagnostic in the input stream.
@@ -651,8 +660,21 @@ impl Player<'_> {
                 .checked_add_signed(delta)
                 .ok_or("frame time out of range")?,
         );
-        let changed = self.host.tick(elapsed, inputs, idx, count).await?;
+        // Frame zero installs the initial state before the first command.
+        let mut timing = line
+            .filter(|_| self.profile.is_some())
+            .map(|l| profile::Timing::start(self.frame, l.number, idx + 1));
+        let changed = self
+            .host
+            .tick(elapsed, inputs, idx, count, timing.as_mut())
+            .await?;
+        if let Some(t) = &mut timing {
+            t.finish_tick(changed.len());
+        }
         if let Some(recorder) = &mut self.recorder {
+            if let Some(t) = &mut timing {
+                t.restart();
+            }
             if let Err(error) = recorder
                 .tick(&self.host, self.frame, self.options.fps)
                 .await
@@ -660,6 +682,12 @@ impl Player<'_> {
                 self.record_failed = true;
                 return Err(error);
             }
+            if let Some(t) = &mut timing {
+                t.recorded();
+            }
+        }
+        if let Some(t) = &mut timing {
+            t.restart();
         }
         let state = Snapshot::of(&self.host);
         let captured = self.host.recorded.take();
@@ -706,6 +734,9 @@ impl Player<'_> {
         self.previous = state;
         if let Some(pending) = &mut self.reports {
             pending.extend(captured);
+        }
+        if let (Some(profile), Some(t)) = (&mut self.profile, timing) {
+            profile.finish_frame(t);
         }
         self.frame += 1;
         Ok(())

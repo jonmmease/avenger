@@ -164,9 +164,21 @@ Query pages
   to page. A value of 0 for more means the entire SQL result was shown.
   There may still be rows beyond the requested LIMIT.
 
+Profiling
+  avenger interact chart.av.sql --script drag.txt --fps 60 --profile
+
+  Measure every simulation frame after setup, including waits. The budget
+  is 1000 / fps ms. Wall time covers input, graph update, query results
+  and scene preparation. It excludes drawing, recording and reporting.
+  with_input and with_changes show wall time for frames with captured
+  input or chart updates. The sets can overlap. A hover can change pixels
+  without a chart update. Replay runs as fast as possible.
+  The summary on stderr includes the five slowest frames and script lines.
+  --json emits one profile object immediately before end on completion.
+
 JSON replies
   --json writes one object per line to stdout. Check kind for step, report,
-  diagnostic, video or end. Match reports and steps to the 1-based input
+  diagnostic, video, profile or end. Match reports and steps to the 1-based input
   line using line, and script diagnostics using range.start.line. Blank
   lines and comments count. A step on line 0 is the initial frame.
   Inside a repeat, each [iteration, count] pair in repeat identifies a
