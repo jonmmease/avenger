@@ -133,11 +133,11 @@ impl Npm {
                     "Module {id} exceeds the 8 MiB module or 64 MiB graph limit"
                 ));
             }
-            if !pkg
+            if pkg
                 .integrity
                 .strip_prefix("sha512-")
                 .and_then(|s| STANDARD.decode(s).ok())
-                .is_some_and(|bytes| bytes.len() == 64)
+                .is_none_or(|bytes| bytes.len() != 64)
             {
                 return Err(format!("Invalid SHA-512 integrity for {id}"));
             }
