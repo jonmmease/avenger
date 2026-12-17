@@ -239,13 +239,30 @@ function report(group, phase, recoverable, elements = group.elements) {
 }
 
 function graphOf(element) {
-  const url = new URL(element.getAttribute("graph"), new URL(config.graphs ?? "", document.baseURI)).href;
-  const group = join("graph " + url, element);
+  const name = element.getAttribute("graph");
+  const base = new URL(config.graphs ?? "", document.baseURI);
+  const url = new URL(name, base).href;
+  const key = "graph " + url;
+  const group = join(key, element);
   if (!group.session) {
     group.url = url;
-    group.session = client.connect(url, config.javascript,
-      (...args) => group.update(...args),
-      (phase, recoverable) => report(group, phase, recoverable));
+    try {
+      let bindings = { javascript: config.javascript };
+      if (config.graphBindings) {
+        const matches = Object.keys(config.graphBindings).filter(path => new URL(path, base).href === url);
+        if (matches.length > 1) throw Error("Ambiguous graph bindings");
+        bindings = matches.length ? config.graphBindings[matches[0]] : {};
+        if (!bindings || typeof bindings !== "object") throw Error("Invalid graph bindings");
+      }
+      group.session = client.connect(url, bindings,
+        (...args) => group.update(...args),
+        (phase, recoverable) => report(group, phase, recoverable));
+    } catch (error) {
+      group.elements.delete(element);
+      groups.delete(key);
+      report(group, "bindings", false, [element]);
+      throw error;
+    }
   } else if (group.session.failed) {
     report(group, group.session.failed, false, [element]);
   } else if (group.elements.size === 1) {

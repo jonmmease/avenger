@@ -12,10 +12,15 @@ use wasm_bindgen_futures::future_to_promise;
 
 use crate::session::{GraphSession, RunError};
 
+const MAX_JS_DESCRIPTORS: usize = 32 << 20;
+const MAX_WASM_DESCRIPTORS: usize = 8 << 20;
+
 fn run_error(error: RunError) -> JsValue {
     let message = js_sys::Error::new(&error.to_string());
     if matches!(error, RunError::Guest(_)) {
         message.set_name("AvengerJavaScriptError");
+    } else if matches!(error, RunError::Wasm) {
+        message.set_name("AvengerWasmError");
     }
     message.into()
 }
@@ -27,6 +32,7 @@ fn run_error(error: RunError) -> JsValue {
 pub struct WorkerGraph {
     session: Rc<RefCell<GraphSession>>,
     _owner: Option<crate::browser::Registration>,
+    _wasm: Option<crate::wasm::Registration>,
 }
 
 #[wasm_bindgen]
@@ -43,7 +49,41 @@ impl WorkerGraph {
         Ok(WorkerGraph {
             session: Rc::new(RefCell::new(session)),
             _owner: None,
+            _wasm: None,
         })
+    }
+
+    /// Check identities and signatures before importing any published module.
+    #[wasm_bindgen(js_name=checkBindings)]
+    pub fn check_bindings(js: &str, wasm: &str) -> Result<(), JsError> {
+        let bad = || JsError::new("Invalid function definitions");
+        if js.len() > MAX_JS_DESCRIPTORS || wasm.len() > MAX_WASM_DESCRIPTORS {
+            return Err(bad());
+        }
+        let javascript: std::collections::BTreeMap<String, avenger_js::Definition> =
+            serde_json::from_str(js).map_err(|_| bad())?;
+        for (id, def) in javascript {
+            if !matches!(def.source, avenger_js::Body::Published { .. }) || id != def.id() {
+                return Err(bad());
+            }
+            def.validate().map_err(|_| bad())?;
+        }
+        let components: std::collections::BTreeMap<String, avenger_sql_wasm_functions::Definition> =
+            serde_json::from_str(wasm).map_err(|_| bad())?;
+        for (id, def) in components {
+            def.validate().map_err(|_| bad())?;
+            if id != def.id() {
+                return Err(bad());
+            }
+        }
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name=functionIds)]
+    pub fn function_ids(bytes: &[u8]) -> Result<String, JsError> {
+        let f = avenger_query_graph::proto::ChartGraphFile::from_bytes(bytes)
+            .map_err(|_| JsError::new("Invalid graph"))?;
+        Ok(serde_json::json!({"javascript":f.javascript,"wasm":f.wasm}).to_string())
     }
 
     /// Internal entry for trusted functions in the query worker. No module
@@ -53,11 +93,14 @@ impl WorkerGraph {
         bytes: &[u8],
         descriptors: &str,
         callbacks: js_sys::Map,
+        wasm_descriptors: &str,
+        factories: js_sys::Map,
     ) -> Result<WorkerGraph, JsError> {
         use avenger_query_graph::{chart_graph, javascript};
         let invalid = || JsError::new("Invalid JavaScript publication");
         if !js_sys::global().is_instance_of::<web_sys::DedicatedWorkerGlobalScope>()
-            || descriptors.len() > 32 << 20
+            || descriptors.len() > MAX_JS_DESCRIPTORS
+            || wasm_descriptors.len() > MAX_WASM_DESCRIPTORS
         {
             return Err(invalid());
         }
@@ -78,16 +121,49 @@ impl WorkerGraph {
             );
             modules.insert(id, std::sync::Arc::new(def));
         }
-        let (owner, policy) =
-            crate::browser::Registration::new(functions).map_err(|_| invalid())?;
         let ctx = avenger_sql::bake::baked_session().map_err(|_| invalid())?;
         let mut state = ctx.state();
-        javascript::install_published(&mut state, modules, policy).map_err(|_| invalid())?;
+        let owner = if !modules.is_empty() {
+            let (owner, policy) =
+                crate::browser::Registration::new(functions).map_err(|_| invalid())?;
+            javascript::install_published(&mut state, modules, policy).map_err(|_| invalid())?;
+            Some(owner)
+        } else {
+            None
+        };
+        let invalid = || JsError::new("Invalid Wasm publication");
+        let defs: std::collections::BTreeMap<String, avenger_sql_wasm_functions::Definition> =
+            serde_json::from_str(wasm_descriptors).map_err(|_| invalid())?;
+        let mut modules = avenger_query_graph::wasm::Modules::new();
+        let mut functions = std::collections::BTreeMap::new();
+
+        for (id, def) in defs {
+            let key = JsValue::from_str(&id);
+            let factory = factories
+                .get(&key)
+                .dyn_into::<js_sys::Function>()
+                .map_err(|_| invalid())?;
+            if def.id() != id {
+                return Err(invalid());
+            }
+            modules.insert(id.clone(), std::sync::Arc::new(def));
+            functions.insert(id, factory);
+        }
+        let wasm = if modules.is_empty() {
+            None
+        } else {
+            let (owner, policy) = crate::wasm::Registration::new(functions);
+            avenger_query_graph::wasm::install_published(&mut state, modules, policy)
+                .map_err(|_| invalid())?;
+            Some(owner)
+        };
+        let invalid = || JsError::new("Invalid published graph");
         let graph = chart_graph::ChartGraph::decode(bytes, &state).map_err(|_| invalid())?;
         let session = GraphSession::from_graph(graph).map_err(|_| invalid())?;
         Ok(Self {
             session: Rc::new(RefCell::new(session)),
-            _owner: Some(owner),
+            _owner: owner,
+            _wasm: wasm,
         })
     }
 
