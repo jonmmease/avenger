@@ -1,6 +1,6 @@
 wit_bindgen::generate!({
     path: "api.wit",
-    world: "guest",
+    world: "functions",
 });
 
 struct Square;

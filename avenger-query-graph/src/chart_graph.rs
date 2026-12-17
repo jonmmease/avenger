@@ -2353,7 +2353,10 @@ impl ChartGraph {
 
     /// Authorize exactly the calls that remain after baking. The publisher
     /// must include these checked modules outside the graph in a trusted package.
-    pub fn authorize_export(&mut self, policy: avenger_js::Policy) -> Result<Modules> {
+    pub fn authorize_export(
+        &mut self,
+        policy: avenger_sql_js_functions::Policy,
+    ) -> Result<Modules> {
         let Source::Baked {
             state,
             plans,
@@ -4748,7 +4751,7 @@ impl ChartGraph {
 impl ChartGraph {
     /// Speculative focus updates must never execute project code.
     pub fn has_javascript(&self) -> bool {
-        self.any_plan(|p| avenger_js::contains_js(p).unwrap_or(true))
+        self.any_plan(|p| avenger_sql_js_functions::contains_js(p).unwrap_or(true))
     }
     pub fn has_wasm(&self) -> bool {
         self.any_plan(|p| avenger_sql_wasm_functions::contains_wasm(p).unwrap_or(true))

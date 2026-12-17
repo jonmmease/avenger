@@ -4,10 +4,13 @@ Run these commands here, where Cargo can read `.cargo/config.toml`.
 
 ```sh
 rustup show active-toolchain
-cargo check --locked
+cargo check
 cargo build --release --locked --target-dir target
 avenger wasm check target/wasm32-unknown-unknown/release/square.wasm
 ```
+
+The first `cargo check` creates `Cargo.lock`. Commit it with the component
+source and use `--locked` for subsequent checks and builds.
 
 The toolchain file selects Rust 1.96.0 and the wasm32-unknown-unknown
 target. If the target or linker is missing, install the pinned toolchain

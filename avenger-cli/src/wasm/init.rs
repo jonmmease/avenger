@@ -31,7 +31,6 @@ fn files(language: Language) -> Vec<File> {
             template!("rust", ".cargo/config.toml"),
             template!("rust", ".gitignore"),
             template!("rust", "Cargo.toml"),
-            template!("rust", "Cargo.lock"),
             template!("rust", "rust-toolchain.toml"),
             template!("rust", "README.md"),
             template!("rust", "src/lib.rs"),
@@ -42,20 +41,19 @@ fn files(language: Language) -> Vec<File> {
                 template!("native", "README.md"),
                 template!("native", "FinishComponent.cmake"),
                 template!("native", "conanfile.txt"),
-                template!("native", "conan.lock"),
                 template!("native", "settings_user.yml"),
             ]);
             if matches!(language, Language::C) {
                 out.extend_from_slice(&[
                     template!("c", "CMakeLists.txt"),
-                    template!("c", "guest.c"),
-                    template!("c", "wasi"),
+                    template!("c", "functions.c"),
+                    template!("c", "conan-wasi.profile"),
                 ]);
             } else {
                 out.extend_from_slice(&[
                     template!("cpp", "CMakeLists.txt"),
-                    template!("cpp", "guest.cpp"),
-                    template!("cpp", "wasi"),
+                    template!("cpp", "functions.cpp"),
+                    template!("cpp", "conan-wasi.profile"),
                 ]);
             }
         }
@@ -69,7 +67,7 @@ pub(super) fn create(directory: &Path, language: Language) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Choose a guest directory without ..",
+            "Choose a component directory without ..",
         ));
     }
     let directory: PathBuf = directory.components().collect();
@@ -128,19 +126,20 @@ mod tests {
     #[test]
     fn accepts_a_new_nested_directory() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("guest project/new/.");
+        let dir = tmp.path().join("component project/new/.");
         create(&dir, Language::Rust).unwrap();
         assert!(dir.join("src/lib.rs").is_file());
         assert!(dir.join(".cargo/config.toml").is_file());
+        assert!(!dir.join("Cargo.lock").exists());
     }
     #[test]
     fn conflict_leaves_existing_project_intact() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().canonicalize().unwrap();
-        fs::write(path.join("Cargo.lock"), "existing").unwrap();
+        fs::write(path.join("Cargo.toml"), "existing").unwrap();
         assert!(create(&path, Language::Rust).is_err());
         assert_eq!(
-            fs::read_to_string(path.join("Cargo.lock")).unwrap(),
+            fs::read_to_string(path.join("Cargo.toml")).unwrap(),
             "existing"
         );
         assert_eq!(fs::read_dir(&path).unwrap().count(), 1);

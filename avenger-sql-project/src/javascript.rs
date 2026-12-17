@@ -1,6 +1,6 @@
 //! An execution host can prepare selected JavaScript modules before any
 //! variable, table or output plan runs. Static analysis never calls it.
-use avenger_js::Definitions;
+use avenger_sql_js_functions::Definitions;
 use datafusion::common::Result;
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 

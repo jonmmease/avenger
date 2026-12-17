@@ -151,10 +151,10 @@ pub(crate) fn header(
             if crate::ALLOW_JS.get() != Some(&true) {
                 return Err("Publishing trusted JavaScript requires AVENGER_ALLOW_JS=1".into());
             }
-            let bridge = format!("export default {};\n", avenger_js::BRIDGE);
+            let bridge = format!("export default {};\n", avenger_sql_js_functions::BRIDGE);
             let mut functions = BTreeMap::new();
             for (id, def) in modules {
-                avenger_js_analysis::check(def).map_err(|e| e.message)?;
+                avenger_sql_js_functions_analysis::check(def).map_err(|e| e.message)?;
                 let (source, _) = def.module_source().ok_or("Missing JavaScript source")?;
                 let url = write("functions", "js", source.as_bytes())?;
                 functions.insert(
@@ -259,10 +259,10 @@ fn publish_components(
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
         if let std::collections::btree_map::Entry::Vacant(item) = components.entry(digest.clone()) {
-            let translated = crate::wasm::translate::translate(snapshot)
+            let transpiled = crate::wasm::transpile::transpile(snapshot)
                 .map_err(|e| format!("Cannot publish {}: {e:#}", def.path))?;
             let mut cores = BTreeMap::new();
-            for (name, core) in translated.cores {
+            for (name, core) in transpiled.cores {
                 let mut gz = flate2::GzBuilder::new()
                     .mtime(0)
                     .operating_system(255)
@@ -275,8 +275,8 @@ fn publish_components(
                 )?;
                 cores.insert(name, json!({"url": url, "memories": core.memories}));
             }
-            let url = write("functions", "js", &translated.module)?;
-            item.insert(json!({"url":url,"cores":cores,"bindings":translated.bindings}));
+            let url = write("functions", "js", &transpiled.module)?;
+            item.insert(json!({"url":url,"cores":cores,"bindings":transpiled.bindings}));
         }
         functions.insert(id, json!({"digest":digest,"definition":def}));
     }
@@ -299,10 +299,11 @@ mod tests {
         "avenger-chart-web",
         "avenger-query-web",
         "avenger-query-graph",
-        "avenger-js",
+        "avenger-sql-js-functions",
         "avenger-sql-external-functions",
-        "avenger-wasm-component",
+        "avenger-sql-wasm-functions-interface",
         "avenger-sql-wasm-functions",
+        "avenger-sql-wasm-functions-browser",
         "avenger-lock",
         "avenger-streaming",
         "avenger-chart-datafusion",

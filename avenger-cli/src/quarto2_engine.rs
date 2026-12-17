@@ -528,7 +528,7 @@ async fn graph(
     // The graph of the cells' charts, baked in the session of a page, as a file.
     let mut javascript = queries
         .iter()
-        .any(|q| avenger_js::contains_js(q.frame().logical_plan()).unwrap_or(true));
+        .any(|q| avenger_sql_js_functions::contains_js(q.frame().logical_plan()).unwrap_or(true));
     let mut wasm = queries.iter().any(|q| {
         avenger_sql_wasm_functions::contains_wasm(q.frame().logical_plan()).unwrap_or(true)
     });

@@ -265,7 +265,7 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
         {
             return guest_exec::plan(self, &plan, session).await;
         }
-        let plan = avenger_js::bind(plan, session.config())?;
+        let plan = avenger_sql_js_functions::bind(plan, session.config())?;
         let plan = avenger_sql_wasm_functions::bind(plan, session.config())?;
         DefaultPhysicalPlanner::with_extension_planners(vec![
             Arc::new(TableFunctionExtensionPlanner),

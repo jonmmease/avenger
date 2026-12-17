@@ -255,7 +255,8 @@ impl ChartQuery {
     /// complete graph to determine whether static fallback is safe.
     pub fn uses_external_functions(&self) -> Result<bool> {
         fn external(plan: &LogicalPlan) -> Result<bool> {
-            Ok(avenger_js::contains_js(plan)? || avenger_sql_wasm_functions::contains_wasm(plan)?)
+            Ok(avenger_sql_js_functions::contains_js(plan)?
+                || avenger_sql_wasm_functions::contains_wasm(plan)?)
         }
         let q = &self.query;
         if external(&q.plan)? || external(self.frame.logical_plan())? {

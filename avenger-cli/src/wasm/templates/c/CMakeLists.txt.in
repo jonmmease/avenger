@@ -7,14 +7,14 @@ find_program(WIT_BINDGEN NAMES wit-bindgen REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 set(gen "${CMAKE_CURRENT_BINARY_DIR}/gen")
 set(wit "${CMAKE_CURRENT_SOURCE_DIR}/api.wit")
 add_custom_command(
-    OUTPUT "${gen}/guest.h" "${gen}/guest.c" "${gen}/guest_component_type.o"
-    COMMAND "${WIT_BINDGEN}" c --world guest --out-dir "${gen}" "${wit}"
+    OUTPUT "${gen}/functions.h" "${gen}/functions.c" "${gen}/functions_component_type.o"
+    COMMAND "${WIT_BINDGEN}" c --world functions --out-dir "${gen}" "${wit}"
     DEPENDS "${wit}" "${WIT_BINDGEN}"
     VERBATIM)
-add_executable(guest guest.c "${gen}/guest.h" "${gen}/guest.c" "${gen}/guest_component_type.o")
-target_include_directories(guest PRIVATE "${gen}")
-set_target_properties(guest PROPERTIES SUFFIX ".wasm")
-target_link_options(guest PRIVATE -mexec-model=reactor
+add_executable(functions functions.c "${gen}/functions.h" "${gen}/functions.c" "${gen}/functions_component_type.o")
+target_include_directories(functions PRIVATE "${gen}")
+set_target_properties(functions PROPERTIES SUFFIX ".wasm")
+target_link_options(functions PRIVATE -mexec-model=reactor
     -Wl,--export-memory,--strip-all,--gc-sections)
 
 set(CONAN_GENERATORS "${CMAKE_CURRENT_BINARY_DIR}" CACHE PATH "Conan generators")
@@ -24,9 +24,9 @@ endif()
 if(EXISTS "${CONAN_GENERATORS}/conandeps_legacy.cmake")
     include("${CONAN_GENERATORS}/conandeps_legacy.cmake")
     if(CONANDEPS_LEGACY)
-        target_link_libraries(guest PRIVATE ${CONANDEPS_LEGACY})
+        target_link_libraries(functions PRIVATE ${CONANDEPS_LEGACY})
     endif()
 endif()
 
 include(FinishComponent.cmake)
-finish_component(guest square)
+finish_component(functions square)

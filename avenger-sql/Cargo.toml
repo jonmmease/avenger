@@ -6,14 +6,14 @@ description = "GoogleSQL pipe queries that build avenger charts, planned onto Da
 readme = "README.md"
 
 [dependencies]
-avenger-wasm-component = { path = "../avenger-wasm-component" }
+avenger-sql-wasm-functions-interface = { path = "../avenger-sql-wasm-functions-interface" }
 num-bigint = "0.4"
 num-traits = "0.2"
 tokio = { workspace = true, features = ["rt","sync"] }
 avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
 avenger-sql-external-functions = { path = "../avenger-sql-external-functions" }
 avenger-lock = { path = "../avenger-lock", default-features=false }
-avenger-js = { path = "../avenger-js" }
+avenger-sql-js-functions = { path = "../avenger-sql-js-functions" }
 farmhash2 = "1.1.5"
 async-trait = { workspace = true }
 avenger-chart = { path = "../avenger-chart", features = ["functions"] }
@@ -52,7 +52,7 @@ serde = { workspace = true }
 url = "2.5"
 
 [features]
-component-inspection = ["avenger-wasm-component/inspect"]
+component-inspection = ["avenger-sql-wasm-functions-interface/inspect"]
 # The formats and compressions of the files of data scripts beyond CSV, JSON and Arrow IPC, which
 # DataFusion reads with its features of the same names. A data script that reads a format or a
 # compression whose feature a build lacks has an error that names the feature.
@@ -76,7 +76,7 @@ serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-avenger-js-analysis = { path = "../avenger-js-analysis" }
+avenger-sql-js-functions-analysis = { path = "../avenger-sql-js-functions-analysis" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-avenger-wasmtime = { path = "../avenger-wasmtime" }
+avenger-sql-wasm-functions-wasmtime = { path = "../avenger-sql-wasm-functions-wasmtime" }

@@ -7,9 +7,9 @@ readme = "README.md"
 
 [dependencies]
 avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
-avenger-wasm-component = { path = "../avenger-wasm-component", features = ["inspect"] }
+avenger-sql-wasm-functions-interface = { path = "../avenger-sql-wasm-functions-interface", features = ["inspect"] }
 futures.workspace = true
-avenger-js = { path = "../avenger-js" }
+avenger-sql-js-functions = { path = "../avenger-sql-js-functions" }
 avenger-query-graph = { path = "../avenger-query-graph" }
 avenger-streaming = { path = "../avenger-streaming" }
 avenger-selection = { path = "../avenger-selection" }
@@ -39,9 +39,9 @@ notify = "8.0.0"
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-avenger-wasmtime = { path = "../avenger-wasmtime" }
+avenger-sql-wasm-functions-wasmtime = { path = "../avenger-sql-wasm-functions-wasmtime" }
 [dev-dependencies]
-avenger-js-quickjs = { path = "../avenger-js-quickjs" }
+avenger-sql-js-functions-quickjs = { path = "../avenger-sql-js-functions-quickjs" }
 # The tables of avenger-sql's tests, which the tests of the guide's examples include.
 arrow = { workspace = true }
 async-trait = { workspace = true }

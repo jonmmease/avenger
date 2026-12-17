@@ -1,7 +1,7 @@
 //! SQL bindings for synchronous WebAssembly component functions.
 use avenger_sql_external_functions::{codec, option_bytes};
 pub use avenger_sql_external_functions::{Kind, Parameter, ValueType};
-pub use avenger_wasm_component::{Checked, Function, Interface, Type};
+pub use avenger_sql_wasm_functions_interface::{Checked, Function, Interface, Type};
 use datafusion::common::{exec_err, DataFusionError, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -125,7 +125,7 @@ impl Definition {
         let aggregate = kind == Kind::Aggregate;
         interface.select(aggregate, Some(entry)).map_err(error)?;
         Ok(if aggregate {
-            avenger_wasm_component::PHASES
+            avenger_sql_wasm_functions_interface::PHASES
                 .iter()
                 .map(|op| interface.functions[&format!("{entry}#{op}")].clone())
                 .collect()

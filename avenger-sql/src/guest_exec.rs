@@ -29,7 +29,7 @@ pub async fn plan(
     let mut state = state.clone();
     let scope = Arc::new(Scope::start(state.config())?);
     scope.install(state.config_mut());
-    let js = avenger_js::contains_js(plan)?;
+    let js = avenger_sql_js_functions::contains_js(plan)?;
     let plan = plan.clone();
     #[cfg(not(target_arch = "wasm32"))]
     let input = {

@@ -5,7 +5,9 @@ use datafusion::prelude::{SessionConfig, SessionContext};
 use std::sync::Arc;
 
 fn policy() -> Policy {
-    Policy(Arc::new(avenger_wasmtime::Runtime::new().unwrap()))
+    Policy(Arc::new(
+        avenger_sql_wasm_functions_wasmtime::Runtime::new().unwrap(),
+    ))
 }
 async fn project(wasm: bool, js: bool) -> LoadedProject {
     let mut config = SessionConfig::new();
@@ -13,7 +15,7 @@ async fn project(wasm: bool, js: bool) -> LoadedProject {
         config.set_extension(Arc::new(policy()));
     }
     if js {
-        config.set_extension(Arc::new(avenger_js_quickjs::policy()));
+        config.set_extension(Arc::new(avenger_sql_js_functions_quickjs::policy()));
     }
     let files = FileSource::embedded(
         "test",
@@ -30,7 +32,10 @@ async fn project(wasm: bool, js: bool) -> LoadedProject {
             ("modules/square.wasm", b"wrong file".to_vec()),
             (
                 "square.wasm",
-                include_bytes!("../../avenger-wasm-component/tests/fixtures/demo.wasm").to_vec(),
+                include_bytes!(
+                    "../../avenger-sql-wasm-functions-interface/tests/fixtures/demo.wasm"
+                )
+                .to_vec(),
             ),
         ],
     )
@@ -123,7 +128,7 @@ async fn mixed_graph_requires_two_exact_grants() {
     let ctx = avenger_sql::bake::baked_session().unwrap();
     let mut baked = live.bake(&ctx.state()).await.unwrap();
     let js = baked
-        .authorize_export(avenger_js_quickjs::policy())
+        .authorize_export(avenger_sql_js_functions_quickjs::policy())
         .unwrap();
     assert_eq!(js.len(), 1);
     assert!(baked.encode().await.is_err());
@@ -140,7 +145,7 @@ async fn mixed_graph_requires_two_exact_grants() {
         &mut state,
         js,
         Some(digest.clone()),
-        avenger_js_quickjs::policy(),
+        avenger_sql_js_functions_quickjs::policy(),
     )
     .unwrap();
     assert!(ChartGraph::decode(&file.bytes, &state).is_err());

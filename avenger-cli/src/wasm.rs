@@ -1,6 +1,6 @@
 mod init;
 #[cfg(feature = "component-publisher")]
-pub(crate) mod translate;
+pub(crate) mod transpile;
 use std::{path::PathBuf, process::ExitCode};
 #[derive(clap::Subcommand)]
 pub(crate) enum Action {
@@ -34,7 +34,7 @@ pub(crate) fn run(action: Action) -> ExitCode {
             std::fs::metadata(&path)?.is_file(),
             "Expected a regular component file"
         );
-        let component = avenger_wasm_component::inspect(std::fs::read(&path)?)?;
+        let component = avenger_sql_wasm_functions_interface::inspect(std::fs::read(&path)?)?;
         Ok(serde_json::to_string_pretty(component.interface())?)
     })();
     match result {
