@@ -43,11 +43,11 @@ A varying argument is a list of values. A scalar processes batches and must retu
 
 Use `option<T>` for a nullable value, including at nested positions. A null in a required position fails the call. Match record field names in order, using hyphens for SQL underscores. A struct result can also be a record of columns. Nullable floating-point columns can use a record with `values: list<f64>` and `validity: list<u8>`. An empty bitmap means every value is valid. Otherwise supply one byte per eight rows, rounded up. A set bit means valid, starting with the low bit of the first byte. Leave unused high bits zero. A window taking `ARRAY<FLOAT64>` can receive a `fixed-size-list-f64-column` record. Each row contributes one nonempty list of `width: u32` values. All lists have the same length. The `values: list<f64>` field concatenates the lists in partition order.
 
-The [Rust UMAP example](../examples/quarto-umap) takes one feature vector per row and returns two columns. The [C Graphviz example](../examples/quarto-graphviz) passes lists of parent IDs. Both materialize the layout as a table so later selections can reuse it.
+The [Rust UMAP example](../examples/wasm-umap) takes one feature vector per row and returns two columns. The [C Graphviz example](../examples/wasm-graphviz) passes lists of parent IDs. Both materialize the layout as a table so later selections can reuse it.
 
 ## Aggregate state
 
-The [C++ example](../examples/quarto-transit/component/api.wit) uses one list of points per group. Its four functions have the following roles.
+The [C++ example](../examples/wasm-transit/component/api.wit) uses one list of points per group. Its four functions have the following roles.
 
 1. `initialize` takes a group count and returns that many states.
 2. `update` receives the states, group offsets and grouped argument columns.

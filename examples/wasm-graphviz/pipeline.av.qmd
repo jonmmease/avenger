@@ -81,4 +81,4 @@ FROM (
 
 Graphviz computes the node centers in a C window function when the dependencies change. Avenger stores those positions in a table. A click changes the highlighting and reuses the table.
 
-[Source and build instructions](https://github.com/jonmmease/avenger/tree/main/examples/quarto-graphviz) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
+[Source and build instructions](https://github.com/jonmmease/avenger/tree/main/examples/wasm-graphviz) · [Third-party notices](THIRD_PARTY_NOTICES.txt)

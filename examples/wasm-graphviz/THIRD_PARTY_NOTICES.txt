@@ -9,7 +9,7 @@ https://gitlab.com/api/v4/projects/4207231/packages/generic/graphviz-releases/14
 SHA-256 d532ed4bf1449d0cfa44a532d033a8894290fd2d990afbc2a29091abcd2d9cb3
 
 The Avenger adapter and build recipe are available in the same revision of
-https://github.com/jonmmease/avenger/tree/main/examples/quarto-graphviz/component
+https://github.com/jonmmease/avenger/tree/main/examples/wasm-graphviz/component
 
 WASI SDK 35.0 supplied the C library and compiler builtins.
 
