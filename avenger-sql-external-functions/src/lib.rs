@@ -2,6 +2,7 @@
 pub mod codec;
 pub mod decimal;
 pub mod nested;
+pub mod table;
 pub mod time;
 pub mod visit;
 use datafusion::{

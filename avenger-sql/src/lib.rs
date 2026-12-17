@@ -114,6 +114,7 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
             return plan_err!("the session has no optimizer rule optimize_projections");
         };
         rules.insert(at + 1, Arc::new(PruneShared));
+        rules.insert(at, Arc::new(avenger_sql_external_functions::table::Prune));
     }
     if !rules
         .iter()
@@ -233,6 +234,7 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
         let plan = avenger_sql_js_functions::bind(plan, session.config())?;
         let plan = avenger_sql_wasm_functions::bind(plan, session.config())?;
         DefaultPhysicalPlanner::with_extension_planners(vec![
+            Arc::new(avenger_sql_external_functions::table::Planner),
             Arc::new(TableFunctionExtensionPlanner),
             Arc::new(SharedExtensionPlanner::default()),
             Arc::new(RecursiveExtensionPlanner),

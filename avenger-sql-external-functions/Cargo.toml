@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+async-trait.workspace = true
+futures.workspace = true
 serde.workspace = true
 datafusion.workspace = true
 avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
