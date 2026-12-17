@@ -443,10 +443,12 @@ impl Scope {
         let Some(policy) = config.get_extension::<Policy>() else {
             return exec_err!("Wasm execution is disabled. Use --allow-wasm for trusted functions");
         };
-        let (lease, owner) = if let Some(lease) = config
-            .get_extension::<Lease>()
-            .filter(|lease| lease.matches(&policy))
-        {
+        // Only a standalone session can create a temporary registration.
+        // An expired graph lease must not grant a new one on the next run.
+        let (lease, owner) = if let Some(lease) = config.get_extension::<Lease>() {
+            if !lease.matches(&policy) {
+                return exec_err!("Wasm registration expired");
+            }
             (lease, None)
         } else {
             let owner = Owner::new(policy.0.clone());

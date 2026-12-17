@@ -71,6 +71,10 @@ fn reusable_and_fresh_instances_share_only_compilation() -> Result<()> {
     assert_eq!((stats.compilations, stats.created, stats.idle), (1, 3, 1));
     owner.close();
     assert_eq!(runtime.stats().idle, 0);
+    let mut config = SessionConfig::new();
+    config.set_extension(Arc::new(Policy(runtime.clone())));
+    config.set_extension(Arc::new(owner.lease()));
+    assert!(Scope::start(&config).is_err());
     assert!(run(&owner, &square(Instance::Reuse), a).is_err());
     Ok(())
 }
