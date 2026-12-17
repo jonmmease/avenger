@@ -148,7 +148,10 @@ impl Reference {
                 path.display()
             )
         })?;
-        serde_json::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))
+        // Resolve decimals before Serde buffers tagged variants with arbitrary_precision enabled.
+        serde_json::from_str(&text)
+            .and_then(serde_json::from_value)
+            .map_err(|err| format!("{}: {err}", path.display()))
     }
 }
 

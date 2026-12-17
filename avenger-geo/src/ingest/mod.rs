@@ -42,7 +42,17 @@ pub struct GeoFeature {
 /// Parse a GeoJSON string (FeatureCollection, Feature, or bare geometry)
 /// into ingested features.
 pub fn geojson_to_features(json: &str) -> Result<Vec<GeoFeature>, AvengerGeoError> {
-    let parsed: geojson::GeoJson = json.parse()?;
+    let parsed = match json.parse::<geojson::GeoJson>() {
+        Err(geojson::Error::MalformedGeoJson(err)) if err.is_data() => {
+            // With serde_json/arbitrary_precision the GeoJSON coordinate visitor
+            // sees decimals as maps. Retry with f64 coordinates, keeping the
+            // original properties and the direct parse path for other builds.
+            let mut value: JsonValue = serde_json::from_str(json).map_err(geojson::Error::from)?;
+            normalize_coordinates(&mut value);
+            serde_json::from_value(value).map_err(geojson::Error::from)?
+        }
+        result => result?,
+    };
     let mut features = Vec::new();
     match parsed {
         geojson::GeoJson::FeatureCollection(collection) => {
@@ -58,6 +68,27 @@ pub fn geojson_to_features(json: &str) -> Result<Vec<GeoFeature>, AvengerGeoErro
         )?),
     }
     Ok(features)
+}
+
+// Even a JSON number such as 1e1 or 0.00 can deserialize as a map until
+// its representation matches the f64 that the coordinate visitor expects.
+fn normalize_coordinates(value: &mut JsonValue) {
+    match value {
+        JsonValue::Object(object) => {
+            for key in ["features", "geometry", "geometries", "coordinates"] {
+                if let Some(child) = object.get_mut(key) {
+                    normalize_coordinates(child);
+                }
+            }
+        }
+        JsonValue::Array(values) => values.iter_mut().for_each(normalize_coordinates),
+        JsonValue::Number(number) if number.is_f64() => {
+            if let Some(n) = number.as_f64() {
+                *value = JsonValue::from(n);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Points from longitude and latitude columns in degrees, as a GeoArrow point
@@ -407,7 +438,7 @@ mod tests {
                     "properties": {"id": "property-id", "name": "box", "value": 3.5},
                     "geometry": {
                         "type": "Polygon",
-                        "coordinates": [[[0,0],[10,0],[10,10],[0,10],[0,0]]]
+                        "coordinates": [[[0.00,0],[1e1,0],[10,10],[0,10],[0,0]]]
                     }
                 },
                 {

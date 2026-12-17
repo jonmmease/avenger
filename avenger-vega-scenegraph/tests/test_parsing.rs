@@ -15,7 +15,9 @@ mod tests {
         // Read scene graph spec
         let scene_spec_str =
             fs::read_to_string(format!("{specs_dir}/{spec_name}.sg.json")).unwrap();
-        let scene_spec: VegaSceneGraph = serde_json::from_str(&scene_spec_str).unwrap();
+        // Resolve decimals before Serde buffers tagged variants with arbitrary_precision enabled.
+        let scene_spec: VegaSceneGraph =
+            serde_json::from_value(serde_json::from_str(&scene_spec_str).unwrap()).unwrap();
 
         println!("{:#?}", scene_spec);
 

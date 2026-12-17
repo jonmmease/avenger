@@ -279,7 +279,7 @@ fn options_round_trip_through_serde() {
     assert_eq!(json["text"]["region"], "CH");
     assert_eq!(json["width"], serde_json::json!({ "Max": 120.0 }));
     assert_eq!(json["align"], "Center");
-    assert_eq!(json["line_height"], serde_json::json!({ "Relative": 1.100000023841858 }));
+    assert_eq!(json["line_height"], serde_json::json!({ "Relative": 1.1_f32 }));
     assert_eq!(serde_json::from_value::<LabelOptions>(json.clone()).unwrap(), options);
     assert_eq!(
         (json["wrap"].clone(), json["max_lines"].clone(), json["ellipsis"].clone()),
