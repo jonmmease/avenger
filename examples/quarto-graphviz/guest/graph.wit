@@ -1,0 +1,11 @@
+package avenger:graph;
+interface layout {
+    record positions {
+        x: list<f64>,
+        y: list<f64>,
+    }
+    dot-layout: func(ids: list<string>, parents: list<list<string>>) -> result<positions, string>;
+}
+world graph {
+    export layout;
+}

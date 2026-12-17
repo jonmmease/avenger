@@ -1,0 +1,16 @@
+package avenger:umap;
+
+interface layout {
+    record fixed-size-list-f64-column {
+        width: u32,
+        values: list<f64>,
+    }
+    record positions {
+        x: list<f64>,
+        y: list<f64>,
+    }
+    umap: func(features: fixed-size-list-f64-column, neighbors: option<s64>) -> result<positions, string>;
+}
+world example {
+    export layout;
+}

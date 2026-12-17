@@ -1,0 +1,9 @@
+{
+    "version": "0.5",
+    "requires": [
+        "graphviz-dot/14.1.0#82bfe7f3d56900fce9ff7ebb43a40129%1797519851.208846"
+    ],
+    "build_requires": [],
+    "python_requires": [],
+    "config_requires": []
+}

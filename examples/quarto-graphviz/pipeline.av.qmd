@@ -1,0 +1,84 @@
+---
+title: "What holds up a release?"
+---
+
+Each line connects a prerequisite above to a step below. Select a step to see its immediate prerequisites in blue. Clear the checkbox to let Release proceed without waiting for Check.
+
+```{avenger-sql}
+#| echo: false
+IMPORT MODULE avenger.controls.*;
+DECLARE enabled BOOL DEFAULT TRUE;
+DECLARE focus STRING;
+
+CREATE FUNCTION dot_layout(ids STRING, parents ARRAY<STRING>) OVER w
+RETURNS STRUCT<x FLOAT64, y FLOAT64> LANGUAGE wasm OPTIONS (instance = 'fresh')
+AS FILE 'functions/graphviz.wasm';
+
+CREATE TABLE positions AS (
+    FROM UNNEST([
+        STRUCT('Source' AS id, ARRAY<STRING>[] AS parents),
+        STRUCT('Build' AS id, ['Source'] AS parents),
+        STRUCT('Lint' AS id, ['Source'] AS parents),
+        STRUCT('Test' AS id, ['Build'] AS parents),
+        STRUCT('Package' AS id, ['Build'] AS parents),
+        STRUCT('Check' AS id, ['Lint'] AS parents),
+        STRUCT('Release' AS id, IF(enabled, ['Check', 'Test', 'Package'], ['Test', 'Package']) AS parents)
+    ])
+    |> EXTEND dot_layout(id, parents) OVER (ORDER BY id) AS pos
+    |> SELECT id, parents, pos.x AS cx, pos.y AS cy
+);
+
+SET focus = IFNULL((
+    FROM avenger.events
+    |> WHERE type = 'click' AND mark_id = 'steps'
+    |> ORDER BY seq DESC |> LIMIT 1
+    |> SELECT keys.steps.id
+), 'Release');
+
+FROM UNNEST([1]) AS one
+|> AGGREGATE checkbox(&enabled, title => 'Require Check before Release') AS control
+```
+
+```{avenger-sql}
+#| echo: false
+CREATE TABLE edges AS (
+    FROM positions AS dst
+    |> CROSS JOIN UNNEST(dst.parents) AS parent
+    |> JOIN positions AS src ON src.id = parent
+    |> SELECT src.id AS source_id, dst.id AS target_id, src.cx AS px, src.cy AS py,
+              dst.cx AS qx, dst.cy AS qy
+);
+
+FROM (
+    FROM edges
+    |> AGGREGATE mark_rule(
+        x => x(px, axis => FALSE, scale => scale(domain => [-12,210])),
+        y => y(py, axis => FALSE, scale => scale(domain => [-15,267])),
+        x2 => qx, y2 => qy,
+        stroke => value(IF(target_id = focus, '#2766a5', '#b4c1ce')),
+        stroke_width => 2
+    ) AS links
+) CROSS JOIN (
+    FROM positions
+    |> EXTEND IF(id = focus, '#047b73',
+                 IF(id IN (FROM edges |> WHERE target_id = focus |> SELECT source_id),
+                    '#2766a5', '#253950')) AS shade
+    |> AGGREGATE layer(
+        mark_rect(
+            x => x(cx - 27, axis => FALSE, scale => scale(domain => [-12,210])), x2 => cx + 27,
+            y => y(cy - 18, axis => FALSE, scale => scale(domain => [-15,267])), y2 => cy + 18,
+            fill => value(shade), corner_radius => 6, id => 'steps', keys => ['id']
+        ),
+        mark_text(
+            x => x(cx, axis => FALSE, scale => scale(domain => [-12,210])),
+            y => y(cy, axis => FALSE, scale => scale(domain => [-15,267])),
+            text => id, fill => '#ffffff', size => 15, interactive => FALSE
+        )
+    ) AS boxes
+)
+|> SELECT layer(links, boxes, width => 446, height => 362) AS chart
+```
+
+Graphviz computes the node centers in a C window function when the dependencies change. Avenger stores those positions in a table. A click changes the highlighting and reuses the table.
+
+[Source and build instructions](https://github.com/jonmmease/avenger/tree/main/examples/quarto-graphviz) · [Third-party notices](THIRD_PARTY_NOTICES.txt)

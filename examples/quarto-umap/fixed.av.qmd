@@ -1,0 +1,51 @@
+---
+title: "Penguins in four dimensions"
+---
+
+Each point represents a penguin from the Palmer Archipelago. The map uses bill length, bill depth, flipper length and body mass. Species determines the color and stays out of the fit.
+
+Drag across the bill lengths to highlight the same penguins in the map. Click outside the brush to clear it.
+
+```{avenger-sql}
+#| echo: false
+IMPORT MODULE avenger.tools.*;
+IMPORT MODULE tables.samples;
+DECLARE picked SELECTION;
+
+CREATE FUNCTION umap(features ARRAY<FLOAT64>, neighbors INT64 NOT AGGREGATE) OVER w
+RETURNS STRUCT<x FLOAT64, y FLOAT64> LANGUAGE wasm
+AS FILE 'functions/umap.wasm';
+
+CREATE TABLE embedding AS (
+    FROM samples
+    |> EXTEND umap(features, 10) OVER (ORDER BY sample_id) AS point
+    |> SELECT sample_id, species, bill_length_mm, point.x AS u, point.y AS v
+);
+
+FROM samples
+|> AGGREGATE mark_symbol(
+    x => x(bill_length_mm, title => 'Bill length (mm)', scale => scale(zero => FALSE)),
+    y => y(bill_depth_mm, title => 'Bill depth (mm)', scale => scale(zero => FALSE)),
+    fill => species, id => 'bills', width => 360, height => 155,
+    tools => [select(&picked, type => interval(channels => ['x']))]
+) AS chart
+```
+
+The fit uses all penguins with complete measurements. Dragging the brush changes only the highlights.
+
+Focus the map to pan and zoom. Nearby points have similar measurements. The spacing between clusters has no direct physical unit.
+
+```{avenger-sql}
+#| echo: false
+FROM embedding
+|> AGGREGATE mark_symbol(
+    x => x(u, title => 'UMAP 1', scale => scale(zero => FALSE)),
+    y => y(v, title => 'UMAP 2', scale => scale(zero => FALSE)),
+    fill => species, size => size(bill_length_mm, title => 'Bill length (mm)',
+        scale => scale(domain => [30, 65], range => [12, 54])),
+    opacity => IF(picked, value(0.9), value(0.12)),
+    tools => [navigate(), tooltip()], width => 360, height => 310
+) AS chart
+```
+
+Data from the [Palmer penguins](https://allisonhorst.github.io/palmerpenguins/) by Dr. Kristen Gorman and the Palmer Station, Antarctica LTER.

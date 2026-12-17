@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "wit-umap"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "=0.41.0"
+ndarray = "0.16"
+raso-umap = { version = "=0.2.0", default-features = false }
+
+[profile.release]
+panic = "abort"
+strip = "symbols"
+lto = true
+codegen-units = 1

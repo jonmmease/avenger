@@ -198,6 +198,8 @@ Native functions have no timers, DOM, network or filesystem APIs. Dependencies t
 
 ## WebAssembly components
 
+See the [component authoring guide](components.md) for WIT types, project setup and browser publication.
+
 Commit a finished WebAssembly component in the same project as the SQL. Run `avenger wasm check functions/math.wasm` to list its WIT exports and memory requirements as JSON. This command reads the file without instantiating it. Use `avenger check` to compare the SQL declarations with the component.
 
 ```sql
