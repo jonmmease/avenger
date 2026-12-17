@@ -17,7 +17,15 @@ async function page(t, { framed = true, next = undefined } = {}) {
       if (!bytes[0]) throw Error("bad file");
     }
     get hasInputStatements() { return !!options.inputDriven; }
-    async advance(at) { calls.push(["advance", at]); return true; }
+    async update(frames, at, changed) {
+      if (frames.length) await this.push(frames);
+      if (this.hasInputStatements && (changed || frames.length)) {
+        calls.push(["advance", at]);
+        return true;
+      }
+      if (at !== undefined) return this.tick(at);
+      return frames.length !== 0;
+    }
     get ticksEachFrame() { return options.framed; }
     get nextTick() { return options.next; }
     get readsEvents() { return true; }
@@ -237,7 +245,8 @@ test("a framed focus pass leaves events for the tick and errors release the work
   p.options.output = 2;
   p.options.fail = "tick";
   await p.finish();
-  assert.deepEqual(a.view.charts, [1, 2]);
+  // A rejected delivery cannot publish a partial model.
+  assert.deepEqual(a.view.charts, [1]);
   p.options.fail = "run";
   change(a, 3);
   await p.finish();
@@ -245,8 +254,8 @@ test("a framed focus pass leaves events for the tick and errors release the work
   p.options.output = 4;
   change(a, 4);
   await p.finish();
-  assert.deepEqual(a.view.charts, [1, 2, 4]);
-  assert.deepEqual(p.errors, ["tick", "run"]);
+  assert.deepEqual(a.view.charts, [1, 4]);
+  assert.deepEqual(p.errors, ["push", "run"]);
 });
 
 test("a late create catches up, and a disconnected session opens only once", async t => {

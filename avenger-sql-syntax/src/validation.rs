@@ -134,6 +134,25 @@ impl Validator {
     fn node_kind(&mut self, node: &SyntaxNode) {
         match node.kind() {
             DECLARE_STMT => self.declare(node),
+            CREATE_EVENT_STREAM_STMT => {
+                let stream = cast::<ast::CreateEventStreamStmt>(node);
+                if self.in_module {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        node.text_range(),
+                        "Declare an event stream in a script, component or tool body",
+                    );
+                }
+                if let Some(path) = stream.path() {
+                    if path.name_refs().count() > 1 {
+                        self.error(
+                            DiagnosticCode::InvalidStatement,
+                            path.syntax().text_range(),
+                            "An event stream has a single local name",
+                        );
+                    }
+                }
+            }
             CREATE_TABLE_STMT => {
                 let statement = cast::<ast::CreateTableStmt>(node);
                 self.create(&statement, &[TABLE_KW]);
@@ -542,7 +561,9 @@ impl Validator {
                     .help(holds);
                 }
                 ast::Stmt::Query(_) | ast::Stmt::SetStmt(_) => {}
-                ast::Stmt::CreateTableStmt(_) | ast::Stmt::CreateViewStmt(_) => {}
+                ast::Stmt::CreateTableStmt(_)
+                | ast::Stmt::CreateViewStmt(_)
+                | ast::Stmt::CreateEventStreamStmt(_) => {}
                 ast::Stmt::CreateFunctionStmt(_) => {}
                 _ => {
                     self.error(

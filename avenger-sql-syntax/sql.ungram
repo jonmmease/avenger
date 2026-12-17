@@ -79,6 +79,7 @@ Stmt =
 | DeclareStmt
 | SetStmt
 | CreateTableStmt
+| CreateEventStreamStmt
 | CreateFunctionStmt
 | CreateComponentStmt
 | CreateConstantStmt
@@ -122,6 +123,10 @@ SetStmt =
 // script's table and a data script's function are `TEMP`; in a module, it is `PUBLIC` or
 // `PRIVATE`, and takes no `OR REPLACE` or `IF NOT EXISTS`. `OR REPLACE` and `IF NOT EXISTS`
 // don't go together. These are checks of the validation pass.
+/// A private stream in a script or component body.
+CreateEventStreamStmt =
+  'create' 'event' 'stream' Path 'as' ParenQuery
+
 /// `CREATE [OR REPLACE] [TEMP] TABLE [IF NOT EXISTS] name [(columns)] [OPTIONS (...)] [AS query]`
 CreateTableStmt =
   'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
@@ -441,13 +446,13 @@ SampleSource =
 MatchRecognizeSource =
   Source MatchRecognizeClause
 
-// As in GoogleSQL's grammar, the clauses come in this order, and only `PARTITION BY`,
-// `AFTER MATCH SKIP` and `OPTIONS` are optional.
-/// `MATCH_RECOGNIZE ([PARTITION BY ...] ORDER BY ... MEASURES ... [AFTER MATCH SKIP ...]
-/// PATTERN (...) DEFINE ... [OPTIONS (...)]) [[AS] alias]`
+/// Batch matches have an explicit order. Streams have an implicit order and can emit live rows.
 MatchRecognizeClause =
-  'match_recognize' '(' PartitionBy? OrderBy Measures AfterMatchSkip? RowPattern Define
+  'match_recognize' '(' PartitionBy? OrderBy? Measures? AllRowsPerMatch? AfterMatchSkip? RowPattern Define
   Options? ')' Alias?
+
+AllRowsPerMatch =
+  'all' 'rows' 'per' 'match'
 
 /// `MEASURES expression AS alias, ...`
 Measures =

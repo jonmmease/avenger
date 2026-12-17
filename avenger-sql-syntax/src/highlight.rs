@@ -280,9 +280,11 @@ fn path_role(name: &SyntaxNode, path: &SyntaxNode) -> (NameRole, bool) {
         }
         UNPIVOT_CLAUSE => return (NameRole::Column, true),
         PATH_LIST => NameRole::Column,
-        CREATE_TABLE_STMT | CREATE_EXTERNAL_TABLE_STMT | CREATE_VIEW_STMT | LOAD_DATA_STMT => {
-            return (NameRole::Table, true)
-        }
+        CREATE_TABLE_STMT
+        | CREATE_EVENT_STREAM_STMT
+        | CREATE_EXTERNAL_TABLE_STMT
+        | CREATE_VIEW_STMT
+        | LOAD_DATA_STMT => return (NameRole::Table, true),
         CREATE_SCHEMA_STMT => return (NameRole::Schema, true),
         CREATE_FUNCTION_STMT => {
             let role = ast::CreateFunctionStmt::cast(holder)

@@ -332,6 +332,7 @@ pub trait CreateStmt: AstNode {
 }
 
 impl CreateStmt for CreateTableStmt {}
+impl CreateStmt for CreateEventStreamStmt {}
 impl CreateStmt for CreateFunctionStmt {}
 impl CreateStmt for CreateComponentStmt {}
 impl CreateStmt for CreateConstantStmt {}

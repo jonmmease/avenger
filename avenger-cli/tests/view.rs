@@ -1335,7 +1335,8 @@ async fn a_replay_pass_uses_the_clock_and_combines_the_gesture_with_the_frame() 
     let path = root.join("charts/pass.av.sql");
     std::fs::write(&path, text).unwrap();
     let replay = ReplayClock::new("1970-01-01T00:00:01Z".parse().unwrap());
-    let (mut session, first) = Session::open_replay(path.to_str().unwrap(), &replay)
+    let events = avenger_streaming::EventLog::new(avenger_chart::events::schema()).unwrap();
+    let (mut session, first) = Session::open_replay(path.to_str().unwrap(), &replay, events)
         .await
         .unwrap();
     assert_eq!(rows(&first).await, 3);

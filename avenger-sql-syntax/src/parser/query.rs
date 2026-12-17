@@ -584,6 +584,9 @@ impl Parser<'_> {
     /// operator, as `measures + 1`, so a measure that starts with a unary `+` or `-` after a
     /// trailing comma reads as a key.
     fn at_measures(&self) -> bool {
+        if self.at_pattern_clause() {
+            return true;
+        }
         let continues_key = matches!(self.nth(1), COMMA | DOT | L_BRACK | L_PAREN)
             || self.infix_at(1)
             || ["ASC", "DESC", "NULLS", "MEASURES"]
@@ -592,11 +595,18 @@ impl Parser<'_> {
         self.keyword_at(0, "MEASURES") && !continues_key
     }
 
+    fn at_live_rows(&self) -> bool {
+        ["ALL", "ROWS", "PER", "MATCH"]
+            .iter()
+            .enumerate()
+            .all(|(i, word)| self.keyword_at(i, word))
+    }
+
     /// Whether `AFTER MATCH`, or `PATTERN (...)` and `DEFINE`, start the clause after a trailing
     /// comma of `MEASURES`, and aren't a measure that reads a column or calls a function of the
     /// name.
     fn at_pattern_clause(&self) -> bool {
-        if self.keyword_at(0, "AFTER") && self.keyword_at(1, "MATCH") {
+        if self.at_live_rows() || (self.keyword_at(0, "AFTER") && self.keyword_at(1, "MATCH")) {
             return true;
         }
         if !self.keyword_at(0, "PATTERN") || self.nth(1) != L_PAREN {
@@ -746,17 +756,15 @@ impl Parser<'_> {
                 let partition = p.start();
                 p.bump_keyword();
                 p.expect_keyword("BY");
-                p.comma_list_until(Self::expr, |p| p.keyword_at(0, "ORDER"));
+                p.comma_list_until(Self::expr, |p| p.keyword_at(0, "ORDER") || p.at_measures());
                 partition.complete(p, PARTITION_BY);
             }
-            match p.at_keyword("ORDER") {
-                true => p.order_by(Self::at_measures),
-                false => {
-                    p.error_expected("`ORDER`");
-                }
+            if p.at_keyword("ORDER") {
+                p.order_by(Self::at_measures);
             }
-            let measures = p.start();
-            if p.expect_keyword("MEASURES") {
+            if p.at_keyword("MEASURES") {
+                let measures = p.start();
+                p.bump_keyword();
                 p.comma_list_until(
                     |p| {
                         let measure = p.start();
@@ -767,8 +775,18 @@ impl Parser<'_> {
                     },
                     Self::at_pattern_clause,
                 );
+                measures.complete(p, MEASURES);
+            } else if !p.at_live_rows() {
+                p.error_expected("`MEASURES` or `ALL ROWS PER MATCH`");
             }
-            measures.complete(p, MEASURES);
+            if p.at_keyword("ALL") {
+                let live = p.start();
+                p.bump_keyword();
+                p.expect_keyword("ROWS");
+                p.expect_keyword("PER");
+                p.expect_keyword("MATCH");
+                live.complete(p, ALL_ROWS_PER_MATCH);
+            }
             if p.at_keyword("AFTER") {
                 let skip = p.start();
                 p.bump_keyword();

@@ -24,6 +24,7 @@ fn holds_comments(kind: SyntaxKind) -> bool {
             | IMPORT_STYLESHEET_STMT
             | DECLARE_STMT
             | SET_STMT
+            | CREATE_EVENT_STREAM_STMT
             | CREATE_TABLE_STMT
             | CREATE_FUNCTION_STMT
             | CREATE_CONSTANT_STMT

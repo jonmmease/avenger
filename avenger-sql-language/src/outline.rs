@@ -88,6 +88,23 @@ impl Document {
                         });
                     }
                 }
+                ast::Stmt::CreateEventStreamStmt(create) => {
+                    let Some(path) = create.name_path() else {
+                        continue;
+                    };
+                    symbols.push(Symbol {
+                        name: path_name(&path),
+                        kind: SymbolKind::Table,
+                        detail: Some("EVENT STREAM".to_string()),
+                        range,
+                        name_range: path.syntax().text_range(),
+                        children: create
+                            .paren_query()
+                            .and_then(|p| p.query())
+                            .map(|query| self.operator_symbols(&unwrapped(query)))
+                            .unwrap_or_default(),
+                    });
+                }
                 ast::Stmt::CreateTableStmt(create) => {
                     let Some(path) = create.name_path() else {
                         continue;
