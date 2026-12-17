@@ -420,7 +420,7 @@ fn hover_shows_a_widget_its_target_and_its_options() {
 #[test]
 fn hover_shows_the_common_type_of_a_column_of_an_if() {
     let text = "FROM penguins
-|> IF TRUE THEN (|> SELECT 1 AS mass) ELSE (|> SELECT 1.5 AS mass)
+|> CASE WHEN TRUE THEN (|> SELECT 1 AS mass) ELSE (|> SELECT 1.5 AS mass) END
 |> SELECT mass";
     let document = document(text);
     assert!(

@@ -308,14 +308,14 @@ async fn a_new_value_of_a_variable_reruns_what_reads_it() {
     assert_eq!(some, direct_with(&project, text, &least(3)).await);
 }
 
-/// A new value of a variable chooses another branch of an `IF` over the kept result of its input,
+/// A new value of a variable chooses another branch of a `CASE` over the kept result of its input,
 /// so the choice reads no table, and the old value chooses the first branch again.
 #[tokio::test]
 async fn a_new_value_of_a_variable_chooses_another_branch_from_the_kept_input() {
     let (_root, project, scans) = project().await;
     let text = "IMPORT MODULE fixture.*; DECLARE pick INT64 DEFAULT 1;\n\
                 FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
-                |> IF pick = 1 THEN (|> WHERE total > 2) ELSE (|> SET total = total * 10) \
+                |> CASE WHEN pick = 1 THEN (|> WHERE total > 2) ELSE (|> SET total = total * 10) END \
                 |> ORDER BY k";
     let pick =
         |value: i64| Overrides::from([("pick".to_string(), ScalarValue::Int64(Some(value)))]);
@@ -2535,36 +2535,36 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
     assert_eq!(avenger_sql_project::connected_queries(&all, 3), [3]);
 }
 
-/// The charts of a pipe `IF` follow the variable of a slider in the live graph, the graph baked,
-/// and the graph of its file: a scalar `IF` whose branch scans a source, a scalar `IF` whose
-/// condition reads a source, a per-row `IF` whose branch that no row reaches gives no bar, and a
-/// mixed `IF`.
+/// The charts of a pipe `CASE` follow the variable of a slider in the live graph, the graph baked,
+/// and the graph of its file: a scalar `CASE` whose branch scans a source, a scalar `CASE` whose
+/// condition reads a source, a per-row `CASE` whose branch that no row reaches gives no bar, and a
+/// mixed `CASE`.
 #[tokio::test]
-async fn the_charts_of_an_if_follow_the_variable_of_a_widget() {
+async fn the_charts_of_a_case_follow_the_variable_of_a_widget() {
     let (_root, project) = one_partition().await;
     const CASES: &[(&str, &str)] = &[
         (
-            "a scalar IF whose branch scans a source",
+            "a scalar CASE whose branch scans a source",
             "IMPORT MODULE observed.*; FROM events |> AGGREGATE SUM(v) AS v GROUP BY k \
-             |> IF least > 2 THEN (|> WHERE v > least) \
-             ELSE (|> UNION ALL (FROM events |> SELECT k, v))",
+             |> CASE WHEN least > 2 THEN (|> WHERE v > least) \
+             ELSE (|> UNION ALL (FROM events |> SELECT k, v)) END",
         ),
         (
-            "a scalar IF whose condition reads a source",
+            "a scalar CASE whose condition reads a source",
             "IMPORT MODULE observed.*; FROM events \
-             |> IF (FROM events |> WHERE v >= least |> AGGREGATE COUNT(*)) > 3 \
-             THEN (|> WHERE v > 2) ELSE (|> WHERE v <= 2)",
+             |> CASE WHEN (FROM events |> WHERE v >= least |> AGGREGATE COUNT(*)) > 3 \
+             THEN (|> WHERE v > 2) ELSE (|> WHERE v <= 2) END",
         ),
         (
-            "a per-row IF",
+            "a per-row CASE",
             "IMPORT MODULE observed.*; FROM events \
-             |> IF v >= least THEN (|> AGGREGATE SUM(v) AS v |> SELECT 'hi' AS k, v) \
-             ELSE (|> AGGREGATE SUM(v) AS v |> SELECT 'lo' AS k, v)",
+             |> CASE WHEN v >= least THEN (|> AGGREGATE SUM(v) AS v |> SELECT 'hi' AS k, v) \
+             ELSE (|> AGGREGATE SUM(v) AS v |> SELECT 'lo' AS k, v) END",
         ),
         (
-            "a mixed IF",
-            "IMPORT MODULE observed.*; FROM events |> IF least > 4 THEN (|> SELECT 'big' AS k, v) \
-             ELSEIF v >= 3 THEN (|> SELECT 'hi' AS k, v) ELSE (|> SELECT 'lo' AS k, v)",
+            "a mixed CASE",
+            "IMPORT MODULE observed.*; FROM events |> CASE WHEN least > 4 THEN (|> SELECT 'big' AS k, v) \
+             WHEN v >= 3 THEN (|> SELECT 'hi' AS k, v) ELSE (|> SELECT 'lo' AS k, v) END",
         ),
     ];
     let mut wrong = Vec::new();
