@@ -9,6 +9,7 @@ readme = "README.md"
 [dependencies]
 avenger-sql-external-functions = { path = "../avenger-sql-external-functions" }
 avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
+avenger-datafusion-transforms = { path = "../avenger-datafusion-transforms" }
 sha2 = "0.10"
 tokio = { workspace = true, features = ["sync"] }
 avenger-sql-js-functions = { path = "../avenger-sql-js-functions" }
@@ -44,7 +45,6 @@ wasm-bindgen-futures = "0.4.80"
 [dev-dependencies]
 avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 # The table functions, whose plans the tests of reused plans build by hand.
-avenger-datafusion-transforms = { path = "../avenger-datafusion-transforms" }
 avenger-scales = { path = "../avenger-scales" }
 # The session of a baked graph, for the test of the file of a real chart's graph.
 avenger-sql = { path = "../avenger-sql" }

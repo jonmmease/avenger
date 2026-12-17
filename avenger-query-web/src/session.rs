@@ -150,6 +150,10 @@ impl GraphSession {
     }
 
     /// Whether the worker needs complete input batches between clock ticks.
+    pub fn stream_errors(&self) -> BTreeSet<String> {
+        self.graph.stream_errors()
+    }
+
     pub fn has_input_statements(&self) -> bool {
         self.graph.has_input_statements()
     }
