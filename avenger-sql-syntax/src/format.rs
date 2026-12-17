@@ -665,6 +665,7 @@ impl Formatter {
                 self.keyword_list(&solid_children(node))
             }
             K::CREATE_TABLE_STMT
+            | K::CREATE_EVENT_STREAM_STMT
             | K::CREATE_EXTERNAL_TABLE_STMT
             | K::CREATE_VIEW_STMT
             | K::CREATE_SCHEMA_STMT

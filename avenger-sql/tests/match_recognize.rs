@@ -272,3 +272,20 @@ fn record_the_corpus() {
     std::fs::create_dir_all(&output).unwrap();
     std::fs::write(output.join("googlesql_match_recognize.txt"), text).unwrap();
 }
+
+#[test]
+fn batch_matching_requires_order_and_rejects_live_rows() {
+    for (head, expected) in [
+        ("MEASURES COUNT(*) AS n", "requires ORDER BY"),
+        ("ORDER BY x ALL ROWS PER MATCH", "requires an event stream"),
+    ] {
+        let sql = format!(
+            "FROM UNNEST([1]) AS x |> MATCH_RECOGNIZE ({head} PATTERN (a) DEFINE a AS TRUE)"
+        );
+        let diagnostics = pass::analysis(&sql).diagnostics;
+        assert!(
+            diagnostics.iter().any(|d| d.message.contains(expected)),
+            "{sql}: {diagnostics:?}"
+        );
+    }
+}

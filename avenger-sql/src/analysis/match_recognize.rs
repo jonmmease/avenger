@@ -473,6 +473,24 @@ impl Pass<'_> {
             let vars = super::reshape::alias_var(clause.alias(), columns);
             Rows::failed(columns.to_vec(), vars)
         };
+        if let Some(live) = clause.all_rows_per_match() {
+            self.error(
+                live.syntax().text_range(),
+                "ALL ROWS PER MATCH requires an event stream",
+            );
+            return failed(&output_names);
+        }
+        if clause.order_by().is_none() {
+            let at = clause
+                .measures()
+                .map(|m| m.syntax().text_range())
+                .unwrap_or(range);
+            self.error(
+                at,
+                "Batch MATCH_RECOGNIZE requires ORDER BY before MEASURES",
+            );
+            return failed(&output_names);
+        }
         // The pattern.
         let mut used = vec![false; variables.len()];
         let pattern = match clause.row_pattern().and_then(|p| p.pattern_alternation()) {

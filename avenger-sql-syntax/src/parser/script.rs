@@ -460,6 +460,14 @@ impl Parser<'_> {
     fn create(&mut self) -> super::CompletedMarker {
         let marker = self.start();
         self.bump_keyword();
+        if self.eat_keyword("EVENT") {
+            self.expect_keyword("STREAM");
+            self.record_name(NameRole::Table);
+            if self.path(NameRole::Table).is_some() && self.expect_keyword("AS") {
+                self.parenthesized_query();
+            }
+            return marker.complete(self, CREATE_EVENT_STREAM_STMT);
+        }
         self.eat_keywords(&["OR", "REPLACE"]);
         // A script creates local objects and a module public or private ones, as the
         // validation pass checks, so the parser expects the scopes of the text that it reads.

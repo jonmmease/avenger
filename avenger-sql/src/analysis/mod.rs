@@ -2865,6 +2865,13 @@ impl Pass<'_> {
             ast::Stmt::DeclareStmt(declare) => self.declare(declare),
             ast::Stmt::SetStmt(set) => self.set_variable(set),
             ast::Stmt::CreateTableStmt(create) => vec![self.create_table(create)],
+            ast::Stmt::CreateEventStreamStmt(create) => {
+                self.error(
+                    create.syntax().text_range(),
+                    "This build cannot execute event stream declarations yet",
+                );
+                Vec::new()
+            }
             ast::Stmt::CreateFunctionStmt(create) => {
                 self.create_function(create, None);
                 vec![StatementPlan::Definition]
