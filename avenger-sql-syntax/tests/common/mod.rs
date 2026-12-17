@@ -864,9 +864,9 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
     ("FROM t |> IF true THEN () ELSE IF true THEN ()", "a pipe IF takes ELSEIF, not ELSE IF", "ELSE IF"),
     ("FROM t |> IF true THEN () |> ELSEIF true THEN ()", "ELSEIF is a part of a pipe IF", "ELSEIF"),
     ("FROM t |> IF true THEN () |> ELSE ()", "ELSE is a part of a pipe IF", "ELSE"),
-    ("FROM t |> IF true THEN (SELECT 1)", "a branch of a pipe IF is a subpipeline", "SELECT"),
-    ("FROM t |> IF true THEN () ELSE (FROM t2)", "a branch of a pipe IF is a subpipeline", "FROM"),
-    ("FROM t |> IF true THEN () ELSEIF true THEN ((FROM t2))", "a branch of a pipe IF is a subpipeline", "("),
+    ("FROM t |> IF true THEN (SELECT 1)", "a branch of a pipe IF or CASE is a subpipeline", "SELECT"),
+    ("FROM t |> IF true THEN () ELSE (FROM t2)", "a branch of a pipe IF or CASE is a subpipeline", "FROM"),
+    ("FROM t |> IF true THEN () ELSEIF true THEN ((FROM t2))", "a branch of a pipe IF or CASE is a subpipeline", "("),
     ("FROM t |> IF @{hint = 1} x = y THEN () ELSE ()", "avenger-sql has no hints", "@{hint = 1}"),
     // Recursive unions.
     ("FROM t |> RECURSIVE (FROM u) AS u", "expected `UNION`, `INTERSECT` or `EXCEPT`", "("),

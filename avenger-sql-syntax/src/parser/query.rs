@@ -36,6 +36,7 @@ pub const PIPE_OPERATORS: &[&str] = &[
     "RECURSIVE UNION ALL",
     "RECURSIVE UNION DISTINCT",
     "IF",
+    "CASE",
     "JOIN",
     "INNER JOIN",
     "LEFT JOIN",
@@ -1115,6 +1116,10 @@ impl Parser<'_> {
                 self.recursive_union();
                 PIPE_RECURSIVE_UNION
             }
+            "CASE" => {
+                self.pipe_case();
+                PIPE_CASE
+            }
             "IF" => {
                 self.pipe_if();
                 PIPE_IF
@@ -1488,6 +1493,39 @@ impl Parser<'_> {
         self.alias(NameRole::Alias);
     }
 
+    fn pipe_case(&mut self) {
+        self.bump_keyword();
+        let boundary = |p: &Self| {
+            p.at_sync() || p.at_keyword("WHEN") || p.at_keyword("ELSE") || p.at_keyword("END")
+        };
+        if !self.at_keyword("WHEN") {
+            self.error_expected("`WHEN`");
+            self.skip_until(boundary);
+        }
+        while self.at_keyword("WHEN") {
+            let marker = self.start();
+            self.bump_keyword();
+            if !self.if_case() {
+                self.skip_until(boundary);
+            }
+            marker.complete(self, PIPE_WHEN);
+        }
+        if self.at_keyword("ELSE") {
+            let marker = self.start();
+            self.bump_keyword();
+            if !self.if_branch() {
+                self.skip_until(boundary);
+            }
+            marker.complete(self, IF_ELSE);
+        }
+        if !self.expect_keyword("END") {
+            self.skip_until(|p| p.at_sync() || p.at_keyword("END"));
+            if self.at_keyword("END") {
+                self.bump_keyword();
+            }
+        }
+    }
+
     /// `IF condition THEN (subpipeline) [ELSEIF condition THEN (subpipeline)]...
     /// [ELSE (subpipeline)]`. As in GoogleSQL, `ELSE` is optional here, and the analysis requires
     /// it. After an error, the rest of the operator is skipped, since its errors would follow
@@ -1537,7 +1575,7 @@ impl Parser<'_> {
         }
     }
 
-    /// `condition THEN (subpipeline)`, after `IF` or `ELSEIF`, and whether it has no error.
+    /// `condition THEN (subpipeline)`, after `WHEN`, `IF` or `ELSEIF`, and whether it has no error.
     fn if_case(&mut self) -> bool {
         if self.expr().is_none() {
             return false;
@@ -1557,9 +1595,9 @@ impl Parser<'_> {
             self.error(
                 DiagnosticCode::Expected,
                 range,
-                "a branch of a pipe IF is a subpipeline, which starts with `|>`",
+                "a branch of a pipe IF or CASE is a subpipeline, which starts with `|>`",
             )
-            .help("write `(|> WHERE x > 0)`; a branch reads the rows of the IF's input");
+            .help("write `(|> WHERE x > 0)`; a branch reads the rows of the pipeline's input");
             return false;
         }
         self.subpipeline();

@@ -293,3 +293,29 @@ fn chained_calls() {
         "FROM t |> SELECT (numbers).ARRAY_FILTER(x -> x > 0).ARRAY_TRANSFORM(x -> x * x).ARRAY_SUM().APPLY(x -> x + 1) AS result",
     ] { check(sql, Role::Script); }
 }
+
+#[test]
+fn searched_pipe_case_owns_its_end() {
+    let text = "from t |> case when case when a then b else c end then (|> where x) -- keep\n when z then (|> case when d then () end) else () end |> limit 1";
+    let output = format(text, Role::Script);
+    assert!(avenger_sql_syntax::parse(&output).ok(), "{output}");
+    assert_eq!(tokens(text, Role::Script), tokens(&output, Role::Script));
+    assert_eq!(output, format(&output, Role::Script));
+    for bad in [
+        "CASE END",
+        "CASE x WHEN y THEN () END",
+        "CASE WHEN a THEN ()",
+        "CASE WHEN a () END",
+        "CASE WHEN a THEN () ELSE () ELSE () END",
+    ] {
+        let parsed = avenger_sql_syntax::parse(&format!("FROM t |> {bad} |> LIMIT 1"));
+        assert!(!parsed.ok(), "{bad}");
+        assert!(
+            parsed
+                .syntax()
+                .descendants()
+                .any(|node| node.kind() == SyntaxKind::PIPE_LIMIT),
+            "{bad}"
+        );
+    }
+}

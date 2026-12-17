@@ -577,6 +577,7 @@ PipeOperator =
 | PipeSetOperation
 | PipeRecursiveUnion
 | PipeIf
+| PipeCase
 | PipeJoin
 | PipeCall
 | PipeSample
@@ -650,6 +651,14 @@ PipeSetOperation =
 PipeRecursiveUnion =
   '|>' 'recursive' SetOpMode? ('union' | 'intersect' | 'except') ('all' | 'distinct')
   (ByName | Corresponding)? WithDepth? (ParenQuery | Subpipeline) Alias?
+
+/// A runtime choice between subpipelines with compatible schemas.
+PipeCase =
+  '|>' 'case' PipeWhen* IfElse? 'end'
+
+/// `WHEN condition THEN (subpipeline)`
+PipeWhen =
+  'when' condition:Expr 'then' Subpipeline
 
 // The branch of the first condition that holds runs, on the rows of the input. As in GoogleSQL's
 // grammar, `ELSE` is optional, which the analysis requires.

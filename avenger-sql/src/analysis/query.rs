@@ -245,6 +245,7 @@ impl Pass<'_> {
             },
             ast::PipeOperator::PipeCall(op) => self.pipe_call(rows, op, range),
             ast::PipeOperator::PipeRecursiveUnion(op) => self.recursive_union(rows, op, range),
+            ast::PipeOperator::PipeCase(op) => self.pipe_case(rows, op, range),
             ast::PipeOperator::PipeIf(op) => self.pipe_if(rows, op, range),
         }
     }

@@ -52,7 +52,7 @@ use super::{
 use crate::library::{form::supertype, Ty};
 
 /// The clause of a condition, as GoogleSQL's errors name it.
-const CONDITION: &str = "Pipe IF condition expression";
+pub(super) const CONDITION: &str = "Pipe IF condition expression";
 
 /// The error of a per-row `IF` over the reference of a recursive term.
 const PER_ROW_REFERENCE: &str = "A per-row IF takes no input that reads the recursive reference";
@@ -78,7 +78,27 @@ const ORDER: &str = "$order";
 /// A branch: its condition, or `None` for the `ELSE`, and its subpipeline.
 struct Case {
     condition: Option<ast::Expr>,
-    subpipeline: Option<ast::Subpipeline>,
+    body: Body,
+}
+
+enum Body {
+    Pipeline(ast::Subpipeline),
+    Identity(TextRange),
+    Missing,
+}
+
+impl Body {
+    fn parsed(branch: Option<ast::Subpipeline>) -> Self {
+        branch.map_or(Self::Missing, Self::Pipeline)
+    }
+
+    fn pipeline(&self) -> Option<&ast::Subpipeline> {
+        if let Self::Pipeline(branch) = self {
+            Some(branch)
+        } else {
+            None
+        }
+    }
 }
 
 impl Pass<'_> {
@@ -86,28 +106,28 @@ impl Pass<'_> {
         let at = op.if_kw().map_or(range, |keyword| keyword.text_range());
         let mut cases = vec![Case {
             condition: op.condition(),
-            subpipeline: op.subpipeline(),
+            body: Body::parsed(op.subpipeline()),
         }];
         cases.extend(op.if_else_ifs().map(|case| Case {
             condition: case.condition(),
-            subpipeline: case.subpipeline(),
+            body: Body::parsed(case.subpipeline()),
         }));
         // The parse reports an `IF` that it doesn't read whole.
         let read = (cases.iter()).all(|case| {
             case.condition.is_some()
-                && (case.subpipeline.as_ref()).is_some_and(|branch| branch.r_paren().is_some())
+                && (case.body.pipeline()).is_some_and(|branch| branch.r_paren().is_some())
         });
         let otherwise = op.if_else();
         if let Some(otherwise) = &otherwise {
             cases.push(Case {
                 condition: None,
-                subpipeline: otherwise.subpipeline(),
+                body: Body::parsed(otherwise.subpipeline()),
             });
         }
-        let mut ok = read && otherwise.is_some();
+        let ok = read && otherwise.is_some();
         if read && otherwise.is_none() {
             let end = (cases.last())
-                .and_then(|case| case.subpipeline.as_ref())
+                .and_then(|case| case.body.pipeline())
                 .and_then(|branch| branch.r_paren())
                 .map_or(range.end(), |paren| paren.text_range().end());
             self.report(at, "IF requires ELSE")
@@ -118,6 +138,41 @@ impl Pass<'_> {
                 );
         }
 
+        self.runtime_choice(rows, cases, at, range, ok)
+    }
+
+    pub(super) fn pipe_case(&mut self, rows: Rows, op: &ast::PipeCase, range: TextRange) -> Rows {
+        let at = op.case_kw().map_or(range, |kw| kw.text_range());
+        let mut cases: Vec<_> = op
+            .pipe_whens()
+            .map(|arm| Case {
+                condition: arm.condition(),
+                body: Body::parsed(arm.subpipeline()),
+            })
+            .collect();
+        if cases.is_empty() {
+            return rows.fail();
+        }
+        let ok = op.end_kw().is_some() && cases.iter().all(|arm| arm.condition.is_some());
+        let body = match op.if_else() {
+            Some(arm) => Body::parsed(arm.subpipeline()),
+            None => Body::Identity(op.end_kw().map_or(range, |end| end.text_range())),
+        };
+        cases.push(Case {
+            condition: None,
+            body,
+        });
+        self.runtime_choice(rows, cases, at, range, ok)
+    }
+
+    fn runtime_choice(
+        &mut self,
+        rows: Rows,
+        cases: Vec<Case>,
+        at: TextRange,
+        range: TextRange,
+        mut ok: bool,
+    ) -> Rows {
         // The conditions, each scalar or not. The first per-row condition and those after it
         // are per-row, and the conditions before it select a branch for the whole input.
         let mut conditions = Vec::new();
@@ -222,8 +277,8 @@ impl Pass<'_> {
                 },
                 (false, None) => base.clone().fail(),
             };
-            let output = match &case.subpipeline {
-                Some(subpipeline) => {
+            let output = match &case.body {
+                Body::Pipeline(subpipeline) => {
                     let with_names = self.with_names.len();
                     let output = self.operators(input, subpipeline.pipe_operators());
                     self.with_names.truncate(with_names);
@@ -232,10 +287,14 @@ impl Pass<'_> {
                     }
                     output
                 }
-                None => input.fail(),
+                Body::Identity(_) => input,
+                Body::Missing => input.fail(),
             };
-            let at =
-                (case.subpipeline.as_ref()).map_or(range, |branch| branch.syntax().text_range());
+            let at = match &case.body {
+                Body::Pipeline(branch) => branch.syntax().text_range(),
+                Body::Identity(end) => *end,
+                Body::Missing => range,
+            };
             branches.push((output, at));
         }
         if reference.is_some() {
@@ -248,7 +307,11 @@ impl Pass<'_> {
         let (Some(input), true, true) = (rows.plan.clone(), planned, ok) else {
             return failed();
         };
-        if !self.same_names(&branches) {
+        let implicit = cases.last().and_then(|case| match case.body {
+            Body::Identity(end) => Some(end),
+            _ => None,
+        });
+        if !self.same_names(&branches, implicit) {
             return failed();
         }
         // DataFusion decorrelates no subquery through the node, and the selector runs alone.
@@ -260,7 +323,7 @@ impl Pass<'_> {
             self.error(at, ENCLOSING);
             return failed();
         }
-        let Some(types) = self.common_types(&branches, at) else {
+        let Some(types) = self.common_types(&branches, at, implicit) else {
             return failed();
         };
         // The rows keep the order of a scalar branch, and a per-row branch gives none.
@@ -340,8 +403,8 @@ impl Pass<'_> {
             let branches = parts.branches.iter().enumerate().skip(parts.split);
             for (index, (branch, _)) in branches {
                 let mut branch = branch.clone().unordered();
-                let subpipeline = parts.cases[index].subpipeline.as_ref();
-                if subpipeline.is_none_or(|branch| !no_rows_from_none(branch)) {
+                let subpipeline = parts.cases[index].body.pipeline();
+                if subpipeline.is_some_and(|branch| !no_rows_from_none(branch)) {
                     let plan = branch.plan.take().expect("the plan of the branch");
                     let arm = &arms[index - parts.split];
                     branch.plan = Some(guard(plan, arm, &qualifier, index)?);
@@ -446,10 +509,21 @@ impl Pass<'_> {
 
     /// Whether the branches have the same names of columns, in the same order, with an error at
     /// the first branch that differs from the first.
-    fn same_names(&mut self, branches: &[(Rows, TextRange)]) -> bool {
+    fn same_names(&mut self, branches: &[(Rows, TextRange)], implicit: Option<TextRange>) -> bool {
         let first = &branches[0].0.columns;
         for (index, (branch, at)) in branches.iter().enumerate().skip(1) {
             let n = index + 1;
+            if implicit == Some(*at)
+                && (branch.columns.len() != first.len()
+                    || branch
+                        .columns
+                        .iter()
+                        .zip(first)
+                        .any(|(col, want)| !col.name.eq_ignore_ascii_case(&want.name)))
+            {
+                self.error(*at, "Omitting ELSE passes through the input. Add an ELSE with matching column names and order");
+                return false;
+            }
             if branch.columns.len() != first.len() {
                 let count = |n: usize| match n {
                     1 => "1 column".to_string(),
@@ -493,6 +567,7 @@ impl Pass<'_> {
         &mut self,
         branches: &[(Rows, TextRange)],
         at: TextRange,
+        implicit: Option<TextRange>,
     ) -> Option<Vec<(Ty, DataType)>> {
         let first = &branches[0].0.columns;
         let mut types = Vec::new();
@@ -525,6 +600,10 @@ impl Pass<'_> {
                     types.push((ty, arrow));
                 }
                 None => {
+                    if let Some(end) = implicit {
+                        self.error(end, format!("Omitting ELSE passes through the input. Add an ELSE with a compatible type for {what}"));
+                        return None;
+                    }
                     let shown: Vec<String> = (observed.iter())
                         .filter(|(ty, _)| *ty != Ty::Null)
                         .map(|(ty, _)| ty.to_string())

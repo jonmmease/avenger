@@ -673,7 +673,7 @@ impl Formatter {
             K::ALTER_TABLE_STMT | K::ALTER_VIEW_STMT => self.alter(node),
             K::CREATE_COMPONENT_STMT => self.component(node),
             K::BIN_EXPR => self.binary(node),
-            K::CASE_EXPR => self.case(node),
+            K::CASE_EXPR => self.case(&solid_children(node)),
             K::WINDOW_SPEC => self.window(node),
             K::MATCH_RECOGNIZE_CLAUSE => self.match_recognize(node),
             _ => self.row(&solid_children(node)),
@@ -776,6 +776,7 @@ impl Formatter {
             | K::PIPE_WITH
             | K::PIPE_SET_OPERATION => self.keyword_list(rest),
             K::PIPE_IF => self.pipe_if(rest),
+            K::PIPE_CASE => self.case(rest),
             _ => self.row(rest),
         };
         self.top.set(top);
@@ -1150,16 +1151,15 @@ impl Formatter {
 
     /// `CASE`: on one line when it fits, and otherwise with each `WHEN` and the `ELSE` on a line
     /// of its own, [`INDENT`] deeper, and `END` back at the depth of the line of `CASE`.
-    fn case(&self, node: &SyntaxNode) -> Doc {
-        let children = solid_children(node);
+    fn case(&self, children: &[SyntaxElement]) -> Doc {
         let start = (children.iter())
-            .position(|c| matches!(c.kind(), K::WHEN_CLAUSE | K::ELSE_CLAUSE))
+            .position(|c| matches!(c.kind(), K::WHEN_CLAUSE | K::ELSE_CLAUSE | K::PIPE_WHEN))
             .unwrap_or(children.len());
         let end = (children.iter())
             .rposition(|c| c.kind() == K::END_KW)
             .filter(|end| *end >= start);
         let Some(end) = end else {
-            return self.row(&children);
+            return self.row(children);
         };
         let step = self.step();
         let head = self.row(&children[..start]);
@@ -1266,6 +1266,7 @@ fn is_pipe_operator(kind: SyntaxKind) -> bool {
             | K::PIPE_SET_OPERATION
             | K::PIPE_RECURSIVE_UNION
             | K::PIPE_IF
+            | K::PIPE_CASE
             | K::PIPE_JOIN
             | K::PIPE_CALL
             | K::PIPE_SAMPLE
