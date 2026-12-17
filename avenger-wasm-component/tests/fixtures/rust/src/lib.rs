@@ -18,9 +18,12 @@ impl exports::avenger::demo::functions::Guest for Demo {
         Ok(x)
     }
     #[cfg(not(feature = "small"))]
-    fn project(features: Matrix, neighbors: Option<i64>) -> Result<Positions, String> {
+    fn project(
+        features: FixedSizeListF64Column,
+        neighbors: Option<i64>,
+    ) -> Result<Positions, String> {
         if features.width < 2 || features.values.len() % features.width as usize != 0 {
-            return Err("need a rectangular matrix".into());
+            return Err("expected fixed-size lists of at least two values".into());
         }
         let bias = neighbors.unwrap_or(0) as f64;
         let mut p = Positions {

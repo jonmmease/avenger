@@ -19,7 +19,7 @@ interface columns {
     }
     /// One row per sample. Reject missing values, zero width and ragged rows.
     /// The host checks width against each row and passes contiguous row-major values.
-    record matrix {
+    record fixed-size-list-f64-column {
         width: u32,
         values: list<f64>,
     }
@@ -30,9 +30,9 @@ interface columns {
     }
 }
 interface functions {
-    use columns.{float64-column, strings, string-lists, matrix, positions};
+    use columns.{float64-column, strings, string-lists, fixed-size-list-f64-column, positions};
     square: func(x: float64-column) -> result<float64-column, string>;
-    project: func(features: matrix, neighbors: option<s64>) -> result<positions, string>;
+    project: func(features: fixed-size-list-f64-column, neighbors: option<s64>) -> result<positions, string>;
     degrees: func(ids: strings, parents: string-lists) -> result<positions, string>;
 }
 /// An example of typed state that can stay outside the guest between calls.

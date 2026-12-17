@@ -4,10 +4,10 @@ use super::*;
 use datafusion::common::{DataFusionError, ScalarValue};
 
 fn invalid() -> DataFusionError {
-    DataFusionError::Execution("Invalid or out-of-range JavaScript decimal".into())
+    DataFusionError::Execution("Invalid or out-of-range external function decimal".into())
 }
 
-pub(super) fn parse(text: &str, wide: bool) -> Result<ScalarValue> {
+pub fn parse(text: &str, wide: bool) -> Result<ScalarValue> {
     // Limit work before copying or expanding guest text.
     if text.is_empty() || text.len() > 512 {
         return Err(invalid());
@@ -60,7 +60,7 @@ pub(super) fn parse(text: &str, wide: bool) -> Result<ScalarValue> {
     }
 }
 
-pub(super) fn normalize(
+pub fn normalize(
     array: &datafusion::arrow::array::ArrayRef,
     row: usize,
     wide: bool,
@@ -81,7 +81,7 @@ pub(super) fn normalize(
     Ok(())
 }
 
-pub(super) fn encode(
+pub fn encode(
     coefficient: impl fmt::Display,
     scale: i8,
     wide: bool,
