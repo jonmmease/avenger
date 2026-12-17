@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "avenger-wasm-component",
     "avenger-js-npm",
     "avenger-lock",
     "avenger-js",

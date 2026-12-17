@@ -1,0 +1,11 @@
+package avenger:fixture;
+interface numbers { type column = list<f64>; }
+interface math {
+    use numbers.{column};
+    square: func(x: column) -> result<column, string>;
+}
+interface identity {
+    use numbers.{column};
+    same: func(x: column) -> result<column, string>;
+}
+world fixture { export math; export identity; }
