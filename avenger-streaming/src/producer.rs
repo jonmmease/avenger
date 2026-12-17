@@ -74,11 +74,11 @@ impl Program {
         Ok(Self(stages))
     }
     fn apply(&self, mut rows: Rows) -> Result<Option<Rows>> {
+        if rows.batch.num_rows() == 0 {
+            return Ok(None);
+        }
         for stage in &self.0 {
             let n = rows.batch.num_rows();
-            if n == 0 {
-                return Ok(None);
-            }
             match stage {
                 Stage::Map(schema, exprs) => {
                     let arrays = exprs
@@ -151,7 +151,16 @@ impl Producers {
             .iter()
             .map(|p| self.resolve(p))
             .collect::<Result<_>>()?;
-        let payload = Schema::new(spec.schema.fields()[1..].to_vec());
+        let Some((seq, fields)) = spec.schema.fields().split_first() else {
+            return plan_err!("A stream requires a seq column");
+        };
+        if seq.name() != crate::SEQ
+            || seq.data_type() != &datafusion::arrow::datatypes::DataType::Int64
+            || seq.is_nullable()
+        {
+            return plan_err!("A stream must begin with a non-null INT64 seq");
+        }
+        let payload = Schema::new(fields.to_vec());
         let source = Arc::new(Producer {
             spec: spec.clone(),
             inputs,
@@ -235,7 +244,7 @@ impl Producer {
 /// Run sources in topological order. A failure propagates even through a
 /// silent branch. Publish a source only after its entire delivery succeeds.
 pub async fn deliver(order: &[Arc<Producer>], frames: &[RecordBatch]) -> Result<bool> {
-    if frames.is_empty() || order.is_empty() {
+    if order.is_empty() || frames.iter().all(|frame| frame.num_rows() == 0) {
         return Ok(false);
     }
     let batch = if frames.len() == 1 {
@@ -243,10 +252,14 @@ pub async fn deliver(order: &[Arc<Producer>], frames: &[RecordBatch]) -> Result<
     } else {
         concat_batches(&frames[0].schema(), frames)?
     };
-    let host = batch
-        .column(0)
-        .as_primitive::<datafusion::arrow::datatypes::Int64Type>()
-        .clone();
+    let Some(host) = batch
+        .columns()
+        .first()
+        .and_then(|column| column.as_primitive_opt::<datafusion::arrow::datatypes::Int64Type>())
+        .cloned()
+    else {
+        return plan_err!("Event delivery requires a numbered input");
+    };
     let raw = Rows { batch, host };
     let mut results = HashMap::with_capacity(order.len());
     let mut changed = false;

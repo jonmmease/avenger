@@ -7398,6 +7398,36 @@ async fn event_stream_failure_is_permanent_and_does_not_stop_siblings() {
 }
 
 #[tokio::test]
+async fn event_stream_merge_preserves_rows_when_only_seq_is_present() {
+    let text = "DECLARE n INT64 DEFAULT 0;
+        CREATE EVENT STREAM clicks AS (FROM avenger.events |> WHERE type='click' |> SELECT seq);
+        CREATE EVENT STREAM moves AS (FROM avenger.events |> WHERE type='cursor_moved' |> SELECT seq);
+        CREATE EVENT STREAM both_kinds AS (FROM MERGE_EVENTS(clicks, moves));
+        SET n = IFNULL((FROM NEW_EVENTS(both_kinds) |> AGGREGATE MAX(seq)), n);
+        FROM one_row |> SELECT n";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        tick(&graph, 0).await;
+        // One active input in the first delivery, then both in the second.
+        deliver_input(&graph, clicks(&[]).remove(0)).await.unwrap();
+        assert_eq!(first_rows(&graph).await, table("n", &["1"]));
+        graph
+            .update(
+                clicks(&["a"]),
+                None,
+                false,
+                &Default::default(),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        assert!(graph.stream_errors().is_empty());
+        assert_eq!(first_rows(&graph).await, table("n", &["4"]));
+    }
+}
+
+#[tokio::test]
 async fn event_stream_merge_orders_by_host_and_promotes_missing_fields() {
     let text="CREATE EVENT STREAM a AS (FROM avenger.events |> WHERE type='click' |> SELECT 1 AS delta,seq AS origin);
               CREATE EVENT STREAM b AS (FROM avenger.events |> SELECT 2.5 AS Delta);

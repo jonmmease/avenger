@@ -2904,6 +2904,29 @@ impl ChartGraph {
         Ok((inputs, done.history))
     }
 
+    // A private statement usually reads only its own inputs. Copying every
+    // earlier panel into each scalar or table makes a move quadratic.
+    fn statement_inputs(
+        graph: &QueryGraph,
+        params: &HashMap<String, ScalarAndMetadata>,
+        selections: &BTreeMap<String, SelectionState>,
+    ) -> Inputs {
+        let bound = graph
+            .inner
+            .direct
+            .nodes
+            .iter()
+            .flat_map(|node| &node.reads.params)
+            .map(|id| id.trim_start_matches('$'))
+            .filter_map(|name| Some((name.to_owned(), params.get(name)?.clone())))
+            .collect();
+        Inputs {
+            params: ParamValues::Map(bound),
+            selections: selections.clone(),
+            ..Inputs::default()
+        }
+    }
+
     /// The value of the value at `position`, with the parameters `params` and the states
     /// `selections` of the selections: of its plan, or its first value when it has no plan.
     async fn computed(
@@ -2915,21 +2938,7 @@ impl ChartGraph {
         let value = &self.values[position];
         match (&value.graph, &value.first) {
             (Some(graph), _) => {
-                // A private scalar usually reads only its own inputs. Copying
-                // every earlier panel into each run makes a move quadratic.
-                let nodes = &graph.inner.direct.nodes;
-                let names = nodes
-                    .iter()
-                    .flat_map(|n| n.reads.params.iter())
-                    .map(|id| id.trim_start_matches('$'));
-                let bound = names
-                    .filter_map(|name| Some((name.to_owned(), params.get(name)?.clone())))
-                    .collect();
-                let inputs = Inputs {
-                    params: ParamValues::Map(bound),
-                    selections: selections.clone(),
-                    ..Inputs::default()
-                };
+                let inputs = Self::statement_inputs(graph, params, selections);
                 let run = graph.run(&inputs).await?;
                 let schema = graph.inner.plans[0].schema();
                 first_value(&run.batches[0], schema.as_arrow())
@@ -3678,11 +3687,7 @@ impl ChartGraph {
             Some(events) => Some(events.fill(&self.store)?),
             None => None,
         };
-        let inputs = Inputs {
-            params: ParamValues::Map(params.clone()),
-            selections: selections.clone(),
-            ..Inputs::default()
-        };
+        let inputs = Self::statement_inputs(graph, params, selections);
         let key = if table.schedule.every == Every::OnChange {
             let key = crate::run::table_key(graph, &inputs).await?;
             if self.held().installed.get(&index) == Some(&key) {
