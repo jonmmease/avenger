@@ -103,9 +103,36 @@ impl<'a> Prepared<'a> {
         *plan = self.map(plan.clone())?.data;
         Ok(())
     }
+    fn prepare(&self, call: &mut Call) -> Result<()> {
+        call.definition.validate()?;
+        let Some(def) = self.defs.get(&call.definition.id()) else {
+            return plan_err!("Missing prepared function {}", call.definition.name);
+        };
+        let mut expected = call.definition.as_ref().clone();
+        expected.origin = Source::Bundle;
+        expected.source = def.source.clone();
+        if &expected != def.as_ref() {
+            return plan_err!("Invalid prepared function {}", call.definition.name);
+        }
+        call.definition = def.clone();
+        Ok(())
+    }
     fn map(&mut self, plan: LogicalPlan) -> Result<Transformed<LogicalPlan>> {
         plan.transform_up_with_subqueries(|mut node| {
             let mut changed = false;
+            if let Some(table) = relation::Node::of(&node) {
+                if let Some(call) = table
+                    .function
+                    .as_any()
+                    .downcast_ref::<Call>()
+                    .filter(|c| matches!(c.definition.origin, Source::Pending(_)))
+                {
+                    let mut call = call.clone();
+                    self.prepare(&mut call)?;
+                    node = table.replace(Arc::new(call))?;
+                    changed = true;
+                }
+            }
             if let LogicalPlan::TableScan(scan) = &mut node {
                 if let Ok(old) = source_as_provider(&scan.source) {
                     let next = self.provider(old.clone())?;
@@ -124,17 +151,7 @@ impl<'a> Prepared<'a> {
                         return Ok(Transformed::no(expr));
                     }
                     let mut call = call.clone();
-                    call.definition.validate()?;
-                    let Some(def) = self.defs.get(&call.definition.id()) else {
-                        return plan_err!("Missing prepared function {}", call.definition.name);
-                    };
-                    let mut expected = call.definition.as_ref().clone();
-                    expected.origin = Source::Bundle;
-                    expected.source = def.source.clone();
-                    if &expected != def.as_ref() {
-                        return plan_err!("Invalid prepared function {}", call.definition.name);
-                    }
-                    call.definition = def.clone();
+                    self.prepare(&mut call)?;
                     call.install(&mut expr);
                     Ok(Transformed::yes(expr))
                 })

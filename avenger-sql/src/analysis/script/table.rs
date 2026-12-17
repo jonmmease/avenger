@@ -650,7 +650,7 @@ impl Pass<'_> {
         use guest::{Output, Role};
         let (function, sig): (Arc<dyn guest::Function>, &guest::Signature) = match def {
             External::Wasm(d) => (Arc::new(d.call(false)), d.table.as_ref()?),
-            External::Js(_) => return None,
+            External::Js(d) => (Arc::new(d.call(false)), d.table.as_ref()?),
         };
         let fields =
             self.expand_result(f.table_result.as_ref()?, &f.params, &tables, &columns, at)?;

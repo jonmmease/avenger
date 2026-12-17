@@ -23,6 +23,22 @@ impl Guest for Call {
     type Policy = Policy;
     const PREFIX: &'static [u8] = b"\xfaAVJ\x01";
     const CODEC: &'static str = "avenger-javascript-v1";
+    fn table(
+        def: &Arc<Definition>,
+    ) -> Result<Arc<dyn avenger_sql_external_functions::table::Function>> {
+        Ok(Arc::new(def.call(false)))
+    }
+    fn same_definition(a: &Self::Def, b: &Self::Def) -> bool {
+        let mut source = b.clone();
+        source.layouts.clone_from(&a.layouts);
+        *a == source
+    }
+    fn publish_layouts(
+        def: &mut Arc<Definition>,
+        layouts: Vec<avenger_sql_external_functions::table::Layout>,
+    ) {
+        Arc::make_mut(def).layouts = layouts;
+    }
     fn of(expr: &Expr) -> Option<&Self> {
         Call::of(expr)
     }

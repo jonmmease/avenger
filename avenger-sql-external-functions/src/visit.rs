@@ -26,13 +26,21 @@ pub fn visit<T: 'static>(
     of: fn(&Expr) -> Option<&T>,
     f: &mut impl FnMut(&T) -> bool,
 ) -> Result<bool> {
+    with_layout(plan, seen, of, &mut |call, _| f(call))
+}
+pub fn with_layout<T: 'static>(
+    plan: &LogicalPlan,
+    seen: &mut HashSet<usize>,
+    of: fn(&Expr) -> Option<&T>,
+    f: &mut impl FnMut(&T, Option<&crate::table::Layout>) -> bool,
+) -> Result<bool> {
     let mut stop = false;
     plan.apply_with_subqueries(|node| {
         if let LogicalPlan::TableScan(scan) = node {
             if let Ok(provider) = source_as_provider(&scan.source) {
                 if let Some(p) = inner(provider.as_ref()) {
                     if seen.insert(Arc::as_ptr(&provider) as *const () as usize)
-                        && visit(p, seen, of, f)?
+                        && with_layout(p, seen, of, f)?
                     {
                         stop = true;
                         return Ok(TreeNodeRecursion::Stop);
@@ -43,14 +51,14 @@ pub fn visit<T: 'static>(
         if let Some(call) =
             crate::table::Node::of(node).and_then(|n| n.function.as_any().downcast_ref::<T>())
         {
-            if f(call) {
+            if f(call, crate::table::Node::of(node).map(|n| &n.call.layout)) {
                 stop = true;
                 return Ok(TreeNodeRecursion::Stop);
             }
         }
         node.apply_expressions(|expr| {
             expr.apply(|e| {
-                if of(e).is_some_and(&mut *f) {
+                if of(e).is_some_and(|c| f(c, None)) {
                     stop = true;
                     Ok(TreeNodeRecursion::Stop)
                 } else {

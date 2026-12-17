@@ -104,7 +104,7 @@ pub struct Node {
 }
 
 impl Layout {
-    fn values(&self) -> impl Iterator<Item = (&ValueType, bool)> {
+    pub fn values(&self) -> impl Iterator<Item = (&ValueType, bool)> {
         self.inputs.iter().flat_map(|r| {
             let (types, scalar): (&[ValueType], bool) = match r {
                 Role::Rows => (&[], false),

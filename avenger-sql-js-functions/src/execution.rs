@@ -91,6 +91,7 @@ pub trait Executor: fmt::Debug + Send + Sync {
     fn execute(
         &self,
         definition: Arc<Definition>,
+        reader: Option<String>,
         input: Vec<u8>,
         operation: &Operation,
     ) -> std::result::Result<Vec<u8>, Failure>;
@@ -166,8 +167,24 @@ pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
         .get_extension::<Operation>()
         .or_else(|| Operation::start(config));
     Ok(plan
-        .transform_up_with_subqueries(|node| {
-            node.map_expressions(|expr| {
+        .transform_up_with_subqueries(|mut node| {
+            let mut changed = false;
+            if let Some(table) = relation::Node::of(&node) {
+                if let Some(call) = table.function.as_any().downcast_ref::<Call>() {
+                    let mut call = call.clone();
+                    if op.is_none() {
+                        return call.denied();
+                    }
+                    if matches!(call.definition.origin, Source::Pending(_)) {
+                        return exec_err!("JavaScript table function requires npm preparation");
+                    }
+                    call.definition.validate()?;
+                    call.lease = Lease(op.clone());
+                    node = table.replace(Arc::new(call))?;
+                    changed = true;
+                }
+            }
+            let mut result = node.map_expressions(|expr| {
                 expr.transform_up(|mut expr| {
                     let Some(call) = Call::of(&expr) else {
                         return Ok(Transformed::no(expr));
@@ -188,7 +205,9 @@ pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
                     call.install(&mut expr);
                     Ok(Transformed::yes(expr))
                 })
-            })
+            })?;
+            result.transformed |= changed;
+            Ok(result)
         })?
         .data)
 }
@@ -210,7 +229,7 @@ impl Call {
         crate::packet::preflight(&input, &self.definition, count)?;
         let out = op
             .executor
-            .execute(self.definition.clone(), input, op)
+            .execute(self.definition.clone(), None, input, op)
             .map_err(|mut e| {
                 e.row = e.row.filter(|i| *i < count).and_then(|i| match rows {
                     Some(rows) => rows.get(i).copied(),
@@ -353,5 +372,79 @@ impl Call {
             self.options.push(argument_bytes(&value)?)
         }
         Ok(())
+    }
+}
+
+impl relation::Function for Call {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn id(&self) -> String {
+        self.definition.id()
+    }
+    fn validate(&self, layout: &relation::Layout) -> Result<()> {
+        let d = &self.definition;
+        let Some(sig) = &d.table else {
+            return exec_err!("Expected a JavaScript table function");
+        };
+        if (!d.layouts.is_empty() || matches!(d.source, Body::Published { .. }))
+            && !d.layouts.contains(layout)
+        {
+            return exec_err!("Unapproved JavaScript table layout");
+        }
+        sig.check(layout)
+    }
+    fn invoke(
+        &self,
+        _: &datafusion::execution::TaskContext,
+        layout: &relation::Layout,
+        n: usize,
+        args: &[ColumnarValue],
+    ) -> Result<relation::Reply> {
+        use crate::packet::{Input, Shape};
+        let Some(op) = &self.lease.0 else {
+            return self.denied();
+        };
+        let inputs = layout
+            .values()
+            .zip(args)
+            .map(|((ty, scalar), v)| {
+                let array = match v {
+                    ColumnarValue::Array(a) => a.clone(),
+                    ColumnarValue::Scalar(s) => s.to_array()?,
+                };
+                Ok(Input {
+                    ty,
+                    array,
+                    shape: if scalar {
+                        Shape::Constant
+                    } else {
+                        Shape::Column
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let bytes = crate::packet::encode(
+            &inputs,
+            &crate::columnar::Selection {
+                start: 0,
+                len: n,
+                rows: None,
+            },
+            MAX_BYTES,
+            5,
+            &[],
+        )?;
+        crate::packet::preflight(&bytes, &self.definition, n)?;
+        let result = op
+            .executor
+            .execute(
+                self.definition.clone(),
+                Some(table_descriptor(layout)),
+                bytes,
+                op,
+            )
+            .map_err(|e| DataFusionError::External(Box::new(e)))?;
+        crate::packet::table(&result, layout, n)
     }
 }

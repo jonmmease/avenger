@@ -154,8 +154,8 @@ pub(crate) fn header(
             let bridge = format!("export default {};\n", avenger_sql_js_functions::BRIDGE);
             let mut functions = BTreeMap::new();
             for (id, def) in modules {
-                avenger_sql_js_functions_analysis::check(def).map_err(|e| e.message)?;
-                let (source, _) = def.module_source().ok_or("Missing JavaScript source")?;
+                let source =
+                    avenger_sql_js_functions_analysis::entry(def).map_err(|e| e.message)?;
                 let url = write("functions", "js", source.as_bytes())?;
                 functions.insert(
                     id,

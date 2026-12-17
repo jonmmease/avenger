@@ -13,6 +13,7 @@ type Reply = Result<Vec<u8>, Failure>;
 
 struct Job {
     def: Arc<Definition>,
+    reader: Option<String>,
     input: Vec<u8>,
     cancel: Arc<AtomicBool>,
     deadline: Instant,
@@ -48,6 +49,7 @@ impl Executor for Native {
     fn execute(
         &self,
         def: Arc<Definition>,
+        reader: Option<String>,
         input: Vec<u8>,
         operation: &avenger_sql_js_functions::Operation,
     ) -> Reply {
@@ -91,6 +93,7 @@ impl Executor for Native {
         };
         let mut job = Job {
             def: def.clone(),
+            reader,
             input,
             cancel: cancel.clone(),
             deadline,
@@ -147,9 +150,9 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
             .failure("execution", "engine exception or resource limit exceeded")
     };
     let fresh = slot.as_ref().is_none_or(|e| e.id != id);
-    if fresh {
+    let source = if fresh {
         *slot = None;
-        avenger_sql_js_functions_analysis::check(&job.def).map_err(|_| compile())?;
+        let source = avenger_sql_js_functions_analysis::entry(&job.def).map_err(|_| compile())?;
         let runtime = Runtime::new().map_err(|_| compile())?;
         runtime.set_memory_limit(128 * 1024 * 1024);
         runtime.set_max_stack_size(512 * 1024);
@@ -160,7 +163,10 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
             context,
             runtime,
         });
-    }
+        Some(source)
+    } else {
+        None
+    };
     let engine = slot.as_mut().unwrap();
     let deadline = job.deadline;
     let cancel = job.cancel.clone();
@@ -168,20 +174,21 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
         cancel.load(Ordering::Acquire) || Instant::now() >= deadline
     })));
     let result = engine.context.with(|ctx| -> Reply {
-        if fresh {
+        if let Some(source) = source {
             crate::apis::register(&ctx).map_err(|_| compile())?;
             let bind: Function = ctx.eval(BRIDGE).map_err(|_| compile())?;
-            let bridge: Function = bind.call((job.def.descriptor(),)).map_err(|_| compile())?;
-            let (source, _) = job.def.module_source().ok_or_else(compile)?;
+            let initial=job.reader.clone().unwrap_or_else(||job.def.descriptor());
+            let reader:Function=bind.call((initial.clone(),)).map_err(|_| compile())?;
+
             let (module, promise) = Module::declare(ctx.clone(), "function.mjs", source)
                 .and_then(|m| m.eval())
                 .map_err(|_| compile())?;
             promise.finish::<()>().map_err(|_| compile())?;
             let namespace = module.namespace().map_err(|_| compile())?;
             let link: Function = ctx
-                .eval("(f,m) => input => f(m,input)")
+                .eval("(bind,module,last,reader) => { return (input,key) => { if (key != null && key !== last) { reader=bind(key);last=key; } return reader(module,input); }; }")
                 .map_err(|_| compile())?;
-            let entry: Function = link.call((bridge, namespace)).map_err(|_| compile())?;
+            let entry: Function = link.call((bind, namespace,initial,reader)).map_err(|_| compile())?;
             engine.entry = Some(Persistent::save(&ctx, entry));
         }
         let entry = engine
@@ -191,7 +198,7 @@ fn run(job: &Job, slot: &mut Option<Engine>) -> Reply {
             .restore(&ctx)
             .map_err(|_| failed())?;
         let data = TypedArray::<u8>::new_copy(ctx.clone(), &job.input).map_err(|_| failed())?;
-        let response: Array = entry.call((data,)).map_err(|_| failed())?;
+        let response: Array = entry.call((data,job.reader.clone())).map_err(|_| failed())?;
         let status: i32 = response.get(0).map_err(|_| failed())?;
         if status != 0 {
             if response.len() != 3 || !(1..=3).contains(&status) {

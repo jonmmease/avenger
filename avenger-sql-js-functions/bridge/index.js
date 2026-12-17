@@ -9,6 +9,7 @@ const View = DataView, get32 = View.prototype.getUint32;
 const U8 = Uint8Array, U32 = Uint32Array, I32 = Int32Array;
 const F64 = Float64Array, I64 = BigInt64Array;
 const {apply} = Reflect;
+const {freeze} = Object;
 const exec = RegExp.prototype.exec;
 const {getPrototypeOf, getOwnPropertyDescriptor: descriptor, defineProperty: define} = Object;
 const typed = getPrototypeOf(U8.prototype);
@@ -152,8 +153,8 @@ function packet(input, readers, reserve, kind, varying, counts) {
     const words = new U32(buffer,start,total/4);
     const rows = words[2];
     const phase = words[0], scalar = kind === 'Scalar';
-    check(kind === 'Aggregate' ? phase >= 1 && phase <= 4 : phase === 0);
-    const first = phase === 0 || phase === 2 ? 0 : varying;
+    check(kind === 'Aggregate' ? phase >= 1 && phase <= 4 : phase === (kind === 'Table' ? 5 : 0));
+    const first = phase === 0 || phase === 2 || phase === 5 ? 0 : varying;
     const roots = readers.length - first;
     const nodes = first ? counts.options : counts.all;
     check(!words[1] && rows <= 1000000 && words[3] === roots &&
@@ -163,7 +164,7 @@ function packet(input, readers, reserve, kind, varying, counts) {
     const end = cursor + words[5];
     check(end <= total && end % 8 === 0);
     if (words[5]) {
-        check(phase > 1);
+        check(phase > 1 && phase < 5);
         const state = new View(buffer,start+cursor,words[5]);
         const count = apply(get32,state,[0,true]);
         let pos = 4;
@@ -531,8 +532,60 @@ function aggregate(module, src, args, output, reserve) {
 }
 
 
+// The map is a separate u32 lane. Added fields use the window column
+// representation so nested values and nulls have one set of checks.
+function tableResult(v, fields, gather, rows, reserve) {
+    check(v && typeof v === 'object' && !('then' in v));
+    check(ownKeys(v).length === (gather ? 1 : 0) + (fields.length ? 1 : 0));
+    const columns = fields.length ? own(v,'columns') : null;
+    if (fields.length) check(columns && typeof columns === 'object' && ownKeys(columns).length === fields.length);
+    const first = gather ? own(v,'sourceRows') : own(columns,fields[0][0]);
+    const view = !isArray(first) && !gather &&
+        (getPrototypeOf(first) === objectPrototype || getPrototypeOf(first) === null);
+    const source = view ? own(first,'values') : first;
+    const n = source.length;
+    check(isInteger(n) && n >= 0 && n <= 1000000);
+    let map;
+    if (gather) {
+        reserve(4*n);
+        map = new U32(n);
+        const array = isArray(first);
+        if (array) check(getPrototypeOf(first) === arrayPrototype);
+        const typed = array ? null : vector(first,U32,n,reserve);
+        for (let i=0; i<n; i++) {
+            const index = array ? own(first,i) : typed[i];
+            check(isInteger(index) && index >= 0 && index < rows);
+            map[i] = index;
+        }
+    }
+    const header = align(24+4*fields.length);
+    let total = header + (gather ? align(4*n) : 0);
+    const buffers = [];
+    for (let i=0; i<fields.length; i++) {
+        const result = windowResult(own(columns,fields[i][0]),fields[i][1],n,reserve);
+        if (result[0]) return result;
+        define(buffers,i,{__proto__:null,value:result[1]});
+        total += size(result[1]);
+    }
+    reserve(total);
+    const bytes = new U8(total), words = new U32(apply(bufferOf,bytes,[]));
+    words[0] = 0x80000005;
+    words[1] = gather ? 1 : 0;
+    words[2] = n;
+    words[3] = fields.length;
+    words[4] = total;
+    if (map) apply(set,bytes,[raw(map),header]);
+    let cursor = header + (gather ? align(4*n) : 0);
+    for (let i=0; i<buffers.length; i++) {
+        words[6+i] = size(buffers[i]);
+        apply(set,bytes,[buffers[i],cursor]);
+        cursor += size(buffers[i]);
+    }
+    return [0,bytes];
+}
+
 export function bind(signature) {
-    const [kind, params, output] = JSON.parse(signature);
+    const [kind, params, output, roles, gather] = JSON.parse(signature);
     const counts = {all:0, options:0};
     for (const [type,constant] of params) {
         const nodes = nodeCount(type);
@@ -554,6 +607,28 @@ export function bind(signature) {
                 define(args, i-src.first, {__proto__:null, value:readers[i](src,n,scalar)});
             }
             src.done();
+            if (kind === 'Table') {
+                const grouped = [];
+                let next = 0;
+                for (let i=0; i<roles.length; i++) {
+                    const role = roles[i];
+                    let v;
+                    if (role === 'Rows') v = freeze({rows:n});
+                    else if (hasOwn(role,'Columns')) {
+                        v = [];
+                        for (let j=0; j<role.Columns.length; j++) {
+                            define(v,j,{__proto__:null,value:args[next++],enumerable:true});
+                        }
+                        freeze(v);
+                    } else v = args[next++];
+                    define(grouped,i,{__proto__:null,value:v});
+                }
+                check(next === args.length);
+                status = 1;
+                const result = apply(module.default,undefined,grouped);
+                status = 2;
+                return tableResult(result, output, gather, n, reserve);
+            }
             if (kind === 'Aggregate') return aggregate(module,src,args,output,reserve);
             if (!scalar) {
                 status = 1;

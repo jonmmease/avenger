@@ -20,6 +20,10 @@ pub(crate) trait Guest: Debug + Send + Sync + Sized + 'static {
     fn table(_def: &Arc<Self::Def>) -> Result<Arc<dyn table::Function>> {
         plan_err!("Unsupported guest table definition")
     }
+    fn same_definition(a: &Self::Def, b: &Self::Def) -> bool {
+        a == b
+    }
+    fn publish_layouts(_def: &mut Arc<Self::Def>, _layouts: Vec<table::Layout>) {}
     fn of(expr: &Expr) -> Option<&Self>;
     fn info(&self) -> (&Arc<Self::Def>, String, bool);
     fn call(def: &Arc<Self::Def>, name: &str, kind: Kind, respect: bool) -> Result<Self>;
@@ -32,17 +36,34 @@ pub(crate) fn inventory<'a, G: Guest>(
     let mut modules = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut conflict = false;
+    let mut layouts: BTreeMap<String, Vec<table::Layout>> = BTreeMap::new();
     for plan in plans {
-        avenger_sql_external_functions::visit::visit(plan, &mut seen, G::of, &mut |call| {
-            let (def, id, _) = call.info();
-            if modules.entry(id).or_insert_with(|| def.clone()) != def {
-                conflict = true;
-                return true;
-            }
-            false
-        })?;
+        avenger_sql_external_functions::visit::with_layout(
+            plan,
+            &mut seen,
+            G::of,
+            &mut |call, layout| {
+                let (def, id, _) = call.info();
+                if let Some(layout) = layout {
+                    let readers = layouts.entry(id.clone()).or_default();
+                    if !readers.contains(layout) {
+                        readers.push(layout.clone());
+                    }
+                }
+                if modules.entry(id).or_insert_with(|| def.clone()) != def {
+                    conflict = true;
+                    return true;
+                }
+                false
+            },
+        )?;
         if conflict {
             return plan_err!("Conflicting definitions for one guest ID");
+        }
+    }
+    for (id, layouts) in layouts {
+        if let Some(def) = modules.get_mut(&id) {
+            G::publish_layouts(def, layouts);
         }
     }
     G::validate(&modules)?;
@@ -132,9 +153,14 @@ where
         let call = node.function.as_any().downcast_ref::<G>()?;
         let (def, id, _) = call.info();
         Some((|| {
-            if !matches!(self.access, Access::Export) || self.modules.get(&id) != Some(def) {
+            let Some(approved) = self.modules.get(&id) else {
+                return plan_err!("Unknown table definition");
+            };
+            // The publication adds its concrete layouts to the source definition.
+            if !matches!(self.access, Access::Export) || !G::same_definition(def, approved) {
                 return plan_err!("Unapproved table function export");
             }
+            G::table(approved)?.validate(&node.call.layout)?;
             serde_json::to_vec(&(id, &node.call))
                 .map_err(|e| datafusion::common::DataFusionError::Plan(e.to_string()))
         })())
@@ -148,8 +174,10 @@ where
         exprs: Vec<Expr>,
         inputs: &[LogicalPlan],
     ) -> Result<Arc<dyn UserDefinedLogicalNode>> {
-        if matches!(self.access, Access::Export) || inputs.len() > 1 {
-            return plan_err!("Invalid external table access or input count");
+        // The exporter also decodes its own plans to verify that they can travel.
+        // As for scalar calls, both paths resolve only registered definitions.
+        if inputs.len() > 1 {
+            return plan_err!("Invalid external table input count");
         }
         let (id, call): (String, table::Call) = serde_json::from_slice(bytes)
             .map_err(|e| datafusion::common::DataFusionError::Plan(e.to_string()))?;
