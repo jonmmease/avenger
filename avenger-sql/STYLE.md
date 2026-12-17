@@ -190,3 +190,7 @@ The width and a comma after the last item decide the layout of a call, an array,
 
 - A statement with an error, from the `;` before it to its own `;`, stays as written, and the other statements are formatted.
 - A part without a rule above keeps its tokens on one line, with the spaces of the style.
+
+## Table functions
+
+Name selector parameters for their role in the calculation. Use brackets for a list of fields, including a list with one field. Use a named argument for an optional output name, as in `flag => imputed`. Write `AS COLUMN(flag)` for that name and `AS flag` for a literal alias.

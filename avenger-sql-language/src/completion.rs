@@ -296,6 +296,49 @@ impl Document {
         let before = token_before(&root, start);
         let scope = before.as_ref().and_then(|token| self.scope_at(token));
 
+        let mut model = self.model();
+        let repaired;
+        // A missing argument has no syntax node. Supply one only inside a table
+        // call, so normal binding can find the relation even if it comes later.
+        if replace.is_empty()
+            && before
+                .as_ref()
+                .is_some_and(|t| matches!(t.text(), "(" | "," | "[" | "=>"))
+            && crate::signature::call_at(&root, start).is_some_and(|(_, call)| {
+                matches!(call.kind(), SyntaxKind::PIPE_CALL | SyntaxKind::TVF_SOURCE)
+            })
+        {
+            let mut text = self.text.clone();
+            text.insert(usize::from(start), '_');
+            let cells = self
+                .cells
+                .iter()
+                .map(|&at| if at > start { at + Offset::from(1) } else { at })
+                .collect();
+            repaired = Document::build(
+                text,
+                self.role,
+                cells,
+                self.catalog.clone(),
+                self.library.clone(),
+                self.options.clone(),
+            );
+            model = repaired.model();
+        }
+        if let Some((_, columns)) = model
+            .selector_scopes
+            .iter()
+            .find(|(r, _)| r.contains_inclusive(start))
+        {
+            for (column, selected) in columns {
+                if selected.is_some_and(|r| !r.contains_inclusive(start)) {
+                    continue;
+                }
+                items.push(column_item(column, rank::COLUMN, None));
+            }
+            return finish(range, replace, items, quote);
+        }
+
         if let Some(token) = before.as_ref().filter(|token| static_guard(token)) {
             let mut values = false;
             for expected in expected_at(&self.text, start, self.role) {
@@ -335,7 +378,11 @@ impl Document {
                     for param in f.param_list().into_iter().flat_map(|p| p.parameters()) {
                         if matches!(
                             param.param_type(),
-                            Some(ast::ParamType::TableType(_) | ast::ParamType::AnyTable(_))
+                            Some(
+                                ast::ParamType::TableType(_)
+                                    | ast::ParamType::AnyTable(_)
+                                    | ast::ParamType::SelectorType(_)
+                            )
                         ) {
                             continue;
                         }

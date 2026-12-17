@@ -489,3 +489,9 @@ fn byte_column_in_an_incomplete_aggregate() {
     assert_eq!(h.active_signature, 1);
     assert!(active(&h.signatures[1]).unwrap().contains("mode"));
 }
+
+#[test]
+fn a_pipe_supplies_the_relation_before_the_selector() {
+    let s = help("CREATE TABLE FUNCTION f(src ANY TABLE, measure COLUMN OF src) AS (FROM src); FROM penguins |> CALL f($0body_mass_g)").unwrap();
+    assert_eq!(s.signatures[0].active_parameter, Some(1));
+}

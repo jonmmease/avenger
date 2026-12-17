@@ -4554,6 +4554,7 @@ impl Pass<'_> {
         // The arguments that the call checks once against their parameters' values.
         let mut guards: Vec<(Expr, &Param)> = Vec::new();
         let mut columns = Columns::default();
+        let mut invalid_selector = false;
         let mut arguments = bound
             .into_iter()
             .zip(&function.params)
@@ -4585,17 +4586,24 @@ impl Pass<'_> {
                             return failed;
                         };
                         let Some(binding) = self.select_fields(selector, &table.rows, expr) else {
-                            return failed;
+                            invalid_selector = true;
+                            continue;
                         };
                         binding
                     }
                     ParamTy::OutputName(default) => {
+                        if let Some(e) = expr
+                            .filter(|_| self.inline_depth == 0 && self.module_context.is_empty())
+                        {
+                            self.model.selector_scopes.push((e.range(), vec![]));
+                        }
                         let name = match expr {
                             Some(e) => self.output_name(e, *default == Some(None)),
                             None => default.clone(),
                         };
                         let Some(name) = name else {
-                            return failed;
+                            invalid_selector = true;
+                            continue;
                         };
                         Binding::Name(name)
                     }
@@ -4697,6 +4705,9 @@ impl Pass<'_> {
                     return failed;
                 }
             }
+        }
+        if invalid_selector {
+            return failed;
         }
         let Some(query) = self.body_query(&function, range) else {
             return failed;

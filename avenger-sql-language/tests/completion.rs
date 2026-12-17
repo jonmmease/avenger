@@ -1523,3 +1523,17 @@ fn component_state_completes_the_projected_row_columns() {
     let columns = labels(&completions, CompletionKind::Column);
     assert_eq!(columns, ["spec"]);
 }
+
+#[test]
+fn table_selector_reads_only_compatible_unused_fields() {
+    let (items,_) = complete("CREATE TABLE FUNCTION f(src ANY TABLE, features COLUMNS<FLOAT64> OF src) AS (FROM src); FROM penguins |> CALL f([body_mass_g, b$0])");
+    assert_eq!(labels(&items, CompletionKind::Column), ["bill_length_mm"]);
+}
+
+#[test]
+fn empty_and_active_selectors_offer_the_current_field() {
+    for arg in ["$0", "$0species"] {
+        let (items,_) = complete(&format!("CREATE TABLE FUNCTION pick(src ANY TABLE, field COLUMN OF src) AS (FROM src); FROM penguins |> CALL pick({arg})"));
+        assert!(labels(&items, CompletionKind::Column).contains(&"species"));
+    }
+}

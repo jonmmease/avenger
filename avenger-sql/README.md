@@ -307,7 +307,8 @@ SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
 
 CREATE TABLE recent (seq INT64, ts TIMESTAMP, sample FLOAT64) AS (
     FROM avenger.previous.recent
-    |> UNION ALL (FROM NEW_EVENTS(avenger.events) |> WHERE variable = 'gap' |> SELECT seq, ts, value.gap)
+    |> UNION ALL (FROM NEW_EVENTS(avenger.events)
+                  |> WHERE variable = 'gap' |> SELECT seq, ts, value.gap)
     |> ORDER BY seq DESC |> LIMIT 3
 );
 FROM recent
