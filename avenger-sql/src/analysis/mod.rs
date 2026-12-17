@@ -2149,9 +2149,9 @@ pub fn analyze(
     pass.check_markers(root);
     pass.check_ids();
     let instance_reads = pass.instance_reads();
+    pass.expose_input_names();
     let widget_variables = pass.check_variables(&mut statements);
     let input_statements = pass.input_statements(&statements, &instances, &widget_variables);
-    pass.expose_input_names();
     let event_variables = pass.row_variables();
     Analysis {
         input_statements,

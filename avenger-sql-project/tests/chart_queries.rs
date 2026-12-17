@@ -7981,11 +7981,11 @@ async fn component_input_updates_choices_without_replaying_actions() {
                     deliver_input(&graph, frame(part)).await.unwrap();
                 }
             }
-            assert_eq!(scheduled(&graph, "chosen"), ScalarValue::from("a"));
+            assert_eq!(scheduled(&graph, "chosen").to_string(), "a");
             deliver_input(&graph, frame(&[left()])).await.unwrap();
-            assert_eq!(scheduled(&graph, "chosen"), ScalarValue::from("c"));
+            assert_eq!(scheduled(&graph, "chosen").to_string(), "c");
             deliver_input(&graph, frame(&[right()])).await.unwrap();
-            assert_eq!(scheduled(&graph, "chosen"), ScalarValue::from("a"));
+            assert_eq!(scheduled(&graph, "chosen").to_string(), "a");
         }
         assert_eq!(scans.load(Ordering::SeqCst), warm);
         for (cutoff, actions, expected) in [
@@ -8012,8 +8012,8 @@ async fn component_input_updates_choices_without_replaying_actions() {
                 .await
                 .unwrap();
             assert_eq!(
-                scheduled(&graph, "chosen"),
-                ScalarValue::from(expected),
+                scheduled(&graph, "chosen").to_string(),
+                expected,
                 "cutoff {cutoff}"
             );
         }
@@ -8027,7 +8027,7 @@ async fn component_input_splits_panels_in_live_and_saved_graphs() {
           DECLARE total INT64;
           CREATE VIEW available AS (FROM GROUP ROWS |> WHERE v>0);
           SET total=(FROM available |> AGGREGATE SUM(v));
-          FROM one_row |> AGGREGATE mark_text(text=>FORMAT('total %d',total)) AS chart;
+          FROM one_row |> SELECT FORMAT('total %d',total) AS label |> AGGREGATE mark_text(text=>label) AS chart;
         END;
         FROM host |> AGGREGATE totals(v,id=>'per_key') AS chart GROUP BY k
         |> AGGREGATE facet_wrap(chart,k) AS chart";
@@ -8050,4 +8050,113 @@ async fn component_input_splits_panels_in_live_and_saved_graphs() {
             "{values}"
         );
     }
+}
+
+#[tokio::test]
+async fn component_input_snaps_on_pointer_motion_and_domain_changes() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "IMPORT MODULE fixture.*;
+        IMPORT MODULE avenger.controls.*;
+        DECLARE cutoff INT64 DEFAULT 4;
+        CREATE TOOL snap(value_x FLOAT64) BEGIN
+            DECLARE cursor_x FLOAT64 DEFAULT 1.0;
+            DECLARE nearest FLOAT64;
+            SET cursor_x=IFNULL((
+                FROM NEW_EVENTS(avenger.events)
+                |> WHERE type='cursor_moved'
+                |> ORDER BY seq DESC |> LIMIT 1
+                |> SELECT inverted.probe.x
+            ),cursor_x);
+            SET nearest=(
+                FROM GROUP ROWS
+                |> ORDER BY ABS(value_x-cursor_x),value_x
+                |> LIMIT 1 |> SELECT value_x
+            );
+            FROM one_row
+            |> SELECT IFNULL(FORMAT('snap %.1f',nearest),'empty') AS label
+            |> AGGREGATE layer(
+                mark_symbol(x=>0.0,y=>0.0,opacity=>0,interactive=>FALSE,id=>'probe'),
+                mark_text(text=>label)
+            ) AS chart;
+        END;
+        FROM one_row |> AGGREGATE slider(&cutoff,domain=>[0,4]) AS control;
+        FROM host |> WHERE v<=cutoff
+        |> AGGREGATE mark_symbol(x=>v*1.0,y=>v*1.0,tools=>[snap(v,id=>'tool')]) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for graph in three_graphs(&queries).await {
+        first_chart(&graph).await;
+        let pointer = Event {
+            ty: types::CURSOR_MOVED.into(),
+            px: Some(20.0),
+            py: Some(30.0),
+            plot_marks: vec![Some("tool.probe".into())],
+            inverted_texts: vec![Some("3.8".into()), Some("0.5".into())],
+            ..Default::default()
+        };
+        deliver_input(&graph, frame(&[pointer])).await.unwrap();
+        for (cutoff, expected) in [
+            (4, "snap 4.0"),
+            (2, "snap 2.0"),
+            (0, "empty"),
+            (3, "snap 3.0"),
+        ] {
+            let vars = std::collections::BTreeMap::from([(
+                "cutoff".into(),
+                ScalarValue::from(i64::from(cutoff)),
+            )]);
+            let data = graph.run(&Default::default(), &vars, None).await.unwrap();
+            let chart = avenger_chart::Chart::from_bytes(chart_bytes(&data[0])).unwrap();
+            let labels = chart
+                .tables()
+                .iter()
+                .map(|t| {
+                    pretty_format_batches(std::slice::from_ref(t))
+                        .unwrap()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(labels.contains(expected), "{expected}: {labels}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn component_input_table_combines_current_rows_and_a_new_batch_on_reload() {
+    let sql = |cutoff| {
+        format!(
+            "IMPORT MODULE fixture.*;
+        CREATE COMPONENT totals(v INT64) BEGIN
+            DECLARE hits INT64 DEFAULT 0;
+            CREATE TABLE options_now(n INT64) AS (
+                FROM GROUP ROWS |> AGGREGATE COUNT(*) AS n
+            );
+            SET hits=avenger.previous.hits + (FROM options_now |> SELECT n)
+                * (FROM NEW_EVENTS(avenger.events) |> WHERE type='click' |> AGGREGATE COUNT(*));
+            FROM one_row |> AGGREGATE mark_text(text=>CAST(hits AS STRING)) AS chart;
+        END;
+        FROM host |> WHERE v<={cutoff} |> AGGREGATE totals(v,id=>'control') AS chart"
+        )
+    };
+    let (_root, project) = one_partition().await;
+    let old = project
+        .run_chart(CHART, &sql(2))
+        .await
+        .unwrap()
+        .chart_graph()
+        .unwrap();
+    let next = project
+        .run_chart(CHART, &sql(3))
+        .await
+        .unwrap()
+        .chart_graph()
+        .unwrap();
+    first_chart(&old).await;
+    deliver_input(&old, clicks(&[]).remove(0)).await.unwrap();
+    assert_eq!(scheduled(&old, "control.hits"), ScalarValue::from(2_i64));
+    reload_graph(&old, &next).await;
+    assert_eq!(scheduled(&next, "control.hits"), ScalarValue::from(2_i64));
+    deliver_input(&next, clicks(&[]).remove(0)).await.unwrap();
+    assert_eq!(scheduled(&next, "control.hits"), ScalarValue::from(5_i64));
 }

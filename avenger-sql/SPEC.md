@@ -592,13 +592,20 @@ FROM UNNEST([STRUCT('Apples' AS fruit, IFNULL(apples, 0) AS n), ('Pears', IFNULL
 The [species picker](../examples/quarto-events/charts/species_radio.av.sql) computes the visible choices when its mass filter changes. Its input stream carries clicks and keystrokes. Each action uses the current choices, so a click on a species that has disappeared can be ignored. Key presses can reuse the list without scanning the source again.
 
 ```sql
-DECLARE choices ARRAY<STRING>;
-SET choices = ARRAY(
-    FROM GROUP ROWS AS input
-    |> WHERE input.category IS NOT NULL
-    |> SELECT DISTINCT input.category
-    |> ORDER BY category
-);
+IMPORT MODULE fixture.*;
+CREATE COMPONENT species_list(category STRING)
+BEGIN
+    DECLARE choices ARRAY<STRING>;
+    SET choices = ARRAY(
+        FROM GROUP ROWS AS input
+        |> WHERE input.category IS NOT NULL
+        |> SELECT DISTINCT input.category
+        |> ORDER BY category
+    );
+    FROM UNNEST(choices) AS label
+    |> AGGREGATE mark_text(y => label, text => label) AS chart;
+END;
+FROM penguins |> AGGREGATE species_list(species) AS chart
 ```
 
 Use the input as the leftmost source of a query in a reactive variable `SET` (including a tuple), a private `CREATE TABLE` or `CREATE VIEW`, or the final view. A nested pipe aggregate owns the `GROUP ROWS` of its own items. Each read of the caller's rows works like a view, so the optimizer can prune unused columns and push filters down. Independent reads can evaluate a volatile argument separately. Use a private `CREATE TABLE` when several consumers need the same values for a refresh.
@@ -719,13 +726,14 @@ FROM penguins
 A tool can snap a guide to the nearest visible value. This tool takes a position in host coordinates and draws on the host scale. Its query sees the same filtered input as the plot.
 
 ```sql
-CREATE TOOL snap(v FLOAT64, position FLOAT64 NOT AGGREGATE)
+IMPORT MODULE fixture.*;
+CREATE TOOL snap(v FLOAT64, point_x FLOAT64 NOT AGGREGATE)
 BEGIN
     DECLARE nearest FLOAT64;
     SET nearest = (
         FROM GROUP ROWS
         |> WHERE v IS NOT NULL
-        |> ORDER BY ABS(v - position), v
+        |> ORDER BY ABS(v - point_x), v
         |> LIMIT 1
         |> SELECT v
     );

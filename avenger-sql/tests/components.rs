@@ -2890,7 +2890,7 @@ fn state_rows_do_not_escape_into_timers_defaults_streams_or_selection_writers() 
         assert!(
             errors.iter().any(|(m, _)| m.contains("GROUP ROWS")
                 || m.contains("stream")
-                || m.contains("subquer")),
+                || m.contains("Subqueries and windows")),
             "{stmt}: {errors:?}"
         );
     }
@@ -2901,7 +2901,7 @@ async fn state_rows_in_nested_components_and_separate_panels() {
     let text = "CREATE COMPONENT label_count(v INT64) BEGIN
         DECLARE n INT64;
         SET n=(FROM GROUP ROWS |> AGGREGATE SUM(v));
-        FROM one_row |> AGGREGATE mark_text(text=>FORMAT('total %d',n)) AS chart;
+        FROM one_row |> SELECT FORMAT('total %d',n) AS label |> AGGREGATE mark_text(text=>label) AS chart;
     END;
     CREATE COMPONENT pair(v INT64) BEGIN
         FROM GROUP ROWS |> AGGREGATE label_count(v*10, id=>'inner') AS chart;
@@ -2986,11 +2986,13 @@ async fn state_rows_in_tools_follow_the_host_filter_and_keep_the_host_scales() {
 async fn state_rows_materialize_only_on_request_and_timers_can_read_the_result() {
     let text = "DECLARE n FLOAT64;
         CREATE COMPONENT sample(OUT total FLOAT64, v FLOAT64) BEGIN
-            DECLARE tick_value FLOAT64;
+            DECLARE tick_value FLOAT64 DEFAULT 0;
             CREATE TABLE held AS (FROM GROUP ROWS);
             SET tick_value=(FROM held |> AGGREGATE SUM(v)) OPTIONS(every=10);
             SET total=(FROM held |> AGGREGATE SUM(v));
-            FROM held |> AGGREGATE mark_text(text=>CAST(tick_value AS STRING)) AS chart;
+            FROM held |> AGGREGATE SUM(v) AS again
+            |> SELECT IF(again=total,'shared','different') AS result
+            |> AGGREGATE mark_text(text=>result) AS chart;
         END;
         FROM t |> AGGREGATE sample(&n,RAND()) AS chart";
     let a = pass::analysis(text);
@@ -3002,5 +3004,64 @@ async fn state_rows_materialize_only_on_request_and_timers_can_read_the_result()
             .count(),
         1
     );
-    chart(text).await;
+    let data = tables(&chart(text).await);
+    assert!(data.iter().any(|t| t.contains("shared")), "{data:?}");
+}
+
+#[tokio::test]
+async fn state_rows_in_module_instances_keep_caller_expressions_and_local_names_separate() {
+    let module = "MODULE summaries;
+        CREATE PUBLIC COMPONENT count_rows(OUT total INT64, quantity ANY TYPE) BEGIN
+            CREATE VIEW local_items AS (FROM GROUP ROWS AS g |> WHERE g.quantity>2);
+            SET total=(FROM local_items |> AGGREGATE COUNT(*));
+            FROM local_items |> AGGREGATE mark_text(text=>CAST(quantity AS STRING)) AS chart;
+        END;";
+    let catalog = pass::catalog().with_module(&["summaries"], module);
+    let sql = "IMPORT MODULE summaries;
+        DECLARE a,b INT64;
+        CREATE FUNCTION twice(x INT64) AS (x*2);
+        FROM t |> AGGREGATE hconcat(
+            summaries.count_rows(&a,x,id=>'single'),
+            summaries.count_rows(&b,twice(x),id=>'double')
+        ) AS chart;
+        FROM one_row |> SELECT a*10+b AS result";
+    let batches = pass::run_in(&pass::session(), &catalog, sql).await.unwrap();
+    let result = pretty_format_batches(&batches).unwrap().to_string();
+    assert!(result.contains("| 12"), "{result}");
+}
+
+#[tokio::test]
+async fn state_rows_preserve_nested_aggregate_ownership() {
+    let sql = "DECLARE n INT64;
+        CREATE COMPONENT count_rows(OUT total INT64, v INT64) BEGIN
+            SET total=(FROM GROUP ROWS |> WHERE v>1 |> AGGREGATE
+                (FROM GROUP ROWS |> AGGREGATE COUNT(*)));
+            FROM one_row |> AGGREGATE mark_text(text=>CAST(total AS STRING)) AS chart;
+        END;
+        FROM t |> AGGREGATE count_rows(&n,x) AS chart;
+        FROM one_row |> SELECT n";
+    assert_eq!(
+        pass::rows(sql).await,
+        pass::rows("FROM one_row |> SELECT 2 AS n").await
+    );
+}
+
+#[test]
+fn state_rows_allow_an_input_driven_table_only_with_declared_columns() {
+    let sql = "CREATE COMPONENT tally(v INT64) BEGIN
+        CREATE TABLE seen (n INT64) AS (
+            FROM GROUP ROWS |> WHERE v>(FROM NEW_EVENTS(avenger.events) |> AGGREGATE COUNT(*))
+            |> AGGREGATE COUNT(*) AS n
+        );
+        FROM seen |> AGGREGATE mark_text(text=>CAST(n AS STRING)) AS chart;
+        END;
+        FROM t |> AGGREGATE tally(x) AS chart";
+    assert_eq!(pass::errors(sql), []);
+    let errors = pass::errors(&sql.replace("seen (n INT64)", "seen"));
+    assert!(
+        errors
+            .iter()
+            .any(|(m, _)| m.contains("needs a column list")),
+        "{errors:?}"
+    );
 }
