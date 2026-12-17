@@ -7419,3 +7419,35 @@ async fn event_stream_controls() {
         assert!(graph.stream_errors().is_empty());
     }
 }
+
+#[tokio::test]
+async fn event_stream_reload_keeps_a_pending_press_only_with_the_same_model() {
+    let script = "DECLARE n INT64 DEFAULT 0;
+        CREATE EVENT STREAM pairs AS (FROM avenger.events |> MATCH_RECOGNIZE(
+            MEASURES FIRST(seq) AS id PATTERN (press release)
+            DEFINE press AS type='mouse_down', release AS type='mouse_up'));
+        SET n=n + (FROM NEW_EVENTS(pairs) |> AGGREGATE COUNT(*)) OPTIONS(every='frame');
+        FROM one_row |> SELECT n";
+    let (_root, project) = one_partition().await;
+    let old =
+        ChartQuery::chart_graph_of(&[project.run_chart(CHART, script).await.unwrap()]).unwrap();
+    tick(&old, 0).await;
+    let frames = clicks(&["x"]);
+    old.push(frames[1].slice(0, 1)).await.unwrap();
+    tick(&old, 10).await;
+    let state = old.scheduled().await;
+    for (source, keep) in [
+        (format!("{script} |> WHERE TRUE"), true),
+        (script.replace("mouse_down", "mouse_cancel"), false),
+    ] {
+        let query = project.run_chart(CHART, &source).await.unwrap();
+        let next = ChartQuery::chart_graph_of(&[query]).unwrap();
+        assert_eq!(next.restore_document(&state).await, keep);
+        next.push(frames[1].slice(1, 1)).await.unwrap();
+        tick(&next, 20).await;
+        assert_eq!(
+            first_rows(&next).await,
+            table("n", &[if keep { "1" } else { "0" }])
+        );
+    }
+}

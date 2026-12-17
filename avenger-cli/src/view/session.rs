@@ -871,7 +871,23 @@ impl Session {
             self.scheduled.extend(graph.scheduled().await);
             self.inputs.writers = graph.writer_snapshot();
         }
-        self.live = None;
+        let old_live = self.live.take();
+        let old_column = self.column.take();
+        let inputs = self.inputs.clone();
+        let rows = self.rows.clone();
+        let result = self.candidate(old_column.as_ref()).await;
+        let failed = matches!(&result, Outcome::Failed(_))
+            || matches!(&result,Outcome::Column(c) if c.sections.iter().any(|(_,s)| matches!(s,Section::Failed(_))));
+        if failed && (old_live.is_some() || old_column.is_some()) {
+            self.live = old_live;
+            self.column = old_column;
+            self.inputs = inputs;
+            self.rows = rows;
+        }
+        result
+    }
+
+    async fn candidate(&mut self, previous: Option<&Shown>) -> Outcome {
         let units = match self.single {
             true => Vec::new(),
             false => self.target.units(),
@@ -890,9 +906,8 @@ impl Session {
             .collect();
         // While a unit of the column of the run before does not plan, the column keeps its
         // units, since the names that linked them are unknown.
-        let before = |index: &usize| {
-            (self.column.as_ref()).is_some_and(|shown| shown.keys.contains(&units[*index].key))
-        };
+        let before =
+            |index: &usize| previous.is_some_and(|shown| shown.keys.contains(&units[*index].key));
         let members: Vec<usize> = match self.alone {
             true => (0..units.len()).collect(),
             false => {
@@ -952,8 +967,14 @@ impl Session {
 
     async fn prepare_graph(&mut self, graph: &ChartGraph) -> Result<(), Outcome> {
         self.fit_variables(graph);
-        graph.set_scheduled(&self.scheduled).await;
-        graph.restore_writers(&self.inputs.writers);
+        if graph.restore_document(&self.scheduled).await {
+            graph.restore_writers(&self.inputs.writers);
+        } else {
+            self.scheduled = Scheduled::default();
+            self.inputs.writers = WriterSnapshot::default();
+            self.inputs.stream_errors.clear();
+            eprintln!("Event stream or model definitions changed. Restarting the document from its initial state.");
+        }
         // Replay opens on frame zero. Give the first tick its time before run()
         // can start the schedules without a time, so periods start at zero too.
         if self.replay {

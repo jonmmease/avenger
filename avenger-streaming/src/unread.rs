@@ -6,6 +6,7 @@ use datafusion::{
 };
 use std::collections::VecDeque;
 
+#[derive(Clone)]
 struct Chunk {
     first: i64,
     end: i64,
@@ -23,6 +24,7 @@ pub struct Retention {
     pub end: i64,
 }
 
+#[derive(Clone)]
 pub(crate) struct Unread {
     chunks: VecDeque<Chunk>,
     usage: Retention,
