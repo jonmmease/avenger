@@ -13,7 +13,7 @@
 //!
 //! A value carries the record of a parameter, of a column that carries one, of a parenthesized
 //! value that carries one, and of the first argument of a call of a function of the library that
-//! keeps its scale, as `MIN(y)`. A column of a set operation or a pipe `IF` carries the record that
+//! keeps its scale, as `MIN(y)`. A column of a set operation or a pipe `CASE` carries the record that
 //! every input agrees on. Outside the body of a SQL function, a call of a function with a wording,
 //! as `AVG(y)`, wraps the title of its argument, as "Average of y", and passes the options on when
 //! it keeps its scale. A channel whose value has no record takes the wrapped title of a worded
@@ -343,7 +343,7 @@ impl Pass<'_> {
     }
 
     /// The record that every one of `records` agrees on, the records of a column in the inputs
-    /// of a set operation or the branches of a pipe `IF`: a record with the same title and the
+    /// of a set operation or the branches of a pipe `CASE`: a record with the same title and the
     /// same options, which stands for them, or `None` when an input carries none or another.
     pub(super) fn agreed_record(&mut self, records: &[Option<usize>]) -> Option<usize> {
         let records: Option<Vec<usize>> = records.iter().copied().collect();

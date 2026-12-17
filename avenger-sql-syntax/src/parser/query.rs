@@ -1535,9 +1535,7 @@ impl Parser<'_> {
     }
 
     /// `IF condition THEN (subpipeline) [ELSEIF condition THEN (subpipeline)]...
-    /// [ELSE (subpipeline)]`. As in GoogleSQL, `ELSE` is optional here, and the analysis requires
-    /// it. After an error, the rest of the operator is skipped, since its errors would follow
-    /// from the first.
+    /// [ELSE (subpipeline)]`. Skip the rest of a malformed operator to avoid cascading errors.
     fn pipe_if(&mut self) {
         self.bump_keyword();
         if !self.if_case() {
@@ -1591,7 +1589,7 @@ impl Parser<'_> {
         self.expect_keyword("THEN") && self.if_branch()
     }
 
-    /// `(subpipeline)`, a branch of a pipe IF, and whether it has no error. As in GoogleSQL, a
+    /// `(subpipeline)`, a branch of a pipe IF or CASE, and whether it has no error. As in GoogleSQL, a
     /// query in the parentheses is an error at its first token.
     fn if_branch(&mut self) -> bool {
         if self.current() != L_PAREN {
@@ -1613,7 +1611,7 @@ impl Parser<'_> {
     }
 
     /// `(|> operator ...)`, the pipe operators of a recursive term on the rows of its last run,
-    /// or of a branch of a pipe IF on the rows of its input.
+    /// or of a branch of a pipe IF or CASE on the rows of its input.
     fn subpipeline(&mut self) {
         let marker = self.start();
         if self.enter() {

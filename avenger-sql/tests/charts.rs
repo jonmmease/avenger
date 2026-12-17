@@ -1014,7 +1014,7 @@ FROM p |> UNION ALL (FROM q) |> AGGREGATE mark_symbol(x => species, y => mass) A
         holds(&texts, "mass") && !holds(&texts, "Body mass"),
         "{texts:?}"
     );
-    // The branches of a pipe `IF` agree, as the inputs of a set operation do.
+    // The branches of a pipe `CASE` agree, as the inputs of a set operation do.
     let texts = drawn(
         &one(&format!(
             "{}

@@ -187,9 +187,13 @@ pub(super) struct Named {
 /// The names after the struct columns in the paths of `statement`. The column is the first name
 /// of its path, or the second, after a range variable or a variable of a pattern. A path of a
 /// wildcard, as `keys.bars.*`, is a path too.
-pub(super) fn named_parts(statement: &SyntaxNode) -> Vec<Named> {
+pub(super) fn named_parts(statement: &SyntaxNode, active: &super::pipe_if::Active) -> Vec<Named> {
     let mut found = Vec::new();
-    for path in statement.descendants().filter_map(ast::Path::cast) {
+    for path in statement
+        .descendants()
+        .filter_map(ast::Path::cast)
+        .filter(|p| active.contains(p.syntax()))
+    {
         let refs: Vec<ast::NameRef> = path.name_refs().collect();
         for place in 0..2 {
             let (Some(column), Some(id)) = (refs.get(place), refs.get(place + 1)) else {
@@ -222,10 +226,14 @@ pub(super) fn is_facet(name: &str) -> bool {
 pub(super) fn written_ids(
     statements: &[ast::Stmt],
     library: &Library,
+    active: &super::pipe_if::Active,
 ) -> Vec<(String, usize, Part)> {
     let mut found = Vec::new();
     for (index, statement) in statements.iter().enumerate() {
-        for call in (statement.syntax().descendants()).filter_map(ast::CallExpr::cast) {
+        for call in (statement.syntax().descendants())
+            .filter_map(ast::CallExpr::cast)
+            .filter(|c| active.contains(c.syntax()))
+        {
             let names = call.path().and_then(|path| path.names());
             let part = match names.as_deref() {
                 Some([name]) => match library.get(name).map(|function| function.family) {
@@ -321,7 +329,7 @@ pub(super) struct Shape {
 }
 
 /// The shape of each of `statements`.
-pub(super) fn shapes(statements: &[ast::Stmt]) -> Vec<Shape> {
+pub(super) fn shapes(statements: &[ast::Stmt], active: &super::pipe_if::Active) -> Vec<Shape> {
     (statements.iter())
         .map(|statement| {
             let untyped = match statement {
@@ -343,6 +351,7 @@ pub(super) fn shapes(statements: &[ast::Stmt]) -> Vec<Shape> {
                 _ => Vec::new(),
             };
             let names = (statement.syntax().descendants())
+                .filter(|node| active.contains(node))
                 .filter_map(ast::NameRef::cast)
                 .filter_map(|name| name.text())
                 .map(|name| name.to_lowercase())

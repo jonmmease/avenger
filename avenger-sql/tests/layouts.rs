@@ -1,5 +1,5 @@
 //! Strings of two Arrow layouts, a host's `Utf8` and avenger-sql's `Utf8View`, meet in one in
-//! each node whose inputs share one schema, a set operation, a pipe `IF`, and a recursive union,
+//! each node whose inputs share one schema, a set operation, a pipe `CASE`, and a recursive union,
 //! and in each expression whose values take one type, such as the results of `IF` and `CASE`.
 //! The column `s` of the table `t` is a host's `Utf8`, and a string literal is a `Utf8View`.
 
@@ -63,7 +63,7 @@ async fn a_set_operation_takes_strings_of_both_layouts() {
 }
 
 #[tokio::test]
-async fn a_pipe_if_and_a_recursive_union_take_strings_of_both_layouts() {
+async fn a_pipe_case_and_a_recursive_union_take_strings_of_both_layouts() {
     let text = "FROM t |> CASE WHEN FALSE THEN (|> SELECT s) ELSE (|> SELECT 'z' AS s) END";
     assert_eq!(strings(text).await, some(&["z", "z", "z"]));
     let text = "FROM t |> WHERE s = 'a' |> SELECT s |> RECURSIVE UNION ALL (|> WHERE LENGTH(s) < 3 |> SELECT CONCAT(s, 'a') AS s)";

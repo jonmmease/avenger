@@ -54,6 +54,7 @@ const GROUPING: &str =
     "avenger-sql runs no GROUP ROWS in a pipe AGGREGATE with GROUPING SETS, ROLLUP, CUBE, or ()";
 
 /// The `GROUP ROWS` of the items of a pipe `AGGREGATE` that the pass plans.
+#[derive(Clone)]
 pub(super) struct Frame {
     /// The number of the queries around the operator.
     depth: usize,
@@ -73,6 +74,7 @@ pub(super) struct Frame {
 
 /// The `GROUP ROWS` of the body of a SQL aggregate function: a column for each aggregate
 /// parameter, named after it, whose value is the argument of the call.
+#[derive(Clone)]
 struct Body {
     /// The parameters' names.
     params: Vec<String>,
@@ -96,6 +98,7 @@ pub(super) struct BodyRows {
 }
 
 /// A subquery over `GROUP ROWS`, and the expression that stands for it in the items.
+#[derive(Clone)]
 pub(super) struct Recorded {
     stand_in: Expr,
     pub subquery: GroupSubquery,
@@ -359,12 +362,11 @@ impl Pass<'_> {
     /// clause `check`, which a body without a check apart from its calls leaves out.
     pub(super) fn begin_body_rows(
         &mut self,
-        body: &SyntaxNode,
+        reads: bool,
         params: Vec<(String, Expr)>,
         scope: super::expr::Scope,
         check: Option<&str>,
     ) -> Option<BodyRows> {
-        let reads = (body.descendants()).any(|node| node.kind() == SyntaxKind::GROUP_ROWS_SOURCE);
         if !reads {
             return None;
         }

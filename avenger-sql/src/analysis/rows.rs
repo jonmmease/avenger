@@ -169,7 +169,7 @@ impl Rows {
 }
 
 /// The names of the qualifiers of an analysis, which no two plans share.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Qualifiers {
     used: HashSet<String>,
 }

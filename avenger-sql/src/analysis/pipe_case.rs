@@ -1,4 +1,4 @@
-//! The pipe `IF`: the rows of the branch of the first condition that holds, or of the `ELSE`.
+//! The pipe `CASE`: the rows of the branch of the first condition that holds, or of the `ELSE`.
 //!
 //! Each branch is a subpipeline over the rows of the input, through a scan of the leaf of
 //! avenger-datafusion-if's node. The leaf has every column of the input's plan, the hidden columns
@@ -8,7 +8,7 @@
 //! columns, as a set operation's does. The result has no range variable.
 //!
 //! A condition is scalar when it reads no column of the input and calls no volatile function
-//! outside a subquery. The conditions of a scalar `IF` become the selector of the node, a query of
+//! outside a subquery. The conditions of a scalar `CASE` become the selector of the node, a query of
 //! one row whose value is the number of the selected branch, and the result keeps the order of the
 //! selected branch, by the number of each row in that order.
 //!
@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use avenger_sql_syntax::{
     ast::{self, AstNode},
-    TextEdit, TextRange,
+    TextRange,
 };
 use datafusion::{
     arrow::datatypes::{DataType, Field, Schema},
@@ -52,22 +52,22 @@ use super::{
 use crate::library::{form::supertype, Ty};
 
 /// The clause of a condition, as GoogleSQL's errors name it.
-pub(super) const CONDITION: &str = "Pipe IF condition expression";
+pub(super) const CONDITION: &str = "Pipe CASE condition expression";
 
-/// The error of a per-row `IF` over the reference of a recursive term.
-const PER_ROW_REFERENCE: &str = "A per-row IF takes no input that reads the recursive reference";
+/// The error of a per-row `CASE` over the reference of a recursive term.
+const PER_ROW_REFERENCE: &str = "A per-row CASE takes no input that reads the recursive reference";
 
 /// The error of an `IN` or `EXISTS` of a subquery in a per-row condition.
-const PER_ROW_PREDICATE: &str = "A per-row condition of IF takes no IN or EXISTS of a subquery";
+const PER_ROW_PREDICATE: &str = "A per-row condition of CASE takes no IN or EXISTS of a subquery";
 
 /// The error of a subquery of a condition that reads a column of the input.
-const CORRELATED: &str = "IF runs no condition with a subquery that reads a column of its input";
+const CORRELATED: &str = "CASE runs no condition with a subquery that reads a column of its input";
 
-/// The error of an `IF` that reads a column of an enclosing query.
-const ENCLOSING: &str = "avenger-sql runs no pipe IF that reads a column of an enclosing query";
+/// The error of a `CASE` that reads a column of an enclosing query.
+const ENCLOSING: &str = "avenger-sql runs no pipe CASE that reads a column of an enclosing query";
 
-/// The error of a read of a range variable of the input after the `IF`.
-pub(super) const ENDED: &str = "IF ends the range variables of its input";
+/// The error of a read of a range variable of the input after the `CASE`.
+pub(super) const ENDED: &str = "CASE ends the range variables of its input";
 
 /// The name of the column of the number of the selected branch in the selector.
 const BRANCH: &str = "$branch";
@@ -102,45 +102,6 @@ impl Body {
 }
 
 impl Pass<'_> {
-    pub(super) fn pipe_if(&mut self, rows: Rows, op: &ast::PipeIf, range: TextRange) -> Rows {
-        let at = op.if_kw().map_or(range, |keyword| keyword.text_range());
-        let mut cases = vec![Case {
-            condition: op.condition(),
-            body: Body::parsed(op.subpipeline()),
-        }];
-        cases.extend(op.if_else_ifs().map(|case| Case {
-            condition: case.condition(),
-            body: Body::parsed(case.subpipeline()),
-        }));
-        // The parse reports an `IF` that it doesn't read whole.
-        let read = (cases.iter()).all(|case| {
-            case.condition.is_some()
-                && (case.body.pipeline()).is_some_and(|branch| branch.r_paren().is_some())
-        });
-        let otherwise = op.if_else();
-        if let Some(otherwise) = &otherwise {
-            cases.push(Case {
-                condition: None,
-                body: Body::parsed(otherwise.subpipeline()),
-            });
-        }
-        let ok = read && otherwise.is_some();
-        if read && otherwise.is_none() {
-            let end = (cases.last())
-                .and_then(|case| case.body.pipeline())
-                .and_then(|branch| branch.r_paren())
-                .map_or(range.end(), |paren| paren.text_range().end());
-            self.report(at, "IF requires ELSE")
-                .help("add `ELSE ()`")
-                .fix(
-                    "Add ELSE ()",
-                    vec![TextEdit::new(TextRange::empty(end), " ELSE ()")],
-                );
-        }
-
-        self.runtime_choice(rows, cases, at, range, ok)
-    }
-
     pub(super) fn pipe_case(&mut self, rows: Rows, op: &ast::PipeCase, range: TextRange) -> Rows {
         let at = op.case_kw().map_or(range, |kw| kw.text_range());
         let mut cases: Vec<_> = op
@@ -207,7 +168,7 @@ impl Pass<'_> {
         let reference = self.reference(&rows);
         if let (Some((_, at)), Some(_)) = (first_per_row, reference) {
             self.report(at, PER_ROW_REFERENCE)
-                .help("write the choice with CASE or WHERE");
+                .help("write the choice with a CASE expression or WHERE");
             ok = false;
         }
         // The cases before the first per-row condition are the branches of the node.
@@ -221,7 +182,7 @@ impl Pass<'_> {
             if let (true, Some(at)) = (predicate, &case.condition) {
                 self.report(at.syntax().text_range(), PER_ROW_PREDICATE)
                     .help(
-                    "join the rows of the subquery before the IF, and test a column of the join",
+                    "join the rows of the subquery before the CASE, and test a column of the join",
                 );
                 ok = false;
             }
@@ -394,7 +355,7 @@ impl Pass<'_> {
         }
     }
 
-    /// The plan of an `IF` over `input` of the parts `parts`: the node of the scalar conditions
+    /// The plan of a `CASE` over `input` of the parts `parts`: the node of the scalar conditions
     /// and the branches before the split, whose last branch is the per-row part, or the per-row
     /// part alone when no condition comes before the first per-row one. The per-row part is the
     /// `UNION ALL` of the branches from the split on, each over its arm, and guarded unless its
@@ -445,12 +406,12 @@ impl Pass<'_> {
         avenger_datafusion_if::if_node(parts.name, input, selector, plans)
     }
 
-    /// The warning at an `ORDER BY` that ends the branch `subpipeline` of a per-row `IF`.
+    /// The warning at an `ORDER BY` that ends the branch `subpipeline` of a per-row `CASE`.
     fn per_row_order(&mut self, subpipeline: &ast::Subpipeline) {
         if let Some(ast::PipeOperator::PipeOrderBy(op)) = subpipeline.pipe_operators().last() {
             self.warnings.push(Diagnostic::new(
                 op.syntax().text_range(),
-                "The rows of a branch of a per-row IF have no order after the IF",
+                "The rows of a branch of a per-row CASE have no order after the CASE",
             ));
         }
     }
@@ -535,7 +496,7 @@ impl Pass<'_> {
                 self.error(
                     *at,
                     format!(
-                        "Branch {n} of IF has {} where branch 1 has {}",
+                        "Branch {n} of CASE has {} where branch 1 has {}",
                         count(branch.columns.len()),
                         count(first.len())
                     ),
@@ -552,7 +513,7 @@ impl Pass<'_> {
                 self.error(
                     *at,
                     format!(
-                        "Branch {n} of IF has column {} where branch 1 has {}",
+                        "Branch {n} of CASE has column {} where branch 1 has {}",
                         shown(col),
                         shown(want)
                     ),
@@ -590,7 +551,7 @@ impl Pass<'_> {
                         self.error(
                             at,
                             format!(
-                                "{what} of IF has the type {arrow}, which avenger-sql doesn't take"
+                                "{what} of CASE has the type {arrow}, which avenger-sql doesn't take"
                             ),
                         );
                         return None;
@@ -616,7 +577,7 @@ impl Pass<'_> {
                     self.error(
                         at,
                         format!(
-                            "{what} of the branches of IF has incompatible types: {}",
+                            "{what} of the branches of CASE has incompatible types: {}",
                             shown.join(", ")
                         ),
                     );
@@ -674,7 +635,7 @@ impl Pass<'_> {
     }
 
     /// Whether `first`, the first name of a path that names nothing in `scope`, is a range
-    /// variable of the input of an `IF` whose result the scope reads.
+    /// variable of the input of a `CASE` whose result the scope reads.
     pub(super) fn ended_var(&self, first: &str, scope: &Scope) -> bool {
         (self.ended_vars.iter()).any(|(qualifier, names)| {
             names.iter().any(|name| name.eq_ignore_ascii_case(first))
@@ -767,7 +728,7 @@ fn selector(conditions: &[Expr]) -> Result<LogicalPlan> {
         .build()
 }
 
-/// The parts of an `IF` after its analysis: its name, the scalar conditions, the branches and
+/// The parts of a `CASE` after its analysis: its name, the scalar conditions, the branches and
 /// their cases, the index of the first per-row case, the arms of the per-row cases, the types of
 /// the columns, and whether the rows have an order.
 struct Parts<'a> {
@@ -781,7 +742,7 @@ struct Parts<'a> {
     ordered: bool,
 }
 
-/// The schema of the plan of `rows`, the input of an `IF` with a leaf.
+/// The schema of the plan of `rows`, the input of a `CASE` with a leaf.
 fn plan_schema(rows: &Rows) -> &DFSchema {
     rows.plan.as_ref().expect("the plan of the input").schema()
 }

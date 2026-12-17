@@ -198,7 +198,7 @@ async fn the_branches_share_names_and_types() {
 }
 
 #[tokio::test]
-async fn the_range_variables_of_the_input_end_at_the_if() {
+async fn the_range_variables_of_the_input_end_at_the_case() {
     for (text, want) in [
         // Two range variables, with columns of the same names, and a hidden column of one.
         (
@@ -221,19 +221,19 @@ async fn the_range_variables_of_the_input_end_at_the_if() {
     assert_eq!(
         error(text),
         (
-            "IF ends the range variables of its input".into(),
+            "CASE ends the range variables of its input".into(),
             "a".into()
         )
     );
     let analysis = pass::analysis(text);
     assert_eq!(
         analysis.diagnostics[0].help.as_deref(),
-        Some("add `|> AS a` after the IF")
+        Some("add `|> AS a` after the CASE")
     );
 }
 
 #[tokio::test]
-async fn an_if_in_a_recursive_term_runs_over_each_run() {
+async fn a_case_in_a_recursive_term_runs_over_each_run() {
     let text = "DECLARE step INT64 DEFAULT 1;\nFROM one |> SELECT 0 AS n |> RECURSIVE UNION ALL (|> WHERE n < 3 |> CASE WHEN step = 1 THEN (|> SELECT n + 1 AS n) ELSE (|> SELECT n + 2 AS n) END)";
     assert_eq!(
         sorted_with(text, &[("step", 1)]).await,
@@ -255,41 +255,41 @@ async fn an_if_in_a_recursive_term_runs_over_each_run() {
 
 #[test]
 fn each_error_is_at_its_place() {
-    let enclosing = "avenger-sql runs no pipe IF that reads a column of an enclosing query";
+    let enclosing = "avenger-sql runs no pipe CASE that reads a column of an enclosing query";
     for (text, message, at) in [
         (
             "FROM t |> CASE WHEN 1 THEN () ELSE () END",
-            "Pipe IF condition expression should return type BOOL, but returns INT64",
+            "Pipe CASE condition expression should return type BOOL, but returns INT64",
             "1",
         ),
         (
             "FROM t |> CASE WHEN COUNT(*) > 1 THEN () ELSE () END",
-            "Aggregate function COUNT not allowed in Pipe IF condition expression",
+            "Aggregate function COUNT not allowed in Pipe CASE condition expression",
             "COUNT(*)",
         ),
         (
             "FROM t |> CASE WHEN ROW_NUMBER() OVER () = 1 THEN () ELSE () END",
-            "Analytic function ROW_NUMBER not allowed in Pipe IF condition expression",
+            "Analytic function ROW_NUMBER not allowed in Pipe CASE condition expression",
             "ROW_NUMBER() OVER ()",
         ),
         (
             "FROM t |> CASE WHEN TRUE THEN () WHEN EXISTS (FROM u |> WHERE u.x = t.x) THEN () ELSE () END",
-            "IF runs no condition with a subquery that reads a column of its input",
+            "CASE runs no condition with a subquery that reads a column of its input",
             "EXISTS (FROM u |> WHERE u.x = t.x)",
         ),
         (
             "FROM t |> CASE WHEN TRUE THEN (|> SELECT x AS size) ELSE (|> SELECT x AS sizes) END",
-            "Branch 2 of IF has column sizes where branch 1 has size",
+            "Branch 2 of CASE has column sizes where branch 1 has size",
             "(|> SELECT x AS sizes)",
         ),
         (
             "FROM t |> CASE WHEN TRUE THEN (|> SELECT x) WHEN FALSE THEN () ELSE () END",
-            "Branch 2 of IF has 2 columns where branch 1 has 1 column",
+            "Branch 2 of CASE has 2 columns where branch 1 has 1 column",
             "()",
         ),
         (
             "FROM t |> CASE WHEN TRUE THEN (|> SELECT x) ELSE (|> SELECT s AS x) END",
-            "Column x of the branches of IF has incompatible types: INT64, STRING",
+            "Column x of the branches of CASE has incompatible types: INT64, STRING",
             "CASE",
         ),
         (
@@ -307,30 +307,6 @@ fn each_error_is_at_its_place() {
     }
 }
 
-#[test]
-fn an_if_without_else_has_a_fix() {
-    let text = "FROM t |> IF TRUE THEN (|> WHERE x = 1) |> SELECT x";
-    assert_eq!(error(text), ("IF requires ELSE".into(), "IF".into()));
-    let analysis = pass::analysis(text);
-    let diagnostic = &analysis.diagnostics[0];
-    assert_eq!(diagnostic.help.as_deref(), Some("add `ELSE ()`"));
-    let [fix] = diagnostic.fixes.as_slice() else {
-        panic!("{:?}", diagnostic.fixes);
-    };
-    let mut fixed = text.to_string();
-    for edit in fix.edits.iter().rev() {
-        fixed.replace_range(
-            std::ops::Range::<usize>::from(edit.range),
-            &edit.replacement,
-        );
-    }
-    assert_eq!(
-        fixed,
-        "FROM t |> IF TRUE THEN (|> WHERE x = 1) ELSE () |> SELECT x"
-    );
-    assert!(pass::errors(&fixed).is_empty(), "{fixed}");
-}
-
 #[tokio::test]
 async fn a_branch_runs_a_subquery_that_reads_its_rows() {
     let text =
@@ -339,7 +315,7 @@ async fn a_branch_runs_a_subquery_that_reads_its_rows() {
 }
 
 #[tokio::test]
-async fn the_if_of_a_view_of_another_script_keeps_its_own_choice() {
+async fn the_case_of_a_view_of_another_script_keeps_its_own_choice() {
     use avenger_sql::library::Library;
     let parse = avenger_sql_syntax::parse_module(
         "MODULE views; CREATE PUBLIC VIEW v AS FROM t |> CASE WHEN TRUE THEN (|> WHERE x = 1) ELSE (|> WHERE x = 2) END",
@@ -423,14 +399,14 @@ async fn a_per_row_condition_sends_each_row_to_one_branch() {
     assert_eq!(
         warnings,
         [(
-            "The rows of a branch of a per-row IF have no order after the IF",
+            "The rows of a branch of a per-row CASE have no order after the CASE",
             "|> ORDER BY x"
         )]
     );
 }
 
 #[tokio::test]
-async fn a_mixed_if_selects_by_its_scalar_conditions_first() {
+async fn a_mixed_case_selects_by_its_scalar_conditions_first() {
     let text = "DECLARE pick INT64 DEFAULT 1;\nFROM t AS a |> CASE WHEN pick = 1 THEN (|> ORDER BY a.x DESC |> SELECT a.s) WHEN a.x = 1 THEN (|> SELECT a.s) ELSE (|> SELECT 'z' AS s) END";
     // The scalar branch keeps its order, and the per-row part reads the leaf.
     assert_eq!(
@@ -458,8 +434,8 @@ async fn a_mixed_if_selects_by_its_scalar_conditions_first() {
 }
 
 #[test]
-fn a_per_row_if_takes_no_input_of_the_recursive_reference() {
-    let message = "A per-row IF takes no input that reads the recursive reference";
+fn a_per_row_case_takes_no_input_of_the_recursive_reference() {
+    let message = "A per-row CASE takes no input that reads the recursive reference";
     for (text, at) in [
         (
             "FROM one |> SELECT 0 AS n |> RECURSIVE UNION ALL (|> WHERE n < 3 |> CASE WHEN n = 1 THEN (|> SELECT n + 1 AS n) ELSE (|> SELECT n + 2 AS n) END)",
@@ -474,14 +450,14 @@ fn a_per_row_if_takes_no_input_of_the_recursive_reference() {
         let analysis = pass::analysis(text);
         assert_eq!(
             analysis.diagnostics[0].help.as_deref(),
-            Some("write the choice with CASE or WHERE")
+            Some("write the choice with a CASE expression or WHERE")
         );
     }
 }
 
 #[test]
 fn a_per_row_condition_takes_no_in_or_exists_of_a_subquery() {
-    let message = "A per-row condition of IF takes no IN or EXISTS of a subquery";
+    let message = "A per-row condition of CASE takes no IN or EXISTS of a subquery";
     for (text, at) in [
         (
             "FROM t |> CASE WHEN x IN (FROM u |> SELECT x) THEN () ELSE () END",
@@ -501,7 +477,7 @@ fn a_per_row_condition_takes_no_in_or_exists_of_a_subquery() {
         let analysis = pass::analysis(text);
         assert_eq!(
             analysis.diagnostics[0].help.as_deref(),
-            Some("join the rows of the subquery before the IF, and test a column of the join")
+            Some("join the rows of the subquery before the CASE, and test a column of the join")
         );
     }
 }
@@ -560,4 +536,104 @@ async fn omitted_case_fallback_uses_only_unmatched_rows() {
     );
     assert!(message.contains("incompatible types"), "{message}");
     assert_eq!(at, "CASE");
+}
+
+#[tokio::test]
+async fn static_if_splices_one_branch() {
+    for test in [
+        "TRUE",
+        "5 / 2 = 2.5",
+        "1 / 0 > 2.0",
+        "CAST(1.5 AS INT64) = 2",
+        "CAST(1.0 AS STRING) = '1'",
+        "9223372036854775807 + 1 < 0",
+        "SAFE_CAST('x' AS INT64) IS NULL",
+    ] {
+        let text = format!("FROM t AS a |> ORDER BY x DESC |> IF {test} THEN (|> SELECT a.x AS n) ELSEIF CAST('x' AS INT64) = 1 THEN (|> SELECT absent) |> LIMIT 1");
+        assert_eq!(ordered(&text).await, ["n", "3"], "{test}");
+    }
+    assert_eq!(ordered("FROM t AS a |> IF NULL THEN (|> CROSS JOIN absent) ELSEIF FALSE THEN (|> SELECT missing) |> SELECT a.x |> ORDER BY x").await, ["x","1","2","3"]);
+    for guard in [
+        "1",
+        "NULL = 1",
+        "NOT NULL",
+        "x > 0",
+        "TRUE OR RAND() > 0",
+        "EXISTS (FROM u)",
+        "@unknown",
+    ] {
+        let sql = format!("FROM t |> IF TRUE THEN () ELSEIF {guard} THEN ()");
+        assert!(!pass::errors(&sql).is_empty(), "{guard}");
+    }
+    assert!(!pass::errors("FROM t |> IF CAST('x' AS INT64) = 1 THEN ()").is_empty());
+}
+
+#[tokio::test]
+async fn specialize_each_call_and_preserve_argument_provenance() {
+    let defs = "CREATE TABLE FUNCTION pick(detail BOOL DEFAULT FALSE) AS (FROM t |> IF detail THEN (|> SELECT x) ELSE (|> AGGREGATE COUNT(*) AS n));
+        CREATE TABLE FUNCTION forward(flag BOOL) AS (FROM pick(detail => flag));";
+    let sql = format!(
+        "{defs} FROM forward(TRUE) AS a |> CROSS JOIN forward(FALSE) AS b |> SELECT x, n |> ORDER BY x"
+    );
+    assert_eq!(ordered(&sql).await, ["x n", "1 3", "2 3", "3 3"]);
+    for call in ["pick()", "forward(NULL)"] {
+        assert_eq!(ordered(&format!("{defs} FROM {call}")).await, ["n", "3"]);
+    }
+    let dynamic = format!("DECLARE show BOOL DEFAULT TRUE; {defs} FROM forward(show)");
+    let (message, location) = error(&dynamic);
+    assert!(message.contains("pipe CASE"), "{message}");
+    assert_eq!(location, "show");
+    for sql in [
+        "CREATE TABLE FUNCTION f(flag BOOL) AS (FROM t |> IF flag THEN () ELSEIF 1 THEN ());",
+        "CREATE TABLE FUNCTION f(flag BOOL) AS (FROM missing |> IF flag THEN ());",
+        "CREATE FUNCTION g() AS (TRUE); CREATE TABLE FUNCTION f(b BOOL DEFAULT g()) AS (FROM t |> IF b THEN ()); FROM f()",
+    ] {
+        assert!(!pass::errors(sql).is_empty(), "{sql}");
+    }
+    let hidden = format!("CREATE FUNCTION f() AS (TRUE); {defs} FROM forward(f())");
+    assert!(!pass::errors(&hidden).is_empty());
+}
+
+#[tokio::test]
+async fn inactive_arms_create_no_reads_or_instances() {
+    let text = "CREATE COMPONENT child() BEGIN DECLARE local_value INT64 DEFAULT 1; FROM t |> AGGREGATE mark_text(text => 'hi') AS chart; END;
+    FROM t |> IF FALSE THEN (|> SELECT child() AS chart) ELSE (|> SELECT x)";
+    let skipped = pass::analysis(text);
+    assert!(skipped.diagnostics.is_empty(), "{:?}", skipped.diagnostics);
+    let direct = pass::analysis(&format!(
+        "{}SELECT x",
+        text.split("IF FALSE").next().unwrap()
+    ));
+    assert_eq!(skipped.statements.len(), direct.statements.len());
+    let selected = pass::analysis(&text.replace("IF FALSE", "IF TRUE"));
+    assert!(
+        selected.diagnostics.is_empty(),
+        "{:?}",
+        selected.diagnostics
+    );
+    assert!(selected.statements.len() > skipped.statements.len());
+    let recursive = "FROM t |> WITH RECURSIVE r AS (FROM t |> IF FALSE THEN (|> CROSS JOIN r)) |> CROSS JOIN r AS a |> AGGREGATE COUNT(*) AS n";
+    assert_eq!(ordered(recursive).await, ["n", "9"]);
+}
+
+#[test]
+fn imported_constants_preserve_static_eligibility() {
+    let catalog = pass::catalog().with_module(&["m"], "MODULE m; CREATE PRIVATE CONSTANT detail = TRUE; CREATE PUBLIC TABLE FUNCTION pick(flag BOOL) AS (FROM t |> IF detail AND flag THEN (|> SELECT x) ELSE (|> SELECT missing));");
+    let script = "IMPORT MODULE m; DECLARE detail BOOL DEFAULT FALSE; FROM m.pick(TRUE)";
+    let called = pass::analysis_in(&catalog, script);
+    assert!(called.diagnostics.is_empty(), "{:?}", called.diagnostics);
+
+    let module = avenger_sql_syntax::parse_module("MODULE m; CREATE PUBLIC VIEW v AS FROM t |> IF detail THEN (|> SELECT x) ELSE (|> SELECT absent); CREATE PUBLIC CONSTANT detail = TRUE;");
+    assert!(module.ok(), "{:?}", module.diagnostics());
+    let analysis = avenger_sql::analyze_module(
+        &module.syntax(),
+        &pass::catalog(),
+        &avenger_sql::library::Library::new(),
+        &Default::default(),
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
 }

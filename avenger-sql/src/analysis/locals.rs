@@ -90,6 +90,7 @@ enum LambdaResult {
     Map,
 }
 
+#[derive(Clone)]
 enum Binding {
     With(Expr),
     Parameter(Expr),
@@ -104,6 +105,7 @@ impl Local {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Local {
     column: model::Column,
     id: String,

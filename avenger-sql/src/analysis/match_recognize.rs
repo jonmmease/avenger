@@ -84,6 +84,7 @@ impl Clause {
 
 /// The clause of a `MATCH_RECOGNIZE` that the pass plans, at the depth of the queries that enclose
 /// it, so a subquery of the clause is not in it.
+#[derive(Clone)]
 pub(crate) struct Frame {
     /// The number of enclosing scopes, `Pass::outers`, of the clause's expressions.
     pub depth: usize,

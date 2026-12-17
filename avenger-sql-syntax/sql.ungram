@@ -660,8 +660,7 @@ PipeCase =
 PipeWhen =
   'when' condition:Expr 'then' Subpipeline
 
-// The branch of the first condition that holds runs, on the rows of the input. As in GoogleSQL's
-// grammar, `ELSE` is optional, which the analysis requires.
+// The analyzer selects the first true arm. With no match or fallback, it keeps the input.
 /// `|> IF condition THEN (subpipeline) [ELSEIF condition THEN (subpipeline)]...
 /// [ELSE (subpipeline)]`
 PipeIf =

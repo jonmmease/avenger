@@ -276,6 +276,7 @@ pub(crate) struct Param {
     /// The value of a call that omits the argument, a literal in the parameter's type, which its
     /// `DEFAULT` gives.
     pub default: Option<Expr>,
+    default_origin: super::pipe_if::Origin,
     /// The values that an argument can take, in the parameter's type, which the `values` of its
     /// `OPTIONS` gives.
     pub values: Option<Vec<ScalarValue>>,
@@ -364,7 +365,7 @@ pub(crate) enum Decl {
 /// What the resolutions of pending items add to the model, the errors, and the reads of the
 /// catalog. The pass sets them aside until the statements of their module end, so that a call
 /// whose body reads an item first does not move them to the call.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Resolved {
     names: Vec<super::model::NameUse>,
     operators: Vec<super::model::OperatorScope>,
@@ -395,6 +396,7 @@ pub(crate) enum Item {
 /// A constant of a module.
 #[derive(Clone, Debug)]
 pub(crate) struct Constant {
+    pub eligible: bool,
     /// The name as its `CREATE` writes it.
     pub name: String,
     /// The key of the import of its module.
@@ -2288,6 +2290,10 @@ impl Pass<'_> {
                 name: param_name,
                 ty,
                 not_aggregate: parameter.aggregate_kw().is_some(),
+                default_origin: parameter
+                    .expr()
+                    .map(|expr| self.origin(&expr))
+                    .unwrap_or(super::pipe_if::Origin::Runtime(None)),
                 default,
                 values,
             });
@@ -2788,6 +2794,52 @@ impl Pass<'_> {
             })
             .collect();
         if let Some(typed) = typed {
+            // A definition check has no actual arguments. Discard the trial if a
+            // guard depends on a formal, including inside a forwarded call.
+            if !self.conditional_bodies {
+                return self.check_typed_body(function, typed, scope, range);
+            }
+            let mut trial = self.clone();
+            trial.deferred = None;
+            trial.static_args = typed
+                .iter()
+                .map(|(name, _)| {
+                    (
+                        name.clone(),
+                        match kind {
+                            Kind::Table | Kind::Scalar => super::pipe_if::Origin::Formal,
+                            _ => super::pipe_if::Origin::Runtime(None),
+                        },
+                    )
+                })
+                .collect();
+            let mut checked = function.clone();
+            let ok = trial.check_typed_body(&mut checked, typed, scope, range);
+            if let Some(end) = trial.deferred {
+                // Keep errors that predate the unknown schema, never the trial's bindings.
+                let start = self.diagnostics.len();
+                self.diagnostics
+                    .extend(trial.diagnostics.into_iter().take(end).skip(start));
+                return self.diagnostics.len() == start;
+            }
+            trial.static_args = std::mem::take(&mut self.static_args);
+            trial.deferred = self.deferred;
+            *self = trial;
+            *function = checked;
+            return ok;
+        }
+        true
+    }
+
+    fn check_typed_body(
+        &mut self,
+        function: &mut TempFunction,
+        typed: Vec<(String, DataType)>,
+        scope: Scope,
+        range: TextRange,
+    ) -> bool {
+        let kind = function.kind;
+        {
             self.planned_bodies.extend(function.definition);
             match kind {
                 // A parameter of a table function is a query parameter of its body, which a
@@ -3283,6 +3335,30 @@ impl Pass<'_> {
         })
     }
 
+    // Resolve guards in the definition's scope while the caller still owns
+    // the aggregate frame and its depth. Aggregate parameters are runtime values.
+    fn reads_group_rows(&self, function: &TempFunction) -> bool {
+        let body = function.body.syntax();
+        body.descendants().any(|node| {
+            if node.kind() != avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE {
+                return false;
+            }
+            if !node.ancestors().any(|n| ast::PipeIf::can_cast(n.kind())) {
+                return true;
+            }
+            let mut pass = self.clone();
+            pass.static_args.clear();
+            let bindings = function
+                .params
+                .iter()
+                .map(|p| (p.name.clone(), Expr::Literal(ScalarValue::Null, None)))
+                .collect();
+            pass.in_body(function, bindings, Vec::new(), |pass| {
+                pass.selected(body, &node)
+            })
+        })
+    }
+
     /// The plan of the body of `function`, of a scalar or an aggregate function, with its
     /// parameters bound to `args`, in the caller's `scope`, which the body reads only for the types
     /// of the arguments and its permission of aggregates.
@@ -3310,23 +3386,18 @@ impl Pass<'_> {
                     .filter(|(param, _)| !param.not_aggregate)
                     .map(|(_, binding)| binding.clone())
                     .collect();
-                self.begin_body_rows(function.body.syntax(), params, scope, Some(FUNCTION_BODY))
+                self.begin_body_rows(
+                    self.reads_group_rows(function),
+                    params,
+                    scope,
+                    Some(FUNCTION_BODY),
+                )
             }
             _ => None,
         };
         let planned = self.with_body_rows(rows, |pass| {
             pass.in_body(function, bindings, records, |pass| {
-                // A temporary function's body reads the script's variables, with their values at
-                // the call, as in GoogleSQL, and a parameter hides a variable of its name. A
-                // module's function reads none, since a module is apart from the scripts that
-                // import it.
-                let saved_variables = match function.module {
-                    Some(_) => std::mem::take(&mut pass.variables),
-                    None => pass.variables.clone(),
-                };
-                let planned = pass.expr(&expr, body_scope);
-                pass.variables = saved_variables;
-                planned
+                pass.expr(&expr, body_scope)
             })
         })?;
         let Some(returns) = &function.returns else {
@@ -3382,6 +3453,10 @@ impl Pass<'_> {
     /// after the statement that plans the code.
     pub(super) fn in_module<R>(&mut self, plan: impl FnOnce(&mut Self) -> R) -> R {
         let saved = (
+            // A variable or selection of the caller must never hide a module constant.
+            std::mem::take(&mut self.variables),
+            std::mem::take(&mut self.waiting_variables),
+            std::mem::take(&mut self.selections),
             std::mem::take(&mut self.with_names),
             std::mem::take(&mut self.temp_tables),
             std::mem::take(&mut self.data_tables),
@@ -3389,6 +3464,9 @@ impl Pass<'_> {
         );
         let result = plan(self);
         (
+            self.variables,
+            self.waiting_variables,
+            self.selections,
             self.with_names,
             self.temp_tables,
             self.data_tables,
@@ -3741,11 +3819,7 @@ impl Pass<'_> {
                 );
                 return None;
             }
-            (Kind::Aggregate, Some(over))
-                if (function.body.syntax().descendants()).any(|node| {
-                    node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE
-                }) =>
-            {
+            (Kind::Aggregate, Some(over)) if self.reads_group_rows(&function) => {
                 self.report(
                     over.syntax().text_range(),
                     format!(
@@ -3813,6 +3887,7 @@ impl Pass<'_> {
                 None,
             );
         }
+        let mut originals = Vec::new();
         let mut args = Vec::new();
         // The records that the arguments make, which the call checks after its body, and not
         // those of the calls inside the arguments, which those calls check.
@@ -3841,6 +3916,7 @@ impl Pass<'_> {
                 }
             };
             let expr = expr?;
+            originals.push((at, expr.clone()));
             strings.push((at, super::expr::string_literal(&expr)));
             // The record of the argument, before its coercion, which would hide its channel
             // function.
@@ -3879,6 +3955,7 @@ impl Pass<'_> {
             .filter_map(|(v, p)| Some((p.name.clone(), v.as_ref()?.1)))
             .collect();
         // Each argument in the type of its parameter.
+        let mut origins = Vec::new();
         let mut values = Vec::new();
         let mut types = Vec::new();
         // The one-value arguments that the call's result checks against their parameters' values.
@@ -3889,6 +3966,14 @@ impl Pass<'_> {
                 Some((value, at)) => (value, at, true),
                 None => (param.default.clone().expect("a default"), range, false),
             };
+            let origin = if function.kind != Kind::Scalar {
+                super::pipe_if::Origin::Runtime(None)
+            } else if let Some((_, original)) = originals.iter().find(|(span, _)| *span == at) {
+                self.argument_origin(original, at)
+            } else {
+                param.default_origin
+            };
+            origins.push((param.name.clone(), origin));
             let found = self
                 .type_of(&value, scope)
                 .and_then(|ty| crate::library::observed_type(&value, &ty))?;
@@ -4071,7 +4156,10 @@ impl Pass<'_> {
         let member = self.member_index(&function);
         self.resolving.extend(member);
         let body = self.inlined(&prefix, range, |pass| {
-            pass.body(&function, values, records, body_scope)
+            let saved = std::mem::replace(&mut pass.static_args, origins);
+            let result = pass.body(&function, values, records, body_scope);
+            pass.static_args = saved;
+            result
         });
         if member.is_some() {
             self.resolving.pop();
@@ -4333,6 +4421,7 @@ impl Pass<'_> {
         };
         let mut values: Vec<Option<Value>> =
             args.into_iter().map(|(_, value, _)| Some(value)).collect();
+        let mut origins = Vec::new();
         let mut bindings = Vec::new();
         let mut tables = Vec::new();
         // The arguments that the call checks once against their parameters' values.
@@ -4371,7 +4460,12 @@ impl Pass<'_> {
                     ) else {
                         return failed;
                     };
+                    origins.push((param.name.clone(), self.argument_origin(&expr, at)));
                     Value::Expr(v)
+                }
+                (Value::Expr(default), _) => {
+                    origins.push((param.name.clone(), param.default_origin));
+                    Value::Expr(default)
                 }
                 (other, _) => other,
             };
@@ -4429,7 +4523,10 @@ impl Pass<'_> {
         let member = self.member_index(&function);
         self.resolving.extend(member);
         let mut rows = self.inlined(&prefix, range, |pass| {
-            pass.plan_table_body(&function, &query, bindings, tables)
+            let saved = std::mem::replace(&mut pass.static_args, origins);
+            let result = pass.plan_table_body(&function, &query, bindings, tables);
+            pass.static_args = saved;
+            result
         });
         if member.is_some() {
             self.resolving.pop();
@@ -4974,6 +5071,7 @@ impl Pass<'_> {
         module: &ast::Module,
         context: &InModule,
     ) -> Option<String> {
+        self.conditional_bodies |= super::pipe_if::has_conditional_body(module.syntax());
         let key = &context.path;
         let options = module.module_stmt().and_then(|stmt| stmt.options());
         let description =
@@ -5191,6 +5289,7 @@ impl Pass<'_> {
                         diagnostic.range = at;
                     }
                 } else {
+                    self.guard_errors.retain(|(index, _)| *index < errors);
                     let set_aside = &mut self.resolved;
                     set_aside.names.extend(self.model.names.drain(names..));
                     set_aside
@@ -5298,7 +5397,9 @@ impl Pass<'_> {
         let Some(value) = self.expr(&expr, Scope::constant(&empty, "a constant")) else {
             return false;
         };
+        let eligible = matches!(self.origin(&expr), super::pipe_if::Origin::Static);
         self.constants.push(Constant {
+            eligible,
             name: name.join("."),
             module: key.to_string(),
             expr: value,
@@ -5313,6 +5414,8 @@ impl Pass<'_> {
     /// `MATCH_RECOGNIZE`, the script's variables, and the order of the categories of a `lump`.
     fn apart<R>(&mut self, plan: impl FnOnce(&mut Self) -> R) -> R {
         let params = std::mem::take(&mut self.params);
+        let origins = std::mem::take(&mut self.static_args);
+        let deferred = self.deferred.take();
         let param_records = std::mem::take(&mut self.param_records);
         let outers = std::mem::take(&mut self.outers);
         let caller_window = self.caller_window.take();
@@ -5322,6 +5425,8 @@ impl Pass<'_> {
         let categories = self.categories.take();
         let result = plan(self);
         self.params = params;
+        self.static_args = origins;
+        self.deferred = deferred;
         self.param_records = param_records;
         self.outers = outers;
         self.caller_window = caller_window;
@@ -5392,7 +5497,9 @@ impl Pass<'_> {
             self.new_event_reads.len(),
             self.statement_new_events.len(),
         );
+        self.inline_depth += 1;
         let result = plan(self);
+        self.inline_depth -= 1;
         // The names of an instance's body stay out of the model, and its checks read them. The
         // name of a call of a component in the view of a component of the script stays, once,
         // since it names one definition in the script's text for every instance.
@@ -5416,6 +5523,14 @@ impl Pass<'_> {
         for diagnostic in &mut self.diagnostics[errors..] {
             diagnostic.message = format!("{prefix}{}", diagnostic.message);
             diagnostic.range = range;
+            diagnostic.fixes.clear();
+        }
+        if self.inline_depth == 0 {
+            for (index, at) in self.guard_errors.drain(..) {
+                if index >= errors && index < self.diagnostics.len() && range.contains_range(at) {
+                    self.diagnostics[index].range = at;
+                }
+            }
         }
         for read in &mut self.reads[reads..] {
             read.range = range;

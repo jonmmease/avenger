@@ -333,14 +333,14 @@ impl ExecutionPlan for BatchSlotExec {
     }
 }
 
-/// The operator at `node` whose physical plan runs once, by its name in a message: a pipe `IF`,
+/// The operator at `node` whose physical plan runs once, by its name in a message: a pipe `CASE`,
 /// whose branch the query planner chooses for the values of one run, or a recursive query of
 /// DataFusion, which a reset does not reach. `None` for another node.
 pub fn single_use(node: &LogicalPlan) -> Option<&'static str> {
     match node {
         LogicalPlan::RecursiveQuery(_) => Some("recursive query"),
         LogicalPlan::Extension(extension) => match extension.node.name() {
-            "If" => Some("pipe IF"),
+            "If" => Some("pipe CASE"),
             _ => None,
         },
         _ => None,
