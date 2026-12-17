@@ -174,13 +174,14 @@ async fn the_panels_of_one_instance_are_one_stop() {
     )
     .await;
     send(&mut repeated, [tab(), tab(), tab()]).await;
-    let keys = repeated
-        .state_mut()
-        .take_events()
-        .into_iter()
-        .filter(|e| e.ty == types::KEY_PRESS)
-        .filter_map(|e| e.panel)
-        .collect::<Vec<_>>();
+    let rows = repeated.state_mut().take_events();
+    let panels = |ty: &str| {
+        rows.iter()
+            .filter(|e| e.ty == ty)
+            .filter_map(|e| e.focus_panel.clone())
+            .collect::<Vec<_>>()
+    };
+    let keys = panels(types::KEY_PRESS);
     let expected = repeated
         .state()
         .plots()
@@ -189,6 +190,10 @@ async fn the_panels_of_one_instance_are_one_stop() {
         .map(|p| p.identity.panel_key())
         .collect::<Vec<_>>();
     assert_eq!(keys, expected);
+    assert_eq!(panels(types::BLUR), expected);
+    assert_eq!(&panels(types::FOCUS)[..2], expected);
+    // There was no pointer position during the keyboard transitions.
+    assert!(rows.iter().all(|row| row.panel.is_none()));
     assert_ne!(keys[0], keys[1]);
     let mut app = capturing(chart.with_scope("panels", kind).focusable()).await;
     assert!(app.state().plots().len() > 1);

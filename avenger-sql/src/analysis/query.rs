@@ -808,7 +808,7 @@ impl Pass<'_> {
                 let logged = Expr::Column(col.column.clone());
                 match col.name.as_str() {
                     events::MARK_ID if !self.instances.is_empty() => self
-                        .instance_mark_id(logged)
+                        .instance_mark_id(logged, &qualifier)
                         .alias_qualified(Some(qualifier.clone()), events::MARK_ID),
                     events::VARIABLE if self.instance.is_some() => self
                         .instance_variable_names(logged)
@@ -830,10 +830,6 @@ impl Pass<'_> {
             exprs.push(value.alias_qualified(Some(qualifier.clone()), column.name()));
         }
         let plan = LogicalPlanBuilder::scan(qualifier.clone(), provider_as_source(provider), None)
-            .and_then(|builder| match self.panel_event(&qualifier) {
-                Some(predicate) => builder.filter(predicate),
-                None => Ok(builder),
-            })
             .and_then(|builder| match rows_of {
                 Some(predicate) => builder.filter(predicate),
                 None => Ok(builder),
@@ -872,7 +868,7 @@ impl Pass<'_> {
         let Some((local, bound)) = names.next() else {
             return lit(datafusion::scalar::ScalarValue::Utf8(None));
         };
-        let of = |bound: String| logged.clone().eq(lit(bound));
+        let of = |bound: String| logged.clone().eq(self.event_variable(bound));
         let case = names.fold(
             datafusion::logical_expr::when(of(bound), lit(local)),
             |mut case, (local, bound)| case.when(of(bound), lit(local)),
@@ -898,7 +894,7 @@ impl Pass<'_> {
         let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
         let set = log(events::TYPE).eq(lit(events::types::SET));
         let list = |names: Vec<String>| {
-            let names = names.into_iter().map(lit).collect();
+            let names = names.into_iter().map(|n| self.event_variable(n)).collect();
             log(events::VARIABLE).in_list(names, false)
         };
         match self.instance {
@@ -953,7 +949,7 @@ impl Pass<'_> {
         let keys = of(&[types::KEY_PRESS, types::KEY_RELEASE], false)
             .and(log(events::FOCUSED).eq(id.clone()));
         let focus = of(&[types::FOCUS, types::BLUR], false).and(log(events::MARK_ID).eq(id));
-        Some(others.or(keys).or(focus))
+        Some(others.or(self.local_event(qualifier, events::FOCUS_PANEL, keys.or(focus))))
     }
 
     /// The `mark_id` of a read of the events, whose log holds the ids of the marks of an
@@ -961,9 +957,19 @@ impl Pass<'_> {
     /// local id of a private part of the instance for a mark of the part's view, the root
     /// instance's id for `focus` and `blur` rows, and `NULL` for another mark, and in the script,
     /// the id of the instance for a mark of its view.
-    fn instance_mark_id(&self, logged: Expr) -> Expr {
+    fn instance_mark_id(
+        &self,
+        logged: Expr,
+        qualifier: &datafusion::common::TableReference,
+    ) -> Expr {
         use datafusion::functions::{expr_fn::substr, string::expr_fn::starts_with};
-        let of = |id: &str| starts_with(logged.clone(), lit(format!("{id}.")));
+        let of = |id: &str| {
+            self.local_event(
+                qualifier,
+                avenger_chart::events::PANEL,
+                starts_with(logged.clone(), lit(format!("{id}."))),
+            )
+        };
         match self.instance {
             Some(instance) => {
                 let id = &self.instances[instance].id;

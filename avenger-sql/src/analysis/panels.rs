@@ -37,6 +37,7 @@ pub(super) struct Template {
     prefix: String,
 }
 
+const EVENT_VARIABLE: &str = "$__avenger_event_variable:";
 const EVENT_KEY: &str = "$__avenger_panel_event";
 fn slot(name: String, ty: DataType) -> Expr {
     Expr::Placeholder(Placeholder::new_with_field(
@@ -46,14 +47,34 @@ fn slot(name: String, ty: DataType) -> Expr {
 }
 
 impl Pass<'_> {
-    pub(super) fn panel_event(&self, qualifier: &TableReference) -> Option<Expr> {
-        let root = self.root_instance(self.instance?);
-        component::grouped_by(&self.instances[root].call)?;
-        let column = Expr::Column(Column::new(
-            Some(qualifier.clone()),
-            avenger_chart::events::PANEL,
-        ));
-        Some(column.eq(slot(EVENT_KEY.into(), DataType::Binary)))
+    fn repeated(&self) -> bool {
+        self.instance.is_some_and(|i| {
+            component::grouped_by(&self.instances[self.root_instance(i)].call).is_some()
+        })
+    }
+
+    /// Visibility of a local target. Pointer rows remain visible across panels.
+    pub(super) fn local_event(
+        &self,
+        qualifier: &TableReference,
+        field: &str,
+        target: Expr,
+    ) -> Expr {
+        if !self.repeated() {
+            return target;
+        }
+        let column = Expr::Column(Column::new(Some(qualifier.clone()), field));
+        target.and(column.eq(slot(EVENT_KEY.into(), DataType::Binary)))
+    }
+
+    /// Use the same bound name as the writer, including for an argument shared
+    /// by several panels. Only references in this namespace are substituted.
+    pub(super) fn event_variable(&self, name: String) -> Expr {
+        if self.repeated() {
+            slot(format!("{EVENT_VARIABLE}{name}"), DataType::Utf8)
+        } else {
+            datafusion::prelude::lit(name)
+        }
     }
 
     pub(super) fn panel_rows(
@@ -173,6 +194,10 @@ impl Panel {
                     let Expr::Placeholder(mut p) = expr else {
                         return Ok(Transformed::no(expr));
                     };
+                    if let Some(name) = p.id.strip_prefix(EVENT_VARIABLE) {
+                        let bound = self.names.get(name).map_or(name, String::as_str);
+                        return Ok(Transformed::yes(datafusion::prelude::lit(bound.to_owned())));
+                    }
                     if let Some(v) = self.literals.get(&p.id) {
                         return Ok(Transformed::yes(Expr::Literal(v.clone(), None)));
                     }
