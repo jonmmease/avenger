@@ -866,8 +866,6 @@ dependencies = [
  "lsp-server",
  "lsp-types",
  "oxc_allocator",
- "oxc_ast",
- "oxc_ast_visit",
  "oxc_codegen",
  "oxc_minifier",
  "oxc_parser",

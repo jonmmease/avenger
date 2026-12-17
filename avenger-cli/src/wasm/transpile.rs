@@ -5,10 +5,6 @@ use avenger_sql_wasm_functions_interface::{Checked, Type};
 use heck::ToLowerCamelCase;
 use js_component_bindgen::{InstantiationMode, TranspileOpts};
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{
-    Expression, ObjectExpression, ObjectPropertyKind, ReturnStatement, VariableDeclarator,
-};
-use oxc_ast_visit::{walk, Visit};
 use oxc_codegen::{Codegen, CodegenOptions, CommentOptions};
 use oxc_minifier::{Minifier, MinifierOptions};
 use oxc_parser::Parser;
@@ -80,19 +76,7 @@ pub(crate) fn transpile(snapshot: &Checked) -> Result<TranspiledComponent> {
             );
         }
     }
-    let text = module.context("missing component module")?;
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, &text, SourceType::mjs()).parse();
-    ensure!(
-        parsed.diagnostics.is_empty(),
-        "invalid generated JavaScript"
-    );
-    let mut program = parsed.program;
-    let mut exports = Exports::default();
-    exports.visit_program(&program);
-    let root = exports
-        .root
-        .context("missing synchronous instance exports")?;
+    let roots: BTreeSet<_> = result.exports.into_iter().map(|(name, _)| name).collect();
     let mut bindings = BTreeMap::new();
     let mut used = BTreeSet::new();
     for (path, func) in &snapshot.interface().functions {
@@ -102,32 +86,37 @@ pub(crate) fn transpile(snapshot: &Checked) -> Result<TranspiledComponent> {
         if let Some(ty) = &func.result {
             check_fields(ty)?
         }
+        // jco preserves qualified interface IDs and camel-cases local WIT names.
+        // It reports only root exports. The worker resolves members on the instance.
         let keys = if let Some((interface, name)) = path.split_once('#') {
-            let member = name.to_lower_camel_case();
-            // jco uses a qualified name verbatim and camel-cases a local alias.
-            let key = if root.contains_key(interface) {
+            let key = if interface.contains(':') {
                 interface.to_owned()
             } else {
-                ensure!(!interface.contains(':'), "missing qualified interface");
                 interface.to_lower_camel_case()
             };
-            let variable = root.get(&key).context("missing component interface")?;
-            ensure!(
-                exports
-                    .objects
-                    .get(variable)
-                    .is_some_and(|obj| obj.contains_key(&member)),
-                "missing function {path}"
-            );
-            vec![key, member]
+            vec![key, name.to_lower_camel_case()]
         } else {
-            let key = path.to_lower_camel_case();
-            ensure!(root.contains_key(&key), "missing function {path}");
-            vec![key]
+            vec![path.to_lower_camel_case()]
         };
+        ensure!(roots.contains(&keys[0]), "missing export for {path}");
         ensure!(used.insert(keys.clone()), "colliding export {path}");
         bindings.insert(path.clone(), keys);
     }
+    Ok(TranspiledComponent {
+        module: minify(&module.context("missing component module")?)?,
+        cores,
+        bindings,
+    })
+}
+
+fn minify(text: &str) -> Result<Vec<u8>> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, text, SourceType::mjs()).parse();
+    ensure!(
+        parsed.diagnostics.is_empty(),
+        "invalid generated JavaScript"
+    );
+    let mut program = parsed.program;
     let m = Minifier::new(MinifierOptions::default()).minify(&allocator, &mut program);
     let code = Codegen::new()
         .with_options(CodegenOptions {
@@ -138,11 +127,7 @@ pub(crate) fn transpile(snapshot: &Checked) -> Result<TranspiledComponent> {
         .with_scoping(m.scoping)
         .build(&program)
         .code;
-    Ok(TranspiledComponent {
-        module: code.into_bytes(),
-        cores,
-        bindings,
-    })
+    Ok(code.into_bytes())
 }
 
 fn check_fields(ty: &Type) -> Result<()> {
@@ -169,52 +154,6 @@ fn check_fields(ty: &Type) -> Result<()> {
     Ok(())
 }
 
-// jco returns an object containing _util and references to local interface
-// objects. Read those keys before minification can rename the local bindings.
-type Properties = BTreeMap<String, String>;
-#[derive(Default)]
-struct Exports {
-    root: Option<Properties>,
-    objects: BTreeMap<String, Properties>,
-}
-fn properties(obj: &ObjectExpression<'_>) -> Option<Properties> {
-    let mut props = Properties::new();
-    for p in &obj.properties {
-        let ObjectPropertyKind::ObjectProperty(p) = p else {
-            return None;
-        };
-        let name = p.key.static_name()?.into_owned();
-        let target = p
-            .value
-            .get_identifier_reference()
-            .map(|id| id.name.to_string())
-            .unwrap_or_default();
-        if props.insert(name, target).is_some() {
-            return None;
-        }
-    }
-    Some(props)
-}
-impl<'a> Visit<'a> for Exports {
-    fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
-        if let (Some(id), Some(Expression::ObjectExpression(o))) =
-            (d.id.get_binding_identifier(), &d.init)
-        {
-            if let Some(props) = properties(o) {
-                self.objects.insert(id.name.to_string(), props);
-            }
-        }
-        walk::walk_variable_declarator(self, d)
-    }
-    fn visit_return_statement(&mut self, s: &ReturnStatement<'a>) {
-        if let Some(Expression::ObjectExpression(o)) = &s.argument {
-            if let Some(props) = properties(o).filter(|p| p.contains_key("_util")) {
-                self.root = Some(props);
-            }
-        }
-        walk::walk_return_statement(self, s)
-    }
-}
 #[test]
 fn demo_bindings() -> Result<()> {
     let guest = avenger_sql_wasm_functions_interface::inspect(
