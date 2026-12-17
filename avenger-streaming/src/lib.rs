@@ -36,7 +36,7 @@ use datafusion::{
 
 pub use fronts::{Fallbacks, Fronts};
 pub use hazards::{FREQUENT_TYPES, Hazard, HazardKind, hazards};
-pub use log::{EventLog, SEQ};
+pub use log::{EventLog, EventRecording, SEQ};
 pub(crate) use planned::{Planned, TemplateCache};
 pub use split::{Class, Kind, Param, Reason, reads_events, split};
 

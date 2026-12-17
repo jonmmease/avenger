@@ -390,13 +390,14 @@ impl Session {
     pub async fn open_replay(
         chart: &str,
         replay: &Arc<ReplayClock>,
+        events: EventLog,
     ) -> Result<(Session, Outcome), String> {
         Self::open_with(
             chart,
             false,
             Interaction::default(),
             Scheduled::default(),
-            None,
+            Some(events),
             Some(replay),
         )
         .await

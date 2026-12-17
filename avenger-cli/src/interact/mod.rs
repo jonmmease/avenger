@@ -230,10 +230,13 @@ async fn play_script(
         options,
         frame: 0,
         log: options.log,
-        events: 0,
+        reports: (stream
+            || buffer
+                .iter()
+                .any(|l| matches!(l.step, Step::Show(Report::Events))))
+        .then(Vec::new),
         queries: HashMap::new(),
         previous: Snapshot::default(),
-        seen: 0,
     };
     if !stream && !player.check(&buffer).await {
         return Ok(1);
@@ -395,8 +398,8 @@ struct Player<'a> {
     options: &'a Options,
     frame: u64,
     log: Log,
-    events: usize,
-    seen: usize,
+    // Only show events needs frames older than the most recent step.
+    reports: Option<Vec<datafusion::arrow::array::RecordBatch>>,
     previous: Snapshot,
     queries: HashMap<usize, Box<ChartQuery>>,
 }
@@ -550,6 +553,11 @@ impl Player<'_> {
     }
 
     async fn play(&mut self, lines: &[Line]) -> Result<(), u8> {
+        // A file has a known final report. A stream can ask for another
+        // report at any point up to EOF.
+        let last_report = lines
+            .iter()
+            .rposition(|l| matches!(l.step, Step::Show(Report::Events)));
         let mut i = 0;
         let mut stack = Vec::new();
         let mut repeat = Vec::new();
@@ -588,6 +596,12 @@ impl Player<'_> {
                 }
                 Step::Show(_) | Step::Shot(_) => self.report(line, &repeat).await,
             };
+            if self.options.script() != "-"
+                && last_report == Some(i - 1)
+                && repeat.iter().all(|(at, total)| at == total)
+            {
+                self.reports = None;
+            }
             let inspection = matches!(line.step, Step::Show(_) | Step::Shot(_));
             if let Err(e) = result {
                 diagnostic(
@@ -648,9 +662,9 @@ impl Player<'_> {
             }
         }
         let state = Snapshot::of(&self.host);
-        let log = self.host.session.target().loader.events().await;
+        let captured = self.host.recorded.take();
         if self.log != Log::Off {
-            let events = report::event_rows(&log.events_after(self.seen).await)?;
+            let events = report::event_rows(&captured)?;
             let diff = state.changes(&self.previous);
             if self.log == Log::Frames
                 || !events.is_empty()
@@ -690,7 +704,9 @@ impl Player<'_> {
             }
         }
         self.previous = state;
-        self.seen = log.len();
+        if let Some(pending) = &mut self.reports {
+            pending.extend(captured);
+        }
         self.frame += 1;
         Ok(())
     }
@@ -730,9 +746,9 @@ impl Player<'_> {
                 )
             }
             Step::Show(Report::Events) => {
-                let log = self.host.session.target().loader.events().await;
-                let events = report::event_rows(&log.events_after(self.events).await)?;
-                self.events = log.len();
+                let pending = self.reports.as_mut().expect("event report requested");
+                let events = report::event_rows(pending)?;
+                pending.clear();
                 let lines = events.iter().map(report::event_text).collect();
                 (json!({"events":events}), lines)
             }

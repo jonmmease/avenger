@@ -87,6 +87,7 @@ pub(super) struct Host {
     pub renderer: Renderer,
     pub driver: Driver,
     pub clock: Arc<ReplayClock>,
+    pub recorded: avenger_streaming::EventRecording,
     pub origin: Instant,
     reports: Arc<Mutex<Reports>>,
     timeout: Duration,
@@ -129,7 +130,10 @@ impl Host {
         options: &render::Options,
         json: bool,
     ) -> Result<Self, String> {
-        let (session, outcome) = Session::open_replay(target, &clock).await?;
+        let mut events = avenger_streaming::EventLog::new(avenger_chart::events::schema())
+            .map_err(|error| error.to_string())?;
+        let recorded = events.record();
+        let (session, outcome) = Session::open_replay(target, &clock, events).await?;
         let initial = session.clauses();
         let (opened, results) = results(outcome)?;
         let renderer = Renderer::new(options, &session.target().files)?;
@@ -232,6 +236,7 @@ impl Host {
         let input = input.ok_or("no input chart at the requested target")?;
         Ok(Self {
             session,
+            recorded,
             cells,
             input,
             renderer,

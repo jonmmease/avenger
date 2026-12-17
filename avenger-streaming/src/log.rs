@@ -33,6 +33,19 @@ pub const SEQ: &str = "seq";
 #[derive(Clone)]
 pub struct EventLog {
     inner: Arc<Inner>,
+    recording: Option<EventRecording>,
+}
+
+/// A host's independent record of successful appends, including timer writes.
+/// Draining this handle never advances a SQL reader. A fresh log (e.g. bake) has
+/// no observer. Replay attaches one before the initial tick.
+#[derive(Clone, Default)]
+pub struct EventRecording(Arc<Mutex<Vec<RecordBatch>>>);
+
+impl EventRecording {
+    pub fn take(&self) -> Vec<RecordBatch> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
 }
 
 struct Inner {
@@ -101,6 +114,7 @@ impl EventLog {
             .map(|(index, _)| index)
             .collect();
         Ok(EventLog {
+            recording: None,
             inner: Arc::new(Inner {
                 input: schema,
                 schema: table_schema,
@@ -114,6 +128,11 @@ impl EventLog {
                 templates: Mutex::default(),
             }),
         })
+    }
+
+    /// Capture the numbered rows appended through this handle and its clones.
+    pub fn record(&mut self) -> EventRecording {
+        self.recording.get_or_insert_default().clone()
     }
 
     pub(crate) fn keyed_templates(&self, session: String) -> Arc<KeyedTemplates> {
@@ -178,6 +197,7 @@ impl EventLog {
         // The table's schema checks that a column that can't be NULL has no NULL.
         let batch = RecordBatch::try_new(self.inner.schema.clone(), columns)?;
         let batch_extents = self.extents_of(&batch)?;
+        let captured = self.recording.as_ref().map(|r| (r, batch.clone()));
         let mut extents = self.inner.extents.lock().expect("the extents of the log");
         // Each frame appends a few events, and a plan reads many small batches slowly, so the
         // log merges the small batches at the end of the table into one.
@@ -206,6 +226,9 @@ impl EventLog {
             extents.push(batch_extents);
         }
         self.inner.next.store(first + count, Ordering::SeqCst);
+        if let Some((recording, rows)) = captured {
+            recording.0.lock().unwrap().push(rows);
+        }
         Ok(first..first + count)
     }
 
