@@ -47,7 +47,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use avenger_chart::results::QueryResult;
 use avenger_query_graph::chart_graph::{ChartGraph, NextTick, Scheduled, WriterSnapshot};
@@ -636,6 +636,16 @@ impl Session {
         frames: Vec<RecordBatch>,
         at: Option<Duration>,
     ) -> Option<Outcome> {
+        self.pass_with_timing(changes, frames, at, None).await
+    }
+
+    pub(crate) async fn pass_with_timing(
+        &mut self,
+        changes: Vec<(u64, ChartChange)>,
+        frames: Vec<RecordBatch>,
+        at: Option<Duration>,
+        update_end: Option<&mut Option<Instant>>,
+    ) -> Option<Outcome> {
         let graph = self.graph().cloned();
         let (selections, variables) = match self.inputs.gestures(graph.as_ref(), changes) {
             Ok(names) => names,
@@ -664,6 +674,9 @@ impl Session {
                     return Some(Outcome::Failed(failed(self.target.failure(error))));
                 }
             }
+        }
+        if let Some(end) = update_end {
+            *end = Some(Instant::now());
         }
         let before = self.inputs.delivered.clone();
         let result = if self.column.is_some() {
