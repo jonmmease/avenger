@@ -434,7 +434,7 @@ impl Pass<'_> {
                 many: false,
                 fields,
                 ..
-            }) => Some(fields[0].name.clone()),
+            }) => fields.first().map(|field| field.name.clone()),
             Some(Binding::Name(Some(name))) => Some(name.clone()),
             _ => {
                 self.error(
@@ -511,6 +511,7 @@ impl Pass<'_> {
         &mut self,
         list: ast::NameList,
         cols: &[&Col],
+        using: bool,
     ) -> Option<Vec<(String, TextRange, Option<Column>)>> {
         let mut names = Vec::new();
         for node in list.syntax().children() {
@@ -547,7 +548,9 @@ impl Pass<'_> {
                     );
                     return None;
                 };
-                if matches.any(|c| !c.name.eq_ignore_ascii_case(&first.name)) {
+                // USING matches a name across join inputs. EXCEPT must identify
+                // one particular column even when both names are identical.
+                if matches.any(|c| !using || !c.name.eq_ignore_ascii_case(&first.name)) {
                     self.error(
                         alias.range(),
                         format!("Selected column {} is ambiguous", f.name),
