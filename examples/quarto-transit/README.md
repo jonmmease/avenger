@@ -24,7 +24,7 @@ export CONAN_HOME="$PWD/.conan2"
 mkdir "$CONAN_HOME"
 cp settings_user.yml "$CONAN_HOME/"
 conan profile detect
-conan install . -pr:h ./wasi -pr:b default --build=missing -of build \
+conan install . -pr:h ./conan-wasi.profile -pr:b default --build=missing -of build \
   -c:h tools.cmake.cmaketoolchain:user_presets= --lockfile=conan.lock
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/build/conan_toolchain.cmake" \
@@ -34,4 +34,4 @@ avenger wasm check build/dist/geometry.wasm
 cp build/dist/geometry.wasm ../functions/
 ```
 
-The `wasi` profile includes `<iterator>` for Clipper2 2.0.1 because its header uses `std::back_inserter`. The component uses standard WebAssembly exception handling. Its CMake build generates the WIT bindings and runs WASI Virt after linking.
+The `conan-wasi.profile` file includes `<iterator>` for Clipper2 2.0.1 because its header uses `std::back_inserter`. The component uses standard WebAssembly exception handling. Its CMake build generates the WIT bindings and runs WASI Virt after linking.

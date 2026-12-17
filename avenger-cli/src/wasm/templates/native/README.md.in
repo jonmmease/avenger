@@ -14,7 +14,7 @@ conan profile detect
 Keep WASI_SDK_PATH and CONAN_HOME set for each build. Run these commands in this directory.
 
 ```sh
-conan install . -pr:h ./wasi -pr:b default --build=missing -of build \
+conan install . -pr:h ./conan-wasi.profile -pr:b default --build=missing -of build \
   -c:h tools.cmake.cmaketoolchain:user_presets=
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/build/conan_toolchain.cmake" \
@@ -28,7 +28,7 @@ the bindings. When you add or change dependencies under `[requires]` in
 `conanfile.txt`, create or update the lockfile.
 
 ```sh
-conan lock create . -pr:h ./wasi -pr:b default --lockfile-partial --lockfile-clean
+conan lock create . -pr:h ./conan-wasi.profile -pr:b default --lockfile-partial --lockfile-clean
 ```
 
 Commit `conan.lock` and rerun the build commands in a fresh build directory.

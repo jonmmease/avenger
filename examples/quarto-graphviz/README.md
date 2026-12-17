@@ -24,7 +24,7 @@ mkdir "$CONAN_HOME"
 cp settings_user.yml "$CONAN_HOME/"
 conan profile detect
 conan export recipe
-conan install . -pr:h ./wasi -pr:b default --build=missing -of build \
+conan install . -pr:h ./conan-wasi.profile -pr:b default --build=missing -of build \
   -c:h tools.cmake.cmaketoolchain:user_presets= --lockfile=conan.lock
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$PWD/build/conan_toolchain.cmake"
@@ -33,4 +33,4 @@ avenger wasm check build/dist/graphviz.wasm
 cp build/dist/graphviz.wasm ../functions/
 ```
 
-The [local Conan recipe](guest/recipe/conanfile.py) verifies the Graphviz release checksum, builds the static dot plugin and omits diagnostic timing. CMake generates bindings for the graph world and runs WASI Virt. After changing the recipe, export it again and regenerate the lock with `conan lock create . -pr:h ./wasi -pr:b default --build=missing --lockfile=""`. See [third-party notices](THIRD_PARTY_NOTICES.txt).
+The [local Conan recipe](guest/recipe/conanfile.py) verifies the Graphviz release checksum, builds the static dot plugin and omits diagnostic timing. CMake generates bindings for the graph world and runs WASI Virt. After changing the recipe, export it again and regenerate the lock with `conan lock create . -pr:h ./conan-wasi.profile -pr:b default --build=missing --lockfile=""`. See [third-party notices](THIRD_PARTY_NOTICES.txt).

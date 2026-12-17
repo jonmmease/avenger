@@ -47,13 +47,13 @@ fn files(language: Language) -> Vec<File> {
                 out.extend_from_slice(&[
                     template!("c", "CMakeLists.txt"),
                     template!("c", "guest.c"),
-                    template!("c", "wasi"),
+                    template!("c", "conan-wasi.profile"),
                 ]);
             } else {
                 out.extend_from_slice(&[
                     template!("cpp", "CMakeLists.txt"),
                     template!("cpp", "guest.cpp"),
-                    template!("cpp", "wasi"),
+                    template!("cpp", "conan-wasi.profile"),
                 ]);
             }
         }
