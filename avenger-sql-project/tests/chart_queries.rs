@@ -7175,3 +7175,32 @@ async fn event_stream_failure_is_permanent_and_does_not_stop_siblings() {
     }
     assert_eq!(graph.stream_stats()[0].1, 1);
 }
+
+#[tokio::test]
+async fn event_stream_merge_orders_by_host_and_promotes_missing_fields() {
+    let text="CREATE EVENT STREAM a AS (FROM avenger.events |> WHERE type='click' |> SELECT 1 AS delta,seq AS origin);
+              CREATE EVENT STREAM b AS (FROM avenger.events |> SELECT 2.5 AS Delta);
+              CREATE EVENT STREAM c AS (FROM MERGE_EVENTS(a,b) |> SELECT seq AS merged, delta, origin);
+              CREATE TABLE result (id INT64, amount INT64, original INT64) OPTIONS (every='frame') AS (
+                  FROM NEW_EVENTS(c) |> SELECT merged,CAST(delta * 2 AS INT64),origin
+              );
+              FROM result |> ORDER BY id";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    tick(&graph, 0).await;
+    graph.push_frames(clicks(&["x"])).await.unwrap();
+    tick(&graph, 10).await;
+    assert!(
+        graph.stream_errors().is_empty(),
+        "{:?}",
+        graph.stream_errors()
+    );
+    assert_eq!(
+        first_rows(&graph).await,
+        table(
+            "id,amount,original",
+            &["1,5,", "2,5,", "3,5,", "4,2,4", "5,5,", "6,2,5", "7,5,"]
+        )
+    );
+}

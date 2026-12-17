@@ -20,13 +20,16 @@ use std::{
     },
 };
 
+#[path = "merge.rs"]
+mod merge;
+
 type Scalar = Arc<dyn PhysicalExpr>;
 enum Stage {
     Filter(Scalar),
     Map(SchemaRef, Vec<Scalar>),
 }
 
-struct Program(Vec<Stage>);
+pub(super) struct Program(Vec<Stage>);
 impl Program {
     fn compile(plan: &LogicalPlan) -> Result<Self> {
         let props = ExecutionProps::new();
@@ -109,6 +112,7 @@ pub struct Producer {
     pub log: EventLog,
     inputs: Vec<Arc<Producer>>,
     program: Program,
+    merge: Option<merge::Merge>,
     fault: OnceLock<Arc<str>>,
     executions: AtomicU64,
 }
@@ -120,9 +124,14 @@ impl Producers {
         if let Some(found) = self.0.get(&spec.name) {
             return Ok(found.clone());
         }
-        if spec.inputs.len() > 1 {
-            return plan_err!("This build cannot merge event streams");
-        }
+        let merge = if spec.inputs.len() > 1 {
+            if spec.inputs.len() != spec.align.len() {
+                return plan_err!("Each MERGE_EVENTS input needs a projection");
+            }
+            Some(merge::Merge::new(&spec.plan, &spec.align)?)
+        } else {
+            None
+        };
         let inputs = spec
             .inputs
             .iter()
@@ -133,6 +142,7 @@ impl Producers {
             spec: spec.clone(),
             inputs,
             program: Program::compile(&spec.plan)?,
+            merge,
             log: EventLog::new(Arc::new(payload))?,
             fault: OnceLock::new(),
             executions: AtomicU64::new(0),
@@ -163,15 +173,20 @@ impl Producer {
     }
 
     async fn run(&self, raw: &Rows, results: &HashMap<&str, Rows>) -> Result<Option<Rows>> {
-        let input = match self.inputs.first() {
-            None => raw,
-            Some(parent) => match results.get(parent.spec.name.as_str()) {
-                Some(rows) => rows,
-                None => return Ok(None),
+        let input = match &self.merge {
+            Some(merge) => merge.apply(
+                self.inputs
+                    .iter()
+                    .map(|p| results.get(p.spec.name.as_str()).cloned()),
+            )?,
+            None => match self.inputs.first() {
+                None => Some(raw.clone()),
+                Some(parent) => results.get(parent.spec.name.as_str()).cloned(),
             },
         };
+        let Some(input) = input else { return Ok(None) };
         self.executions.fetch_add(1, Ordering::Relaxed);
-        let Some(mut rows) = self.program.apply(input.clone())? else {
+        let Some(mut rows) = self.program.apply(input)? else {
             return Ok(None);
         };
         rows.batch = self.log.append_numbered(rows.batch, false).await?.1;
