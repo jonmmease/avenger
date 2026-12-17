@@ -13,6 +13,3 @@ sha2 = "0.10"
 
 [dev-dependencies]
 avenger-sql-wasm-functions-interface = { path = "../avenger-sql-wasm-functions-interface", features = ["inspect"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { workspace = true, features = ["sync"] }

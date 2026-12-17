@@ -1,6 +1,7 @@
 //! Graph references are typed, independent of the session that issued them.
 use avenger_chart_datafusion::codec::{HostCodec, Hosts};
-use avenger_sql_external_functions::Kind;
+use avenger_sql_external_functions::{table, Kind};
+use datafusion::logical_expr::UserDefinedLogicalNode;
 use datafusion::{
     common::{plan_err, Result},
     execution::context::SessionState,
@@ -16,6 +17,9 @@ pub(crate) trait Guest: Debug + Send + Sync + Sized + 'static {
     type Policy: Send + Sync + 'static;
     const PREFIX: &'static [u8];
     const CODEC: &'static str;
+    fn table(_def: &Arc<Self::Def>) -> Result<Arc<dyn table::Function>> {
+        plan_err!("Unsupported guest table definition")
+    }
     fn of(expr: &Expr) -> Option<&Self>;
     fn info(&self) -> (&Arc<Self::Def>, String, bool);
     fn call(def: &Arc<Self::Def>, name: &str, kind: Kind, respect: bool) -> Result<Self>;
@@ -29,13 +33,11 @@ pub(crate) fn inventory<'a, G: Guest>(
     let mut seen = HashSet::new();
     let mut conflict = false;
     for plan in plans {
-        avenger_sql_external_functions::visit::visit(plan, &mut seen, &mut |expr| {
-            if let Some(call) = G::of(expr) {
-                let (def, id, _) = call.info();
-                if modules.entry(id).or_insert_with(|| def.clone()) != def {
-                    conflict = true;
-                    return true;
-                }
+        avenger_sql_external_functions::visit::visit(plan, &mut seen, G::of, &mut |call| {
+            let (def, id, _) = call.info();
+            if modules.entry(id).or_insert_with(|| def.clone()) != def {
+                conflict = true;
+                return true;
             }
             false
         })?;
@@ -124,6 +126,42 @@ where
 {
     fn name(&self) -> &str {
         G::CODEC
+    }
+    fn encode_node(&self, node: &dyn UserDefinedLogicalNode) -> Option<Result<Vec<u8>>> {
+        let node = node.as_any().downcast_ref::<table::Node>()?;
+        let call = node.function.as_any().downcast_ref::<G>()?;
+        let (def, id, _) = call.info();
+        Some((|| {
+            if !matches!(self.access, Access::Export) || self.modules.get(&id) != Some(def) {
+                return plan_err!("Unapproved table function export");
+            }
+            serde_json::to_vec(&(id, &node.call))
+                .map_err(|e| datafusion::common::DataFusionError::Plan(e.to_string()))
+        })())
+    }
+    fn node_exprs(&self, node: &dyn UserDefinedLogicalNode) -> Vec<Expr> {
+        node.expressions()
+    }
+    fn decode_node(
+        &self,
+        bytes: &[u8],
+        exprs: Vec<Expr>,
+        inputs: &[LogicalPlan],
+    ) -> Result<Arc<dyn UserDefinedLogicalNode>> {
+        if matches!(self.access, Access::Export) || inputs.len() > 1 {
+            return plan_err!("Invalid external table access or input count");
+        }
+        let (id, call): (String, table::Call) = serde_json::from_slice(bytes)
+            .map_err(|e| datafusion::common::DataFusionError::Plan(e.to_string()))?;
+        let Some(def) = self.modules.get(&id) else {
+            return plan_err!("Unapproved table function");
+        };
+        Ok(Arc::new(table::Node::try_new(
+            G::table(def)?,
+            call,
+            inputs.first().cloned(),
+            exprs,
+        )?))
     }
     codec!(encode_udf, decode_udf, ScalarUDF, Scalar);
     codec!(encode_udaf, decode_udaf, AggregateUDF, Aggregate);

@@ -49,9 +49,7 @@ impl std::hash::Hash for Binding {
 }
 
 pub fn contains_wasm(plan: &LogicalPlan) -> Result<bool> {
-    avenger_sql_external_functions::visit::visit(plan, &mut HashSet::new(), &mut |e| {
-        Call::of(e).is_some()
-    })
+    avenger_sql_external_functions::visit::visit(plan, &mut HashSet::new(), Call::of, &mut |_| true)
 }
 pub fn bind(plan: LogicalPlan, config: &SessionConfig) -> Result<LogicalPlan> {
     if !contains_wasm(&plan)? {
@@ -474,24 +472,4 @@ impl Drop for Scope {
     fn drop(&mut self) {
         self.cancel()
     }
-}
-
-/// Always reserve a JS slot first in mixed jobs. These permits bound
-/// blocking coordinators. Wasmtime separately bounds live instances.
-#[cfg(not(target_arch = "wasm32"))]
-pub async fn admit(js: bool, wasm: bool) -> impl Send {
-    use tokio::sync::Semaphore;
-    static JS: Semaphore = Semaphore::const_new(2);
-    static WASM: Semaphore = Semaphore::const_new(4);
-    let a = if js {
-        Some(JS.acquire().await.expect("permanent pool"))
-    } else {
-        None
-    };
-    let b = if wasm {
-        Some(WASM.acquire().await.expect("permanent pool"))
-    } else {
-        None
-    };
-    (a, b)
 }

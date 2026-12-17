@@ -20,10 +20,11 @@ pub fn inner(provider: &dyn TableProvider) -> Option<&LogicalPlan> {
         })
 }
 
-pub fn visit(
+pub fn visit<T: 'static>(
     plan: &LogicalPlan,
     seen: &mut HashSet<usize>,
-    f: &mut impl FnMut(&Expr) -> bool,
+    of: fn(&Expr) -> Option<&T>,
+    f: &mut impl FnMut(&T) -> bool,
 ) -> Result<bool> {
     let mut stop = false;
     plan.apply_with_subqueries(|node| {
@@ -31,7 +32,7 @@ pub fn visit(
             if let Ok(provider) = source_as_provider(&scan.source) {
                 if let Some(p) = inner(provider.as_ref()) {
                     if seen.insert(Arc::as_ptr(&provider) as *const () as usize)
-                        && visit(p, seen, f)?
+                        && visit(p, seen, of, f)?
                     {
                         stop = true;
                         return Ok(TreeNodeRecursion::Stop);
@@ -39,9 +40,17 @@ pub fn visit(
                 }
             }
         }
+        if let Some(call) =
+            crate::table::Node::of(node).and_then(|n| n.function.as_any().downcast_ref::<T>())
+        {
+            if f(call) {
+                stop = true;
+                return Ok(TreeNodeRecursion::Stop);
+            }
+        }
         node.apply_expressions(|expr| {
             expr.apply(|e| {
-                if f(e) {
+                if of(e).is_some_and(&mut *f) {
                     stop = true;
                     Ok(TreeNodeRecursion::Stop)
                 } else {

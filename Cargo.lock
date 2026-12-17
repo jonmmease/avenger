@@ -1370,6 +1370,7 @@ dependencies = [
  "prost",
  "prost-build",
  "protoc-bin-vendored",
+ "serde_json",
  "sha2",
  "tokio",
  "wasm-bindgen-futures",
@@ -1724,7 +1725,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tokio",
 ]
 
 [[package]]

@@ -117,14 +117,36 @@ fn shared_with_id(input: LogicalPlan, id: u64) -> LogicalPlan {
     })
 }
 
+/// Logical name shared by the table extension and plan reuse checks.
+pub const EXTERNAL_TABLE: &str = "ExternalTable";
+
+fn volatile_input(plan: &LogicalPlan, seen: &mut HashSet<usize>) -> Result<bool> {
+    let mut volatile = false;
+    plan.apply_with_subqueries(|node| {
+        volatile |= matches!(node,LogicalPlan::Extension(ext) if ext.node.name() == EXTERNAL_TABLE)
+            || node.expressions().iter().any(Expr::is_volatile);
+        if let LogicalPlan::TableScan(scan) = node
+            && let Ok(provider) = source_as_provider(&scan.source)
+            && let Some(view) = provider.downcast_ref::<datafusion::datasource::ViewTable>()
+            && seen.insert(Arc::as_ptr(&provider) as *const () as usize)
+        {
+            volatile |= volatile_input(view.logical_plan(), seen)?;
+        }
+        Ok(if volatile {
+            TreeNodeRecursion::Stop
+        } else {
+            TreeNodeRecursion::Continue
+        })
+    })?;
+    Ok(volatile)
+}
+
 /// The id of a shared node of `input`: the hash of the input, or for a volatile input, the next
 /// of a counter of the process, which no hash takes since it sets the high bit.
 fn shared_id(input: &LogicalPlan) -> u64 {
     use std::hash::{Hash, Hasher};
     const VOLATILE: u64 = 1 << 63;
-    let volatile = input
-        .exists(|node| Ok(node.expressions().iter().any(Expr::is_volatile)))
-        .unwrap_or(true);
+    let volatile = volatile_input(input, &mut HashSet::new()).unwrap_or(true);
     if volatile {
         return unique_id();
     }

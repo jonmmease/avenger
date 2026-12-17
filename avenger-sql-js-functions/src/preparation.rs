@@ -17,9 +17,7 @@ fn visit(
     seen: &mut HashSet<usize>,
     f: &mut impl FnMut(&Call) -> bool,
 ) -> Result<bool> {
-    avenger_sql_external_functions::visit::visit(plan, seen, &mut |e| {
-        Call::of(e).is_some_and(&mut *f)
-    })
+    avenger_sql_external_functions::visit::visit(plan, seen, Call::of, f)
 }
 pub fn contains_js(plan: &LogicalPlan) -> Result<bool> {
     visit(plan, &mut HashSet::new(), &mut |_| true)
