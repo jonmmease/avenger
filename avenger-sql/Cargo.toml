@@ -8,6 +8,9 @@ readme = "README.md"
 [dependencies]
 num-bigint = "0.4"
 num-traits = "0.2"
+tokio = { workspace = true, features = ["rt","sync"] }
+avenger-sql-wasm-functions = { path = "../avenger-sql-wasm-functions" }
+avenger-sql-external-functions = { path = "../avenger-sql-external-functions" }
 avenger-lock = { path = "../avenger-lock", default-features=false }
 avenger-js = { path = "../avenger-js" }
 farmhash2 = "1.1.5"
@@ -72,3 +75,6 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 avenger-js-analysis = { path = "../avenger-js-analysis" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+avenger-wasmtime = { path = "../avenger-wasmtime" }

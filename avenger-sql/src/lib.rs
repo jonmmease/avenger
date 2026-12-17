@@ -220,6 +220,7 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
 /// The `IF`s of one name are copies of one `IF`, and its selector runs once.
 #[derive(Debug)]
 pub struct QueryPlanner;
+mod guest_exec;
 
 #[async_trait::async_trait]
 impl datafusion::execution::context::QueryPlanner for QueryPlanner {
@@ -254,7 +255,18 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
             }
             plan = avenger_datafusion_if::choose(plan, &chosen)?;
         }
+        // Graph jobs and nested IF branches already own admission and
+        // cancellation. Only the outer standalone plan needs a Direct wrapper.
+        if session
+            .config()
+            .get_extension::<avenger_sql_wasm_functions::Budget>()
+            .is_none()
+            && avenger_sql_wasm_functions::contains_wasm(&plan)?
+        {
+            return guest_exec::plan(self, &plan, session).await;
+        }
         let plan = avenger_js::bind(plan, session.config())?;
+        let plan = avenger_sql_wasm_functions::bind(plan, session.config())?;
         DefaultPhysicalPlanner::with_extension_planners(vec![
             Arc::new(TableFunctionExtensionPlanner),
             Arc::new(SharedExtensionPlanner::default()),

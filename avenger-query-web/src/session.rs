@@ -381,7 +381,7 @@ impl RunInputs {
 
     /// A speculative run never consumes an undelivered writer result.
     pub async fn warm(self) -> Result<(), RunError> {
-        if self.graph.has_javascript() {
+        if self.graph.has_guests() {
             return Ok(());
         }
         if let Some(focus) = &self.focus {

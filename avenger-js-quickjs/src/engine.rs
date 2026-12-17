@@ -51,7 +51,7 @@ impl Executor for Native {
         input: Vec<u8>,
         operation: &avenger_js::Operation,
     ) -> Reply {
-        let deadline = operation.start + self.timeout;
+        let deadline = *operation.start.get_or_init(std::time::Instant::now) + self.timeout;
         let cancel = operation.cancelled.clone();
         let (reply, rx) = mpsc::sync_channel(1);
         let unavailable = || def.failure("dispatch", "native engine unavailable");

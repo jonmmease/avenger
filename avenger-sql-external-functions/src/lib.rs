@@ -167,3 +167,12 @@ impl ValueType {
 }
 mod options;
 pub use options::*;
+
+/// An execution shares cancellation and the active deadline across languages.
+#[derive(Clone, Debug, Default)]
+pub struct Budget {
+    pub state_bytes: Arc<std::sync::atomic::AtomicUsize>,
+    pub cancelled: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub start: Arc<std::sync::OnceLock<std::time::Instant>>,
+}

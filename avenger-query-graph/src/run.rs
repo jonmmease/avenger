@@ -355,7 +355,10 @@ fn job_plan(
     inputs: &Inputs,
     state: &SessionState,
 ) -> Result<Plan> {
-    if !prepared::prepares(node) || avenger_js::contains_js(&node.plan)? {
+    if !prepared::prepares(node)
+        || avenger_js::contains_js(&node.plan)?
+        || avenger_sql_wasm_functions::contains_wasm(&node.plan)?
+    {
         return Ok(Plan::Optimized(direct(node, columns, inputs, state)?));
     }
     match prepared::prepared(node, columns, inputs, state) {
@@ -419,7 +422,11 @@ struct States {
 
 impl States {
     /// The states of the graph `inner`, with now as the time of the run.
-    fn start(inner: &GraphInner, operation: Option<&Arc<avenger_js::Operation>>) -> Arc<Self> {
+    fn start(
+        inner: &GraphInner,
+        operation: Option<&Arc<avenger_js::Operation>>,
+        wasm: Option<&avenger_sql_wasm_functions::Scope>,
+    ) -> Arc<Self> {
         let mut session = inner.state.clone();
         session.mark_start_execution();
         if let Some(clock) = crate::ReplayClock::of(&session) {
@@ -429,6 +436,11 @@ impl States {
         *small.execution_props_mut() = session.execution_props().clone();
         let mut reusable = inner.reusable.clone();
         *reusable.execution_props_mut() = session.execution_props().clone();
+        if let Some(scope) = wasm {
+            for state in [&mut session, &mut small, &mut reusable] {
+                scope.install(state.config_mut());
+            }
+        }
         if let Some(op) = operation {
             for state in [&mut session, &mut small, &mut reusable] {
                 state.config_mut().set_extension(op.clone());
@@ -576,11 +588,15 @@ pub(crate) async fn fresh(
 ) -> Result<(Arc<dyn ExecutionPlan>, Vec<RecordBatch>)> {
     let plan = with_results(plan, results)?;
     #[cfg(not(target_arch = "wasm32"))]
-    if avenger_js::contains_js(&plan)? {
+    let guests = (
+        avenger_js::contains_js(&plan)?,
+        avenger_sql_wasm_functions::contains_wasm(&plan)?,
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    if guests.0 || guests.1 {
         // A synchronous UDF may wait on the interpreter. Keep the coordinator
         // available to drop the run guard even with a current-thread Tokio host.
-        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-        let slot = SLOTS.acquire().await.expect("permanent execution pool");
+        let slot = avenger_sql_wasm_functions::admit(guests.0, guests.1).await;
         let state = state.clone();
         return tokio::task::spawn_blocking(move || {
             let _slot = slot;
@@ -753,14 +769,32 @@ pub(crate) async fn resolve(
         .nodes
         .iter()
         .any(|node| node.reads.volatile && avenger_js::contains_js(&node.plan).unwrap_or(true));
+    let wasm = inner.direct.nodes.iter().any(|n| {
+        n.reads.volatile && avenger_sql_wasm_functions::contains_wasm(&n.plan).unwrap_or(true)
+    });
+    // Deferred writers can be present during baking without running.
+    // Binding a selected Wasm node still requires a lease and a budget.
+    let scope = (wasm
+        && inner
+            .state
+            .config()
+            .get_extension::<avenger_sql_wasm_functions::Policy>()
+            .is_some())
+    .then(|| avenger_sql_wasm_functions::Scope::start(inner.state.config()))
+    .transpose()?;
     let guard = avenger_js::CancelOnDrop(if javascript {
-        avenger_js::Operation::start(inner.state.config())
+        let mut config = inner.state.config().clone();
+        if let Some(s) = &scope {
+            s.install(&mut config);
+        }
+        avenger_js::Operation::start(&config)
     } else {
         None
     });
     let nodes: Arc<Nodes> = match &inputs.focus {
         Some(focus)
             if !javascript
+                && !wasm
                 && focus.serves(selection_state(&inputs.selections, &focus.parameter)?) =>
         {
             graph.resolved(Some(focus))?
@@ -771,11 +805,11 @@ pub(crate) async fn resolve(
     // The run makes its states when it first plans a node, so a run whose nodes all hit makes
     // none. Both states have the time of that moment.
     let started = OnceLock::new();
-    let states = || started.get_or_init(|| States::start(inner, guard.0.as_ref()));
+    let states = || started.get_or_init(|| States::start(inner, guard.0.as_ref(), scope.as_ref()));
 
     let versions = versions(inner);
     let keys = (nodes.nodes.iter())
-        .map(|node| match node.kept && !javascript {
+        .map(|node| match node.kept && !javascript && !wasm {
             true => node_key(inner, node, inputs, &versions).map(Some),
             false => Ok(None),
         })

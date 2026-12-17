@@ -2,13 +2,7 @@ use super::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use transfer::{Output, Prepared};
 
-#[derive(Clone, Debug, Default)]
-pub struct Budget {
-    pub state_bytes: Arc<std::sync::atomic::AtomicUsize>,
-    pub cancelled: Arc<AtomicBool>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub start: Arc<std::sync::OnceLock<std::time::Instant>>,
-}
+pub use avenger_sql_external_functions::Budget;
 #[derive(Clone, Debug)]
 pub struct Policy(pub Arc<dyn Executor>);
 pub trait Executor: std::fmt::Debug + Send + Sync {
