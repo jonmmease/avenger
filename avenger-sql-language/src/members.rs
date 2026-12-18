@@ -394,26 +394,40 @@ impl Project {
             }
         }
         let declaration = header.path.as_ref()?.syntax().parent()?;
+        let mut replaced = None;
         for named in declaration.descendants().filter_map(ast::NamedType::cast) {
+            if replaced.is_some_and(|r: TextRange| r.contains_range(named.range())) {
+                continue;
+            }
             let Some(last) = named.name_refs().last() else {
                 continue;
             };
             let Some(usage) = module.model().name_at(last.range().start()) else {
                 continue;
             };
-            let Definition::TypeAlias { name, item, ty, .. } = &usage.definition else {
+            let Definition::TypeAlias {
+                name,
+                item,
+                ty,
+                expansion,
+                ..
+            } = &usage.definition
+            else {
                 continue;
             };
             let target = item.clone().unwrap_or_else(|| ModuleItem {
                 module: qualified.reaches.module.clone(),
                 name: name.clone(),
             });
-            let label = visible
-                .iter()
-                .find(|(id, _)| *id == target)
-                .map(|(_, name)| name.clone())
-                .or_else(|| ty.as_ref().map(crate::hover::alias_expansion));
-            if let Some(label) = label {
+            if let Some((_, label)) = visible.iter().find(|(id, _)| *id == target) {
+                let head = named.name_refs().next()?.range().cover(last.range());
+                header.aliases.push((head, label.clone()));
+            } else if let Some(label) = expansion
+                .as_ref()
+                .map(|ty| ty.to_string())
+                .or_else(|| ty.as_ref().map(crate::hover::alias_expansion))
+            {
+                replaced = Some(named.range());
                 header.aliases.push((named.range(), label));
             }
         }
@@ -778,6 +792,11 @@ impl Project {
         }
         let (header, node, options) = match &member.statement {
             Statement::Type(create) => {
+                if create.alias_param_list().is_some() {
+                    if let Some(hover) = document.hover(offset) {
+                        return Some(hover);
+                    }
+                }
                 let expansion = self
                     .document(&found.module)
                     .and_then(|doc| doc.module_analysis())
@@ -1018,12 +1037,12 @@ impl Project {
         let context = AliasContext::at(Some(&dot));
         if in_type {
             completions.items.clear();
-            if !crate::completion::accepts_type(&dot) {
+            if !crate::completion::accepts_type(document, &dot) {
                 return completions;
             }
         }
         let members: Vec<CompletionItem> = (self.exports(&names).iter())
-            .filter(|e| e.is_type == in_type && (!in_type || context.accepts(self.export_type(e))))
+            .filter(|e| e.is_type == in_type && (!in_type || self.accepts_alias(context, e)))
             .filter(|export| match (host_array, self.export_is_tool(export)) {
                 (Some(HostArray::Tools), Some(true)) => true,
                 (Some(HostArray::Tools), _) => false,
@@ -1044,6 +1063,26 @@ impl Project {
             .retain(|item| !labels.contains(&item.label.to_lowercase()));
         merge(&mut completions, members);
         completions
+    }
+
+    fn accepts_alias(&self, context: AliasContext, export: &Export) -> bool {
+        context.alias(self.export_type(export), self.export_template(export))
+    }
+
+    fn export_template(&self, export: &Export) -> Option<&avenger_sql::analysis::AliasTemplate> {
+        self.module_file(&export.item.module).and_then(|(_, doc)| {
+            doc.model().names.iter().find_map(|u| match &u.definition {
+                Definition::TypeAlias {
+                    name,
+                    definition: Some(at),
+                    template,
+                    ..
+                } if u.range == *at && name.eq_ignore_ascii_case(&export.item.name) => {
+                    template.as_deref()
+                }
+                _ => None,
+            })
+        })
     }
 
     fn export_type(&self, export: &Export) -> Option<&datafusion::arrow::datatypes::DataType> {
@@ -1088,16 +1127,18 @@ impl Project {
         let (kind, detail, options) = match &member.statement {
             Statement::Type(create) => (
                 CompletionKind::Type,
-                format!(
-                    "TYPE {} AS {}",
-                    export.name,
-                    self.export_type(export)
+                if let Some(template) = self.export_template(export) {
+                    format!(
+                        "TYPE {}{} AS {}",
+                        export.name, template.parameters, template.body
+                    )
+                } else {
+                    let ty = self
+                        .export_type(export)
                         .map(crate::hover::alias_expansion)
-                        .unwrap_or_else(|| create
-                            .ty()
-                            .map(|t| t.syntax().to_string())
-                            .unwrap_or_default())
-                ),
+                        .unwrap_or_else(|| "?".into());
+                    format!("TYPE {} AS {ty}", export.name)
+                },
                 create.options(),
             ),
             Statement::Function(create) => {
@@ -1197,7 +1238,7 @@ impl Project {
             .filter(|export| {
                 if export.is_type {
                     !crate::completion::shadows_type(before.as_ref(), &export.name)
-                        && context.accepts(self.export_type(export))
+                        && self.accepts_alias(context, export)
                 } else {
                     !constructor
                 }

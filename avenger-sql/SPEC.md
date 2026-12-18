@@ -1556,7 +1556,7 @@ A component or tool can link a writable target and its inputs, as in `echo<T>(IN
 
 ### Structural type aliases
 
-Use `CREATE TYPE` to give a concrete SQL type a local name. Put the definition before its
+Use `CREATE TYPE` to give a SQL type a local name. Put the definition before its
 first use. Like an import, a type can precede `DECLARE` in a script or a Quarto cell.
 
 ```sql
@@ -1611,6 +1611,22 @@ See the [geometry module](../examples/sql-generics/modules/geometry.av.sql) and
 [the distance query](../examples/sql-generics/charts/distances.av.sql) for a table function
 that chooses a calculation by the selected column's type.
 
+The [coordinates query](../examples/sql-generics/charts/coordinates.av.sql) uses
+`CREATE PUBLIC TYPE Vec2<T = FLOAT64> AS STRUCT<x T, y T>`. Bare `Vec2` always
+selects the default, even in `NEW Vec2 { x: 1, y: 2 }`. Write `Vec2<INT64>` to
+keep integer coordinates. In `swap_axes<T>(p Vec2<T>) RETURNS Vec2<T>`, both
+fields supply evidence for the same function parameter. The body can then
+construct `NEW Vec2<T> { x: p.y, y: p.x }`. A bare parameter such as `NEW T`
+cannot name a constructor.
+
+Arguments are positional. For `Pair<X, Y = DATE>`, `Pair<STRING>` uses the
+default for Y. A required parameter cannot follow an optional one. Each default
+must be concrete in the defining scope and may use other aliases. Omit the
+brackets when using all defaults. Empty brackets, missing required arguments,
+dependent defaults and recursive aliases are errors. All supplied types must
+be valid even if the expansion drops one. Only surviving fields contribute
+to function inference.
+
 ### Type bounds
 
 `time_extent<T: DATE | TIMESTAMP>(lo T, hi T)` accepts a pair of dates or a pair of timestamps. A bound lists allowed concrete SQL types for one parameter. Avenger keeps the common type if allowed, or picks the nearest allowed type that accepts every argument. An integer widens to `FLOAT64` under `FLOAT64 | NUMERIC` in either order. Cast explicitly to break a tie. A column or writable target fixes its type. An untyped `NULL` takes a single allowed type, otherwise Avenger tries `INT64` and its permitted conversions. Omitting every argument for a type parameter still fails. Aliases such as `DECIMAL` and `NUMERIC` count as the same alternative.
@@ -1639,7 +1655,8 @@ A typed constructor can use a parameter in a field type. For example,
 `STRUCT<lo T, hi T>(x, NULL)` and `STRUCT<lo T, hi T>{hi: NULL, lo: x}`
 both return `lo` followed by `hi` with a typed null in `hi`. The usual type
 restrictions apply after substitution. If `T` is an array, `ARRAY<T>` is
-invalid. `NEW` requires a concrete struct alias even when `T` is a struct.
+invalid. `NEW Vec2<T>` resolves the alias with the bound type. `NEW T`
+is invalid even when `T` is a struct.
 A chart can pass through a generic function, but cannot be a cast target
 or a declared private state type.
 

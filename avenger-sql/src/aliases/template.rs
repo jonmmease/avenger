@@ -425,7 +425,7 @@ impl Resolver<'_> {
         let slots = names
             .iter()
             .enumerate()
-            .map(|(i, name)| ((*name).clone(), i))
+            .map(|(i, name)| (name.to_ascii_uppercase(), i))
             .collect();
         let mut expansion = Expansion::default();
         let shape = self
@@ -456,6 +456,38 @@ impl Resolver<'_> {
                 .lower(&[])
                 .arrow(),
         )
+    }
+
+    pub(super) fn description(
+        &self,
+        decl: &ast::CreateTypeStmt,
+    ) -> Option<crate::analysis::AliasTemplate> {
+        let list = decl.alias_param_list()?;
+        let names = list
+            .alias_params()
+            .filter_map(|p| p.name()?.text())
+            .collect::<Vec<_>>();
+        let template = self.compiler().template(decl).ok()?;
+        if template.used.len() != names.len() {
+            return None;
+        }
+        // Importers cannot refer to private aliases in the default types.
+        let mut params = list
+            .alias_params()
+            .filter_map(|p| p.name())
+            .map(|n| n.syntax().to_string())
+            .collect::<Vec<_>>();
+        for (param, default) in params[template.required..]
+            .iter_mut()
+            .zip(&template.defaults)
+        {
+            param.push_str(" = ");
+            param.push_str(&default.lower(&[]).to_string());
+        }
+        Some(crate::analysis::AliasTemplate {
+            parameters: format!("<{}>", params.join(", ")),
+            body: template.body.lower(&names.iter().collect::<Vec<_>>()),
+        })
     }
 
     pub(super) fn check_template(&self, decl: &ast::CreateTypeStmt) -> Result<()> {

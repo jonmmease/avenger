@@ -105,8 +105,32 @@ impl Document {
                 )
             }
             Definition::TypeAlias {
-                ty, description, ..
+                ty,
+                template,
+                expansion,
+                description,
+                ..
             } => {
+                let written = self.slice(name.range);
+                if let Some(template) = template {
+                    let mut text = format!(
+                        "```googlesql\nTYPE {written}{} AS {}\n```",
+                        template.parameters,
+                        first_line(&template.body.to_string(), 1024)
+                    );
+                    if let Some(actual) = expansion
+                        .as_ref()
+                        .map(|t| first_line(&t.to_string(), 1024))
+                        .or_else(|| ty.as_ref().map(alias_expansion))
+                    {
+                        text.push_str(&format!("\n\nExpands to `{actual}`."));
+                    }
+                    describe(&mut text, description.as_deref());
+                    return Some(Hover {
+                        range: name.range,
+                        markdown: text,
+                    });
+                }
                 let expansion = ty
                     .as_ref()
                     .map(alias_expansion)
@@ -116,9 +140,9 @@ impl Document {
                 describe(&mut text, description.as_deref());
                 text
             }
-            Definition::TypeParameter { declaration, .. } => format!(
-                "```googlesql\n{declaration}\n```\n\nA type parameter inferred at each call."
-            ),
+            Definition::TypeParameter { declaration, .. } => {
+                format!("```googlesql\n{declaration}\n```\n\nA type parameter of this declaration.")
+            }
             Definition::Table { names } => self.table_read_hover(names, offset)?,
             Definition::Query { name, definition } => {
                 let columns = (definition.and_then(|range| self.query_columns(&root, range)))

@@ -279,10 +279,11 @@ async fn generic_project_specializes_the_daily_chart() {
 #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
 async fn chart_state_tracks_imported_type_changes() {
     let module = "modules/geometry.av.sql";
-    let source = "MODULE geometry; CREATE PUBLIC TYPE Point AS STRUCT<x FLOAT64, y FLOAT64>;";
+    let source = "MODULE geometry; CREATE PUBLIC TYPE Point<T = FLOAT64> AS STRUCT<x T, y T>;";
     let chart = "IMPORT MODULE geometry AS g;
         DECLARE p g.Point DEFAULT NEW g.Point { y: 2, x: 1 };
-        FROM one_row |> SELECT p.x AS x, p.y AS y
+        DECLARE pixel g.Point<INT64> DEFAULT NEW g.Point<INT64> { x: 1, y: 2 };
+        FROM one_row |> SELECT p.x + pixel.x AS x, p.y AS y
         |> AGGREGATE mark_symbol(x => x, y => y) AS chart;";
     let project = SqlProject::open(
         "points",
@@ -301,8 +302,32 @@ async fn chart_state_tracks_imported_type_changes() {
     );
     let original = project.charts(CHART).await.unwrap();
     assert_eq!(original.len(), 1);
+    let at = chart.find("Point DEFAULT").unwrap() as u32;
+    let pixel = chart.find("Point<INT64>").unwrap() as u32;
+    let explicit = project.hover(CHART, pixel).unwrap().markdown;
+    assert!(explicit.contains("x INT64"), "{explicit}");
+    assert!(project
+        .hover(CHART, at)
+        .unwrap()
+        .markdown
+        .contains("x FLOAT64"));
     project
-        .set_text(module, source.replace("y FLOAT64", "z FLOAT64"))
+        .set_text(module, source.replace("FLOAT64", "DATE"))
+        .await
+        .unwrap();
+    assert!(!project.diagnostics(CHART).is_empty());
+    assert!(project
+        .hover(CHART, at)
+        .unwrap()
+        .markdown
+        .contains("x DATE"));
+    assert!(project
+        .hover(CHART, pixel)
+        .unwrap()
+        .markdown
+        .contains("x INT64"));
+    project
+        .set_text(module, source.replace("y T", "z T"))
         .await
         .unwrap();
     assert!(!project.diagnostics(CHART).is_empty());

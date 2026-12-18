@@ -24,7 +24,7 @@ async fn project(wasm: bool, js: bool) -> LoadedProject {
             (
                 "modules/demo.av.sql",
                 format!(
-                    "MODULE demo; CREATE PUBLIC {}",
+                    "MODULE demo; CREATE PUBLIC TYPE PairOf<T> AS STRUCT<x T, y T>; CREATE PUBLIC {}",
                     SCALAR.strip_prefix("CREATE ").unwrap()
                 )
                 .into_bytes(),
@@ -79,9 +79,9 @@ async fn grants_are_independent() {
 #[tokio::test]
 async fn analyze_and_execute() {
     let p = project(true, false).await;
-    let sql=format!("{SCALAR}
+    let sql=format!("IMPORT MODULE demo AS d; {SCALAR}
     CREATE AGGREGATE FUNCTION sum_sq(x FLOAT64) RETURNS FLOAT64 LANGUAGE wasm AS FILE 'square.wasm';
-    CREATE FUNCTION totals(a ARRAY<FLOAT64>, k INT64 NOT AGGREGATE) OVER w RETURNS STRUCT<x FLOAT64, y FLOAT64> LANGUAGE wasm OPTIONS (entry_point='avenger:demo/functions#project', instance='fresh') AS FILE 'square.wasm';
+    CREATE FUNCTION totals(a ARRAY<FLOAT64>, k INT64 NOT AGGREGATE) OVER w RETURNS d.PairOf<FLOAT64> LANGUAGE wasm OPTIONS (entry_point='avenger:demo/functions#project', instance='fresh') AS FILE 'square.wasm';
     FROM UNNEST([1.0,2.0]) AS x
     |> EXTEND totals([x,sq(x)],2) OVER (ORDER BY x) AS t
     |> AGGREGATE sum_sq(t.y) AS result");
@@ -95,6 +95,10 @@ async fn analyze_and_execute() {
     use arrow::{array::AsArray, datatypes::Float64Type};
     assert_eq!(rows[0].column(0).as_primitive::<Float64Type>().value(0), 5.);
     for bad in [
+        format!(
+            "IMPORT MODULE demo AS d; {}",
+            SCALAR.replace("RETURNS FLOAT64", "RETURNS d.PairOf<FLOAT64>")
+        ),
         SCALAR.replace("square.wasm", "../square.wasm"),
         SCALAR.replace("square.wasm", "missing.wasm"),
         SCALAR.replace("RETURNS FLOAT64", "RETURNS INT64"),

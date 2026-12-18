@@ -1000,3 +1000,60 @@ fn imported_types_complete_only_on_the_type_side_of_a_test() {
         assert_eq!(items.iter().any(|i| i.label == "Point"), expected, "{sql}");
     }
 }
+
+#[test]
+fn nested_imported_aliases_preserve_arguments_and_hide_private_names() {
+    let sql = "IMPORT MODULE weather AS w; FROM one_row |> SELECT w.wrap(1, NULL)";
+    let module = "MODULE weather;
+        CREATE PUBLIC TYPE Boxed<T> AS STRUCT<v T>;
+        CREATE PRIVATE TYPE Hidden<T> AS STRUCT<inner_v T>;
+        CREATE PUBLIC FUNCTION wrap(`année` INT64, v Boxed<Hidden<Boxed<INT64>>>) RETURNS Boxed<INT64> AS (v.v.inner_v);";
+    let p = Project::new(
+        Arc::new(MemoryCatalog::new()),
+        Arc::new(Library::new()),
+        Options::default(),
+    )
+    .with_files([
+        (
+            MODULE,
+            FileRole::Module {
+                names: vec!["weather".into()],
+            },
+            module,
+        ),
+        (PLAIN, FileRole::Chart, sql),
+    ]);
+    let help = p
+        .signature_help(PLAIN, at(&p, PLAIN, "wrap(1, NULL", 0, 10))
+        .unwrap();
+    assert_eq!(
+        help.signatures[0].label,
+        "w.wrap(année: INT64, v: w.Boxed<STRUCT<inner_v STRUCT<v INT64>>>) -> w.Boxed<INT64>"
+    );
+    assert_eq!(help.signatures[0].active_parameter, Some(1));
+}
+
+#[test]
+fn imported_alias_details_use_public_types_and_declared_parameter_case() {
+    let mut p = project();
+    let module = "MODULE weather;
+        CREATE PRIVATE TYPE Coord AS FLOAT64;
+        CREATE PRIVATE TYPE RawPair<T> AS STRUCT<x T, y T>;
+        CREATE PUBLIC TYPE Point<Item = Coord> AS RawPair<Item>;
+        CREATE PUBLIC FUNCTION first<Item>(v RawPair<Item>) RETURNS Item AS (v.x);";
+    let sql = "IMPORT MODULE weather AS w; DECLARE p w.Point; FROM one_row |> SELECT w.first(p)";
+    p.set_texts([(MODULE, module), (PLAIN, sql)]);
+    let items = p.completions(PLAIN, at(&p, PLAIN, "w.Point", 0, 2)).items;
+    let point = items.iter().find(|i| i.label == "Point").unwrap();
+    assert_eq!(
+        point.detail.as_deref(),
+        Some("TYPE Point<Item = FLOAT64> AS STRUCT<x Item, y Item>")
+    );
+    let help = p
+        .signature_help(PLAIN, at(&p, PLAIN, "first(p", 0, 6))
+        .unwrap();
+    assert_eq!(
+        help.signatures[0].label,
+        "w.first(v: STRUCT<x Item, y Item>) -> Item where Item: ANY"
+    );
+}

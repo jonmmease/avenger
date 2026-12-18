@@ -214,12 +214,14 @@ impl Document {
             let tree = renamed_document.root();
             let list = tree
                 .descendants()
-                .filter_map(ast::GenericList::cast)
-                .find(|g| g.range().contains_range(renamed.range()));
+                .filter(|n| {
+                    ast::GenericList::can_cast(n.kind()) || ast::AliasParamList::can_cast(n.kind())
+                })
+                .find(|g| g.text_range().contains_range(renamed.range()));
             if let Some(list) = list {
                 // Capturing an alias in NEW can remove its link without adding
                 // a use of the renamed parameter in an unplanned branch.
-                let owner = list.syntax().parent().expect("generic owner").text_range();
+                let owner = list.parent().expect("generic owner").text_range();
                 for usage in &self.model().names {
                     let Definition::TypeAlias {
                         definition, item, ..
@@ -247,8 +249,8 @@ impl Document {
                     }
                 }
                 let count = list
-                    .generic_params()
-                    .filter_map(|p| p.name()?.text())
+                    .children()
+                    .filter_map(|p| p.children().find_map(ast::Name::cast)?.text())
                     .filter(|n| n.eq_ignore_ascii_case(name))
                     .count();
                 if count != 1

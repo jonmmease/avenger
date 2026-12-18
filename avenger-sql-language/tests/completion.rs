@@ -1724,3 +1724,29 @@ fn only_early_types_are_offered_for_private_state() {
     ));
     assert!(item(&items, "Late").is_some());
 }
+
+#[test]
+fn alias_arguments_and_braces_have_distinct_completions() {
+    let header = "CREATE TYPE Boxed<X> AS STRUCT<value X>; CREATE TYPE Scalar<A> AS INT64;";
+    for (expr, want, hidden) in [
+        ("CREATE TYPE Pair<P> AS STRUCT<lo Boxed<$0>>;", "P","X"),
+        ("CREATE TYPE Pair<P,Q = $0> AS P;", "DATE","P"),
+        ("CREATE FUNCTION f<U>(v U) AS (NEW Boxed<$0>{value:v});", "U","X"),
+        ("FROM one_row |> SELECT NEW $0", "Boxed","Scalar"),
+        ("CREATE COMPONENT c<T,U>(x Scalar<T> NOT AGGREGATE, y T, v U NOT AGGREGATE) BEGIN DECLARE a $0; END;", "U","T"),
+    ] {
+        let (items,_) = complete(&format!("{header} {expr}"));
+        let types = labels(&items,CompletionKind::Type);
+        assert!(types.contains(&want) && !types.contains(&hidden),"{expr}: {types:?}");
+    }
+    let (items, _) = complete(&format!(
+        "{header} CREATE FUNCTION f<U>(v U) AS (NEW Boxed<Boxed<U>>{{value:{{$0}}}});"
+    ));
+    assert_eq!(labels(&items, CompletionKind::Field), ["value"]);
+    for fields in ["T, y T", "x T, X INT64"] {
+        let (items, _) = complete(&format!(
+            "CREATE TYPE Bad<T> AS STRUCT<{fields}>; FROM one_row |> SELECT NEW Bad<INT64> {{ $0"
+        ));
+        assert!(labels(&items, CompletionKind::Field).is_empty());
+    }
+}
