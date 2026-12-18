@@ -398,6 +398,8 @@ The aggregates of a layer and the concats take the `_agg` names, as GoogleSQL na
 
 Use `layout` to place independent charts and controls in a flex row, a flex column or a grid. For example, `layout(filters, plot, display => 'grid', grid_template_columns => [track(240), track(fr => 1)])` gives the filters 240 pixels and the plot the remaining width. [The dashboard](../examples/canvas/dashboard.av.sql) sets the layout in CSS to switch to a column on narrow screens. Use `layout.dashboard > plot` for its coordinate plot and `layout > text-box` for text items. See [Styling compositions](SPEC.md#styling-compositions) and [Flex and Grid layout](SPEC.md#flex-and-grid-layout).
 
+Put a control in `controls` on the plot to keep the scale sharing of a facet. Wrap the control in `item(..., position => 'absolute', position_area => 'center', top => 8, right => 8)` to put it inside the drawing area. [The regional comparison](../examples/canvas/regions.av.sql) shows a local peak in each panel on a shared sales scale.
+
 ## Transforms
 
 `bin`, `stack`, and `timeunit` are window functions, whose options are named arguments, as `bin(body_mass_g, maxbins => 30) OVER ()`. An option is a literal or a parameter, such as a script variable or a query parameter, which stays a placeholder of the plan until it is bound, as `sql` binds the variables, so a plan of a document compiles once and binds each run. The analysis checks a literal at its argument, and the transform checks the value of a parameter when the query runs. The `method`, `flag`, and `partition_by` of `impute` decide the schema of its result, so they take literals.

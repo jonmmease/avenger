@@ -294,6 +294,17 @@ impl Document {
         };
         let quote = quoted.map(|(_, closed)| closed);
         let before = token_before(&root, start);
+        // COLUMN[S] OF names an input table in this signature, including
+        // parameters that follow the selector.
+        if let Some(list) = before
+            .as_ref()
+            .filter(|token| token.kind() == SyntaxKind::OF_KW)
+            .and_then(|token| token.parent_ancestors().find_map(ast::SelectorType::cast))
+            .and_then(|selector| selector.syntax().ancestors().find_map(ast::ParamList::cast))
+        {
+            table_parameters(list, &mut items);
+            return finish(range, replace, items, quote);
+        }
         let scope = before.as_ref().and_then(|token| self.scope_at(token));
 
         let mut model = self.model();
@@ -1214,14 +1225,8 @@ impl Document {
                 .parent_ancestors()
                 .find_map(ast::CreateFunctionStmt::cast)
         });
-        for parameter in (body.iter())
-            .flat_map(|create| create.param_list())
-            .flat_map(|list| list.parameters())
-        {
-            let table = matches!(parameter.param_type(), Some(ast::ParamType::AnyTable(_)));
-            if let (true, Some(name)) = (table, parameter.name().and_then(|name| name.text())) {
-                items.simple(name, CompletionKind::Table, None, rank::COLUMN);
-            }
+        if let Some(list) = body.and_then(|create| create.param_list()) {
+            table_parameters(list, items);
         }
     }
 
@@ -1554,7 +1559,11 @@ impl Document {
         {
             return;
         }
+        let hosted_item = hosted_item_list(list.syntax(), &self.library);
         for param in &function.params {
+            if hosted_item && avenger_sql::library::layout_only_option(&param.name) {
+                continue;
+            }
             let nameable = function.family != Family::GoogleSql
                 || (function.name == "ARRAY_ZIP"
                     && param.name == "transformation"
@@ -1725,6 +1734,34 @@ impl Document {
     /// and `tooltip` in `tools => [‸`, together with SQL `CREATE TOOL`s in `tools => [‸` and
     /// widgets and SQL `CREATE COMPONENT`s in `controls => [‸`. Returns whether `before` starts
     /// such an element.
+    fn control_entries(&self, root: &SyntaxNode, start: Offset, rows: bool, items: &mut Items) {
+        for name in ["layout", "text_box"] {
+            if let Some(function) = self.library.get(name) {
+                items.push(CompletionItem {
+                    sort: format!("{}!{name}", rank::ARGUMENT),
+                    ..self.function_item(function)
+                });
+            }
+        }
+        for (index, (name, builtin, builtin_fn)) in self.imported_builtins().into_iter().enumerate()
+        {
+            if builtin.is_widget() {
+                let mut renamed = builtin_fn.clone();
+                renamed.name = name;
+                items.push(CompletionItem {
+                    filter: None,
+                    sort: format!("{}!{index:03}", rank::ARGUMENT),
+                    ..self.function_item(&renamed)
+                });
+            }
+        }
+        for create in temporary_components(&self.text, root, start) {
+            if !create.is_tool() && (rows || !reads_rows(&create)) {
+                items.extend_component_ranked(&create, rank::ARGUMENT);
+            }
+        }
+    }
+
     fn array_elements(
         &self,
         root: &SyntaxNode,
@@ -1733,6 +1770,14 @@ impl Document {
         before: &SyntaxToken,
         items: &mut Items,
     ) -> bool {
+        if before.kind() == SyntaxKind::L_PAREN
+            && before
+                .parent()
+                .is_some_and(|node| hosted_item_list(&node, &self.library))
+        {
+            self.control_entries(root, start, place.is_some_and(|p| p.aggregates), items);
+            return true;
+        }
         if !matches!(before.kind(), SyntaxKind::L_BRACK | SyntaxKind::COMMA) {
             return false;
         }
@@ -1782,32 +1827,8 @@ impl Document {
                 true
             }
             Some(HostArray::Controls) => {
-                for name in ["layout", "text_box"] {
-                    if let Some(function) = self.library.get(name) {
-                        items.push(CompletionItem {
-                            sort: format!("{}!{name}", rank::ARGUMENT),
-                            ..self.function_item(function)
-                        });
-                    }
-                }
-                for (index, (name, builtin, builtin_fn)) in
-                    self.imported_builtins().into_iter().enumerate()
-                {
-                    if builtin.is_widget() {
-                        let mut renamed = builtin_fn.clone();
-                        renamed.name = name;
-                        items.push(CompletionItem {
-                            filter: None,
-                            sort: format!("{}!{index:03}", rank::ARGUMENT),
-                            ..self.function_item(&renamed)
-                        });
-                    }
-                }
-                for create in temporary_components(&self.text, root, start) {
-                    if !create.is_tool() && (rows || !reads_rows(&create)) {
-                        items.extend_component_ranked(&create, rank::ARGUMENT);
-                    }
-                }
+                self.push_constructors(function, &param, true, items);
+                self.control_entries(root, start, rows, items);
                 true
             }
             None => {
@@ -2014,6 +2035,30 @@ pub(crate) enum HostArray {
     Controls,
 }
 
+fn hosted_item_list(node: &SyntaxNode, library: &avenger_sql::library::Library) -> bool {
+    let Some(call) = node.parent().and_then(ast::CallExpr::cast) else {
+        return false;
+    };
+    call.path()
+        .and_then(|p| p.names())
+        .is_some_and(|n| n.len() == 1 && n[0].eq_ignore_ascii_case("item"))
+        && call
+            .syntax()
+            .parent()
+            .and_then(ast::ArrayExpr::cast)
+            .is_some_and(|a| host_array_of(a.syntax(), library) == Some(HostArray::Controls))
+}
+
+fn table_parameters(list: ast::ParamList, items: &mut Items) {
+    for parameter in list.parameters() {
+        if matches!(parameter.param_type(), Some(ast::ParamType::AnyTable(_))) {
+            if let Some(name) = parameter.name().and_then(|n| n.text()) {
+                items.simple(name, CompletionKind::Table, None, rank::COLUMN);
+            }
+        }
+    }
+}
+
 /// Returns the plot-host array (`tools => [...]` or `controls => [...]` on a mark or `layer`)
 /// directly enclosing `node`, stopping at any nested call argument list so arguments inside a
 /// tool or control call are not misclassified as direct elements of the host array.
@@ -2027,6 +2072,15 @@ pub(crate) fn host_array_of(
             SyntaxKind::ARRAY_EXPR => {
                 array = Some(ancestor);
                 break;
+            }
+            SyntaxKind::ARG_LIST
+                if hosted_item_list(&ancestor, library)
+                    && !ancestor.children_with_tokens().any(|c| {
+                        c.kind() == SyntaxKind::COMMA
+                            && c.text_range().start() < node.text_range().start()
+                    }) =>
+            {
+                return Some(HostArray::Controls)
             }
             SyntaxKind::ARG_LIST | SyntaxKind::CALL_EXPR => return None,
             _ => {}

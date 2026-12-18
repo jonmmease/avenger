@@ -79,7 +79,6 @@ let layer = proto::CartesianLayer {
 let message = proto::Chart {
     version: FORMAT_VERSION,
     root: Some(proto::Node {
-        item: None,
         node: Some(node::Node::Plot(proto::Plot {
             coord: Some(plot::Coord::Cartesian(proto::CartesianPlot {
                 layers: vec![layer],
@@ -87,6 +86,7 @@ let message = proto::Chart {
             })),
             ..Default::default()
         })),
+        ..Default::default()
     }),
     ..Default::default()
 };

@@ -1250,6 +1250,7 @@ pub(crate) enum WidgetPlace {
 /// A widget prepared without a size in one place: its evaluated form without rectangles, where it
 /// stands, its measure, and its control over its value alone.
 pub(crate) struct PreparedWidget {
+    pub(crate) group: usize,
     pub(crate) evaluated: EvaluatedWidget,
     pub(crate) place: WidgetPlace,
     pub(crate) side: GuideSide,
@@ -1640,6 +1641,7 @@ pub(crate) fn widgets(
         let width = style.number(Property::Width);
         let preferred = width.unwrap_or_else(|| control.max_content(Direction::Horizontal, &cx));
         prepared.push(PreparedWidget {
+            group: index,
             place,
             side,
             offset: style_number(style, Property::Offset),
@@ -1693,6 +1695,7 @@ impl PreparedWidget {
         engine: &LabelEngine,
         value: &WidgetValue,
         slot: [f32; 4],
+        in_box: bool,
     ) -> Result<(Vec<SceneMark>, [f32; 4]), EvalError> {
         let cx = WidgetContext {
             engine,
@@ -1700,10 +1703,12 @@ impl PreparedWidget {
         };
         let [x, y, width, height] = slot;
         let [length, _] = self.extent();
-        let rect = match (&self.place, self.side.is_vertical()) {
-            (WidgetPlace::Leaf(_), _) => slot,
-            (WidgetPlace::Guide { .. }, true) => [x, y, width, height.min(length)],
-            (WidgetPlace::Guide { .. }, false) => [x, y, width.min(length), height],
+        let rect = if in_box {
+            slot
+        } else if self.side.is_vertical() {
+            [x, y, width, height.min(length)]
+        } else {
+            [x, y, width.min(length), height]
         };
         let placed = Placed {
             rect: Rect::new(rect[0], rect[1], rect[2], rect[3]),

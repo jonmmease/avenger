@@ -9,11 +9,14 @@ avenger view toolbar.av.sql
 avenger view choices.av.sql
 avenger view dashboard.av.sql
 avenger view playfield.av.sql
+avenger view regions.av.sql
 ```
 
-Drag the rail to choose a frame. Click Reset or press Home while the player has focus to return to zero. End jumps to 100. Both player scripts import [the same component](modules/transport.av.sql). The first uses it as a chart. The second passes its call to `controls`. The caller only supplies the variable and an ID. The component keeps the button at a fixed size, gives the rail the spare width, and reserves space for a three-digit value.
+Drag the rail to choose a frame. Click Reset or press Home while the player has focus to return to zero. End jumps to 100. Both player scripts import [the same component](modules/transport.av.sql). The first uses it as a chart. The second passes its call to `controls`. The `transport` class floats the player inside the axes at widths of 600 CSS pixels and up. Resize the chart to move the same controls below the plot. The component keeps the button at a fixed size, gives the rail the spare width, and reserves space for a three-digit value.
 
 In the [inline toolbar](toolbar.av.sql), drag the slider to change the bar and its readout. Resize the window to see the slider take the extra width. The swatch keeps its own 14 by 14 canvas. A single `layout` call in `controls` groups all three items below the bar.
+
+The [playfield](playfield.av.sql) pins its FPS meter eight pixels from the fitted canvas corner. Remove `position_area => 'center'` to use the outer corner, including the gutters. In [regions](regions.av.sql), each badge shows its own peak while both panels share the sales scale.
 
 In the choices example, click a square, its label or the gap between them. Each row has a single target. Its `item_id` key identifies the choice even after the items wrap. Resize the playfield to see the difference between canvas units in a view box and CSS pixels in the surrounding layout.
 

@@ -77,7 +77,7 @@ fn countries() -> RecordBatch {
 }
 
 /// Cities around the world with their longitudes, latitudes, and populations in millions.
-fn cities() -> RecordBatch {
+pub(super) fn cities() -> RecordBatch {
     let rows = [
         ("London", -0.13, 51.51, 9.0),
         ("New York", -74.01, 40.71, 19.6),

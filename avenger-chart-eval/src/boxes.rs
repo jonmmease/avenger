@@ -200,7 +200,7 @@ pub(crate) fn draw(
             path: path.clone(),
             plots_before: item.plots_before,
             order,
-            clip: None,
+            clip: lowered.clip(*id, resolved, solution),
             rect,
             panel: Identity::given("", resolved.tree.partitions[path].clone()).panel_key(),
             target: item

@@ -57,6 +57,10 @@ impl WidgetControls {
             });
         let old = std::mem::replace(&mut self.widgets, widgets);
         if unchanged {
+            if matches!(keyboard, Some(KeyboardFocus::Widget(focus)) if !crate::focus::visible_widget(&self.widgets[focus.widget]))
+            {
+                *keyboard = None;
+            }
             return;
         }
 
@@ -70,7 +74,10 @@ impl WidgetControls {
             }
         }
         if let Some(KeyboardFocus::Widget(focus)) = keyboard {
-            match list.remap(&self.list, focus.widget) {
+            match list
+                .remap(&self.list, focus.widget)
+                .filter(|&i| crate::focus::visible_widget(&self.widgets[i]))
+            {
                 Some(i) => focus.widget = i,
                 None => *keyboard = None,
             }
@@ -88,6 +95,7 @@ impl WidgetControls {
                 }
             ) && w.rect[2] > 0.
                 && w.rect[3] > 0.
+                && crate::focus::visible_widget(w)
                 && appeared(&w.id)
         }) {
             *keyboard = Some(KeyboardFocus::Widget(avenger_widgets::WidgetFocus {

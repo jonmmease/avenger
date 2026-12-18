@@ -177,7 +177,7 @@ fn the_server_takes_utf_8_positions_when_the_client_offers_them() {
     assert_eq!(on_type.first_trigger_character, "\n");
     assert_eq!(
         on_type.more_trigger_character.as_deref(),
-        Some(&[")", "]", ">", " "].map(String::from)[..])
+        Some(&[")", "]", ">", " ", ";"].map(String::from)[..])
     );
     drop(client);
     let utf8 = ClientCapabilities {

@@ -270,6 +270,9 @@ pub(crate) fn build(
         }
         identify(&mut tree, node, &group.id, &group.widget.classes);
         let widget = widget_nodes(&mut tree, node, group.widget.kind.as_ref());
+        if let Some(item) = &group.widget.item {
+            inline::item(&mut tree, node, item);
+        }
         inline::widget(&mut tree, &widget, &group.widget);
         widgets.push(widget);
     }
@@ -381,6 +384,9 @@ fn guide_attribute(tree: &mut Styled, plot_node: NodeId, guide: &proto::Guide) {
         _ => "bottom",
     };
     tree.set_attribute(plot_node, "guide", side);
+    if let Some(item) = &guide.item {
+        inline::item(tree, plot_node, item);
+    }
 }
 
 /// Add the element for this node and recurse into its children. Only layout
@@ -465,9 +471,6 @@ fn composition(
     if matches!(kind, Node::Layout(_) | Node::Text(_)) {
         items.insert(path.clone(), plot_node);
     }
-    if let Some(guide) = &node.guide {
-        guide_attribute(tree, plot_node, guide);
-    }
     let (mut sphere, mut graticule) = (None, None);
     match kind {
         Node::Plot(plot) => {
@@ -519,6 +522,10 @@ fn composition(
         };
         inline::facet(tree, &facet_nodes, facet);
         facets.insert(path.clone(), facet_nodes);
+    }
+    // Occurrence styles override the view's own declarations per property.
+    if let Some(guide) = &node.guide {
+        guide_attribute(tree, plot_node, guide);
     }
     // The outer instance owns placement and focus. Preserve the private
     // parts beneath it for selectors, as for scopes on a plot layer.

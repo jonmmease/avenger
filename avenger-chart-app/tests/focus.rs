@@ -441,7 +441,14 @@ async fn the_chart_keeps_the_tab_key_from_its_page_while_an_instance_is_next() {
 /// scene.
 fn rings(app: &AvengerApp<ChartAppState>) -> Vec<[f32; 5]> {
     let scene = app.scene(RING_SCENE).unwrap();
-    (scene.marks.iter())
+    scene
+        .marks
+        .iter()
+        // A ring clipped to its host is inside a group at the origin.
+        .flat_map(|mark| match mark {
+            SceneMark::Group(group) => group.marks.as_slice(),
+            _ => std::slice::from_ref(mark),
+        })
         .filter_map(|mark| match mark {
             SceneMark::Rect(rect) => Some([
                 rect.x.as_vec(1, None)[0],
@@ -736,7 +743,13 @@ async fn layout_tab_order_includes_a_plotless_concat_after_a_plot() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_inline_guide_keeps_the_tab_stops_of_its_children() {
-    use avenger_chart::proto::{Layout, ScopeKind, Side, TextBox};
+    for floating in [false, true] {
+        toolbar_focus(floating).await;
+    }
+}
+
+async fn toolbar_focus(floating: bool) {
+    use avenger_chart::proto::{Layout, LayoutItem, ScopeKind, Side, TextBox};
     let label = |id: &str| {
         Chart::builder(TextBox::new(id))
             .build()
@@ -754,7 +767,7 @@ async fn an_inline_guide_keeps_the_tab_stops_of_its_children() {
     )
     .build()
     .unwrap();
-    let toolbar =
+    let mut toolbar =
         Chart::builder(Layout::builder().children([label("first"), label("second"), swatch]))
             .build()
             .unwrap()
@@ -764,6 +777,15 @@ async fn an_inline_guide_keeps_the_tab_stops_of_its_children() {
         cars(),
         SymbolMark::builder().x("weight"),
     )]);
+    if floating {
+        toolbar = toolbar
+            .with_control_item(LayoutItem {
+                position: "absolute".into(),
+                position_area: "center".into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
     let chart =
         Chart::builder(host.overlay([toolbar, label("third").as_guide(Side::Bottom).unwrap()]))
             .build()

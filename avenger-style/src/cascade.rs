@@ -631,6 +631,7 @@ impl Computer<'_> {
             auto_paint: auto_paint(self.tree, node),
         };
         let standalone = data.element.is_view()
+            && data.attribute("guide").is_none()
             && self
                 .tree
                 .parent(node)

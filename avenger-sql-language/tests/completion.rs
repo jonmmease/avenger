@@ -1236,6 +1236,18 @@ fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components(
     assert!(item(&completions, "radio").is_some());
     assert!(item(&completions, "layout").is_some());
     assert!(item(&completions, "text_box").is_some());
+    assert!(item(&completions, "item").is_some());
+    let (_, wrapped) = components(
+        "FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, controls => [item($0)]) AS chart",
+    );
+    for name in ["layout", "text_box", "slider", "tally"] {
+        assert!(item(&wrapped, name).is_some(), "{name}");
+    }
+    assert!(item(&wrapped, "mark_symbol").is_none());
+    assert!(item(&wrapped, "item").is_none());
+    let (_, options) = components("FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, controls => [item(layout(), $0)]) AS chart");
+    assert!(item(&options, "position").is_some());
+    assert!(item(&options, "flex_grow").is_none());
     assert!(item(&completions, "mark_symbol").is_none());
     let (_, inside) = components("FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, controls => [layout($0)]) AS chart");
     assert!(item(&inside, "mark_symbol").is_some());
@@ -1555,6 +1567,18 @@ fn component_state_completes_the_projected_row_columns() {
     );
     let columns = labels(&completions, CompletionKind::Column);
     assert_eq!(columns, ["spec"]);
+}
+
+#[test]
+fn a_selector_source_completes_only_table_parameters() {
+    for text in [
+        "CREATE TABLE FUNCTION f(src ANY TABLE, k INT64, keep COLUMN OF sr$0",
+        "CREATE TABLE FUNCTION f(k INT64, cols COLUMNS<INT64> OF $0src, src ANY TABLE) AS (FROM src)",
+    ] {
+        let (items, _) = complete(text);
+        assert_eq!(labels(&items, CompletionKind::Table), ["src"]);
+        assert_eq!(items.items.len(), 1);
+    }
 }
 
 #[test]

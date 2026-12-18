@@ -264,6 +264,7 @@ fn rule(rules: Option<&proto::PartRules>, part: Part, wrap: bool) -> PartRuleKin
 
 /// What the lowering reads.
 pub(crate) struct Lowering<'a> {
+    pub(crate) tree: &'a avenger_style::StyleTree,
     pub(crate) floors: &'a Floors,
     pub(crate) grids: &'a Grids,
     pub(crate) chart: &'a Chart,
@@ -287,6 +288,8 @@ pub(crate) struct Lowering<'a> {
 /// each strip that keeps a floor.
 pub(crate) struct Lowered {
     pub(crate) order: HashMap<SlabId, usize>,
+    /// Paint layers clipped to a host's original drawing frame.
+    clips: HashMap<usize, usize>,
     pub(crate) warnings: Vec<crate::EvalWarning>,
     pub(crate) layers: usize,
     /// Placed item boxes in style tree order, so descendants paint after parents.
@@ -309,6 +312,8 @@ struct Ids {
     order: HashMap<SlabId, usize>,
     layer: usize,
     next_layer: usize,
+    clips: HashMap<usize, usize>,
+    overlays: HashMap<String, Vec<avenger_layout::Overlay<SlabId>>>,
     warnings: Vec<crate::EvalWarning>,
     slabs: Vec<SlabId>,
     nodes: HashMap<String, SlabId>,
@@ -517,6 +522,7 @@ pub(crate) fn lower(lowering: &Lowering) -> Result<Lowered, crate::EvalError> {
     items.sort_unstable_by_key(|(id, _, _)| *id);
     Ok(Lowered {
         order: ids.order,
+        clips: ids.clips,
         layers: ids.next_layer,
         warnings: ids.warnings,
         items,
@@ -890,7 +896,12 @@ impl Lowering<'_> {
             ids.next_layer += 1;
             ids.layer = ids.next_layer;
         }
-        let layout = self.in_flow(node, slot, table_root, ids);
+        let mut layout = self.in_flow(node, slot, table_root, ids);
+        if let Some(controls) = ids.overlays.remove(&path) {
+            for control in controls {
+                layout = layout.overlay(control);
+            }
+        }
         let layout = if let Some(Node::Layout(group)) = &node.node {
             let style = self.plot_style(&path);
             if !style.is_hidden()
@@ -906,7 +917,7 @@ impl Lowering<'_> {
         ids.layer = parent;
         // Direct layout children get the offset on their outer sizing
         // wrapper so percentages resolve against the actual parent.
-        if item.is_none() && matches!(node.node, Some(Node::Layout(_))) {
+        if item.is_none() && node.guide.is_none() && matches!(node.node, Some(Node::Layout(_))) {
             position::relative(layout, self.plot_style(&path))
         } else {
             layout

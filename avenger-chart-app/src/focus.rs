@@ -22,7 +22,18 @@ pub(crate) struct Instance {
     pub panel: Option<Vec<u8>>,
 }
 
+fn visible([x, y, w, h]: [f32; 4], clip: Option<avenger_layout::Rect>) -> bool {
+    clip.is_none_or(|c| c.overlaps(avenger_layout::Rect::new(x, y, w, h)))
+}
+
+pub(crate) fn visible_widget(widget: &avenger_chart_eval::EvaluatedWidget) -> bool {
+    visible(widget.rect, widget.clip)
+}
+
 pub(crate) fn component(b: &avenger_chart_eval::EvaluatedBox) -> Option<Instance> {
+    if !visible(b.rect, b.clip) {
+        return None;
+    }
     Some(Instance {
         id: b.component.clone()?,
         panel: b.repeated.then(|| b.panel.clone()),
@@ -46,6 +57,9 @@ pub(crate) fn stops(
             if let Some(target) = component(view) {
                 add(target);
             }
+        }
+        if !visible(plot.rect, plot.clip) {
+            continue;
         }
         for layer in plot.layers.iter().filter(|layer| layer.focusable) {
             let target = Instance {
@@ -125,19 +139,20 @@ pub struct KeptKeys {
 /// of the widgets tool.
 pub(crate) fn kept_keys(state: &ChartAppState) -> KeptKeys {
     let stops = &state.stops;
-    let widgets = state.widgets().len();
+    let widgets = state.widgets();
+    let has_widgets = widgets.iter().any(visible_widget);
     let next = |forward: bool| match &state.keyboard {
-        None => !stops.is_empty() || widgets > 0,
+        None => !stops.is_empty() || has_widgets,
         Some(KeyboardFocus::Instance(id)) => {
             let at = stops.iter().position(|stop| stop == id);
             at.is_some_and(|at| match forward {
-                true => at + 1 < stops.len() || widgets > 0,
+                true => at + 1 < stops.len() || has_widgets,
                 false => at > 0,
             })
         }
         Some(KeyboardFocus::Widget(focus)) => match forward {
-            true => focus.widget + 1 < widgets,
-            false => focus.widget > 0 || !stops.is_empty(),
+            true => widgets.iter().skip(focus.widget + 1).any(visible_widget),
+            false => widgets.iter().take(focus.widget).any(visible_widget) || !stops.is_empty(),
         },
     };
     let editor = match &state.keyboard {
@@ -182,7 +197,7 @@ impl FocusHost<ChartAppState> for Host {
     /// instances first, forward from the last instance hands off to the widgets, and backward
     /// from nothing enters the widgets first.
     fn tab_elsewhere(&self, app: &ChartAppState, forward: bool) -> bool {
-        let has_widgets = !app.widgets().is_empty();
+        let has_widgets = app.widgets().iter().any(visible_widget);
         match (&app.keyboard, forward) {
             (None, true) => !app.stops.is_empty(),
             (None, false) => !has_widgets && !app.stops.is_empty(),

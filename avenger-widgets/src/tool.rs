@@ -208,7 +208,12 @@ impl WidgetsState {
         let current = focus.map(|focus| focus.widget);
         let mut stops = (0..self.entries.len()).filter(|&index| {
             let widget = widgets.widget(app, index);
-            self.entries[index].drawn.is_some() && widget.focusable() && widget.enabled(app)
+            self.entries[index]
+                .drawn
+                .as_ref()
+                .is_some_and(|drawn| drawn.clip.is_none_or(|clip| clip.overlaps(drawn.rect)))
+                && widget.focusable()
+                && widget.enabled(app)
         });
         if forward {
             stops.find(|&stop| current.is_none_or(|current| stop > current))
@@ -840,8 +845,20 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
             rect: drawn.rect,
             look: drawn.look,
         };
-        self.widget(app, widget)
-            .text_entry(&drawn.view, &placed, &cx)
+        let caret = self
+            .widget(app, widget)
+            .text_entry(&drawn.view, &placed, &cx)?;
+        let Some(clip) = drawn.clip else {
+            return Some(caret);
+        };
+        let [x, y, w, h] = caret;
+        let visible = clip.intersection(Rect::new(x, y, w, h));
+        (visible.width > 0. && visible.height > 0.).then_some([
+            visible.x,
+            visible.y,
+            visible.width,
+            visible.height,
+        ])
     }
 
     fn cursor(&self, app: &State, own: &WidgetsState) -> Option<CursorIcon> {

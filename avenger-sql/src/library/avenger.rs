@@ -86,7 +86,7 @@ const COORD_DOC: &str =
 pub(crate) const TOOLS: &str = "tools";
 pub(crate) const CONTROLS: &str = "controls";
 const CONTROLS_DOC: &str =
-    "An array of widgets, components, `layout(...)` or `text_box(...)` calls. An inline layout or label takes one slot below the plot. Use `layout(mark_symbol(...), ...)` for a separate plot. Widgets and components accept `orient`.";
+    "An array of widgets, components, `layout(...)` or `text_box(...)` calls. Wrap a control in `item(..., position => 'absolute', top => 8, right => 8)` to float it over the host. Use `layout(mark_symbol(...), ...)` for a separate plot. Widgets and components accept `orient`.";
 
 /// Wraps `base` and `overlays` in a scalar `layer` call with all plot options left unset so
 /// `base`'s own plot options apply.
@@ -127,7 +127,7 @@ pub(super) fn functions() -> Vec<Function> {
         }
         function = function.chart_param(COORD, COORD_DOC, coord_takes(mark.coord));
         args.push(any(COORD, false));
-        function = function.param(CONTROLS, CONTROLS_DOC);
+        function = controls(function);
         args.push(FormArg {
             named_only: true,
             ..arg(CONTROLS, Accept::Value(Ty::Any), false)
@@ -1152,12 +1152,24 @@ fn check_layout_options(
     Ok(())
 }
 
+fn controls(function: Function) -> Function {
+    function.chart_param(
+        CONTROLS,
+        CONTROLS_DOC,
+        Takes {
+            values: vec![Ty::Any],
+            constructors: vec![own_builds("item", "item", true)],
+            ..Takes::default()
+        },
+    )
+}
+
 fn item() -> Function {
     use avenger_chart_datafusion::functions::ITEM_OPTIONS;
     let udf = avenger_chart_datafusion::functions::item();
     let mut function = Function::scalar(
         "item",
-        "Style a direct child of layout or layout_agg, including its guides.",
+        "Style a layout child or a control. In controls, use position, edges, anchors, dimensions, self-alignment and classes.",
     )
     .family(Family::Constructor)
     .param(
@@ -1366,7 +1378,7 @@ fn scalar_composition(spec: &'static Composition) -> Function {
         });
     }
     if spec.name == "layer" {
-        function = function.param(CONTROLS, CONTROLS_DOC);
+        function = controls(function);
         args.push(FormArg {
             named_only: true,
             ..arg(CONTROLS, Accept::Value(Ty::Any), false)

@@ -34,7 +34,7 @@ const CONTENT: &[(&str, &[&str])] = &[
     (
         "Node",
         &[
-            "plot", "concat", "wrap", "empty", "widget", "layout", "item", "text",
+            "plot", "concat", "wrap", "empty", "widget", "layout", "item", "text", "guide",
         ],
     ),
     ("WidgetNode", &["widget"]),
@@ -73,7 +73,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "control_order",
         ],
     ),
-    ("Guide", &["orient", "inherit_scales"]),
+    ("Guide", &["orient", "inherit_scales", "item"]),
     ("Title", &["text", "syntax"]),
     ("Subtitle", &["text"]),
     (
@@ -144,10 +144,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "view_scope",
         ],
     ),
-    (
-        "ViewScope",
-        &["scopes", "focusable", "own_focus_ring", "guide"],
-    ),
+    ("ViewScope", &["scopes", "focusable", "own_focus_ring"]),
     ("Facet", &["column", "display", "classes", "id"]),
     ("Empty", &["partition"]),
     (

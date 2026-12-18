@@ -27,10 +27,9 @@ FROM one_row
      mark_canvas_symbol(
        id => 'ball', x => cx, y => cy, size => 144, filled => TRUE,
        fill => '#dc5325', stroke => '#ffffff'
-     )
-   ) AS game
-|> SELECT layout(
-     game,
-     item(fps(id => 'meter'), position => 'absolute', top => 8, right => 8),
-     display => 'grid'
+     ),
+     controls => [
+       item(fps(id => 'meter'), position => 'absolute',
+            position_area => 'center', top => 8, right => 8)
+     ]
    ) AS chart

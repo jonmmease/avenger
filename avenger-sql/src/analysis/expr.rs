@@ -4142,7 +4142,42 @@ impl Pass<'_> {
                         let mut elem_ranges = Vec::new();
                         for elem in array.exprs() {
                             let elem_range = elem.syntax().text_range();
-                            let is_component = match &elem {
+                            let wrapped = single_call_name(&elem)
+                                .is_some_and(|n| n.eq_ignore_ascii_case("item"));
+                            let inner = if wrapped {
+                                let ast::Expr::CallExpr(call) = &elem else {
+                                    unreachable!()
+                                };
+                                let mut args =
+                                    call.arg_list().into_iter().flat_map(|l| l.arguments());
+                                let Some(ast::Argument::Arg(child)) = args.next() else {
+                                    self.error(
+                                        elem_range,
+                                        "item() in controls needs a positional control",
+                                    );
+                                    ok = false;
+                                    continue;
+                                };
+                                for arg in args {
+                                    if let Some(name) = arg
+                                        .label()
+                                        .and_then(|n| n.text())
+                                        .filter(|n| library::layout_only_option(n))
+                                    {
+                                        self.report(arg.syntax().text_range(), format!("`{name}` applies to a child of layout(), not an item in controls"))
+                                            .help("Use width or height to size a hosted control");
+                                        ok = false;
+                                    }
+                                }
+                                let Some(child) = child.expr() else {
+                                    ok = false;
+                                    continue;
+                                };
+                                child
+                            } else {
+                                elem.clone()
+                            };
+                            let is_component = match &inner {
                                 ast::Expr::CallExpr(elem_call) => self.is_component_call(elem_call),
                                 _ => false,
                             };
@@ -4154,7 +4189,7 @@ impl Pass<'_> {
                                 ok = false;
                                 continue;
                             }
-                            if let Some(cname) = tool_constructor_name(self, &elem) {
+                            if let Some(cname) = tool_constructor_name(self, &inner) {
                                 self.report(
                                     elem_range,
                                     format!(
@@ -4168,12 +4203,12 @@ impl Pass<'_> {
                                 ok = false;
                                 continue;
                             }
-                            let chart_call = chart_call_name(&elem);
+                            let chart_call = chart_call_name(&inner);
                             let inline =
                                 matches!(chart_call.as_deref(), Some("layout" | "text_box"));
                             if let Some(name) = chart_call.filter(|_| !inline && !is_component) {
                                 self.report(
-                                    elem_range,
+                                    inner.syntax().text_range(),
                                     format!("`{name}(...)` cannot be a direct entry in `controls`"),
                                 )
                                 .help(
@@ -4195,15 +4230,23 @@ impl Pass<'_> {
                             };
                             // lift() projects widget aggregates into columns. Check
                             // the decoded root before attaching any such column.
+                            let child = match &expr {
+                                Expr::ScalarFunction(call) if wrapped => call.args.first(),
+                                _ => Some(&expr),
+                            };
                             let column =
-                                matches!(&elem, ast::Expr::PathExpr(_) | ast::Expr::FieldExpr(_))
-                                    && is_chart_expr(&expr, scope.schema);
+                                matches!(&inner, ast::Expr::PathExpr(_) | ast::Expr::FieldExpr(_))
+                                    && child.is_some_and(|e| is_chart_expr(e, scope.schema));
                             let control = if inline {
                                 library::subquery::inline_control(expr)
                             } else if column {
                                 library::subquery::projected_control(expr)
-                            } else if is_component || widget_call_name(self, &elem).is_some() {
-                                expr
+                            } else if is_component || widget_call_name(self, &inner).is_some() {
+                                if wrapped {
+                                    library::subquery::wrapped_control(expr)
+                                } else {
+                                    expr
+                                }
                             } else {
                                 self.error(
                                     elem_range,

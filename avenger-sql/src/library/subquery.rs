@@ -65,6 +65,11 @@ pub(crate) fn inline_control(value: Expr) -> Expr {
     COMPONENT.call(vec![value, datafusion::logical_expr::lit("inline")])
 }
 
+/// An item around an already hosted component or a native widget.
+pub(crate) fn wrapped_control(value: Expr) -> Expr {
+    COMPONENT.call(vec![value, datafusion::logical_expr::lit("wrapped")])
+}
+
 /// Lifting can project a widget into a column. A projected value must
 /// already be a control, with its original side and inherited channels.
 pub(crate) fn projected_control(value: Expr) -> Expr {
@@ -168,8 +173,10 @@ impl ScalarUDFImpl for Component {
         &self.signature
     }
 
-    fn return_type(&self, arg_types: &[DataType]) -> Result<DataType> {
-        Ok(arg_types[0].clone())
+    fn return_type(&self, _: &[DataType]) -> Result<DataType> {
+        Ok(avenger_chart::chart_field("chart", true)
+            .data_type()
+            .clone())
     }
 
     fn return_field_from_args(&self, _args: ReturnFieldArgs) -> Result<FieldRef> {
@@ -185,6 +192,7 @@ impl ScalarUDFImpl for Component {
                         .as_guide(avenger_chart::proto::Side::Bottom)
                         .map_err(|e| exec_datafusion_err!("{e}"))
                 }),
+                "wrapped" => map_views(&args, true, Ok),
                 "projected" => map_views(&args, true, projected),
                 _ => Err(exec_datafusion_err!("invalid control kind")),
             };
@@ -254,12 +262,11 @@ fn map_views(
     use datafusion::common::exec_datafusion_err;
     let error = |error: avenger_chart::ChartError| exec_datafusion_err!("{error}");
     let array = args.args[0].to_array(args.number_rows)?;
-    let charts =
-        avenger_chart::charts_from_arrow(&array, avenger_chart::Decode::Auto).map_err(error)?;
-    let charts = charts
+    let charts = avenger_chart_datafusion::functions::control_children(&array)?
         .into_iter()
-        .map(|chart| {
-            chart
+        .map(|child| {
+            let chart = child
+                .chart
                 // Like a NULL child of layer(), an empty control takes no slot.
                 // A childless layout() is still a real box.
                 .filter(|chart| {
@@ -270,7 +277,11 @@ fn map_views(
                         )
                 })
                 .map(&map)
-                .transpose()
+                .transpose()?;
+            match (chart, child.item) {
+                (Some(chart), Some(item)) => chart.with_control_item(item).map(Some).map_err(error),
+                (chart, _) => Ok(chart),
+            }
         })
         .collect::<Result<Vec<_>>>()?;
     let array = avenger_chart::charts_to_arrow(charts.iter().map(Option::as_ref)).map_err(error)?;
