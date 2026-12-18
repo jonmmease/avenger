@@ -183,7 +183,7 @@ impl Component {
 
 /// The statements of `body` before its view, and its view: its last statement, when that is a
 /// query.
-fn split_view(body: &ast::ComponentBody) -> (Vec<ast::Stmt>, Option<ast::Query>) {
+pub(super) fn split_view(body: &ast::ComponentBody) -> (Vec<ast::Stmt>, Option<ast::Query>) {
     let mut statements = body_statements(body);
     let view = match statements.pop() {
         Some(ast::Stmt::Query(query)) => Some(query),
@@ -215,6 +215,7 @@ pub(crate) fn body_statements(body: &ast::ComponentBody) -> Vec<ast::Stmt> {
 /// another instance, whose private part it is.
 #[derive(Clone, Debug)]
 pub(crate) struct Instance {
+    pub(super) schedules: Vec<super::TableSchedule>,
     /// The id of the instance in the chart: its local id, after the id of its parent and a dot
     /// for an instance of a call in the view of another, as `range.lo`.
     pub id: String,
@@ -636,6 +637,7 @@ impl Collected {
         let index = self.instances.len();
         let body = callable.create.component_body();
         self.instances.push(Instance {
+            schedules: Vec::new(),
             id,
             local,
             parent,
@@ -709,6 +711,8 @@ type Argument = (ast::Expr, Option<avenger_sql_syntax::SyntaxToken>);
 /// that the body declares to the instance's own, and the temporary tables that the body creates.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Bindings {
+    // The final view can add row types before deferred state is planned.
+    pub(super) early_types: generic::TypeScope,
     /// Each variable name that the body reads, a target's or a declared variable's, with the
     /// script variable that it binds.
     pub names: Vec<(String, String)>,
@@ -1368,12 +1372,33 @@ impl super::Pass<'_> {
         instance: usize,
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let locals = std::mem::take(&mut self.locals);
         let types = self.instances[instance]
             .definition
             .as_ref()
             .map(|d| d.generics.scope(&d.types))
             .unwrap_or_default();
+        self.scoped_component(instance, types, plan)
+    }
+
+    pub(super) fn in_state_scope<R>(
+        &mut self,
+        instance: usize,
+        plan: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let types = self.bindings[instance]
+            .as_ref()
+            .map(|b| b.early_types.clone())
+            .unwrap_or_default();
+        self.scoped_component(instance, types, plan)
+    }
+
+    fn scoped_component<R>(
+        &mut self,
+        instance: usize,
+        types: generic::TypeScope,
+        plan: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let locals = std::mem::take(&mut self.locals);
         let saved = std::mem::replace(&mut self.type_args, types);
         let value = self.in_component_module(instance, plan);
         self.type_args = saved;
@@ -1942,6 +1967,10 @@ impl super::Pass<'_> {
                 continue;
             }
             let t = generic::concrete(self, pattern, &component.types, at)?;
+            if p.mode != Mode::In && generic::has_chart(&t) {
+                self.error(at, "A chart cannot be a private state type");
+                return None;
+            }
             if let Some(actual) = &p.ty {
                 if !generic::same_type(&Ty::of_arrow(actual)?, &t) {
                     self.error(at, format!("Target {} must have type {t}", p.name));
@@ -2286,6 +2315,7 @@ impl super::Pass<'_> {
             return plans;
         }
         self.bindings[instance] = Some(Bindings {
+            early_types: component.generics.scope(&component.types),
             names,
             tables: Vec::new(),
             fields: Vec::new(),

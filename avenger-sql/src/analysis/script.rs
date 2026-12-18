@@ -46,7 +46,7 @@ use super::{
 };
 use crate::{
     catalog::same_path,
-    data::{column_list, ColumnDef},
+    data::{column_list_with, ColumnDef},
     library::{form::coercion, standard, Need, Over, Ty},
     types,
 };
@@ -715,7 +715,7 @@ impl Pass<'_> {
             .filter_map(|name| Some((name.text()?, name.syntax().text_range())))
             .collect();
         let mut declared = match declare.ty() {
-            Some(ty) => match self.aliases.resolve(&ty) {
+            Some(ty) => match self.type_args.state_type(&self.aliases, &ty) {
                 Ok(ty) => Some(ty),
                 Err(error) => {
                     self.error(error.range, error.message);
@@ -732,6 +732,15 @@ impl Pass<'_> {
                 let Some(planned) = self.expr(&expr, scope) else {
                     return Vec::new();
                 };
+                if self.instance.is_some()
+                    && self.type_args.binds_chart()
+                    && self
+                        .call_input(&planned, None, scope)
+                        .is_some_and(|v| generic::has_chart(&v.ty))
+                {
+                    self.error(at, "A chart cannot be a private state type");
+                    return Vec::new();
+                }
                 if let (Some(ty), Some(found)) = (&declared, self.type_of(&planned, scope)) {
                     declared = Some(Self::refine_interval(ty.clone(), &found));
                 }
@@ -1792,10 +1801,7 @@ impl Pass<'_> {
                 StatementPlan::Table { every, .. } => {
                     if let Some(ast::Stmt::CreateTableStmt(create)) = entry.statement() {
                         if let Some(list) = create.column_list() {
-                            // Types were checked at the declaration. Only now do
-                            // we know this table has to retain its rows.
-                            let mut columns = column_list(&list, &self.aliases, &mut Vec::new());
-                            self.check_held_columns(&list, &mut columns);
+                            self.check_held_columns(&list, entry.instance());
                         } else {
                             let at = create
                                 .name_path()
@@ -1867,11 +1873,26 @@ impl Pass<'_> {
         }
         // A column with an error leaves the list, and the table keeps its other columns, so its
         // reads add no errors.
-        let columns = (create.column_list())
-            .map(|list| column_list(&list, &self.aliases, &mut self.diagnostics));
+        let columns = (create.column_list()).map(|list| {
+            column_list_with(&list, &mut self.diagnostics, |ty| {
+                self.type_args.state_type(&self.aliases, ty)
+            })
+        });
         let rows = match (create.query(), columns) {
             (Some(query), columns) => {
                 let rows = self.query(&query);
+                if self.instance.is_some()
+                    && self.type_args.binds_chart()
+                    && rows.plan.as_ref().is_some_and(|plan| {
+                        plan.schema()
+                            .fields()
+                            .iter()
+                            .any(|f| Ty::of_field(f).is_some_and(|ty| generic::has_chart(&ty)))
+                    })
+                {
+                    self.error(range, "A chart cannot be a private state type");
+                    return StatementPlan::Definition;
+                }
                 match columns {
                     None => rows,
                     Some(columns) => self.typed_columns(rows, &columns, range),
@@ -1939,21 +1960,23 @@ impl Pass<'_> {
         }
     }
 
-    fn check_held_columns(&mut self, list: &ast::ColumnList, columns: &mut [ColumnDef]) {
-        // The pass reads a table with a schedule before it plans the statement, so its columns
-        // take only descriptions.
-        for (column, def) in columns.iter_mut().zip(list.column_defs()) {
-            if let (false, Some(options)) = (column.channel.is_empty(), def.options()) {
-                self.report(
-                    options.syntax().text_range(),
-                    format!(
-                        "A column of a table with a schedule takes only a description among its options, not {}",
-                        (column.channel.iter()).map(|(name, _)| format!("`{name}`")).collect::<Vec<_>>().join(" or ")
-                    ),
-                )
-                .help("set the title and the options of a channel in the channel function of a mark");
-                column.channel.clear();
+    fn check_held_columns(&mut self, list: &ast::ColumnList, instance: Option<usize>) {
+        for def in list.column_defs() {
+            let Some(options) = def.options() else {
+                continue;
+            };
+            let channel = crate::data::column_syntax(Some(&options), &mut Vec::new()).channel;
+            if channel.is_empty() {
+                continue;
             }
+            let message = format!(
+                "A column of a table with a schedule takes only a description among its options, not {}",
+                channel.iter().map(|(name,_)|format!("`{name}`")).collect::<Vec<_>>().join(" or ")
+            );
+            let (at, message) = self.check_span(instance, options.range(), message);
+            self.report(at, message).help(
+                "set the title and the options of a channel in the channel function of a mark",
+            );
         }
     }
 
@@ -1987,8 +2010,13 @@ impl Pass<'_> {
             );
             return StatementPlan::Definition;
         };
-        let mut columns = column_list(&list, &self.aliases, &mut self.diagnostics);
-        self.check_held_columns(&list, &mut columns);
+        let mut columns = column_list_with(&list, &mut self.diagnostics, |ty| {
+            self.type_args.state_type(&self.aliases, ty)
+        });
+        self.check_held_columns(&list, None);
+        for column in &mut columns {
+            column.channel.clear();
+        }
         let Some(query) = create.query() else {
             self.error(
                 range,
@@ -2109,12 +2137,13 @@ impl Pass<'_> {
                     &mut Vec::new(),
                 );
                 let declared = (declare.ty())
-                    .and_then(|ty| self.aliases.resolve(&ty).ok())
+                    .and_then(|ty| self.type_args.state_type(&self.aliases, &ty).ok())
                     .filter(|ty| !Ty::of_arrow(ty).is_some_and(|t| t.has_general()));
                 for name in declare.names() {
                     let (Some(text), definition) = (name.text(), name.syntax().text_range()) else {
                         continue;
                     };
+                    let text = self.declared_name(text);
                     if self.declared(&text) {
                         continue;
                     }
@@ -2163,7 +2192,9 @@ impl Pass<'_> {
                     self.waiting_tables.push(name);
                     return;
                 };
-                let columns = column_list(&list, &self.aliases, &mut self.diagnostics);
+                let columns = column_list_with(&list, &mut Vec::new(), |ty| {
+                    self.type_args.state_type(&self.aliases, ty)
+                });
                 if let Some(rows) = self.empty_table(&columns, create.syntax().text_range()) {
                     self.temp_tables.push(WithName {
                         name,

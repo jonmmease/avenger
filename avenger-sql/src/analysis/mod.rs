@@ -416,7 +416,7 @@ pub(crate) struct ScheduledTable {
 fn scheduled_tables(
     aliases: &crate::aliases::Resolver,
     entries: &[component::Entry],
-    instances: &[component::Instance],
+    instances: &mut [component::Instance],
     active: &pipe_if::Active,
 ) -> Vec<ScheduledTable> {
     use avenger_sql_syntax::ast::CreateStmt;
@@ -424,9 +424,17 @@ fn scheduled_tables(
     // Inspect only relation paths, in the scope of the expanded statement.
     let mut previous = std::collections::BTreeSet::new();
     for entry in entries {
-        let Some(stmt) = entry.statement() else {
-            continue;
+        // The final query is evaluated by the caller and has no body entry.
+        // Its previous-row reads need the same private schema as a SET.
+        let stmt = match entry {
+            component::Entry::Head(i) => instances[*i]
+                .body
+                .as_ref()
+                .and_then(|body| component::split_view(body).1)
+                .map(ast::Stmt::Query),
+            _ => entry.statement().cloned(),
         };
+        let Some(stmt) = stmt else { continue };
         if matches!(stmt, ast::Stmt::CreateComponentStmt(_)) {
             continue;
         }
@@ -448,7 +456,8 @@ fn scheduled_tables(
             }
         }
     }
-    let mut tables: Vec<ScheduledTable> = Vec::new();
+    let mut tables = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for (statement, entry) in entries.iter().enumerate() {
         let Some(ast::Stmt::CreateTableStmt(create)) = entry.statement() else {
             continue;
@@ -472,18 +481,55 @@ fn scheduled_tables(
             Some(i) => component::own_name(&instances[i].id, &local),
             None => local,
         };
-        if tables
-            .iter()
-            .any(|table| table.name.eq_ignore_ascii_case(&name))
-        {
+        if !seen.insert(name.to_ascii_lowercase()) {
             continue;
         }
-        // The pass reports the errors of the columns where it plans the statement, and the
-        // error of a statement without its columns, whose reads have no columns to check.
-        let list = create.column_list();
-        let columns: Vec<_> = (list.iter())
-            .flat_map(|list| crate::data::column_list(list, aliases, &mut Vec::new()))
-            .collect();
+        let schedule = TableSchedule {
+            statement,
+            name,
+            definition: path.range(),
+            list: create.column_list(),
+        };
+        if let Some(i) = entry.instance() {
+            instances[i].schedules.push(schedule);
+        } else {
+            tables.push(schedule.bind(aliases, &generic::TypeScope::default()));
+        }
+    }
+    tables
+}
+
+// A reader can precede the declaration. Private schemas become available
+// at the instance head, before the first such reader.
+#[derive(Clone, Debug)]
+struct TableSchedule {
+    name: String,
+    statement: usize,
+    definition: TextRange,
+    list: Option<ast::ColumnList>,
+}
+
+impl TableSchedule {
+    fn bind(
+        self,
+        aliases: &crate::aliases::Resolver,
+        types: &generic::TypeScope,
+    ) -> ScheduledTable {
+        let Self {
+            statement,
+            name,
+            definition,
+            list,
+        } = self;
+        // The declaration reports column errors in its own scope.
+        let columns = list
+            .as_ref()
+            .map(|list| {
+                crate::data::column_list_with(list, &mut Vec::new(), |ty| {
+                    types.state_type(aliases, ty)
+                })
+            })
+            .unwrap_or_default();
         let options = (columns.iter())
             .filter_map(|column| {
                 let description = column.description.as_deref()?;
@@ -500,17 +546,16 @@ fn scheduled_tables(
         let rows = |tick| -> Arc<dyn datafusion::catalog::TableProvider> {
             Arc::new(ScheduledRows::new(name.clone(), tick, schema.clone()))
         };
-        tables.push(ScheduledTable {
+        ScheduledTable {
             statement,
-            definition: path.syntax().text_range(),
+            definition,
             typed: list.is_some(),
             options,
             now: rows(Tick::Now),
             previous: rows(Tick::Previous),
             name,
-        });
+        }
     }
-    tables
 }
 
 impl Analysis {
@@ -2261,8 +2306,8 @@ impl<'a> Round<'a> {
             None => callables.clone(),
             Some(module) => component::module_callables(module, &modules, library),
         };
-        let (instances, entries) = component::instances(stmts, &callables, &scope, active);
-        pass.scheduled = scheduled_tables(&pass.aliases, &entries, &instances, active);
+        let (mut instances, entries) = component::instances(stmts, &callables, &scope, active);
+        pass.scheduled = scheduled_tables(&pass.aliases, &entries, &mut instances, active);
         pass.written_ids = component::written_ids(stmts, &instances, &entries, library, active);
         pass.bindings = vec![None; instances.len()];
         pass.selection_set_ids = selection_set::Ids::reserve(stmts, &instances, active);
@@ -2846,6 +2891,12 @@ impl Pass<'_> {
                     }
                 };
                 pass.instance = None;
+                if let Some(bindings) = &pass.bindings[*instance] {
+                    for table in std::mem::take(&mut pass.instances[*instance].schedules) {
+                        pass.scheduled
+                            .push(table.bind(&pass.aliases, &bindings.early_types));
+                    }
+                }
                 pass.await_input(*instance);
                 let rows = pass.instance_row_variables(*instance);
                 pass.row_variables.extend(rows);
@@ -2877,7 +2928,7 @@ impl Pass<'_> {
                     .unwrap_or_default();
                 let saved = std::mem::replace(&mut pass.params, params);
 
-                let planned = pass.in_component_scope(*instance, |pass| {
+                let planned = pass.in_state_scope(*instance, |pass| {
                     pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data))
                 });
                 pass.params = saved;
@@ -2900,7 +2951,11 @@ impl Pass<'_> {
         if std::mem::take(&mut pass.waited) {
             // A statement of a body waits with the names of its instance.
             pass.instance = entry.instance();
-            pass.wait(stmt);
+            if let Some(i) = pass.instance {
+                pass.in_state_scope(i, |pass| pass.wait(stmt));
+            } else {
+                pass.wait(stmt);
+            }
             pass.instance = None;
             pass.waits += 1;
             return;

@@ -17,10 +17,32 @@ pub(super) type Types = BTreeMap<String, Ty>;
 
 // A missing entry is an alias candidate. A declared but unavailable type
 // must shadow the alias even before a component has its rows.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Debug)]
 pub(super) struct TypeScope(BTreeMap<String, Option<Ty>>);
 
 impl TypeScope {
+    pub(super) fn binds_chart(&self) -> bool {
+        self.0.values().flatten().any(has_chart)
+    }
+
+    pub(super) fn state_type(
+        &self,
+        aliases: &Resolver<'_>,
+        syntax: &ast::Type,
+    ) -> Result<datafusion::arrow::datatypes::DataType, TypeError> {
+        if self.0.is_empty() {
+            return aliases.resolve(syntax);
+        }
+        let ty = self.resolve(aliases, syntax)?;
+        if has_chart(&ty) {
+            return Err(TypeError::new(
+                syntax.range(),
+                "A chart cannot be a private state type",
+            ));
+        }
+        Ok(ty.arrow())
+    }
+
     pub(super) fn resolve(
         &self,
         aliases: &Resolver<'_>,
@@ -125,6 +147,16 @@ fn body(node: &SyntaxNode) -> bool {
 fn target(node: SyntaxNode) -> Option<ast::Type> {
     use avenger_sql_syntax::SyntaxKind::*;
     match node.kind() {
+        DECLARE_STMT => {
+            let stmt = ast::DeclareStmt::cast(node)?;
+            if crate::data::declares_selection(&stmt) {
+                return None;
+            }
+            stmt.ty()
+        }
+        COLUMN_DEF if node.parent()?.parent()?.kind() == CREATE_TABLE_STMT => {
+            ast::ColumnDef::cast(node)?.ty()
+        }
         TYPE_TEST_EXPR => ast::TypeTestExpr::cast(node)?.ty(),
         CAST_EXPR => ast::CastExpr::cast(node)?.ty(),
         ARRAY_EXPR => ast::ArrayExpr::cast(node)?.ty(),
@@ -605,14 +637,21 @@ impl Pass<'_> {
             if !self.selected(stmt.syntax(), &node) {
                 continue;
             }
-            if let Some(test) = ast::TypeTestExpr::cast(node) {
+            if let Some(test) = ast::TypeTestExpr::cast(node.clone()) {
                 let name = generics.test_parameter(self, &test)?;
                 if !matches!(self.type_args.0.get(&name), Some(Some(_))) {
                     self.error(test.range(),format!("Type {name} is only known in the view. State requires an early argument"));
                     return None;
                 }
             }
-            self.body_type(&ty)?;
+            if ast::DeclareStmt::can_cast(node.kind()) || ast::ColumnDef::can_cast(node.kind()) {
+                self.type_args
+                    .state_type(&self.aliases, &ty)
+                    .map_err(|e| self.error(e.range, e.message))
+                    .ok()?;
+            } else {
+                self.body_type(&ty)?;
+            }
         }
         Some(())
     }
@@ -625,14 +664,25 @@ impl Pass<'_> {
             );
             return None;
         };
-        let Some(Some(actual)) = self.type_args.0.get(&name.to_ascii_uppercase()) else {
-            self.error(
-                test.range(),
-                format!("No type parameter {name} is bound here"),
-            );
-            return None;
+        let actual = match self.type_args.0.get(&name.to_ascii_uppercase()) {
+            Some(Some(ty)) => ty.generalize(),
+            Some(None) => {
+                self.error(
+                    test.range(),
+                    format!(
+                        "Type {name} is only known in the view. State requires an early argument"
+                    ),
+                );
+                return None;
+            }
+            None => {
+                self.error(
+                    test.range(),
+                    format!("No type parameter {name} is bound here"),
+                );
+                return None;
+            }
         };
-        let actual = actual.generalize();
         let target = self.body_type(&test.ty()?)?;
         let matched = same_type(&actual, &target.generalize());
         Some(datafusion::logical_expr::lit(

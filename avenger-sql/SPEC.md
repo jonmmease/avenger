@@ -1615,6 +1615,34 @@ that chooses a calculation by the selected column's type.
 
 `time_extent<T: DATE | TIMESTAMP>(lo T, hi T)` accepts a pair of dates or a pair of timestamps. A bound lists allowed concrete SQL types for one parameter. Avenger keeps the common type if allowed, or picks the nearest allowed type that accepts every argument. An integer widens to `FLOAT64` under `FLOAT64 | NUMERIC` in either order. Cast explicitly to break a tie. A column or writable target fixes its type. An untyped `NULL` takes a single allowed type, otherwise Avenger tries `INT64` and its permitted conversions. Omitting every argument for a type parameter still fails. Aliases such as `DECIMAL` and `NUMERIC` count as the same alternative.
 
+### Bound types in a SQL body
+
+A call binds each type parameter from the arguments. Uses in the body read
+those bindings. For example, the fallback in `parse_or` determines what type
+the function tries to parse. If a conversion is impossible for the two types,
+both `CAST` and `SAFE_CAST` fail during analysis.
+
+```sql
+CREATE FUNCTION parse_or<T>(s STRING, fallback T) RETURNS T AS (
+    COALESCE(SAFE_CAST(s AS T), fallback)
+);
+CREATE FUNCTION or_empty<T>(xs ARRAY<T>) RETURNS ARRAY<T> AS (
+    COALESCE(xs, ARRAY<T>[])
+);
+FROM one_row |> SELECT
+    parse_or('23', 0) AS count_value,
+    parse_or('bad', CAST(0 AS FLOAT64)) AS rate_value,
+    or_empty(CAST(NULL AS ARRAY<DATE>)) AS dates;
+```
+
+A typed constructor can use a parameter in a field type. For example,
+`STRUCT<lo T, hi T>(x, NULL)` and `STRUCT<lo T, hi T>{hi: NULL, lo: x}`
+both return `lo` followed by `hi` with a typed null in `hi`. The usual type
+restrictions apply after substitution. If `T` is an array, `ARRAY<T>` is
+invalid. `NEW` requires a concrete struct alias even when `T` is a struct.
+A chart can pass through a generic function, but cannot be a cast target
+or a declared private state type.
+
 ### Type tests
 
 Use `T IS DATE` or `T IS NOT DATE` anywhere a Boolean expression is allowed.
@@ -1622,6 +1650,11 @@ The left side must name an in-scope type parameter. Once the call binds `T`,
 the result is a constant Boolean. The analyzer resolves aliases and compares
 types exactly, including the fields of a struct and the elements of an array.
 It does not coerce either type for the comparison.
+
+Use `x T, y T` when both inputs must share one binding. Use `x T, y U` and
+compare `T IS U` when the function can handle different input types. The
+right side can also contain parameters, as in `T IS NOT ARRAY<U>` or
+`T IS STRUCT<x U, y U>`.
 
 ```sql
 CREATE FUNCTION is_temporal<T>(v T) AS (T IS DATE OR T IS TIMESTAMP);
@@ -1652,7 +1685,22 @@ FROM UNNEST([DATE '2026-01-01']) AS d |> SELECT d AS stamp |> CALL daily_counts(
 
 Ordinary predicates such as `IS NULL` and `IS DISTINCT FROM` keep their meaning.
 
-In generic components and tools, a type test in a private state statement can use only types fixed by the early arguments. The view can also test types inferred from row arguments. Each instance discovers only the children of its selected branches. For a grouped call, start the view with `FROM GROUP ROWS` and put the type test after it. A conditional subquery over `GROUP ROWS` requires an ungrouped call.
+A component or tool binds private variable and table types separately for
+each instance. A private statement can use only types known before the
+instance reads its input rows. Here `initial` supplies that type.
+
+```sql
+CREATE COMPONENT picker<T>(initial T NOT AGGREGATE) BEGIN
+    DECLARE selected T DEFAULT initial;
+    DECLARE recent ARRAY<T> DEFAULT ARRAY<T>[];
+    CREATE TABLE history (seq INT64, item T);
+    FROM one_row |> AGGREGATE mark_text(text => CAST(selected AS STRING)) AS chart;
+END;
+FROM one_row |> SELECT picker(7) AS chart;
+```
+
+If only a row argument supplies `T`, move the use into the final view or
+supply an early argument. The final view can use types inferred from rows. Each instance discovers only the children of its selected branches. For a grouped call, start the view with `FROM GROUP ROWS` and put the type test after it. A conditional subquery over `GROUP ROWS` requires an ungrouped call.
 
 See [the activity module](../examples/sql-generics/modules/activity.av.sql) and
 [its daily chart](../examples/sql-generics/charts/daily.av.sql). Change the
