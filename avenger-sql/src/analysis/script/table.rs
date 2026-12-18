@@ -224,6 +224,7 @@ impl Pass<'_> {
         selector: &Selector,
         rows: &Rows,
         evidence: &mut Evidence,
+        generics: &Generics,
         arg: Option<&ast::Expr>,
     ) -> Option<Binding> {
         let members = match arg {
@@ -243,13 +244,8 @@ impl Pass<'_> {
                         && !col.name.is_empty()
                         && rows.columns.iter().filter(|c| c.named(&col.name)).count() == 1
                         && selector.ty.as_ref().is_none_or(|want| {
-                            rows.ty(col)
-                                .as_ref()
-                                .and_then(Ty::of_arrow)
-                                .is_some_and(|found| {
-                                    generic::symbolic(want)
-                                        || coercion(&found, false, want).is_some()
-                                })
+                            rows.sql_type(col)
+                                .is_some_and(|found| generics.accepts_selector(want, &found))
                         })
                 })
                 .map(|c| {

@@ -319,3 +319,11 @@ fn searched_pipe_case_owns_its_end() {
         );
     }
 }
+
+#[test]
+fn generic_bounds_format_as_part_of_the_signature() {
+    let sql = "CREATE FUNCTION echo < T : INT64|FLOAT64 > (x T) RETURNS T AS (x);";
+    let text = format(sql, Role::Script);
+    assert!(text.contains("echo<T: INT64 | FLOAT64>(x T)"), "{text}");
+    assert_eq!(format(&text, Role::Script), text);
+}

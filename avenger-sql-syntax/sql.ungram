@@ -237,7 +237,7 @@ OptionEntry =
   Name '=' Expr
 
 GenericList = '<' GenericParam (',' GenericParam)* '>'
-GenericParam = Name
+GenericParam = Name (':' Type ('|' Type)*)?
 
 /// `(parameter, ...)`
 ParamList =

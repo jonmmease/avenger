@@ -1535,3 +1535,7 @@ The call `FROM sales |> CALL for_keys(region, ['West'])` uses the type of `regio
 ### Component and tool types
 
 A component or tool can link a writable target and its inputs, as in `echo<T>(INOUT v T, step T NOT AGGREGATE)`. The target fixes `T` for its instance. An integer target rejects a fractional step. A type used only by row parameters is inferred when the view receives its rows. Supply an early input for any type needed by private state. A row parameter with `COLUMN` keeps the caller’s field type.
+
+### Type bounds
+
+`time_extent<T: DATE | TIMESTAMP>(lo T, hi T)` accepts a pair of dates or a pair of timestamps. A bound lists allowed concrete SQL types for one parameter. Avenger keeps the common type if allowed, or picks the nearest allowed type that accepts every argument. An integer widens to `FLOAT64` under `FLOAT64 | NUMERIC` in either order. Cast explicitly to break a tie. A column or writable target fixes its type. An untyped `NULL` takes a single allowed type, otherwise Avenger tries `INT64` and its permitted conversions. Omitting every argument for a type parameter still fails. Aliases such as `DECIMAL` and `NUMERIC` count as the same alternative.

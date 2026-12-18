@@ -2,7 +2,7 @@
 use super::Pass;
 use crate::{
     library::{
-        inference::{infer, Input as Observation},
+        inference::{bounded, infer, Input as Observation},
         Ty,
     },
     types,
@@ -19,6 +19,7 @@ pub(super) type Types = BTreeMap<String, Ty>;
 #[derive(Clone, Debug, Default)]
 pub(super) struct Generics {
     names: Vec<(String, TextRange)>,
+    bounds: BTreeMap<String, Vec<Ty>>,
 }
 
 pub(super) fn symbolic(ty: &Ty) -> bool {
@@ -84,6 +85,21 @@ impl Generics {
                 pass.error(param.range(), format!("Duplicate type parameter {name}"));
                 return None;
             }
+            let mut allowed = Vec::new();
+            for syntax in param.types() {
+                let data = types::arrow_type(&syntax)
+                    .map_err(|e| pass.error(e.range, e.message))
+                    .ok()?;
+                let ty = Ty::of_arrow(&data)?;
+                if allowed.iter().any(|other| same_type(&ty, other)) {
+                    pass.error(syntax.range(), format!("Duplicate bound {ty} for {name}"));
+                    return None;
+                }
+                allowed.push(ty);
+            }
+            if !allowed.is_empty() {
+                result.bounds.insert(name.clone(), allowed);
+            }
             result.names.push((name, param.range()));
         }
         Some(result)
@@ -98,6 +114,20 @@ impl Generics {
                     .get(name)
                     .is_some_and(|vs| vs.iter().any(|v| v.fixed || known(&v.ty)))
         });
+    }
+    pub(super) fn accepts_selector(&self, pattern: &Ty, ty: &Ty) -> bool {
+        if !symbolic(pattern) {
+            return crate::library::form::coercion(ty, false, pattern).is_some();
+        }
+        let mut vars = BTreeMap::new();
+        Observation::fixed(ty.clone()).collect(pattern, &mut vars)
+            && vars.iter().all(|(name, values)| {
+                infer(values)
+                    .and_then(|ty| {
+                        bounded(values, ty, self.bounds.get(name).map_or(&[], Vec::as_slice))
+                    })
+                    .is_some()
+            })
     }
 
     pub(super) fn needed<'a>(&self, inputs: impl Iterator<Item = &'a Ty> + Clone) -> Self {
@@ -200,6 +230,20 @@ impl Generics {
                     return None;
                 }
             };
+            if let Some(allowed) = self.bounds.get(name) {
+                if let Some(target) = bounded(values, ty.clone(), allowed) {
+                    types.insert(name.clone(), target);
+                    continue;
+                } else {
+                    let choices = allowed
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    pass.error(at, format!("Inferred {name} = {ty}, expected {choices}"));
+                    return None;
+                }
+            }
             types.insert(name.clone(), ty);
         }
         Some(types)
@@ -280,9 +324,11 @@ pub(super) fn same_type(a: &Ty, b: &Ty) -> bool {
         (Ty::Array(a), Ty::Array(b)) => same_type(a, b),
         (Ty::Struct(a), Ty::Struct(b)) => {
             a.len() == b.len()
-                && a.iter()
-                    .zip(b)
-                    .all(|((an, at), (bn, bt))| an.eq_ignore_ascii_case(bn) && same_type(at, bt))
+                && a.iter().zip(b).all(|((an, at), (bn, bt))| {
+                    let anonymous = |n: &str| n.is_empty() || n.starts_with("_field_");
+                    (an.eq_ignore_ascii_case(bn) || (anonymous(an) && anonymous(bn)))
+                        && same_type(at, bt)
+                })
         }
         _ => a == b,
     }
