@@ -375,6 +375,51 @@ impl<'a> Resolver<'a> {
 }
 
 impl Resolver<'_> {
+    // A lexical use can outlive any one specialization. Recover names
+    // from syntax so hover is independent of call order and branch selection.
+    fn application(&self, n: &ast::NamedType) -> Option<crate::library::Ty> {
+        let args = n.type_args()?;
+        args.gt()?;
+        let commas = args
+            .syntax()
+            .children_with_tokens()
+            .filter(|t| t.kind() == avenger_sql_syntax::SyntaxKind::COMMA)
+            .count();
+        if args.types().count() != commas + 1 {
+            return None;
+        }
+        let vars = n
+            .syntax()
+            .ancestors()
+            .find_map(|owner| {
+                if let Some(list) = owner.children().find_map(ast::GenericList::cast) {
+                    Some(
+                        list.generic_params()
+                            .filter_map(|p| p.name()?.text())
+                            .collect::<Vec<_>>(),
+                    )
+                } else {
+                    let list = owner.children().find_map(ast::AliasParamList::cast)?;
+                    Some(
+                        list.alias_params()
+                            .filter_map(|p| p.name()?.text())
+                            .collect(),
+                    )
+                }
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.to_ascii_uppercase())
+            .collect::<Vec<_>>();
+        let (ty, _) = self
+            .pattern(
+                &ast::Type::NamedType(n.clone()),
+                &vars.iter().collect::<Vec<_>>(),
+            )
+            .ok()?;
+        Some(ty)
+    }
+
     pub(crate) fn record_names(&self, root: &SyntaxNode, model: &mut crate::analysis::Model) {
         use crate::analysis::{Definition, ModuleItem, NameUse};
         use std::sync::Arc;
@@ -387,61 +432,23 @@ impl Resolver<'_> {
                 None
             };
             let description = b.description();
-            let template = templates
+            let (template, default) = templates
                 .entry(b.decl.syntax().clone())
-                .or_insert_with(|| self.description(&b.decl).map(Arc::new))
+                .or_insert_with(|| {
+                    (
+                        self.description(&b.decl).map(Arc::new),
+                        self.declaration(&b.decl),
+                    )
+                })
                 .clone();
-            let expansion = application
-                .filter(|n| n.type_args().is_some())
-                .and_then(|n| {
-                    let args = n.type_args()?;
-                    args.gt()?;
-                    let commas = args
-                        .syntax()
-                        .children_with_tokens()
-                        .filter(|t| t.kind() == avenger_sql_syntax::SyntaxKind::COMMA)
-                        .count();
-                    if args.types().count() != commas + 1 {
-                        return None;
-                    }
-                    let vars = n
-                        .syntax()
-                        .ancestors()
-                        .find_map(|owner| {
-                            if let Some(list) = owner.children().find_map(ast::GenericList::cast) {
-                                Some(
-                                    list.generic_params()
-                                        .filter_map(|p| p.name()?.text())
-                                        .collect::<Vec<_>>(),
-                                )
-                            } else {
-                                let list = owner.children().find_map(ast::AliasParamList::cast)?;
-                                Some(
-                                    list.alias_params()
-                                        .filter_map(|p| p.name()?.text())
-                                        .collect(),
-                                )
-                            }
-                        })
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|s| s.to_ascii_uppercase())
-                        .collect::<Vec<_>>();
-                    let (ty, _) = self
-                        .pattern(
-                            &ast::Type::NamedType(n.clone()),
-                            &vars.iter().collect::<Vec<_>>(),
-                        )
-                        .ok()?;
-                    Some(Arc::new(ty))
-                });
+            let expansion = application.and_then(|n| self.application(n)).map(Arc::new);
             let ty = if application.is_some_and(|n| n.type_args().is_some()) {
                 expansion
                     .as_ref()
-                    .filter(|t| !crate::analysis::generic::symbolic(t))
+                    .filter(|t| !crate::analysis::symbolic(t))
                     .map(|t| t.arrow())
             } else {
-                self.declaration(&b.decl)
+                default
             };
             let item = b.module.map(|module| ModuleItem {
                 module,

@@ -1655,7 +1655,8 @@ A typed constructor can use a parameter in a field type. For example,
 `STRUCT<lo T, hi T>(x, NULL)` and `STRUCT<lo T, hi T>{hi: NULL, lo: x}`
 both return `lo` followed by `hi` with a typed null in `hi`. The usual type
 restrictions apply after substitution. If `T` is an array, `ARRAY<T>` is
-invalid. `NEW` requires a concrete struct alias even when `T` is a struct.
+invalid. `NEW Vec2<T>` resolves the alias with the bound type. `NEW T`
+is invalid even when `T` is a struct.
 A chart can pass through a generic function, but cannot be a cast target
 or a declared private state type.
 
