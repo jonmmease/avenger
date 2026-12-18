@@ -382,6 +382,31 @@ fn a_positioned_canvas_fits_each_free_axis_from_the_other() {
 }
 
 #[test]
+fn a_positioned_plot_derives_only_the_axis_without_a_preference() {
+    use avenger_layout::Direction::{Horizontal, Vertical};
+    let plot = |id| Leaf::new().id(id).max_content(Size::new(80., 30.));
+    let fit = BoxPlacement::start(Px(0.));
+    let page: Layout = Leaf::new()
+        .overlay(Overlay::new(plot(1).natural_aspect_for(Horizontal, 2.)).position(fill(), fit))
+        .overlay(Overlay::new(plot(2).natural_aspect_for(Vertical, 2.)).position(fit, fill()))
+        .overlay(Overlay::new(plot(3).aspect(2.)).position(fit, fit))
+        .into();
+    let measured = page
+        .measure(&SolveOptions::sized(300., 200.), &mut ())
+        .unwrap();
+    for (width, height) in [(300., 200.), (180., 90.), (300., 200.)] {
+        let solution = measured.resize(Size::new(width, height)).unwrap();
+        let size = |id| {
+            let content = solution.region(&id).unwrap().content;
+            [content.width, content.height]
+        };
+        assert_eq!(size(1), [width, 30.]);
+        assert_eq!(size(2), [80., height]);
+        assert_eq!(size(3), [80., 40.]);
+    }
+}
+
+#[test]
 fn aspect_tracks_fit_the_positioned_height() {
     for (vertical, expected) in [
         (fill().size(100.), 100.),
