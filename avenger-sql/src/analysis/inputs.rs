@@ -48,6 +48,9 @@ pub(super) struct Inputs {
     scopes: Vec<super::OperatorScope>,
     heads: HashMap<usize, usize>,
     pending: HashMap<usize, Vec<(usize, Entry)>>,
+    // Descendant calls need the parent view's bound types, even if
+    // no state statement needs a projection of the caller's rows.
+    children: HashMap<usize, Vec<(usize, Entry)>>,
     // Ancestors forwarding their input also need a standalone projection.
     project: HashSet<usize>,
     rows: HashMap<usize, Rows>,
@@ -59,6 +62,13 @@ pub(super) struct Inputs {
 impl Pass<'_> {
     pub(super) fn await_input(&mut self, instance: usize) {
         self.inputs.heads.insert(instance, self.statement);
+        if self.instances[instance]
+            .definition
+            .as_ref()
+            .is_some_and(|d| !d.state_rows && d.needs_row_types())
+        {
+            self.inputs.children.entry(instance).or_default();
+        }
         if self.instances[instance]
             .definition
             .as_ref()
@@ -74,15 +84,39 @@ impl Pass<'_> {
     }
 
     pub(super) fn defer_entry(&mut self, index: usize, entry: &Entry) -> bool {
-        let mut next = entry.instance();
+        let mut child = entry.instance();
+        let mut next = child;
         while let Some(i) = next {
             if let Some(queue) = self.inputs.pending.get_mut(&i) {
                 queue.push((index, entry.clone()));
                 return true;
             }
+            // Independent children must register their row projections and
+            // event targets before planning the caller. Defer only the subtree
+            // whose call actually reads one of the missing types.
+            if let Some(index_of_child) = child.filter(|c| *c != i) {
+                if let Some(queue) = self.inputs.children.get_mut(&i) {
+                    let call = &self.instances[index_of_child].call;
+                    if self.instances[i]
+                        .definition
+                        .as_ref()
+                        .is_some_and(|d| d.child_needs_row_types(call))
+                    {
+                        queue.push((index, entry.clone()));
+                        return true;
+                    }
+                }
+            }
+            child = Some(i);
             next = self.instances[i].parent;
         }
         false
+    }
+
+    pub(super) fn resume_children(&mut self, instance: usize) {
+        if let Some(entries) = self.inputs.children.remove(&instance) {
+            self.resume_body(entries);
+        }
     }
 
     pub(super) fn projects_input(&self, instance: usize) -> bool {
@@ -145,6 +179,7 @@ impl Pass<'_> {
             std::mem::take(&mut self.group_rows),
             std::mem::take(&mut self.subqueries),
             std::mem::take(&mut self.param_records),
+            std::mem::take(&mut self.static_args),
             std::mem::take(&mut self.named),
             std::mem::take(&mut self.missing),
             std::mem::take(&mut self.waited),
@@ -171,6 +206,7 @@ impl Pass<'_> {
             self.group_rows,
             self.subqueries,
             self.param_records,
+            self.static_args,
             self.named,
             self.missing,
             self.waited,
