@@ -139,6 +139,40 @@ FROM u |> AGGREGATE mark_bar(x => s, y => x) AS ch |> CALL keep(ch)";
 }
 
 #[test]
+fn typed_constructors_keep_chart_fields_distinct_from_binary_data() {
+    let sql = |body: &str| {
+        format!(
+            "CREATE TABLE FUNCTION wrap<T>(src ANY TABLE, c COLUMN<T> OF src)
+        {body}; FROM u |> AGGREGATE mark_bar(x => s, y => x) AS ch |> CALL wrap(ch)"
+        )
+    };
+    for value in ["STRUCT<c T>(c)", "STRUCT<c T>{c: c}"] {
+        let errors = pass::errors(&sql(&format!(
+            "RETURNS TABLE<s STRUCT<c T>> AS (FROM src |> SELECT {value} AS s)"
+        )));
+        assert!(errors.is_empty(), "{value}: {errors:?}");
+    }
+    for value in [
+        "ARRAY<STRUCT<c T>>[STRUCT(b'bad' AS c)]",
+        "STRUCT<v BYTES>(c)",
+        "ARRAY<BYTES>[c]",
+        "CAST(STRUCT<c T>(c) AS STRUCT<c BYTES>)",
+    ] {
+        let errors = pass::errors(&sql(&format!("AS (FROM src |> SELECT {value} AS s)")));
+        assert!(!errors.is_empty(), "{value}");
+    }
+    let errors = pass::errors(&sql(
+        "AS (FROM src |> IF SAFE_CAST('x' AS T) IS NULL THEN ())",
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.0.contains("chart cannot be a cast target")),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn plural_selectors_require_one_type() {
     let decl =
         "CREATE TABLE FUNCTION same<T>(src ANY TABLE, cols COLUMNS<T> OF src) AS (FROM src);";

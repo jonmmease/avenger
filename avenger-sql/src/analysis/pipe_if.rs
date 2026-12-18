@@ -233,7 +233,7 @@ impl Pass<'_> {
                         .descendants()
                         .filter_map(ast::CastExpr::cast)
                     {
-                        self.body_type(&cast.ty()?)?;
+                        self.cast_target(&cast.ty()?)?;
                     }
                     None
                 }
