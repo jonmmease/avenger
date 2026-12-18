@@ -199,7 +199,9 @@ impl Chart {
     /// The chart with each of its layers fitting no scale, as `fits_no_scale` of the format
     /// describes: the view of a component that draws over the plot of its host.
     pub fn fitting_no_scale(mut self) -> Self {
-        self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.fits_no_scale = true));
+        self.each_plot(true, &mut |plot| {
+            each_layer!(plot, |layer| layer.fits_no_scale = true)
+        });
         self
     }
 
@@ -209,7 +211,9 @@ impl Chart {
         if let Some(view) = self.root_view() {
             view.focusable = true;
         } else {
-            self.each_plot(&mut |plot| {
+            // A private guide view takes focus through its whole box. Leave
+            // plots inside that box out of the host's set of focus rings.
+            self.each_plot(false, &mut |plot| {
                 each_layer!(plot, |layer| layer.focusable = true);
                 // A private guide can receive a press outside the plot. Route
                 // it to the outer scope, whose plots already draw the ring.
@@ -220,10 +224,8 @@ impl Chart {
                         .and_then(proto::node::Node::view_mut)
                         .and_then(Option::as_mut)
                     {
-                        if view.scopes.len() > 1 {
-                            view.focusable = true;
-                            view.own_focus_ring = true;
-                        }
+                        view.focusable = true;
+                        view.own_focus_ring = true;
                     }
                 }
             });
@@ -238,7 +240,9 @@ impl Chart {
         if let Some(view) = self.root_view() {
             view.own_focus_ring = true;
         } else {
-            self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.own_focus_ring = true));
+            self.each_plot(false, &mut |plot| {
+                each_layer!(plot, |layer| layer.own_focus_ring = true)
+            });
         }
         self
     }
@@ -253,13 +257,13 @@ impl Chart {
             .as_mut()
     }
 
-    /// Place a plot or scoped component view beside its host plot.
+    /// Place a plot, layout or text box beside its host plot.
     pub fn as_guide(self, orient: proto::Side) -> Result<Self, ChartError> {
         self.as_control(orient, &[])
     }
 
     /// Place the entire view on one side, borrowing only the requested scales.
-    /// Apply `with_scope` before placing a layout or text box.
+    /// Only scoped views can request inherited channels.
     pub fn as_control(
         mut self,
         orient: proto::Side,
@@ -271,18 +275,21 @@ impl Chart {
             inherit_scales: inherit_scales.iter().map(|&c| c as i32).collect(),
         };
         crate::validate::check_guide(&placement, "root")?;
-        match self
+        let root = self
             .message
             .root
             .as_mut()
-            .and_then(|root| root.node.as_mut())
-        {
+            .expect("a valid chart has a root");
+        match root.node.as_mut() {
             Some(Node::Plot(plot)) => plot.guide = Some(placement),
             Some(node @ (Node::Layout(_) | Node::Text(_))) => {
-                let view = node.view_mut().and_then(Option::as_mut).ok_or_else(|| {
-                    ChartError::invalid("root", "a compound control needs a component scope")
-                })?;
-                view.guide = Some(placement);
+                if node.view().is_none() && !inherit_scales.is_empty() {
+                    return Err(ChartError::invalid(
+                        "root",
+                        "only a component can inherit host scales",
+                    ));
+                }
+                root.guide = Some(placement);
             }
             _ => {
                 return Err(ChartError::invalid(
@@ -334,7 +341,7 @@ impl Chart {
             }
         }
         let mut has_plot = false;
-        self.each_plot(&mut |plot| {
+        self.each_plot(true, &mut |plot| {
             has_plot = true;
             qualify(&mut plot.id);
             (plot.widgets.iter_mut()).for_each(|each| qualify(&mut each.id));
@@ -348,8 +355,8 @@ impl Chart {
             });
         });
         let mut root = true;
-        self.each_node(&mut |node| {
-            let owns_box = root && (!has_plot || contains_box(node));
+        self.each_node(true, &mut |node| {
+            let owns_box = node.guide.is_some() || (root && (!has_plot || contains_box(node)));
             if let Some(view) = node.node.as_mut().and_then(Node::view_mut) {
                 if owns_box {
                     view.get_or_insert_with(Default::default);
@@ -464,12 +471,12 @@ impl Chart {
     }
 
     /// Calls `visit` on each plot of the chart, each plot before its guides.
-    fn each_plot(&mut self, visit: &mut dyn FnMut(&mut proto::Plot)) {
+    fn each_plot(&mut self, include_views: bool, visit: &mut dyn FnMut(&mut proto::Plot)) {
         fn walk(plot: &mut proto::Plot, visit: &mut dyn FnMut(&mut proto::Plot)) {
             visit(plot);
             (plot.guides.iter_mut()).for_each(|guide| walk(guide, visit));
         }
-        self.each_node(&mut |node| {
+        self.each_node(include_views, &mut |node| {
             if let Some(proto::node::Node::Plot(plot)) = &mut node.node {
                 walk(plot, visit);
             }
@@ -477,27 +484,34 @@ impl Chart {
     }
 
     /// Calls `visit` on each node of the chart, each node before its children.
-    fn each_node(&mut self, visit: &mut dyn FnMut(&mut proto::Node)) {
-        fn walk(node: &mut proto::Node, visit: &mut dyn FnMut(&mut proto::Node)) {
+    fn each_node(&mut self, include_views: bool, visit: &mut dyn FnMut(&mut proto::Node)) {
+        fn walk(
+            node: &mut proto::Node,
+            include_views: bool,
+            visit: &mut dyn FnMut(&mut proto::Node),
+        ) {
             use proto::node::Node;
             visit(node);
             match &mut node.node {
-                Some(Node::Plot(p)) => p
+                Some(Node::Plot(p)) if include_views => p
                     .guide_views
                     .iter_mut()
-                    .for_each(|child| walk(child, visit)),
-                Some(Node::Layout(p)) => p.children.iter_mut().for_each(|child| walk(child, visit)),
+                    .for_each(|child| walk(child, include_views, visit)),
+                Some(Node::Layout(p)) => p
+                    .children
+                    .iter_mut()
+                    .for_each(|child| walk(child, include_views, visit)),
                 Some(Node::Concat(concat)) => {
-                    (concat.children.iter_mut()).for_each(|child| walk(child, visit))
+                    (concat.children.iter_mut()).for_each(|child| walk(child, include_views, visit))
                 }
                 Some(Node::Wrap(wrap)) => {
-                    (wrap.children.iter_mut()).for_each(|child| walk(child, visit))
+                    (wrap.children.iter_mut()).for_each(|child| walk(child, include_views, visit))
                 }
                 _ => {}
             }
         }
         if let Some(root) = self.message.root.as_mut() {
-            walk(root, visit);
+            walk(root, include_views, visit);
         }
     }
 

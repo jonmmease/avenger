@@ -29,7 +29,8 @@ legend { offset: 12; }
    font, and their rails and thumbs the widget's own paint. The instances of components in the
    guide area of a plot stand apart from the plot and from each other as widgets do. */
 widget { orient: top; offset: 12; }
-component { offset: 12; }
+component, layout[guide], text-box[guide] { offset: 12; }
+layout[guide] > component, text-box[guide] > component { offset: inherit; }
 widget > label { font-size: inherit; }
 legend[type=symbol] { value-count: 5; max-entries: 30; }
 legend[type=colorbar] > ramp { max-length: 200; }

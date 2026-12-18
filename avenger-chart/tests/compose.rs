@@ -1089,7 +1089,36 @@ fn a_scoped_view_infers_child_scales_and_normalizes_control_order() {
     let view = Chart::builder(Layout::builder().children([scatter()]))
         .build()
         .unwrap();
-    assert!(view.clone().as_guide(Side::Top).is_err());
+    let inline = view.clone().as_guide(Side::Bottom).unwrap();
+    assert!(view
+        .clone()
+        .as_control(Side::Bottom, &[proto::Channel::Color])
+        .is_err());
+    let hosted = Chart::builder(scatter().overlay([inline])).build().unwrap();
+    let (mut message, tables, values) = hosted.clone().into_parts();
+    assert_eq!(
+        hosted,
+        Chart::from_parts(message.clone(), tables.clone(), values.clone()).unwrap()
+    );
+    let Some(node::Node::Plot(root)) = message.root.as_mut().unwrap().node.as_mut() else {
+        unreachable!()
+    };
+    let placement = root.guide_views[0].guide.take().unwrap();
+    fails(
+        Chart::from_parts(message, tables, values),
+        "root.plot.guide_views[0]",
+        "a hosted view needs a guide",
+    );
+    let (mut message, tables, values) = view.clone().into_parts();
+    let Some(node::Node::Layout(row)) = message.root.as_mut().unwrap().node.as_mut() else {
+        unreachable!()
+    };
+    row.children[0].guide = Some(placement);
+    fails(
+        Chart::from_parts(message, tables, values),
+        "root.layout.children[0]",
+        "guide placement requires a hosted layout or text box",
+    );
     let view = view.with_scope("picker", ScopeKind::Component);
     assert!(view
         .clone()

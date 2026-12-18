@@ -742,6 +742,7 @@ fn the_widgets_of_a_variable_are_copies_of_one_widget() {
 #[test]
 fn a_leaf_takes_a_cell_of_a_wrap() {
     let wrap = Node {
+        guide: None,
         item: None,
         node: Some(proto::node::Node::Wrap(proto::Wrap {
             children: vec![leaf(explicit_slider(0)), plot(vec![symbols(0)])],

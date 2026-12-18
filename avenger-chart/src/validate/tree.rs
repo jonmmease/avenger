@@ -37,37 +37,61 @@ impl Scope {
     }
 }
 
+// A guide can travel through Arrow as a chart root before layer() attaches it.
+enum Site {
+    Root,
+    Panel,
+    LayoutItem,
+    Guide,
+}
+
 impl Checker<'_> {
-    pub(super) fn node(&self, node: &proto::Node, path: &str, scope: &Scope) -> Result<()> {
-        if node.item.is_some() {
-            return Err(fail(path, "item() requires a direct child of layout()"));
-        }
-        self.child(node, path, scope)
+    pub(super) fn root(&self, node: &proto::Node) -> Result<()> {
+        self.node(node, "root", &Scope::default(), Site::Root)
     }
 
-    fn child(&self, node: &proto::Node, path: &str, scope: &Scope) -> Result<()> {
+    fn node(&self, node: &proto::Node, path: &str, scope: &Scope, site: Site) -> Result<()> {
+        if let Some(item) = &node.item {
+            if !matches!(site, Site::LayoutItem) {
+                return Err(fail(path, "item() requires a direct child of layout()"));
+            }
+            item.check().map_err(|e| fail(path, e))?;
+        }
+        let view = node.node.as_ref().and_then(Node::view);
+        if let Some(guide) = &node.guide {
+            if !matches!(site, Site::Root | Site::Guide)
+                || !matches!(node.node, Some(Node::Layout(_) | Node::Text(_)))
+            {
+                return Err(fail(
+                    path,
+                    "guide placement requires a hosted layout or text box",
+                ));
+            }
+            if !guide.inherit_scales.is_empty() && view.is_none() {
+                return Err(fail(path, "only a component can inherit host scales"));
+            }
+            check_guide(guide, path)?;
+        } else if matches!(site, Site::Guide) {
+            return Err(fail(path, "a hosted view needs a guide"));
+        }
         if scope.hosted
             && !matches!(
                 node.node,
-                Some(Node::Layout(_) | Node::Text(_) | Node::Plot(_) | Node::Empty(_))
+                Some(
+                    Node::Layout(_)
+                        | Node::Text(_)
+                        | Node::Plot(_)
+                        | Node::Empty(_)
+                        | Node::Widget(_)
+                )
             )
         {
             return Err(fail(
                 path,
-                "a hosted component view contains only plots, text boxes and layouts",
+                "a hosted view contains only plots, widgets, text boxes and layouts",
             ));
         }
-        let view = node.node.as_ref().and_then(Node::view);
         if let Some(view) = view {
-            if let Some(guide) = &view.guide {
-                check_guide(guide, path)?;
-                if !matches!(node.node, Some(Node::Layout(_) | Node::Text(_))) {
-                    return Err(fail(
-                        path,
-                        "a hosted component view must be a plot, text box or layout",
-                    ));
-                }
-            }
             scopes(&view.scopes, path)?;
             if view.scopes.is_empty() || (view.own_focus_ring && !view.focusable) {
                 return Err(fail(path,"a component view needs a scope, and only a focusable view can draw its own ring"));
@@ -119,10 +143,7 @@ impl Checker<'_> {
                 let scope = scope.with(&p.partition, false);
                 for (i, child) in p.children.iter().enumerate() {
                     let slot = format!("{path}.children[{i}]");
-                    if let Some(item) = &child.item {
-                        item.check().map_err(|e| fail(&slot, e))?;
-                    }
-                    self.child(child, &slot, &scope)?;
+                    self.node(child, &slot, &scope, Site::LayoutItem)?;
                 }
                 Ok(())
             }
@@ -169,7 +190,12 @@ impl Checker<'_> {
         }
         let scope = scope.with(&concat.partition, false);
         for (index, child) in concat.children.iter().enumerate() {
-            self.node(child, &format!("{path}.children[{index}]"), &scope)?;
+            self.node(
+                child,
+                &format!("{path}.children[{index}]"),
+                &scope,
+                Site::Panel,
+            )?;
         }
         Ok(())
     }
@@ -200,7 +226,12 @@ impl Checker<'_> {
         }
         let scope = scope.with(&wrap.partition, true);
         for (index, child) in wrap.children.iter().enumerate() {
-            self.node(child, &format!("{path}.children[{index}]"), &scope)?;
+            self.node(
+                child,
+                &format!("{path}.children[{index}]"),
+                &scope,
+                Site::Panel,
+            )?;
         }
         Ok(())
     }
@@ -512,16 +543,7 @@ impl Checker<'_> {
         hosted.hosted = true;
         for (index, view) in plot.guide_views.iter().enumerate() {
             let path = format!("{path}.guide_views[{index}]");
-            if view
-                .node
-                .as_ref()
-                .and_then(Node::view)
-                .and_then(|v| v.guide.as_ref())
-                .is_none()
-            {
-                return Err(fail(path, "a hosted component view needs a guide"));
-            }
-            self.node(view, &path, &hosted)?;
+            self.node(view, &path, &hosted, Site::Guide)?;
         }
         for (index, guide) in plot.guides.iter().enumerate() {
             let path = format!("{path}.guides[{index}]");

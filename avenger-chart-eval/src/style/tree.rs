@@ -465,7 +465,7 @@ fn composition(
     if matches!(kind, Node::Layout(_) | Node::Text(_)) {
         items.insert(path.clone(), plot_node);
     }
-    if let Some(guide) = kind.view().and_then(|view| view.guide.as_ref()) {
+    if let Some(guide) = &node.guide {
         guide_attribute(tree, plot_node, guide);
     }
     let (mut sphere, mut graticule) = (None, None);

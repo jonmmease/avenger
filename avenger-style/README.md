@@ -58,7 +58,7 @@ The attributes have these values:
 | `plot[projection]` | The projection of a geo plot, such as `albers_usa` |
 | `plot[discrete]` | The position channels whose scale is a band, point, or nested band scale, separated by spaces |
 | `[role]` | The role of a plot or a composition, as the chart's `role` option sets it |
-| `plot[guide]`, `layout[guide]`, `text-box[guide]` | The side of a hosted control, one of `top`, `right`, `bottom` or `left`. The attribute belongs to the root of the control. |
+| `plot[guide]`, `layout[guide]`, `text-box[guide]` | The side of a hosted control, one of `top`, `right`, `bottom` or `left`. The attribute belongs to the root of the control. Set `offset` on `layout[guide]` or `text-box[guide]`. A component inherits the gap from its root unless you set `offset` on `component` itself. The default gap is 12 pixels. |
 | `mark[type]` | Two forms: the kind of the mark, such as `bar`, `symbol`, or `shape`, and its name with the prefix of its coordinate system, such as `canvas_rect`, `polar_bar` or `geo_shape`. A Cartesian mark has the same name in both forms. |
 | `mark[store]` | The name of the selection whose box or lasso the mark draws |
 | `mark[role]` | The role of the mark's layer, as the chart's `role` option sets it |
@@ -320,7 +320,7 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `max-entries` | `<integer [2,∞]> \| none` | `none` | no | `legend` |
 | `length` | `<length [0,∞]>` | `5` | no | `tick` |
 | `margin` | `<length>` | `0` | no | `label`, `title`, `ramp` |
-| `offset` | `<length>` | `0` | no | `axis`, `legend`, `facet`, `title`, `attribution`, `widget`, `component` |
+| `offset` | `<length>` | `0` | no | `axis`, `legend`, `facet`, `title`, `attribution`, `widget`, `component`, `layout`, `text-box` |
 | `thickness` | `<length [0,∞]>` | `16` | no | `ramp` |
 | `max-length` | `<length [0,∞]> \| none` | `none` | no | `ramp` |
 | `overlap` | `none \| parity \| greedy` | `none` | no | `label` |

@@ -77,6 +77,7 @@ pub fn symbols(table: u32) -> CartesianLayer {
 /// A Cartesian plot of `layers`.
 pub fn plot(layers: Vec<CartesianLayer>) -> Node {
     Node {
+        guide: None,
         item: None,
         node: Some(node::Node::Plot(Plot {
             coord: Some(plot::Coord::Cartesian(CartesianPlot {
@@ -150,6 +151,7 @@ pub fn plot_mut(node: &mut Node) -> &mut Plot {
 /// A row or a column of `children`.
 pub fn concat(direction: proto::Direction, children: Vec<Node>) -> Node {
     Node {
+        guide: None,
         item: None,
         node: Some(node::Node::Concat(Concat {
             direction: direction as i32,
@@ -281,6 +283,7 @@ pub fn variable(name: &str, index: u32) -> proto::Variable {
 /// A widget leaf of `widget`.
 pub fn leaf(widget: proto::Widget) -> Node {
     Node {
+        guide: None,
         item: None,
         node: Some(node::Node::Widget(proto::WidgetNode {
             widget: Some(widget),

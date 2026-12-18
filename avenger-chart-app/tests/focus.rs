@@ -735,6 +735,70 @@ async fn layout_tab_order_includes_a_plotless_concat_after_a_plot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_inline_guide_keeps_the_tab_stops_of_its_children() {
+    use avenger_chart::proto::{Layout, ScopeKind, Side, TextBox};
+    let label = |id: &str| {
+        Chart::builder(TextBox::new(id))
+            .build()
+            .unwrap()
+            .with_scope(id, ScopeKind::Component)
+            .focusable()
+    };
+    let swatch = Chart::builder(
+        Plot::cartesian([CartesianLayer::symbol(
+            cars(),
+            SymbolMark::builder().x("weight"),
+        )])
+        .width(20.)
+        .height(20.),
+    )
+    .build()
+    .unwrap();
+    let toolbar =
+        Chart::builder(Layout::builder().children([label("first"), label("second"), swatch]))
+            .build()
+            .unwrap()
+            .as_guide(Side::Bottom)
+            .unwrap();
+    let host = Plot::cartesian([CartesianLayer::symbol(
+        cars(),
+        SymbolMark::builder().x("weight"),
+    )]);
+    let chart =
+        Chart::builder(host.overlay([toolbar, label("third").as_guide(Side::Bottom).unwrap()]))
+            .build()
+            .unwrap();
+    let mut app = capturing(chart.clone()).await;
+    let mut first = None;
+    for id in ["first", "second", "third"] {
+        let rows = moves(&mut app, [tab()]).await;
+        assert!(
+            rows.contains(&row(types::FOCUS, Some(id), Some(id))),
+            "{rows:?}"
+        );
+        assert_eq!(rings(&app).len(), 1);
+        let [x, y, w, h, _] = rings(&app)[0];
+        first.get_or_insert([x + w / 2., y + h / 2.]);
+    }
+    let mut app = capturing(chart.with_scope("outer", ScopeKind::Component).focusable()).await;
+    let rows = moves(
+        &mut app,
+        [
+            moved(first.unwrap()),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+            press(Key::Named(NamedKey::End)),
+        ],
+    )
+    .await;
+    assert!(
+        rows.contains(&row(types::FOCUS, Some("outer"), Some("outer"))),
+        "{rows:?}"
+    );
+    assert_eq!(rings(&app).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn layout_reserved_blanks_are_not_tab_stops() {
     use avenger_chart::proto::{Empty, Layout, LayoutItem, NodeBuilder, ScopeKind, TextBox, Track};
     let button = |id: &str| {

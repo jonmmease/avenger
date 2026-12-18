@@ -194,7 +194,7 @@ impl Lowering<'_> {
             let host = &self.resolved.tree.plots[index];
             use avenger_chart::resolve::ControlRef;
             for item in &host.controls {
-                let (side, layout, component, sizing) = match item {
+                let (side, layout, offset_node, sizing) = match item {
                     ControlRef::Widget(widget) => {
                         if let Some(at) = held
                             .iter()
@@ -230,7 +230,8 @@ impl Lowering<'_> {
                     } => {
                         let side = guide_side(placement);
                         let path = node_path(view, slot);
-                        let component = self.nodes.nodes[&path].component;
+                        let nodes = &self.nodes.nodes[&path];
+                        let offset_node = nodes.component.unwrap_or(nodes.plot);
                         if self.plot_style(&path).is_hidden() {
                             continue;
                         }
@@ -241,12 +242,12 @@ impl Lowering<'_> {
                         (
                             side,
                             self.node(view, slot, true, None, ids),
-                            component,
+                            Some(offset_node),
                             sizing,
                         )
                     }
                 };
-                let offset = component
+                let offset = offset_node
                     .and_then(|node| self.styles[node].number(Property::Offset))
                     .unwrap_or_default()
                     .max(0.);

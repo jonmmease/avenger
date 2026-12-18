@@ -230,6 +230,9 @@ message Node {
   }
   // Sparse overrides for this occurrence of a direct layout child.
   LayoutItem item = 9;
+  // Side placement of a layout or text box in Plot.guide_views. The
+  // placement belongs to this occurrence, independently of component scope.
+  Guide guide = 10;
 }
 
 // A child of a row, a column, or a wrap that keeps its position in the tracks and draws nothing.
@@ -346,6 +349,8 @@ message Plot {
   // Single plots and compound views draw in the guide area, each on one side.
   // They fit local scales unless they explicitly consume a host scale.
   repeated Plot guides = 17;
+  // Each root is a layout or text box with Node.guide set. Its children
+  // keep their own frames and widget cells. Only components may borrow scales.
   repeated Node guide_views = 25;
   // Each entry consumes the next item of that kind. Without an explicit order
   // the plot places widgets first, then plots, then compound views.
@@ -359,7 +364,7 @@ enum ControlKind {
   CONTROL_KIND_VIEW = 3;
 }
 
-// The placement of one component view in a host plot.
+// The placement of one view in a host plot.
 message Guide {
   // Read a matching host scale without extending its domain or changing its
   // legend. If the host lacks the channel, fit the view's local scale.
@@ -535,7 +540,6 @@ enum Distribute {
 
 // A component owns the outer box even if its view has no plot.
 message ViewScope {
-  Guide guide = 4;
   repeated Scope scopes = 1;
   bool focusable = 2;
   bool own_focus_ring = 3;

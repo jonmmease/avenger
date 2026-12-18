@@ -1612,3 +1612,55 @@ fn a_component_and_checkbox_keep_their_order_on_each_side() {
         }
     }
 }
+
+#[test]
+fn an_inline_group_charges_one_offset_and_keeps_its_widget_in_the_slot() {
+    use avenger_chart::proto::{Layout, LayoutItem, TextBox};
+    let toolbar = Chart::builder(
+        Layout::builder().children([
+            NodeBuilder::from(TextBox::new("Minimum")),
+            NodeBuilder::from(WidgetNode::new(weight_slider()))
+                .item(LayoutItem::builder().flex_grow(1.)),
+        ]),
+    )
+    .number_format_syntax("d3")
+    .selections(filter())
+    .build()
+    .unwrap()
+    .as_guide(Side::Bottom)
+    .unwrap();
+    let measure = |toolbar: Chart, css: &str| {
+        let chart = Chart::builder(cars_plot().overlay([toolbar]))
+            .build()
+            .unwrap();
+        let mut eval =
+            ChartEvaluator::new(chart.clone(), cascade_with(css), engine(), Registry::new())
+                .unwrap();
+        [420., 680.].map(|w| {
+            let out = eval.evaluate(&host([w, 320.])).unwrap();
+            assert!(out.boxes.is_empty());
+            let [widget] = out.widgets.as_slice() else {
+                panic!()
+            };
+            assert!(matches!(widget.id.as_str(), "weight" | "toolbar.weight"));
+            (out.plots[0].rect[3], widget.rect)
+        })
+    };
+    let css = "layout[guide=bottom] {offset:0} text-box[guide] {offset:100px}";
+    let plain = measure(toolbar.clone(), "");
+    let zero = measure(toolbar.clone(), css);
+    let scoped = toolbar.with_scope("toolbar", avenger_chart::proto::ScopeKind::Component);
+    assert_eq!(measure(scoped.clone(), css), zero);
+    assert_eq!(
+        measure(
+            scoped,
+            &format!("{css} component#toolbar {{ offset: 12px }}")
+        ),
+        plain
+    );
+    for ((h, r), (no_gap, _)) in plain.into_iter().zip(zero) {
+        assert!((no_gap - h - 12.).abs() < 0.1, "{no_gap} {h}");
+        assert!(r[1] > h);
+    }
+    assert!(plain[1].1[2] > plain[0].1[2]);
+}
