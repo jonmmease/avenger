@@ -498,9 +498,9 @@ FROM one_row
 - `top`, `right`, `bottom` and `left` take signed pixels or CSS strings such as `'5%'`,
   `'1em'` or `'auto'`. Omit a property to let the stylesheet set it. Explicit options
   on an outer `item()` override those on its child property by property.
-- A single edge pins the item. Paired edges stretch an automatic size. With neither edge,
+- A single edge pins the item. Paired edges stretch an automatic size by default. With neither edge,
   an item fits at the start. Use `position_area => 'center'` to center unpinned axes,
-  or set `justify_self` and `align_self` independently. Use `width`, `height` and their
+  or set `justify_self` and `align_self` independently. Centering fits the item between paired edges. Use `width`, `height` and their
   min/max bounds on `item()` for outer sizes including guides. In flex the main size
   supplies the automatic basis and still participates in growing and shrinking.
 - Name an in-flow sibling with `anchor_name => '--target'`, then set

@@ -1266,6 +1266,8 @@ impl proto::LayoutItem {
         let flexible = [
             self.flex_grow,
             self.flex_shrink,
+            self.width,
+            self.height,
             basis,
             self.min_width,
             self.max_width,
@@ -1277,7 +1279,7 @@ impl proto::LayoutItem {
         }
         if flexible
             .into_iter()
-            .chain([self.length, self.width, self.height])
+            .chain([self.length])
             .flatten()
             .any(|n| !n.is_finite() || n < 0.)
         {

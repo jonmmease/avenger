@@ -78,6 +78,8 @@ impl Calc {
         match self {
             Calc::Leaf(_, unit) => Some(unit.category()),
             Calc::Sum(a, b) | Calc::Difference(a, b) => match (a.category()?, b.category()?) {
+                (Category::Percentage, Category::Number)
+                | (Category::Number, Category::Percentage) => None,
                 (Category::Number, other) | (other, Category::Number) => Some(other),
                 (a, b) if a == b => Some(a),
                 _ => None,

@@ -904,6 +904,12 @@ async fn positioned_items_keep_omitted_auto_and_zero_edges_distinct() {
         root.children[1].item.as_ref().unwrap().anchor_name,
         "--field"
     );
+    let msg = error(
+        "FROM UNNEST([TRUE]) AS b |> WHERE FALSE
+        |> AGGREGATE layout_agg(item(text_box(1), left=>b)) AS chart",
+    )
+    .await;
+    assert!(msg.contains("left"), "{msg}");
     for (option, reason) in [
         ("position=>'fixed'", "position"),
         ("right=>'5s'", "right"),

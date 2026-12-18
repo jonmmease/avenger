@@ -167,7 +167,7 @@ Use `flex: auto`, `flex: none` or all three parts such as `flex: 1 1 120px`. The
 .dashboard > .meter { position: absolute; inset: 8px 8px auto auto; }
 .dashboard > .field > plot-area { anchor-name: --drawing; }
 @container (width >= 600px) {
-  .dashboard > .meter { position-anchor: --drawing; position-area: center; }
+  .dashboard > .meter { position-anchor: --drawing; }
 }
 ```
 

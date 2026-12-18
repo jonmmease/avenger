@@ -1575,5 +1575,7 @@ fn inset_distinguishes_layout_edges_from_the_scalar_mark_inset() {
     assert_eq!(s[nodes.plot].keyword(Property::Top), Some("auto"));
     assert_eq!(s[nodes.bar].number(Property::Inset), Some(7.));
     assert!(Property::Top.parse_value("calc(1px + 3%)").is_none());
+    assert!(Property::Top.parse_value("calc(10% + 5)").is_none());
+    assert!(Property::Top.parse_value("calc(10% * 5)").is_some());
     assert!(Property::PositionAnchor.parse_value("field").is_none());
 }

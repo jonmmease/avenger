@@ -17,7 +17,7 @@ FROM one_row
 |> SELECT layout(
      item(game, classes => ['field']),
      item(fps(), position => 'absolute', position_anchor => '--field',
-          position_area => 'center', top => 8, right => 8),
+          top => 8, right => 8),
      display => 'grid'
    ) AS chart
 ```

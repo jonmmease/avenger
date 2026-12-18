@@ -123,6 +123,8 @@ impl ScalarUDFImpl for Item {
                     "flex_grow"
                         | "flex_shrink"
                         | "flex_basis"
+                        | "width"
+                        | "height"
                         | "min_width"
                         | "max_width"
                         | "min_height"
@@ -144,14 +146,17 @@ impl ScalarUDFImpl for Item {
             if matches!(name, "row" | "column" | "row_span" | "column_span") && !ty.is_integer() {
                 return plan_err!("item(): {name} requires a positive integer");
             }
-            if name == "flex_basis"
+            if (name == "flex_basis" || super::is_edge(name))
                 && !ty.is_numeric()
                 && !matches!(
                     ty,
                     DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8
                 )
             {
-                return plan_err!("item(): flex_basis needs a number or 'auto'");
+                if name == "flex_basis" {
+                    return plan_err!("item(): flex_basis needs a number or 'auto'");
+                }
+                return plan_err!("item(): {name} needs a number or a CSS offset");
             }
             if let Some(v) = value {
                 set(&mut item, name, v).map_err(|e| plan_datafusion_err!("{e}"))?;
