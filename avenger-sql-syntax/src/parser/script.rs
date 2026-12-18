@@ -637,6 +637,27 @@ impl Parser<'_> {
                 CREATE_COMPONENT_STMT
             }
             Object::Type => {
+                if self.at(LT) {
+                    let list = self.start();
+                    self.bump();
+                    loop {
+                        if matches!(self.current(), GT | SEMICOLON | EOF) || self.at_keyword("AS") {
+                            self.error_expected("a type parameter");
+                            break;
+                        }
+                        let param = self.start();
+                        self.name(NameRole::Type);
+                        if self.eat(EQ) {
+                            self.alias_argument();
+                        }
+                        param.complete(self, ALIAS_PARAM);
+                        if !self.eat(COMMA) {
+                            break;
+                        }
+                    }
+                    self.expect(GT, "`>`");
+                    list.complete(self, ALIAS_PARAM_LIST);
+                }
                 self.expect_keyword("AS");
                 self.ty();
                 self.options();

@@ -294,7 +294,8 @@ impl<'a> Resolver<'a> {
 
     fn expand(&self, ty: &ast::Type, stack: &mut Vec<ast::CreateTypeStmt>) -> Result<DataType> {
         types::resolve(ty, &mut |named| {
-            if named.type_params().is_some()
+            if named.type_args().is_some()
+                || named.type_params().is_some()
                 || named.interval_kw().is_some()
                 || named.name_refs().count() == 1
                     && named
@@ -350,6 +351,12 @@ impl<'a> Resolver<'a> {
         decl: &ast::CreateTypeStmt,
         stack: &mut Vec<ast::CreateTypeStmt>,
     ) -> Result<DataType> {
+        if let Some(params) = decl.alias_param_list() {
+            return Err(TypeError::new(
+                params.range(),
+                "Generic aliases require template resolution",
+            ));
+        }
         if let Some(result) = self.resolved.borrow().get(decl.syntax()) {
             return Ok(result.clone());
         }

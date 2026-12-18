@@ -65,7 +65,7 @@ impl TypeScope {
         }
         if !self.0.is_empty() {
             match syntax {
-                ast::Type::NamedType(n) if n.type_params().is_none() => {
+                ast::Type::NamedType(n) if n.type_params().is_none() && n.type_args().is_none() => {
                     if let Some(name) = n.name_ref().and_then(|n| n.text()) {
                         if let Some(bound) = self.0.get(&name.to_ascii_uppercase()) {
                             let Some(ty) = bound else {

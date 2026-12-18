@@ -233,7 +233,7 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
             },
             NAMED_QUERY => NameRole::Query,
             NAMED_WINDOW => NameRole::Window,
-            GENERIC_PARAM => NameRole::Type,
+            GENERIC_PARAM | ALIAS_PARAM => NameRole::Type,
             LAMBDA_ARG | PARAMETER => NameRole::Parameter,
             DECLARE_STMT => NameRole::Variable,
             BRACED_FIELD => NameRole::Field,
@@ -246,7 +246,7 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
     }
     let role = match parent.kind() {
         PATH => return path_role(name, &parent),
-        NAMED_TYPE | GENERIC_PARAM => NameRole::Type,
+        NAMED_TYPE | GENERIC_PARAM | ALIAS_PARAM => NameRole::Type,
         FIELD_EXPR => NameRole::Field,
         NAME_LIST => match parent.parent().map(|node| node.kind()) {
             Some(SET_STMT) => NameRole::Variable,

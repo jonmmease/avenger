@@ -159,6 +159,8 @@ const CALL_LIKE: &[SyntaxKind] = &[
 /// The kinds whose `<` and `>` hold types, without spaces inside.
 const ANGLES: &[SyntaxKind] = &[
     K::GENERIC_LIST,
+    K::ALIAS_PARAM_LIST,
+    K::TYPE_ARGS,
     K::ARRAY_TYPE,
     K::STRUCT_TYPE,
     K::RANGE_TYPE,

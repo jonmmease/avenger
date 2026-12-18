@@ -121,6 +121,12 @@ pub(crate) fn resolve(
 }
 
 pub(crate) fn named_type(named: &ast::NamedType) -> Result<DataType, TypeError> {
+    if let Some(args) = named.type_args() {
+        return Err(TypeError::new(
+            args.range(),
+            "This type does not accept type arguments",
+        ));
+    }
     if let Some(params) = named.type_params() {
         return Err(TypeError::new(
             params.range(),
