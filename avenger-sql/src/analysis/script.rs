@@ -292,6 +292,13 @@ impl External {
         }
     }
 }
+#[derive(Clone, Debug)]
+struct ResultField {
+    name: String,
+    ty: Ty,
+    range: TextRange,
+}
+
 /// A temporary function, or a function of a module.
 #[derive(Clone, Debug)]
 pub(crate) struct TempFunction {
@@ -300,6 +307,8 @@ pub(crate) struct TempFunction {
     pub kind: Kind,
     pub params: Vec<Param>,
     pub returns: Option<Ty>,
+    /// An omitted RETURNS TABLE takes the schema of the specialized body.
+    table_result: Option<Vec<ResultField>>,
     /// The name of the caller's window of a window function, which its `OVER` gives.
     pub window: Option<String>,
     /// The window of a mark call, `panel`, `position`, or `series`, that a call of a window
@@ -2302,6 +2311,32 @@ impl Pass<'_> {
                 values,
             });
         }
+        let table_result = if let Some(table) = create.returns_clause().and_then(|r| r.table_type())
+        {
+            let mut fields: Vec<ResultField> = Vec::new();
+            for field in table.struct_fields() {
+                let range = field.syntax().text_range();
+                let Some(name) = field.name().and_then(|n| n.text()) else {
+                    self.error(range, "RETURNS TABLE requires named columns");
+                    return None;
+                };
+                if fields.iter().any(|f| f.name.eq_ignore_ascii_case(&name)) {
+                    self.error(range, format!("Duplicate column {name} in RETURNS TABLE"));
+                    return None;
+                }
+                let ty = types::arrow_type(&field.ty()?)
+                    .map_err(|e| self.error(e.range, e.message))
+                    .ok()?;
+                fields.push(ResultField {
+                    name,
+                    ty: Ty::of_arrow(&ty)?,
+                    range,
+                });
+            }
+            Some(fields)
+        } else {
+            None
+        };
         let returns = match create.returns_clause().and_then(|returns| returns.ty()) {
             Some(ty) => match types::arrow_type(&ty) {
                 Ok(ty) => Ty::of_arrow(&ty),
@@ -2329,7 +2364,9 @@ impl Pass<'_> {
             Some((_, at)) if kind == Kind::Table => {
                 self.error(
                     at,
-                    format!("Table function {name} goes in FROM, so mark_title titles none of its calls"),
+                    format!(
+                        "Table function {name} goes in FROM, so mark_title titles none of its calls"
+                    ),
                 );
                 None
             }
@@ -2402,6 +2439,7 @@ impl Pass<'_> {
             kind,
             params,
             returns,
+            table_result,
             window,
             mark_window,
             order_by,
@@ -4274,14 +4312,14 @@ impl Pass<'_> {
         param: &str,
         at: TextRange,
     ) -> Option<Rows> {
-        let mut items = Vec::new();
-        let mut metadata = Vec::new();
-        for (name, want) in fields {
+        let mut declared = Vec::with_capacity(fields.len());
+        for (name, ty) in fields {
             let mut candidates = rows
                 .columns
                 .iter()
-                .filter(|c| c.name.eq_ignore_ascii_case(name));
-            let Some(col) = candidates.next() else {
+                .enumerate()
+                .filter(|(_, c)| c.name.eq_ignore_ascii_case(name));
+            let Some((index, _)) = candidates.next() else {
                 self.error(
                     at,
                     format!("Required column {name} not found in table argument {param}"),
@@ -4295,21 +4333,54 @@ impl Pass<'_> {
                 );
                 return None;
             }
-            let found = Ty::of_arrow(&rows.ty(col)?)?;
+            declared.push((index, name, ty, at));
+        }
+        self.table_projection(
+            rows,
+            declared,
+            &format!("table argument {param}"),
+            at,
+            false,
+        )
+    }
+
+    fn table_projection<'f>(
+        &mut self,
+        rows: Rows,
+        fields: impl IntoIterator<Item = (usize, &'f String, &'f Ty, TextRange)>,
+        label: &str,
+        at: TextRange,
+        order: bool,
+    ) -> Option<Rows> {
+        let mut items = Vec::new();
+        let mut metadata = Vec::new();
+        for (index, name, want, range) in fields {
+            let col = &rows.columns[index];
+            let Some(found) = rows.ty(col).as_ref().and_then(Ty::of_arrow) else {
+                self.error(
+                    range,
+                    format!("Column {name} of {label} has an unsupported type"),
+                );
+                return None;
+            };
             if coercion(&found, false, want).is_none() {
                 self.error(
-                    at,
-                    format!(
-                        "Column {name} of table argument {param} requires {want}, found {found}"
-                    ),
+                    range,
+                    format!("Column {name} of {label} requires {want}, found {found}"),
                 );
                 return None;
             }
-            let expr = self.coerce_to(
+            let Some(expr) = self.coerce_to(
                 Expr::Column(col.column.clone()),
                 want,
-                Scope::of(&rows, "table argument"),
-            )?;
+                Scope::of(&rows, "table column"),
+            ) else {
+                self.error(
+                    range,
+                    format!("Cannot convert column {name} of {label} to {want}"),
+                );
+                return None;
+            };
             metadata.push((col.description.clone(), col.record));
             items.push(super::rows::Item::Compute {
                 name: name.clone(),
@@ -4317,7 +4388,7 @@ impl Pass<'_> {
                 definition: col.definition,
             });
         }
-        let mut rows = self.projected(rows, items, false, false, at);
+        let mut rows = self.projected(rows, items, false, order, at);
         for (column, (description, record)) in rows.columns.iter_mut().zip(metadata) {
             column.description = description;
             column.record = record;
@@ -4601,8 +4672,58 @@ impl Pass<'_> {
             pass.temp_tables.extend(tables);
             let rows = pass.query(query);
             pass.temp_tables.truncate(saved_tables);
-            rows
+            let Some(fields) = &function.table_result else {
+                return rows;
+            };
+            if rows.plan.is_none() {
+                return rows;
+            }
+            pass.check_table_result(rows, fields, query.syntax().text_range())
+                .unwrap_or_else(|| Rows::failed(Vec::new(), Vec::new()))
         })
+    }
+
+    /// Unlike a table argument, a result must match in order and cannot discard fields.
+    fn check_table_result(
+        &mut self,
+        rows: Rows,
+        fields: &[ResultField],
+        at: TextRange,
+    ) -> Option<Rows> {
+        if rows.columns.len() != fields.len() {
+            self.error(
+                at,
+                format!(
+                    "RETURNS TABLE declares {} columns, the query returns {}",
+                    fields.len(),
+                    rows.columns.len()
+                ),
+            );
+            return None;
+        }
+        for (i, (field, col)) in fields.iter().zip(&rows.columns).enumerate() {
+            if !field.name.eq_ignore_ascii_case(&col.name) {
+                self.error(
+                    field.range,
+                    format!(
+                        "RETURNS TABLE column {} expects {}, found {}",
+                        i + 1,
+                        field.name,
+                        if col.name.is_empty() {
+                            "an unnamed column"
+                        } else {
+                            &col.name
+                        }
+                    ),
+                );
+                return None;
+            }
+        }
+        let fields = fields
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (i, &f.name, &f.ty, f.range));
+        self.table_projection(rows, fields, "RETURNS TABLE", at, true)
     }
 
     /// The rows of the table at `names` as a source: a pipe `WITH` name, a temporary table, or a
