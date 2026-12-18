@@ -205,7 +205,6 @@ impl WidgetFunction {
             },
             outputs: Vec::new(),
             target: None,
-            selections: Vec::new(),
         }
     }
 }
@@ -217,7 +216,6 @@ pub struct WidgetCall {
     options: Options,
     outputs: Vec<Bytes>,
     target: Option<Target>,
-    selections: Vec<(String, proto::SelectionResolution)>,
 }
 
 impl WidgetCall {
@@ -239,14 +237,6 @@ impl WidgetCall {
                 .into(),
         );
         Ok(())
-    }
-
-    /// Include the document's selection declarations in the generated chart.
-    pub fn selections(
-        &mut self,
-        selections: impl IntoIterator<Item = (String, proto::SelectionResolution)>,
-    ) {
-        self.selections.extend(selections);
     }
 
     /// Sets the target of the call to the variable `variable`, which the widget sets. `initial`
@@ -470,7 +460,6 @@ impl WidgetCall {
             name,
             widget: fragment.encode_to_vec().into(),
             summary,
-            selections: self.selections,
             variables: std::iter::once(declared.encode_to_vec().into())
                 .chain(self.outputs)
                 .collect(),
@@ -621,15 +610,13 @@ fn duration(values: &mut [ArrayRef], step: Option<proto::ValueRef>) -> Result<()
 }
 
 /// A checked call of a widget function: the encoded fragment of its widget, whose fitted domain
-/// lacks the values of its summary, what a binding summarizes of its column, the selections that
-/// its chart declares, and the variable that the widget sets.
+/// lacks the values of its summary, what a binding summarizes of its column,
+/// and the variables that the widget sets.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WidgetTemplate {
     name: &'static str,
     widget: Bytes,
     summary: WidgetSummary,
-    /// The selections that the chart declares, each a name and a resolution.
-    selections: Vec<(String, proto::SelectionResolution)>,
     /// Encoded output variables with their initial values.
     variables: Vec<Bytes>,
 }
@@ -645,19 +632,9 @@ struct TemplateBytes {
     /// 0 for no summary, 1 for an extent, and 2 for items.
     #[prost(uint32, tag = "3")]
     summary: u32,
-    #[prost(message, repeated, tag = "4")]
-    selections: Vec<SelectionBytes>,
-    /// The primary variable followed by bound outputs in role order. Older readers reject the new chart version.
-    #[prost(bytes = "bytes", repeated, tag = "5")]
+    /// The primary variable followed by bound outputs in role order.
+    #[prost(bytes = "bytes", repeated, tag = "4")]
     variables: Vec<Bytes>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-struct SelectionBytes {
-    #[prost(string, tag = "1")]
-    name: String,
-    #[prost(enumeration = "proto::SelectionResolution", tag = "2")]
-    resolution: i32,
 }
 
 impl WidgetTemplate {
@@ -671,12 +648,6 @@ impl WidgetTemplate {
                 WidgetSummary::Extent => 1,
                 WidgetSummary::Items => 2,
             },
-            selections: (self.selections.iter())
-                .map(|(name, resolution)| SelectionBytes {
-                    name: name.clone(),
-                    resolution: *resolution as i32,
-                })
-                .collect(),
             variables: self.variables.clone(),
         }
         .encode_to_vec()
@@ -695,18 +666,10 @@ impl WidgetTemplate {
             2 => WidgetSummary::Items,
             other => return Err(invalid(format!("no summary of a widget's column {other}"))),
         };
-        let selections = (decoded.selections.into_iter())
-            .map(|selection| {
-                let resolution = proto::SelectionResolution::try_from(selection.resolution)
-                    .map_err(|error| invalid(error.to_string()))?;
-                Ok((selection.name, resolution))
-            })
-            .collect::<Result<_, ChartError>>()?;
         Ok(WidgetTemplate {
             name: function.name,
             widget: decoded.widget,
             summary,
-            selections,
             variables: decoded.variables,
         })
     }
@@ -767,8 +730,6 @@ impl WidgetTemplate {
                 ))
             }
         }
-        let selections = (self.selections.iter())
-            .map(|(name, resolution)| proto::Selection::new(name.as_str(), *resolution));
         let variables = self
             .variables
             .iter()
@@ -780,7 +741,6 @@ impl WidgetTemplate {
             .collect::<Result<Vec<_>, _>>()?;
         syntaxes
             .builder(proto::WidgetNode::new(builder))
-            .selections(selections)
             .variables(variables)
             .build()
     }

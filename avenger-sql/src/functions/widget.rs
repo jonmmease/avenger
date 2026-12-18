@@ -16,7 +16,7 @@
 //! A call whose arguments hold the placeholder of a variable stays a declaration until a run
 //! binds the variable, as [`unbound`](super::unbound) tells, so the chart of the call declares the
 //! variable with the value of the run, in the session that planned the call and where a plan
-//! that bakes runs. The analysis passes the script's selections after the function's parameters.
+//! that bakes runs.
 
 use std::{
     collections::HashSet,
@@ -49,7 +49,7 @@ use avenger_chart::{
 };
 use avenger_chart_datafusion::functions::{WidgetInstance, FORMAT_SYNTAXES};
 
-use super::declaration::{column_name, constants, declared_selections};
+use super::declaration::{column_name, constants};
 use crate::library::Ty;
 
 /// The documentation section of the widget functions.
@@ -236,12 +236,8 @@ impl AggregateUDFImpl for WidgetDeclaration {
     }
 
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
-        // The target, the column, the options, and the script's selections after them, which the
-        // pass appends.
-        let (name, count) = (
-            self.spec.name,
-            self.spec.params.len() + self.spec.options_start() + 1,
-        );
+        let name = self.spec.name;
+        let count = self.spec.params.len() + self.spec.options_start();
         if arg_types.len() > count {
             return plan_err!(
                 "{name}() takes {count} arguments at most, not {}",
@@ -329,10 +325,7 @@ fn bind(
         }
     }
     let column = if spec.has_column() { args.next() } else { None };
-    let options: Vec<Expr> = args.by_ref().take(spec.params.len()).collect();
-    if let Some(selections) = args.next() {
-        widget.selections(declared_selections(&selections)?);
-    }
+    let options: Vec<Expr> = args.collect();
     let column =
         column.filter(|column| !matches!(column, Expr::Literal(value, _) if value.is_null()));
     let (field, args) = match target.as_ref().and_then(target_of) {

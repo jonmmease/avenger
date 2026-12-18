@@ -2455,7 +2455,7 @@ impl super::Pass<'_> {
     /// the script: `id` qualified by the instance (e.g. `one.bars` for `bars`, or `range.lo` for
     /// a private part `lo`), resolved to the canonical id of any matching instance
     /// (case-insensitively). Runtime selection evaluation matches both exact owner ids and
-    /// `{instance_id}.{rest}` prefixes, so marks, widgets, and private parts of the instance are
+    /// `{instance_id}.{rest}` prefixes, so marks, assignments, and private parts of the instance are
     /// excluded automatically.
     pub(super) fn excluded_id(&self, id: &str) -> String {
         let qualified = self.instance_qualified(id);

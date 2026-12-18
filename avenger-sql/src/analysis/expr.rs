@@ -5253,14 +5253,9 @@ impl Pass<'_> {
                         order_by,
                         null_treatment,
                     );
-                    // A mark or a widget declares the script's selections in its chart, after its
-                    // parameters.
+                    // Only marks need the selection declarations for tools and encodings.
                     let mut args = args;
-                    let declares = matches!(
-                        function.family,
-                        library::Family::Mark | library::Family::Widget
-                    );
-                    if declares && !self.selections.is_empty() {
+                    if function.family == library::Family::Mark && !self.selections.is_empty() {
                         let count = func
                             .signature()
                             .parameter_names

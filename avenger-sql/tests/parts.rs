@@ -257,8 +257,8 @@ fn a_failed_import_of_one_item_fails_the_statements_that_read_its_name() {
 }
 
 /// A part tells what its statements write and read of the names that the parts of a script
-/// share, which tells the parts that change each other: the selections that its tools and its
-/// widgets write, the selections that its query reads or its marks restyle by, and the
+/// share, which tells the parts that change each other: the selections that its tools and
+/// SET statements write, the selections that its query reads or its marks restyle by, and the
 /// variables that its widgets set.
 #[tokio::test]
 async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads() {

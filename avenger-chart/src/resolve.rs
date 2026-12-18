@@ -1491,9 +1491,8 @@ pub(crate) fn check_groups(tree: &Tree, groups: &[ScaleGroup]) -> Result<()> {
 pub struct WidgetGroup {
     /// The id of the widget.
     pub id: String,
-    /// The declaration that merges the copies'. Its column is the first copy's, and its domain is
-    /// the first copy's, which for a summary holds the merged fit, and each member holds its own
-    /// summary.
+    /// The shared declaration. Members retain their own summaries so the
+    /// evaluator can fit one domain over all copies.
     pub widget: proto::Widget,
     /// The copies, in tree order.
     pub members: Vec<WidgetMember>,

@@ -296,7 +296,7 @@ fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext)
     )))
 }
 
-/// The argument of a mark call or a widget call that declares the script's selections
+/// The argument of a mark call that declares the script's selections
 /// `selections` in its chart, which the pass appends after the function's parameters: a list of
 /// each selection's name and its resolution, by the name of its value of the format's
 /// `SelectionResolution`.

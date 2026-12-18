@@ -745,7 +745,7 @@ async fn a_fitted_range_can_start_null_and_write_both_concrete_endpoints() {
 #[tokio::test]
 async fn a_slider_sets_its_variable_over_an_explicit_domain() {
     let chart = chart(&format!(
-        "DECLARE bins INT64 DEFAULT 20;
+        "DECLARE unrelated SELECTION; DECLARE bins INT64 DEFAULT 20;
 {CARS}
 |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS chart"
     ))
